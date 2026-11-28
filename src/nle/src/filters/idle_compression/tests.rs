@@ -457,7 +457,7 @@ fn a_clear_inside_a_range_erases_the_text_from_before_it_and_is_activity() {
 }
 
 #[test]
-fn the_filter_replays_on_the_columns_of_the_recording() {
+fn the_filter_replays_on_the_columns_of_the_screen() {
     let events = vec![
         output(0.0, "\x1b[1;30Hb"),
         // Column 25 is a blank cell on a screen of 40 columns.
@@ -474,7 +474,7 @@ fn the_filter_replays_on_the_columns_of_the_recording() {
 }
 
 #[test]
-fn the_ignored_rows_are_the_rows_of_the_recording() {
+fn the_ignored_rows_are_the_rows_of_the_screen() {
     let ignoring = settings().ignoring_rows(0, 1);
     let events = vec![
         output(0.0, "a"),
@@ -499,7 +499,7 @@ fn render_error(project: &EditProject) -> String {
 }
 
 #[test]
-fn more_ignored_rows_than_the_recording_has_fail_the_render() {
+fn more_ignored_rows_than_the_screen_has_fail_the_render() {
     let ignoring = settings().ignoring_rows(2, 2);
     let filter = applied(FilterRegion::All, ignoring);
     let project = project_on(20, 3, vec![output(0.0, "a")], 5.0, vec![filter]);
