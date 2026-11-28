@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::annotation::{Annotation, AnnotationMarker};
 use crate::error::NleError;
 use crate::json_file;
 
@@ -21,6 +22,9 @@ pub struct Recording {
     /// The chapters in time order. A recording from `beta record` has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
+    /// The annotations, in the order of their start. A recording from `beta record` has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
 }
 
 /// A chapter of a recording: a labeled time where a part of the recording starts.
@@ -274,6 +278,8 @@ pub struct EditProject {
     pub filters: Vec<AppliedFilter>,
     /// The chapter markers, in the order that they were added.
     pub chapters: Vec<ChapterMarker>,
+    /// The annotations, in the order that they were added.
+    pub annotations: Vec<AnnotationMarker>,
 }
 
 impl Recording {
@@ -338,6 +344,7 @@ impl Recording {
                 },
             ],
             chapters: Vec::new(),
+            annotations: Vec::new(),
         }
     }
 }

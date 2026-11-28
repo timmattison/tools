@@ -28,6 +28,7 @@ fn recording(width: u16, height: u16, events: Vec<Event>) -> Arc<Recording> {
         env: Default::default(),
         events,
         chapters: Vec::new(),
+        annotations: Vec::new(),
     })
 }
 

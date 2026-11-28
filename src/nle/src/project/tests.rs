@@ -180,6 +180,7 @@ fn valid_project() -> EditProject {
         timeline: vec![track(1, &[1, 2]), track(2, &[3])],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -385,6 +386,7 @@ fn two_clip_project() -> EditProject {
         timeline: vec![track(1, &[1]), track(2, &[2])],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -619,4 +621,151 @@ fn load_refuses_a_chapter_with_a_negative_time() {
         EditProject::load(&path),
         Err(NleError::InvalidFormat(_))
     ));
+}
+
+// Tests of the annotation markers.
+
+use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+
+fn annotation(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: AnnotationPreset::CalloutBox.content(text.to_string()),
+    }
+}
+
+fn invalid_message(project: &EditProject) -> String {
+    match project.validate() {
+        Err(NleError::InvalidProject(message)) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn annotations_survive_a_save_and_a_load_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("annotations.json");
+    let mut project = two_clip_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"annotations\""), "{text}");
+    assert!(EditProject::load(&path).unwrap().annotations.is_empty());
+
+    project.annotations = vec![
+        annotation(1, 0.5, 2.0, "日本語テスト"),
+        annotation(2, 1.5, 0.25, "café 🎉"),
+    ];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+}
+
+#[test]
+fn from_recording_makes_one_marker_for_each_annotation_of_the_source() {
+    let mut source = Recording::test_fixture();
+    source.annotations = vec![
+        Annotation {
+            start: 2.5,
+            duration: 1.0,
+            content: AnnotationPreset::CalloutBox.content("日本語".to_string()),
+        },
+        Annotation {
+            start: 1.0,
+            duration: 0.5,
+            content: AnnotationPreset::SubtitleBar.content("café".to_string()),
+        },
+    ];
+
+    let project = EditProject::from_recording(Arc::new(source)).unwrap();
+
+    assert_eq!(
+        project.annotations,
+        vec![
+            annotation(1, 2.5, 1.0, "日本語"),
+            AnnotationMarker {
+                content: AnnotationPreset::SubtitleBar.content("café".to_string()),
+                ..annotation(2, 1.0, 0.5, "")
+            },
+        ]
+    );
+}
+
+#[test]
+fn from_recording_refuses_a_negative_start_and_an_empty_text() {
+    let mut source = Recording::test_fixture();
+    source.annotations = vec![Annotation {
+        start: -1.0,
+        duration: 1.0,
+        content: AnnotationPreset::CalloutBox.content("x".to_string()),
+    }];
+    let result = EditProject::from_recording(Arc::new(source));
+    assert!(
+        matches!(result, Err(NleError::InvalidTime(_))),
+        "{result:?}"
+    );
+
+    let mut source = Recording::test_fixture();
+    source.annotations = vec![Annotation {
+        start: 1.0,
+        duration: 1.0,
+        content: AnnotationPreset::CalloutBox.content(" ".to_string()),
+    }];
+    let result = EditProject::from_recording(Arc::new(source));
+    assert!(
+        matches!(&result, Err(NleError::InvalidProject(message))
+            if message == "annotation 1: the text is empty"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn validate_refuses_a_duplicate_id_a_zero_duration_and_a_bad_content() {
+    let mut project = valid_project();
+    project.annotations = vec![annotation(7, 1.0, 1.0, "a"), annotation(7, 2.0, 1.0, "b")];
+    assert_eq!(invalid_message(&project), "annotation id 7 is used twice");
+
+    project.annotations = vec![annotation(3, 1.0, 0.0, "a")];
+    assert_eq!(invalid_message(&project), "annotation 3 has no duration");
+
+    project.annotations = vec![annotation(4, f64::MAX, f64::MAX, "a")];
+    assert_eq!(
+        invalid_message(&project),
+        "annotation 4 ends after the largest time"
+    );
+
+    let mut bad = annotation(5, 1.0, 1.0, "a");
+    bad.content.style.font_scale = 9.0;
+    project.annotations = vec![bad];
+    assert_eq!(
+        invalid_message(&project),
+        "annotation 5: the font scale 9 is not from 0.25 to 4"
+    );
+
+    project.annotations = vec![annotation(1, project.duration() + 100.0, 1.0, "late")];
+    project.validate().unwrap();
+}
+
+#[test]
+fn next_annotation_id_and_annotations_in_order() {
+    let mut project = valid_project();
+    assert_eq!(project.next_annotation_id(), AnnotationId(1));
+
+    project.annotations = vec![
+        annotation(9, 3.0, 1.0, "late"),
+        annotation(4, 1.0, 1.0, "tie b"),
+        annotation(2, 1.0, 1.0, "tie a"),
+        annotation(3, 0.5, 1.0, "first"),
+    ];
+    assert_eq!(project.next_annotation_id(), AnnotationId(10));
+    let ids: Vec<u64> = project
+        .annotations_in_order()
+        .iter()
+        .map(|a| a.id.0)
+        .collect();
+    assert_eq!(ids, [3, 2, 4, 9]);
+
+    project.annotations = vec![annotation(u64::MAX, 0.0, 1.0, "a")];
+    assert_eq!(project.next_annotation_id(), AnnotationId(u64::MAX));
 }

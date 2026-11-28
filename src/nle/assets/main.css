@@ -431,6 +431,97 @@ h3 {
   font-size: 12px;
 }
 
+.annotations-panel {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #313244;
+  font-size: 13px;
+}
+
+.annotation-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  color: #6c7086;
+}
+
+.annotation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+  color: #6c7086;
+}
+
+.annotation-field input,
+.annotation-field select,
+.annotation-field textarea {
+  background: #45475a;
+  color: #cdd6f4;
+  border: 1px solid #585b70;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.annotation-field input[type="color"] {
+  padding: 0 2px;
+  height: 28px;
+}
+
+.annotation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid #313244;
+}
+
+.annotation-time {
+  font-family: monospace;
+  color: #a6adc8;
+}
+
+.annotation-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.annotation-place {
+  color: #6c7086;
+  font-size: 12px;
+}
+
+.annotation-late {
+  color: #f9e2af;
+  font-size: 12px;
+}
+
+.annotation-mark {
+  position: absolute;
+  bottom: 0;
+  height: 14px;
+  z-index: 3;
+  border-left: 1px solid #f9e2af;
+  background: rgba(249, 226, 175, 0.3);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.annotation-mark-label {
+  display: block;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: #f9e2af;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
 .export-bar {
   display: inline-flex;
   margin-left: auto;
