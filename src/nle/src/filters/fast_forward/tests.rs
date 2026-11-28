@@ -940,12 +940,13 @@ fn summary_keeps_the_last_scroll_region_that_the_dropped_lines_set() {
 
 #[test]
 fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines() {
-    // RIS moves the cursor home. DECSTR does not move the cursor, thus the
-    // kept reset of a DECSTR sits between DECSC and DECRC.
+    // The first change restores the cursor. RIS moves the cursor home.
+    // DECSTR does not move the cursor, thus the kept reset of a DECSTR sits
+    // between DECSC and DECRC.
     for (reset, kept) in [("\x1bc", "\x1b[r"), ("\x1b[!p", "\x1b7\x1b[r\x1b8")] {
         let input = [
             out(0.0, "a\r\n"),
-            out(1.0, "\x1b[1;10rb\r\n"),
+            out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
             out(2.0, &format!("{reset}c\r\n")),
             out(3.0, "d\r\n"),
         ];
@@ -990,10 +991,12 @@ fn summary_keeps_the_cursor_after_the_marker_when_the_dropped_lines_restore_it()
 
 #[test]
 fn summary_keeps_the_bare_scroll_region_when_the_dropped_lines_leave_the_cursor_at_home() {
-    // DECSTBM and RIS move the cursor home. A restore brings back a cursor
-    // that was saved at home, and DECSTR and RIS put the saved cursor at home.
+    // DECSTBM and RIS move the cursor home, and the text after them goes on
+    // from there. A restore brings back a cursor that was saved at home, and
+    // DECSTR and RIS put the saved cursor at home.
     for (last, kept) in [
         ("\x1b[1;20r", "\x1b[1;20r"),
+        ("\x1b[1;20rx\x1b[!p", "\x1b[r"),
         ("\x1b[1;20r\x1b7\x1b8", "\x1b[1;20r"),
         ("\x1b[!p\x1b8", "\x1b[r"),
         ("\x1bc\x1b8", "\x1b[r"),
