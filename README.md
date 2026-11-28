@@ -5402,8 +5402,8 @@ The editing engine of the crate has five parts:
   The filters of issue #154 parse their options as a Rust type, so the render
   refuses a missing option, a value of the wrong type, and a key that the
   filter does not know. The window cannot add them yet. Issue #804 adds the
-  click on the timeline that places a pause. Issues #157, #158, #160, #162 to
-  #164, and #167 add more filters.
+  click on the timeline that places a pause. Issues #157, #160, #162 to #164,
+  and #167 add more filters.
 
   The two in-place filters read the escape sequences with one reader, and one
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
