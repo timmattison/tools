@@ -1938,6 +1938,14 @@ impl TerminalState {
             return;
         }
 
+        // Each arm below is a function with no intermediate. A marker (<, =,
+        // >) or a byte from 0x20 to 0x2F makes a different function, for
+        // example the kitty keyboard pop CSI < u, which a terminal that does
+        // not know it ignores.
+        if !intermediates.is_empty() {
+            return;
+        }
+
         // Each cursor move and each edit ends a pending wrap. SGR, save
         // cursor, scroll, and the device attributes request do not. DECSTBM
         // ends it only when it moves the cursor home, in its own arm.
