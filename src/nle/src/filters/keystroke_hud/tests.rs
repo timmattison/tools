@@ -570,3 +570,34 @@ fn a_wide_character_of_the_program_under_an_edge_of_the_box_shows_as_blank_halve
     let end = replay(&result, END, WIDE);
     assert_same_screen(&end, &replay(&events, END, WIDE));
 }
+
+/// A web page or a video export writes the name of its theme into the theme
+/// option of each HUD filter. The option must accept each such name, or each
+/// export in that theme fails, and the user cannot repair the option.
+#[test]
+fn the_theme_option_accepts_each_theme_of_an_export() {
+    for theme in crate::export::Theme::ALL {
+        let recording = Recording {
+            version: 2,
+            width: 40,
+            height: 10,
+            timestamp: 0.0,
+            duration: END,
+            command: String::new(),
+            title: String::new(),
+            env: BTreeMap::new(),
+            events: typing(),
+        };
+        let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
+        project.filters.push(applied(FilterRegion::All, &plain()));
+
+        follow_export_theme(&mut project, theme);
+
+        let [filter] = &project.filters[..] else {
+            panic!("the project must hold one filter");
+        };
+        let read = HudOptions::from_options(&filter.options).map(|options| options.theme);
+        assert_eq!(read, Ok(theme.as_str().to_string()), "{theme:?}");
+        assert!(filters::registry().render(&project).is_ok(), "{theme:?}");
+    }
+}
