@@ -264,28 +264,15 @@ fn csi_s_and_csi_u_save_and_restore_like_decsc() {
     assert_red_plain_x(&state);
 }
 
-#[test]
-fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
-    // vte gives the markers <, = and > and the bytes 0x20 to 0x2F as
-    // intermediates. Each sequence below is a control function of its own,
-    // which this emulator does not do. A real terminal ignores it.
-    let sequences = [
-        // The kitty keyboard protocol: push, pop, and set the flags.
-        "\x1b[>1u",
-        "\x1b[<u",
-        "\x1b[=5u",
-        "\x1b[=5;2u",
-        // XTSHIFTESCAPE and the modifyOtherKeys form of XTMODKEYS.
-        "\x1b[>1s",
-        "\x1b[>4;2m",
-        // DECSMBV and DECCARA.
-        "\x1b[2 u",
-        "\x1b[1;5;10;10;1$r",
-    ];
-    // The first prefix saves a red pen and the DEC line drawing set at row 1
-    // column 5, then moves to row 10 column 10 with the default pen and the
-    // ASCII set. The second prefix fills the first row of the 10 by 3
-    // terminal, thus a wrap is pending.
+/// Asserts that each of `sequences` changes nothing after each of two prefixes,
+/// and adds nothing to the count of restores.
+///
+/// The first prefix saves a red pen and the DEC line drawing set at row 1
+/// column 5, then moves to row 10 column 10 with the default pen and the ASCII
+/// set. The second prefix fills the first row of the 10 by 3 terminal, thus a
+/// wrap is pending. Thus a sequence that saves the cursor, restores it, or
+/// moves it changes the state after one of the prefixes.
+fn assert_each_sequence_changes_nothing(sequences: &[&str]) {
     type Feed = fn(&str) -> TerminalState;
     let prefixes: [(Feed, &str); 2] = [
         (
@@ -306,6 +293,39 @@ fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
             );
         }
     }
+}
+
+#[test]
+fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
+    // vte gives the markers <, = and > and the bytes 0x20 to 0x2F as
+    // intermediates. Each sequence below is a control function of its own,
+    // which this emulator does not do. A real terminal ignores it.
+    assert_each_sequence_changes_nothing(&[
+        // The kitty keyboard protocol: push, pop, and set the flags.
+        "\x1b[>1u",
+        "\x1b[<u",
+        "\x1b[=5u",
+        "\x1b[=5;2u",
+        // XTSHIFTESCAPE and the modifyOtherKeys form of XTMODKEYS.
+        "\x1b[>1s",
+        "\x1b[>4;2m",
+        // DECSMBV and DECCARA.
+        "\x1b[2 u",
+        "\x1b[1;5;10;10;1$r",
+    ]);
+}
+
+#[test]
+fn an_esc_with_an_intermediate_is_not_the_control_function_of_its_final_byte() {
+    // vte gives the bytes 0x20 to 0x2F after ESC as intermediates. The final
+    // bytes 8, 7 and E are DECRC, DECSC and NEL only with no intermediate.
+    assert_each_sequence_changes_nothing(&[
+        // DECALN, which this emulator does not do.
+        "\x1b#8",
+        // The Swedish set, and the Norwegian and Danish set, in G0. This
+        // emulator shows each of them as ASCII.
+        "\x1b(7", "\x1b(E",
+    ]);
 }
 
 #[test]
