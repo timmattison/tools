@@ -30,14 +30,14 @@ pub(crate) fn play_order(project: &EditProject) -> Vec<&Clip> {
     ordered
 }
 
-/// The padded size of the terminal of `project`, when its clips do not all
-/// have one terminal size: the largest width and the largest height of the
-/// sources of its clips. The answer is `None` when every clip has one size,
-/// or when the project has no clip.
+/// The padded size of the terminal of `project`, when the clips of its play
+/// order do not all have one terminal size: the largest width and the largest
+/// height of the sources of those clips, as in rule 5 of `splice`. The answer
+/// is `None` when every such clip has one size, or when no clip is on a track.
 pub(crate) fn mixed_padded_size(project: &EditProject) -> Option<TerminalSize> {
-    let size = largest_size(&project.clips)?;
-    project
-        .clips
+    let order = play_order(project);
+    let size = largest_size(order.iter().copied())?;
+    order
         .iter()
         .any(|clip| (clip.source.width, clip.source.height) != (size.width, size.height))
         .then_some(size)
