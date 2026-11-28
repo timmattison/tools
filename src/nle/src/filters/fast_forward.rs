@@ -9,7 +9,8 @@
 //! The summary drops the middle lines and each terminal change that they hold,
 //! for example a color, a cursor movement, or a screen clear. It keeps the
 //! last change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped
-//! lines, as a scroll region sequence after the marker. Thus the scroll region
+//! lines, as a scroll region sequence after the marker. A DECSTBM that the
+//! terminal ignores is no change. Thus the scroll region
 //! after the span is the scroll region of the full render, and a clip after a
 //! hard cut scrolls in its own rows. That sequence moves the cursor home. The
 //! summary writes it bare when the dropped lines move the cursor home and do
@@ -123,7 +124,7 @@ pub enum Mode {
     ///
     /// The summary keeps the last change of the scroll region (DECSTBM, DECSTR,
     /// or RIS) of the dropped lines, as a scroll region sequence after the
-    /// marker. Thus the scroll region after the span is that of the full
+    /// marker. A DECSTBM that the terminal ignores is no change. Thus the scroll region after the span is that of the full
     /// render, and a clip after a hard cut scrolls in its own rows. The
     /// sequence moves the cursor home only when the dropped lines move the
     /// cursor home and do not restore an earlier cursor after that. Else it
@@ -203,7 +204,7 @@ fn fast_forward(
             if context.screen_rewritten {
                 return Err(SUMMARY_AFTER_SCREEN_FILTER.to_string());
             }
-            summarize(span, head, tail)
+            summarize(span, head, tail, context.size.height)
         }
     })
 }
@@ -268,7 +269,8 @@ struct Pieces {
 /// the cursor, as in xterm.
 enum Effect {
     /// DECSTBM (`CSI Pt ; Pb r`) sets the region to the sequence that it
-    /// holds, and moves the cursor home.
+    /// holds, and moves the cursor home. A DECSTBM that the terminal ignores
+    /// is no `Effect`.
     SetRegion(String),
     /// DECSTR (`CSI ! p`) resets the region and puts the saved cursor at
     /// home. It does not move the cursor.
@@ -284,8 +286,9 @@ enum Effect {
 
 /// The effect of the sequence that `step` completes, if any. A private form
 /// such as `CSI ? 7 r` and a form with an intermediate such as `CSI 2 SP r`
-/// are other sequences. `CSI s` and `CSI u` count only with no parameter.
-fn effect_of(step: &Step) -> Option<Effect> {
+/// are other sequences. `CSI s` and `CSI u` count only with no parameter. A
+/// DECSTBM counts only when it applies to a screen of `rows` rows.
+fn effect_of(step: &Step, rows: u16) -> Option<Effect> {
     match step {
         Step::Done(Sequence::Csi {
             params,
@@ -294,7 +297,7 @@ fn effect_of(step: &Step) -> Option<Effect> {
             ..
         }) => match (*final_char, intermediates.as_str()) {
             ('r', "") if !params.starts_with(|c| ('<'..='?').contains(&c)) => {
-                Some(Effect::SetRegion(format!("\x1b[{params}r")))
+                decstbm_applies(params, rows).then(|| Effect::SetRegion(format!("\x1b[{params}r")))
             }
             ('p', "!") => Some(Effect::SoftReset),
             ('s', "") if params.is_empty() => Some(Effect::SaveCursor),
@@ -304,16 +307,47 @@ fn effect_of(step: &Step) -> Option<Effect> {
         Step::Done(Sequence::Escape('c')) => Some(Effect::FullReset),
         Step::Done(Sequence::Escape('7')) => Some(Effect::SaveCursor),
         Step::Done(Sequence::Escape('8')) => Some(Effect::RestoreCursor),
-        Step::EscapeBreak(inner) => effect_of(inner),
+        Step::EscapeBreak(inner) => effect_of(inner, rows),
         _ => None,
     }
+}
+
+/// Whether a DECSTBM with the parameter text `params` applies to a screen of
+/// `rows` rows. The rule is that of `termstate` and of CASE_DECSTBM in xterm:
+/// the top is the first parameter, where a missing parameter or 0 is 1. The
+/// bottom is the second parameter, where a missing parameter or 0 is `rows`,
+/// and a larger number is `rows`. The terminal ignores the sequence unless the
+/// top is above the bottom.
+///
+/// Each parameter reads only up to its first `:`, as `termstate` does. A
+/// number that is too large saturates.
+fn decstbm_applies(params: &str, rows: u16) -> bool {
+    let mut numbers = params.split(';').map(|parameter| {
+        parameter
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter_map(|c| c.to_digit(10))
+            .fold(0_u16, |number, digit| {
+                number
+                    .saturating_mul(10)
+                    .saturating_add(u16::try_from(digit).unwrap_or(u16::MAX))
+            })
+    });
+    let top = numbers.next().unwrap_or(0).max(1);
+    let bottom = match numbers.next().unwrap_or(0) {
+        0 => rows,
+        number => number.min(rows),
+    };
+    top < bottom
 }
 
 /// The text that a summary writes after its marker for the dropped `texts`,
 /// read as one stream, or `None` when the stream changes no scroll region.
 ///
-/// The text holds the last change of the scroll region: a DECSTBM as it
-/// stands, or `RESET_SCROLL_REGION` for a DECSTR or a RIS. That sequence
+/// The text holds the last change of the scroll region: a DECSTBM that
+/// applies to a screen of `rows` rows, as it stands, or `RESET_SCROLL_REGION` for a DECSTR or a RIS. That sequence
 /// moves the cursor home. The text is the bare sequence when the stream
 /// leaves the cursor at home. Else the sequence sits between DECSC and DECRC,
 /// so the cursor stays below the marker. The progress bar of apt and dpkg
@@ -327,13 +361,13 @@ fn effect_of(step: &Step) -> Option<Effect> {
 /// the marker stands for them: the text after a move home goes on from the
 /// top of the screen. One scanner reads all the texts, so a sequence that
 /// starts in one text and ends in a later one is found.
-fn kept_scroll_region<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+fn kept_scroll_region<'a>(texts: impl IntoIterator<Item = &'a str>, rows: u16) -> Option<String> {
     let mut scanner = Scanner::new();
     let mut last = None;
     let mut cursor_home = false;
     let mut saved_home = false;
     for c in texts.into_iter().flat_map(str::chars) {
-        match effect_of(&scanner.feed(c)) {
+        match effect_of(&scanner.feed(c), rows) {
             Some(Effect::SetRegion(sequence)) => {
                 last = Some(sequence);
                 cursor_home = true;
@@ -395,13 +429,14 @@ fn count_lines(events: &[Event]) -> usize {
 /// first. Each later event moves back by the time between the first and the
 /// last such event, and the length of the span shrinks by the same time. The
 /// summary drops each terminal change that a dropped line holds, except the
-/// last change of the scroll region (DECSTBM, DECSTR, or RIS). It keeps that
+/// last change of the scroll region (DECSTBM, DECSTR, or RIS), where a DECSTBM
+/// that the terminal ignores is no change. It keeps that
 /// change as its own output event at the time of the marker, directly after
 /// the marker and before the tail text. Thus the scroll region after the span
 /// is that of the full render, and a clip after a hard cut scrolls in its own
 /// rows. `kept_scroll_region` gives that event, and tells when it moves the
-/// cursor home.
-fn summarize(span: Span, head: usize, tail: usize) -> Span {
+/// cursor home. `rows` is the height of the terminal that the events draw on.
+fn summarize(span: Span, head: usize, tail: usize, rows: u16) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
         return span;
@@ -438,8 +473,10 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
     ) else {
         return span;
     };
-    let mut region =
-        kept_scroll_region(pieces.iter().flatten().map(|piece| piece.dropped.as_str()));
+    let mut region = kept_scroll_region(
+        pieces.iter().flatten().map(|piece| piece.dropped.as_str()),
+        rows,
+    );
     let start = span.events.get(first).map_or(0.0, |e| e.time);
     let end = span.events.get(last).map_or(start, |e| e.time);
     let shift = end - start;

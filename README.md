@@ -3550,8 +3550,10 @@ buttons:
   place of the lines between them. The time of the dropped lines goes away. A
   summary also drops each terminal change that the dropped lines hold, for
   example a color or a cursor movement. It keeps the last change of the scroll
-  region of the dropped lines, so the scroll region after the span is the same
-  as in the full render and a clip after a hard cut scrolls in its own rows.
+  region of the dropped lines. A scroll region change that the terminal
+  ignores, because its top is not above its bottom, is no change. So the
+  scroll region after the span is the same as in the full render and a clip
+  after a hard cut scrolls in its own rows.
   That change moves the cursor home only when the dropped lines move the
   cursor home and do not restore an earlier cursor after that, as in a hard
   cut. Else, for example after the progress bar of apt, which saves and
