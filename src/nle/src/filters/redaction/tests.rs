@@ -946,6 +946,7 @@ fn a_mark_of_an_earlier_filter_keeps_its_time_through_a_redaction() {
             out(7.0, "\r\nhunter2\r\n"),
         ],
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters = vec![idle_compression::applied(

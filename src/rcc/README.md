@@ -29,6 +29,18 @@ rcc --release
 - **Build execution** - runs the appropriate `cross build` command
 - **Multi-target support** - handles projects with multiple targets
 
+## How it makes cross-compilation easier
+
+**Before rcc:**
+1. Install cross manually
+2. Figure out the correct target triple (e.g., `aarch64-unknown-linux-gnu` vs `aarch64-unknown-linux-musl`)
+3. Create Cross.toml with the right Docker image
+4. Remember the exact cross build command syntax
+
+**With rcc:**
+1. Run `rcc --uname "$(ssh remote-host uname -a)"` 
+2. rcc automatically detects the target, creates Cross.toml, and runs the build
+
 ## How It Works
 
 ### 1. Target Detection

@@ -28,6 +28,7 @@ fn recording(duration: f64, times: &[f64]) -> Arc<Recording> {
             })
             .collect(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     })
 }
 

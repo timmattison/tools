@@ -115,6 +115,7 @@ fn a_render_moves_the_duration_by_the_change_of_the_last_key() {
         env: BTreeMap::new(),
         events: vec![key(1.0, "a"), key(2.0, "b"), out(5.0, "x")],
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project
@@ -419,6 +420,7 @@ fn a_mark_that_idle_compression_puts_inside_the_region_moves_with_the_keys() {
             out(7.5, "b"),
         ],
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     let compression =
@@ -486,6 +488,7 @@ fn a_mark_at_the_time_of_a_key_moves_with_that_key() {
         env: BTreeMap::new(),
         events: vec![key(0.0, "a"), key(0.125, "b")],
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters = vec![

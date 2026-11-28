@@ -55,6 +55,7 @@ pub(super) fn fixture() -> LoadedRecording {
                 })
                 .collect(),
             chapters: Vec::new(),
+            annotations: Vec::new(),
         },
         metadata: RecordingMetadata {
             file_path: FIXTURE_PATH.into(),
@@ -660,11 +661,13 @@ impl Window {
     /// the idle panel, then the Find, Pattern, Replace with, Replacement text,
     /// and Events fields of the redaction panel, then the Start and End fields
     /// of the color scheme panel, then the time, the label, and the search
-    /// fields of the chapter panel, then the playhead control of the timeline.
-    /// The properties panel mounts before the timeline, so the playhead is the
-    /// last one. An export bar that shows no video settings has no `input`
-    /// listener.
-    fn open_inputs(&self) -> [ElementId; 23] {
+    /// fields of the chapter panel, then the Start, Duration, Text, Position,
+    /// Background, Text color, Font scale, Corner radius, and Transition fields
+    /// of the annotation panel, and its Fade time, Row, and Column fields, then
+    /// the playhead control of the timeline. The properties panel mounts before
+    /// the timeline, so the playhead is the last one. An export bar that shows
+    /// no video settings has no `input` listener.
+    fn open_inputs(&self) -> [ElementId; 35] {
         self.listeners
             .get("input")
             .cloned()
@@ -704,15 +707,43 @@ impl Window {
     /// The Start and End fields of the color scheme panel, in this order. They
     /// come after the five fields of the redaction panel.
     fn color_fields(&self) -> [ElementId; 2] {
-        let [.., start, end, _, _, _, _] = self.open_inputs();
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, start, end, ..] =
+            self.open_inputs();
         [start, end]
     }
 
     /// The time, the label, and the search fields of the chapter panel, in
     /// this order.
     fn chapter_fields(&self) -> [ElementId; 3] {
-        let [.., time, label, search, _] = self.open_inputs();
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, time, label, search, ..] =
+            self.open_inputs();
         [time, label, search]
+    }
+
+    /// The text fields and the text area of the annotation panel, in creation
+    /// order: the Start, Duration, Text, Font scale, and Corner radius fields,
+    /// then the Fade time, Row, and Column fields. The color wells and the
+    /// Position and Transition menus are not in this list.
+    fn annotation_fields(&self) -> [ElementId; 8] {
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column, _] =
+            self.open_inputs();
+        [
+            start,
+            duration,
+            text,
+            font_scale,
+            corner_radius,
+            fade,
+            row,
+            column,
+        ]
+    }
+
+    /// The Background and the Text color wells of the annotation panel.
+    fn annotation_color_wells(&self) -> [ElementId; 2] {
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, background, foreground, ..] =
+            self.open_inputs();
+        [background, foreground]
     }
 
     /// The playhead control of the timeline.
@@ -743,12 +774,13 @@ impl Window {
     /// panel, Skip to End, Accelerate, and Summarize of the fast-forward panel,
     /// Compress Idle Time of the idle panel, Apply Redaction of the redaction
     /// panel, Apply Color Scheme of the color scheme panel, Add Chapter of the
-    /// chapter panel, the Zoom out, Zoom in, and Fit buttons of the timeline,
-    /// then Play and Stop of the preview toolbar. The properties panel mounts
-    /// before the timeline, and the timeline before the preview toolbar, as for
-    /// the input listeners. A recording with chapters adds the buttons of its
-    /// rows, thus this list is for a recording with no chapter.
-    fn load_buttons(&self) -> [ElementId; 13] {
+    /// chapter panel, Add Annotation and the two presets of the annotation
+    /// panel, the Zoom out, Zoom in, and Fit buttons of the timeline, then Play
+    /// and Stop of the preview toolbar. The properties panel mounts before the
+    /// timeline, and the timeline before the preview toolbar, as for the input
+    /// listeners. A recording with chapters adds the buttons of its rows, thus
+    /// this list is for a recording with no chapter.
+    fn load_buttons(&self) -> [ElementId; 16] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -808,7 +840,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [apply, skip, accelerate, summarize, compress, redact, apply_color, _, _, zoom_in, _, play, stop] =
+        let [apply, skip, accelerate, summarize, compress, redact, apply_color, _, _, _, _, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
@@ -1292,6 +1324,14 @@ fn properties_of_an_open_document_show_the_chapter_panel() {
     assert!(page.contains("class=\"chapters-panel\""), "{page}");
     assert!(page.contains(">Chapters<"), "{page}");
     assert!(page.contains("No chapters yet"), "{page}");
+}
+
+#[test]
+fn properties_of_an_open_document_show_the_annotation_panel() {
+    let page = render_panels(fixture());
+    assert!(page.contains("class=\"annotations-panel\""), "{page}");
+    assert!(page.contains(">Annotations<"), "{page}");
+    assert!(page.contains("No annotations yet"), "{page}");
 }
 
 #[test]
@@ -2379,9 +2419,9 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
     ] {
         assert!(page.contains(text), "{text} missing in {page}");
     }
-    // The two line counts of the fast-forward panel, and the idle threshold of
-    // the idle panel.
-    assert_eq!(page.matches("value=\"3\"").count(), 3, "{page}");
+    // The two line counts of the fast-forward panel, the idle threshold of the
+    // idle panel, and the Duration field of the annotation panel.
+    assert_eq!(page.matches("value=\"3\"").count(), 4, "{page}");
     // The speed panel, the fast-forward panel, and the color scheme panel.
     assert_eq!(page.matches("Start (s)").count(), 3, "{page}");
     assert_eq!(page.matches("End (s)").count(), 3, "{page}");
@@ -3734,15 +3774,18 @@ impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
     /// four fields of the idle panel, the Pattern and Replacement text fields
-    /// of the redaction panel, and the Start and End fields of the color scheme
-    /// panel. The two text fields of the export bar show only for a video
-    /// kind, thus `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 16] {
+    /// of the redaction panel, the Start and End fields of the color scheme
+    /// panel, and the text fields and the text area of the annotation panel.
+    /// The two text fields of the export bar show only for a video kind, thus
+    /// `video_fields` gives them.
+    fn text_fields(&self) -> [ElementId; 24] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [threshold, compress_to, top, bottom] = self.idle_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
+        let [a_start, a_duration, a_text, font_scale, corner_radius, fade, row, column] =
+            self.annotation_fields();
         [
             start,
             end,
@@ -3760,19 +3803,30 @@ impl Window {
             replacement,
             color_start,
             color_end,
+            a_start,
+            a_duration,
+            a_text,
+            font_scale,
+            corner_radius,
+            fade,
+            row,
+            column,
         ]
     }
 
     /// Elements that have the focus in turn and are not text fields: the
-    /// Apply Speed button, the Find menu, the playhead control, and the theme
-    /// menu.
-    fn other_controls(&self) -> [ElementId; 4] {
+    /// Apply Speed button, the Find menu, the playhead control, the theme
+    /// menu, and the Background and Text color wells of the annotation panel.
+    fn other_controls(&self) -> [ElementId; 6] {
         let [find, ..] = self.redaction_fields();
+        let [background, foreground] = self.annotation_color_wells();
         [
             self.apply_button(),
             find,
             self.playhead_control(),
             self.theme_menu(),
+            background,
+            foreground,
         ]
     }
 }

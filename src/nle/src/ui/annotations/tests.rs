@@ -1,0 +1,512 @@
+//! Tests of the annotation form and of the annotation panel.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Once};
+
+use dioxus::prelude::*;
+use dioxus_core::{ElementId, Mutation};
+
+use super::{rows_of, AnnotationsPanel, Document, Form, PositionChoice, TransitionChoice};
+use crate::annotation::{
+    AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationTransition,
+    HexColor,
+};
+use crate::editor::Edit;
+use crate::pipeline::FilterRegistry;
+use crate::types::Seconds;
+use crate::ui::tests::fixture;
+
+/// The start of the message of an annotation action that failed.
+const FAILED: &str = "Failed to change the annotations";
+
+fn seconds(value: f64) -> Seconds {
+    Seconds::new(value).expect("a time")
+}
+
+/// A form with good fields: the default look, a start, and a text.
+fn filled() -> Form {
+    Form {
+        start: "1:05".into(),
+        text: "  Hello\nthere  ".into(),
+        ..Form::default()
+    }
+}
+
+/// The message that `read` gives for `form`.
+fn error_of(form: &Form) -> String {
+    form.read().expect_err("a form that is refused")
+}
+
+#[test]
+fn the_default_form_has_the_callout_look_a_duration_of_3_and_no_text() {
+    let form = Form::default();
+    assert_eq!(form.start, "");
+    assert_eq!(form.duration, "3");
+    assert_eq!(form.text, "");
+    assert_eq!(form.position, PositionChoice::Overlay);
+    assert_eq!((form.row.as_str(), form.column.as_str()), ("1", "2"));
+    assert_eq!(form.background, "#ffd75f");
+    assert_eq!(form.foreground, "#1e1e1e");
+    assert_eq!(form.font_scale, "1");
+    assert_eq!(form.corner_radius, "0.5");
+    assert_eq!(form.transition, TransitionChoice::Fade);
+    assert_eq!(form.fade, "0.25");
+    assert_eq!(form.target, None);
+}
+
+#[test]
+fn read_gives_the_start_the_duration_and_the_content() {
+    let (start, duration, content) = filled().read().expect("good fields");
+    assert_eq!(start.get(), 65.0);
+    assert_eq!(duration.get(), 3.0);
+    assert_eq!(
+        content,
+        AnnotationPreset::CalloutBox.content("Hello\nthere".into())
+    );
+}
+
+#[test]
+fn read_gives_the_message_of_each_bad_field() {
+    let bad = |change: fn(&mut Form)| {
+        let mut form = filled();
+        change(&mut form);
+        error_of(&form)
+    };
+    assert_eq!(
+        bad(|f| f.duration = "0".into()),
+        "the duration is not above 0"
+    );
+    assert_eq!(
+        bad(|f| f.row = "x".into()),
+        "the row \"x\" is not a whole number from 0 to 65535"
+    );
+    assert_eq!(
+        bad(|f| f.column = "70000".into()),
+        "the column \"70000\" is not a whole number from 0 to 65535"
+    );
+    assert_eq!(
+        bad(|f| f.background = "red".into()),
+        "the color \"red\" is not #rrggbb"
+    );
+    assert_eq!(
+        bad(|f| f.font_scale = "big".into()),
+        "the font scale \"big\" is not a number"
+    );
+    assert_eq!(
+        bad(|f| f.corner_radius = "".into()),
+        "the corner radius \"\" is not a number"
+    );
+    assert_eq!(
+        bad(|f| f.fade = "soon".into()),
+        "the fade time \"soon\" is not a number"
+    );
+    assert_eq!(
+        bad(|f| f.font_scale = "9".into()),
+        "the font scale 9 is not from 0.25 to 4"
+    );
+    assert_eq!(bad(|f| f.text = "  \n ".into()), "the text is empty");
+}
+
+#[test]
+fn read_ignores_the_row_of_a_band_and_the_fade_of_an_instant_annotation() {
+    let mut form = filled();
+    form.position = PositionChoice::Below;
+    form.row = "x".into();
+    form.transition = TransitionChoice::Instant;
+    form.fade = "soon".into();
+    let (_, _, content) = form.read().expect("good fields");
+    assert_eq!(content.position, AnnotationPosition::Below);
+    assert_eq!(content.transition, AnnotationTransition::Instant);
+}
+
+#[test]
+fn a_preset_sets_its_look_and_keeps_the_start_the_duration_and_the_text() {
+    let mut form = filled();
+    form.duration = "7".into();
+    let marker = AnnotationMarker {
+        id: AnnotationId(4),
+        start: seconds(1.0),
+        duration: seconds(1.0),
+        content: AnnotationPreset::CalloutBox.content("x".into()),
+    };
+    form.target = Some(marker.clone());
+    form.apply_preset(AnnotationPreset::SubtitleBar);
+    assert_eq!(form.position, PositionChoice::Below);
+    assert_eq!(form.background, "#000000");
+    assert_eq!(form.foreground, "#ffffff");
+    assert_eq!(form.font_scale, "1.25");
+    assert_eq!(form.corner_radius, "0");
+    assert_eq!(form.transition, TransitionChoice::Fade);
+    assert_eq!(form.fade, "0.25");
+    // A band has no row and no column, so those fields keep their text.
+    assert_eq!((form.row.as_str(), form.column.as_str()), ("1", "2"));
+    assert_eq!(form.start, "1:05");
+    assert_eq!(form.duration, "7");
+    assert_eq!(form.text, "  Hello\nthere  ");
+    assert_eq!(form.target, Some(marker));
+}
+
+#[test]
+fn a_marker_goes_into_the_form_and_comes_back_out() {
+    let mut content = AnnotationPreset::SubtitleBar.content("Line\nTwo".into());
+    content.style.background = HexColor::from_rgb(1, 2, 3);
+    content.transition = AnnotationTransition::Instant;
+    let marker = AnnotationMarker {
+        id: AnnotationId(2),
+        start: seconds(83.5),
+        duration: seconds(2.5),
+        content,
+    };
+    let form = Form::from_marker(&marker);
+    assert_eq!(form.target, Some(marker.clone()));
+    let (start, duration, content) = form.read().expect("a form of a marker");
+    assert_eq!(start, marker.start);
+    assert_eq!(duration, marker.duration);
+    assert_eq!(content, marker.content);
+}
+
+#[test]
+fn a_form_whose_target_the_project_does_not_hold_exactly_is_the_default_form() {
+    let marker = AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(1.0),
+        duration: seconds(2.0),
+        content: AnnotationPreset::CalloutBox.content("A".into()),
+    };
+    let form = Form::from_marker(&marker);
+    assert_eq!(form.for_annotations(std::slice::from_ref(&marker)), form);
+    assert_eq!(form.for_annotations(&[]), Form::default());
+    let mut changed = marker;
+    changed.content.text = "B".into();
+    assert_eq!(form.for_annotations(&[changed]), Form::default());
+    // A form with no target stays as it is.
+    assert_eq!(filled().for_annotations(&[]), filled());
+}
+
+type Outcomes = Rc<RefCell<Vec<Result<(), String>>>>;
+type Markers = Rc<RefCell<Vec<AnnotationMarker>>>;
+type Loaded = Rc<RefCell<Option<Signal<Option<Document>>>>>;
+
+/// Where the test root reports to.
+#[derive(Clone)]
+struct Setup {
+    /// The results that the panel sent to `on_result`.
+    outcomes: Outcomes,
+    /// The annotations of the project in the editor, as of the newest render.
+    annotations: Markers,
+    /// The document signal of the root, which a test changes from outside.
+    loaded: Loaded,
+}
+
+/// A root that holds a document with no annotation and shows the panel.
+fn root() -> Element {
+    let setup = use_context::<Setup>();
+    let loaded = use_signal(|| {
+        Some(Document::open(fixture(), Arc::new(FilterRegistry::new())).expect("a document"))
+    });
+    *setup.loaded.borrow_mut() = Some(loaded);
+    *setup.annotations.borrow_mut() = loaded
+        .read()
+        .as_ref()
+        .map(|open| open.editor.project().annotations.clone())
+        .unwrap_or_default();
+    let outcomes = setup.outcomes;
+    rsx! {
+        AnnotationsPanel {
+            loaded,
+            on_result: move |result| outcomes.borrow_mut().push(result),
+        }
+    }
+}
+
+/// The input listeners of the panel in creation order: Start, Duration, Text,
+/// Position, Background, Text color, Font scale, Corner radius, Transition,
+/// Fade time, Row, and Column. The fields that a condition shows come last, so
+/// this order is not the page order.
+const START: usize = 0;
+const DURATION: usize = 1;
+const TEXT: usize = 2;
+const INPUT_COUNT: usize = 12;
+
+/// A rendered panel that a test drives.
+struct Panel {
+    dom: VirtualDom,
+    /// The id of each click listener, in creation order.
+    clicks: Vec<ElementId>,
+    /// The id of each input listener, in creation order.
+    inputs: Vec<ElementId>,
+    /// The click listeners that the newest render created.
+    newest_clicks: Vec<ElementId>,
+    outcomes: Outcomes,
+    annotations: Markers,
+    loaded: Loaded,
+}
+
+impl Panel {
+    fn open() -> Self {
+        static CONVERTER: Once = Once::new();
+        CONVERTER.call_once(|| {
+            dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+        });
+        let outcomes = Outcomes::default();
+        let annotations = Markers::default();
+        let loaded = Loaded::default();
+        let setup = Setup {
+            outcomes: Rc::clone(&outcomes),
+            annotations: Rc::clone(&annotations),
+            loaded: Rc::clone(&loaded),
+        };
+        let mut dom = VirtualDom::new(root).with_root_context(setup);
+        let edits = dom.rebuild_to_vec().edits;
+        let mut panel = Self {
+            dom,
+            clicks: Vec::new(),
+            inputs: Vec::new(),
+            newest_clicks: Vec::new(),
+            outcomes,
+            annotations,
+            loaded,
+        };
+        panel.note_listeners(&edits);
+        panel
+    }
+
+    /// Keeps the id of each new listener in `edits`.
+    fn note_listeners(&mut self, edits: &[Mutation]) {
+        let mut created_clicks = Vec::new();
+        for edit in edits {
+            if let Mutation::NewEventListener { name, id } = edit {
+                match name.as_str() {
+                    "click" => created_clicks.push(*id),
+                    "input" => self.inputs.push(*id),
+                    _ => {}
+                }
+            }
+        }
+        self.clicks.extend(&created_clicks);
+        self.newest_clicks = created_clicks;
+    }
+
+    fn render(&mut self) {
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note_listeners(&edits);
+    }
+
+    fn click(&mut self, id: ElementId) {
+        let data = Rc::new(PlatformEventData::new(Box::<SerializedMouseData>::default()));
+        let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
+        self.dom.runtime().handle_event("click", event, id);
+        self.render();
+    }
+
+    fn type_into(&mut self, id: ElementId, text: &str) {
+        let form = dioxus::html::SerializedFormData::new(text.to_owned(), Vec::new());
+        let data = Rc::new(PlatformEventData::new(Box::new(form)));
+        let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
+        self.dom.runtime().handle_event("input", event, id);
+        self.render();
+    }
+
+    /// The input at `index` of the creation order.
+    fn field(&self, index: usize) -> ElementId {
+        assert_eq!(self.inputs.len(), INPUT_COUNT, "{:?}", self.inputs);
+        self.inputs[index]
+    }
+
+    /// The Add Annotation button, which is also the Save Annotation button.
+    /// Its listener is a static part of the panel, thus it is the first click
+    /// listener. The preset buttons come from a loop, thus they come after it.
+    fn add_button(&self) -> ElementId {
+        self.clicks[0]
+    }
+
+    /// The button of the preset at `index` of `AnnotationPreset::ALL`.
+    fn preset_button(&self, index: usize) -> ElementId {
+        self.clicks[1 + index]
+    }
+
+    /// Types a start, a duration, and a text, and clicks Add Annotation.
+    fn add(&mut self, start: &str, duration: &str, text: &str) {
+        self.type_into(self.field(START), start);
+        self.type_into(self.field(DURATION), duration);
+        self.type_into(self.field(TEXT), text);
+        self.click(self.add_button());
+    }
+
+    /// Undoes the newest edit of the editor, as the Undo button of the menu
+    /// bar does, and renders the panel again.
+    fn undo(&mut self) {
+        let mut loaded = self.loaded.borrow().expect("the root keeps its document");
+        let undone = self.dom.in_runtime(|| {
+            loaded
+                .write()
+                .as_mut()
+                .is_some_and(|open| open.editor.undo())
+        });
+        assert!(undone, "the editor has an edit to undo");
+        self.render();
+    }
+
+    /// Applies `edit` to the editor, as a project file or another panel can,
+    /// and renders the panel again.
+    fn apply(&mut self, edit: Edit) {
+        let mut loaded = self.loaded.borrow().expect("the root keeps its document");
+        let applied = self
+            .dom
+            .in_runtime(|| loaded.write().as_mut().map(|open| open.editor.apply(edit)));
+        assert!(
+            matches!(applied, Some(Ok(()))),
+            "the editor applies the edit: {applied:?}"
+        );
+        self.render();
+    }
+
+    fn html(&self) -> String {
+        dioxus_ssr::render(&self.dom)
+    }
+
+    fn outcomes(&self) -> Vec<Result<(), String>> {
+        self.outcomes.borrow().clone()
+    }
+
+    /// The id and the text of each annotation of the project in the editor.
+    fn texts(&self) -> Vec<(AnnotationId, String)> {
+        self.annotations
+            .borrow()
+            .iter()
+            .map(|marker| (marker.id, marker.content.text.clone()))
+            .collect()
+    }
+}
+
+#[test]
+fn the_panel_adds_edits_and_removes_an_annotation() {
+    let mut panel = Panel::open();
+    assert!(panel.html().contains("No annotations yet"));
+    panel.add("1:05", "2.5", "Hello");
+    assert_eq!(panel.texts(), vec![(AnnotationId(1), "Hello".into())]);
+    {
+        let marker = &panel.annotations.borrow()[0];
+        assert_eq!(marker.start.get(), 65.0);
+        assert_eq!(marker.duration.get(), 2.5);
+    }
+    let page = panel.html();
+    assert!(!page.contains("No annotations yet"), "{page}");
+    assert!(page.contains("1:05.0"), "{page}");
+    assert!(page.contains("row 1, column 2"), "{page}");
+    assert_eq!(panel.outcomes(), vec![Ok(())]);
+
+    // The row has the buttons Edit and Remove, in this order.
+    assert_eq!(panel.newest_clicks.len(), 2, "{:?}", panel.newest_clicks);
+    let (edit, remove) = (panel.newest_clicks[0], panel.newest_clicks[1]);
+    panel.click(edit);
+    let page = panel.html();
+    assert!(page.contains("Save Annotation"), "{page}");
+    assert!(page.contains("Cancel"), "{page}");
+    panel.type_into(panel.field(TEXT), "Changed");
+    panel.click(panel.add_button());
+    assert_eq!(panel.texts(), vec![(AnnotationId(1), "Changed".into())]);
+    let page = panel.html();
+    assert!(page.contains("Add Annotation"), "{page}");
+    assert!(!page.contains("Cancel"), "{page}");
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
+
+    panel.click(remove);
+    assert_eq!(panel.texts(), vec![]);
+    assert!(panel.html().contains("No annotations yet"));
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(()), Ok(())]);
+}
+
+#[test]
+fn an_empty_text_adds_nothing_and_sends_the_message_of_the_model() {
+    let mut panel = Panel::open();
+    panel.type_into(panel.field(START), "1");
+    panel.click(panel.add_button());
+    assert_eq!(panel.texts(), vec![]);
+    assert_eq!(
+        panel.outcomes(),
+        vec![Err(format!("{FAILED}: the text is empty"))]
+    );
+}
+
+#[test]
+fn a_preset_button_changes_the_form_and_no_project_and_sends_nothing() {
+    let mut panel = Panel::open();
+    let page = panel.html();
+    assert!(page.contains("Callout box"), "{page}");
+    assert!(page.contains("Subtitle bar"), "{page}");
+    assert!(page.contains("value=\"#ffd75f\""), "{page}");
+    // The subtitle bar is the second preset.
+    panel.click(panel.preset_button(1));
+    let page = panel.html();
+    assert!(page.contains("value=\"#000000\""), "{page}");
+    assert!(!page.contains("value=\"#ffd75f\""), "{page}");
+    assert_eq!(panel.texts(), vec![]);
+    assert_eq!(panel.outcomes(), vec![]);
+}
+
+#[test]
+fn a_remove_of_the_annotation_in_edit_ends_the_edit_also_after_an_undo() {
+    let mut panel = Panel::open();
+    panel.add("1", "2", "Hello");
+    let (edit, remove) = (panel.newest_clicks[0], panel.newest_clicks[1]);
+    panel.click(edit);
+    assert!(panel.html().contains("Save Annotation"));
+    panel.click(remove);
+    assert_eq!(panel.texts(), vec![]);
+
+    // The undo gives back the exact marker, but not the edit of it.
+    panel.undo();
+    assert_eq!(panel.texts(), vec![(AnnotationId(1), "Hello".into())]);
+    let page = panel.html();
+    assert!(page.contains("Add Annotation"), "{page}");
+    assert!(!page.contains("Save Annotation"), "{page}");
+    assert!(!page.contains("Cancel"), "{page}");
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
+}
+
+#[test]
+fn the_note_after_the_end_marks_each_annotation_that_starts_at_the_end_or_later() {
+    let mut document =
+        Document::open(fixture(), Arc::new(FilterRegistry::new())).expect("a document");
+    let end = document.editor.project().duration();
+    // The render drops an annotation whose start is at the end or later.
+    for (id, start) in [(1, end - 1.0), (2, end), (3, end + 1.0)] {
+        let annotation = AnnotationMarker {
+            id: AnnotationId(id),
+            start: seconds(start),
+            duration: seconds(2.0),
+            content: AnnotationPreset::CalloutBox.content("A".into()),
+        };
+        document
+            .editor
+            .apply(Edit::AddAnnotation { annotation })
+            .expect("an annotation");
+    }
+    let late: Vec<bool> = rows_of(Some(&document))
+        .iter()
+        .map(|row| row.late)
+        .collect();
+    assert_eq!(late, vec![false, true, true]);
+}
+
+#[test]
+fn the_list_shows_the_first_line_of_the_text_that_is_not_blank() {
+    let mut panel = Panel::open();
+    // The form trims the text, but a recording or a project file can hold a
+    // text that starts with a blank line.
+    let annotation = AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(1.0),
+        duration: seconds(2.0),
+        content: AnnotationPreset::CalloutBox.content("\n  \n  Build  \nmore".into()),
+    };
+    panel.apply(Edit::AddAnnotation { annotation });
+    let page = panel.html();
+    assert!(
+        page.contains(r#"<span class="annotation-text">Build</span>"#),
+        "{page}"
+    );
+}

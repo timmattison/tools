@@ -116,6 +116,36 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             border-radius: 3px;
             font-family: inherit;
         }
+        {%- if annotations %}
+        #terminal {
+            position: relative;
+        }
+        .annotation-band {
+            display: grid;
+            justify-items: center;
+            margin: 8px 0;
+            pointer-events: none;
+        }
+        .annotation-band > .annotation {
+            grid-area: 1 / 1;
+        }
+        .annotation-overlay {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            z-index: 5;
+        }
+        .annotation-overlay > .annotation {
+            position: absolute;
+        }
+        .annotation {
+            padding: 0.2em 0.6em;
+            line-height: 1.3;
+            white-space: pre-wrap;
+            visibility: hidden;
+            opacity: 0;
+        }
+        {%- endif %}
     </style>
 </head>
 <body>
@@ -164,6 +194,110 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             const rest = Math.floor(seconds % 60);
             return `${minutes}:${rest.toString().padStart(2, '0')}`;
         }
+
+        {%- if annotations %}
+
+        // The opacity of an annotation at a time: 0 outside its time, 1 for an
+        // instant transition, and a ramp at each end for a fade. Each ramp
+        // lasts the fade time, but at most half the duration of the
+        // annotation, thus each annotation reaches full opacity.
+        function annotationOpacity(annotation, time) {
+            const start = annotation.start;
+            const end = start + annotation.duration;
+            if (!(time >= start && time < end)) return 0;
+            const transition = annotation.transition || {};
+            if (transition.kind !== 'fade') return 1;
+            const seconds = Math.min(transition.seconds, annotation.duration / 2);
+            if (!(seconds > 0)) return 1;
+            return Math.min(1, (time - start) / seconds, (end - time) / seconds);
+        }
+
+        // A number inside [low, high]. A value that is not a finite number gives `fallback`.
+        function clampNumber(value, low, high, fallback) {
+            if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+            return Math.min(high, Math.max(low, value));
+        }
+
+        // The annotations over and beside the terminal. An annotation above or
+        // below goes into a band, and an overlay annotation goes over the screen.
+        class AnnotationLayer {
+            constructor(terminal, annotations, duration) {
+                this.terminal = terminal;
+                this.items = [];
+                this.end = 0;
+                const host = document.getElementById('terminal');
+                let bandAbove = null;
+                let bandBelow = null;
+                let overlay = null;
+                const list = Array.isArray(annotations) ? annotations : [];
+                for (const annotation of list) {
+                    if (!(Number.isFinite(annotation.start) && annotation.start >= 0)) continue;
+                    if (!(Number.isFinite(annotation.duration) && annotation.duration > 0)) continue;
+                    if (typeof annotation.text !== 'string') continue;
+                    const style = annotation.style || {};
+                    const position = annotation.position || {};
+                    const element = document.createElement('div');
+                    element.className = 'annotation';
+                    element.textContent = annotation.text;
+                    element.style.backgroundColor = style.background;
+                    element.style.color = style.foreground;
+                    element.style.fontSize = `${terminal.options.fontSize * clampNumber(style.font_scale, 0.25, 4, 1)}px`;
+                    element.style.borderRadius = `${clampNumber(style.corner_radius, 0, 2, 0)}em`;
+                    let isOverlay = false;
+                    if (position.kind === 'above') {
+                        if (!bandAbove) {
+                            bandAbove = document.createElement('div');
+                            bandAbove.className = 'annotation-band';
+                            host.parentNode.insertBefore(bandAbove, host);
+                        }
+                        bandAbove.appendChild(element);
+                    } else if (position.kind === 'below') {
+                        if (!bandBelow) {
+                            bandBelow = document.createElement('div');
+                            bandBelow.className = 'annotation-band';
+                            host.parentNode.insertBefore(bandBelow, host.nextSibling);
+                        }
+                        bandBelow.appendChild(element);
+                    } else {
+                        if (!overlay) {
+                            overlay = document.createElement('div');
+                            overlay.className = 'annotation-overlay';
+                            host.appendChild(overlay);
+                        }
+                        overlay.appendChild(element);
+                        isOverlay = true;
+                    }
+                    this.items.push({ annotation, element, position, isOverlay });
+                    this.end = Math.max(this.end, Math.min(annotation.start + annotation.duration, duration));
+                }
+                this.layout();
+            }
+
+            // Put each overlay annotation at its row and column of the screen.
+            layout() {
+                const terminal = this.terminal;
+                const screen = terminal.element ? terminal.element.querySelector('.xterm-screen') : null;
+                const cellWidth = screen && terminal.cols > 0 ? screen.offsetWidth / terminal.cols : 0;
+                const cellHeight = screen && terminal.rows > 0 ? screen.offsetHeight / terminal.rows : 0;
+                for (const item of this.items) {
+                    if (!item.isOverlay) continue;
+                    const row = clampNumber(item.position.row, 0, Math.max(0, terminal.rows - 1), 0);
+                    const column = clampNumber(item.position.column, 0, Math.max(0, terminal.cols - 1), 0);
+                    item.element.style.left = `${column * cellWidth}px`;
+                    item.element.style.top = `${row * cellHeight}px`;
+                }
+            }
+
+            // Show each annotation at the opacity that it has at `time`.
+            draw(time) {
+                for (const item of this.items) {
+                    const opacity = annotationOpacity(item.annotation, time);
+                    item.element.style.opacity = String(opacity);
+                    item.element.style.visibility = opacity > 0 ? 'visible' : 'hidden';
+                }
+            }
+        }
+        {%- endif %}
 
         class TerminalPlayer {
             constructor(recording) {
@@ -223,6 +357,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.speedSelect = document.getElementById('speed');
                 
                 this.renderChapterMarkers();
+                {%- if annotations %}
+                this.annotationLayer = new AnnotationLayer(this.terminal, recording.annotations, recording.duration);
+                {%- endif %}
                 this.bindEvents();
                 this.updateDisplay();
             }
@@ -255,7 +392,11 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 document.getElementById('step-back').addEventListener('click', () => this.stepBack());
                 document.getElementById('step-forward').addEventListener('click', () => this.stepForward());
                 this.speedSelect.addEventListener('change', (e) => {
+                    const time = this.getCurrentTime();
                     this.playbackSpeed = parseFloat(e.target.value);
+                    if (this.isPlaying) {
+                        this.startClockAt(time);
+                    }
                 });
                 
                 document.addEventListener('keydown', (e) => {
@@ -274,6 +415,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 // Handle window resize
                 window.addEventListener('resize', () => {
                     this.fitAddon.fit();
+                    {%- if annotations %}
+                    this.annotationLayer.layout();
+                    {%- endif %}
                 });
             }
             
@@ -288,14 +432,22 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             play() {
                 this.isPlaying = true;
                 this.playPauseBtn.textContent = '⏸️ Pause';
-                this.startTime = Date.now() - this.pausedAt * 1000;
+                this.startClockAt(this.pausedAt);
                 this.animate();
             }
             
+            // Set startTime so that getCurrentTime() gives `time` now, at the
+            // current playbackSpeed.
+            startClockAt(time) {
+                this.startTime = Date.now() - time * 1000 / this.playbackSpeed;
+            }
+            
             pause() {
+                // Read the time first: with isPlaying false, getCurrentTime()
+                // gives the old pausedAt.
+                this.pausedAt = this.getCurrentTime();
                 this.isPlaying = false;
                 this.playPauseBtn.textContent = '▶️ Play';
-                this.pausedAt = this.getCurrentTime();
             }
             
             restart() {
@@ -372,7 +524,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 
                 this.updateDisplay();
                 
-                if (this.currentEventIndex >= this.events.length) {
+                if (this.currentEventIndex >= this.events.length
+                    {%- if annotations %}
+                    && currentTime >= this.annotationLayer.end
+                    {%- endif %}) {
                     this.pause();
                     return;
                 }
@@ -386,6 +541,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.progressBar.style.width = `${Math.min(100, progress)}%`;
                 
                 this.currentTimeDisplay.textContent = formatTime(currentTime);
+                {%- if annotations %}
+                this.annotationLayer.draw(currentTime);
+                {%- endif %}
             }
         }
         
@@ -457,6 +615,7 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             duration_formatted => duration_formatted,
             events_count => recording.events.len(),
             recording_data => recording_data,
+            annotations => !recording.annotations.is_empty(),
             theme => theme_colors,
         })
         .context("Failed to render the page")
@@ -567,7 +726,7 @@ fn css_hex((red, green, blue): (u8, u8, u8)) -> String {
 #[cfg(test)]
 mod tests {
     use super::render_page;
-    use crate::{Chapter, Event, EventType, Recording};
+    use crate::{AnnotationTransition, Chapter, Event, EventType, Recording};
     use base64::{engine::general_purpose, Engine as _};
     use std::io::Read;
     use std::path::PathBuf;
@@ -603,25 +762,52 @@ function makeElement(tagName) {
         tagName,
         style: {},
         textContent: '',
+        className: '',
         children: [],
+        parentNode: null,
         attributes: {},
         listeners: {},
-        appendChild(child) { this.children.push(child); },
+        get nextSibling() {
+            if (!this.parentNode) { return null; }
+            const siblings = this.parentNode.children;
+            return siblings[siblings.indexOf(this) + 1] || null;
+        },
+        appendChild(child) { child.parentNode = this; this.children.push(child); },
+        insertBefore(child, reference) {
+            child.parentNode = this;
+            const at = reference ? this.children.indexOf(reference) : -1;
+            if (at < 0) { this.children.push(child); } else { this.children.splice(at, 0, child); }
+        },
         addEventListener(type, fn) { this.listeners[type] = fn; },
         setAttribute(name, value) { this.attributes[name] = value; },
     };
 }
 const elementsById = {};
+const page = makeElement('div');
 const document = {
     getElementById(id) {
-        if (!elementsById[id]) { elementsById[id] = makeElement('div'); }
+        if (!elementsById[id]) {
+            elementsById[id] = makeElement('div');
+            if (id === 'terminal') { page.appendChild(elementsById[id]); }
+        }
         return elementsById[id];
     },
     createElement(tag) { return makeElement(tag); },
     addEventListener() {},
 };
 const window = { addEventListener() {} };
+// A screen of 800 by 480 pixels: with 80 columns and 24 rows, a cell is 10 by 20.
 class Terminal {
+    constructor(options) {
+        this.options = options;
+        this.cols = options.cols;
+        this.rows = options.rows;
+        this.element = {
+            querySelector(selector) {
+                return selector === '.xterm-screen' ? { offsetWidth: 800, offsetHeight: 480 } : null;
+            },
+        };
+    }
     loadAddon() {}
     open() {}
     write() {}
@@ -659,6 +845,7 @@ console.log(String(player.pausedAt));
             env: std::collections::HashMap::new(),
             events: Vec::new(),
             chapters,
+            annotations: Vec::new(),
         }
     }
 
@@ -844,14 +1031,44 @@ console.log(String(player.pausedAt));
         assert!((loaded.chapters[0].time - 2.5).abs() < f64::EPSILON);
     }
 
-    /// Run the player of the page of `recording` under the real `node`. Give
-    /// each marker that it built, and where the player stands after a click on
-    /// the second marker.
-    fn run_player(recording: &Recording) -> (Vec<serde_json::Value>, String) {
+    /// The JSON that the `nle` editor writes for three annotations, one of each position.
+    const ANNOTATIONS_JSON: &str = r##"[
+        {"start":1.5,"duration":3.0,"text":"Watch the error on line 3","position":{"kind":"overlay","row":2,"column":10},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"fade","seconds":0.25}},
+        {"start":0.0,"duration":2.0,"text":"Above","position":{"kind":"above"},"style":{"background":"#000000","foreground":"#ffffff","font_scale":2.0,"corner_radius":0.0},"transition":{"kind":"instant"}},
+        {"start":4.0,"duration":2.0,"text":"Below","position":{"kind":"below"},"style":{"background":"#111111","foreground":"#eeeeee","font_scale":1.0,"corner_radius":1.0},"transition":{"kind":"fade","seconds":0.5}}
+    ]"##;
+
+    fn recording_with_annotations() -> Recording {
+        let mut recording = recording(Vec::new());
+        recording.annotations =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("the contract JSON parses");
+        recording
+    }
+
+    #[test]
+    fn annotations_serialize_to_the_contract_json() {
+        let recording = recording_with_annotations();
+        let value = serde_json::to_value(&recording).expect("serializes");
+        let expected: serde_json::Value =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+        assert_eq!(value["annotations"], expected);
+    }
+
+    #[test]
+    fn a_recording_with_no_annotation_has_no_annotations_key() {
+        let json = serde_json::to_string(&recording(Vec::new())).expect("serializes");
+        assert!(!json.contains("annotations"));
+        let loaded: Recording = serde_json::from_str(&json).expect("loads");
+        assert!(loaded.annotations.is_empty());
+    }
+
+    /// Run the player of the page of `recording` under the real `node`, then
+    /// run `epilogue`. Give the lines that the program prints.
+    fn run_node(recording: &Recording, epilogue: &str) -> Vec<String> {
         let html = page(recording, false);
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("player.js");
-        let program = format!("{NODE_PRELUDE}\n{}\n{NODE_EPILOGUE}", inline_script(&html));
+        let program = format!("{NODE_PRELUDE}\n{}\n{epilogue}", inline_script(&html));
         std::fs::write(&file, program).expect("write the program");
 
         let output = childenv::fixture_command(node())
@@ -861,12 +1078,21 @@ console.log(String(player.pausedAt));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "node failed: {stderr}");
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut lines = stdout.lines();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Run the player of the page of `recording` under the real `node`. Give
+    /// each marker that it built, and where the player stands after a click on
+    /// the second marker.
+    fn run_player(recording: &Recording) -> (Vec<serde_json::Value>, String) {
+        let mut lines = run_node(recording, NODE_EPILOGUE).into_iter();
         let markers: serde_json::Value =
-            serde_json::from_str(lines.next().expect("marker line")).expect("marker json");
+            serde_json::from_str(&lines.next().expect("marker line")).expect("marker json");
         let markers = markers.as_array().expect("marker array").clone();
-        let paused_at = lines.next().expect("position line").to_owned();
+        let paused_at = lines.next().expect("position line");
         (markers, paused_at)
     }
 
@@ -904,5 +1130,287 @@ console.log(String(player.pausedAt));
         let titles: Vec<&str> = markers.iter().filter_map(|m| m["title"].as_str()).collect();
         assert_eq!(titles, vec!["Setup (0:02)", "Build (0:05)"]);
         assert_eq!(paused_at, "5");
+    }
+
+    #[test]
+    fn a_page_of_a_recording_with_no_annotation_holds_no_annotation_code() {
+        let html = page(&recording(Vec::new()), false);
+        assert!(!html.contains("AnnotationLayer"));
+        assert!(!html.contains("annotation-band"));
+        assert!(!html.contains("annotationOpacity"));
+    }
+
+    #[test]
+    fn a_page_embeds_the_annotations_in_its_recording_data() {
+        let html = page(&recording_with_annotations(), false);
+        assert!(
+            html.contains(r#""annotations":[{"start":1.5,"#),
+            "no annotations key"
+        );
+        assert!(html.contains("AnnotationLayer"));
+    }
+
+    #[test]
+    fn a_compressed_page_embeds_the_annotations_too() {
+        let html = page(&recording_with_annotations(), true);
+        let (_, after) = html.split_once("atob('").expect("atob call");
+        let (encoded, _) = after.split_once("')").expect("end of base64");
+        let packed = general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(packed.as_slice())
+            .read_to_string(&mut json)
+            .expect("valid gzip");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        let expected: serde_json::Value =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+        assert_eq!(value["annotations"], expected);
+    }
+
+    /// Print the shape of the page, the look of each annotation element, and
+    /// the opacity and the visibility of each one at several times.
+    ///
+    /// The elements are, in the order of the printed arrays: the band above,
+    /// the overlay, and the band below.
+    const ANNOTATION_EPILOGUE: &str = r#"
+const host = document.getElementById('terminal');
+const container = host.parentNode;
+const bands = container.children;
+const above = bands.length === 3 ? bands[0].children : [];
+const below = bands.length === 3 ? bands[2].children : [];
+const overlay = host.children.length > 0 ? host.children[0].children : [];
+const elements = [above[0], overlay[0], below[0]];
+const read = (key) => elements.map((e) => (e ? e.style[key] : null));
+const rows = [0, 1, 1.625, 2, 4.25, 4.375, 5, 5.75, 6, 7].map((time) => {
+    player.seekTo(time);
+    return { time, opacity: read('opacity'), visibility: read('visibility') };
+});
+console.log(JSON.stringify({
+    container: bands.map((c) => c.className),
+    host: host.children.map((c) => c.className),
+    classes: elements.map((e) => (e ? e.className : null)),
+    left: read('left'),
+    top: read('top'),
+    fontSize: read('fontSize'),
+    borderRadius: read('borderRadius'),
+    backgroundColor: read('backgroundColor'),
+    color: read('color'),
+    text: elements.map((e) => (e ? e.textContent : null)),
+    rows,
+}));
+"#;
+
+    #[test]
+    fn the_player_places_and_fades_the_annotations_under_node() {
+        let mut recording = recording_with_annotations();
+        // The order of the contract JSON: overlay, above, below.
+        recording.annotations[0].text = LABEL_CAFE.to_string();
+        recording.annotations[1].text = LABEL_SCRIPT_END.to_string();
+        recording.annotations[2].text = LABEL_JAPANESE.to_string();
+        let lines = run_node(&recording, ANNOTATION_EPILOGUE);
+        let seen: serde_json::Value = serde_json::from_str(&lines[0]).expect("json line");
+
+        assert_eq!(
+            seen["container"],
+            serde_json::json!(["annotation-band", "", "annotation-band"])
+        );
+        assert_eq!(seen["host"], serde_json::json!(["annotation-overlay"]));
+        assert_eq!(seen["classes"], serde_json::json!(vec!["annotation"; 3]));
+        // The cell is 10 by 20 pixels: column 10 is 100 px, row 2 is 40 px.
+        assert_eq!(seen["left"], serde_json::json!([null, "100px", null]));
+        assert_eq!(seen["top"], serde_json::json!([null, "40px", null]));
+        assert_eq!(
+            seen["fontSize"],
+            serde_json::json!(["28px", "14px", "14px"])
+        );
+        assert_eq!(
+            seen["borderRadius"],
+            serde_json::json!(["0em", "0.5em", "1em"])
+        );
+        assert_eq!(
+            seen["backgroundColor"],
+            serde_json::json!(["#000000", "#ffd75f", "#111111"])
+        );
+        assert_eq!(
+            seen["color"],
+            serde_json::json!(["#ffffff", "#1e1e1e", "#eeeeee"])
+        );
+        assert_eq!(
+            seen["text"],
+            serde_json::json!([LABEL_SCRIPT_END, LABEL_CAFE, LABEL_JAPANESE])
+        );
+
+        // Time, then the opacity of the above, overlay, and below elements.
+        let expected: [(f64, [&str; 3]); 10] = [
+            (0.0, ["1", "0", "0"]),
+            (1.0, ["1", "0", "0"]),
+            (1.625, ["1", "0.5", "0"]),
+            (2.0, ["0", "1", "0"]),
+            (4.25, ["0", "1", "0.5"]),
+            (4.375, ["0", "0.5", "0.75"]),
+            (5.0, ["0", "0", "1"]),
+            (5.75, ["0", "0", "0.5"]),
+            (6.0, ["0", "0", "0"]),
+            (7.0, ["0", "0", "0"]),
+        ];
+        let rows = seen["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), expected.len());
+        for (row, (time, opacity)) in rows.iter().zip(expected) {
+            assert_eq!(row["time"], time, "time");
+            assert_eq!(row["opacity"], serde_json::json!(opacity), "time {time}");
+            let visibility: Vec<&str> = opacity
+                .iter()
+                .map(|value| if *value == "0" { "hidden" } else { "visible" })
+                .collect();
+            assert_eq!(
+                row["visibility"],
+                serde_json::json!(visibility),
+                "time {time}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fade_longer_than_half_the_annotation_reaches_full_opacity_under_node() {
+        let mut recording = recording_with_annotations();
+        // The overlay annotation lasts 1 s, from 1 s to 2 s, with a fade of 5 s.
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 1.0;
+        recording.annotations[0].transition = AnnotationTransition::Fade { seconds: 5.0 };
+        let epilogue = r#"
+const element = document.getElementById('terminal').children[0].children[0];
+for (const time of [1.25, 1.5, 1.75]) {
+    player.seekTo(time);
+    console.log(element.style.opacity);
+}
+"#;
+        let lines = run_node(&recording, epilogue);
+        // Each fade lasts half the annotation, 0.5 s, thus the midpoint is at full opacity.
+        assert_eq!(lines, vec!["0.5", "1", "0.5"]);
+    }
+
+    #[test]
+    fn the_player_keeps_running_until_the_last_annotation_ends_under_node() {
+        let mut recording = recording_with_annotations();
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 2.0;
+        recording.events.push(Event {
+            time: 1.0,
+            event_type: EventType::Output,
+            data: String::from("x"),
+        });
+        let epilogue = r#"
+player.isPlaying = true;
+player.startTime = Date.now() - 2000;
+player.animate();
+console.log(String(player.isPlaying));
+player.startTime = Date.now() - 4000;
+player.animate();
+console.log(String(player.isPlaying));
+"#;
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(lines, vec!["true", "false"]);
+    }
+
+    #[test]
+    fn the_player_stops_at_the_duration_when_an_annotation_ends_after_it_under_node() {
+        let mut recording = recording_with_annotations();
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 12.0;
+        // The recording lasts 10 s, and the annotation ends at 13 s.
+        let epilogue = r#"
+player.isPlaying = true;
+player.startTime = Date.now() - 9000;
+player.animate();
+console.log(String(player.isPlaying));
+player.startTime = Date.now() - 11000;
+player.animate();
+console.log(String(player.isPlaying));
+"#;
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(lines, vec!["true", "false"]);
+    }
+
+    #[test]
+    fn a_pause_keeps_the_time_of_the_pause_under_node() {
+        let mut recording = recording_with_annotations();
+        recording.duration = 3.0;
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 2.0;
+        for time in [0.0, 1.0] {
+            recording.events.push(Event {
+                time,
+                event_type: EventType::Output,
+                data: String::from("x"),
+            });
+        }
+        // A pause at 2 s, then a Play that runs past the end at 3 s, then one
+        // more Play.
+        let epilogue = r#"
+player.play();
+player.startTime = Date.now() - 2000;
+player.pause();
+console.log(String(Math.floor(player.pausedAt)));
+player.play();
+player.startTime -= 2000;
+player.animate();
+console.log(String(Math.floor(player.pausedAt)));
+player.play();
+console.log(String(player.isPlaying));
+"#;
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(lines, vec!["2", "4", "false"]);
+    }
+
+    /// A recording of 10 s whose one event at 9 s keeps the player running.
+    fn recording_that_runs_to_nine_seconds() -> Recording {
+        let mut recording = recording(Vec::new());
+        recording.events.push(Event {
+            time: 9.0,
+            event_type: EventType::Output,
+            data: String::from("x"),
+        });
+        recording
+    }
+
+    #[test]
+    fn a_pause_and_a_play_keep_the_time_at_each_speed_under_node() {
+        // At each speed: a pause at 4 s, a Play, then a jump to 5 s during play.
+        let epilogue = r#"
+for (const speed of ['2', '0.5']) {
+    player.restart();
+    player.speedSelect.listeners.change({ target: { value: speed } });
+    player.play();
+    player.startTime = Date.now() - 4000 / player.playbackSpeed;
+    player.pause();
+    player.play();
+    console.log(`${speed} ${Math.floor(player.getCurrentTime())}`);
+    player.seekTo(5);
+    console.log(`${speed} ${Math.floor(player.getCurrentTime())}`);
+    player.pause();
+}
+"#;
+        let lines = run_node(&recording_that_runs_to_nine_seconds(), epilogue);
+        assert_eq!(lines, vec!["2 4", "2 5", "0.5 4", "0.5 5"]);
+    }
+
+    #[test]
+    fn a_change_of_speed_during_play_keeps_the_time_under_node() {
+        // Play for 4 s at 1x, then change the speed two times.
+        let epilogue = r#"
+player.play();
+player.startTime = Date.now() - 4000;
+for (const speed of ['2', '0.5']) {
+    player.speedSelect.listeners.change({ target: { value: speed } });
+    console.log(`${speed} ${Math.floor(player.getCurrentTime())}`);
+}
+"#;
+        let lines = run_node(&recording_that_runs_to_nine_seconds(), epilogue);
+        assert_eq!(lines, vec!["2 4", "0.5 4"]);
     }
 }

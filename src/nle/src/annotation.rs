@@ -1,0 +1,263 @@
+//! An annotation is text that a player shows over or beside the terminal for a
+//! time.
+
+use serde::{Deserialize, Serialize};
+
+use crate::types::Seconds;
+
+/// The smallest text size, as a multiple of the terminal text size.
+pub const MIN_FONT_SCALE: f64 = 0.25;
+/// The largest text size, as a multiple of the terminal text size.
+pub const MAX_FONT_SCALE: f64 = 4.0;
+/// The largest corner radius, in units of the annotation text size.
+pub const MAX_CORNER_RADIUS: f64 = 2.0;
+
+/// The identifier of an annotation marker. It is unique within one project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AnnotationId(pub u64);
+
+/// A color of three 8-bit channels. Its text form is `#rrggbb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HexColor([u8; 3]);
+
+impl HexColor {
+    /// Make a color from its red, green, and blue channels.
+    #[must_use]
+    pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self([red, green, blue])
+    }
+
+    /// Read a color from `#` and six hexadecimal digits, in either case.
+    ///
+    /// # Errors
+    /// Returns a message that names `text` when it has another form.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let error = || format!("the color \"{text}\" is not #rrggbb");
+        let digits = text.strip_prefix('#').ok_or_else(error)?;
+        // Count characters, never bytes: the text can hold multi-byte characters.
+        if digits.chars().count() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(error());
+        }
+        let channel = |index: usize| {
+            digits
+                .get(index * 2..index * 2 + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or_else(error)
+        };
+        Ok(Self([channel(0)?, channel(1)?, channel(2)?]))
+    }
+
+    /// The color as `#rrggbb`, in lower case.
+    #[must_use]
+    pub fn to_css(self) -> String {
+        let [red, green, blue] = self.0;
+        format!("#{red:02x}{green:02x}{blue:02x}")
+    }
+}
+
+impl TryFrom<String> for HexColor {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+    }
+}
+
+impl From<HexColor> for String {
+    fn from(color: HexColor) -> Self {
+        color.to_css()
+    }
+}
+
+/// Where an annotation goes. `Above` and `Below` are a band outside the
+/// terminal. `Overlay` puts the top-left corner of the text box on a cell. Row
+/// 0 is the top row, and column 0 is the left column.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AnnotationPosition {
+    /// A band above the terminal.
+    Above,
+    /// A band below the terminal.
+    Below,
+    /// A box over the terminal.
+    Overlay {
+        /// The row of the top-left corner.
+        row: u16,
+        /// The column of the top-left corner.
+        column: u16,
+    },
+}
+
+/// How an annotation looks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationStyle {
+    /// The color of the box.
+    pub background: HexColor,
+    /// The color of the text.
+    pub foreground: HexColor,
+    /// The text size as a multiple of the terminal text size. 1.0 is the same
+    /// size.
+    pub font_scale: f64,
+    /// The radius of the box corners in units of the annotation text size (CSS
+    /// `em`). 0 is square corners.
+    pub corner_radius: f64,
+}
+
+/// How an annotation appears and goes away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AnnotationTransition {
+    /// The annotation appears and goes away at once.
+    Instant,
+    /// The annotation fades in over `seconds` after its start, and fades out
+    /// over `seconds` before its end. Each fade lasts at most half the
+    /// duration of the annotation, thus each annotation reaches full opacity.
+    /// A fade of 5 s on an annotation of 1 s lasts 0.5 s. Each draw of an
+    /// annotation uses this rule.
+    Fade {
+        /// The length of each fade.
+        seconds: f64,
+    },
+}
+
+/// What an annotation shows and how.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationContent {
+    /// The text of the annotation.
+    pub text: String,
+    /// Where the annotation goes.
+    pub position: AnnotationPosition,
+    /// How the annotation looks.
+    pub style: AnnotationStyle,
+    /// How the annotation appears and goes away.
+    pub transition: AnnotationTransition,
+}
+
+/// An annotation marker: the project form of an annotation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationMarker {
+    /// The identifier of the marker.
+    pub id: AnnotationId,
+    /// The start on the timeline, before the filters, like the time of a
+    /// chapter marker.
+    pub start: Seconds,
+    /// How long the annotation shows. It is above 0.
+    pub duration: Seconds,
+    /// What the annotation shows and how.
+    #[serde(flatten)]
+    pub content: AnnotationContent,
+}
+
+/// An annotation in a rendered recording. Its times are in seconds from the
+/// start of the recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    /// When the annotation starts.
+    pub start: f64,
+    /// How long the annotation shows.
+    pub duration: f64,
+    /// What the annotation shows and how.
+    #[serde(flatten)]
+    pub content: AnnotationContent,
+}
+
+impl AnnotationContent {
+    /// Check the rules of an annotation, in order: the text holds a character
+    /// that is not white space; the font scale is from `MIN_FONT_SCALE` to
+    /// `MAX_FONT_SCALE`; the corner radius is from 0 to `MAX_CORNER_RADIUS`; a
+    /// fade lasts more than 0 s.
+    ///
+    /// # Errors
+    /// Returns a message for the first broken rule.
+    pub fn check(&self) -> Result<(), String> {
+        if self.text.trim().is_empty() {
+            return Err("the text is empty".to_string());
+        }
+        let scale = self.style.font_scale;
+        if !(MIN_FONT_SCALE..=MAX_FONT_SCALE).contains(&scale) {
+            return Err(format!("the font scale {scale} is not from 0.25 to 4"));
+        }
+        let radius = self.style.corner_radius;
+        if !(0.0..=MAX_CORNER_RADIUS).contains(&radius) {
+            return Err(format!("the corner radius {radius} is not from 0 to 2"));
+        }
+        if let AnnotationTransition::Fade { seconds } = self.transition {
+            // A NaN fails the comparison too.
+            if !(seconds.is_finite() && seconds > 0.0) {
+                return Err(format!("the fade time {seconds} s is not above 0"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The yellow of the callout box.
+const CALLOUT_BACKGROUND: HexColor = HexColor::from_rgb(0xff, 0xd7, 0x5f);
+/// The dark text of the callout box.
+const CALLOUT_FOREGROUND: HexColor = HexColor::from_rgb(0x1e, 0x1e, 0x1e);
+/// The black of the subtitle bar.
+const SUBTITLE_BACKGROUND: HexColor = HexColor::from_rgb(0, 0, 0);
+/// The white text of the subtitle bar.
+const SUBTITLE_FOREGROUND: HexColor = HexColor::from_rgb(0xff, 0xff, 0xff);
+/// The length of the fade of each preset.
+const PRESET_FADE_SECONDS: f64 = 0.25;
+
+/// A starting point for an annotation: a position, a style, and a transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationPreset {
+    /// A yellow box over the terminal.
+    CalloutBox,
+    /// A black band below the terminal.
+    SubtitleBar,
+}
+
+impl AnnotationPreset {
+    /// Each preset, in the order that a list shows them.
+    pub const ALL: [Self; 2] = [Self::CalloutBox, Self::SubtitleBar];
+
+    /// The name of the preset for a person.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CalloutBox => "Callout box",
+            Self::SubtitleBar => "Subtitle bar",
+        }
+    }
+
+    /// The content of an annotation with this preset and `text`.
+    #[must_use]
+    pub fn content(self, text: String) -> AnnotationContent {
+        let transition = AnnotationTransition::Fade {
+            seconds: PRESET_FADE_SECONDS,
+        };
+        match self {
+            Self::CalloutBox => AnnotationContent {
+                text,
+                position: AnnotationPosition::Overlay { row: 1, column: 2 },
+                style: AnnotationStyle {
+                    background: CALLOUT_BACKGROUND,
+                    foreground: CALLOUT_FOREGROUND,
+                    font_scale: 1.0,
+                    corner_radius: 0.5,
+                },
+                transition,
+            },
+            Self::SubtitleBar => AnnotationContent {
+                text,
+                position: AnnotationPosition::Below,
+                style: AnnotationStyle {
+                    background: SUBTITLE_BACKGROUND,
+                    foreground: SUBTITLE_FOREGROUND,
+                    font_scale: 1.25,
+                    corner_radius: 0.0,
+                },
+                transition,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

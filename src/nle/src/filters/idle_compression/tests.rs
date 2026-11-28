@@ -200,6 +200,7 @@ fn project_on(
         env: BTreeMap::new(),
         events,
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters = filters;

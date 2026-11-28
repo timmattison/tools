@@ -65,9 +65,10 @@ const FIELD_SEPARATOR: char = '\t';
 /// match a `/`, so the pattern leaves out the children of a longer branch.
 const PLAIN_GIT_CHILD_BRANCHES: &str = r#"git for-each-ref --format='%(refname:short)' "refs/heads/swt/$(git branch --show-current)/*""#;
 
-/// The path of `README.md` at the root of the repository, from the manifest
-/// directory of this crate.
-const README_FROM_MANIFEST: &str = "../../README.md";
+/// The path of `README.md` of this crate, from the manifest directory of this
+/// crate. That file holds the entry of `swt`, and the `README.md` at the root of
+/// the repository holds only one line for it.
+const README_FROM_MANIFEST: &str = "README.md";
 
 /// The text that every statement of the check of `swt list` holds: the command
 /// substitution that reads what `swt list` prints.
@@ -116,7 +117,7 @@ impl Answer {
     }
 }
 
-/// The text of `README.md` at the root of the repository.
+/// The text of `README.md` of this crate.
 fn readme() -> String {
     let readme_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(README_FROM_MANIFEST);
     fs::read_to_string(&readme_path)

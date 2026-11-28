@@ -381,6 +381,7 @@ fn source(title: &str, event_times: &[f64], duration: f64) -> Recording {
         env,
         events: event_times.iter().copied().map(ev).collect(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -463,6 +464,7 @@ fn two_clip_project() -> EditProject {
         timeline: vec![track_of(1, 1), track_of(2, 2)],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -596,6 +598,7 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         timeline: vec![track_of(1, 1)],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -615,6 +618,7 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         timeline: vec![track_of(1, 1)],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -650,6 +654,7 @@ fn chapter_project(
         timeline: vec![track_of(1, 1)],
         filters,
         chapters: markers,
+        annotations: Vec::new(),
     }
 }
 
@@ -2599,6 +2604,127 @@ fn a_cut_filter_gets_the_size_of_a_vt100_from_run_and_the_size_of_a_screen_filte
         *seen.lock().unwrap(),
         vec![TerminalSize::VT100, size(40, 10)]
     );
+}
+
+// Tests of the annotations in the render.
+
+use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+
+fn note(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: AnnotationPreset::CalloutBox.content(text.to_string()),
+    }
+}
+
+/// The project of `one_clip_project`: events at 0 and 8, and 10 s long.
+fn annotated_project(
+    annotations: Vec<AnnotationMarker>,
+    filters: Vec<AppliedFilter>,
+) -> EditProject {
+    let mut project = one_clip_project(filters);
+    project.annotations = annotations;
+    project
+}
+
+fn annotation_spans(recording: &Recording) -> Vec<(String, f64, f64)> {
+    recording
+        .annotations
+        .iter()
+        .map(|a| (a.content.text.clone(), a.start, a.duration))
+        .collect()
+}
+
+#[test]
+fn with_no_filter_the_rendered_annotations_equal_the_source_annotations() {
+    // 0.1 + 0.2 - 0.1 is not 0.2 in floats, so the duration must come back
+    // from the marker, not from a subtraction.
+    let mut recording = source("noted", &[0.0, 1.0, 2.0], 3.0);
+    recording.annotations = vec![Annotation {
+        start: 0.1,
+        duration: 0.2,
+        content: AnnotationPreset::SubtitleBar.content("日本語 🎉".to_string()),
+    }];
+    let project = EditProject::from_recording(Arc::new(recording.clone())).unwrap();
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered, recording);
+}
+
+#[test]
+fn a_time_dilation_at_speed_two_halves_the_start_and_the_duration() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let project = annotated_project(vec![note(1, 2.0, 4.0, "a")], vec![all("fast")]);
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_eq!(annotation_spans(&rendered), [("a".to_string(), 1.0, 2.0)]);
+}
+
+#[test]
+fn an_annotation_after_the_end_is_dropped_and_one_that_crosses_the_end_stops_at_it() {
+    let project = annotated_project(
+        vec![
+            note(1, 11.0, 1.0, "after"),
+            note(2, 8.0, 5.0, "crosses"),
+            note(3, 10.0, 1.0, "at the end"),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(
+        annotation_spans(&rendered),
+        [("crosses".to_string(), 8.0, 2.0)]
+    );
+}
+
+#[test]
+fn an_annotation_inside_a_cut_is_dropped() {
+    // The cut removes the events 1, 2, and 3 and the time that they take, so
+    // the annotation between the events 1 and 2 has no time left.
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), |events, _, _| Ok(vec![true; events.len()]));
+    let mut project =
+        EditProject::from_recording(Arc::new(source("cut", &[0.0, 1.0, 2.0, 3.0, 8.0], 10.0)))
+            .unwrap();
+    project.filters = vec![range("cut", 1.0, 4.0)];
+    project.annotations = vec![note(1, 1.2, 0.6, "gone"), note(2, 6.0, 1.0, "stays")];
+
+    let rendered = registry.render(&project).unwrap();
+
+    let texts: Vec<&str> = rendered
+        .annotations
+        .iter()
+        .map(|a| a.content.text.as_str())
+        .collect();
+    assert_eq!(texts, ["stays"]);
+}
+
+#[test]
+fn two_annotations_with_one_start_keep_their_id_order() {
+    let project = annotated_project(
+        vec![
+            note(5, 1.0, 1.0, "five"),
+            note(2, 1.0, 1.0, "two"),
+            note(3, 0.5, 1.0, "first"),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    let texts: Vec<&str> = rendered
+        .annotations
+        .iter()
+        .map(|a| a.content.text.as_str())
+        .collect();
+    assert_eq!(texts, ["first", "two", "five"]);
 }
 
 /// Registers a cut filter under "drop-inputs" that removes each input event of
