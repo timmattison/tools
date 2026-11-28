@@ -2307,3 +2307,67 @@ fn a_cut_filter_gets_the_size_of_a_vt100_from_run_and_the_size_of_a_screen_filte
         vec![TerminalSize::VT100, size(40, 10)]
     );
 }
+
+/// Registers a cut filter under "drop-inputs" that removes each input event of
+/// its region.
+fn register_input_cut(registry: &mut FilterRegistry) {
+    registry.register_cut(kind("drop-inputs"), |events, _, _| {
+        Ok(events
+            .iter()
+            .map(|event| event.event_type == EventType::Input)
+            .collect())
+    });
+}
+
+/// The events of a timeline where "crop" rewrites the output at 5 s and
+/// "drop-inputs" removes the input at 1 s.
+const TYPED_THEN_OUTPUT: [(f64, EventType, &str); 3] = [
+    (1.0, EventType::Input, "x"),
+    (5.0, EventType::Output, "a"),
+    (8.0, EventType::Output, "b"),
+];
+
+#[test]
+fn a_span_filter_after_a_cut_before_a_rewritten_part_finds_the_part_at_its_new_time() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    register_input_cut(&mut registry);
+
+    // The cut of the input at 1 s takes 2 s, so the output at 5 s moves to 3 s.
+    registry
+        .render(&typed_project(
+            &TYPED_THEN_OUTPUT,
+            vec![
+                range("crop", 4.5, 5.5),
+                range("drop-inputs", 0.0, 3.0),
+                range("look", 2.8, 3.2),
+                range("look", 4.8, 5.2),
+            ],
+        ))
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].2, "the rewritten output is at 3 s after the cut");
+    assert!(!seen[1].2, "no rewritten output stays at 5 s after the cut");
+}
+
+#[test]
+fn a_span_filter_after_a_cut_over_a_rewritten_part_is_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    register_input_cut(&mut registry);
+
+    // The cut of the input at 1 s takes 4 s, so the output at 5 s moves to 1 s.
+    registry
+        .render(&typed_project(
+            &TYPED_THEN_OUTPUT,
+            vec![
+                range("crop", 4.5, 5.5),
+                all("drop-inputs"),
+                range("look", 0.5, 1.5),
+            ],
+        ))
+        .unwrap();
+
+    assert!(seen.lock().unwrap()[0].2);
+}
