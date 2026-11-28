@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::annotation::{Annotation, AnnotationMarker};
 use crate::error::NleError;
 use crate::types::{
     AppliedFilter, Chapter, EditProject, Event, FilterKind, FilterOptions, FilterRegion, Recording,
@@ -456,6 +457,53 @@ fn cut_events(events: Vec<Event>, marks: &[bool], length: f64) -> Cut {
         seen,
         answered,
     }
+}
+
+/// The annotations of a render. `notes` are the markers in the order of
+/// `EditProject::annotations_in_order`, and `times` holds the moved start and
+/// the moved end of each one, two numbers for each marker. `end` is the final
+/// end of the timeline.
+///
+/// An annotation whose start is not finite or is not before `end` is dropped.
+/// The end is clamped to `end`, and an annotation with no time left after that
+/// is dropped. The duration is the duration of the marker when neither time
+/// moved, compared bit for bit, so a render with no filter gives back the
+/// source exactly. Otherwise it is the end minus the start. The result is in
+/// the order of the start, and a tie keeps the order of `notes`.
+fn moved_annotations(notes: &[&AnnotationMarker], times: &[f64], end: f64) -> Vec<Annotation> {
+    let mut annotations: Vec<Annotation> = notes
+        .iter()
+        .zip(times.as_chunks::<2>().0)
+        .filter_map(|(note, &[start, moved_end])| {
+            if !start.is_finite() || start >= end {
+                return None;
+            }
+            let stop = if moved_end.is_finite() {
+                moved_end.min(end)
+            } else {
+                end
+            };
+            if stop <= start {
+                return None;
+            }
+            let original_start = note.start.get();
+            let original_end = original_start + note.duration.get();
+            let unmoved = start.to_bits() == original_start.to_bits()
+                && stop.to_bits() == original_end.to_bits();
+            Some(Annotation {
+                start,
+                duration: if unmoved {
+                    note.duration.get()
+                } else {
+                    stop - start
+                },
+                content: note.content.clone(),
+            })
+        })
+        .collect();
+    // A stable sort: two annotations at one start keep their order.
+    annotations.sort_by(|a, b| a.start.total_cmp(&b.start));
+    annotations
 }
 
 /// What one filter step did to the times of its region, as `move_chapter` needs it.
@@ -1025,10 +1073,19 @@ impl FilterRegistry {
     ///    overflows to infinity is after the duration too. The others are in
     ///    time order, and two at one time keep the order of
     ///    `EditProject::chapters_in_order`.
+    /// 8. The annotations are the annotations of the project. The start and
+    ///    the end of each one move through the filters as a chapter time
+    ///    does. An annotation whose start is not finite or is not before the
+    ///    duration is dropped. The end is clamped to the duration, and an
+    ///    annotation with no time left after that is dropped, for example one
+    ///    that a cut removed. The duration is the duration of the marker when
+    ///    the start and the end did not move, else the end minus the start.
+    ///    The others are in the order of their start, and two at one start
+    ///    keep the order of `EditProject::annotations_in_order`.
     ///
     /// A project from `EditProject::from_recording` with no filter renders a
-    /// recording equal to its source, when the chapters of the source are in
-    /// time order and none is after its duration.
+    /// recording equal to its source, when the chapters and the annotations of
+    /// the source are in time order and none is after its duration.
     ///
     /// # Errors
     /// Returns `NleError::InvalidProject` when the project breaks a rule of
@@ -1044,6 +1101,13 @@ impl FilterRegistry {
         let header = &spliced.header.source;
         let markers = project.chapters_in_order();
         let mut chapter_times: Vec<f64> = markers.iter().map(|marker| marker.time.get()).collect();
+        let notes = project.annotations_in_order();
+        // Each annotation adds its start and its end, after the chapter times.
+        let chapter_count = chapter_times.len();
+        chapter_times.extend(notes.iter().flat_map(|note| {
+            let start = note.start.get();
+            [start, start + note.duration.get()]
+        }));
         let (events, end, size) = self.run_with_end(
             spliced.events,
             &project.filters,
@@ -1052,9 +1116,10 @@ impl FilterRegistry {
             Some(spliced.size),
         )?;
         let size = size.unwrap_or(spliced.size);
+        let (chapter_times, note_times) = chapter_times.split_at(chapter_count);
         let mut chapters: Vec<Chapter> = markers
             .iter()
-            .zip(&chapter_times)
+            .zip(chapter_times)
             .filter(|(_, time)| **time <= end)
             .map(|(marker, time)| Chapter {
                 time: *time,
@@ -1063,6 +1128,7 @@ impl FilterRegistry {
             .collect();
         // A stable sort: two chapters at one time keep their order.
         chapters.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let annotations = moved_annotations(&notes, note_times, end);
 
         Ok(Recording {
             version: header.version,
@@ -1075,6 +1141,7 @@ impl FilterRegistry {
             env: header.env.clone(),
             events,
             chapters,
+            annotations,
         })
     }
 }

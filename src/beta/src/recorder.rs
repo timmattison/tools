@@ -43,6 +43,7 @@ impl RecordingSession {
             title: format!("Terminal recording at {}", chrono::Local::now()),
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
+            annotations: Vec::new(),
             events: Vec::new(),
         };
 

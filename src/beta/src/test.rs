@@ -29,6 +29,7 @@ mod tests {
             title: "Test recording".to_string(),
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
+            annotations: Vec::new(),
             events: vec![
                 Event {
                     time: 0.0,
@@ -65,6 +66,7 @@ mod tests {
             title: "Test".to_string(),
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
+            annotations: Vec::new(),
             events: vec![Event {
                 time: 0.0,
                 event_type: EventType::Output,
@@ -100,6 +102,7 @@ mod tests {
             title: "Compressed".to_string(),
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
+            annotations: Vec::new(),
             events: vec![],
         };
 

@@ -1,4 +1,4 @@
-# R2 Bucket Cleaner
+# r2-bucket-cleaner - R2 Bucket Cleaner
 
 A Rust CLI tool that lists and optionally clears all objects from a Cloudflare R2 bucket, and can delete the bucket itself once it's empty. It talks to R2's S3-compatible endpoint via `aws-sdk-s3` — no `wrangler` required.
 
@@ -23,6 +23,8 @@ The tool loads credentials from the first source that satisfies all three values
 Generate R2 access keys under *R2 → Manage API Tokens* in the Cloudflare dashboard.
 
 ## Installation
+
+To install: `cargo install --git https://github.com/timmattison/tools r2-bucket-cleaner`
 
 ```bash
 cargo build --release

@@ -112,7 +112,7 @@ fn read_fields(time: &str, label: &str) -> Result<(Seconds, String), String> {
 /// Applies the edit that `make` builds from the project to the editor of the
 /// open document. The answer is the text of the error of a refused edit. With
 /// no open document, nothing changes and the answer is `Ok`.
-fn edit_document(
+pub(super) fn edit_document(
     mut loaded: Signal<Option<Document>>,
     make: impl FnOnce(&EditProject) -> Edit,
 ) -> Result<(), String> {
@@ -127,10 +127,15 @@ fn edit_document(
     })
 }
 
-/// Sends the outcome of a chapter change to `on_result`: `Ok` for a change
-/// that applied, or the message of the banner for a change that did not.
-fn report(on_result: EventHandler<Result<(), String>>, outcome: Result<(), String>) {
-    on_result.call(outcome.map_err(|reason| format!("{FAILED_PREFIX}: {reason}")));
+/// Sends the outcome of a change to `on_result`: `Ok` for a change that
+/// applied, or the message of the banner for a change that did not. The
+/// message is `prefix`, a colon, and the reason.
+pub(super) fn report(
+    on_result: EventHandler<Result<(), String>>,
+    prefix: &str,
+    outcome: Result<(), String>,
+) {
+    on_result.call(outcome.map_err(|reason| format!("{prefix}: {reason}")));
 }
 
 /// The text of the chapter form, and the marker that the form edits.
@@ -232,7 +237,7 @@ pub(super) fn ChaptersPanel(
                     if outcome.is_ok() {
                         form.set(Form::default());
                     }
-                    report(on_result, outcome);
+                    report(on_result, FAILED_PREFIX, outcome);
                 },
                 {button_label}
             }
@@ -287,7 +292,7 @@ pub(super) fn ChaptersPanel(
                             if outcome.is_ok() && was_in_edit {
                                 form.set(Form::default());
                             }
-                            report(on_result, outcome);
+                            report(on_result, FAILED_PREFIX, outcome);
                         },
                         {REMOVE_LABEL}
                     }

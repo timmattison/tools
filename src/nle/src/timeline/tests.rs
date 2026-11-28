@@ -483,6 +483,7 @@ fn sized(width: u16, height: u16) -> Arc<Recording> {
         env: BTreeMap::new(),
         events: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     })
 }
 
