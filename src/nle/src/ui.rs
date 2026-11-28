@@ -841,7 +841,8 @@ fn FastForwardPanel(
 
 /// The idle panel: four fields for the settings of an idle compression of the
 /// whole timeline, the button that applies them, and the idle compressions of
-/// the project. The filter takes the size of the screen from the recording.
+/// the project. The filter replays on the size of the screen after the
+/// filters before it.
 /// `on_result` gets the outcome of each Compress Idle Time and each Remove.
 #[component]
 fn IdlePanel(

@@ -58,7 +58,7 @@ pub const MAX_SCREEN_CELLS: u32 = 1 << 22;
 /// The settings of one idle compression. The threshold is finite and above
 /// zero. The compressed length is finite, not below zero, and not above the
 /// threshold. The filter checks the ignored rows against the rows of the
-/// recording.
+/// screen at its step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IdleCompression {
     threshold: f64,
