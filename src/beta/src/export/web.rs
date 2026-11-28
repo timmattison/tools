@@ -390,7 +390,11 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 document.getElementById('step-back').addEventListener('click', () => this.stepBack());
                 document.getElementById('step-forward').addEventListener('click', () => this.stepForward());
                 this.speedSelect.addEventListener('change', (e) => {
+                    const time = this.getCurrentTime();
                     this.playbackSpeed = parseFloat(e.target.value);
+                    if (this.isPlaying) {
+                        this.startClockAt(time);
+                    }
                 });
                 
                 document.addEventListener('keydown', (e) => {
@@ -426,8 +430,14 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             play() {
                 this.isPlaying = true;
                 this.playPauseBtn.textContent = '⏸️ Pause';
-                this.startTime = Date.now() - this.pausedAt * 1000;
+                this.startClockAt(this.pausedAt);
                 this.animate();
+            }
+            
+            // Set startTime so that getCurrentTime() gives `time` now, at the
+            // current playbackSpeed.
+            startClockAt(time) {
+                this.startTime = Date.now() - time * 1000 / this.playbackSpeed;
             }
             
             pause() {
