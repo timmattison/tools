@@ -1125,6 +1125,31 @@ async fn window_with_recording(fakes: &Fakes) -> Window {
     window
 }
 
+/// The longest that the open of the fixture recording can take before
+/// `opening_a_recording_ends_its_render` calls its render endless. The open
+/// takes about 0.1 s.
+const OPEN_BOUND: Duration = Duration::from_secs(60);
+
+#[test]
+fn opening_a_recording_ends_its_render() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // An endless render holds its thread forever. Thus the open runs on a
+    // thread of its own, and this thread waits for its page with a bound.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the open");
+        let page = runtime.block_on(async { open_recording().await.html() });
+        // The receiver is gone only after a failure of the bound.
+        let _ = sender.send(page);
+    });
+    let page = receiver.recv_timeout(OPEN_BOUND).unwrap_or_else(|error| {
+        panic!("the open of a recording did not end its render in {OPEN_BOUND:?}: {error}")
+    });
+    assert!(page.contains("Demo Recording"), "{page}");
+}
+
 #[tokio::test]
 async fn an_export_with_the_default_settings_writes_a_recording() {
     let fakes = fakes_with_recording()
