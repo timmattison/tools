@@ -940,6 +940,7 @@ fn metadata_rows(metadata: &RecordingMetadata) -> Element {
     }
 }
 
+mod annotations;
 mod chapters;
 mod export;
 
