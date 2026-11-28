@@ -603,25 +603,52 @@ function makeElement(tagName) {
         tagName,
         style: {},
         textContent: '',
+        className: '',
         children: [],
+        parentNode: null,
         attributes: {},
         listeners: {},
-        appendChild(child) { this.children.push(child); },
+        get nextSibling() {
+            if (!this.parentNode) { return null; }
+            const siblings = this.parentNode.children;
+            return siblings[siblings.indexOf(this) + 1] || null;
+        },
+        appendChild(child) { child.parentNode = this; this.children.push(child); },
+        insertBefore(child, reference) {
+            child.parentNode = this;
+            const at = reference ? this.children.indexOf(reference) : -1;
+            if (at < 0) { this.children.push(child); } else { this.children.splice(at, 0, child); }
+        },
         addEventListener(type, fn) { this.listeners[type] = fn; },
         setAttribute(name, value) { this.attributes[name] = value; },
     };
 }
 const elementsById = {};
+const page = makeElement('div');
 const document = {
     getElementById(id) {
-        if (!elementsById[id]) { elementsById[id] = makeElement('div'); }
+        if (!elementsById[id]) {
+            elementsById[id] = makeElement('div');
+            if (id === 'terminal') { page.appendChild(elementsById[id]); }
+        }
         return elementsById[id];
     },
     createElement(tag) { return makeElement(tag); },
     addEventListener() {},
 };
 const window = { addEventListener() {} };
+// A screen of 800 by 480 pixels: with 80 columns and 24 rows, a cell is 10 by 20.
 class Terminal {
+    constructor(options) {
+        this.options = options;
+        this.cols = options.cols;
+        this.rows = options.rows;
+        this.element = {
+            querySelector(selector) {
+                return selector === '.xterm-screen' ? { offsetWidth: 800, offsetHeight: 480 } : null;
+            },
+        };
+    }
     loadAddon() {}
     open() {}
     write() {}
@@ -849,7 +876,7 @@ console.log(String(player.pausedAt));
     const ANNOTATIONS_JSON: &str = r##"[
         {"start":1.5,"duration":3.0,"text":"Watch the error on line 3","position":{"kind":"overlay","row":2,"column":10},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"fade","seconds":0.25}},
         {"start":0.0,"duration":2.0,"text":"Above","position":{"kind":"above"},"style":{"background":"#000000","foreground":"#ffffff","font_scale":2.0,"corner_radius":0.0},"transition":{"kind":"instant"}},
-        {"start":4.0,"duration":1.0,"text":"Below","position":{"kind":"below"},"style":{"background":"#111111","foreground":"#eeeeee","font_scale":1.0,"corner_radius":1.0},"transition":{"kind":"instant"}}
+        {"start":4.0,"duration":2.0,"text":"Below","position":{"kind":"below"},"style":{"background":"#111111","foreground":"#eeeeee","font_scale":1.0,"corner_radius":1.0},"transition":{"kind":"fade","seconds":0.5}}
     ]"##;
 
     fn recording_with_annotations() -> Recording {
@@ -876,14 +903,13 @@ console.log(String(player.pausedAt));
         assert!(loaded.annotations.is_empty());
     }
 
-    /// Run the player of the page of `recording` under the real `node`. Give
-    /// each marker that it built, and where the player stands after a click on
-    /// the second marker.
-    fn run_player(recording: &Recording) -> (Vec<serde_json::Value>, String) {
+    /// Run the player of the page of `recording` under the real `node`, then
+    /// run `epilogue`. Give the lines that the program prints.
+    fn run_node(recording: &Recording, epilogue: &str) -> Vec<String> {
         let html = page(recording, false);
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("player.js");
-        let program = format!("{NODE_PRELUDE}\n{}\n{NODE_EPILOGUE}", inline_script(&html));
+        let program = format!("{NODE_PRELUDE}\n{}\n{epilogue}", inline_script(&html));
         std::fs::write(&file, program).expect("write the program");
 
         let output = childenv::fixture_command(node())
@@ -893,12 +919,21 @@ console.log(String(player.pausedAt));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "node failed: {stderr}");
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut lines = stdout.lines();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Run the player of the page of `recording` under the real `node`. Give
+    /// each marker that it built, and where the player stands after a click on
+    /// the second marker.
+    fn run_player(recording: &Recording) -> (Vec<serde_json::Value>, String) {
+        let mut lines = run_node(recording, NODE_EPILOGUE).into_iter();
         let markers: serde_json::Value =
-            serde_json::from_str(lines.next().expect("marker line")).expect("marker json");
+            serde_json::from_str(&lines.next().expect("marker line")).expect("marker json");
         let markers = markers.as_array().expect("marker array").clone();
-        let paused_at = lines.next().expect("position line").to_owned();
+        let paused_at = lines.next().expect("position line");
         (markers, paused_at)
     }
 
@@ -936,5 +971,168 @@ console.log(String(player.pausedAt));
         let titles: Vec<&str> = markers.iter().filter_map(|m| m["title"].as_str()).collect();
         assert_eq!(titles, vec!["Setup (0:02)", "Build (0:05)"]);
         assert_eq!(paused_at, "5");
+    }
+
+    #[test]
+    fn a_page_of_a_recording_with_no_annotation_holds_no_annotation_code() {
+        let html = page(&recording(Vec::new()), false);
+        assert!(!html.contains("AnnotationLayer"));
+        assert!(!html.contains("annotation-band"));
+        assert!(!html.contains("annotationOpacity"));
+    }
+
+    #[test]
+    fn a_page_embeds_the_annotations_in_its_recording_data() {
+        let html = page(&recording_with_annotations(), false);
+        assert!(
+            html.contains(r#""annotations":[{"start":1.5,"#),
+            "no annotations key"
+        );
+        assert!(html.contains("AnnotationLayer"));
+    }
+
+    #[test]
+    fn a_compressed_page_embeds_the_annotations_too() {
+        let html = page(&recording_with_annotations(), true);
+        let (_, after) = html.split_once("atob('").expect("atob call");
+        let (encoded, _) = after.split_once("')").expect("end of base64");
+        let packed = general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(packed.as_slice())
+            .read_to_string(&mut json)
+            .expect("valid gzip");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        let expected: serde_json::Value =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+        assert_eq!(value["annotations"], expected);
+    }
+
+    /// Print the shape of the page, the look of each annotation element, and
+    /// the opacity and the visibility of each one at several times.
+    ///
+    /// The elements are, in the order of the printed arrays: the band above,
+    /// the overlay, and the band below.
+    const ANNOTATION_EPILOGUE: &str = r#"
+const host = document.getElementById('terminal');
+const container = host.parentNode;
+const bands = container.children;
+const above = bands.length === 3 ? bands[0].children : [];
+const below = bands.length === 3 ? bands[2].children : [];
+const overlay = host.children.length > 0 ? host.children[0].children : [];
+const elements = [above[0], overlay[0], below[0]];
+const read = (key) => elements.map((e) => (e ? e.style[key] : null));
+const rows = [0, 1, 1.625, 2, 4.25, 4.375, 5, 5.75, 6, 7].map((time) => {
+    player.seekTo(time);
+    return { time, opacity: read('opacity'), visibility: read('visibility') };
+});
+console.log(JSON.stringify({
+    container: bands.map((c) => c.className),
+    host: host.children.map((c) => c.className),
+    classes: elements.map((e) => (e ? e.className : null)),
+    left: read('left'),
+    top: read('top'),
+    fontSize: read('fontSize'),
+    borderRadius: read('borderRadius'),
+    backgroundColor: read('backgroundColor'),
+    color: read('color'),
+    text: elements.map((e) => (e ? e.textContent : null)),
+    rows,
+}));
+"#;
+
+    #[test]
+    fn the_player_places_and_fades_the_annotations_under_node() {
+        let mut recording = recording_with_annotations();
+        // The order of the contract JSON: overlay, above, below.
+        recording.annotations[0].text = LABEL_CAFE.to_string();
+        recording.annotations[1].text = LABEL_SCRIPT_END.to_string();
+        recording.annotations[2].text = LABEL_JAPANESE.to_string();
+        let lines = run_node(&recording, ANNOTATION_EPILOGUE);
+        let seen: serde_json::Value = serde_json::from_str(&lines[0]).expect("json line");
+
+        assert_eq!(
+            seen["container"],
+            serde_json::json!(["annotation-band", "", "annotation-band"])
+        );
+        assert_eq!(seen["host"], serde_json::json!(["annotation-overlay"]));
+        assert_eq!(seen["classes"], serde_json::json!(vec!["annotation"; 3]));
+        // The cell is 10 by 20 pixels: column 10 is 100 px, row 2 is 40 px.
+        assert_eq!(seen["left"], serde_json::json!([null, "100px", null]));
+        assert_eq!(seen["top"], serde_json::json!([null, "40px", null]));
+        assert_eq!(
+            seen["fontSize"],
+            serde_json::json!(["28px", "14px", "14px"])
+        );
+        assert_eq!(
+            seen["borderRadius"],
+            serde_json::json!(["0em", "0.5em", "1em"])
+        );
+        assert_eq!(
+            seen["backgroundColor"],
+            serde_json::json!(["#000000", "#ffd75f", "#111111"])
+        );
+        assert_eq!(
+            seen["color"],
+            serde_json::json!(["#ffffff", "#1e1e1e", "#eeeeee"])
+        );
+        assert_eq!(
+            seen["text"],
+            serde_json::json!([LABEL_SCRIPT_END, LABEL_CAFE, LABEL_JAPANESE])
+        );
+
+        // Time, then the opacity of the above, overlay, and below elements.
+        let expected: [(f64, [&str; 3]); 10] = [
+            (0.0, ["1", "0", "0"]),
+            (1.0, ["1", "0", "0"]),
+            (1.625, ["1", "0.5", "0"]),
+            (2.0, ["0", "1", "0"]),
+            (4.25, ["0", "1", "0.5"]),
+            (4.375, ["0", "0.5", "0.75"]),
+            (5.0, ["0", "0", "1"]),
+            (5.75, ["0", "0", "0.5"]),
+            (6.0, ["0", "0", "0"]),
+            (7.0, ["0", "0", "0"]),
+        ];
+        let rows = seen["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), expected.len());
+        for (row, (time, opacity)) in rows.iter().zip(expected) {
+            assert_eq!(row["time"], time, "time");
+            assert_eq!(row["opacity"], serde_json::json!(opacity), "time {time}");
+            let visibility: Vec<&str> = opacity
+                .iter()
+                .map(|value| if *value == "0" { "hidden" } else { "visible" })
+                .collect();
+            assert_eq!(
+                row["visibility"],
+                serde_json::json!(visibility),
+                "time {time}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_player_keeps_running_until_the_last_annotation_ends_under_node() {
+        let mut recording = recording_with_annotations();
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 2.0;
+        recording.events.push(Event {
+            time: 1.0,
+            event_type: EventType::Output,
+            data: String::from("x"),
+        });
+        let epilogue = r#"
+player.isPlaying = true;
+player.startTime = Date.now() - 2000;
+player.animate();
+console.log(String(player.isPlaying));
+player.startTime = Date.now() - 4000;
+player.animate();
+console.log(String(player.isPlaying));
+"#;
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(lines, vec!["true", "false"]);
     }
 }
