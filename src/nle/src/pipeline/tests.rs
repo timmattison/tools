@@ -2114,6 +2114,20 @@ fn render_gives_a_span_filter_the_padded_size_of_the_clips() {
 }
 
 #[test]
+fn the_size_warning_reads_the_clips_that_the_render_reads() {
+    // The clips on the tracks have one size. The clip "wide" is on no track,
+    // so the render does not pad the terminal to its size, and the warning
+    // must not either. `EditProject::validate` refuses such a project.
+    let mut project = two_clip_project();
+    let mut wide = source("wide", &[], 1.0);
+    wide.width = 200;
+    wide.height = 60;
+    project.clips.push(clip_of(3, wide, 0.0));
+
+    assert_eq!(crate::splice::mixed_padded_size(&project), None);
+}
+
+#[test]
 fn a_span_filter_after_a_screen_filter_gets_the_size_that_the_screen_filter_gave() {
     let (mut registry, seen) = context_spy_registry();
     let screens = TestArc::new(Mutex::new(Vec::new()));
