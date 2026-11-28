@@ -483,7 +483,8 @@ struct AnnotationRow {
     x: f64,
     /// The width of the bar in pixels.
     width: f64,
-    /// The first line of the text of the annotation.
+    /// The label of the annotation, as `label_of` gives it: its first line
+    /// that is not blank, trimmed.
     label: String,
     /// The annotation in one sentence, for the pointer and for a screen
     /// reader.
