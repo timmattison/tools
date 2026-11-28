@@ -170,7 +170,9 @@ pub struct AnnotationStyle {
 pub enum AnnotationTransition {
     /// The annotation appears and goes away at once.
     Instant,
-    /// The annotation fades in and out over `seconds` at each end.
+    /// The annotation fades in and out over `seconds` at each end. Each fade
+    /// lasts at most half the duration of the annotation, thus each annotation
+    /// reaches full opacity. This rule is the rule of the `nle` type.
     Fade {
         /// The length of each fade, in seconds.
         seconds: f64,

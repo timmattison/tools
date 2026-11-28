@@ -119,10 +119,11 @@ beside the terminal for a time. An annotation above or below the terminal goes
 into a band. Each band keeps the height of its tallest annotation, thus the
 page does not move when an annotation appears. An overlay annotation goes over
 the terminal, with the top-left corner of its box on a cell. A fade annotation
-fades in after its start and fades out before its end. The player keeps its
-time running after the last event until the last annotation ends. The page of
-a recording with no annotation holds no annotation code. The video export and
-`beta play` do not draw annotations yet.
+fades in after its start and fades out before its end. Each fade lasts at most
+half the duration of the annotation, thus each annotation reaches full
+opacity. The player keeps its time running after the last event until the last
+annotation ends. The page of a recording with no annotation holds no annotation
+code. The video export and `beta play` do not draw annotations yet.
 
 ### Playback Controls
 
@@ -190,7 +191,8 @@ order. A file with no `chapters` key has no chapters.
   `font_scale` (a multiple of the size of the terminal text), and
   `corner_radius` (in units of the size of the annotation text).
 - `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
-  a fade in and a fade out of `S` seconds.
+  a fade in and a fade out of `S` seconds. Each fade lasts at most half the
+  `duration`.
 
 `beta record` writes no annotations. The `nle` editor writes them, in the order
 of their start.

@@ -198,14 +198,16 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         {%- if annotations %}
 
         // The opacity of an annotation at a time: 0 outside its time, 1 for an
-        // instant transition, and a ramp at each end for a fade.
+        // instant transition, and a ramp at each end for a fade. Each ramp
+        // lasts the fade time, but at most half the duration of the
+        // annotation, thus each annotation reaches full opacity.
         function annotationOpacity(annotation, time) {
             const start = annotation.start;
             const end = start + annotation.duration;
             if (!(time >= start && time < end)) return 0;
             const transition = annotation.transition || {};
             if (transition.kind !== 'fade') return 1;
-            const seconds = transition.seconds;
+            const seconds = Math.min(transition.seconds, annotation.duration / 2);
             if (!(seconds > 0)) return 1;
             return Math.min(1, (time - start) / seconds, (end - time) / seconds);
         }

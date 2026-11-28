@@ -112,7 +112,10 @@ pub enum AnnotationTransition {
     /// The annotation appears and goes away at once.
     Instant,
     /// The annotation fades in over `seconds` after its start, and fades out
-    /// over `seconds` before its end.
+    /// over `seconds` before its end. Each fade lasts at most half the
+    /// duration of the annotation, thus each annotation reaches full opacity.
+    /// A fade of 5 s on an annotation of 1 s lasts 0.5 s. Each draw of an
+    /// annotation uses this rule.
     Fade {
         /// The length of each fade.
         seconds: f64,

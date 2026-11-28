@@ -301,7 +301,8 @@ The form also sets the look of the annotation:
   of the text, from 0 (square corners) to 2.
 - **Transition**: **Instant** shows and hides the text at once. **Fade** fades
   it in over the **Fade time** after the start, and out over the same time
-  before the end.
+  before the end. Each fade lasts at most half the duration, thus the text
+  reaches full opacity.
 
 The buttons **Callout box** and **Subtitle bar** set the look of the form, and
 keep its start, its duration, and its text. A callout box is dark text in a
