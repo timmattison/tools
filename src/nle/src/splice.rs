@@ -112,16 +112,8 @@ pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
     let mut header = None;
     let mut events = Vec::new();
     let mut end = 0.0_f64;
-    for (index, clip) in order.iter().enumerate() {
+    for (clip, full_end, part_end) in parts(&order) {
         let start = clip.timeline_offset.get();
-        let full_end = start + (clip.out_point.get() - clip.in_point.get());
-        // The next clip with a length starts at or after this start, so the
-        // part never ends before its start.
-        let part_end = order
-            .iter()
-            .skip(index + 1)
-            .find(|next| has_length(next))
-            .map_or(full_end, |next| full_end.min(next.timeline_offset.get()));
         end = end.max(part_end);
         if part_end <= start {
             continue;
@@ -140,7 +132,7 @@ pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
                 data,
             });
         }
-        header.get_or_insert(*clip);
+        header.get_or_insert(clip);
         let cut = part_end < full_end;
         events.extend(
             clip.timeline_events()
@@ -154,6 +146,34 @@ pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
         end,
         size,
         header: header.unwrap_or(first),
+    })
+}
+
+/// The end of the timeline of `project` before the filters, by rule 9 of
+/// `splice`: the latest end of the part of a clip, or 0.0 for a project with
+/// no clip on a track. It is the `end` of `splice` with no work on the events.
+/// With overlap, it is earlier than `EditProject::duration`.
+pub(crate) fn timeline_end(project: &EditProject) -> f64 {
+    parts(&play_order(project))
+        .map(|(_, _, part_end)| part_end)
+        .fold(0.0, f64::max)
+}
+
+/// Each clip of `order`, a play order, with the end of the whole clip on the
+/// timeline and the end of the part of the clip that plays (rule 2 of
+/// `splice`). The next clip with a length starts at or after the start of a
+/// clip, so the part never ends before its start.
+fn parts<'order, 'project>(
+    order: &'order [&'project Clip],
+) -> impl Iterator<Item = (&'project Clip, f64, f64)> + 'order {
+    order.iter().enumerate().map(|(index, clip)| {
+        let full_end = clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get());
+        let part_end = order
+            .iter()
+            .skip(index + 1)
+            .find(|next| has_length(next))
+            .map_or(full_end, |next| full_end.min(next.timeline_offset.get()));
+        (*clip, full_end, part_end)
     })
 }
 

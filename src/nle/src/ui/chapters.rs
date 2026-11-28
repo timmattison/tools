@@ -35,7 +35,7 @@ const SEARCH_ARIA_LABEL: &str = "Search chapters";
 const NO_CHAPTERS: &str = "No chapters yet";
 /// The text of a search that matches no marker.
 const NO_MATCH: &str = "No chapter matches";
-/// The note on a marker that is after the end of the project.
+/// The note on a marker that is after the end of the timeline.
 const AFTER_THE_END: &str = "after the end";
 /// The text of the button that edits a marker.
 const EDIT_LABEL: &str = "Edit";
@@ -52,7 +52,8 @@ struct Row {
     /// The time of the marker, exact.
     time: Seconds,
     label: String,
-    /// Whether the time is after the end of the project.
+    /// Whether the time is after the end of the timeline, where the render
+    /// drops the chapter.
     late: bool,
 }
 
@@ -79,7 +80,7 @@ fn listing(document: Option<&Document>, search: &str) -> Listing {
         };
     };
     let project = open.editor.project();
-    let end = project.duration();
+    let end = crate::splice::timeline_end(project);
     let rows = project
         .chapters_in_order()
         .into_iter()
