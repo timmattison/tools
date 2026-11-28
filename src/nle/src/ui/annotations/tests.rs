@@ -299,9 +299,16 @@ impl Panel {
         self.inputs[index]
     }
 
-    /// The first click listener after the two presets.
+    /// The Add Annotation button, which is also the Save Annotation button.
+    /// Its listener is a static part of the panel, thus it is the first click
+    /// listener. The preset buttons come from a loop, thus they come after it.
     fn add_button(&self) -> ElementId {
-        self.clicks[AnnotationPreset::ALL.len()]
+        self.clicks[0]
+    }
+
+    /// The button of the preset at `index` of `AnnotationPreset::ALL`.
+    fn preset_button(&self, index: usize) -> ElementId {
+        self.clicks[1 + index]
     }
 
     /// Types a start, a duration, and a text, and clicks Add Annotation.
@@ -388,7 +395,7 @@ fn a_preset_button_changes_the_form_and_no_project_and_sends_nothing() {
     assert!(page.contains("Subtitle bar"), "{page}");
     assert!(page.contains("value=\"#ffd75f\""), "{page}");
     // The subtitle bar is the second preset.
-    panel.click(panel.clicks[1]);
+    panel.click(panel.preset_button(1));
     let page = panel.html();
     assert!(page.contains("value=\"#000000\""), "{page}");
     assert!(!page.contains("value=\"#ffd75f\""), "{page}");

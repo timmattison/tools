@@ -8,14 +8,81 @@
 
 use dioxus::prelude::*;
 
+use super::chapters::{edit_document, report};
 use super::Document;
 use crate::annotation::{
     AnnotationContent, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationStyle,
     AnnotationTransition, HexColor,
 };
-use crate::format::parse_clock;
+use crate::editor::Edit;
+use crate::format::{format_clock, parse_clock};
 use crate::types::Seconds;
 
+/// The heading of the panel.
+const ANNOTATIONS_HEADING: &str = "Annotations";
+/// The label of the row of preset buttons.
+const PRESETS_LABEL: &str = "Presets";
+/// The label of the start field.
+const START_LABEL: &str = "Start";
+/// The example in the start field.
+const TIME_PLACEHOLDER: &str = "1:23.5";
+/// The label of the duration field.
+const DURATION_LABEL: &str = "Duration";
+/// The label of the text field.
+const TEXT_LABEL: &str = "Text";
+/// The label of the position menu.
+const POSITION_LABEL: &str = "Position";
+/// The menu text and the value of the band above the terminal.
+const ABOVE_LABEL: &str = "Above";
+const VALUE_ABOVE: &str = "above";
+/// The menu text and the value of the band below the terminal.
+const BELOW_LABEL: &str = "Below";
+const VALUE_BELOW: &str = "below";
+/// The menu text and the value of the box over the terminal.
+const OVERLAY_LABEL: &str = "Overlay";
+const VALUE_OVERLAY: &str = "overlay";
+/// The label of the row field.
+const ROW_LABEL: &str = "Row";
+/// The label of the column field.
+const COLUMN_LABEL: &str = "Column";
+/// The label of the background color field.
+const BACKGROUND_LABEL: &str = "Background";
+/// The label of the text color field.
+const FOREGROUND_LABEL: &str = "Text color";
+/// The label of the font scale field.
+const FONT_SCALE_LABEL: &str = "Font scale";
+/// The label of the corner radius field.
+const CORNER_RADIUS_LABEL: &str = "Corner radius";
+/// The label of the transition menu.
+const TRANSITION_LABEL: &str = "Transition";
+/// The menu text and the value of an annotation that appears at once.
+const INSTANT_LABEL: &str = "Instant";
+const VALUE_INSTANT: &str = "instant";
+/// The menu text and the value of an annotation that fades.
+const FADE_LABEL: &str = "Fade";
+const VALUE_FADE: &str = "fade";
+/// The label of the fade time field.
+const FADE_TIME_LABEL: &str = "Fade time";
+/// The text of the button that adds an annotation.
+const ADD_LABEL: &str = "Add Annotation";
+/// The text of the button that saves the annotation that is edited.
+const SAVE_LABEL: &str = "Save Annotation";
+/// The text of the button that ends an edit.
+const CANCEL_LABEL: &str = "Cancel";
+/// The text of a project with no annotation.
+const NO_ANNOTATIONS: &str = "No annotations yet";
+/// The place of a band above the terminal, as the list says it.
+const PLACE_ABOVE: &str = "above";
+/// The place of a band below the terminal, as the list says it.
+const PLACE_BELOW: &str = "below";
+/// The note on an annotation that starts after the end of the project.
+const AFTER_THE_END: &str = "after the end";
+/// The text of the button that edits an annotation.
+const EDIT_LABEL: &str = "Edit";
+/// The text of the button that removes an annotation.
+const REMOVE_LABEL: &str = "Remove";
+/// The start of the message for an annotation change that failed.
+const FAILED_PREFIX: &str = "Failed to change the annotations";
 /// The duration of a new annotation, in the text of the field.
 const DEFAULT_DURATION: &str = "3";
 /// The reason for a duration of 0.
@@ -201,17 +268,316 @@ impl Form {
     }
 }
 
+/// The form as the panel shows it for the project now.
+fn current_form(form: Signal<Form>, loaded: Signal<Option<Document>>) -> Form {
+    let document = loaded.read();
+    let annotations = document
+        .as_ref()
+        .map_or(&[][..], |open| &open.editor.project().annotations[..]);
+    form.read().for_annotations(annotations)
+}
+
+/// One row of the list: a marker, and whether it starts after the end of the
+/// project.
+struct Row {
+    marker: AnnotationMarker,
+    late: bool,
+}
+
+/// The rows of the open document, in the order of their start. With no open
+/// document, there is no row.
+fn rows_of(document: Option<&Document>) -> Vec<Row> {
+    let Some(open) = document else {
+        return Vec::new();
+    };
+    let project = open.editor.project();
+    let end = project.duration();
+    project
+        .annotations_in_order()
+        .into_iter()
+        .map(|marker| Row {
+            marker: marker.clone(),
+            late: marker.start.get() > end,
+        })
+        .collect()
+}
+
+/// The first line of `text`.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// The place of an annotation, as the list says it.
+fn place_text(position: &AnnotationPosition) -> String {
+    match position {
+        AnnotationPosition::Above => PLACE_ABOVE.to_owned(),
+        AnnotationPosition::Below => PLACE_BELOW.to_owned(),
+        AnnotationPosition::Overlay { row, column } => format!("row {row}, column {column}"),
+    }
+}
+
 /// The annotation panel: the presets, the form, and one row for each
 /// annotation of the project. `on_result` gets the outcome of each Add
-/// Annotation, Save Annotation, and Remove.
+/// Annotation, Save Annotation, and Remove. A preset, Edit, and Cancel change
+/// no project, so they send nothing.
 #[component]
 pub(super) fn AnnotationsPanel(
     loaded: Signal<Option<Document>>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let _ = (loaded, on_result);
+    let mut form = use_signal(Form::default);
+    let rows = rows_of(loaded.read().as_ref());
+    let shown = current_form(form, loaded);
+    let button_label = if shown.target.is_some() {
+        SAVE_LABEL
+    } else {
+        ADD_LABEL
+    };
+    // Each field changes the form as the project has it now, with one setter.
+    let change = move |set: fn(&mut Form, String), value: String| {
+        let mut form = form;
+        let mut next = current_form(form, loaded);
+        set(&mut next, value);
+        form.set(next);
+    };
     rsx! {
-        div { class: "annotations-panel" }
+        div { class: "annotations-panel",
+            h3 { {ANNOTATIONS_HEADING} }
+            div { class: "annotation-presets",
+                {PRESETS_LABEL}
+                for preset in AnnotationPreset::ALL {
+                    button {
+                        onclick: move |_| {
+                            let mut next = current_form(form, loaded);
+                            next.apply_preset(preset);
+                            form.set(next);
+                        },
+                        {preset.label()}
+                    }
+                }
+            }
+            label { class: "annotation-field",
+                {START_LABEL}
+                input {
+                    r#type: "text",
+                    placeholder: TIME_PLACEHOLDER,
+                    value: "{shown.start}",
+                    oninput: move |event| change(|f, v| f.start = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {DURATION_LABEL}
+                input {
+                    r#type: "text",
+                    value: "{shown.duration}",
+                    oninput: move |event| change(|f, v| f.duration = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {TEXT_LABEL}
+                textarea {
+                    value: "{shown.text}",
+                    oninput: move |event| change(|f, v| f.text = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {POSITION_LABEL}
+                select {
+                    oninput: move |event| {
+                        change(
+                            |f, v| {
+                                f.position = match v.as_str() {
+                                    VALUE_ABOVE => PositionChoice::Above,
+                                    VALUE_BELOW => PositionChoice::Below,
+                                    _ => PositionChoice::Overlay,
+                                };
+                            },
+                            event.value(),
+                        );
+                    },
+                    option {
+                        value: VALUE_ABOVE,
+                        selected: shown.position == PositionChoice::Above,
+                        {ABOVE_LABEL}
+                    }
+                    option {
+                        value: VALUE_BELOW,
+                        selected: shown.position == PositionChoice::Below,
+                        {BELOW_LABEL}
+                    }
+                    option {
+                        value: VALUE_OVERLAY,
+                        selected: shown.position == PositionChoice::Overlay,
+                        {OVERLAY_LABEL}
+                    }
+                }
+            }
+            if shown.position == PositionChoice::Overlay {
+                label { class: "annotation-field",
+                    {ROW_LABEL}
+                    input {
+                        r#type: "number",
+                        min: "0",
+                        value: "{shown.row}",
+                        oninput: move |event| change(|f, v| f.row = v, event.value()),
+                    }
+                }
+                label { class: "annotation-field",
+                    {COLUMN_LABEL}
+                    input {
+                        r#type: "number",
+                        min: "0",
+                        value: "{shown.column}",
+                        oninput: move |event| change(|f, v| f.column = v, event.value()),
+                    }
+                }
+            }
+            label { class: "annotation-field",
+                {BACKGROUND_LABEL}
+                input {
+                    r#type: "color",
+                    value: "{shown.background}",
+                    oninput: move |event| change(|f, v| f.background = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {FOREGROUND_LABEL}
+                input {
+                    r#type: "color",
+                    value: "{shown.foreground}",
+                    oninput: move |event| change(|f, v| f.foreground = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {FONT_SCALE_LABEL}
+                input {
+                    r#type: "number",
+                    min: "0.25",
+                    max: "4",
+                    step: "0.05",
+                    value: "{shown.font_scale}",
+                    oninput: move |event| change(|f, v| f.font_scale = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {CORNER_RADIUS_LABEL}
+                input {
+                    r#type: "number",
+                    min: "0",
+                    max: "2",
+                    step: "0.1",
+                    value: "{shown.corner_radius}",
+                    oninput: move |event| change(|f, v| f.corner_radius = v, event.value()),
+                }
+            }
+            label { class: "annotation-field",
+                {TRANSITION_LABEL}
+                select {
+                    oninput: move |event| {
+                        change(
+                            |f, v| {
+                                f.transition = if v == VALUE_FADE {
+                                    TransitionChoice::Fade
+                                } else {
+                                    TransitionChoice::Instant
+                                };
+                            },
+                            event.value(),
+                        );
+                    },
+                    option {
+                        value: VALUE_INSTANT,
+                        selected: shown.transition == TransitionChoice::Instant,
+                        {INSTANT_LABEL}
+                    }
+                    option {
+                        value: VALUE_FADE,
+                        selected: shown.transition == TransitionChoice::Fade,
+                        {FADE_LABEL}
+                    }
+                }
+            }
+            if shown.transition == TransitionChoice::Fade {
+                label { class: "annotation-field",
+                    {FADE_TIME_LABEL}
+                    input {
+                        r#type: "number",
+                        min: "0",
+                        step: "0.05",
+                        value: "{shown.fade}",
+                        oninput: move |event| change(|f, v| f.fade = v, event.value()),
+                    }
+                }
+            }
+            button {
+                onclick: move |_| {
+                    let current = current_form(form, loaded);
+                    let outcome = current.read().and_then(|(start, duration, content)| {
+                        let target = current.target.as_ref().map(|marker| marker.id);
+                        edit_document(loaded, |project| {
+                            let annotation = AnnotationMarker {
+                                id: target.unwrap_or_else(|| project.next_annotation_id()),
+                                start,
+                                duration,
+                                content,
+                            };
+                            if target.is_some() {
+                                Edit::UpdateAnnotation { annotation }
+                            } else {
+                                Edit::AddAnnotation { annotation }
+                            }
+                        })
+                    });
+                    if outcome.is_ok() {
+                        form.set(Form::default());
+                    }
+                    report(on_result, FAILED_PREFIX, outcome);
+                },
+                {button_label}
+            }
+            if shown.target.is_some() {
+                button {
+                    onclick: move |_| form.set(Form::default()),
+                    {CANCEL_LABEL}
+                }
+            }
+            if rows.is_empty() {
+                p { class: "placeholder", {NO_ANNOTATIONS} }
+            }
+            for row in rows {
+                div { class: "annotation-row", key: "{row.marker.id.0}",
+                    span { class: "annotation-time",
+                        {format_clock(row.marker.start.get(), true)}
+                    }
+                    span { class: "annotation-text", {first_line(&row.marker.content.text)} }
+                    span { class: "annotation-place", {place_text(&row.marker.content.position)} }
+                    if row.late {
+                        span { class: "annotation-late", {AFTER_THE_END} }
+                    }
+                    button {
+                        onclick: {
+                            let marker = row.marker.clone();
+                            move |_| form.set(Form::from_marker(&marker))
+                        },
+                        {EDIT_LABEL}
+                    }
+                    button {
+                        onclick: move |_| {
+                            let id = row.marker.id;
+                            let was_in_edit = current_form(form, loaded)
+                                .target
+                                .is_some_and(|marker| marker.id == id);
+                            let outcome = edit_document(loaded, |_| Edit::RemoveAnnotation { id });
+                            if outcome.is_ok() && was_in_edit {
+                                form.set(Form::default());
+                            }
+                            report(on_result, FAILED_PREFIX, outcome);
+                        },
+                        {REMOVE_LABEL}
+                    }
+                }
+            }
+        }
     }
 }
 
