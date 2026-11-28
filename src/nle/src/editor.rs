@@ -258,9 +258,34 @@ impl Edit {
                 chapter.label.clone_from(label);
                 Ok(())
             }
-            Self::AddAnnotation { .. }
-            | Self::RemoveAnnotation { .. }
-            | Self::UpdateAnnotation { .. } => Ok(()),
+            Self::AddAnnotation { annotation } => {
+                if project
+                    .annotations
+                    .iter()
+                    .any(|known| known.id == annotation.id)
+                {
+                    return Err(NleError::EditError(format!(
+                        "annotation {} is already in use",
+                        annotation.id.0
+                    )));
+                }
+                project.annotations.push(annotation.clone());
+                Ok(())
+            }
+            Self::RemoveAnnotation { id } => {
+                let position = annotation_position(project, *id)?;
+                project.annotations.remove(position);
+                Ok(())
+            }
+            Self::UpdateAnnotation { annotation } => {
+                let position = annotation_position(project, annotation.id)?;
+                let slot = project
+                    .annotations
+                    .get_mut(position)
+                    .ok_or_else(|| missing_annotation(annotation.id))?;
+                *slot = annotation.clone();
+                Ok(())
+            }
         }
     }
 }
@@ -292,6 +317,21 @@ fn chapter_position(project: &EditProject, id: ChapterId) -> Result<usize, NleEr
         .iter()
         .position(|chapter| chapter.id == id)
         .ok_or_else(|| missing_chapter(id))
+}
+
+/// The edit error for an annotation marker that does not exist.
+fn missing_annotation(id: AnnotationId) -> NleError {
+    NleError::EditError(format!("annotation {} does not exist", id.0))
+}
+
+/// The index of annotation `id` in the annotations of the project, or an edit
+/// error.
+fn annotation_position(project: &EditProject, id: AnnotationId) -> Result<usize, NleError> {
+    project
+        .annotations
+        .iter()
+        .position(|annotation| annotation.id == id)
+        .ok_or_else(|| missing_annotation(id))
 }
 
 /// The index of clip `id` in the clips of the project, or an edit error.
