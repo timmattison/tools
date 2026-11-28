@@ -234,6 +234,11 @@ impl Mods {
         self == Self::NONE
     }
 
+    /// True when Shift is the only modifier.
+    fn is_shift_alone(self) -> bool {
+        self == Self::NONE.with_shift()
+    }
+
     /// The label of a key with these modifiers. The order of the prefixes is
     /// Ctrl, Alt, Shift, Super.
     fn label(self, base: &str) -> String {
@@ -253,17 +258,29 @@ impl Mods {
     }
 }
 
-/// The label of the character `c` with the modifiers `mods`, of which there
-/// is at least one. An ASCII letter shows in upper case, as in `Ctrl+C`, and
-/// an upper-case letter adds Shift. Thus each encoding of a key gives one
-/// label: `ESC F` and `CSI 102;4u` both give `Alt+Shift+F`.
+/// The label of the character `c` with the modifiers `mods`, which hold Ctrl,
+/// Alt, or Super. Shift alone gives text, not a label (`Parser::code_key`).
+/// The character shows in its upper case, as in `Ctrl+C` (`upper_case`), and
+/// an upper-case character adds Shift. Thus each encoding of a letter gives
+/// one label: `ESC F` and `CSI 102;4u` both give `Alt+Shift+F`, and `ESC Ü`
+/// and `CSI 252;4u` both give `Alt+Shift+Ü`.
 fn modified_label(mods: Mods, c: char) -> String {
-    let mods = if c.is_ascii_uppercase() {
+    let mods = if c.is_uppercase() {
         mods.with_shift()
     } else {
         mods
     };
-    mods.label(c.to_ascii_uppercase().encode_utf8(&mut [0; 4]))
+    mods.label(upper_case(c).encode_utf8(&mut [0; 4]))
+}
+
+/// The upper case of `c` when it is one character, else `c`. The upper case
+/// of `ß` is `SS`, thus `ß` stays `ß`.
+fn upper_case(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(single), None) => single,
+        _ => c,
+    }
 }
 
 /// The key of a control character that is not part of an escape sequence, as
@@ -715,14 +732,19 @@ impl Parser {
     }
 
     /// Add the key with the Unicode code `code` and the modifiers `mods`, as
-    /// the kitty protocol and the xterm modifyOtherKeys form give it.
+    /// the kitty protocol and the xterm modifyOtherKeys form give it. A
+    /// printable character with no modifier is text. With Shift alone, its
+    /// upper case is text, as the byte that a terminal sends for a capital
+    /// letter. Thus `A`, `CSI 97;2u` and `CSI 27;2;65~` all give the text `A`.
+    /// The kitty form gives the code of the key without Shift, thus
+    /// `CSI 49;2u` gives the text `1`, where the byte is `!`.
     fn code_key(&mut self, code: u32, mods: Mods) {
         let named = match code {
             13 => Some(ENTER),
             9 => Some(TAB),
             27 => Some(ESCAPE_LABEL),
             127 | 8 => Some(BACKSPACE),
-            32 if !mods.is_none() => Some(SPACE),
+            32 if !mods.is_none() && !mods.is_shift_alone() => Some(SPACE),
             _ => None,
         };
         if let Some(base) = named {
@@ -737,6 +759,8 @@ impl Parser {
         };
         if mods.is_none() {
             self.push_text(c.encode_utf8(&mut [0; 4]));
+        } else if mods.is_shift_alone() {
+            self.push_text(upper_case(c).encode_utf8(&mut [0; 4]));
         } else {
             self.push_special(modified_label(mods, c));
         }
