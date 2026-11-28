@@ -115,21 +115,44 @@ fn a_letter_that_is_not_ascii_has_one_label_in_each_encoding() {
 }
 
 #[test]
-fn shift_alone_on_a_printable_character_gives_its_upper_case_as_text() {
+fn shift_alone_on_a_letter_gives_its_upper_case_as_text() {
     check(&[
         ("A", vec![text("A")]),
         ("\x1b[97;2u", vec![text("A")]),
+        ("\x1b[97:65;2u", vec![text("A")]),
+        ("\x1b[65;2u", vec![text("A")]),
         ("\x1b[27;2;65~", vec![text("A")]),
         ("a\x1b[98;2uc", vec![text("aBc")]),
         ("\x1b[252;2u", vec![text("Ü")]),
-        ("\x1b[223;2u", vec![text("ß")]),
-        ("\x1b[32;2u", vec![text(" ")]),
-        // The kitty form gives the code of the key without Shift, thus a
-        // digit stays a digit.
-        ("\x1b[49;2u", vec![text("1")]),
-        ("\x1b[27;2;33~", vec![text("!")]),
         ("\x1b[99;6u", vec![special("Ctrl+Shift+C")]),
         ("\x1b[97;10u", vec![special("Shift+Super+A")]),
+    ]);
+}
+
+#[test]
+fn shift_alone_on_a_key_that_is_not_a_letter_gives_the_typed_character_or_a_label() {
+    check(&[
+        // The byte, the shifted key of the kitty form (flag 4), and the
+        // modifyOtherKeys form each give the character that the user typed.
+        ("!", vec![text("!")]),
+        ("\x1b[49:33;2u", vec![text("!")]),
+        ("\x1b[59:58;2u", vec![text(":")]),
+        ("\x1b[47:63;2u", vec![text("?")]),
+        ("a\x1b[49:33;2ub", vec![text("a!b")]),
+        ("\x1b[49:33:49;2u", vec![text("!")]),
+        ("\x1b[27;2;33~", vec![text("!")]),
+        ("\x1b[32;2u", vec![text(" ")]),
+        // With no shifted key, the kitty form gives only the key without
+        // Shift, and the character that Shift types on it depends on the
+        // keyboard layout. The label is not a false character.
+        ("\x1b[49;2u", vec![special("Shift+1")]),
+        ("\x1b[59;2u", vec![special("Shift+;")]),
+        ("\x1b[47;2u", vec![special("Shift+/")]),
+        ("\x1b[223;2u", vec![special("Shift+ß")]),
+        // The shifted key is the character that Shift alone types, thus a
+        // key with one more modifier keeps the label of its key.
+        ("\x1b[49:33;6u", vec![special("Ctrl+Shift+1")]),
+        ("\x1b[49:33;2:3u", vec![]),
     ]);
 }
 
