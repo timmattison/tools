@@ -350,10 +350,11 @@ pub struct SizeMark {
 ///
 /// The clips are the clips that play, in the play order of the render
 /// (`splice::played_clips`): by their start on the timeline, and on a tie in
-/// track order, then in the order on the track. A clip that plays nothing,
-/// for example a clip with no length, gets no mark. A mark is at the start of
-/// each clip whose source has a different width or height from the source of
-/// the clip before it.
+/// track order, then in the order on the track. A clip that plays nothing
+/// gets no mark: for example a clip with no length, or a clip that a later
+/// clip of the play order cuts at its start. A mark is at the start of each
+/// clip whose source has a different width or height from the source of the
+/// clip before it.
 #[must_use]
 pub fn size_marks(project: &EditProject) -> Vec<SizeMark> {
     let ordered = crate::splice::played_clips(project);
