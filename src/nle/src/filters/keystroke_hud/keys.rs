@@ -260,10 +260,19 @@ impl Mods {
 
 /// The label of the character `c` with the modifiers `mods`, which hold Ctrl,
 /// Alt, or Super, or Shift alone on a key whose typed character is not known
-/// (`Parser::code_key`). The character shows in its upper case, as in `Ctrl+C` (`upper_case`), and
-/// an upper-case character adds Shift. Thus each encoding of a letter gives
-/// one label: `ESC F` and `CSI 102;4u` both give `Alt+Shift+F`, and `ESC Ü`
-/// and `CSI 252;4u` both give `Alt+Shift+Ü`.
+/// (`Parser::code_key`). The character shows in its upper case, as in
+/// `Ctrl+C` (`upper_case`), and an upper-case character adds Shift. Thus each
+/// encoding of a letter gives one label: `ESC F` and `CSI 102;4u` both give
+/// `Alt+Shift+F`, and `ESC Ü` and `CSI 252;4u` both give `Alt+Shift+Ü`.
+///
+/// Shift alone gets a label only on a kitty key with no shifted key (flag 8
+/// without flag 4), when Shift does not type a known upper case: a digit, a
+/// punctuation mark, `ß`, or a character of a script with no case. Thus
+/// `CSI 49;2u` gives `Shift+1`, and `CSI 223;2u` gives `Shift+ß`. The label
+/// splits the text box, but the HUD never shows a false character, for
+/// example the text `1` where the user typed `!`. Tim chose this label over
+/// the text of `upper_case(c)`, which decision H-161-19 gave. The record is
+/// `.review-decisions/R-20261128T220934Z-I1.md`.
 fn modified_label(mods: Mods, c: char) -> String {
     let mods = if c.is_uppercase() {
         mods.with_shift()
