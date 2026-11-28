@@ -129,6 +129,7 @@ fn skip_to_end_with_the_whole_region_puts_every_event_at_zero() {
         title: String::new(),
         env: BTreeMap::new(),
         events: events(&[0.0, 2.0, 4.0, 8.0]),
+        chapters: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project
@@ -509,6 +510,7 @@ fn summary_shortens_the_length_by_the_dropped_time() {
                 data: "late".to_string(),
             }])
             .collect(),
+        chapters: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters.push(summary(10.0, 30.0, 2, 2));
@@ -596,6 +598,7 @@ fn project_of(items: &[(f64, &str)], duration: f64) -> EditProject {
                 data: (*data).to_string(),
             })
             .collect(),
+        chapters: Vec::new(),
     };
     EditProject::from_recording(Arc::new(recording)).unwrap()
 }
