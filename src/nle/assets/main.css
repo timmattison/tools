@@ -295,6 +295,28 @@ body,
   pointer-events: auto;
 }
 
+.chapter-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  border-left: 1px solid #89b4fa;
+  pointer-events: none;
+}
+
+.chapter-mark-label {
+  position: absolute;
+  top: 0;
+  left: 2px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: #89b4fa;
+  color: #1e1e2e;
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
 .properties-panel {
   grid-area: properties;
   background: #181825;
@@ -354,6 +376,61 @@ h3 {
   margin-bottom: 8px;
 }
 
+.chapters-panel {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #313244;
+  font-size: 13px;
+}
+
+.chapter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+  color: #6c7086;
+}
+
+.chapter-field input,
+.chapters-panel input[type="search"] {
+  background: #45475a;
+  color: #cdd6f4;
+  border: 1px solid #585b70;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.chapters-panel input[type="search"] {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+
+.chapter-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid #313244;
+}
+
+.chapter-time {
+  font-family: monospace;
+  color: #a6adc8;
+}
+
+.chapter-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chapter-late {
+  color: #f9e2af;
+  font-size: 12px;
+}
+
 .export-bar {
   display: inline-flex;
   margin-left: auto;
@@ -403,20 +480,23 @@ h3 {
 
 .clips-panel,
 .speed-panel,
-.redaction-panel {
+.redaction-panel,
+.color-scheme-panel {
   margin-top: 16px;
 }
 
 .clips-hint,
 .speed-hint,
-.redaction-hint {
+.redaction-hint,
+.color-scheme-hint {
   color: #6c7086;
   font-size: 12px;
   margin-bottom: 8px;
 }
 
 .speed-field,
-.redaction-field {
+.redaction-field,
+.color-scheme-field {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -427,7 +507,9 @@ h3 {
 
 .speed-field input,
 .redaction-field input,
-.redaction-field select {
+.redaction-field select,
+.color-scheme-field input,
+.color-scheme-field select {
   width: 100%;
   background: #1e1e2e;
   color: #cdd6f4;
@@ -467,7 +549,8 @@ h3 {
 }
 
 .speed-row,
-.redaction-row {
+.redaction-row,
+.color-scheme-row {
   display: flex;
   justify-content: space-between;
   align-items: center;

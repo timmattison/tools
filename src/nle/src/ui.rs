@@ -4,9 +4,11 @@
 //! regions of the window: the menu bar, the preview pane, the timeline, and
 //! the properties panel. The menu bar holds the Open Recording button, the
 //! Add Recording button, the Undo button and the Redo button of the `history`
-//! module, and the export bar of the `export` module. The open document lives
-//! in the state of `App`: the `Editor` of its project, and the metadata of the
-//! recording file that it came from.
+//! module, and the export bar of the `export` module. The properties panel
+//! holds the metadata of the recording, the clip list, the speed panel, the
+//! redaction panel, the color scheme panel, and the chapter panel. The open
+//! document lives in the state of `App`: the `Editor` of its project, and the
+//! metadata of the recording file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -15,6 +17,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
@@ -29,10 +32,13 @@ use crate::pipeline::FilterRegistry;
 use crate::timeline::View;
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
+use chapters::ChaptersPanel;
+
 use crate::format::{file_name, format_duration, format_recorded};
 use crate::types::{LoadedRecording, RecordingMetadata};
 use export::SaveDialog;
 
+mod color_scheme;
 mod history;
 use history::{
     keep_keys_in_field, key_forwarder, step_history, window_shortcut, HistoryButtons, HistoryStep,
@@ -41,6 +47,7 @@ use history::{
 mod clips;
 use clips::ClipsPanel;
 mod preview;
+use color_scheme::ColorSchemePanel;
 use preview::{end_of, render_of, PreviewPane, RenderedState};
 mod timeline;
 use timeline::TimelineView;
@@ -315,6 +322,9 @@ impl Services {
     }
 }
 
+/// The serial of the next document that `Document::open` builds.
+static NEXT_DOCUMENT_SERIAL: AtomicU64 = AtomicU64::new(1);
+
 /// The open document of the window: the editor of its project, and the
 /// metadata of the recording file that it came from.
 ///
@@ -326,6 +336,10 @@ impl Services {
 struct Document {
     editor: Editor,
     metadata: RecordingMetadata,
+    /// A number that no other document of this process has. A component that
+    /// keeps state about one document takes it as its key, thus each new
+    /// document gets a new component.
+    serial: u64,
 }
 
 impl Document {
@@ -336,6 +350,7 @@ impl Document {
         Ok(Self {
             editor: Editor::new(project, filters)?,
             metadata: loaded.metadata,
+            serial: NEXT_DOCUMENT_SERIAL.fetch_add(1, Ordering::Relaxed),
         })
     }
 }
@@ -571,23 +586,31 @@ fn summary(open: &Document) -> String {
     )
 }
 
-/// The metadata of the open recording, the clip list, the speed panel, and
-/// the redaction panel. `on_result` gets the outcome of each edit: `Ok`, or
-/// the message of the banner.
+/// The metadata of the open recording, the clip list, the speed panel, the
+/// redaction panel, the color scheme panel, and the chapter panel. `on_result`
+/// gets the outcome of each edit: `Ok`, or the message of the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let metadata = loaded.read().as_ref().map(|open| open.metadata.clone());
+    let open = loaded
+        .read()
+        .as_ref()
+        .map(|open| (open.metadata.clone(), open.serial));
     rsx! {
         div { class: "properties-panel",
             h3 { "Properties" }
-            if let Some(metadata) = metadata {
+            if let Some((metadata, serial)) = open {
                 {metadata_rows(&metadata)}
                 ClipsPanel { loaded, on_result }
                 SpeedPanel { loaded, on_result }
                 RedactionPanel { loaded, on_result }
+                ColorSchemePanel { loaded, on_result }
+                // A key counts only on the first node of a block. A keyed node
+                // in its own block gets the keyed diff, thus each new document
+                // gets a new panel, with no edit and no search.
+                {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
@@ -768,8 +791,8 @@ fn edit_document(
 }
 
 /// Sends the outcome of an edit to `on_result`: `Ok` for an edit that applied,
-/// or the message of the banner for an edit that did not. The message starts
-/// with `prefix`.
+/// or the message of the banner for an edit that did not. The message is
+/// `prefix`, a colon, and the reason.
 fn report(on_result: EventHandler<Result<(), String>>, prefix: &str, outcome: Result<(), String>) {
     on_result.call(outcome.map_err(|reason| format!("{prefix}: {reason}")));
 }
@@ -835,35 +858,44 @@ fn speed_rows(document: &Option<Document>) -> Vec<(usize, String)> {
         .enumerate()
         .filter_map(|(index, filter)| {
             let speed = time_dilation::speed_of(filter)?;
-            let region = match filter.region {
-                FilterRegion::All => WHOLE_TIMELINE.to_owned(),
-                // The seconds as the fields take them, so no two regions share a row text.
-                FilterRegion::Range { start, end } => {
-                    format!("{} s to {} s", start.get(), end.get())
-                }
-            };
+            let region = region_text(&filter.region);
             Some((index, format!("{region} at {}\u{d7}", speed.get())))
         })
         .collect()
+}
+
+/// The text of a region in a row of a panel: the whole timeline, or the start
+/// and the end in seconds as the fields take them. Thus no two regions share a
+/// row text.
+fn region_text(region: &FilterRegion) -> String {
+    match region {
+        FilterRegion::All => WHOLE_TIMELINE.to_owned(),
+        FilterRegion::Range { start, end } => format!("{} s to {} s", start.get(), end.get()),
+    }
+}
+
+/// Reads the start and the end fields of a panel as a range of the timeline in
+/// seconds. The answer is the region, or the reason why the fields do not make
+/// one.
+fn range_from(start: &str, end: &str) -> Result<FilterRegion, String> {
+    let start: f64 = start.trim().parse().map_err(|_| START_NOT_A_NUMBER)?;
+    let end: f64 = end.trim().parse().map_err(|_| END_NOT_A_NUMBER)?;
+    let start = Seconds::new(start).map_err(|error| error.to_string())?;
+    let end = Seconds::new(end).map_err(|error| error.to_string())?;
+    if f64::from(end) <= f64::from(start) {
+        return Err(END_BEFORE_START.to_owned());
+    }
+    Ok(FilterRegion::Range { start, end })
 }
 
 /// Reads the three fields of the speed panel: the start and the end of a
 /// region in seconds, and a speed. The answer is the filter to add, or the
 /// reason why the fields do not make one.
 fn speed_change(start: &str, end: &str, speed: &str) -> Result<AppliedFilter, String> {
-    let start: f64 = start.trim().parse().map_err(|_| START_NOT_A_NUMBER)?;
-    let end: f64 = end.trim().parse().map_err(|_| END_NOT_A_NUMBER)?;
+    let region = range_from(start, end)?;
     let speed: f64 = speed.trim().parse().map_err(|_| SPEED_NOT_A_NUMBER)?;
-    let start = Seconds::new(start).map_err(|error| error.to_string())?;
-    let end = Seconds::new(end).map_err(|error| error.to_string())?;
-    if f64::from(end) <= f64::from(start) {
-        return Err(END_BEFORE_START.to_owned());
-    }
     let speed = Speed::new(speed).map_err(|error| error.to_string())?;
-    Ok(time_dilation::applied(
-        FilterRegion::Range { start, end },
-        speed,
-    ))
+    Ok(time_dilation::applied(region, speed))
 }
 
 /// One row for each redaction filter of the project: the index of the filter
@@ -983,6 +1015,7 @@ fn metadata_rows(metadata: &RecordingMetadata) -> Element {
     }
 }
 
+mod chapters;
 mod export;
 
 #[cfg(test)]

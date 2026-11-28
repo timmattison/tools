@@ -82,6 +82,7 @@ fn try_render(
         title: "filters".to_string(),
         env: std::collections::BTreeMap::new(),
         events,
+        chapters: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(source)).unwrap();
     project.filters = vec![filter];
@@ -577,4 +578,9 @@ fn a_project_with_the_cursor_filter_renders_through_the_app_registry() {
         .map(|event| (event.time, event.data.as_str()))
         .collect();
     assert_eq!(data, vec![(0.0, "\x1b[?25l"), (1.0, "x")]);
+}
+
+#[test]
+fn the_app_registry_holds_the_color_scheme_filter() {
+    assert!(registry().contains(&color_scheme::kind()));
 }
