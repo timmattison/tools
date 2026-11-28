@@ -72,7 +72,7 @@ fn alt_with_printable_and_control_characters() {
         ("\x1b.", vec![special("Alt+.")]),
         ("\x1bf", vec![special("Alt+F")]),
         ("\x1bF", vec![special("Alt+Shift+F")]),
-        ("\x1bü", vec![special("Alt+ü")]),
+        ("\x1bü", vec![special("Alt+Ü")]),
         ("\x1b ", vec![special("Alt+Space")]),
         ("\x1b[32;3u", vec![special("Alt+Space")]),
         ("\x1b\r", vec![special("Alt+Enter")]),
@@ -96,6 +96,40 @@ fn a_letter_with_a_modifier_has_one_label_in_each_encoding() {
         ("\x1b[102;3u", vec![special("Alt+F")]),
         ("\x1bF", vec![special("Alt+Shift+F")]),
         ("\x1b[102;4u", vec![special("Alt+Shift+F")]),
+    ]);
+}
+
+#[test]
+fn a_letter_that_is_not_ascii_has_one_label_in_each_encoding() {
+    check(&[
+        ("\x1bü", vec![special("Alt+Ü")]),
+        ("\x1b[252;3u", vec![special("Alt+Ü")]),
+        ("\x1bÜ", vec![special("Alt+Shift+Ü")]),
+        ("\x1b[252;4u", vec![special("Alt+Shift+Ü")]),
+        ("\x1b[27;4;220~", vec![special("Alt+Shift+Ü")]),
+        // The upper case of `ß` is two characters, `SS`, thus the label keeps
+        // the character.
+        ("\x1bß", vec![special("Alt+ß")]),
+        ("\x1b[223;3u", vec![special("Alt+ß")]),
+    ]);
+}
+
+#[test]
+fn shift_alone_on_a_printable_character_gives_its_upper_case_as_text() {
+    check(&[
+        ("A", vec![text("A")]),
+        ("\x1b[97;2u", vec![text("A")]),
+        ("\x1b[27;2;65~", vec![text("A")]),
+        ("a\x1b[98;2uc", vec![text("aBc")]),
+        ("\x1b[252;2u", vec![text("Ü")]),
+        ("\x1b[223;2u", vec![text("ß")]),
+        ("\x1b[32;2u", vec![text(" ")]),
+        // The kitty form gives the code of the key without Shift, thus a
+        // digit stays a digit.
+        ("\x1b[49;2u", vec![text("1")]),
+        ("\x1b[27;2;33~", vec![text("!")]),
+        ("\x1b[99;6u", vec![special("Ctrl+Shift+C")]),
+        ("\x1b[97;10u", vec![special("Shift+Super+A")]),
     ]);
 }
 
@@ -203,7 +237,7 @@ fn kitty_keys() {
         ("\x1b[1114112u", vec![]),
         ("\x1b[0u", vec![]),
         ("\x1b[233u", vec![text("é")]),
-        ("\x1b[233;5u", vec![special("Ctrl+é")]),
+        ("\x1b[233;5u", vec![special("Ctrl+É")]),
     ]);
 }
 
@@ -213,7 +247,7 @@ fn xterm_modify_other_keys_gives_the_key_of_its_code() {
         ("\x1b[27;5;13~", vec![special("Ctrl+Enter")]),
         ("\x1b[27;2;13~", vec![special("Shift+Enter")]),
         ("\x1b[27;5;105~", vec![special("Ctrl+I")]),
-        ("\x1b[27;2;65~", vec![special("Shift+A")]),
+        ("\x1b[27;2;65~", vec![text("A")]),
         ("\x1b[27;3;46~", vec![special("Alt+.")]),
         (
             "a\x1b[27;5;9~b",
