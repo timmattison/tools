@@ -4,7 +4,8 @@
 //! Issue #162 names three modes. Skip to end jumps straight to the final state
 //! of the region. Accelerate plays the region at 10 to 50 times its speed.
 //! Summary shows the first lines, then "...", then the last lines. This module
-//! gives all three.
+//! gives all three. In each mode, a mark of an earlier filter moves as an event
+//! at its time does.
 //!
 //! The summary drops the middle lines and each terminal change that they hold,
 //! for example a color, a cursor movement, or a screen clear. It suits
@@ -16,7 +17,7 @@
 
 use crate::error::NleError;
 use crate::filters::time_dilation::{self, Speed};
-use crate::pipeline::{FilterRegistry, Span, SpanContext};
+use crate::pipeline::{FilterRegistry, Mark, Span, SpanContext};
 use crate::types::{AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the fast-forward filter.
@@ -278,6 +279,11 @@ fn count_lines(events: &[Event]) -> usize {
 /// first. Each later event moves back by the time between the first and the
 /// last such event, and the length of the span shrinks by the same time. The
 /// summary drops each terminal change that a dropped line holds.
+///
+/// Each mark of an earlier filter moves as an event at its time does. A mark
+/// before the first such event keeps its time. A mark from the first to the
+/// last such event moves to the time of the marker. A later mark moves back
+/// by the time between them.
 fn summarize(span: Span, head: usize, tail: usize) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
@@ -346,16 +352,40 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
             });
         }
     }
-    let latest = events.iter().map(|e| e.time).fold(0.0_f64, f64::max);
+    let summarized = |time: f64| {
+        if time < start {
+            time
+        } else if time <= end {
+            start
+        } else {
+            (time - shift).max(start)
+        }
+    };
+    let marks: Vec<Mark> = span
+        .marks
+        .into_iter()
+        .map(|mark| Mark {
+            time: summarized(mark.time),
+            ..mark
+        })
+        .collect();
+    // The length must not fall below a time of the answer when the rounding
+    // of two times differs.
+    let latest = events
+        .iter()
+        .map(|e| e.time)
+        .chain(marks.iter().map(|mark| mark.time))
+        .fold(0.0_f64, f64::max);
     Span {
         events,
         length: (span.length - shift).max(latest),
-        marks: span.marks,
+        marks,
     }
 }
 
-/// Move each event of a span to the start of the span, and remove the length.
-/// Each event keeps its data, its type, and its place in the list.
+/// Move each event and each mark of a span to the start of the span, and
+/// remove the length. Each event keeps its data, its type, and its place in
+/// the list, and each mark keeps its text.
 fn skip_to_end(span: Span) -> Span {
     Span {
         events: span
@@ -364,7 +394,11 @@ fn skip_to_end(span: Span) -> Span {
             .map(|event| Event { time: 0.0, ..event })
             .collect(),
         length: 0.0,
-        marks: span.marks,
+        marks: span
+            .marks
+            .into_iter()
+            .map(|mark| Mark { time: 0.0, ..mark })
+            .collect(),
     }
 }
 

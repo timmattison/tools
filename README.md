@@ -3656,7 +3656,8 @@ The editing engine of the crate has five parts:
   - `time-dilation` (`speed`, issue #153): plays its region faster or slower.
   - `fast-forward` (`mode`, `speed`, `head`, `tail`, issue #162): compresses a
     region of command output. The `mode` is `skip-to-end`, `accelerate`, or
-    `summary`. The fast-forward panel above adds it.
+    `summary`. A mark moves as an event at its time does. The fast-forward
+    panel above adds it.
   - `redaction` (`find`, `replace`, `input`, issue #156): replaces text in the
     data of the events and keeps each time. The paragraphs on the redaction
     panel above give its rules.
