@@ -339,9 +339,12 @@ impl Panel {
     /// bar does, and renders the panel again.
     fn undo(&mut self) {
         let mut loaded = self.loaded.borrow().expect("the root keeps its document");
-        let undone = self
-            .dom
-            .in_runtime(|| loaded.write().as_mut().is_some_and(|open| open.editor.undo()));
+        let undone = self.dom.in_runtime(|| {
+            loaded
+                .write()
+                .as_mut()
+                .is_some_and(|open| open.editor.undo())
+        });
         assert!(undone, "the editor has an edit to undo");
         self.render();
     }
@@ -350,12 +353,9 @@ impl Panel {
     /// and renders the panel again.
     fn apply(&mut self, edit: Edit) {
         let mut loaded = self.loaded.borrow().expect("the root keeps its document");
-        let applied = self.dom.in_runtime(|| {
-            loaded
-                .write()
-                .as_mut()
-                .map(|open| open.editor.apply(edit))
-        });
+        let applied = self
+            .dom
+            .in_runtime(|| loaded.write().as_mut().map(|open| open.editor.apply(edit)));
         assert!(
             matches!(applied, Some(Ok(()))),
             "the editor applies the edit: {applied:?}"
@@ -485,7 +485,10 @@ fn the_note_after_the_end_marks_each_annotation_that_starts_at_the_end_or_later(
             .apply(Edit::AddAnnotation { annotation })
             .expect("an annotation");
     }
-    let late: Vec<bool> = rows_of(Some(&document)).iter().map(|row| row.late).collect();
+    let late: Vec<bool> = rows_of(Some(&document))
+        .iter()
+        .map(|row| row.late)
+        .collect();
     assert_eq!(late, vec![false, true, true]);
 }
 
