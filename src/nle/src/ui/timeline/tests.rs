@@ -539,7 +539,11 @@ fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let marker = annotation_marker(left - 4.0, 5.0, "A");
     let row = AnnotationRow::of(&marker, zoomed).expect("a row");
     assert_eq!(row.x, 0.0);
-    assert!((row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6, "{}", row.width);
+    assert!(
+        (row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6,
+        "{}",
+        row.width
+    );
 }
 
 #[test]

@@ -60,7 +60,10 @@ fn read_gives_the_start_the_duration_and_the_content() {
     let (start, duration, content) = filled().read().expect("good fields");
     assert_eq!(start.get(), 65.0);
     assert_eq!(duration.get(), 3.0);
-    assert_eq!(content, AnnotationPreset::CalloutBox.content("Hello\nthere".into()));
+    assert_eq!(
+        content,
+        AnnotationPreset::CalloutBox.content("Hello\nthere".into())
+    );
 }
 
 #[test]
@@ -70,7 +73,10 @@ fn read_gives_the_message_of_each_bad_field() {
         change(&mut form);
         error_of(&form)
     };
-    assert_eq!(bad(|f| f.duration = "0".into()), "the duration is not above 0");
+    assert_eq!(
+        bad(|f| f.duration = "0".into()),
+        "the duration is not above 0"
+    );
     assert_eq!(
         bad(|f| f.row = "x".into()),
         "the row \"x\" is not a whole number from 0 to 65535"

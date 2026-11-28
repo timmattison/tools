@@ -157,9 +157,9 @@ fn number(field: &str, text: &str) -> Result<f64, String> {
 /// Parses `text` as a row or a column, or gives the message that names the
 /// `field`.
 fn cell(field: &str, text: &str) -> Result<u16, String> {
-    text.trim().parse::<u16>().map_err(|_| {
-        format!("the {field} \"{text}\" is not a whole number from 0 to 65535")
-    })
+    text.trim()
+        .parse::<u16>()
+        .map_err(|_| format!("the {field} \"{text}\" is not a whole number from 0 to 65535"))
 }
 
 impl Form {

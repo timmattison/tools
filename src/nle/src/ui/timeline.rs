@@ -16,13 +16,13 @@ use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
 use super::{Document, UNTITLED};
+use crate::annotation::AnnotationMarker;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
     ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, View, Wheel, WheelAction,
     WheelUnit, TILE_WIDTH, ZOOM_STEP,
 };
-use crate::annotation::AnnotationMarker;
 use crate::types::{ChapterMarker, Clip, EditProject};
 
 /// The width of the view in pixels until the first resize event gives the

@@ -653,10 +653,13 @@ impl Window {
     /// then the Find, Pattern, Replace with, Replacement text, and Events
     /// fields of the redaction panel, then the Start and End fields of the
     /// color scheme panel, then the time, the label, and the search fields of
-    /// the chapter panel, then the playhead control of the timeline. The
-    /// properties panel mounts before the timeline, so the playhead is the last
-    /// one. An export bar that shows no video settings has no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 14] {
+    /// the chapter panel, then the Start, Duration, Text, Position, Background,
+    /// Text color, Font scale, Corner radius, and Transition fields of the
+    /// annotation panel, and its Row, Column, and Fade time fields, then the
+    /// playhead control of the timeline. The properties panel mounts before
+    /// the timeline, so the playhead is the last one. An export bar that shows
+    /// no video settings has no `input` listener.
+    fn open_inputs(&self) -> [ElementId; 26] {
         self.listeners
             .get("input")
             .cloned()
@@ -687,7 +690,7 @@ impl Window {
     /// The time, the label, and the search fields of the chapter panel, in
     /// this order.
     fn chapter_fields(&self) -> [ElementId; 3] {
-        let [.., time, label, search, _] = self.open_inputs();
+        let [_, _, _, _, _, _, _, _, _, _, time, label, search, ..] = self.open_inputs();
         [time, label, search]
     }
 
@@ -700,13 +703,14 @@ impl Window {
     /// The click listeners that the render of a load creates beside the Export
     /// button of the export bar, in creation order: Apply Speed of the speed
     /// panel, Apply Redaction of the redaction panel, Apply Color Scheme of the
-    /// color scheme panel, Add Chapter of the chapter panel, the Zoom out, Zoom
-    /// in, and Fit buttons of the timeline, then Play and Stop of the preview
-    /// toolbar. The properties panel mounts before the timeline, and the
-    /// timeline before the preview toolbar, as for the input listeners. A
-    /// recording with chapters adds the buttons of its rows, thus this list is
-    /// for a recording with no chapter.
-    fn load_buttons(&self) -> [ElementId; 9] {
+    /// color scheme panel, Add Chapter of the chapter panel, Add Annotation and
+    /// the two presets of the annotation panel, the Zoom out, Zoom in, and Fit
+    /// buttons of the timeline, then Play and Stop of the preview toolbar. The
+    /// properties panel mounts before the timeline, and the timeline before
+    /// the preview toolbar, as for the input listeners. A recording with
+    /// chapters adds the buttons of its rows, thus this list is for a
+    /// recording with no chapter.
+    fn load_buttons(&self) -> [ElementId; 12] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -748,7 +752,8 @@ impl Window {
     /// `Window::load_buttons` gives their order, thus the recording must hold
     /// no chapter.
     fn note_open_buttons(&mut self) {
-        let [apply, redact, apply_color, _, _, zoom_in, _, play, stop] = self.load_buttons();
+        let [apply, redact, apply_color, _, _, _, _, _, zoom_in, _, play, stop] =
+            self.load_buttons();
         self.apply = Some(apply);
         self.redact = Some(redact);
         self.apply_color = Some(apply_color);
