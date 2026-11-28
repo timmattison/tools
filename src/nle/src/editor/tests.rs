@@ -49,6 +49,7 @@ fn project() -> EditProject {
         ],
         filters: vec![],
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -567,6 +568,7 @@ fn edits_renders_and_undo_never_change_the_source() {
         }],
         filters: vec![],
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut editor = Editor::new(project, registry()).unwrap();
 

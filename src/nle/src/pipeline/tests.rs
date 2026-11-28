@@ -381,6 +381,7 @@ fn source(title: &str, event_times: &[f64], duration: f64) -> Recording {
         env,
         events: event_times.iter().copied().map(ev).collect(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -463,6 +464,7 @@ fn two_clip_project() -> EditProject {
         timeline: vec![track_of(1, 1), track_of(2, 2)],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -596,6 +598,7 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         timeline: vec![track_of(1, 1)],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -615,6 +618,7 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         timeline: vec![track_of(1, 1)],
         filters: Vec::new(),
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -650,6 +654,7 @@ fn chapter_project(
         timeline: vec![track_of(1, 1)],
         filters,
         chapters: markers,
+        annotations: Vec::new(),
     }
 }
 

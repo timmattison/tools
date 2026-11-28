@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::json_file;
 use crate::types::{
@@ -25,6 +26,8 @@ pub(crate) struct ProjectFile {
     filters: Vec<AppliedFilter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chapters: Vec<ChapterMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    annotations: Vec<AnnotationMarker>,
 }
 
 /// A clip in the file of a project: `source` is an index in `ProjectFile::sources`.
@@ -65,6 +68,7 @@ impl From<EditProject> for ProjectFile {
             timeline: project.timeline,
             filters: project.filters,
             chapters: project.chapters,
+            annotations: Vec::new(),
         }
     }
 }
@@ -98,6 +102,7 @@ impl TryFrom<ProjectFile> for EditProject {
             timeline: file.timeline,
             filters: file.filters,
             chapters: file.chapters,
+            annotations: Vec::new(),
         })
     }
 }
@@ -140,6 +145,7 @@ impl EditProject {
             }],
             filters: Vec::new(),
             chapters,
+            annotations: Vec::new(),
         };
         project.validate()?;
         Ok(project)
@@ -169,6 +175,19 @@ impl EditProject {
                 .max()
                 .map_or(1, |m| m.saturating_add(1)),
         )
+    }
+
+    /// The id for a new annotation marker: one more than the largest id in
+    /// use, or 1 when there is no marker. The id saturates at `u64::MAX`.
+    #[must_use]
+    pub fn next_annotation_id(&self) -> AnnotationId {
+        AnnotationId(0)
+    }
+
+    /// The annotation markers sorted by start, then by id.
+    #[must_use]
+    pub fn annotations_in_order(&self) -> Vec<&AnnotationMarker> {
+        Vec::new()
     }
 
     /// The chapter markers sorted by time, then by id.

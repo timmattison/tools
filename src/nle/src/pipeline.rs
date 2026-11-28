@@ -921,6 +921,7 @@ impl FilterRegistry {
             env: header.env.clone(),
             events,
             chapters,
+            annotations: Vec::new(),
         })
     }
 }
