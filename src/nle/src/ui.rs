@@ -317,6 +317,12 @@ impl Services {
 
 /// The open document of the window: the editor of its project, and the
 /// metadata of the recording file that it came from.
+///
+/// Each component takes the open document as `Signal<Option<Document>>`,
+/// never as a `ReadSignal`. The memoize of a `ReadSignal` prop compares the
+/// values, and `Document` has no `PartialEq`. Thus each re-diff of such a prop
+/// marks each reader of the document dirty. A reader above that prop then
+/// renders again forever.
 struct Document {
     editor: Editor,
     metadata: RecordingMetadata,
@@ -431,7 +437,7 @@ fn MenuBar(
     /// dialog and its work end. Each of the three buttons is disabled while it
     /// is true.
     busy: Signal<bool>,
-    loaded: ReadSignal<Option<Document>>,
+    loaded: Signal<Option<Document>>,
     on_step: EventHandler<HistoryStep>,
     on_loaded: EventHandler<LoadedRecording>,
     on_added: EventHandler<LoadedRecording>,
@@ -506,7 +512,7 @@ fn pick_and_load(
 /// filters. A playhead on the view waits for a map between the two times.
 #[component]
 fn Timeline(
-    loaded: ReadSignal<Option<Document>>,
+    loaded: Signal<Option<Document>>,
     rendered: ReadSignal<RenderedState>,
     mut playhead: Signal<Seconds>,
     view: Signal<View>,
