@@ -221,9 +221,10 @@ fn root() -> Element {
     }
 }
 
-/// The inputs of the panel in page order: Start, Duration, Text, Position,
-/// Row, Column, Background, Text color, Font scale, Corner radius, Transition,
-/// and Fade time.
+/// The input listeners of the panel in creation order: Start, Duration, Text,
+/// Position, Background, Text color, Font scale, Corner radius, Transition,
+/// Fade time, Row, and Column. The fields that a condition shows come last, so
+/// this order is not the page order.
 const START: usize = 0;
 const DURATION: usize = 1;
 const TEXT: usize = 2;
@@ -308,7 +309,7 @@ impl Panel {
         self.render();
     }
 
-    /// The input at `index` of the page order.
+    /// The input at `index` of the creation order.
     fn field(&self, index: usize) -> ElementId {
         assert_eq!(self.inputs.len(), INPUT_COUNT, "{:?}", self.inputs);
         self.inputs[index]

@@ -655,7 +655,7 @@ impl Window {
     /// color scheme panel, then the time, the label, and the search fields of
     /// the chapter panel, then the Start, Duration, Text, Position, Background,
     /// Text color, Font scale, Corner radius, and Transition fields of the
-    /// annotation panel, and its Row, Column, and Fade time fields, then the
+    /// annotation panel, and its Fade time, Row, and Column fields, then the
     /// playhead control of the timeline. The properties panel mounts before
     /// the timeline, so the playhead is the last one. An export bar that shows
     /// no video settings has no `input` listener.
