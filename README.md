@@ -3552,7 +3552,10 @@ buttons:
   example a color or a cursor movement. It keeps the last change of the scroll
   region of the dropped lines, so the scroll region after the span is the same
   as in the full render and a clip after a hard cut scrolls in its own rows.
-  That change moves the cursor home, like the dropped one did. A summary suits
+  That change moves the cursor home only when the dropped lines move the
+  cursor home and do not restore an earlier cursor after that, as in a hard
+  cut. Else, for example after the progress bar of apt, which saves and
+  restores the cursor, the cursor stays below the `...` line. A summary suits
   line-oriented output, such as a build log, and not a full-screen
   application. A summary after a screen filter, for example `viewport`, on the
   same part of the timeline fails, because the screen filter writes no line

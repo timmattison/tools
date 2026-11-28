@@ -11,15 +11,19 @@
 //! last change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped
 //! lines, as a scroll region sequence after the marker. Thus the scroll region
 //! after the span is the scroll region of the full render, and a clip after a
-//! hard cut scrolls in its own rows. That sequence moves the cursor home, like
-//! the dropped one did. The summary suits line-oriented output, such as a
-//! build log. It does not suit a full-screen application. A summary also
-//! fails the render when a screen filter at an earlier step, for example
-//! viewport, rewrote part of its region. Such a filter writes cells of the
-//! screen with no line feed, and a summary counts line feeds. The summary must
-//! come before the screen filter.
+//! hard cut scrolls in its own rows. That sequence moves the cursor home. The
+//! summary writes it bare when the dropped lines move the cursor home and do
+//! not restore an earlier cursor after that, as in a hard cut. Else, for
+//! example for the progress bar of apt, the sequence sits between DECSC and
+//! DECRC, and the tail starts below the marker.
+//!
+//! The summary suits line-oriented output, such as a build log. It does not
+//! suit a full-screen application. A summary also fails the render when a
+//! screen filter at an earlier step, for example viewport, rewrote part of its
+//! region. Such a filter writes cells of the screen with no line feed, and a
+//! summary counts line feeds. The summary must come before the screen filter.
 
-use crate::ansi::{Scanner, Sequence, Step};
+use crate::ansi::{Scanner, Sequence, Step, RESTORE_CURSOR, SAVE_CURSOR};
 use crate::error::NleError;
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{FilterRegistry, Span, SpanContext};
@@ -121,7 +125,9 @@ pub enum Mode {
     /// or RIS) of the dropped lines, as a scroll region sequence after the
     /// marker. Thus the scroll region after the span is that of the full
     /// render, and a clip after a hard cut scrolls in its own rows. The
-    /// sequence moves the cursor home, like the dropped one did.
+    /// sequence moves the cursor home only when the dropped lines move the
+    /// cursor home and do not restore an earlier cursor after that. Else it
+    /// sits between DECSC and DECRC, and the tail starts below the marker.
     ///
     /// The render fails when a screen filter at an earlier step rewrote part
     /// of the region, because that part holds no line feed.
@@ -258,47 +264,101 @@ struct Pieces {
     dropped: String,
 }
 
-/// The last change of the scroll region in `texts`, read as one stream, or
-/// `None` when the stream holds none.
-///
-/// A change is DECSTBM (`CSI Pt ; Pb r`), which this function returns as it
-/// stands, or DECSTR (`CSI ! p`) or RIS (`ESC c`), which reset the region and
-/// give `RESET_SCROLL_REGION`. A private form such as `CSI ? 7 r` and a form
-/// with an intermediate such as `CSI 2 SP r` are other sequences. One scanner
-/// reads all the texts, so a sequence that starts in one text and ends in a
-/// later one is found.
-fn last_scroll_region<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let mut scanner = Scanner::new();
-    let mut last = None;
-    for c in texts.into_iter().flat_map(str::chars) {
-        let step = scanner.feed(c);
-        if let Some(region) = scroll_region_of(&step) {
-            last = Some(region);
-        }
-    }
-    last
+/// What one sequence of the dropped lines does to the scroll region and to
+/// the cursor, as in xterm.
+enum Effect {
+    /// DECSTBM (`CSI Pt ; Pb r`) sets the region to the sequence that it
+    /// holds, and moves the cursor home.
+    SetRegion(String),
+    /// DECSTR (`CSI ! p`) resets the region and puts the saved cursor at
+    /// home. It does not move the cursor.
+    SoftReset,
+    /// RIS (`ESC c`) resets the region, moves the cursor home, and puts the
+    /// saved cursor at home.
+    FullReset,
+    /// DECSC (`ESC 7`) or SCOSC (`CSI s`) saves the cursor.
+    SaveCursor,
+    /// DECRC (`ESC 8`) or SCORC (`CSI u`) restores the saved cursor.
+    RestoreCursor,
 }
 
-/// The scroll region sequence that `step` holds, if any.
-fn scroll_region_of(step: &Step) -> Option<String> {
+/// The effect of the sequence that `step` completes, if any. A private form
+/// such as `CSI ? 7 r` and a form with an intermediate such as `CSI 2 SP r`
+/// are other sequences. `CSI s` and `CSI u` count only with no parameter.
+fn effect_of(step: &Step) -> Option<Effect> {
     match step {
         Step::Done(Sequence::Csi {
             params,
             intermediates,
-            final_char: 'r',
+            final_char,
             ..
-        }) if intermediates.is_empty() && !params.starts_with(|c| ('<'..='?').contains(&c)) => {
-            Some(format!("\x1b[{params}r"))
-        }
-        Step::Done(Sequence::Csi {
-            intermediates,
-            final_char: 'p',
-            ..
-        }) if intermediates == "!" => Some(RESET_SCROLL_REGION.to_owned()),
-        Step::Done(Sequence::Escape('c')) => Some(RESET_SCROLL_REGION.to_owned()),
-        Step::EscapeBreak(inner) => scroll_region_of(inner),
+        }) => match (*final_char, intermediates.as_str()) {
+            ('r', "") if !params.starts_with(|c| ('<'..='?').contains(&c)) => {
+                Some(Effect::SetRegion(format!("\x1b[{params}r")))
+            }
+            ('p', "!") => Some(Effect::SoftReset),
+            ('s', "") if params.is_empty() => Some(Effect::SaveCursor),
+            ('u', "") if params.is_empty() => Some(Effect::RestoreCursor),
+            _ => None,
+        },
+        Step::Done(Sequence::Escape('c')) => Some(Effect::FullReset),
+        Step::Done(Sequence::Escape('7')) => Some(Effect::SaveCursor),
+        Step::Done(Sequence::Escape('8')) => Some(Effect::RestoreCursor),
+        Step::EscapeBreak(inner) => effect_of(inner),
         _ => None,
     }
+}
+
+/// The text that a summary writes after its marker for the dropped `texts`,
+/// read as one stream, or `None` when the stream changes no scroll region.
+///
+/// The text holds the last change of the scroll region: a DECSTBM as it
+/// stands, or `RESET_SCROLL_REGION` for a DECSTR or a RIS. That sequence
+/// moves the cursor home. The text is the bare sequence when the stream
+/// leaves the cursor at home. Else the sequence sits between DECSC and DECRC,
+/// so the cursor stays below the marker. The progress bar of apt and dpkg
+/// leaves the cursor away from home: it saves the cursor, sets the region,
+/// and restores the cursor.
+///
+/// This function follows the cursor and the saved cursor through each
+/// `Effect`. Each one is at home, or at the start of the dropped lines, which
+/// is the line below the marker. Both start at the start of the dropped
+/// lines. Text and the other cursor movements do not change that, because
+/// the marker stands for them: the text after a move home goes on from the
+/// top of the screen. One scanner reads all the texts, so a sequence that
+/// starts in one text and ends in a later one is found.
+fn kept_scroll_region<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut scanner = Scanner::new();
+    let mut last = None;
+    let mut cursor_home = false;
+    let mut saved_home = false;
+    for c in texts.into_iter().flat_map(str::chars) {
+        match effect_of(&scanner.feed(c)) {
+            Some(Effect::SetRegion(sequence)) => {
+                last = Some(sequence);
+                cursor_home = true;
+            }
+            Some(Effect::SoftReset) => {
+                last = Some(RESET_SCROLL_REGION.to_owned());
+                saved_home = true;
+            }
+            Some(Effect::FullReset) => {
+                last = Some(RESET_SCROLL_REGION.to_owned());
+                cursor_home = true;
+                saved_home = true;
+            }
+            Some(Effect::SaveCursor) => saved_home = cursor_home,
+            Some(Effect::RestoreCursor) => cursor_home = saved_home,
+            None => {}
+        }
+    }
+    last.map(|sequence| {
+        if cursor_home {
+            sequence
+        } else {
+            format!("{SAVE_CURSOR}{sequence}{RESTORE_CURSOR}")
+        }
+    })
 }
 
 /// Count the lines of the output stream of a span. A line ends with a line
@@ -339,7 +399,8 @@ fn count_lines(events: &[Event]) -> usize {
 /// change as its own output event at the time of the marker, directly after
 /// the marker and before the tail text. Thus the scroll region after the span
 /// is that of the full render, and a clip after a hard cut scrolls in its own
-/// rows. The kept sequence moves the cursor home, like the dropped one did.
+/// rows. `kept_scroll_region` gives that event, and tells when it moves the
+/// cursor home.
 fn summarize(span: Span, head: usize, tail: usize) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
@@ -378,7 +439,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
         return span;
     };
     let mut region =
-        last_scroll_region(pieces.iter().flatten().map(|piece| piece.dropped.as_str()));
+        kept_scroll_region(pieces.iter().flatten().map(|piece| piece.dropped.as_str()));
     let start = span.events.get(first).map_or(0.0, |e| e.time);
     let end = span.events.get(last).map_or(start, |e| e.time);
     let shift = end - start;

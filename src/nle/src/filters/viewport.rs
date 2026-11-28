@@ -92,7 +92,7 @@ use serde::Deserialize;
 use termstate::{Cell, TerminalState, TerminalTheme};
 
 use self::writer::{Glyph, Look, Writer, HIDE_CURSOR, SHOW_CURSOR};
-use crate::ansi::{Scanner, Sequence, Step};
+use crate::ansi::{Scanner, Sequence, Step, SAVE_CURSOR};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
@@ -105,8 +105,6 @@ const ESC: char = '\x1b';
 const ASCII_SET: &str = "\x1b(B";
 /// The sequence that selects the line-drawing character set.
 const LINE_DRAWING_SET: &str = "\x1b(0";
-/// The sequence that saves the cursor position.
-const SAVE_CURSOR: &str = "\x1b7";
 /// The sequence that turns autowrap on (mode 7, DECAWM).
 const AUTOWRAP_ON: &str = "\x1b[?7h";
 /// The sequence that turns autowrap off (mode 7, DECAWM).
