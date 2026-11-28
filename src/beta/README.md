@@ -114,6 +114,17 @@ chapter that starts less than 1 ms before the next one or before the end, and
 the export says how many chapters it skipped. A GIF has no chapters, and the
 export says so.
 
+A recording can also hold annotations: text that the HTML player shows over or
+beside the terminal for a time. An annotation above or below the terminal goes
+into a band. Each band keeps the height of its tallest annotation, thus the
+page does not move when an annotation appears. An overlay annotation goes over
+the terminal, with the top-left corner of its box on a cell. A fade annotation
+fades in after its start and fades out before its end. Each fade lasts at most
+half the duration of the annotation, thus each annotation reaches full
+opacity. The player keeps its time running after the last event until the last
+annotation ends. The page of a recording with no annotation holds no annotation
+code. The video export and `beta play` do not draw annotations yet.
+
 ### Playback Controls
 
 During playback, you can use the following keyboard controls:
@@ -146,6 +157,16 @@ The recording format is JSON-based and compatible with asciinema v2 format struc
   ],
   "chapters": [
     {"time": 1.234, "label": "List the files"}
+  ],
+  "annotations": [
+    {
+      "start": 1.5,
+      "duration": 3.0,
+      "text": "These are the files of the project",
+      "position": {"kind": "overlay", "row": 2, "column": 10},
+      "style": {"background": "#ffd75f", "foreground": "#1e1e1e", "font_scale": 1.0, "corner_radius": 0.5},
+      "transition": {"kind": "fade", "seconds": 0.25}
+    }
   ]
 }
 ```
@@ -157,6 +178,24 @@ Event types:
 `chapters` is optional. Each chapter has a time in seconds from the start and a
 label. `beta record` writes no chapters. The `nle` editor writes them, in time
 order. A file with no `chapters` key has no chapters.
+
+`annotations` is optional too. Each annotation has these keys:
+
+- `start` and `duration`: the time in seconds from the start of the recording,
+  and how long the text shows.
+- `text`: the text. A line end in it starts a new line.
+- `position`: `{"kind": "above"}` or `{"kind": "below"}` for a band above or
+  below the terminal, or `{"kind": "overlay", "row": R, "column": C}` for a box
+  over the terminal. Row 0 is the top row, and column 0 is the left column.
+- `style`: the CSS colors `background` and `foreground` (`#rrggbb`),
+  `font_scale` (a multiple of the size of the terminal text), and
+  `corner_radius` (in units of the size of the annotation text).
+- `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
+  a fade in and a fade out of `S` seconds. Each fade lasts at most half the
+  `duration`.
+
+`beta record` writes no annotations. The `nle` editor writes them, in the order
+of their start.
 
 ## Examples
 

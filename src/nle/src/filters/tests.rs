@@ -83,6 +83,7 @@ fn try_render(
         env: std::collections::BTreeMap::new(),
         events,
         chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(source)).unwrap();
     project.filters = vec![filter];

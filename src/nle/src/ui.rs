@@ -6,9 +6,9 @@
 //! Undo button and the Redo button of the `history` module, and the export bar
 //! of the `export` module. The properties panel holds the metadata of the
 //! recording, the speed panel, the fast-forward panel, the redaction panel, the
-//! color scheme panel, and the chapter panel. The open document lives in the
-//! state of `App`: the `Editor` of its project, and the metadata of the
-//! recording file that it came from.
+//! color scheme panel, the chapter panel, and the annotation panel. The open
+//! document lives in the state of `App`: the `Editor` of its project, and the
+//! metadata of the recording file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open Recording
 //! or Export until its dialog and its work end, and it disables both buttons.
@@ -32,6 +32,7 @@ use crate::pipeline::FilterRegistry;
 use crate::timeline::View;
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
+use annotations::AnnotationsPanel;
 use chapters::ChaptersPanel;
 
 use crate::format::{file_name, format_duration, format_recorded};
@@ -546,8 +547,8 @@ fn summary(open: &Document) -> String {
 
 /// The metadata of the open recording, the speed panel, the fast-forward panel,
 /// the duration after all edits, the redaction panel, the color scheme panel,
-/// and the chapter panel. `on_result` gets the outcome of each edit: `Ok`, or
-/// the message of the banner.
+/// the chapter panel, and the annotation panel. `on_result` gets the outcome of
+/// each edit: `Ok`, or the message of the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
@@ -576,6 +577,7 @@ fn PropertiesPanel(
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
+                {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
@@ -1159,6 +1161,7 @@ fn metadata_rows(metadata: &RecordingMetadata) -> Element {
     }
 }
 
+mod annotations;
 mod chapters;
 mod export;
 
