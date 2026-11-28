@@ -159,8 +159,8 @@ pub struct HudOptions {
     /// How long the box takes to fade in and to fade out, in seconds. It is
     /// finite and not below zero. Zero turns the fade off.
     pub fade: f64,
-    /// The name of the theme of the export (`beta export --theme`). The fade
-    /// starts from the background of this theme.
+    /// The name of the theme where the fade starts. An export to a web page or
+    /// a video sets it to the theme of the export.
     pub theme: String,
     /// The color of typed text.
     pub text: Rgb,

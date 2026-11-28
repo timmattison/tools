@@ -386,7 +386,8 @@ impl Editor {
     /// Render the project in its present state, and export it as `request`
     /// asks. The future holds a copy of the state, so it borrows nothing from
     /// the editor. It reports `ExportProgress::Rendering` first, then the
-    /// stages of `export::export_recording`.
+    /// stages of `export::export_recording`. An export to a web page or a video
+    /// renders each keystroke HUD filter with the theme of the export.
     ///
     /// # Errors
     /// The future gives the errors of `FilterRegistry::render` and of
@@ -408,7 +409,10 @@ impl Editor {
         mut progress: impl FnMut(ExportProgress) + Send + 'static,
         var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
-        let project = self.project.clone();
+        let mut project = self.project.clone();
+        if let Some(theme) = request.target.theme() {
+            crate::filters::keystroke_hud::follow_export_theme(&mut project, theme);
+        }
         let filters = Arc::clone(&self.filters);
         async move {
             progress(ExportProgress::Rendering);

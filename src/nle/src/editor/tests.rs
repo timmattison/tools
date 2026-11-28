@@ -814,9 +814,16 @@ async fn a_web_page_or_a_video_fades_the_hud_from_the_background_of_the_export_t
             .await
             .unwrap();
 
+        // The expected render takes the same round trip through a file, which
+        // rounds the event times.
+        let expected_file = dir.path().join("expected.json");
+        hud_editor(Some(expected))
+            .export(recording_request(&expected_file), |_| {})
+            .await
+            .unwrap();
         assert_eq!(
             Recording::load(&file).unwrap(),
-            hud_editor(Some(expected)).render().unwrap(),
+            Recording::load(&expected_file).unwrap(),
             "{name}"
         );
     }

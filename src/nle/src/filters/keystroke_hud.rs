@@ -22,8 +22,9 @@
 //! - `position`: `top-right`. The corner or the edge of the box.
 //! - `duration`: 1.5. The seconds that a box stays after its last key.
 //! - `fade`: 0.2. The seconds of each fade. 0 turns the fade off.
-//! - `theme`: `auto`. The theme of the export. The fade starts from its
-//!   background.
+//! - `theme`: `auto`. The fade starts from the background of this theme. An
+//!   export to a web page or a video uses the theme of the export in place
+//!   of this option.
 //! - `text`: `#ffffff`. The color of typed text.
 //! - `accent`: `#ffc83c`. The color of the labels of special keys.
 //! - `background`: `#303030`. The color of the inside of the box.
@@ -68,8 +69,11 @@ pub use options::{
     FADE_OPTION, POSITION_OPTION, TEXT_OPTION, THEME_OPTION,
 };
 
+use crate::export::Theme;
 use crate::pipeline::{FilterRegistry, Screen, ScreenView};
-use crate::types::{AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion};
+use crate::types::{
+    AppliedFilter, EditProject, Event, EventType, FilterKind, FilterOptions, FilterRegion,
+};
 use paint::{layout, Painter};
 use timeline::{Press, Timeline, Timing};
 
@@ -80,6 +84,16 @@ pub const KIND: &str = "keystroke-hud";
 #[must_use]
 pub fn kind() -> FilterKind {
     FilterKind::new(KIND)
+}
+
+/// Set the theme option of each keystroke HUD filter of `project` to
+/// `theme`, the theme of a web page or a video export. Then the fade of
+/// each box starts from the background that the export draws. The other
+/// filters do not change.
+pub(crate) fn follow_export_theme(project: &mut EditProject, theme: Theme) {
+    for filter in project.filters.iter_mut().filter(|f| f.kind == kind()) {
+        filter.options = std::mem::take(&mut filter.options).with(THEME_OPTION, theme.as_str());
+    }
 }
 
 /// A keystroke HUD filter for `region` with `options`.

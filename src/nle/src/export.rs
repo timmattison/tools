@@ -162,6 +162,18 @@ pub enum ExportTarget {
     },
 }
 
+impl ExportTarget {
+    /// The theme that `beta` draws the export in. A recording file has no
+    /// theme, because the viewer picks it.
+    #[must_use]
+    pub fn theme(&self) -> Option<Theme> {
+        match self {
+            Self::Recording { .. } => None,
+            Self::Web { theme, .. } | Self::Video { theme, .. } => Some(*theme),
+        }
+    }
+}
+
 /// One export: where it goes and what it writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportRequest {
