@@ -1280,4 +1280,36 @@ console.log(String(player.isPlaying));
         let lines = run_node(&recording, epilogue);
         assert_eq!(lines, vec!["true", "false"]);
     }
+
+    #[test]
+    fn a_pause_keeps_the_time_of_the_pause_under_node() {
+        let mut recording = recording_with_annotations();
+        recording.duration = 3.0;
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 2.0;
+        for time in [0.0, 1.0] {
+            recording.events.push(Event {
+                time,
+                event_type: EventType::Output,
+                data: String::from("x"),
+            });
+        }
+        // A pause at 2 s, then a Play that runs past the end at 3 s, then one
+        // more Play.
+        let epilogue = r#"
+player.play();
+player.startTime = Date.now() - 2000;
+player.pause();
+console.log(String(Math.floor(player.pausedAt)));
+player.play();
+player.startTime -= 2000;
+player.animate();
+console.log(String(Math.floor(player.pausedAt)));
+player.play();
+console.log(String(player.isPlaying));
+"#;
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(lines, vec!["2", "4", "false"]);
+    }
 }
