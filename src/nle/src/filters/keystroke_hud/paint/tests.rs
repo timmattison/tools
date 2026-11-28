@@ -53,7 +53,13 @@ fn box_text(overlay: &Overlay) -> Vec<String> {
 
 /// The box of the label `text` on `screen` with `position`.
 fn box_of(screen: TerminalSize, position: Position, text: &str) -> Overlay {
-    layout(screen, &at(position), &shown(vec![typed(text)])).expect("the screen has room")
+    layout(
+        screen,
+        &at(position),
+        &shown(vec![typed(text)]),
+        at(position).fade_from(),
+    )
+    .expect("the screen has room")
 }
 
 /// A painter, a viewer that gets the output of the painter, and a reference
@@ -245,7 +251,7 @@ fn layout_draws_a_rounded_box_with_the_label() {
 fn special_keys_are_bold_in_the_accent_color_and_apart_from_text() {
     let options = HudOptions::default();
     let pieces = vec![special("Ctrl+R", 1), typed("foo")];
-    let overlay = layout(size(40, 10), &options, &shown(pieces)).unwrap();
+    let overlay = layout(size(40, 10), &options, &shown(pieces), options.fade_from()).unwrap();
     let label = box_text(&overlay).remove(1);
     assert_eq!(label, "│ Ctrl+R foo │");
     let accent = (
@@ -264,7 +270,13 @@ fn special_keys_are_bold_in_the_accent_color_and_apart_from_text() {
         assert_eq!((cell.fg, cell.bold), (text, false), "cell {}", cell.ch);
     }
 
-    let counted = layout(size(40, 10), &options, &shown(vec![special("↓", 3)])).unwrap();
+    let counted = layout(
+        size(40, 10),
+        &options,
+        &shown(vec![special("↓", 3)]),
+        options.fade_from(),
+    )
+    .unwrap();
     assert_eq!(box_text(&counted)[1], "│ ↓ ×3 │");
 }
 
@@ -314,7 +326,13 @@ fn a_small_terminal_has_no_box() {
     assert!(fits(size(7, 5)));
     let options = HudOptions::default();
     for small in [size(6, 10), size(40, 4)] {
-        assert!(layout(small, &options, &shown(vec![typed("a")])).is_none());
+        assert!(layout(
+            small,
+            &options,
+            &shown(vec![typed("a")]),
+            options.fade_from()
+        )
+        .is_none());
         assert!(Painter::new(small).is_none());
     }
     assert!(Painter::new(size(7, 5)).is_some());
@@ -331,12 +349,12 @@ fn the_alpha_blends_from_the_background_of_the_theme() {
         pieces: pieces.clone(),
         alpha: 0.5,
     };
-    let overlay = layout(size(40, 10), &options, &half).unwrap();
+    let overlay = layout(size(40, 10), &options, &half, options.fade_from()).unwrap();
     assert_eq!(overlay.rows[0][0].fg, (64, 64, 64));
     assert_eq!(overlay.rows[1][2].fg, (128, 128, 128));
     assert_eq!(overlay.rows[1][2].bg, Some((24, 24, 24)));
 
-    let full = layout(size(40, 10), &options, &shown(pieces)).unwrap();
+    let full = layout(size(40, 10), &options, &shown(pieces), options.fade_from()).unwrap();
     assert_eq!(overlay.rows[0][0].bg, None);
     assert_eq!(full.rows[0][0].fg, (128, 128, 128));
     assert_eq!(full.rows[1][2].fg, (255, 255, 255));

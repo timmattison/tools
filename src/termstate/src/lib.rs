@@ -1034,6 +1034,12 @@ impl TerminalState {
         Some((start, row.get(start)?))
     }
 
+    /// The default background that the last OSC 11 of the output set, or
+    /// `None` when no OSC 11 set one or an OSC 111 reset it.
+    pub fn background_override(&self) -> Option<(u8, u8, u8)> {
+        self.override_bg
+    }
+
     /// Returns the theme of this terminal.
     pub fn get_theme(&self) -> &TerminalTheme {
         &self.theme

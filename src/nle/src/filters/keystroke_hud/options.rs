@@ -159,9 +159,9 @@ pub struct HudOptions {
     /// How long the box takes to fade in and to fade out, in seconds. It is
     /// finite and not below zero. Zero turns the fade off.
     pub fade: f64,
-    /// The name of the theme where the fade starts. An export to a web page or
-    /// a video sets it to the theme of the export. The preview sets it to the
-    /// theme of its Theme menu.
+    /// The name of the theme where the fade starts when no OSC 11 sets the
+    /// default background. An export to a web page or a video sets it to the
+    /// theme of the export. The preview sets it to the theme of its Theme menu.
     pub theme: String,
     /// The color of typed text.
     pub text: Rgb,
@@ -271,7 +271,8 @@ impl HudOptions {
             .with(BORDER_OPTION, self.border.to_hex())
     }
 
-    /// The background of the theme, where the fade starts.
+    /// The background of the theme. The fade starts here when no OSC 11 sets the
+    /// default background.
     #[must_use]
     pub fn fade_from(&self) -> Rgb {
         let (red, green, blue) = termstate::TerminalTheme::from_name(&self.theme).background;

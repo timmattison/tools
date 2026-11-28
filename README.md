@@ -5468,7 +5468,7 @@ panel for the filter yet. A project holds it in its list of filters:
 | `position` | `top-right` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, or `bottom-right` |
 | `duration` | `1.5` | The seconds that a box stays after its last key |
 | `fade` | `0.2` | The seconds of each fade. `0` turns the fade off |
-| `theme` | `auto` | The fade starts from the background of this theme. An export to a web page or a video uses the theme of the export in place of this option. The preview uses the theme of its Theme menu in place of this option. For a recording file, give the theme of a later `beta export --theme` |
+| `theme` | `auto` | The fade starts from the default background that an OSC 11 sets, for example the OSC 11 of a color scheme filter before the HUD. With no OSC 11, it starts from the background of this theme. An export to a web page or a video uses the theme of the export in place of this option. The preview uses the theme of its Theme menu in place of this option. For a recording file, give the theme of a later `beta export --theme` |
 | `text` | `#ffffff` | The color of typed text |
 | `accent` | `#ffc83c` | The color of the labels of special keys |
 | `background` | `#303030` | The color of the inside of the box |
@@ -5480,6 +5480,13 @@ example a password. A redaction after the HUD does not protect the keys. It
 finds a match in the text that the output writes, but a draw of a box writes
 only the cells that change. Thus a box can show all of the hidden keys, for
 example a whole password.
+
+A color scheme filter (issue #166) must come before the HUD in the list of
+filters of the project. Then the fade starts from the background of the color
+scheme. A color scheme filter after the HUD writes its OSC 11 after the HUD
+ran. Thus the fade starts from the background of the `theme` option, and a box
+can fade from a dark color on a light screen. The color scheme panel adds its
+filter at the end of the list.
 
 The limits of the HUD:
 

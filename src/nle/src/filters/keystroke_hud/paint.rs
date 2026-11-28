@@ -178,7 +178,13 @@ fn label_cells(shown: &Shown) -> Vec<(char, Style)> {
 }
 
 /// The box that shows `shown`, or `None` when the screen of `size` has no room.
-pub(crate) fn layout(size: TerminalSize, options: &HudOptions, shown: &Shown) -> Option<Overlay> {
+/// `from` is the background where the fade starts, see `Painter::fade_from`.
+pub(crate) fn layout(
+    size: TerminalSize,
+    options: &HudOptions,
+    shown: &Shown,
+    from: Rgb,
+) -> Option<Overlay> {
     if !fits(size) {
         return None;
     }
@@ -210,7 +216,6 @@ pub(crate) fn layout(size: TerminalSize, options: &HudOptions, shown: &Shown) ->
     };
 
     let alpha = shown.alpha.clamp(0.0, 1.0);
-    let from = options.fade_from();
     let border = blend(from, options.border, alpha);
     let text = blend(from, options.text, alpha);
     let accent = blend(from, options.accent, alpha);
@@ -462,6 +467,16 @@ pub(crate) struct Painter {
 }
 
 impl Painter {
+    /// The background where a fade step starts. It is the default background
+    /// that the viewer draws at this point of the replay: the one that an
+    /// OSC 11 set, else the background of the theme option.
+    pub(crate) fn fade_from(&self, options: &HudOptions) -> Rgb {
+        self.clean.background_override().map_or_else(
+            || options.fade_from(),
+            |(red, green, blue)| Rgb::new(red, green, blue),
+        )
+    }
+
     /// A painter for a screen of `size`, or `None` when `fits(size)` is false.
     pub(crate) fn new(size: TerminalSize) -> Option<Self> {
         if !fits(size) {

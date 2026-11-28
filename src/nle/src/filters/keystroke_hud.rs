@@ -22,10 +22,12 @@
 //! - `position`: `top-right`. The corner or the edge of the box.
 //! - `duration`: 1.5. The seconds that a box stays after its last key.
 //! - `fade`: 0.2. The seconds of each fade. 0 turns the fade off.
-//! - `theme`: `auto`. The fade starts from the background of this theme. An
-//!   export to a web page or a video uses the theme of the export in place
-//!   of this option. The preview uses the theme of its Theme menu in place
-//!   of this option.
+//! - `theme`: `auto`. The fade starts from the default background that an
+//!   OSC 11 sets, for example the OSC 11 of a color scheme filter before this
+//!   filter. With no OSC 11, the fade starts from the background of this
+//!   theme. An export to a web page or a video uses the theme of the export
+//!   in place of this option. The preview uses the theme of its Theme menu in
+//!   place of this option.
 //! - `text`: `#ffffff`. The color of typed text.
 //! - `accent`: `#ffc83c`. The color of the labels of special keys.
 //! - `background`: `#303030`. The color of the inside of the box.
@@ -37,6 +39,13 @@
 //! the text that the output writes, but a draw of a box writes only the cells
 //! that change. Thus a box can show all of the hidden keys, for example a whole
 //! password.
+//!
+//! A color scheme filter (issue #166) must come before this filter in the list
+//! of filters of the project. Then the fade starts from the background of the
+//! color scheme. A color scheme filter after this filter writes its OSC 11
+//! after this filter ran. Thus the fade starts from the background of the
+//! theme option, and a box can fade from a dark color on a light screen. The
+//! color scheme panel adds its filter at the end of the list.
 //!
 //! The limits:
 //! - A modifier key alone (Ctrl, Alt, Shift) shows nothing. A terminal sends
@@ -90,8 +99,9 @@ pub fn kind() -> FilterKind {
 /// Set the theme option of each keystroke HUD filter of `project` to
 /// `theme`, the theme of a web page or a video export, or the theme of the
 /// Theme menu of the preview. Then the fade of each box starts from the
-/// background that the export or the preview draws. The other
-/// filters do not change.
+/// background of that theme, when no OSC 11 sets the default background. A
+/// color scheme filter before the HUD sets one. The other filters do not
+/// change.
 pub(crate) fn follow_export_theme(project: &mut EditProject, theme: Theme) {
     for filter in project.filters.iter_mut().filter(|f| f.kind == kind()) {
         filter.options = std::mem::take(&mut filter.options).with(THEME_OPTION, theme.as_str());
@@ -177,9 +187,10 @@ fn draw(events: &[Event], view: ScreenView<'_>, options: &FilterOptions) -> Resu
 
     let mut result = Vec::with_capacity(events.len());
     let paint = |painter: &mut Painter, result: &mut Vec<Event>, time: f64| {
+        let from = painter.fade_from(&options);
         let overlay = timeline
             .at(time)
-            .and_then(|shown| layout(size, &options, &shown));
+            .and_then(|shown| layout(size, &options, &shown, from));
         if let Some(data) = painter.paint(overlay.as_ref()) {
             result.push(Event {
                 time,
