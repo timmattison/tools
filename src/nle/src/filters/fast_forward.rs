@@ -13,10 +13,11 @@
 //! after the span is the scroll region of the full render, and a clip after a
 //! hard cut scrolls in its own rows. That sequence moves the cursor home, like
 //! the dropped one did. The summary suits line-oriented output, such as a
-//! build log. It does not suit a full-screen application. A summary also fails the render when a screen filter at an
-//! earlier step, for example viewport, rewrote part of its region. Such a
-//! filter writes cells of the screen with no line feed, and a summary counts
-//! line feeds. The summary must come before the screen filter.
+//! build log. It does not suit a full-screen application. A summary also
+//! fails the render when a screen filter at an earlier step, for example
+//! viewport, rewrote part of its region. Such a filter writes cells of the
+//! screen with no line feed, and a summary counts line feeds. The summary must
+//! come before the screen filter.
 
 use crate::ansi::{Scanner, Sequence, Step};
 use crate::error::NleError;
@@ -376,7 +377,8 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
     ) else {
         return span;
     };
-    let region = last_scroll_region(pieces.iter().flatten().map(|piece| piece.dropped.as_str()));
+    let mut region =
+        last_scroll_region(pieces.iter().flatten().map(|piece| piece.dropped.as_str()));
     let start = span.events.get(first).map_or(0.0, |e| e.time);
     let end = span.events.get(last).map_or(start, |e| e.time);
     let shift = end - start;
@@ -397,7 +399,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
                     events.push(output(start, split.head));
                 }
                 events.push(output(start, SUMMARY_MARKER.to_string()));
-                if let Some(region) = region.clone() {
+                if let Some(region) = region.take() {
                     events.push(output(start, region));
                 }
             }

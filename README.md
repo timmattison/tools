@@ -3552,11 +3552,11 @@ buttons:
   example a color or a cursor movement. It keeps the last change of the scroll
   region of the dropped lines, so the scroll region after the span is the same
   as in the full render and a clip after a hard cut scrolls in its own rows.
-  That change moves the cursor home, like the dropped one did. A summary
-  suits line-oriented output,
-  such as a build log, and not a full-screen application. A summary after a
-  screen filter, for example `viewport`, on the same part of the timeline
-  fails, because the screen filter writes no line feed. The banner gives the
+  That change moves the cursor home, like the dropped one did. A summary suits
+  line-oriented output, such as a build log, and not a full-screen
+  application. A summary after a screen filter, for example `viewport`, on the
+  same part of the timeline fails, because the screen filter writes no line
+  feed. The banner gives the
   reason. A speed change, a fast-forward, or a redaction between them moves
   that part with its events. A filter between them that removes or adds events
   in its region, for example backspace removal, or that answers its events in a
