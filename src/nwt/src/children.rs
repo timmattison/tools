@@ -786,7 +786,7 @@ fn summary_line(linked: usize) -> String {
 /// The lines of this module that the documents of `nwt` show as samples, for
 /// children of `main_worktree`.
 ///
-/// The CHILD REPOSITORY LINKS section of `--help` and the `### Child Repository
+/// The CHILD REPOSITORY LINKS section of `--help` and the `## Child Repository
 /// Links` section of the README hold these samples. Each line comes from the
 /// function that prints it, so a test can hold each document to the code. The
 /// samples are: two links, their summary, the line for a path that is already
