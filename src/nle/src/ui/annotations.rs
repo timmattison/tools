@@ -303,9 +303,14 @@ fn rows_of(document: Option<&Document>) -> Vec<Row> {
         .collect()
 }
 
-/// The first line of `text`.
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or_default()
+/// The label of an annotation with `text`, for the list and for the bar on the
+/// timeline: its first line that is not blank, with no white space around it.
+/// A text that passes `AnnotationContent::check` always has such a line.
+pub(super) fn label_of(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
 }
 
 /// The place of an annotation, as the list says it.
@@ -550,7 +555,7 @@ pub(super) fn AnnotationsPanel(
                     span { class: "annotation-time",
                         {format_clock(row.marker.start.get(), true)}
                     }
-                    span { class: "annotation-text", {first_line(&row.marker.content.text)} }
+                    span { class: "annotation-text", {label_of(&row.marker.content.text)} }
                     span { class: "annotation-place", {place_text(&row.marker.content.position)} }
                     if row.late {
                         span { class: "annotation-late", {AFTER_THE_END} }

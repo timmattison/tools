@@ -4551,7 +4551,7 @@ adapt to the zoom. A dashed line marks the start of a clip whose terminal size
 differs from the size of the clip before it, with the new size as its label.
 A blue line marks the time of each chapter, with its label on the ruler. A
 yellow bar at the bottom of the tracks marks the time of each annotation, with
-the first line of its text.
+the first line of its text that is not blank. The list shows the same label.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.

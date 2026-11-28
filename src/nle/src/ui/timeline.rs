@@ -15,6 +15,7 @@ use dioxus::html::geometry::WheelDelta;
 use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
+use super::annotations::label_of;
 use super::{Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
 use crate::format::{format_clock, format_duration};
@@ -502,7 +503,7 @@ impl AnnotationRow {
         }
         let x = left.max(0.0);
         let width = (right.min(frame.width()) - x).max(MIN_ANNOTATION_WIDTH);
-        let label = marker.content.text.lines().next().unwrap_or_default();
+        let label = label_of(&marker.content.text);
         Some(Self {
             key: marker.id.0,
             x,
