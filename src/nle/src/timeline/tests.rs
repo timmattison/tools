@@ -577,6 +577,28 @@ fn a_tie_goes_to_the_clip_of_the_first_track() {
 }
 
 #[test]
+fn a_clip_that_plays_nothing_has_no_size_mark() {
+    // The clip of 100x30 has no length, so it plays nothing (rule 3 of
+    // `splice::splice`). The terminal goes from the first clip straight to
+    // the clip of 120x40.
+    let mut nothing = placed(2, &sized(100, 30), 10.0);
+    nothing.out_point = nothing.in_point;
+    let project = arranged(vec![vec![
+        placed(1, &sized(80, 24), 0.0),
+        nothing,
+        placed(3, &sized(120, 40), 10.0),
+    ]]);
+    assert_eq!(
+        size_marks(&project),
+        [SizeMark {
+            time: 10.0,
+            from: (80, 24),
+            to: (120, 40),
+        }]
+    );
+}
+
+#[test]
 fn a_change_of_only_the_rows_has_a_mark() {
     let project = arranged(vec![vec![
         placed(1, &sized(80, 24), 0.0),
