@@ -659,6 +659,7 @@ console.log(String(player.pausedAt));
             env: std::collections::HashMap::new(),
             events: Vec::new(),
             chapters,
+            annotations: Vec::new(),
         }
     }
 
@@ -842,6 +843,37 @@ console.log(String(player.pausedAt));
         assert_eq!(loaded.chapters.len(), 2);
         assert_eq!(loaded.chapters[1].label, LABEL_CAFE);
         assert!((loaded.chapters[0].time - 2.5).abs() < f64::EPSILON);
+    }
+
+    /// The JSON that the `nle` editor writes for three annotations, one of each position.
+    const ANNOTATIONS_JSON: &str = r##"[
+        {"start":1.5,"duration":3.0,"text":"Watch the error on line 3","position":{"kind":"overlay","row":2,"column":10},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"fade","seconds":0.25}},
+        {"start":0.0,"duration":2.0,"text":"Above","position":{"kind":"above"},"style":{"background":"#000000","foreground":"#ffffff","font_scale":2.0,"corner_radius":0.0},"transition":{"kind":"instant"}},
+        {"start":4.0,"duration":1.0,"text":"Below","position":{"kind":"below"},"style":{"background":"#111111","foreground":"#eeeeee","font_scale":1.0,"corner_radius":1.0},"transition":{"kind":"instant"}}
+    ]"##;
+
+    fn recording_with_annotations() -> Recording {
+        let mut recording = recording(Vec::new());
+        recording.annotations =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("the contract JSON parses");
+        recording
+    }
+
+    #[test]
+    fn annotations_serialize_to_the_contract_json() {
+        let recording = recording_with_annotations();
+        let value = serde_json::to_value(&recording).expect("serializes");
+        let expected: serde_json::Value =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+        assert_eq!(value["annotations"], expected);
+    }
+
+    #[test]
+    fn a_recording_with_no_annotation_has_no_annotations_key() {
+        let json = serde_json::to_string(&recording(Vec::new())).expect("serializes");
+        assert!(!json.contains("annotations"));
+        let loaded: Recording = serde_json::from_str(&json).expect("loads");
+        assert!(loaded.annotations.is_empty());
     }
 
     /// Run the player of the page of `recording` under the real `node`. Give
