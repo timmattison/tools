@@ -708,25 +708,30 @@ impl Window {
         [time, label, search]
     }
 
-    /// The inputs and the text area of the annotation panel, in creation order:
-    /// the Start, Duration, Text, Background, Text color, Font scale, and
-    /// Corner radius fields, then the Fade time, Row, and Column fields. The
+    /// The text fields and the text area of the annotation panel, in creation
+    /// order: the Start, Duration, Text, Font scale, and Corner radius fields,
+    /// then the Fade time, Row, and Column fields. The color wells and the
     /// Position and Transition menus are not in this list.
-    fn annotation_fields(&self) -> [ElementId; 10] {
-        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, start, duration, text, _, background, foreground, font_scale, corner_radius, _, fade, row, column, _] =
+    fn annotation_fields(&self) -> [ElementId; 8] {
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column, _] =
             self.open_inputs();
         [
             start,
             duration,
             text,
-            background,
-            foreground,
             font_scale,
             corner_radius,
             fade,
             row,
             column,
         ]
+    }
+
+    /// The Background and the Text color wells of the annotation panel.
+    fn annotation_color_wells(&self) -> [ElementId; 2] {
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, background, foreground, ..] =
+            self.open_inputs();
+        [background, foreground]
     }
 
     /// The playhead control of the timeline.
@@ -3572,15 +3577,15 @@ impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
     /// Pattern and Replacement text fields of the redaction panel, the Start
-    /// and End fields of the color scheme panel, and the inputs and the text
-    /// area of the annotation panel. The two text fields of the export bar
+    /// and End fields of the color scheme panel, and the text fields and the
+    /// text area of the annotation panel. The two text fields of the export bar
     /// show only for a video kind, thus `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 22] {
+    fn text_fields(&self) -> [ElementId; 20] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
-        let [a_start, a_duration, a_text, background, foreground, font_scale, corner_radius, fade, row, column] =
+        let [a_start, a_duration, a_text, font_scale, corner_radius, fade, row, column] =
             self.annotation_fields();
         [
             start,
@@ -3598,8 +3603,6 @@ impl Window {
             a_start,
             a_duration,
             a_text,
-            background,
-            foreground,
             font_scale,
             corner_radius,
             fade,
@@ -3609,15 +3612,18 @@ impl Window {
     }
 
     /// Elements that have the focus in turn and are not text fields: the
-    /// Apply Speed button, the Find menu, the playhead control, and the theme
-    /// menu.
-    fn other_controls(&self) -> [ElementId; 4] {
+    /// Apply Speed button, the Find menu, the playhead control, the theme
+    /// menu, and the Background and Text color wells of the annotation panel.
+    fn other_controls(&self) -> [ElementId; 6] {
         let [find, ..] = self.redaction_fields();
+        let [background, foreground] = self.annotation_color_wells();
         [
             self.apply_button(),
             find,
             self.playhead_control(),
             self.theme_menu(),
+            background,
+            foreground,
         ]
     }
 }
