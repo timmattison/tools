@@ -2371,3 +2371,29 @@ fn a_span_filter_after_a_cut_over_a_rewritten_part_is_told_so() {
 
     assert!(seen.lock().unwrap()[0].2);
 }
+
+#[test]
+fn a_cut_filter_is_told_only_of_a_region_that_a_screen_filter_rewrote() {
+    let seen = TestArc::new(Mutex::new(Vec::new()));
+    let captured = TestArc::clone(&seen);
+    let mut registry = FilterRegistry::new();
+    register_output_rewriter(&mut registry);
+    // The cut records what it is told and removes nothing.
+    registry.register_cut(kind("cut"), move |events, context, _| {
+        captured.lock().unwrap().push(context.screen_rewritten);
+        Ok(vec![false; events.len()])
+    });
+
+    registry
+        .render(&typed_project(
+            &TYPED_THEN_OUTPUT,
+            vec![
+                range("crop", 4.5, 5.5),
+                range("cut", 4.8, 5.2),
+                range("cut", 7.5, 8.5),
+            ],
+        ))
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+}
