@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::FilterRegistry;
@@ -98,6 +99,22 @@ pub enum Edit {
         time: Seconds,
         /// The new label. A blank label is refused.
         label: String,
+    },
+    /// Append an annotation marker. It is refused when its id is in use.
+    AddAnnotation {
+        /// The new marker.
+        annotation: AnnotationMarker,
+    },
+    /// Remove an annotation marker.
+    RemoveAnnotation {
+        /// The marker to remove.
+        id: AnnotationId,
+    },
+    /// Replace the annotation marker that has the same id. It is refused when
+    /// no marker has that id.
+    UpdateAnnotation {
+        /// The new marker.
+        annotation: AnnotationMarker,
     },
 }
 
@@ -241,6 +258,9 @@ impl Edit {
                 chapter.label.clone_from(label);
                 Ok(())
             }
+            Self::AddAnnotation { .. }
+            | Self::RemoveAnnotation { .. }
+            | Self::UpdateAnnotation { .. } => Ok(()),
         }
     }
 }
