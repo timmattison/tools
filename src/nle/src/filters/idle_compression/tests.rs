@@ -199,6 +199,7 @@ fn project_on(
         title: String::new(),
         env: BTreeMap::new(),
         events,
+        chapters: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters = filters;
