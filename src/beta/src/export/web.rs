@@ -1284,6 +1284,26 @@ console.log(String(player.isPlaying));
     }
 
     #[test]
+    fn the_player_stops_at_the_duration_when_an_annotation_ends_after_it_under_node() {
+        let mut recording = recording_with_annotations();
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 12.0;
+        // The recording lasts 10 s, and the annotation ends at 13 s.
+        let epilogue = r#"
+player.isPlaying = true;
+player.startTime = Date.now() - 9000;
+player.animate();
+console.log(String(player.isPlaying));
+player.startTime = Date.now() - 11000;
+player.animate();
+console.log(String(player.isPlaying));
+"#;
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(lines, vec!["true", "false"]);
+    }
+
+    #[test]
     fn a_pause_keeps_the_time_of_the_pause_under_node() {
         let mut recording = recording_with_annotations();
         recording.duration = 3.0;
