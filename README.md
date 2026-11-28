@@ -4800,8 +4800,8 @@ text on black in the band below the terminal, at 1.25 times the size of the
 terminal text. Both fade over 0.25 s.
 
 The list shows the annotations in the order of their start, with the place of
-each one. An annotation that starts after the end of the timeline gets the note
-`after the end`.
+each one. An annotation that starts at the end of the timeline or later gets the
+note `after the end`, because the render drops it.
 
 When `nle` opens a recording, each annotation of the recording becomes an
 annotation of the project. A start or a duration below zero stops the open, and

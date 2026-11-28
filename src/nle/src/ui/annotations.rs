@@ -75,7 +75,8 @@ const NO_ANNOTATIONS: &str = "No annotations yet";
 const PLACE_ABOVE: &str = "above";
 /// The place of a band below the terminal, as the list says it.
 const PLACE_BELOW: &str = "below";
-/// The note on an annotation that starts after the end of the project.
+/// The note on an annotation that starts at the end of the project or later.
+/// The render drops such an annotation.
 const AFTER_THE_END: &str = "after the end";
 /// The text of the button that edits an annotation.
 const EDIT_LABEL: &str = "Edit";
@@ -277,8 +278,8 @@ fn current_form(form: Signal<Form>, loaded: Signal<Option<Document>>) -> Form {
     form.read().for_annotations(annotations)
 }
 
-/// One row of the list: a marker, and whether it starts after the end of the
-/// project.
+/// One row of the list: a marker, and whether it starts at the end of the
+/// project or later.
 struct Row {
     marker: AnnotationMarker,
     late: bool,
@@ -297,7 +298,7 @@ fn rows_of(document: Option<&Document>) -> Vec<Row> {
         .into_iter()
         .map(|marker| Row {
             marker: marker.clone(),
-            late: marker.start.get() > end,
+            late: marker.start.get() >= end,
         })
         .collect()
 }
