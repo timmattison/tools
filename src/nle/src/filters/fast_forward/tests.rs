@@ -939,6 +939,102 @@ fn summary_keeps_the_last_scroll_region_that_the_dropped_lines_set() {
 }
 
 #[test]
+fn summary_skips_a_scroll_region_that_the_terminal_ignores() {
+    // A DECSTBM whose top is not above its bottom has no effect, as in xterm
+    // and termstate. The summary keeps the last DECSTBM that the terminal
+    // applies, and the region after the span is that of the full render.
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[1;10rb\r\n"),
+        out(2.0, "c\x1b[5;5r\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    let short = run_summary(&input, &summary(0.0, 4.0, 1, 1));
+    assert_eq!(
+        short,
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b[1;10r"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+    let outputs = |events: &[(f64, EventType, String)]| -> Vec<String> {
+        events
+            .iter()
+            .filter(|(_, kind, _)| *kind == EventType::Output)
+            .map(|(_, _, data)| data.clone())
+            .collect()
+    };
+    let full = replayed(24, input.iter().map(|(_, _, data)| data.as_str()));
+    let summarized = outputs(&short);
+    let state = replayed(24, summarized.iter().map(String::as_str));
+    assert_eq!(full.scroll_region(), (0, 9));
+    assert_eq!(state.scroll_region(), full.scroll_region());
+}
+
+#[test]
+fn summary_skips_a_scroll_region_below_the_screen() {
+    // On 24 rows, a bottom beyond the screen reads as row 24, and a top of 30
+    // is not above it. A top of 3 is above it, thus it applies.
+    for (ignored, kept) in [("\x1b[30;40r", "\x1b[1;10r"), ("\x1b[24;r", "\x1b[1;10r")] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b[1;10rb\r\n"),
+            out(2.0, &format!("{ignored}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, kept),
+                out(2.0, "d\r\n"),
+            ],
+            "ignored {ignored:?}"
+        );
+    }
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[1;10rb\r\n"),
+        out(2.0, "\x1b[3;99rc\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b[3;99r"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+}
+
+#[test]
+fn summary_does_not_move_the_cursor_home_for_a_scroll_region_that_the_terminal_ignores() {
+    // The ignored DECSTBM comes after the valid one, which sits between DECSC
+    // and DECRC. It does not move the cursor home, thus the kept form stays
+    // wrapped and the tail starts below the marker.
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
+        out(2.0, "\x1b[5;5rc\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b7\x1b[1;10r\x1b8"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+}
+
+#[test]
 fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines() {
     // The first change restores the cursor. RIS moves the cursor home.
     // DECSTR does not move the cursor, thus the kept reset of a DECSTR sits
