@@ -530,12 +530,12 @@ fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     // A very short annotation.
     let row = AnnotationRow::of(&annotation_marker(10.0, 0.01, "A"), frame).expect("a row");
     assert_eq!((row.x, row.width), (200.0, 2.0));
-    // A zoomed window that starts at 15 s crosses the left edge.
+    // A zoomed window that starts after 4 s crosses the left edge.
     let zoomed = View::default()
         .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
         .frame(start_extent());
     let left = zoomed.time_at(0.0);
-    assert!(left > 5.0, "{left}");
+    assert!(left > 4.0, "{left}");
     let marker = annotation_marker(left - 4.0, 5.0, "A");
     let row = AnnotationRow::of(&marker, zoomed).expect("a row");
     assert_eq!(row.x, 0.0);

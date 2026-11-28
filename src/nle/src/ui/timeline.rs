@@ -1,6 +1,6 @@
 //! The view of the timeline: the zoom buttons, the ruler, the tracks with a
 //! block for each clip, the event density of each clip, the marks where the
-//! terminal size changes, and the chapter markers.
+//! terminal size changes, the chapter markers, and a bar for each annotation.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom and
 //! the scroll, so a new recording opens with the whole project in the window.
@@ -91,6 +91,11 @@ pub(super) fn TimelineView(loaded: ReadSignal<Option<Document>>, view: Signal<Vi
         .chapters
         .iter()
         .filter_map(|chapter| ChapterRow::of(chapter, frame))
+        .collect();
+    let annotations: Vec<AnnotationRow> = project
+        .annotations
+        .iter()
+        .filter_map(|marker| AnnotationRow::of(marker, frame))
         .collect();
 
     // Each handler reads the width when the event comes, so a resize that
@@ -265,6 +270,19 @@ pub(super) fn TimelineView(loaded: ReadSignal<Option<Document>>, view: Signal<Vi
                         title: "{chapter.description}",
                         aria_label: "{chapter.description}",
                         "{chapter.label}"
+                    }
+                }
+            }
+            for row in annotations {
+                div {
+                    key: "{row.key}",
+                    class: "annotation-mark",
+                    style: "left: {row.x}px; width: {row.width}px;",
+                    span {
+                        class: "annotation-mark-label",
+                        title: "{row.description}",
+                        aria_label: "{row.description}",
+                        "{row.label}"
                     }
                 }
             }
@@ -453,6 +471,9 @@ impl ChapterRow {
     }
 }
 
+/// The least width of an annotation bar, in pixels.
+const MIN_ANNOTATION_WIDTH: f64 = 2.0;
+
 /// An annotation marker as the view draws it.
 struct AnnotationRow {
     /// The identifier of the annotation, as the key of the element.
@@ -470,14 +491,28 @@ struct AnnotationRow {
 
 impl AnnotationRow {
     /// The row of `marker` in `frame`, or `None` for an annotation outside the
-    /// window.
-    fn of(_marker: &AnnotationMarker, _frame: Frame) -> Option<Self> {
+    /// window. The bar is clamped to the window, and it is at least
+    /// `MIN_ANNOTATION_WIDTH` pixels wide, so a short annotation stays visible.
+    fn of(marker: &AnnotationMarker, frame: Frame) -> Option<Self> {
+        let start = marker.start.get();
+        let end = start + marker.duration.get();
+        let (left, right) = (frame.x_of(start), frame.x_of(end));
+        if right < 0.0 || left > frame.width() {
+            return None;
+        }
+        let x = left.max(0.0);
+        let width = (right.min(frame.width()) - x).max(MIN_ANNOTATION_WIDTH);
+        let label = marker.content.text.lines().next().unwrap_or_default();
         Some(Self {
-            key: 0,
-            x: 0.0,
-            width: 0.0,
-            label: String::new(),
-            description: String::new(),
+            key: marker.id.0,
+            x,
+            width,
+            label: label.to_owned(),
+            description: format!(
+                "Annotation {label} from {} to {}",
+                format_clock(start, true),
+                format_clock(end, true)
+            ),
         })
     }
 }
