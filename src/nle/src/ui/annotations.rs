@@ -450,7 +450,6 @@ pub(super) fn AnnotationsPanel(
                     r#type: "color",
                     value: "{shown.background}",
                     oninput: move |event| change(|f, v| f.background = v, event.value()),
-                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -459,7 +458,6 @@ pub(super) fn AnnotationsPanel(
                     r#type: "color",
                     value: "{shown.foreground}",
                     oninput: move |event| change(|f, v| f.foreground = v, event.value()),
-                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
