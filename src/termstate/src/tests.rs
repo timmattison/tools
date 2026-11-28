@@ -286,8 +286,12 @@ fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
     // column 5, then moves to row 10 column 10 with the default pen and the
     // ASCII set. The second prefix fills the first row of the 10 by 3
     // terminal, thus a wrap is pending.
-    let prefixes: [(fn(&str) -> TerminalState, &str); 2] = [
-        (feed_new, "\x1b[31m\x1b(0\x1b[1;5H\x1b[s\x1b[0m\x1b(B\x1b[10;10H"),
+    type Feed = fn(&str) -> TerminalState;
+    let prefixes: [(Feed, &str); 2] = [
+        (
+            feed_new,
+            "\x1b[31m\x1b(0\x1b[1;5H\x1b[s\x1b[0m\x1b(B\x1b[10;10H",
+        ),
         (feed_text, "\x1b[s0123456789"),
     ];
     for (feed, prefix) in prefixes {
