@@ -566,7 +566,10 @@ fn at_a_tie_the_clip_of_the_later_track_plays_and_gets_the_mark() {
     // later start in the play order wins (rule 2 of `splice::splice`). Thus
     // the clip of 100x30 plays nothing, and the mark goes to 120x40.
     let project = arranged(vec![
-        vec![placed(1, &sized(80, 24), 0.0), placed(2, &sized(100, 30), 10.0)],
+        vec![
+            placed(1, &sized(80, 24), 0.0),
+            placed(2, &sized(100, 30), 10.0),
+        ],
         vec![placed(3, &sized(120, 40), 10.0)],
     ]);
     assert_eq!(
