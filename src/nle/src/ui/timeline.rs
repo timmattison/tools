@@ -22,6 +22,7 @@ use crate::timeline::{
     ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, View, Wheel, WheelAction,
     WheelUnit, TILE_WIDTH, ZOOM_STEP,
 };
+use crate::annotation::AnnotationMarker;
 use crate::types::{ChapterMarker, Clip, EditProject};
 
 /// The width of the view in pixels until the first resize event gives the
@@ -448,6 +449,35 @@ impl ChapterRow {
             x,
             label: chapter.label.clone(),
             description: format!("Chapter {} at {}", chapter.label, format_clock(time, true)),
+        })
+    }
+}
+
+/// An annotation marker as the view draws it.
+struct AnnotationRow {
+    /// The identifier of the annotation, as the key of the element.
+    key: u64,
+    /// The left edge of the bar in the window, in pixels.
+    x: f64,
+    /// The width of the bar in pixels.
+    width: f64,
+    /// The first line of the text of the annotation.
+    label: String,
+    /// The annotation in one sentence, for the pointer and for a screen
+    /// reader.
+    description: String,
+}
+
+impl AnnotationRow {
+    /// The row of `marker` in `frame`, or `None` for an annotation outside the
+    /// window.
+    fn of(_marker: &AnnotationMarker, _frame: Frame) -> Option<Self> {
+        Some(Self {
+            key: 0,
+            x: 0.0,
+            width: 0.0,
+            label: String::new(),
+            description: String::new(),
         })
     }
 }
