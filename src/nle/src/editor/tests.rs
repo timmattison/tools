@@ -749,6 +749,24 @@ fn hud_editor(theme: Option<&str>) -> Editor {
     Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
 }
 
+#[test]
+fn render_in_fades_the_hud_from_the_background_of_its_theme() {
+    assert_ne!(
+        hud_editor(None).render().unwrap(),
+        hud_editor(Some("dracula")).render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    for theme in crate::export::Theme::ALL {
+        for option in [None, Some("monokai")] {
+            assert_eq!(
+                hud_editor(option).render_in(theme).unwrap(),
+                hud_editor(Some(theme.as_str())).render().unwrap(),
+                "{option:?} in {theme:?}"
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_web_page_or_a_video_fades_the_hud_from_the_background_of_the_export_theme() {

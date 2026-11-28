@@ -38,7 +38,8 @@ use history::{
 };
 
 mod preview;
-use preview::{end_of, render_of, PreviewPane, RenderedState};
+use crate::preview::PreviewTheme;
+use preview::{end_of, use_rendered, PreviewPane, RenderedState};
 mod timeline;
 use timeline::TimelineView;
 
@@ -330,7 +331,8 @@ pub(crate) fn App() -> Element {
     let mut playhead = use_signal(|| Seconds::ZERO);
     let mut playing = use_signal(|| false);
     let mut view = use_signal(View::default);
-    let rendered = use_memo(move || render_of(&loaded.read()));
+    let theme = use_signal(PreviewTheme::default);
+    let rendered = use_rendered(loaded, theme);
     // A step that changed the project clears the banner, as an edit does.
     let take_step = use_callback(move |step: HistoryStep| match step_history(loaded, step) {
         Ok(true) => error.set(None),
@@ -379,7 +381,7 @@ pub(crate) fn App() -> Element {
                     button { class: "error-dismiss", onclick: move |_| error.set(None), "Dismiss" }
                 }
             }
-            PreviewPane { rendered, playhead, playing }
+            PreviewPane { rendered, playhead, playing, theme }
             Timeline { loaded, rendered, playhead, view }
             PropertiesPanel {
                 loaded,

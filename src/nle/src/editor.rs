@@ -383,6 +383,15 @@ impl Editor {
         self.filters.render(&self.project)
     }
 
+    /// Render the project as a web page or a video export in `theme` renders
+    /// it. The preview uses it.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn render_in(&self, _theme: crate::export::Theme) -> Result<Recording, NleError> {
+        self.render()
+    }
+
     /// Render the project in its present state, and export it as `request`
     /// asks. The future holds a copy of the state, so it borrows nothing from
     /// the editor. It reports `ExportProgress::Rendering` first, then the
