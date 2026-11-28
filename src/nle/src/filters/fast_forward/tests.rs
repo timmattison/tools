@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use super::*;
 use crate::filters;
-use crate::types::{EditProject, Event, EventType, Recording, Seconds};
+use crate::types::{
+    Clip, ClipId, EditProject, Event, EventType, Recording, Seconds, TimelineTrack, TrackId,
+};
 
 fn ev(time: f64) -> Event {
     Event {
@@ -913,5 +915,137 @@ fn skip_and_accelerate_after_a_viewport_crop_still_render() {
             vec![crop(FilterRegion::All), filter],
         );
         assert!(result.is_ok(), "{result:?}");
+    }
+}
+
+#[test]
+fn summary_keeps_the_last_scroll_region_that_the_dropped_lines_set() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[1;10rb\r\n"),
+        out(2.0, "c\x1b[1;"),
+        out(3.0, "20r\r\n"),
+        out(4.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 5.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b[1;20r"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+}
+
+#[test]
+fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines() {
+    for reset in ["\x1bc", "\x1b[!p"] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b[1;10rb\r\n"),
+            out(2.0, &format!("{reset}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, "\x1b[r"),
+                out(2.0, "d\r\n"),
+            ],
+            "reset {reset:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_no_scroll_region_for_other_sequences_that_end_in_r() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[?7rb\r\n"),
+        out(2.0, "\x1b[2 rc\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![out(0.0, "a\r\n"), out(1.0, "...\r\n"), out(2.0, "d\r\n")]
+    );
+}
+
+/// A clip of `height` rows whose output events are `{prefix}{n}\r\n` at time
+/// n, for n from 0 to 9, placed at `offset` on the timeline.
+fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
+    let recording = Recording {
+        version: 2,
+        width: 80,
+        height,
+        timestamp: 0.0,
+        duration: 10.0,
+        command: String::new(),
+        title: String::new(),
+        env: BTreeMap::new(),
+        events: (0..10_u32)
+            .map(|n| Event {
+                time: f64::from(n),
+                event_type: EventType::Output,
+                data: format!("{prefix}{n}\r\n"),
+            })
+            .collect(),
+        chapters: Vec::new(),
+    };
+    Clip {
+        id: ClipId(id),
+        source: Arc::new(recording),
+        in_point: Seconds::new(0.0).unwrap(),
+        out_point: Seconds::new(10.0).unwrap(),
+        timeline_offset: Seconds::new(offset).unwrap(),
+    }
+}
+
+/// The scroll region of a terminal that replays the output of `recording`.
+fn replayed_scroll_region(recording: &Recording) -> (usize, usize) {
+    let mut state = termstate::TerminalState::new(80, 40, termstate::TerminalTheme::auto());
+    for event in recording
+        .events
+        .iter()
+        .filter(|e| e.event_type == EventType::Output)
+    {
+        state.process_output(&event.data).unwrap();
+    }
+    state.scroll_region()
+}
+
+#[test]
+fn summary_over_a_hard_cut_keeps_the_scroll_region_of_the_next_clip() {
+    for (h1, h2) in [(24_u16, 40_u16), (40, 24)] {
+        let project = EditProject {
+            clips: vec![
+                numbered_clip(1, "a", h1, 0.0),
+                numbered_clip(2, "b", h2, 10.0),
+            ],
+            timeline: vec![TimelineTrack {
+                id: TrackId(1),
+                clips: vec![ClipId(1), ClipId(2)],
+            }],
+            filters: Vec::new(),
+            chapters: Vec::new(),
+        };
+        let full = filters::registry().render(&project).unwrap();
+        let mut summarized = project.clone();
+        summarized.filters.push(applied(
+            range(5.0, 15.0),
+            Mode::Summary { head: 1, tail: 1 },
+        ));
+        let short = filters::registry().render(&summarized).unwrap();
+
+        let expected = (0, usize::from(h2) - 1);
+        assert_eq!(replayed_scroll_region(&full), expected, "full, {h1}/{h2}");
+        assert_eq!(
+            replayed_scroll_region(&short),
+            expected,
+            "summary, {h1}/{h2}"
+        );
     }
 }
