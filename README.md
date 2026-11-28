@@ -3481,8 +3481,10 @@ the times before the filters change them. Each clip is a block with the title
 of its recording, and the lines in the block show how many events each part of
 the clip holds. The ruler above the tracks shows the time, and its labels
 adapt to the zoom. A dashed line marks the start of a clip whose terminal size
-differs from the size of the clip before it, with the new size as its label.
-A blue line marks the time of each chapter, with its label on the ruler.
+differs from the size of the clip that plays before it, with the new size as
+its label. A clip that plays nothing gets no line: for example a clip with no
+length, or a clip that a clip on a later track cuts at its start. A blue line
+marks the time of each chapter, with its label on the ruler.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
