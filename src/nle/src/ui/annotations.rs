@@ -6,6 +6,9 @@
 //! from a text field, like the time of a chapter. The panel does not read the
 //! playhead, because the playhead is a time of the edited recording.
 
+use dioxus::prelude::*;
+
+use super::Document;
 use crate::annotation::{
     AnnotationContent, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationStyle,
     AnnotationTransition, HexColor,
@@ -195,6 +198,20 @@ impl Form {
             Some(marker) if !annotations.contains(marker) => Self::default(),
             _ => self.clone(),
         }
+    }
+}
+
+/// The annotation panel: the presets, the form, and one row for each
+/// annotation of the project. `on_result` gets the outcome of each Add
+/// Annotation, Save Annotation, and Remove.
+#[component]
+pub(super) fn AnnotationsPanel(
+    loaded: Signal<Option<Document>>,
+    on_result: EventHandler<Result<(), String>>,
+) -> Element {
+    let _ = (loaded, on_result);
+    rsx! {
+        div { class: "annotations-panel" }
     }
 }
 
