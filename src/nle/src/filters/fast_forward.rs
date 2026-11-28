@@ -7,16 +7,16 @@
 //! gives all three.
 //!
 //! The summary drops the middle lines and each terminal change that they hold,
-//! for example a color, a cursor movement, or a screen clear. It keeps the
-//! last change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped
-//! lines, as a scroll region sequence after the marker. A DECSTBM that the
-//! terminal ignores is no change. Thus the scroll region
-//! after the span is the scroll region of the full render, and a clip after a
-//! hard cut scrolls in its own rows. That sequence moves the cursor home. The
-//! summary writes it bare when the dropped lines move the cursor home and do
-//! not restore an earlier cursor after that, as in a hard cut. Else, for
-//! example for the progress bar of apt, the sequence sits between DECSC and
-//! DECRC, and the tail starts below the marker.
+//! for example a color, a cursor movement, or a screen clear. It keeps the last
+//! change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped lines,
+//! as a scroll region sequence after the marker. A DECSTBM that the terminal
+//! ignores is no change. Thus the scroll region after the span is the scroll
+//! region of the full render, and a clip after a hard cut scrolls in its own
+//! rows. That sequence moves the cursor home. The summary writes it bare when
+//! the dropped lines move the cursor home and do not restore an earlier cursor
+//! after that, as in a hard cut. Else, for example for the progress bar of apt,
+//! the sequence sits between DECSC and DECRC, and the tail starts below the
+//! marker.
 //!
 //! The summary suits line-oriented output, such as a build log. It does not
 //! suit a full-screen application. A summary also fails the render when a
@@ -124,11 +124,12 @@ pub enum Mode {
     ///
     /// The summary keeps the last change of the scroll region (DECSTBM, DECSTR,
     /// or RIS) of the dropped lines, as a scroll region sequence after the
-    /// marker. A DECSTBM that the terminal ignores is no change. Thus the scroll region after the span is that of the full
-    /// render, and a clip after a hard cut scrolls in its own rows. The
-    /// sequence moves the cursor home only when the dropped lines move the
-    /// cursor home and do not restore an earlier cursor after that. Else it
-    /// sits between DECSC and DECRC, and the tail starts below the marker.
+    /// marker. A DECSTBM that the terminal ignores is no change. Thus the
+    /// scroll region after the span is that of the full render, and a clip
+    /// after a hard cut scrolls in its own rows. The sequence moves the cursor
+    /// home only when the dropped lines move the cursor home and do not restore
+    /// an earlier cursor after that. Else it sits between DECSC and DECRC, and
+    /// the tail starts below the marker.
     ///
     /// The render fails when a screen filter at an earlier step rewrote part
     /// of the region, because that part holds no line feed.
@@ -346,13 +347,13 @@ fn decstbm_applies(params: &str, rows: u16) -> bool {
 /// The text that a summary writes after its marker for the dropped `texts`,
 /// read as one stream, or `None` when the stream changes no scroll region.
 ///
-/// The text holds the last change of the scroll region: a DECSTBM that
-/// applies to a screen of `rows` rows, as it stands, or `RESET_SCROLL_REGION` for a DECSTR or a RIS. That sequence
-/// moves the cursor home. The text is the bare sequence when the stream
-/// leaves the cursor at home. Else the sequence sits between DECSC and DECRC,
-/// so the cursor stays below the marker. The progress bar of apt and dpkg
-/// leaves the cursor away from home: it saves the cursor, sets the region,
-/// and restores the cursor.
+/// The text holds the last change of the scroll region: a DECSTBM that applies
+/// to a screen of `rows` rows, as it stands, or `RESET_SCROLL_REGION` for a
+/// DECSTR or a RIS. That sequence moves the cursor home. The text is the bare
+/// sequence when the stream leaves the cursor at home. Else the sequence sits
+/// between DECSC and DECRC, so the cursor stays below the marker. The progress
+/// bar of apt and dpkg leaves the cursor away from home: it saves the cursor,
+/// sets the region, and restores the cursor.
 ///
 /// This function follows the cursor and the saved cursor through each
 /// `Effect`. Each one is at home, or at the start of the dropped lines, which
@@ -430,12 +431,12 @@ fn count_lines(events: &[Event]) -> usize {
 /// last such event, and the length of the span shrinks by the same time. The
 /// summary drops each terminal change that a dropped line holds, except the
 /// last change of the scroll region (DECSTBM, DECSTR, or RIS), where a DECSTBM
-/// that the terminal ignores is no change. It keeps that
-/// change as its own output event at the time of the marker, directly after
-/// the marker and before the tail text. Thus the scroll region after the span
-/// is that of the full render, and a clip after a hard cut scrolls in its own
-/// rows. `kept_scroll_region` gives that event, and tells when it moves the
-/// cursor home. `rows` is the height of the terminal that the events draw on.
+/// that the terminal ignores is no change. It keeps that change as its own
+/// output event at the time of the marker, directly after the marker and before
+/// the tail text. Thus the scroll region after the span is that of the full
+/// render, and a clip after a hard cut scrolls in its own rows.
+/// `kept_scroll_region` gives that event, and tells when it moves the cursor
+/// home. `rows` is the height of the terminal that the events draw on.
 fn summarize(span: Span, head: usize, tail: usize, rows: u16) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
