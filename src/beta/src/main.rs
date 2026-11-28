@@ -135,6 +135,7 @@ pub struct Annotation {
 
 /// Where an annotation shows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum AnnotationPosition {
     /// In a band above the terminal.
     Above,
@@ -165,6 +166,7 @@ pub struct AnnotationStyle {
 
 /// How an annotation appears and goes away.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum AnnotationTransition {
     /// The annotation appears and goes away at once.
     Instant,
