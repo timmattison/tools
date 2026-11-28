@@ -708,6 +708,27 @@ impl Window {
         [time, label, search]
     }
 
+    /// The inputs and the text area of the annotation panel, in creation order:
+    /// the Start, Duration, Text, Background, Text color, Font scale, and
+    /// Corner radius fields, then the Fade time, Row, and Column fields. The
+    /// Position and Transition menus are not in this list.
+    fn annotation_fields(&self) -> [ElementId; 10] {
+        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, start, duration, text, _, background, foreground, font_scale, corner_radius, _, fade, row, column, _] =
+            self.open_inputs();
+        [
+            start,
+            duration,
+            text,
+            background,
+            foreground,
+            font_scale,
+            corner_radius,
+            fade,
+            row,
+            column,
+        ]
+    }
+
     /// The playhead control of the timeline.
     fn playhead_control(&self) -> ElementId {
         let [.., playhead] = self.open_inputs();
@@ -3550,15 +3571,17 @@ const REDO_KEYS: Press = Press {
 impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
-    /// Pattern and Replacement text fields of the redaction panel, and the
-    /// Start and End fields of the color scheme panel. The two text fields of
-    /// the export bar show only for a video kind, thus `video_fields` gives
-    /// them.
-    fn text_fields(&self) -> [ElementId; 12] {
+    /// Pattern and Replacement text fields of the redaction panel, the Start
+    /// and End fields of the color scheme panel, and the inputs and the text
+    /// area of the annotation panel. The two text fields of the export bar
+    /// show only for a video kind, thus `video_fields` gives them.
+    fn text_fields(&self) -> [ElementId; 22] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
+        let [a_start, a_duration, a_text, background, foreground, font_scale, corner_radius, fade, row, column] =
+            self.annotation_fields();
         [
             start,
             end,
@@ -3572,6 +3595,16 @@ impl Window {
             replacement,
             color_start,
             color_end,
+            a_start,
+            a_duration,
+            a_text,
+            background,
+            foreground,
+            font_scale,
+            corner_radius,
+            fade,
+            row,
+            column,
         ]
     }
 
