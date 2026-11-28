@@ -16,9 +16,13 @@ use dioxus::html::{
 use dioxus_core::{ElementId, Mutation};
 
 use super::*;
+use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
 use crate::timeline::{Extent, ZOOM_STEP};
-use crate::types::{ClipId, Event, EventType, LoadedRecording, Recording, Seconds, TrackId};
+use crate::types::{
+    ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
+    TrackId,
+};
 
 /// The length of the fixture recording, in seconds.
 const LENGTH: f64 = 60.0;
@@ -44,6 +48,8 @@ fn recording(width: u16, height: u16) -> Recording {
                 data: "x".into(),
             })
             .collect(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -444,6 +450,137 @@ fn a_change_of_the_terminal_size_shows_a_mark_at_the_clip() {
         "{page}"
     );
     assert!(page.contains("left: 600px; width: 600px;"), "{page}");
+}
+
+/// The edit that adds the chapter `label` with the id `id` at `time` seconds.
+fn chapter(id: u64, time: f64, label: &str) -> Edit {
+    Edit::AddChapter {
+        chapter: ChapterMarker {
+            id: ChapterId(id),
+            time: seconds(time),
+            label: label.into(),
+        },
+    }
+}
+
+#[test]
+fn a_chapter_shows_a_marker_with_its_label_at_its_time() {
+    let page = Page::open(vec![chapter(1, 30.0, "Build")]).html();
+    // 20 pixels each second put 30 seconds at 600 pixels.
+    assert!(
+        page.contains("class=\"chapter-mark\" style=\"left: 600px;\""),
+        "{page}"
+    );
+    assert!(page.contains(">Build</span>"), "{page}");
+    assert!(page.contains("Chapter Build at 0:30.0"), "{page}");
+}
+
+#[test]
+fn a_chapter_after_the_end_of_the_timeline_shows_no_marker() {
+    let page = Page::open(vec![chapter(1, 90.0, "Late")]).html();
+    assert!(!page.contains("chapter-mark"), "{page}");
+}
+
+#[test]
+fn a_zoom_moves_the_chapter_marker() {
+    let mut page = Page::open(vec![chapter(1, 15.0, "Intro")]);
+    page.key("+", Modifiers::empty());
+    let x = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent())
+        .x_of(15.0);
+    let html = page.html();
+    assert!(
+        html.contains(&format!("class=\"chapter-mark\" style=\"left: {x}px;\"")),
+        "{html}"
+    );
+}
+
+/// The marker of the annotation `text` from `start` for `duration` seconds.
+fn annotation_marker(start: f64, duration: f64, text: &str) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(start),
+        duration: seconds(duration),
+        content: AnnotationPreset::CalloutBox.content(text.into()),
+    }
+}
+
+/// The frame that shows the whole project in `START_WIDTH` pixels: 20 pixels
+/// each second.
+fn fit_frame() -> Frame {
+    View::default().frame(start_extent())
+}
+
+#[test]
+fn an_annotation_row_has_the_place_and_the_width_of_its_time_span() {
+    let row = AnnotationRow::of(&annotation_marker(10.0, 5.0, "Build\nmore"), fit_frame())
+        .expect("a marker in the window");
+    assert_eq!((row.key, row.x, row.width), (1, 200.0, 100.0));
+    assert_eq!(row.label, "Build");
+    assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
+}
+
+#[test]
+fn the_label_of_an_annotation_row_is_its_first_line_that_is_not_blank() {
+    let marker = annotation_marker(10.0, 5.0, "\n  \n  Build  \nmore");
+    let row = AnnotationRow::of(&marker, fit_frame()).expect("a marker in the window");
+    assert_eq!(row.label, "Build");
+    assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
+}
+
+#[test]
+fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
+    let frame = fit_frame();
+    // It ends after the right edge: 1,100 px to 1,200 px.
+    let row = AnnotationRow::of(&annotation_marker(55.0, 10.0, "A"), frame).expect("a row");
+    assert_eq!((row.x, row.width), (1100.0, 100.0));
+    // A very short annotation.
+    let row = AnnotationRow::of(&annotation_marker(10.0, 0.01, "A"), frame).expect("a row");
+    assert_eq!((row.x, row.width), (200.0, 2.0));
+    // A zoomed window that starts after 4 s crosses the left edge.
+    let zoomed = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    let left = zoomed.time_at(0.0);
+    assert!(left > 4.0, "{left}");
+    let marker = annotation_marker(left - 4.0, 5.0, "A");
+    let row = AnnotationRow::of(&marker, zoomed).expect("a row");
+    assert_eq!(row.x, 0.0);
+    assert!(
+        (row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6,
+        "{}",
+        row.width
+    );
+}
+
+#[test]
+fn an_annotation_row_is_none_for_a_marker_outside_the_window() {
+    let zoomed = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    let left = zoomed.time_at(0.0);
+    let before = annotation_marker(0.0, left - 1.0, "A");
+    assert!(AnnotationRow::of(&before, zoomed).is_none());
+    let after = annotation_marker(zoomed.time_at(zoomed.width()) + 1.0, 2.0, "A");
+    assert!(AnnotationRow::of(&after, zoomed).is_none());
+}
+
+#[test]
+fn an_annotation_shows_a_bar_with_its_description_at_its_time_span() {
+    let edit = Edit::AddAnnotation {
+        annotation: annotation_marker(10.0, 5.0, "Build"),
+    };
+    let page = Page::open(vec![edit]).html();
+    assert!(
+        page.contains("class=\"annotation-mark\" style=\"left: 200px; width: 100px;\""),
+        "{page}"
+    );
+    assert!(page.contains(">Build</span>"), "{page}");
+    assert!(
+        page.contains("Annotation Build from 0:10.0 to 0:15.0"),
+        "{page}"
+    );
 }
 
 /// The edits that put a clip of `width` x `height` cells at the end of the

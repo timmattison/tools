@@ -380,6 +380,8 @@ fn source(title: &str, event_times: &[f64], duration: f64) -> Recording {
         title: title.to_string(),
         env,
         events: event_times.iter().copied().map(ev).collect(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -399,6 +401,26 @@ fn render_of_an_empty_project_fails() {
 fn render_of_a_whole_recording_with_no_filter_equals_its_source() {
     let mut recording = source("whole", &[0.0, 0.5, 1.25, 3.0], 3.0);
     recording.events[1] = data_event(0.5, "日本語🎉");
+    let project = EditProject::from_recording(Arc::new(recording.clone())).unwrap();
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered, recording);
+}
+
+#[test]
+fn render_of_a_whole_recording_with_chapters_and_no_filter_equals_its_source() {
+    let mut recording = source("chaptered", &[0.0, 1.0, 2.0], 3.0);
+    recording.chapters = vec![
+        Chapter {
+            time: 0.5,
+            label: "日本語テスト".to_string(),
+        },
+        Chapter {
+            time: 2.0,
+            label: "café 🎉".to_string(),
+        },
+    ];
     let project = EditProject::from_recording(Arc::new(recording.clone())).unwrap();
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -441,6 +463,8 @@ fn two_clip_project() -> EditProject {
         clips: vec![clip_of(1, late, 2.0), clip_of(2, early, 0.0)],
         timeline: vec![track_of(1, 1), track_of(2, 2)],
         filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -573,6 +597,8 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         clips: vec![clip_of(1, source("big", &[0.0, 1e308], 1e308), 1e308)],
         timeline: vec![track_of(1, 1)],
         filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -591,6 +617,8 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         clips: vec![clip_of(1, source("end", &[0.0], 1e308), 1e308)],
         timeline: vec![track_of(1, 1)],
         filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -599,6 +627,342 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         matches!(result, Err(NleError::RenderError(_))),
         "{result:?}"
     );
+}
+
+// Tests of the chapters in the render.
+
+use crate::types::{Chapter, ChapterId, ChapterMarker};
+
+fn marker(id: u64, time: f64, label: &str) -> ChapterMarker {
+    ChapterMarker {
+        id: ChapterId(id),
+        time: Seconds::new(time).unwrap(),
+        label: label.to_string(),
+    }
+}
+
+/// One clip with events at `event_times`, a duration of `duration`, the
+/// `markers`, and the `filters`.
+fn chapter_project(
+    event_times: &[f64],
+    duration: f64,
+    markers: Vec<ChapterMarker>,
+    filters: Vec<AppliedFilter>,
+) -> EditProject {
+    EditProject {
+        clips: vec![clip_of(1, source("chap", event_times, duration), 0.0)],
+        timeline: vec![track_of(1, 1)],
+        filters,
+        chapters: markers,
+        annotations: Vec::new(),
+    }
+}
+
+fn chapter_times(recording: &Recording) -> Vec<f64> {
+    recording.chapters.iter().map(|c| c.time).collect()
+}
+
+fn assert_close(actual: &[f64], expected: &[f64]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a - e).abs() < 1e-9, "{actual:?} vs {expected:?}");
+    }
+}
+
+fn doubling_registry() -> FilterRegistry {
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("double"), mapper(|t| t * 2.0));
+    registry
+}
+
+#[test]
+fn with_no_filter_the_chapters_come_out_in_time_order_with_their_labels() {
+    let project = chapter_project(
+        &[0.0, 1.0],
+        5.0,
+        vec![
+            marker(1, 4.0, "café 🎉"),
+            marker(2, 1.0, "first"),
+            marker(3, 2.5, "日本語テスト"),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(
+        rendered.chapters,
+        vec![
+            Chapter {
+                time: 1.0,
+                label: "first".to_string()
+            },
+            Chapter {
+                time: 2.5,
+                label: "日本語テスト".to_string()
+            },
+            Chapter {
+                time: 4.0,
+                label: "café 🎉".to_string()
+            },
+        ]
+    );
+}
+
+#[test]
+fn with_no_marker_the_recording_has_no_chapter() {
+    let project = chapter_project(&[0.0, 1.0], 5.0, Vec::new(), vec![all("double")]);
+
+    let rendered = doubling_registry().render(&project).unwrap();
+
+    assert!(rendered.chapters.is_empty());
+}
+
+#[test]
+fn a_marker_after_the_end_is_dropped_and_a_marker_at_the_end_is_kept() {
+    let project = chapter_project(
+        &[0.0, 1.0],
+        5.0,
+        vec![marker(1, 5.0, "at end"), marker(2, 5.5, "after end")],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![5.0]);
+    assert_eq!(
+        rendered.chapters.first().map(|c| c.label.as_str()),
+        Some("at end")
+    );
+}
+
+#[test]
+fn a_marker_whose_time_overflows_is_dropped_and_the_render_works() {
+    // The range 0..0.5 holds the event 0. It goes to 1e308, so the shift is
+    // 1e308. The event 1 and the end go to about 1e308, which is finite. The
+    // marker at f64::MAX is after the range and moves to infinity, which is
+    // after the end.
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("far"), |_, _| vec![ev(1e308)]);
+    let project = chapter_project(
+        &[0.0, 1.0],
+        1.0,
+        vec![marker(1, 0.0, "start"), marker(2, f64::MAX, "far")],
+        vec![range("far", 0.0, 0.5)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    let labels: Vec<&str> = rendered.chapters.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["start"]);
+}
+
+#[test]
+fn a_marker_on_an_event_goes_to_the_new_time_of_that_event() {
+    // The events 1, 2, 4 go to 2, 4, 8.
+    let project = chapter_project(
+        &[1.0, 2.0, 4.0],
+        8.0,
+        vec![marker(1, 2.0, "on event")],
+        vec![all("double")],
+    );
+
+    let rendered = doubling_registry().render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![4.0]);
+}
+
+#[test]
+fn a_marker_between_two_events_keeps_its_fraction_of_the_gap() {
+    // 3 is halfway between the events 2 and 4, thus it is halfway between 4 and 8.
+    let project = chapter_project(
+        &[1.0, 2.0, 4.0],
+        8.0,
+        vec![marker(1, 3.0, "between")],
+        vec![all("double")],
+    );
+
+    let rendered = doubling_registry().render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![6.0]);
+}
+
+#[test]
+fn a_marker_before_the_first_event_scales_from_the_region_start() {
+    let project = chapter_project(
+        &[1.0, 2.0, 4.0],
+        8.0,
+        vec![marker(1, 0.5, "before first")],
+        vec![all("double")],
+    );
+
+    let rendered = doubling_registry().render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![1.0]);
+}
+
+#[test]
+fn a_marker_after_the_last_event_keeps_its_gap_to_that_event() {
+    // The last event goes from 4 to 8. The marker is 2 s after it.
+    let project = chapter_project(
+        &[1.0, 2.0, 4.0],
+        8.0,
+        vec![marker(1, 6.0, "after last")],
+        vec![all("double")],
+    );
+
+    let rendered = doubling_registry().render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![10.0]);
+}
+
+#[test]
+fn a_range_filter_moves_the_markers_after_it_and_not_those_before_it() {
+    // The range 2..5 holds the events 2 and 4. They go to 2 and 6, so the shift is 2.
+    let project = chapter_project(
+        &[1.0, 2.0, 4.0, 6.0],
+        8.0,
+        vec![
+            marker(1, 1.0, "before"),
+            marker(2, 5.0, "at range end"),
+            marker(3, 7.0, "after"),
+        ],
+        vec![range("double", 2.0, 5.0)],
+    );
+
+    let rendered = doubling_registry().render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![1.0, 7.0, 9.0]);
+}
+
+fn dropping_registry() -> FilterRegistry {
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("drop-last"), |events, _| {
+        events
+            .split_last()
+            .map(|(_, rest)| rest.to_vec())
+            .unwrap_or_default()
+    });
+    registry
+}
+
+#[test]
+fn when_a_filter_drops_an_event_a_marker_inside_the_span_moves_in_proportion() {
+    // The events 2, 4, 6 become 2, 4. The span 6 becomes 4, so 3 goes to 2 and 6 goes to 4.
+    let project = chapter_project(
+        &[2.0, 4.0, 6.0],
+        10.0,
+        vec![marker(1, 3.0, "inside"), marker(2, 6.0, "at last")],
+        vec![all("drop-last")],
+    );
+
+    let rendered = dropping_registry().render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[2.0, 4.0]);
+}
+
+#[test]
+fn when_a_filter_drops_an_event_a_marker_after_the_span_moves_by_the_shift() {
+    // The shift is 4 - 6 = -2, and the end goes from 10 to 8.
+    let project = chapter_project(
+        &[2.0, 4.0, 6.0],
+        10.0,
+        vec![marker(1, 8.0, "after")],
+        vec![all("drop-last")],
+    );
+
+    let rendered = dropping_registry().render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[6.0]);
+    assert_close(&[rendered.duration], &[8.0]);
+}
+
+#[test]
+fn a_marker_moves_through_two_filters_in_a_row() {
+    // The first filter takes the events 1, 2, 4 to 2, 4, 8 and the marker 3 to 6.
+    // The second adds 1 to each time: 3, 5, 9. The marker 6 is halfway
+    // between 4 and 8, thus it goes to halfway between 5 and 9, which is 7.
+    let mut registry = doubling_registry();
+    registry.register(kind("plus-one"), mapper(|t| t + 1.0));
+    let project = chapter_project(
+        &[1.0, 2.0, 4.0],
+        8.0,
+        vec![marker(1, 3.0, "both")],
+        vec![all("double"), all("plus-one")],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_eq!(chapter_times(&rendered), vec![7.0]);
+}
+
+#[test]
+fn two_markers_at_one_time_keep_the_order_of_their_ids() {
+    let project = chapter_project(
+        &[0.0, 1.0],
+        5.0,
+        vec![marker(9, 2.0, "nine"), marker(3, 2.0, "three")],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    let labels: Vec<&str> = rendered.chapters.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, vec!["three", "nine"]);
+}
+
+#[test]
+fn when_a_filter_returns_no_event_a_marker_up_to_the_last_seen_event_goes_to_the_region_start() {
+    // The range 2..7 holds the events 3 and 5, at 1 and 3 from its start. The
+    // filter returns no event, thus the shift is 0 - 3 = -3. The markers 4 and
+    // 5 go to the region start. The marker 6 is after the last seen event and
+    // moves by the shift, as do the marker 7 at the range end and the marker 9.
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("drop-all"), |_, _| Vec::new());
+    let project = chapter_project(
+        &[1.0, 3.0, 5.0, 8.0],
+        10.0,
+        vec![
+            marker(1, 1.5, "before"),
+            marker(2, 4.0, "inside"),
+            marker(3, 5.0, "at last seen"),
+            marker(4, 6.0, "after last seen"),
+            marker(5, 7.0, "at range end"),
+            marker(6, 9.0, "after"),
+        ],
+        vec![range("drop-all", 2.0, 7.0)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[1.5, 2.0, 2.0, 3.0, 4.0, 6.0]);
+    assert_close(&[rendered.duration], &[7.0]);
+}
+
+#[test]
+fn in_a_range_that_holds_no_event_a_marker_after_the_region_start_moves_by_the_shift() {
+    // The range 2..6 holds no event. The filter adds one event 1 s after the
+    // region start, thus the shift is 1 - 0 = 1. A marker at the region start
+    // stays. The marker 4 is after it and moves by the shift, as does the
+    // marker 7 after the range.
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("insert"), |_, _| vec![ev(1.0)]);
+    let project = chapter_project(
+        &[1.0, 7.0],
+        10.0,
+        vec![
+            marker(1, 1.5, "before"),
+            marker(2, 2.0, "at range start"),
+            marker(3, 4.0, "inside"),
+            marker(4, 7.0, "after"),
+        ],
+        vec![range("insert", 2.0, 6.0)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[1.5, 2.0, 5.0, 8.0]);
+    assert_close(&[rendered.duration], &[11.0]);
 }
 
 // Tests of the in-place form.
@@ -991,6 +1355,85 @@ fn register_span_and_register_replace_each_other_under_one_kind() {
     assert_eq!(times(&out), vec![2.0, 4.0]);
 }
 
+// Tests of the chapters through the in-place form and the span form.
+
+#[test]
+fn an_in_place_filter_that_adds_events_moves_no_chapter() {
+    // The spy adds a mark at the end of its region, as the cursor filter does
+    // when it sets the state of the recording back.
+    let (registry, _seen) = in_place_spy(|view| view.length);
+    let project = chapter_project(
+        &[1.0, 2.0, 5.0, 8.0, 12.0],
+        15.0,
+        vec![marker(1, 4.0, "inside"), marker(2, 9.0, "late")],
+        vec![range("spot", 0.0, 10.0)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[4.0, 9.0]);
+}
+
+#[test]
+fn a_span_filter_scales_a_chapter_in_a_region_with_no_event() {
+    // A silent build step from 10 s to 20 s, at twice the speed.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), scale_span(0.5));
+    let project = chapter_project(
+        &[1.0, 25.0],
+        30.0,
+        vec![
+            marker(1, 12.0, "build"),
+            marker(2, 15.0, "link"),
+            marker(3, 22.0, "deploy"),
+        ],
+        vec![range("halve", 10.0, 20.0)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[11.0, 12.5, 17.0]);
+}
+
+#[test]
+fn a_span_filter_scales_a_chapter_after_the_last_event_of_its_region() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), scale_span(0.5));
+    let project = chapter_project(
+        &[1.0, 11.0, 25.0],
+        30.0,
+        vec![marker(1, 10.5, "start"), marker(2, 16.0, "middle")],
+        vec![range("halve", 10.0, 20.0)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[10.25, 13.0]);
+}
+
+#[test]
+fn a_span_filter_that_drops_an_event_scales_a_chapter_by_the_length_of_its_region() {
+    // The filter halves its region and drops the last event of it, thus the
+    // count of times before the filter is not the count after it.
+    let mut registry = FilterRegistry::new();
+    let halve = scale_span(0.5);
+    registry.register_span(kind("halve-and-drop"), move |span, context, options| {
+        let mut answer = halve(span, context, options)?;
+        answer.events.pop();
+        Ok(answer)
+    });
+    let project = chapter_project(
+        &[1.0, 11.0, 13.0, 25.0],
+        30.0,
+        vec![marker(1, 16.0, "middle")],
+        vec![range("halve-and-drop", 10.0, 20.0)],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[13.0]);
+}
+
 // Tests of the screen form.
 
 /// What a screen spy saw: the region view, the size, and the events before the
@@ -1230,7 +1673,7 @@ fn a_screen_view_says_whether_the_region_is_all() {
 fn register_screen_and_each_other_form_replace_each_other_under_one_kind() {
     // Each row registers one filter of another form under the kind "f".
     type Register = fn(&mut FilterRegistry);
-    let forms: [(&str, Register); 3] = [
+    let forms: [(&str, Register); 4] = [
         ("event", |registry| {
             registry.register(kind("f"), add_one());
         }),
@@ -1239,6 +1682,9 @@ fn register_screen_and_each_other_form_replace_each_other_under_one_kind() {
         }),
         ("span", |registry| {
             registry.register_span(kind("f"), scale_span(2.0));
+        }),
+        ("cut", |registry| {
+            registry.register_cut(kind("f"), |events, _, _| Ok(vec![false; events.len()]));
         }),
     ];
 
@@ -1280,23 +1726,41 @@ fn register_screen_and_each_other_form_replace_each_other_under_one_kind() {
     }
 }
 
+#[test]
+fn a_screen_filter_that_adds_events_moves_no_chapter() {
+    // The spy adds a mark at the end of its region, thus the count of times
+    // before the filter is not the count after it.
+    let (registry, _seen) = screen_spy(size(40, 10));
+    let project = chapter_project(
+        &[1.0, 2.0, 5.0, 8.0, 12.0],
+        15.0,
+        vec![marker(1, 4.0, "inside"), marker(2, 9.0, "late")],
+        vec![all("crop")],
+    );
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered), &[4.0, 9.0]);
+}
+
 // Tests of the context of a span filter.
 
 /// The contexts that a spy got: the events before its region and the size.
-type SeenContexts = TestArc<Mutex<Vec<(Vec<Event>, TerminalSize)>>>;
+type SeenContexts = TestArc<Mutex<Vec<(Vec<Event>, TerminalSize, bool)>>>;
 
 /// Registers a span filter under "look" that records each context that it
-/// gets, as the events before its region and the size, and answers with the
-/// span that it got.
+/// gets, as the events before its region, the size, and whether a screen
+/// filter rewrote part of the region, and answers with the span that it got.
 fn context_spy_registry() -> (FilterRegistry, SeenContexts) {
     let seen = TestArc::new(Mutex::new(Vec::new()));
     let captured = TestArc::clone(&seen);
     let mut registry = FilterRegistry::new();
     registry.register_span(kind("look"), move |span, context, _| {
-        captured
-            .lock()
-            .unwrap()
-            .push((context.before.to_vec(), context.size));
+        captured.lock().unwrap().push((
+            context.before.to_vec(),
+            context.size,
+            context.screen_rewritten,
+        ));
         Ok(span)
     });
     (registry, seen)
@@ -1498,4 +1962,683 @@ fn a_screen_mark_at_the_region_end_lands_on_the_end_when_the_sum_rounds_up() {
             (5.79, "e5.79")
         ]
     );
+}
+
+#[test]
+fn a_span_filter_after_a_screen_filter_that_rewrote_its_region_is_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    let screens = TestArc::new(Mutex::new(Vec::new()));
+    register_screen_spy(&mut registry, "crop", size(80, 24), &screens);
+
+    registry
+        .render(&one_clip_project(vec![all("crop"), all("look")]))
+        .unwrap();
+
+    assert!(seen.lock().unwrap()[0].2);
+}
+
+#[test]
+fn a_span_filter_after_a_screen_filter_that_changed_nothing_is_not_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    registry.register_screen(kind("same"), |events, view, _| {
+        Ok(Screen {
+            events: events.to_vec(),
+            size: view.size,
+        })
+    });
+
+    registry
+        .render(&one_clip_project(vec![all("same"), all("look")]))
+        .unwrap();
+
+    assert!(!seen.lock().unwrap()[0].2);
+}
+
+#[test]
+fn a_span_filter_with_no_screen_filter_before_it_is_not_told_so() {
+    let (registry, seen) = context_spy_registry();
+
+    registry
+        .render(&one_clip_project(vec![all("look")]))
+        .unwrap();
+
+    assert!(!seen.lock().unwrap()[0].2);
+}
+
+/// A project of one clip that holds the events `items`, each a time, a type,
+/// and data, with the filters `filters`.
+fn typed_project(items: &[(f64, EventType, &str)], filters: Vec<AppliedFilter>) -> EditProject {
+    let mut recording = source("typed", &[], 10.0);
+    recording.events = items
+        .iter()
+        .map(|(time, event_type, data)| Event {
+            time: *time,
+            event_type: event_type.clone(),
+            data: (*data).to_string(),
+        })
+        .collect();
+    let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
+    project.filters = filters;
+    project
+}
+
+/// Registers a screen filter under "crop" that writes "c" in place of the data
+/// of each output event of its region. It keeps the input events, the times,
+/// and the size.
+fn register_output_rewriter(registry: &mut FilterRegistry) {
+    registry.register_screen(kind("crop"), |events, view, _| {
+        let events = events
+            .iter()
+            .map(|event| match event.event_type {
+                EventType::Output => Event {
+                    data: "c".to_string(),
+                    ..event.clone()
+                },
+                EventType::Input => event.clone(),
+            })
+            .collect();
+        Ok(Screen {
+            events,
+            size: view.size,
+        })
+    });
+}
+
+/// The input events of `events` and then the output events, each in the order
+/// that it had.
+fn inputs_first(events: Vec<Event>) -> Vec<Event> {
+    let (mut inputs, outputs): (Vec<Event>, Vec<Event>) = events
+        .into_iter()
+        .partition(|event| event.event_type == EventType::Input);
+    inputs.extend(outputs);
+    inputs
+}
+
+/// The events of the timeline after "crop" rewrote the output event at 1 s.
+/// The input at 2 s holds "c" too, as an echo does.
+const ECHOED: [(f64, EventType, &str); 3] = [
+    (1.0, EventType::Output, "a"),
+    (2.0, EventType::Input, "c"),
+    (3.0, EventType::Output, "b"),
+];
+
+#[test]
+fn a_span_filter_after_a_span_step_that_answered_its_inputs_first_is_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    // The step keeps each event and its time, and lists the inputs first.
+    registry.register_span(kind("inputs-first"), |span, _, _| {
+        Ok(Span {
+            events: inputs_first(span.events),
+            length: span.length,
+        })
+    });
+
+    registry
+        .render(&typed_project(
+            &ECHOED,
+            vec![
+                range("crop", 0.5, 1.5),
+                all("inputs-first"),
+                range("look", 0.0, 1.5),
+            ],
+        ))
+        .unwrap();
+
+    assert!(seen.lock().unwrap()[0].2);
+}
+
+#[test]
+fn a_span_filter_after_an_event_step_that_answered_its_inputs_first_is_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    registry.register(kind("inputs-first"), |events, _| {
+        inputs_first(events.to_vec())
+    });
+
+    registry
+        .render(&typed_project(
+            &ECHOED,
+            vec![
+                range("crop", 0.5, 1.5),
+                all("inputs-first"),
+                range("look", 0.0, 1.5),
+            ],
+        ))
+        .unwrap();
+
+    assert!(seen.lock().unwrap()[0].2);
+}
+
+#[test]
+fn a_span_filter_after_a_step_that_reversed_its_outputs_is_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    // The step keeps each event and its time, and lists them last to first.
+    registry.register_span(kind("reverse"), |span, _, _| {
+        let mut events = span.events;
+        events.reverse();
+        Ok(Span {
+            events,
+            length: span.length,
+        })
+    });
+
+    registry
+        .render(&typed_project(
+            &[(1.0, EventType::Output, "a"), (3.0, EventType::Output, "b")],
+            vec![
+                range("crop", 0.5, 1.5),
+                all("reverse"),
+                range("look", 0.0, 1.5),
+            ],
+        ))
+        .unwrap();
+
+    assert!(seen.lock().unwrap()[0].2);
+}
+
+#[test]
+fn a_span_filter_after_a_step_that_changed_only_data_is_told_only_of_the_rewritten_part() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    // As a redaction does, the step changes the data of each event and keeps
+    // its time, its type, and its index.
+    registry.register_span(kind("mask"), |span, _, _| {
+        let events = span
+            .events
+            .into_iter()
+            .map(|event| Event {
+                data: "*".to_string(),
+                ..event
+            })
+            .collect();
+        Ok(Span {
+            events,
+            length: span.length,
+        })
+    });
+
+    registry
+        .render(&typed_project(
+            &[(1.0, EventType::Output, "a"), (3.0, EventType::Output, "b")],
+            vec![
+                range("crop", 0.5, 1.5),
+                all("mask"),
+                range("look", 0.0, 1.5),
+                range("look", 2.5, 3.5),
+            ],
+        ))
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].2, "the part of the crop stays at 1 s");
+    assert!(!seen[1].2, "the part of the crop does not cover 3 s");
+}
+
+// Tests of the moves of the rewritten parts.
+
+fn moved_parts(parts: &[(f64, f64)], step: &TimeStep<'_>) -> Vec<(f64, f64)> {
+    let mut rewritten = RewrittenParts(parts.to_vec());
+    rewritten.move_through(step);
+    rewritten.0
+}
+
+/// The events that a step got when it changes only their times: each event of
+/// `answer` at its time before the step, `old_times` relative to `start`.
+fn retimed(answer: &[Event], start: f64, old_times: &[f64]) -> Vec<Event> {
+    answer
+        .iter()
+        .zip(old_times)
+        .map(|(event, &old)| Event {
+            time: old - start,
+            ..event.clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_part_before_a_step_stays() {
+    let answer = [ev(1.0), ev(3.0)];
+    let old_times = [6.0, 8.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: 3.0,
+        old_times: &old_times,
+        old: &retimed(&answer, 5.0, &old_times),
+        answer: &answer,
+        answered_end: 8.0,
+    };
+    assert_eq!(moved_parts(&[(1.0, 2.0)], &step), vec![(1.0, 2.0)]);
+}
+
+#[test]
+fn a_part_that_ends_at_the_start_of_a_step_goes_through_the_step() {
+    let answer = [ev(1.0), ev(3.0)];
+    let old_times = [5.0, 7.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: 1.0,
+        old_times: &old_times,
+        old: &retimed(&answer, 5.0, &old_times),
+        answer: &answer,
+        answered_end: 11.0,
+    };
+    assert_eq!(moved_parts(&[(1.0, 5.0)], &step), vec![(1.0, 6.0)]);
+}
+
+#[test]
+fn a_part_after_a_step_moves_by_the_shift() {
+    let answer = [ev(1.0)];
+    let old_times = [6.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: 3.0,
+        old_times: &old_times,
+        old: &retimed(&answer, 5.0, &old_times),
+        answer: &answer,
+        answered_end: 9.0,
+    };
+    assert_eq!(moved_parts(&[(12.0, 14.0)], &step), vec![(15.0, 17.0)]);
+    assert_eq!(moved_parts(&[(10.0, 14.0)], &step), vec![(13.0, 17.0)]);
+}
+
+#[test]
+fn a_part_inside_a_paired_step_goes_to_the_new_times_of_its_events() {
+    let answer = [ev(2.5), ev(5.0), ev(7.5), ev(10.0), ev(15.0)];
+    let old_times = [5.0, 10.0, 15.0, 20.0, 30.0];
+    let step = TimeStep {
+        start: 0.0,
+        region_end: f64::INFINITY,
+        shift: -20.0,
+        old_times: &old_times,
+        old: &retimed(&answer, 0.0, &old_times),
+        answer: &answer,
+        answered_end: 20.0,
+    };
+    assert_eq!(moved_parts(&[(10.0, 20.0)], &step), vec![(5.0, 10.0)]);
+}
+
+#[test]
+fn a_part_over_the_start_of_a_step_keeps_its_piece_before_the_step() {
+    let answer = [ev(0.5), ev(1.5), ev(2.0)];
+    let old_times = [6.0, 8.0, 9.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: -2.5,
+        old_times: &old_times,
+        old: &retimed(&answer, 5.0, &old_times),
+        answer: &answer,
+        answered_end: 7.5,
+    };
+    assert_eq!(moved_parts(&[(2.0, 8.0)], &step), vec![(2.0, 6.5)]);
+}
+
+#[test]
+fn a_part_over_the_end_of_a_step_keeps_its_piece_after_the_step() {
+    let answer = [ev(0.5), ev(1.5), ev(2.0)];
+    let old_times = [6.0, 8.0, 9.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: -2.5,
+        old_times: &old_times,
+        old: &retimed(&answer, 5.0, &old_times),
+        answer: &answer,
+        answered_end: 7.5,
+    };
+    assert_eq!(moved_parts(&[(8.0, 14.0)], &step), vec![(6.5, 11.5)]);
+}
+
+#[test]
+fn a_part_inside_a_step_that_changes_the_count_covers_the_whole_answer() {
+    let answer = [ev(0.5)];
+    let old_times = [6.0, 7.0, 8.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: -2.0,
+        old_times: &old_times,
+        old: &events(&old_times.map(|time| time - 5.0)),
+        answer: &answer,
+        answered_end: 8.0,
+    };
+    assert_eq!(moved_parts(&[(6.0, 8.0)], &step), vec![(5.0, 8.0)]);
+}
+
+#[test]
+fn a_part_over_the_end_of_a_step_that_changes_the_count_covers_the_answer_and_the_rest() {
+    let answer = [ev(0.5)];
+    let old_times = [6.0, 7.0, 8.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: -2.0,
+        old_times: &old_times,
+        old: &events(&old_times.map(|time| time - 5.0)),
+        answer: &answer,
+        answered_end: 8.0,
+    };
+    assert_eq!(moved_parts(&[(8.0, 14.0)], &step), vec![(5.0, 12.0)]);
+}
+
+#[test]
+fn a_part_inside_a_step_that_keeps_the_count_in_a_new_order_covers_the_whole_answer() {
+    let old_times = [6.0, 8.0];
+    let old = events(&old_times.map(|time| time - 5.0));
+    // The step answers the two events of its region in reverse order, at twice the speed.
+    let answer = [
+        Event {
+            time: 0.5,
+            ..old[1].clone()
+        },
+        Event {
+            time: 1.5,
+            ..old[0].clone()
+        },
+    ];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: -2.5,
+        old_times: &old_times,
+        old: &old,
+        answer: &answer,
+        answered_end: 7.5,
+    };
+    assert_eq!(moved_parts(&[(6.0, 7.0)], &step), vec![(5.0, 7.5)]);
+}
+
+#[test]
+fn a_part_with_no_event_left_in_a_paired_step_drops() {
+    let answer = [ev(0.1), ev(1.0)];
+    let old_times = [5.5, 8.0];
+    let step = TimeStep {
+        start: 5.0,
+        region_end: 10.0,
+        shift: 0.0,
+        old_times: &old_times,
+        old: &retimed(&answer, 5.0, &old_times),
+        answer: &answer,
+        answered_end: 10.0,
+    };
+    assert_eq!(moved_parts(&[(6.0, 7.0)], &step), Vec::<(f64, f64)>::new());
+}
+
+// Tests of the cut form.
+
+#[test]
+fn a_cut_filter_that_marks_another_count_of_events_fails_the_render() {
+    for count in [2_usize, 4] {
+        let mut registry = FilterRegistry::new();
+        registry.register_cut(kind("short"), move |_, _, _| Ok(vec![false; count]));
+
+        let result = registry.run(events(&[1.0, 2.0, 3.0]), &[all("short")]);
+
+        match result {
+            Err(NleError::RenderError(message)) => {
+                let expected = format!(
+                    "filter \"short\" answered {count} marks for the 3 events of its region"
+                );
+                assert!(message.contains(&expected), "count {count}: {message}");
+            }
+            other => panic!("count {count}: expected a RenderError, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_cut_filter_that_answers_an_error_fails_the_render_with_its_message() {
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), |_, _, _| Err("no screen".to_string()));
+
+    let result = registry.run(events(&[1.0]), &[all("cut")]);
+
+    match result {
+        Err(NleError::RenderError(message)) => {
+            assert!(
+                message.contains("filter \"cut\" failed: no screen"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a RenderError, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_cut_filter_gets_the_size_of_a_vt100_from_run_and_the_size_of_a_screen_filter_from_render() {
+    let seen = TestArc::new(Mutex::new(Vec::new()));
+    let captured = TestArc::clone(&seen);
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), move |events, context, _| {
+        captured.lock().unwrap().push(context.size);
+        Ok(vec![false; events.len()])
+    });
+    let screens = TestArc::new(Mutex::new(Vec::new()));
+    register_screen_spy(&mut registry, "crop", size(40, 10), &screens);
+
+    registry.run(events(&[1.0]), &[all("cut")]).unwrap();
+    registry
+        .render(&one_clip_project(vec![all("crop"), all("cut")]))
+        .unwrap();
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![TerminalSize::VT100, size(40, 10)]
+    );
+}
+
+// Tests of the annotations in the render.
+
+use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+
+fn note(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: AnnotationPreset::CalloutBox.content(text.to_string()),
+    }
+}
+
+/// The project of `one_clip_project`: events at 0 and 8, and 10 s long.
+fn annotated_project(
+    annotations: Vec<AnnotationMarker>,
+    filters: Vec<AppliedFilter>,
+) -> EditProject {
+    let mut project = one_clip_project(filters);
+    project.annotations = annotations;
+    project
+}
+
+fn annotation_spans(recording: &Recording) -> Vec<(String, f64, f64)> {
+    recording
+        .annotations
+        .iter()
+        .map(|a| (a.content.text.clone(), a.start, a.duration))
+        .collect()
+}
+
+#[test]
+fn with_no_filter_the_rendered_annotations_equal_the_source_annotations() {
+    // 0.1 + 0.2 - 0.1 is not 0.2 in floats, so the duration must come back
+    // from the marker, not from a subtraction.
+    let mut recording = source("noted", &[0.0, 1.0, 2.0], 3.0);
+    recording.annotations = vec![Annotation {
+        start: 0.1,
+        duration: 0.2,
+        content: AnnotationPreset::SubtitleBar.content("日本語 🎉".to_string()),
+    }];
+    let project = EditProject::from_recording(Arc::new(recording.clone())).unwrap();
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered, recording);
+}
+
+#[test]
+fn a_time_dilation_at_speed_two_halves_the_start_and_the_duration() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let project = annotated_project(vec![note(1, 2.0, 4.0, "a")], vec![all("fast")]);
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_eq!(annotation_spans(&rendered), [("a".to_string(), 1.0, 2.0)]);
+}
+
+#[test]
+fn an_annotation_after_the_end_is_dropped_and_one_that_crosses_the_end_stops_at_it() {
+    let project = annotated_project(
+        vec![
+            note(1, 11.0, 1.0, "after"),
+            note(2, 8.0, 5.0, "crosses"),
+            note(3, 10.0, 1.0, "at the end"),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(
+        annotation_spans(&rendered),
+        [("crosses".to_string(), 8.0, 2.0)]
+    );
+}
+
+#[test]
+fn an_annotation_inside_a_cut_is_dropped() {
+    // The cut removes the events 1, 2, and 3 and the time that they take, so
+    // the annotation between the events 1 and 2 has no time left.
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), |events, _, _| Ok(vec![true; events.len()]));
+    let mut project =
+        EditProject::from_recording(Arc::new(source("cut", &[0.0, 1.0, 2.0, 3.0, 8.0], 10.0)))
+            .unwrap();
+    project.filters = vec![range("cut", 1.0, 4.0)];
+    project.annotations = vec![note(1, 1.2, 0.6, "gone"), note(2, 6.0, 1.0, "stays")];
+
+    let rendered = registry.render(&project).unwrap();
+
+    let texts: Vec<&str> = rendered
+        .annotations
+        .iter()
+        .map(|a| a.content.text.as_str())
+        .collect();
+    assert_eq!(texts, ["stays"]);
+}
+
+#[test]
+fn two_annotations_with_one_start_keep_their_id_order() {
+    let project = annotated_project(
+        vec![
+            note(5, 1.0, 1.0, "five"),
+            note(2, 1.0, 1.0, "two"),
+            note(3, 0.5, 1.0, "first"),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    let texts: Vec<&str> = rendered
+        .annotations
+        .iter()
+        .map(|a| a.content.text.as_str())
+        .collect();
+    assert_eq!(texts, ["first", "two", "five"]);
+}
+
+/// Registers a cut filter under "drop-inputs" that removes each input event of
+/// its region.
+fn register_input_cut(registry: &mut FilterRegistry) {
+    registry.register_cut(kind("drop-inputs"), |events, _, _| {
+        Ok(events
+            .iter()
+            .map(|event| event.event_type == EventType::Input)
+            .collect())
+    });
+}
+
+/// The events of a timeline where "crop" rewrites the output at 5 s and
+/// "drop-inputs" removes the input at 1 s.
+const TYPED_THEN_OUTPUT: [(f64, EventType, &str); 3] = [
+    (1.0, EventType::Input, "x"),
+    (5.0, EventType::Output, "a"),
+    (8.0, EventType::Output, "b"),
+];
+
+#[test]
+fn a_span_filter_after_a_cut_before_a_rewritten_part_finds_the_part_at_its_new_time() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    register_input_cut(&mut registry);
+
+    // The cut of the input at 1 s takes 2 s, so the output at 5 s moves to 3 s.
+    registry
+        .render(&typed_project(
+            &TYPED_THEN_OUTPUT,
+            vec![
+                range("crop", 4.5, 5.5),
+                range("drop-inputs", 0.0, 3.0),
+                range("look", 2.8, 3.2),
+                range("look", 4.8, 5.2),
+            ],
+        ))
+        .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].2, "the rewritten output is at 3 s after the cut");
+    assert!(!seen[1].2, "no rewritten output stays at 5 s after the cut");
+}
+
+#[test]
+fn a_span_filter_after_a_cut_over_a_rewritten_part_is_told_so() {
+    let (mut registry, seen) = context_spy_registry();
+    register_output_rewriter(&mut registry);
+    register_input_cut(&mut registry);
+
+    // The cut of the input at 1 s takes 4 s, so the output at 5 s moves to 1 s.
+    registry
+        .render(&typed_project(
+            &TYPED_THEN_OUTPUT,
+            vec![
+                range("crop", 4.5, 5.5),
+                all("drop-inputs"),
+                range("look", 0.5, 1.5),
+            ],
+        ))
+        .unwrap();
+
+    assert!(seen.lock().unwrap()[0].2);
+}
+
+#[test]
+fn a_cut_filter_is_told_only_of_a_region_that_a_screen_filter_rewrote() {
+    let seen = TestArc::new(Mutex::new(Vec::new()));
+    let captured = TestArc::clone(&seen);
+    let mut registry = FilterRegistry::new();
+    register_output_rewriter(&mut registry);
+    // The cut records what it is told and removes nothing.
+    registry.register_cut(kind("cut"), move |events, context, _| {
+        captured.lock().unwrap().push(context.screen_rewritten);
+        Ok(vec![false; events.len()])
+    });
+
+    registry
+        .render(&typed_project(
+            &TYPED_THEN_OUTPUT,
+            vec![
+                range("crop", 4.5, 5.5),
+                range("cut", 4.8, 5.2),
+                range("cut", 7.5, 8.5),
+            ],
+        ))
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![true, false]);
 }

@@ -8,6 +8,7 @@
 pub mod backspace;
 pub mod color_scheme;
 pub mod cursor;
+pub mod fast_forward;
 pub mod keystroke_hud;
 pub mod redaction;
 pub mod time_dilation;
@@ -80,6 +81,7 @@ pub fn registry() -> FilterRegistry {
     cursor::register(&mut registry);
     color_scheme::register(&mut registry);
     time_dilation::register(&mut registry);
+    fast_forward::register(&mut registry);
     keystroke_hud::register(&mut registry);
     redaction::register(&mut registry);
     typing_speed::register(&mut registry);

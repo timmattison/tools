@@ -98,6 +98,85 @@ pub struct Recording {
     pub title: String,
     pub env: std::collections::HashMap<String, String>,
     pub events: Vec<Event>,
+    /// The chapters in time order. `beta record` writes none; the `nle` editor writes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
+    /// The annotations, in the order of their start. `beta record` writes none; the `nle` editor writes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+}
+
+/// A chapter of a recording: a labeled time where a part of the recording starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Chapter {
+    /// The time in seconds from the start of the recording.
+    pub time: f64,
+    /// The name of the chapter.
+    pub label: String,
+}
+
+/// Text that a player shows over or beside the terminal from `start` for
+/// `duration` seconds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Annotation {
+    /// The time in seconds from the start of the recording.
+    pub start: f64,
+    /// How long the annotation shows, in seconds.
+    pub duration: f64,
+    /// The text of the annotation.
+    pub text: String,
+    /// Where the annotation shows.
+    pub position: AnnotationPosition,
+    /// How the annotation looks.
+    pub style: AnnotationStyle,
+    /// How the annotation appears and goes away.
+    pub transition: AnnotationTransition,
+}
+
+/// Where an annotation shows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AnnotationPosition {
+    /// In a band above the terminal.
+    Above,
+    /// In a band below the terminal.
+    Below,
+    /// Over the terminal. Row 0 is the top row, and column 0 is the left column.
+    Overlay {
+        /// The row of the top edge of the annotation.
+        row: u16,
+        /// The column of the left edge of the annotation.
+        column: u16,
+    },
+}
+
+/// How an annotation looks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnnotationStyle {
+    /// The background color, a CSS `#rrggbb` string. `beta` does not check it:
+    /// the browser ignores a value that is not a color.
+    pub background: String,
+    /// The text color, a CSS `#rrggbb` string. `beta` does not check it.
+    pub foreground: String,
+    /// The text size, as a multiple of the terminal text size.
+    pub font_scale: f64,
+    /// The corner radius, in units of the annotation text size (CSS `em`).
+    pub corner_radius: f64,
+}
+
+/// How an annotation appears and goes away.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AnnotationTransition {
+    /// The annotation appears and goes away at once.
+    Instant,
+    /// The annotation fades in and out over `seconds` at each end. Each fade
+    /// lasts at most half the duration of the annotation, thus each annotation
+    /// reaches full opacity. This rule is the rule of the `nle` type.
+    Fade {
+        /// The length of each fade, in seconds.
+        seconds: f64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

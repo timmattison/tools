@@ -82,5 +82,5 @@ it had before the name came into the crate.
 
 ## Used by
 
-- [`portplz`](../../README.md) — prints the port
-- [`sirn`](../../README.md) — serves on the port
+- [`portplz`](../portplz/README.md) — prints the port
+- [`sirn`](../sirn/README.md) — serves on the port

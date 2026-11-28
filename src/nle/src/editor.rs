@@ -4,11 +4,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::FilterRegistry;
 use crate::types::{
-    AppliedFilter, Clip, ClipId, EditProject, Recording, Seconds, TimelineTrack, TrackId,
+    AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
+    TimelineTrack, TrackId,
 };
 
 /// One edit of a project.
@@ -78,6 +80,41 @@ pub enum Edit {
         index: usize,
         /// The new filter.
         filter: AppliedFilter,
+    },
+    /// Append a chapter marker. It is refused when its id is in use.
+    AddChapter {
+        /// The new marker.
+        chapter: ChapterMarker,
+    },
+    /// Remove a chapter marker.
+    RemoveChapter {
+        /// The marker to remove.
+        id: ChapterId,
+    },
+    /// Set the time and the label of a chapter marker.
+    UpdateChapter {
+        /// The marker to change.
+        id: ChapterId,
+        /// The new time on the timeline.
+        time: Seconds,
+        /// The new label. A blank label is refused.
+        label: String,
+    },
+    /// Append an annotation marker. It is refused when its id is in use.
+    AddAnnotation {
+        /// The new marker.
+        annotation: AnnotationMarker,
+    },
+    /// Remove an annotation marker.
+    RemoveAnnotation {
+        /// The marker to remove.
+        id: AnnotationId,
+    },
+    /// Replace the annotation marker that has the same id. It is refused when
+    /// no marker has that id.
+    UpdateAnnotation {
+        /// The new marker.
+        annotation: AnnotationMarker,
     },
 }
 
@@ -196,6 +233,59 @@ impl Edit {
                 *slot = filter.clone();
                 Ok(())
             }
+            Self::AddChapter { chapter } => {
+                if project.chapters.iter().any(|known| known.id == chapter.id) {
+                    return Err(NleError::EditError(format!(
+                        "chapter {} is already in use",
+                        chapter.id.0
+                    )));
+                }
+                project.chapters.push(chapter.clone());
+                Ok(())
+            }
+            Self::RemoveChapter { id } => {
+                let position = chapter_position(project, *id)?;
+                project.chapters.remove(position);
+                Ok(())
+            }
+            Self::UpdateChapter { id, time, label } => {
+                let position = chapter_position(project, *id)?;
+                let chapter = project
+                    .chapters
+                    .get_mut(position)
+                    .ok_or_else(|| missing_chapter(*id))?;
+                chapter.time = *time;
+                chapter.label.clone_from(label);
+                Ok(())
+            }
+            Self::AddAnnotation { annotation } => {
+                if project
+                    .annotations
+                    .iter()
+                    .any(|known| known.id == annotation.id)
+                {
+                    return Err(NleError::EditError(format!(
+                        "annotation {} is already in use",
+                        annotation.id.0
+                    )));
+                }
+                project.annotations.push(annotation.clone());
+                Ok(())
+            }
+            Self::RemoveAnnotation { id } => {
+                let position = annotation_position(project, *id)?;
+                project.annotations.remove(position);
+                Ok(())
+            }
+            Self::UpdateAnnotation { annotation } => {
+                let position = annotation_position(project, annotation.id)?;
+                let slot = project
+                    .annotations
+                    .get_mut(position)
+                    .ok_or_else(|| missing_annotation(annotation.id))?;
+                *slot = annotation.clone();
+                Ok(())
+            }
         }
     }
 }
@@ -213,6 +303,35 @@ fn missing_clip(id: ClipId) -> NleError {
 /// The edit error for a track that does not exist.
 fn missing_track(id: TrackId) -> NleError {
     NleError::EditError(format!("track {} does not exist", id.0))
+}
+
+/// The edit error for a chapter marker that does not exist.
+fn missing_chapter(id: ChapterId) -> NleError {
+    NleError::EditError(format!("chapter {} does not exist", id.0))
+}
+
+/// The index of chapter `id` in the chapters of the project, or an edit error.
+fn chapter_position(project: &EditProject, id: ChapterId) -> Result<usize, NleError> {
+    project
+        .chapters
+        .iter()
+        .position(|chapter| chapter.id == id)
+        .ok_or_else(|| missing_chapter(id))
+}
+
+/// The edit error for an annotation marker that does not exist.
+fn missing_annotation(id: AnnotationId) -> NleError {
+    NleError::EditError(format!("annotation {} does not exist", id.0))
+}
+
+/// The index of annotation `id` in the annotations of the project, or an edit
+/// error.
+fn annotation_position(project: &EditProject, id: AnnotationId) -> Result<usize, NleError> {
+    project
+        .annotations
+        .iter()
+        .position(|annotation| annotation.id == id)
+        .ok_or_else(|| missing_annotation(id))
 }
 
 /// The index of clip `id` in the clips of the project, or an edit error.

@@ -45,7 +45,7 @@
 //! - a **top-level list item** under the `## The tools` heading, whose first
 //!   word is the tool name (`- zth (zero the hero)`), and
 //! - a **level-2 section heading** whose first word is the tool name
-//!   (`## occ (old Claude Code)`).
+//!   (`## zth (zero the hero)`).
 //!
 //! Nested list items are not entries. The `- To install: …` line under a tool's
 //! own entry would otherwise document a tool named `To`.

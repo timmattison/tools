@@ -359,6 +359,8 @@ fn the_recording_keeps_its_times() {
         command: String::new(),
         title: String::new(),
         env: BTreeMap::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
         events,
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
@@ -629,6 +631,8 @@ fn the_theme_option_accepts_each_theme_of_an_export() {
             command: String::new(),
             title: String::new(),
             env: BTreeMap::new(),
+            chapters: Vec::new(),
+            annotations: Vec::new(),
             events: typing(),
         };
         let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();

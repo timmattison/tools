@@ -1,6 +1,6 @@
 //! The view of the timeline: the zoom buttons, the ruler, the tracks with a
-//! block for each clip, the event density of each clip, and the marks where
-//! the terminal size changes.
+//! block for each clip, the event density of each clip, the marks where the
+//! terminal size changes, the chapter markers, and a bar for each annotation.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom and
 //! the scroll, so a new recording opens with the whole project in the window.
@@ -15,14 +15,16 @@ use dioxus::html::geometry::WheelDelta;
 use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
+use super::annotations::label_of;
 use super::{Document, UNTITLED};
+use crate::annotation::AnnotationMarker;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
     ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, View, Wheel, WheelAction,
     WheelUnit, TILE_WIDTH, ZOOM_STEP,
 };
-use crate::types::{Clip, EditProject};
+use crate::types::{ChapterMarker, Clip, EditProject};
 
 /// The width of the view in pixels until the first resize event gives the
 /// real width. The window opens a little wider than this width.
@@ -85,6 +87,16 @@ pub(super) fn TimelineView(loaded: ReadSignal<Option<Document>>, view: Signal<Vi
     let marks: Vec<MarkRow> = size_marks(project)
         .iter()
         .filter_map(|mark| MarkRow::of(mark, frame))
+        .collect();
+    let chapters: Vec<ChapterRow> = project
+        .chapters
+        .iter()
+        .filter_map(|chapter| ChapterRow::of(chapter, frame))
+        .collect();
+    let annotations: Vec<AnnotationRow> = project
+        .annotations
+        .iter()
+        .filter_map(|marker| AnnotationRow::of(marker, frame))
         .collect();
 
     // Each handler reads the width when the event comes, so a resize that
@@ -249,6 +261,32 @@ pub(super) fn TimelineView(loaded: ReadSignal<Option<Document>>, view: Signal<Vi
                     }
                 }
             }
+            for chapter in chapters {
+                div {
+                    key: "{chapter.key}",
+                    class: "chapter-mark",
+                    style: "left: {chapter.x}px;",
+                    span {
+                        class: "chapter-mark-label",
+                        title: "{chapter.description}",
+                        aria_label: "{chapter.description}",
+                        "{chapter.label}"
+                    }
+                }
+            }
+            for row in annotations {
+                div {
+                    key: "{row.key}",
+                    class: "annotation-mark",
+                    style: "left: {row.x}px; width: {row.width}px;",
+                    span {
+                        class: "annotation-mark-label",
+                        title: "{row.description}",
+                        aria_label: "{row.description}",
+                        "{row.label}"
+                    }
+                }
+            }
         }
     }
 }
@@ -399,6 +437,83 @@ impl MarkRow {
                 to.0,
                 to.1,
                 format_clock(mark.time, true)
+            ),
+        })
+    }
+}
+
+/// A chapter marker as the view draws it.
+struct ChapterRow {
+    /// The identifier of the chapter, as the key of the element.
+    key: u64,
+    /// The place of the marker in the window, in pixels.
+    x: f64,
+    /// The label of the chapter.
+    label: String,
+    /// The chapter in one sentence, for the pointer and for a screen reader.
+    description: String,
+}
+
+impl ChapterRow {
+    /// The row of `chapter` in `frame`, or `None` for a chapter outside the
+    /// window.
+    fn of(chapter: &ChapterMarker, frame: Frame) -> Option<Self> {
+        let time = chapter.time.get();
+        let x = frame.x_of(time);
+        if !(0.0..=frame.width()).contains(&x) {
+            return None;
+        }
+        Some(Self {
+            key: chapter.id.0,
+            x,
+            label: chapter.label.clone(),
+            description: format!("Chapter {} at {}", chapter.label, format_clock(time, true)),
+        })
+    }
+}
+
+/// The least width of an annotation bar, in pixels.
+const MIN_ANNOTATION_WIDTH: f64 = 2.0;
+
+/// An annotation marker as the view draws it.
+struct AnnotationRow {
+    /// The identifier of the annotation, as the key of the element.
+    key: u64,
+    /// The left edge of the bar in the window, in pixels.
+    x: f64,
+    /// The width of the bar in pixels.
+    width: f64,
+    /// The label of the annotation, as `label_of` gives it: its first line
+    /// that is not blank, trimmed.
+    label: String,
+    /// The annotation in one sentence, for the pointer and for a screen
+    /// reader.
+    description: String,
+}
+
+impl AnnotationRow {
+    /// The row of `marker` in `frame`, or `None` for an annotation outside the
+    /// window. The bar is clamped to the window, and it is at least
+    /// `MIN_ANNOTATION_WIDTH` pixels wide, so a short annotation stays visible.
+    fn of(marker: &AnnotationMarker, frame: Frame) -> Option<Self> {
+        let start = marker.start.get();
+        let end = start + marker.duration.get();
+        let (left, right) = (frame.x_of(start), frame.x_of(end));
+        if right < 0.0 || left > frame.width() {
+            return None;
+        }
+        let x = left.max(0.0);
+        let width = (right.min(frame.width()) - x).max(MIN_ANNOTATION_WIDTH);
+        let label = label_of(&marker.content.text);
+        Some(Self {
+            key: marker.id.0,
+            x,
+            width,
+            label: label.to_owned(),
+            description: format!(
+                "Annotation {label} from {} to {}",
+                format_clock(start, true),
+                format_clock(end, true)
             ),
         })
     }

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
-use crate::types::{EventType, FilterKind, FilterOptions, FilterRegion, TimelineTrack};
+use crate::types::{
+    ChapterId, ChapterMarker, EventType, FilterKind, FilterOptions, FilterRegion, TimelineTrack,
+};
 
 fn secs(value: f64) -> Seconds {
     Seconds::new(value).unwrap()
@@ -46,6 +48,8 @@ fn project() -> EditProject {
             },
         ],
         filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -563,6 +567,8 @@ fn edits_renders_and_undo_never_change_the_source() {
             clips: vec![ClipId(1)],
         }],
         filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
     };
     let mut editor = Editor::new(project, registry()).unwrap();
 
@@ -665,6 +671,132 @@ async fn save_recording_refuses_a_txt_name() {
 
     assert!(matches!(result, Err(NleError::SaveError(_))), "{result:?}");
     assert!(!file.exists());
+}
+
+// Tests of chapter edits.
+
+fn chapter(id: u64, time: f64, label: &str) -> ChapterMarker {
+    ChapterMarker {
+        id: ChapterId(id),
+        time: secs(time),
+        label: label.to_string(),
+    }
+}
+
+#[test]
+fn add_chapter_appends_the_marker_and_undo_and_redo_move_it() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    editor
+        .apply(Edit::AddChapter {
+            chapter: chapter(1, 2.5, "Intro"),
+        })
+        .unwrap();
+    assert_eq!(editor.project().chapters, vec![chapter(1, 2.5, "Intro")]);
+
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+
+    assert!(editor.redo().unwrap());
+    assert_eq!(editor.project().chapters, vec![chapter(1, 2.5, "Intro")]);
+}
+
+#[test]
+fn add_chapter_with_an_id_in_use_is_refused_and_changes_nothing() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddChapter {
+            chapter: chapter(1, 2.5, "Intro"),
+        })
+        .unwrap();
+    let before = editor.project().clone();
+
+    assert_edit_error(editor.apply(Edit::AddChapter {
+        chapter: chapter(1, 4.0, "Other"),
+    }));
+
+    assert_eq!(editor.project(), &before);
+}
+
+#[test]
+fn remove_chapter_of_a_missing_id_is_refused() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    assert_edit_error(editor.apply(Edit::RemoveChapter { id: ChapterId(5) }));
+
+    assert_eq!(editor.project(), &before);
+}
+
+#[test]
+fn remove_chapter_removes_the_marker_and_undo_gives_it_back() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddChapter {
+            chapter: chapter(1, 2.5, "Intro"),
+        })
+        .unwrap();
+
+    editor
+        .apply(Edit::RemoveChapter { id: ChapterId(1) })
+        .unwrap();
+    assert!(editor.project().chapters.is_empty());
+
+    assert!(editor.undo());
+    assert_eq!(editor.project().chapters, vec![chapter(1, 2.5, "Intro")]);
+}
+
+#[test]
+fn update_chapter_changes_the_time_and_the_label_and_undo_restores_them() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddChapter {
+            chapter: chapter(1, 2.5, "Intro"),
+        })
+        .unwrap();
+
+    editor
+        .apply(Edit::UpdateChapter {
+            id: ChapterId(1),
+            time: secs(3.0),
+            label: "日本語".to_string(),
+        })
+        .unwrap();
+    assert_eq!(editor.project().chapters, vec![chapter(1, 3.0, "日本語")]);
+
+    assert!(editor.undo());
+    assert_eq!(editor.project().chapters, vec![chapter(1, 2.5, "Intro")]);
+}
+
+#[test]
+fn update_chapter_of_a_missing_id_is_refused() {
+    let mut editor = editor();
+
+    assert_edit_error(editor.apply(Edit::UpdateChapter {
+        id: ChapterId(5),
+        time: secs(1.0),
+        label: "x".to_string(),
+    }));
+}
+
+#[test]
+fn update_chapter_with_a_blank_label_is_refused_and_changes_nothing() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddChapter {
+            chapter: chapter(1, 2.5, "Intro"),
+        })
+        .unwrap();
+    let before = editor.project().clone();
+
+    assert_invalid_project(editor.apply(Edit::UpdateChapter {
+        id: ChapterId(1),
+        time: secs(3.0),
+        label: " ".to_string(),
+    }));
+
+    assert_eq!(editor.project(), &before);
 }
 
 // Tests of `Editor::export`.
@@ -898,4 +1030,110 @@ fn apply_renderable_applies_a_filter_that_renders_and_clears_the_redo_history() 
     assert_eq!(editor.project().filters.len(), 1);
     assert!(editor.can_undo());
     assert!(!editor.can_redo());
+}
+
+// Tests of annotation edits.
+
+use crate::annotation::{AnnotationId, AnnotationMarker, AnnotationPreset};
+
+fn annotation(id: u64, start: f64, text: &str) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(id),
+        start: secs(start),
+        duration: secs(2.0),
+        content: AnnotationPreset::CalloutBox.content(text.to_string()),
+    }
+}
+
+#[test]
+fn annotation_edits_add_remove_and_update_and_undo_restores_them() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    editor
+        .apply(Edit::AddAnnotation {
+            annotation: annotation(1, 1.0, "Intro"),
+        })
+        .unwrap();
+    editor
+        .apply(Edit::AddAnnotation {
+            annotation: annotation(2, 2.0, "日本語"),
+        })
+        .unwrap();
+    assert_eq!(
+        editor.project().annotations,
+        vec![annotation(1, 1.0, "Intro"), annotation(2, 2.0, "日本語")]
+    );
+
+    editor
+        .apply(Edit::UpdateAnnotation {
+            annotation: annotation(1, 3.0, "Changed"),
+        })
+        .unwrap();
+    assert_eq!(
+        editor.project().annotations,
+        vec![annotation(1, 3.0, "Changed"), annotation(2, 2.0, "日本語")]
+    );
+    assert!(editor.undo());
+    assert_eq!(
+        editor.project().annotations,
+        vec![annotation(1, 1.0, "Intro"), annotation(2, 2.0, "日本語")]
+    );
+
+    editor
+        .apply(Edit::RemoveAnnotation {
+            id: AnnotationId(1),
+        })
+        .unwrap();
+    assert_eq!(
+        editor.project().annotations,
+        vec![annotation(2, 2.0, "日本語")]
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.project().annotations.len(), 2);
+
+    assert!(editor.undo());
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+}
+
+#[test]
+fn annotation_edits_are_refused_in_their_error_cases_and_change_nothing() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddAnnotation {
+            annotation: annotation(1, 1.0, "Intro"),
+        })
+        .unwrap();
+    let before = editor.project().clone();
+
+    let used = editor.apply(Edit::AddAnnotation {
+        annotation: annotation(1, 4.0, "Other"),
+    });
+    assert!(
+        matches!(&used, Err(NleError::EditError(m)) if m == "annotation 1 is already in use"),
+        "{used:?}"
+    );
+    let missing_remove = editor.apply(Edit::RemoveAnnotation {
+        id: AnnotationId(5),
+    });
+    assert!(
+        matches!(&missing_remove, Err(NleError::EditError(m)) if m == "annotation 5 does not exist"),
+        "{missing_remove:?}"
+    );
+    let missing_update = editor.apply(Edit::UpdateAnnotation {
+        annotation: annotation(5, 1.0, "x"),
+    });
+    assert!(
+        matches!(&missing_update, Err(NleError::EditError(m)) if m == "annotation 5 does not exist"),
+        "{missing_update:?}"
+    );
+    assert_invalid_project(editor.apply(Edit::UpdateAnnotation {
+        annotation: annotation(1, 1.0, " "),
+    }));
+    assert_invalid_project(editor.apply(Edit::AddAnnotation {
+        annotation: annotation(2, 1.0, ""),
+    }));
+
+    assert_eq!(editor.project(), &before);
 }
