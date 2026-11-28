@@ -259,8 +259,8 @@ impl Mods {
 }
 
 /// The label of the character `c` with the modifiers `mods`, which hold Ctrl,
-/// Alt, or Super. Shift alone gives text, not a label (`Parser::code_key`).
-/// The character shows in its upper case, as in `Ctrl+C` (`upper_case`), and
+/// Alt, or Super, or Shift alone on a key whose typed character is not known
+/// (`Parser::code_key`). The character shows in its upper case, as in `Ctrl+C` (`upper_case`), and
 /// an upper-case character adds Shift. Thus each encoding of a letter gives
 /// one label: `ESC F` and `CSI 102;4u` both give `Alt+Shift+F`, and `ESC Ü`
 /// and `CSI 252;4u` both give `Alt+Shift+Ü`.
@@ -280,6 +280,26 @@ fn upper_case(c: char) -> char {
     match (upper.next(), upper.next()) {
         (Some(single), None) => single,
         _ => c,
+    }
+}
+
+/// What the code of a CSI key holds, and thus what Shift alone types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeForm {
+    /// The character that the key types: the xterm modifyOtherKeys form, and
+    /// the shifted key of the kitty protocol.
+    Typed,
+    /// The key without Shift: the code of the kitty protocol. Shift types the
+    /// upper case of a letter, but on a key that is not a letter, the
+    /// character that Shift types depends on the keyboard layout.
+    Unshifted,
+}
+
+impl CodeForm {
+    /// True when the character that Shift alone types on the key `c` is
+    /// `upper_case(c)`.
+    fn shift_types_known_text(self, c: char) -> bool {
+        self == Self::Typed || c == ' ' || c.is_uppercase() || upper_case(c) != c
     }
 }
 
@@ -414,6 +434,12 @@ impl CsiParams {
     /// The code of the key. The default is 1.
     fn code(&self) -> u32 {
         self.get(0, 0).unwrap_or(1)
+    }
+
+    /// The shifted key of the kitty protocol, part 1 of field 0, when it is
+    /// present. The terminal sends it with flag 4, the alternate keys.
+    fn shifted_key(&self) -> Option<u32> {
+        self.get(0, 1)
     }
 
     /// The modifiers of the key.
@@ -705,7 +731,7 @@ impl Parser {
             .other_key_code()
             .filter(|_| params.code() == MODIFY_OTHER_KEYS_CODE)
         {
-            self.code_key(code, params.mods());
+            self.code_key(code, params.mods(), CodeForm::Typed);
         } else if let Some(base) = csi_tilde_label(params.code()) {
             self.push_special(params.mods().label(base));
         }
@@ -727,18 +753,25 @@ impl Parser {
     }
 
     /// Parse a key of the kitty keyboard protocol, with `u` as final character.
+    /// The code is the key without Shift. With Shift alone, the shifted key
+    /// is the character that the user typed, when the terminal sends it.
     fn csi_u(&mut self, params: &CsiParams) {
-        self.code_key(params.code(), params.mods());
+        let mods = params.mods();
+        match params.shifted_key().filter(|_| mods.is_shift_alone()) {
+            Some(shifted) => self.code_key(shifted, mods, CodeForm::Typed),
+            None => self.code_key(params.code(), mods, CodeForm::Unshifted),
+        }
     }
 
     /// Add the key with the Unicode code `code` and the modifiers `mods`, as
     /// the kitty protocol and the xterm modifyOtherKeys form give it. A
-    /// printable character with no modifier is text. With Shift alone, its
-    /// upper case is text, as the byte that a terminal sends for a capital
-    /// letter. Thus `A`, `CSI 97;2u` and `CSI 27;2;65~` all give the text `A`.
-    /// The kitty form gives the code of the key without Shift, thus
-    /// `CSI 49;2u` gives the text `1`, where the byte is `!`.
-    fn code_key(&mut self, code: u32, mods: Mods) {
+    /// printable character with no modifier is text. With Shift alone, the
+    /// character that the key types is text, as the byte that a terminal
+    /// sends. Thus `A`, `CSI 97;2u` and `CSI 27;2;65~` all give the text `A`,
+    /// and `!`, `CSI 49:33;2u` and `CSI 27;2;33~` all give the text `!`. When
+    /// that character is not known, the key has the label `Shift+<c>`
+    /// (`CodeForm::Unshifted`), thus `CSI 49;2u` gives `Shift+1`.
+    fn code_key(&mut self, code: u32, mods: Mods, form: CodeForm) {
         let named = match code {
             13 => Some(ENTER),
             9 => Some(TAB),
@@ -759,7 +792,7 @@ impl Parser {
         };
         if mods.is_none() {
             self.push_text(c.encode_utf8(&mut [0; 4]));
-        } else if mods.is_shift_alone() {
+        } else if mods.is_shift_alone() && form.shift_types_known_text(c) {
             self.push_text(upper_case(c).encode_utf8(&mut [0; 4]));
         } else {
             self.push_special(modified_label(mods, c));
