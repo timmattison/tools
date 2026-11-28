@@ -724,7 +724,7 @@ fn css_hex((red, green, blue): (u8, u8, u8)) -> String {
 #[cfg(test)]
 mod tests {
     use super::render_page;
-    use crate::{Chapter, Event, EventType, Recording};
+    use crate::{AnnotationTransition, Chapter, Event, EventType, Recording};
     use base64::{engine::general_purpose, Engine as _};
     use std::io::Read;
     use std::path::PathBuf;
@@ -1267,6 +1267,26 @@ console.log(JSON.stringify({
                 "time {time}"
             );
         }
+    }
+
+    #[test]
+    fn a_fade_longer_than_half_the_annotation_reaches_full_opacity_under_node() {
+        let mut recording = recording_with_annotations();
+        // The overlay annotation lasts 1 s, from 1 s to 2 s, with a fade of 5 s.
+        recording.annotations.truncate(1);
+        recording.annotations[0].start = 1.0;
+        recording.annotations[0].duration = 1.0;
+        recording.annotations[0].transition = AnnotationTransition::Fade { seconds: 5.0 };
+        let epilogue = r#"
+const element = document.getElementById('terminal').children[0].children[0];
+for (const time of [1.25, 1.5, 1.75]) {
+    player.seekTo(time);
+    console.log(element.style.opacity);
+}
+"#;
+        let lines = run_node(&recording, epilogue);
+        // Each fade lasts half the annotation, 0.5 s, thus the midpoint is at full opacity.
+        assert_eq!(lines, vec!["0.5", "1", "0.5"]);
     }
 
     #[test]
