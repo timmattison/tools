@@ -4731,11 +4731,11 @@ mod tests {
     ///
     /// nwt has repeatedly grown new CLI flags (`--no-copy-env`,
     /// `--no-bootstrap-hooks`, `--random-directory`, `--shell-setup`, …) that
-    /// never made it into the repo-root README's `## nwt` section. A user who
-    /// reaches for the README to learn the tool is silently missing capabilities.
+    /// never made it into the README of this crate. A user who reaches for the
+    /// README to learn the tool is silently missing capabilities.
     ///
     /// This test fails whenever any long flag defined on `Cli` is absent from the
-    /// README's nwt section, listing every missing flag so the failure is
+    /// README of this crate, listing every missing flag so the failure is
     /// directly actionable. It is read-only and parallel-safe: it only builds the
     /// clap command in-memory and reads the README — no temp files, no env or cwd
     /// mutation, so a concurrent bacon loop can run it safely.
@@ -4753,53 +4753,19 @@ mod tests {
             .map(|name| format!("--{name}"))
             .collect();
 
-        // src/nwt is two levels below the repo root, so the workspace-root README
-        // lives at ../../README.md relative to this crate's manifest directory.
-        let readme_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-        let readme = fs::read_to_string(&readme_path).unwrap_or_else(|e| {
-            panic!(
-                "Failed to read workspace README at '{}': {}",
-                readme_path.display(),
-                e
-            )
-        });
-
-        // Extract ONLY the nwt section: from the `## nwt` heading up to (but not
-        // including) the next top-level `## ` heading (the next tool's section).
-        // Fail loudly if the heading can't be found — a renamed heading must not
-        // let this guard silently pass.
-        let all_lines: Vec<&str> = readme.lines().collect();
-        let start = all_lines
-            .iter()
-            .position(|line| line.starts_with("## nwt"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "Could not find the '## nwt' section in {}. Was the heading renamed?",
-                    readme_path.display()
-                )
-            });
-        // Search for the next `## ` heading *after* the nwt heading; the section
-        // runs to that heading, or to end-of-file if nwt is the last section.
-        let end = all_lines[start + 1..]
-            .iter()
-            .position(|line| line.starts_with("## "))
-            .map(|offset| start + 1 + offset)
-            .unwrap_or(all_lines.len());
-        let section = all_lines[start..end].join("\n");
-
         // Collect ALL missing flags first, then assert once, so the failure
-        // message lists every undocumented flag rather than just the first.
+        // message lists every undocumented flag rather than just the first. The
+        // README of this crate documents only nwt, so the whole of
+        // [`NWT_README`] is the section the flags must appear in.
         let missing: Vec<&String> = long_flags
             .iter()
-            .filter(|flag| !section.contains(flag.as_str()))
+            .filter(|flag| !NWT_README.contains(flag.as_str()))
             .collect();
 
         assert!(
             missing.is_empty(),
-            "The README '## nwt' section is missing documentation for these CLI flags: {:?}. \
-             Document them in {} (under the `### Options` list).",
-            missing,
-            readme_path.display()
+            "The nwt README is missing documentation for these CLI flags: {missing:?}. \
+             Document them in the README of this crate (under the `## Options` list).",
         );
     }
 
@@ -5419,6 +5385,12 @@ mod tests {
         );
     }
 
+    /// The README of this crate, which documents only `nwt`.
+    ///
+    /// `include_str!` stays in `#[cfg(test)]`, so the README goes into the test
+    /// binary only and not into the `nwt` that ships.
+    const NWT_README: &str = include_str!("../README.md");
+
     /// The text of `document` from the line `heading` to the next line that
     /// starts with `next_heading`. An empty string when `heading` is not there.
     fn doc_section<'a>(document: &'a str, heading: &str, next_heading: &str) -> &'a str {
@@ -5434,11 +5406,8 @@ mod tests {
     }
 
     /// The two documents of `--sparse-exclude`: the SPARSE WORKTREES section of
-    /// `--help`, and the `### Sparse worktrees` section inside the `## nwt`
-    /// section of the README.
-    ///
-    /// `include_str!` stays in `#[cfg(test)]`, so the README goes into the test
-    /// binary only and not into the `nwt` that ships.
+    /// `--help`, and the `## Sparse worktrees` section of the README of this
+    /// crate.
     fn sparse_doc_sections() -> (String, &'static str) {
         use clap::CommandFactory;
 
@@ -5448,12 +5417,7 @@ mod tests {
             .to_string();
         let help_section =
             doc_section(&long_about, "\nSPARSE WORKTREES:\n", "\nEXAMPLES:\n").to_owned();
-        let nwt_section = doc_section(
-            include_str!("../../../README.md"),
-            "\n## nwt (new worktree)\n",
-            "\n## ",
-        );
-        let readme_section = doc_section(nwt_section, "\n### Sparse worktrees\n", "\n### ");
+        let readme_section = doc_section(NWT_README, "\n## Sparse worktrees\n", "\n## ");
         (help_section, readme_section)
     }
 
@@ -5485,7 +5449,7 @@ mod tests {
 
     /// A failure of each step of [`SPARSE_STEPS`] breaks the worktree, and
     /// the run removes it. The SPARSE WORKTREES section of `--help` says so,
-    /// and so does the `### Sparse worktrees` section of the README. Each
+    /// and so does the `## Sparse worktrees` section of the README. Each
     /// document says it in the paragraph that holds "the worktree is broken".
     ///
     /// [`apply_sparse_checkout`] passes the names of [`SPARSE_STEPS`] to
@@ -5508,7 +5472,7 @@ mod tests {
             );
             assert!(
                 readme_paragraph.contains(step),
-                "the ### Sparse worktrees section of README.md must name {step:?} where it \
+                "the ## Sparse worktrees section of src/nwt/README.md must name {step:?} where it \
                  says {BROKEN_WORKTREE:?}: {readme_paragraph:?}"
             );
         }
@@ -5525,7 +5489,7 @@ mod tests {
     /// that has no hook.
     const MINIMUM_SPARSE_GIT_VERSION: &str = "2.36.0";
 
-    /// The SPARSE WORKTREES section of `--help` and the `### Sparse worktrees`
+    /// The SPARSE WORKTREES section of `--help` and the `## Sparse worktrees`
     /// section of the README both state [`MINIMUM_SPARSE_GIT_VERSION`] as the
     /// minimum git of `--sparse-exclude`.
     ///
@@ -5543,14 +5507,14 @@ mod tests {
         );
         assert!(
             join_lines(readme_section).contains(&statement),
-            "the ### Sparse worktrees section of README.md must say that --sparse-exclude \
+            "the ## Sparse worktrees section of src/nwt/README.md must say that --sparse-exclude \
              needs {statement:?}"
         );
     }
 
     /// The sparse notice and the `Skipped:` line of a `.env` under an excluded
     /// directory show as samples in two documents. The SPARSE WORKTREES section
-    /// of `--help` holds them, and so does the `## nwt` section of the README.
+    /// of `--help` holds them, and so does the README of this crate.
     ///
     /// The samples are copies, and only the functions run. So this test builds
     /// each line with [`sparse_exclude_notice`] and
@@ -5572,18 +5536,15 @@ mod tests {
             );
             assert!(
                 has_sample_line(readme_section, sample),
-                "the ### Sparse worktrees section of README.md must hold the runtime line: \
+                "the ## Sparse worktrees section of src/nwt/README.md must hold the runtime line: \
                  {sample}"
             );
         }
     }
 
     /// The two documents of the remote lookup of a new branch: the REMOTE
-    /// BRANCHES section of `--help`, and the `### Remote branches` section
-    /// inside the `## nwt` section of the README.
-    ///
-    /// `include_str!` stays in `#[cfg(test)]`, so the README goes into the test
-    /// binary only and not into the `nwt` that ships.
+    /// BRANCHES section of `--help`, and the `## Remote branches` section of
+    /// the README of this crate.
     fn remote_branch_doc_sections() -> (String, &'static str) {
         use clap::CommandFactory;
 
@@ -5593,18 +5554,13 @@ mod tests {
             .to_string();
         let help_section =
             doc_section(&long_about, "\nREMOTE BRANCHES:\n", "\nCONFIGURATION:\n").to_owned();
-        let nwt_section = doc_section(
-            include_str!("../../../README.md"),
-            "\n## nwt (new worktree)\n",
-            "\n## ",
-        );
-        let readme_section = doc_section(nwt_section, "\n### Remote branches\n", "\n### ");
+        let readme_section = doc_section(NWT_README, "\n## Remote branches\n", "\n## ");
         (help_section, readme_section)
     }
 
     /// The `Tracking` line and the refusal of a branch that more than one
     /// remote holds show as samples in two documents. The REMOTE BRANCHES
-    /// section of `--help` holds them, and so does the `### Remote branches`
+    /// section of `--help` holds them, and so does the `## Remote branches`
     /// section of the README. Each document also names `git fetch`, because
     /// `nwt` reads only the remote-tracking branches that the clone holds.
     ///
@@ -5654,7 +5610,7 @@ mod tests {
             );
             assert!(
                 has_sample_line(readme_section, sample),
-                "the ### Remote branches section of README.md must hold the runtime line: \
+                "the ## Remote branches section of src/nwt/README.md must hold the runtime line: \
                  {sample}"
             );
         }
@@ -5665,16 +5621,13 @@ mod tests {
         );
         assert!(
             join_lines(readme_section).contains(FETCH),
-            "the ### Remote branches section of README.md must name {FETCH:?}"
+            "the ## Remote branches section of src/nwt/README.md must name {FETCH:?}"
         );
     }
 
     /// The two documents of the child repository links: the CHILD REPOSITORY
-    /// LINKS section of `--help`, and the `### Child Repository Links` section
-    /// inside the `## nwt` section of the README.
-    ///
-    /// `include_str!` stays in `#[cfg(test)]`, so the README goes into the test
-    /// binary only and not into the `nwt` that ships.
+    /// LINKS section of `--help`, and the `## Child Repository Links` section
+    /// of the README of this crate.
     fn child_link_doc_sections() -> (String, &'static str) {
         use clap::CommandFactory;
 
@@ -5688,18 +5641,13 @@ mod tests {
             "\nENV FILE COPYING:\n",
         )
         .to_owned();
-        let nwt_section = doc_section(
-            include_str!("../../../README.md"),
-            "\n## nwt (new worktree)\n",
-            "\n## ",
-        );
-        let readme_section = doc_section(nwt_section, "\n### Child Repository Links\n", "\n### ");
+        let readme_section = doc_section(NWT_README, "\n## Child Repository Links\n", "\n## ");
         (help_section, readme_section)
     }
 
     /// The lines that report the child repository links show as samples in two
     /// documents. The CHILD REPOSITORY LINKS section of `--help` holds them,
-    /// and so does the `### Child Repository Links` section of the README.
+    /// and so does the `## Child Repository Links` section of the README.
     ///
     /// The samples are copies, and only the functions run. So this test takes
     /// each line from [`children::sample_lines`], which builds it with the
@@ -5722,7 +5670,7 @@ mod tests {
             );
             assert!(
                 has_sample_line(readme_section, &sample),
-                "the ### Child Repository Links section of README.md must hold the runtime \
+                "the ## Child Repository Links section of src/nwt/README.md must hold the runtime \
                  line: {sample}"
             );
         }
@@ -7002,8 +6950,8 @@ mod tests {
         /// string alone and this fails, naming which document drifted — the bypass fails
         /// CI instead of relying on convention (see CLAUDE.md's enforced-helper rule).
         ///
-        /// `include_str!` deliberately lives here, inside `#[cfg(test)]`, so the README's
-        /// ~100 KB is embedded in the test binary only and never in the shipped `nwt`.
+        /// The README comes from [`NWT_README`], which lives inside `#[cfg(test)]`, so
+        /// the README is embedded in the test binary only and never in the shipped `nwt`.
         #[test]
         fn test_help_and_readme_samples_match_the_kept_existing_line() {
             use clap::CommandFactory;
@@ -7020,7 +6968,7 @@ mod tests {
             );
 
             assert!(
-                include_str!("../../../README.md").contains(&sample),
+                NWT_README.contains(&sample),
                 "README sample drifted from the runtime line: {sample}"
             );
         }

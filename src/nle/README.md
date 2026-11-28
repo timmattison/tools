@@ -1,0 +1,597 @@
+# nle (non-linear editor)
+
+A desktop application for the terminal recordings that `beta` writes. It opens
+a `.json` or `.json.gz` recording, makes an edit project of it, shows its
+metadata, shows its clips on a timeline, plays the edited recording in its
+preview pane, and exports the edited recording. The window can add, edit, and
+remove the chapter markers and the annotations of the project, and the
+timeline shows them.
+
+The preview pane draws the terminal of the edited recording at the playhead.
+Drag the playhead control under **Timeline** to go to a time. **Play** plays
+the recording from the playhead, and the same button then says **Pause**.
+**Stop** stops playback and goes back to the start. Playback stops at the end,
+and **Play** at the end starts again from the beginning. The readout shows the
+time of the playhead and the duration of the edited recording. The **Theme**
+menu selects one of the palettes of `beta export --theme`: Auto, Dracula,
+Monokai, Solarized Dark, or Solarized Light. The terminal grows or shrinks to
+fit the pane, and each edit shows in the preview at once. A new recording opens
+stopped, at time zero.
+
+The timeline shows the clips of the project on their tracks, in project time:
+the times before the filters change them. Each clip is a block with the title
+of its recording, and the lines in the block show how many events each part of
+the clip holds. The ruler above the tracks shows the time, and its labels
+adapt to the zoom. A dashed line marks the start of a clip whose terminal size
+differs from the size of the clip before it, with the new size as its label.
+A blue line marks the time of each chapter, with its label on the ruler. A
+yellow bar at the bottom of the tracks marks the time of each annotation, with
+the first line of its text that is not blank. The list shows the same label.
+
+- Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
+  `+`.
+- Hold Cmd or Ctrl and turn the wheel to zoom at the pointer.
+- Scroll horizontally, or hold Shift and turn the wheel, to move along the
+  timeline.
+- Click **Fit**, or press `0`, to show the whole project. A new recording opens
+  with the whole project in view.
+
+The playhead control above the tracks is in the time of the edited recording,
+after the filters. Thus a filter that changes the speed moves the playhead
+away from the time of the ruler.
+
+The speed panel under the metadata changes the speed of a region. Type the
+start and the end of the region in seconds and a speed, then click
+**Apply Speed**. A speed of 2 plays the region twice as fast, and 0.5 plays it
+at half speed. Each later event moves by the change in the length of the
+region, also when the region holds no event, for example a silent build step.
+Each region gets a row with a **Remove** button, and different regions can have
+different speeds. The times of a new region are on the timeline after the
+speed changes and fast-forwards that you applied before it.
+
+The fast-forward panel under the speed panel compresses a region that holds a
+long burst of command output, for example a build, an install, or a test run.
+Type the start and the end of the region in seconds, then click one of three
+buttons:
+
+- **Skip to End** jumps straight to the final state of the region. Each event
+  of the region moves to the start of the region, and the region gets no
+  length.
+- **Accelerate** plays the region at the speed in **Speed (Accelerate)**, which
+  is 20 at first. The speed must be above 1. To slow a region, use the speed
+  panel.
+- **Summarize** keeps the first and the last lines of the output of the region
+  (**First lines** and **Last lines**, 3 each at first), with a `...` line in
+  place of the lines between them. The time of the dropped lines goes away. A
+  summary also drops each terminal change that the dropped lines hold, for
+  example a color or a cursor movement. Thus it suits line-oriented output,
+  such as a build log, and not a full-screen application. A summary after a
+  screen filter, for example `viewport`, on the same part of the timeline
+  fails, because the screen filter writes no line feed. The banner gives the
+  reason. A speed change, a fast-forward, or a redaction between them moves
+  that part with its events. A filter between them that removes or adds events
+  in its region, for example backspace removal, or that answers its events in a
+  different order, makes the failure cover the whole region of that filter. In the `filters` list of the project file, put
+  the summary before the screen filter.
+
+A button reads only the fields that its mode uses. Each fast-forward gets a row
+with a **Remove** button. The panel does not find a burst of output itself, so
+you give the region by its times.
+
+Under the two panels, the properties panel shows the duration of the edited
+recording. Each panel refuses a change after which the recording does not
+render, and it shows the reason in the banner.
+
+The redaction panel under the duration finds text on the whole timeline and
+replaces it, for example to remove API keys, tokens, hostnames, or user names
+from a recording. **Find** takes an exact text, a regular expression, or a
+preset: email addresses, IP addresses, AWS keys, tokens, or hostnames.
+**Replace with** takes asterisks or blocks (`█`), one for each terminal column
+of the match, or a text. **Events** selects the output events, or the output
+and the input events. Then click **Apply Redaction**. Each redaction gets a row
+with a **Remove** button.
+
+A redaction does not change the time of an event, and it knows escape
+sequences:
+
+- A match can cross events and escape sequences, because the terminal can
+  split a word across writes, or color part of it.
+- An escape sequence never changes, and a search never matches inside one. A
+  search for `31` does not change the color code `ESC [ 31 m`.
+- The text of an OSC sequence, for example a window title, is searched, but a
+  match never crosses from the visible text into an OSC sequence. The text
+  starts after the number of the sequence and its `;`, thus a search for `0`
+  does not change the title sequence `ESC ] 0 ;`. Image data (DCS and APC
+  strings) is not searched. The clipboard data of OSC 52 is not searched
+  either, because it is base64, and a text search cannot read it.
+- The iTerm2 sequence OSC 1337 holds a command `Key=value`. The value is
+  searched, thus a redaction of a user name also changes the host and the
+  directory that the shell integration writes as `RemoteHost=user@host` and
+  `CurrentDir=/Users/user`. The key is not searched. The base64 value of a
+  key such as `File` (an image) or `SetUserVar` is not searched.
+- A mask keeps the control characters of a match, for example a line feed, so
+  the layout of the screen stays the same.
+- In a regular expression, a capture group named `redact` replaces only its
+  own text. The AWS key preset uses it to keep the name of a key visible, and
+  the token preset uses it to keep the word `Bearer`.
+
+The timeline does not show where the redactions are yet (issue #818).
+
+The color scheme panel under the redaction panel plays the recording in the
+colors of another theme. Pick a **Target theme** and the options, then click
+**Apply Color Scheme**. Leave both times empty for the whole timeline, or type
+the start and the end of a range in seconds. Each color scheme gets a row with
+a **Remove** button. See [The color scheme filter](#the-color-scheme-filter)
+for the options.
+
+**Undo** and **Redo** in the menu bar take back the last edit of the project
+and apply it again, for example a speed change, a redaction, or the removal of
+a row. The keys are Cmd+Z and Cmd+Shift+Z on macOS, and Ctrl+Z and
+Ctrl+Shift+Z on Linux and Windows. The tooltip of each button names its keys.
+A button is disabled when the editor has nothing to undo or to redo. After each
+step, the preview, the timeline, and the panels show the project at once. While
+a text field has the focus, the keys undo and redo the typing in the field, and
+the project does not change. A new recording opens with an empty history.
+
+The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
+renderer. Its components call the Rust code directly, and the open project is
+Dioxus state, thus no IPC layer and no frontend package exist.
+
+The editing engine of the crate has five parts:
+
+- **Edit project** (`EditProject`): clips of source recordings, placed on the
+  tracks of the timeline, the filters that apply to the result, the chapter
+  markers, and the annotations. An edit
+  never changes a source recording. A project saves to JSON, plain or gzip, and
+  loads back. A save writes each source recording once, also when several clips
+  cut it.
+- **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
+  registered by kind. The filters of a project run in order, each on the whole
+  timeline or on a range of it. An event filter,
+  `Fn(&[Event], &FilterOptions) -> Vec<Event>`, gets the events of its region,
+  and the later events move by the change in the time of its last event. An
+  in-place filter (`register_in_place`) also gets the length of its region and
+  whether anything comes after it. It rewrites its region and moves nothing. A
+  span filter (`register_span`) also gets the length of its region and answers
+  a new length, and the later events move by the change in the length. A span
+  filter also gets the events before and after its region, whether a screen
+  filter at an earlier step rewrote part of its region, and the size of the
+  terminal: the size of the clip that starts first, or 80 by 24 in
+  `FilterRegistry::run`. A cut filter (`register_cut`) gets the events of its
+  region and the same events and size as a span filter. It marks each event
+  to keep or to remove. The pipeline removes the marked events and their time,
+  and the later events move earlier by that time. A screen filter
+  (`register_screen`) gets the same view as an in-place filter, the size of
+  the screen, and the events before its region. It rewrites its region, moves
+  nothing, and on the region `All` it can change the size of the screen. A
+  later span filter or cut filter gets that size, and the rendered recording
+  has the size that the last screen filter gives. `FilterRegistry::run` has no
+  header, so a screen filter fails there.
+  `filters::registry()` holds the filters that ship. The cursor filter and the
+  color scheme filter are in-place filters, the backspace removal filter is a
+  cut filter, the viewport filter is a screen filter, and each other one is a
+  span filter:
+  - `cursor` (`visibility`, `shape`, `blink`, `color`, issue #168): sets how
+    the cursor looks. [The cursor filter](#the-cursor-filter) below gives its
+    options.
+  - `color-scheme` (`theme`, `swap`, `cube`, `grayscale`, `truecolor`, issue
+    #166): plays its region in the colors of another theme.
+    [The color scheme filter](#the-color-scheme-filter) below gives its
+    options.
+  - `time-dilation` (`speed`, issue #153): plays its region faster or slower.
+  - `fast-forward` (`mode`, `speed`, `head`, `tail`, issue #162): compresses a
+    region of command output. The `mode` is `skip-to-end`, `accelerate`, or
+    `summary`. The fast-forward panel above adds it.
+  - `redaction` (`find`, `replace`, `input`, issue #156): replaces text in the
+    data of the events and keeps each time. The paragraphs on the redaction
+    panel above give its rules.
+  - `typing-speed` (`chars_per_second`, `pause`, `jitter`, issue #155): plays
+    each burst of typing at one rate. The paragraph on this filter below gives
+    its rules.
+  - `pause-removal` (`threshold`, `max_pause`, issue #154): each gap between two
+    events that is longer than `threshold` becomes `max_pause` long.
+  - `pause-insertion` (`at`, `duration`, issue #154): each event at or after
+    `at` moves later by `duration`, and so do the events after a range and the
+    end of the timeline. An `at` past the end of the region by more than a
+    microsecond is an error.
+  - `auto-trim` (`leading`, `trailing`, both on when not set, issue #154):
+    removes the time before the first input event and the time after the last
+    output event.
+  - `backspace-removal` (no options, issue #152): removes each typo, the erase
+    key after it, their output, and their time.
+    [The backspace removal filter](#the-backspace-removal-filter) below gives
+    its rules.
+  - `viewport` (`rows`, `columns`, `hide_rows`, `hide_columns`, issue #165):
+    crops the screen and hides rows and columns.
+    [The viewport filter](#the-viewport-filter) below gives its options.
+
+  The filters of issue #154 parse their options as a Rust type, so the render
+  refuses a missing option, a value of the wrong type, and a key that the
+  filter does not know. The window cannot add them yet. Issue #804 adds the
+  click on the timeline that places a pause. Issues #157 to #161, #163 to #165,
+  and #167 add more filters.
+
+  The two in-place filters read the escape sequences with one reader, and one
+  splicer (`filters/splice.rs`) puts each rewritten sequence back into the
+  event where it ends.
+- **Render**: the registry flattens a project into one `beta` recording. The
+  chapter markers go into the `chapters` list of the recording, and the
+  annotations go into its `annotations` list.
+- **Edits and history** (`Editor`): each change of a project is an `Edit`. The
+  editor refuses an edit that breaks a rule of the project, and it keeps an
+  undo and redo history. The Undo and Redo controls of the window step
+  through that history.
+- **Preview** (`preview::Preview`): replays the events of the rendered
+  recording through the terminal emulator of `termstate`, which the video
+  export of `beta` also uses. On the way it keeps snapshots of the terminal,
+  about one for each second of the recording, so a seek replays only from the
+  nearest snapshot and not from time zero. The number of snapshots has a
+  limit that depends on the size of the grid.
+
+The typing speed filter plays each burst of typing at one rate. Its option
+`chars_per_second` sets the rate, and each input event counts as one
+character. A gap between two keys that is longer than `pause` (2 s when the
+option is missing) keeps its length, and so does the gap after a key that
+holds a line end. Thus each hesitation inside a command goes away, and each
+pause between two commands stays. An output keeps its delay after the key
+before it, so the echo of a key follows the key. When the gap to the next key
+becomes shorter, the delay becomes shorter by the same ratio. The option
+`jitter` (0 when missing, and below 1) changes each interval by up to that
+fraction, so the typing does not look mechanical. Each render gives the same
+times. The window cannot add the filter to a project yet.
+
+## Chapters
+
+The properties panel holds a chapter panel. To add a chapter, type its time and
+its label, then click **Add Chapter**. The time can be seconds (`83.5`),
+`M:SS` (`1:23.5`), or `H:MM:SS` (`1:02:03.5`). **Edit** puts a chapter back in
+the form, and **Remove** deletes it. When an undo or a redo removes or changes
+the chapter in the form, the form is empty again and shows **Add Chapter**. If a
+redo returns the same chapter before you type in the form or click another
+**Edit**, the form shows that edit again. The search field shows only the
+chapters whose label holds the search text, with no attention to case.
+
+The list shows the chapters in time order. A chapter after the end of the
+timeline gets the note `after the end`. Each change is an edit, thus undo and
+redo include it, and the project file keeps the chapters.
+
+When `nle` opens a recording, each chapter of the recording becomes a marker.
+Thus a render with no filter keeps the chapters of the recording. A chapter
+time below zero stops the open, and the banner gives the time. A chapter label
+that is empty or holds only white space also stops the open, and the banner
+gives the number of the chapter in the recording.
+
+The time of a chapter is on the timeline before the filters. The render moves
+each chapter with the events around it. Thus a filter that changes the timing,
+for example a speed change, keeps the chapter on the same content. A speed
+change scales a chapter also in a region with no event, for example a silent
+build step. The backspace removal filter moves a chapter earlier by the time of
+the typos before it, and a chapter inside a removed typo moves to the place of
+the typo. The cursor filter moves no chapter. A chapter after the end of the
+rendered recording is not in it.
+
+`beta export web` shows the chapters of a rendered recording as markers on the
+progress bar. A click on a marker moves the player to that chapter.
+`beta export video` writes them into an MP4 as chapters. The timeline
+shows a marker at the time of each chapter, with its label. A click on a marker
+that moves the playhead to its chapter waits for the playhead on the timeline
+(issue #820). The chapter panel does not read or move the
+playhead. The playhead is a time of the edited recording, but the time of a
+chapter is before the filters.
+
+## Annotations
+
+An annotation is text that a player shows over or beside the terminal for a
+time, for example "This flag enables verbose output". The properties panel
+holds an annotation panel. To add an annotation, type its start, its duration,
+and its text, then click **Add Annotation**. The start and the duration take
+the same forms as the time of a chapter. **Edit** puts an annotation back in
+the form, and **Remove** deletes it. Each change is an edit, thus undo and redo
+include it, and the project file keeps the annotations.
+
+The form also sets the look of the annotation:
+
+- **Position**: **Above** or **Below** puts the text in a band above or below
+  the terminal. **Overlay** puts the top-left corner of the box on the cell at
+  **Row** and **Column**. Row 0 is the top row, and column 0 is the left column.
+- **Background** and **Text color**: the colors of the box and of its text.
+- **Font scale**: the size of the text, as a multiple of the size of the
+  terminal text, from 0.25 to 4.
+- **Corner radius**: the radius of the corners of the box, in units of the size
+  of the text, from 0 (square corners) to 2.
+- **Transition**: **Instant** shows and hides the text at once. **Fade** fades
+  it in over the **Fade time** after the start, and out over the same time
+  before the end.
+
+The buttons **Callout box** and **Subtitle bar** set the look of the form, and
+keep its start, its duration, and its text. A callout box is dark text in a
+yellow box with round corners, over row 1 and column 2. A subtitle bar is white
+text on black in the band below the terminal, at 1.25 times the size of the
+terminal text. Both fade over 0.25 s.
+
+The list shows the annotations in the order of their start, with the place of
+each one. An annotation that starts at the end of the timeline or later gets the
+note `after the end`, because the render drops it.
+
+When `nle` opens a recording, each annotation of the recording becomes an
+annotation of the project. A start or a duration below zero stops the open, and
+the banner gives the time. An empty text, a duration of 0, a color that is not
+`#rrggbb`, or a style value outside its range also stops the open, and the
+banner gives the reason.
+
+The start of an annotation is on the timeline before the filters. The render
+moves its start and its end with the events around them, as it moves a chapter.
+Thus a speed change of 2 makes an annotation half as long. An annotation that
+starts at or after the end of the rendered recording is not in it. An
+annotation that continues after the end stops at the end. An annotation whose
+whole time a filter removed is not in the rendered recording.
+
+`beta export web` shows the annotations of a rendered recording. `beta export
+video`, `beta play`, and the preview pane of `nle` do not draw them yet.
+
+## The cursor filter
+
+The `cursor` filter sets how the cursor looks in the rendered recording. It
+rewrites the escape sequences that set the cursor in the output events. Thus
+`beta play` and the web export of `beta` show the result as a terminal shows
+it. The video export of `beta` draws only a block cursor, shown or hidden, thus
+it shows the visibility but not the shape, the blink, or the color.
+
+The window has no control for filters yet. A project file names the filter in
+its `filters` list:
+
+```json
+{
+  "kind": "cursor",
+  "region": "All",
+  "options": { "visibility": "smart", "shape": "bar", "blink": false, "color": "#ffcc00" }
+}
+```
+
+| Option | Values | What it does |
+|---|---|---|
+| `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
+| `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
+| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. |
+| `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
+| `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
+
+An option that the options do not name obeys the recording. An unknown key or
+value fails the render, and the message names it.
+
+On a range, the filter sets the cursor at the start of the range, and it sets
+the state of the recording back at the end. The filter sees only its range,
+thus it takes the state before the range to be the default of a terminal: a
+visible cursor, DECSCUSR 0, and the default color. After a reset of the
+terminal (RIS or DECSTR) in the recording, the filter sets the cursor again.
+
+## The color scheme filter
+
+The `color-scheme` filter plays a recording in the colors of another theme.
+For example, it plays a recording made in Dracula in the colors of Solarized
+Light. It rewrites the SGR color parameters in the output events, and it sets
+the default foreground and background of the theme through OSC 10 and OSC 11.
+The events keep their times. Thus the preview, `beta play`, and the web and
+video exports of `beta` show the colors of the theme, with each `--theme`.
+
+The color scheme panel adds the filter. A project file names it in its
+`filters` list:
+
+```json
+{
+  "kind": "color-scheme",
+  "region": "All",
+  "options": { "theme": "solarized-light", "swap": false, "cube": "nearest", "grayscale": "invert", "truecolor": "invert-lightness" }
+}
+```
+
+| Option | Values | What it does |
+|---|---|---|
+| `theme` | `auto`, `dracula`, `monokai`, `solarized-dark`, `solarized-light` | Necessary. The 16 base colors (`30`-`37`, `40`-`47`, `90`-`97`, `100`-`107`, and `38;5;n`, `48;5;n`, `58;5;n` with n below 16) become the 24-bit colors of this theme. The default foreground and background become the colors of this theme. These are the palettes of `beta export --theme`. |
+| `swap` | `true`, `false` (the default) | `true` swaps the default foreground and the default background of the theme. The panel calls it **Default colors**. |
+| `cube` | `keep` (the default), `nearest` | For the 6x6x6 cube, the indexes 16 to 231. `nearest` gives the nearest of the 16 colors of the theme, by the distance in RGB. |
+| `grayscale` | `keep` (the default), `invert` | For the grayscale ramp, the indexes 232 to 255. `invert` swaps the ends of the ramp, thus 232 becomes 255. Use it for a change between a dark and a light theme. |
+| `truecolor` | `keep` (the default), `invert-lightness` | For a 24-bit color. `invert-lightness` changes the lightness L of the color to 1 - L, and it keeps the hue and the saturation. Use it for a change between a dark and a light theme. |
+
+An unknown key or value fails the render, and the message names it. The filter
+also reads the colon form of a color (`38:2::r:g:b`), and it writes each new
+color in the semicolon form, which the emulator of `termstate` reads. It drops
+each default color that the recording sets: OSC 10, OSC 11, OSC 110, OSC 111,
+and the default-color values of an OSC 10 or 11 list. After a reset of the
+terminal (RIS) in the recording, it sets the default colors of the theme
+again.
+
+At the end of a range that does not reach the end of the timeline, the filter
+writes OSC 110, then the default foreground that the recording set, then OSC
+111, then the default background that the recording set, and then the SGR
+colors that the recording set inside the range. A soft reset of the terminal
+(DECSTR) in the range clears those SGR colors, and it keeps the default colors.
+Thus the text after the range has the colors of the recording. The filter sees
+only its range, thus a color that the recording set before the start of the
+range stays as the recording wrote it, until the next SGR in the range. The
+filter does not read OSC 4. A terminal that shows bold text in the bright colors
+does not do so for a converted base color, because that color is a 24-bit
+color.
+
+## The viewport filter
+
+The `viewport` filter crops the screen and hides rows and columns, for example
+the status bar of a multiplexer or an empty part of a wide terminal. It runs the
+terminal emulator of `termstate` over the recording, and it writes the visible
+cells again as escape sequences. Thus `beta play`, each export of `beta`, and
+the preview show the crop, and none of them changes. The colors go out as the
+recording gave them (a base color, a color of the 256-color palette, or a 24-bit
+color), thus the `--theme` of an export still applies.
+
+A project file names the filter in its `filters` list:
+
+```json
+{
+  "kind": "viewport",
+  "region": "All",
+  "options": { "rows": { "start": 1, "end": 24 }, "columns": { "start": 0, "end": 80 }, "hide_rows": [12] }
+}
+```
+
+| Option | Values | What it does |
+|---|---|---|
+| `rows` | `{ "start": n, "end": m }` | Shows only the rows from `start` up to, and not including, `end`. The count starts at 0. All rows show when it is missing. |
+| `columns` | `{ "start": n, "end": m }` | The same for the columns. |
+| `hide_rows` | a list of row numbers | Hides these rows of the full screen, also when they are not next to each other. |
+| `hide_columns` | a list of column numbers | The same for the columns. |
+
+On the region `All`, the rendered recording gets the size of the visible cells:
+a hidden row or column goes out, and the cells after it move up or left. On a
+range, the size stays, each cell keeps its place, and each cell that is not
+visible is blank during the range. At the end of the range, the filter writes
+the full screen again, and it sets the scrolling region, the autowrap mode, the
+pen, the saved cursor, a pending wrap, the character set, and the cursor back to
+the state of the recording.
+
+A wide character, for example 日, covers two cells. If a crop, a hidden column,
+or the mask cuts it in half, the visible half shows as a space. A character of
+no width, for example a combining mark, does not show in the output.
+
+An unknown key fails the render. A crop that does not start before its end, a
+crop or a hidden number that is not on the screen, and options that leave no
+row or no column visible also fail the render, and the message names the
+option. A screen larger than 500 by 500 fails too. When every row and every
+column is visible, the filter changes nothing.
+
+The output shows the screen as `termstate` models it, which is the model of the
+video export of `beta`. A sequence that `termstate` does not model, for example
+the insert mode or a second screen buffer for mode 1049, thus has no effect in
+the output. The filter keeps the OSC sequences (the title, the
+palette, the default colors, and the cursor color), DECSCUSR, mode 12, and BEL.
+The design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+region over time cannot go into escape sequences, thus it waits for the export
+of edited recordings (issue #158).
+
+## The backspace removal filter
+
+The `backspace-removal` filter removes the typing errors of a recording. It
+removes a typed key, the key that erased it, and the output of both, so the
+recording shows the text that the typist meant. It also removes their time, so
+no pause shows where the error was. For example, `h`, `r`, Backspace, `e`
+becomes `h`, `e`, and the `e` comes at the time of the `r`.
+
+The filter removes keys only when the screen proves that the removal changes
+nothing that a viewer sees after it. The filter keeps a model of the screen,
+the emulator of the `termstate` crate. It compares the screen after the erase
+with the screen before the typed key. It compares each cell, the cursor, and the
+other state of the emulator, for example the pen and the visibility of the
+cursor. Thus output that writes backspaces with no erase key before it stays,
+for example a progress bar. A full-screen program in which Backspace does a
+different thing also stays, because its screen does not come back.
+
+| Key | Data | What goes |
+|---|---|---|
+| Backspace | DEL (`\x7f`) or BS (`\x08`) | The newest typed key, the Backspace, and their output. |
+| Ctrl+W | `\x17` | The typed keys that the erase removed from the screen, the Ctrl+W, and their output. |
+| Ctrl+U | `\x15` | The same as for Ctrl+W. |
+
+An erase key that has output and changes nothing on the screen goes with that
+output, for example a Backspace at the start of a line that rings the bell. An
+erase key that no typed key explains and that has no output before the next key
+stays, because over a slow link its echo can come after the next key. A key
+that is not a typed character or an erase key ends the line that the filter
+follows: for example Enter, Tab, an arrow, or a paste. An erase after such a
+key does not remove a typed key before it.
+
+The filter takes no option. A project file names it in its `filters` list:
+
+```json
+{ "kind": "backspace-removal", "region": "All", "options": {} }
+```
+
+On a range, the filter replays the output before the range into its screen, so
+it compares the screens that the viewer sees. The events after the range move
+earlier by the removed time. When the first event after the range is output,
+the end of the range cuts the output of the last key of the range. That key
+stays, because the filter cannot see all of its output.
+
+The limits:
+
+- The comparison is as exact as the emulator. The emulator does not model each
+  sequence, for example the insert mode or a second screen buffer for mode
+  1049. Thus a typo near such output usually stays.
+- At a prompt that echoes nothing, more than one typed key leaves the screen as
+  a Ctrl+W or a Ctrl+U leaves it. The filter cannot tell how many keys the
+  erase removed, so it keeps them all.
+- Type-ahead over a slow link can put the echo of a key after the next key.
+  The filter then removes a key and keeps its echo. The screen at the end is
+  correct, but the viewer sees one moment that the typist did not type. Two
+  cases are known:
+  - At a prompt that echoes nothing, a typed key and a Backspace with no output
+    go together. Double type-ahead gives the same order of events, and then
+    their echoes stay: the typo shows with no key.
+  - Under single type-ahead, the output after a Backspace can be unrelated
+    output that changes nothing on the screen, for example a bell. The
+    Backspace then goes with that output, and its late echo stays. Thus an
+    earlier typed character goes with no Backspace.
+- The filter keeps a copy of the screen for each typed key of a line: at most
+  256 copies, and at most 4,194,304 cells for all copies. A line of more typed
+  keys keeps its oldest keys. A terminal of more than 1,048,576 cells fails the
+  render.
+
+## Export
+
+The export bar in the menu bar writes the edited recording. The editor first
+renders the project into one `beta` recording, with each filter, clip, and time
+change applied. Then it writes that recording in the format that you pick:
+
+| Format | File | How |
+| ------ | ---- | --- |
+| Beta recording | `.json` or `.json.gz` | The editor writes it. `beta play` plays it, and the editor opens it again. |
+| Web page | `.html` | `beta export web`, with a theme and an option to compress the embedded recording. |
+| MP4 video or GIF | `.mp4` or `.gif` | `beta export video`, with a theme, the frame rate (FPS), the resolution (`WIDTHxHEIGHT`), and an option to optimize for the web. An empty field leaves the value to `beta`. |
+
+To export:
+
+1. Open a recording.
+2. Select the format and the settings in the export bar.
+3. Click **Export**, then select the file in the save dialog.
+
+The save dialog offers `<name>-edited` with the ending of the format, in the
+folder of the recording. If the file name that you type has a different
+ending, the editor replaces it with the ending of the format. If the file that
+you select is a symbolic link, the export writes the file that the link points
+to, and keeps the link. That file must have the same ending as the link, so a
+link `out.mp4` to `real.gif` is refused.
+
+Open Recording and Export are disabled while a dialog, a load, or an export
+runs. Thus a new recording cannot open during an export, and an export cannot
+start during an open.
+
+For a web page or a video, the editor writes the rendered recording to a
+temporary file and runs `beta export` on it. The editor deletes the temporary
+file when `beta` stops. During a video export, the bar shows the frame count
+that `beta` reports (`Processed frame N / M`). When the export ends, the bar
+shows the path of the file. If the export fails, the error banner shows the
+reason.
+
+In code, `Editor::export` does the render and the export, and reports each
+stage through an `ExportProgress` callback. `Editor::save_recording` writes the
+rendered recording only.
+
+The crate also has functions that list the recordings in a directory, and
+export a recording file through the `beta` CLI as a video or a web player.
+
+The export runs `beta` with the PATH of the app, then
+`$CARGO_HOME/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
+A macOS app that starts from Finder or the Dock gets only the system PATH.
+`beta` runs `ffmpeg` through the same PATH.
+
+To run it from a checkout, install the Dioxus CLI (`cargo install dioxus-cli`)
+and `portplz`, then run:
+
+```bash
+./src/nle/scripts/dev.ts
+```
+
+The script asks `portplz` for a free port. Then it starts
+`dx serve --desktop --port <port>` in `src/nle`.
+
+To build the desktop application, run `dx bundle --desktop` from `src/nle`.
+On macOS, the app (`Nle.app`) and a disk image go to
+`target/dx/nle/bundle/macos/macos/`.
