@@ -1211,6 +1211,14 @@ fn properties_of_an_open_document_show_the_chapter_panel() {
 }
 
 #[test]
+fn properties_of_an_open_document_show_the_annotation_panel() {
+    let page = render_panels(fixture());
+    assert!(page.contains("class=\"annotations-panel\""), "{page}");
+    assert!(page.contains(">Annotations<"), "{page}");
+    assert!(page.contains("No annotations yet"), "{page}");
+}
+
+#[test]
 fn properties_with_no_recording_show_no_chapter_panel() {
     let page = render_empty_app();
     assert!(!page.contains("class=\"chapters-panel\""), "{page}");
