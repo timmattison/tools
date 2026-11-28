@@ -31,6 +31,9 @@ pub enum NleError {
     #[error("Invalid idle compression: {0}")]
     InvalidIdleCompression(String),
 
+    #[error("Invalid acceleration: {0} (an acceleration must be finite and above 1)")]
+    InvalidAcceleration(f64),
+
     #[error("Invalid redaction: {0}")]
     InvalidRedaction(String),
 

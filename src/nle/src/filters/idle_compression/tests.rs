@@ -527,6 +527,7 @@ fn compress_on(width: u16, height: u16) -> Result<Span, String> {
         before: &[],
         after: &[],
         size: crate::pipeline::TerminalSize { width, height },
+        screen_rewritten: false,
     };
     compress(
         span,
