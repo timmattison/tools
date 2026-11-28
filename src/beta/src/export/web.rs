@@ -431,9 +431,11 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             }
             
             pause() {
+                // Read the time first: with isPlaying false, getCurrentTime()
+                // gives the old pausedAt.
+                this.pausedAt = this.getCurrentTime();
                 this.isPlaying = false;
                 this.playPauseBtn.textContent = '▶️ Play';
-                this.pausedAt = this.getCurrentTime();
             }
             
             restart() {
