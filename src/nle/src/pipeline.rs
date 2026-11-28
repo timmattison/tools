@@ -364,9 +364,8 @@ fn cut_events(events: Vec<Event>, marks: &[bool], length: f64) -> Cut {
 fn moved_annotations(notes: &[&AnnotationMarker], times: &[f64], end: f64) -> Vec<Annotation> {
     let mut annotations: Vec<Annotation> = notes
         .iter()
-        .zip(times.chunks_exact(2))
-        .filter_map(|(note, pair)| {
-            let (&start, &moved_end) = (pair.first()?, pair.get(1)?);
+        .zip(times.as_chunks::<2>().0)
+        .filter_map(|(note, &[start, moved_end])| {
             if !start.is_finite() || start >= end {
                 return None;
             }
