@@ -116,6 +116,36 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             border-radius: 3px;
             font-family: inherit;
         }
+        {%- if annotations %}
+        #terminal {
+            position: relative;
+        }
+        .annotation-band {
+            display: grid;
+            justify-items: center;
+            margin: 8px 0;
+            pointer-events: none;
+        }
+        .annotation-band > .annotation {
+            grid-area: 1 / 1;
+        }
+        .annotation-overlay {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            z-index: 5;
+        }
+        .annotation-overlay > .annotation {
+            position: absolute;
+        }
+        .annotation {
+            padding: 0.2em 0.6em;
+            line-height: 1.3;
+            white-space: pre-wrap;
+            visibility: hidden;
+            opacity: 0;
+        }
+        {%- endif %}
     </style>
 </head>
 <body>
@@ -164,6 +194,108 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             const rest = Math.floor(seconds % 60);
             return `${minutes}:${rest.toString().padStart(2, '0')}`;
         }
+
+        {%- if annotations %}
+
+        // The opacity of an annotation at a time: 0 outside its time, 1 for an
+        // instant transition, and a ramp at each end for a fade.
+        function annotationOpacity(annotation, time) {
+            const start = annotation.start;
+            const end = start + annotation.duration;
+            if (!(time >= start && time < end)) return 0;
+            const transition = annotation.transition || {};
+            if (transition.kind !== 'fade') return 1;
+            const seconds = transition.seconds;
+            if (!(seconds > 0)) return 1;
+            return Math.min(1, (time - start) / seconds, (end - time) / seconds);
+        }
+
+        // A number inside [low, high]. A value that is not a finite number gives `fallback`.
+        function clampNumber(value, low, high, fallback) {
+            if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+            return Math.min(high, Math.max(low, value));
+        }
+
+        // The annotations over and beside the terminal. An annotation above or
+        // below goes into a band, and an overlay annotation goes over the screen.
+        class AnnotationLayer {
+            constructor(terminal, annotations, duration) {
+                this.terminal = terminal;
+                this.items = [];
+                this.end = 0;
+                const host = document.getElementById('terminal');
+                let bandAbove = null;
+                let bandBelow = null;
+                let overlay = null;
+                const list = Array.isArray(annotations) ? annotations : [];
+                for (const annotation of list) {
+                    if (!(Number.isFinite(annotation.start) && annotation.start >= 0)) continue;
+                    if (!(Number.isFinite(annotation.duration) && annotation.duration > 0)) continue;
+                    if (typeof annotation.text !== 'string') continue;
+                    const style = annotation.style || {};
+                    const position = annotation.position || {};
+                    const element = document.createElement('div');
+                    element.className = 'annotation';
+                    element.textContent = annotation.text;
+                    element.style.backgroundColor = style.background;
+                    element.style.color = style.foreground;
+                    element.style.fontSize = `${terminal.options.fontSize * clampNumber(style.font_scale, 0.25, 4, 1)}px`;
+                    element.style.borderRadius = `${clampNumber(style.corner_radius, 0, 2, 0)}em`;
+                    let isOverlay = false;
+                    if (position.kind === 'above') {
+                        if (!bandAbove) {
+                            bandAbove = document.createElement('div');
+                            bandAbove.className = 'annotation-band';
+                            host.parentNode.insertBefore(bandAbove, host);
+                        }
+                        bandAbove.appendChild(element);
+                    } else if (position.kind === 'below') {
+                        if (!bandBelow) {
+                            bandBelow = document.createElement('div');
+                            bandBelow.className = 'annotation-band';
+                            host.parentNode.insertBefore(bandBelow, host.nextSibling);
+                        }
+                        bandBelow.appendChild(element);
+                    } else {
+                        if (!overlay) {
+                            overlay = document.createElement('div');
+                            overlay.className = 'annotation-overlay';
+                            host.appendChild(overlay);
+                        }
+                        overlay.appendChild(element);
+                        isOverlay = true;
+                    }
+                    this.items.push({ annotation, element, position, isOverlay });
+                    this.end = Math.max(this.end, Math.min(annotation.start + annotation.duration, duration));
+                }
+                this.layout();
+            }
+
+            // Put each overlay annotation at its row and column of the screen.
+            layout() {
+                const terminal = this.terminal;
+                const screen = terminal.element ? terminal.element.querySelector('.xterm-screen') : null;
+                const cellWidth = screen && terminal.cols > 0 ? screen.offsetWidth / terminal.cols : 0;
+                const cellHeight = screen && terminal.rows > 0 ? screen.offsetHeight / terminal.rows : 0;
+                for (const item of this.items) {
+                    if (!item.isOverlay) continue;
+                    const row = clampNumber(item.position.row, 0, Math.max(0, terminal.rows - 1), 0);
+                    const column = clampNumber(item.position.column, 0, Math.max(0, terminal.cols - 1), 0);
+                    item.element.style.left = `${column * cellWidth}px`;
+                    item.element.style.top = `${row * cellHeight}px`;
+                }
+            }
+
+            // Show each annotation at the opacity that it has at `time`.
+            draw(time) {
+                for (const item of this.items) {
+                    const opacity = annotationOpacity(item.annotation, time);
+                    item.element.style.opacity = String(opacity);
+                    item.element.style.visibility = opacity > 0 ? 'visible' : 'hidden';
+                }
+            }
+        }
+        {%- endif %}
 
         class TerminalPlayer {
             constructor(recording) {
@@ -223,6 +355,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.speedSelect = document.getElementById('speed');
                 
                 this.renderChapterMarkers();
+                {%- if annotations %}
+                this.annotationLayer = new AnnotationLayer(this.terminal, recording.annotations, recording.duration);
+                {%- endif %}
                 this.bindEvents();
                 this.updateDisplay();
             }
@@ -274,6 +409,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 // Handle window resize
                 window.addEventListener('resize', () => {
                     this.fitAddon.fit();
+                    {%- if annotations %}
+                    this.annotationLayer.layout();
+                    {%- endif %}
                 });
             }
             
@@ -372,7 +510,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 
                 this.updateDisplay();
                 
-                if (this.currentEventIndex >= this.events.length) {
+                if (this.currentEventIndex >= this.events.length
+                    {%- if annotations %}
+                    && currentTime >= this.annotationLayer.end
+                    {%- endif %}) {
                     this.pause();
                     return;
                 }
@@ -386,6 +527,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.progressBar.style.width = `${Math.min(100, progress)}%`;
                 
                 this.currentTimeDisplay.textContent = formatTime(currentTime);
+                {%- if annotations %}
+                this.annotationLayer.draw(currentTime);
+                {%- endif %}
             }
         }
         
@@ -457,6 +601,7 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             duration_formatted => duration_formatted,
             events_count => recording.events.len(),
             recording_data => recording_data,
+            annotations => !recording.annotations.is_empty(),
             theme => theme_colors,
         })
         .context("Failed to render the page")
