@@ -4529,7 +4529,8 @@ A desktop application for the terminal recordings that `beta` writes. It opens
 a `.json` or `.json.gz` recording, makes an edit project of it, shows its
 metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
-remove the chapter markers of the project, and the timeline shows them.
+remove the chapter markers and the annotations of the project, and the
+timeline shows them.
 
 The preview pane draws the terminal of the edited recording at the playhead.
 Drag the playhead control under **Timeline** to go to a time. **Play** plays
@@ -4548,7 +4549,9 @@ of its recording, and the lines in the block show how many events each part of
 the clip holds. The ruler above the tracks shows the time, and its labels
 adapt to the zoom. A dashed line marks the start of a clip whose terminal size
 differs from the size of the clip before it, with the new size as its label.
-A blue line marks the time of each chapter, with its label on the ruler.
+A blue line marks the time of each chapter, with its label on the ruler. A
+yellow bar at the bottom of the tracks marks the time of each annotation, with
+the first line of its text.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
@@ -4631,8 +4634,8 @@ Dioxus state, thus no IPC layer and no frontend package exist.
 The editing engine of the crate has five parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
-  tracks of the timeline, the filters that apply to the result, and the chapter
-  markers. An edit
+  tracks of the timeline, the filters that apply to the result, the chapter
+  markers, and the annotations. An edit
   never changes a source recording. A project saves to JSON, plain or gzip, and
   loads back. A save writes each source recording once, also when several clips
   cut it.
@@ -4702,7 +4705,8 @@ The editing engine of the crate has five parts:
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
   event where it ends.
 - **Render**: the registry flattens a project into one `beta` recording. The
-  chapter markers go into the `chapters` list of the recording.
+  chapter markers go into the `chapters` list of the recording, and the
+  annotations go into its `annotations` list.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step
@@ -4764,6 +4768,56 @@ that moves the playhead to its chapter waits for the playhead on the timeline
 (issue #820). The chapter panel does not read or move the
 playhead. The playhead is a time of the edited recording, but the time of a
 chapter is before the filters.
+
+### Annotations
+
+An annotation is text that a player shows over or beside the terminal for a
+time, for example "This flag enables verbose output". The properties panel
+holds an annotation panel. To add an annotation, type its start, its duration,
+and its text, then click **Add Annotation**. The start and the duration take
+the same forms as the time of a chapter. **Edit** puts an annotation back in
+the form, and **Remove** deletes it. Each change is an edit, thus undo and redo
+include it, and the project file keeps the annotations.
+
+The form also sets the look of the annotation:
+
+- **Position**: **Above** or **Below** puts the text in a band above or below
+  the terminal. **Overlay** puts the top-left corner of the box on the cell at
+  **Row** and **Column**. Row 0 is the top row, and column 0 is the left column.
+- **Background** and **Text color**: the colors of the box and of its text.
+- **Font scale**: the size of the text, as a multiple of the size of the
+  terminal text, from 0.25 to 4.
+- **Corner radius**: the radius of the corners of the box, in units of the size
+  of the text, from 0 (square corners) to 2.
+- **Transition**: **Instant** shows and hides the text at once. **Fade** fades
+  it in over the **Fade time** after the start, and out over the same time
+  before the end.
+
+The buttons **Callout box** and **Subtitle bar** set the look of the form, and
+keep its start, its duration, and its text. A callout box is dark text in a
+yellow box with round corners, over row 1 and column 2. A subtitle bar is white
+text on black in the band below the terminal, at 1.25 times the size of the
+terminal text. Both fade over 0.25 s.
+
+The list shows the annotations in the order of their start, with the place of
+each one. An annotation that starts after the end of the timeline gets the note
+`after the end`.
+
+When `nle` opens a recording, each annotation of the recording becomes an
+annotation of the project. A start or a duration below zero stops the open, and
+the banner gives the time. An empty text, a duration of 0, a color that is not
+`#rrggbb`, or a style value outside its range also stops the open, and the
+banner gives the reason.
+
+The start of an annotation is on the timeline before the filters. The render
+moves its start and its end with the events around them, as it moves a chapter.
+Thus a speed change of 2 makes an annotation half as long. An annotation that
+starts at or after the end of the rendered recording is not in it. An
+annotation that continues after the end stops at the end. An annotation whose
+whole time a filter removed is not in the rendered recording.
+
+`beta export web` shows the annotations of a rendered recording. `beta export
+video`, `beta play`, and the preview pane of `nle` do not draw them yet.
 
 ### The cursor filter
 
