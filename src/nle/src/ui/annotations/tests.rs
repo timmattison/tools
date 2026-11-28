@@ -186,6 +186,7 @@ fn a_form_whose_target_the_project_does_not_hold_exactly_is_the_default_form() {
 
 type Outcomes = Rc<RefCell<Vec<Result<(), String>>>>;
 type Markers = Rc<RefCell<Vec<AnnotationMarker>>>;
+type Loaded = Rc<RefCell<Option<Signal<Option<Document>>>>>;
 
 /// Where the test root reports to.
 #[derive(Clone)]
@@ -194,6 +195,8 @@ struct Setup {
     outcomes: Outcomes,
     /// The annotations of the project in the editor, as of the newest render.
     annotations: Markers,
+    /// The document signal of the root, which a test changes from outside.
+    loaded: Loaded,
 }
 
 /// A root that holds a document with no annotation and shows the panel.
@@ -202,6 +205,7 @@ fn root() -> Element {
     let loaded = use_signal(|| {
         Some(Document::open(fixture(), Arc::new(FilterRegistry::new())).expect("a document"))
     });
+    *setup.loaded.borrow_mut() = Some(loaded);
     *setup.annotations.borrow_mut() = loaded
         .read()
         .as_ref()
@@ -235,6 +239,7 @@ struct Panel {
     newest_clicks: Vec<ElementId>,
     outcomes: Outcomes,
     annotations: Markers,
+    loaded: Loaded,
 }
 
 impl Panel {
@@ -245,9 +250,11 @@ impl Panel {
         });
         let outcomes = Outcomes::default();
         let annotations = Markers::default();
+        let loaded = Loaded::default();
         let setup = Setup {
             outcomes: Rc::clone(&outcomes),
             annotations: Rc::clone(&annotations),
+            loaded: Rc::clone(&loaded),
         };
         let mut dom = VirtualDom::new(root).with_root_context(setup);
         let edits = dom.rebuild_to_vec().edits;
@@ -258,6 +265,7 @@ impl Panel {
             newest_clicks: Vec::new(),
             outcomes,
             annotations,
+            loaded,
         };
         panel.note_listeners(&edits);
         panel
@@ -323,6 +331,17 @@ impl Panel {
         self.type_into(self.field(DURATION), duration);
         self.type_into(self.field(TEXT), text);
         self.click(self.add_button());
+    }
+
+    /// Undoes the newest edit of the editor, as the Undo button of the menu
+    /// bar does, and renders the panel again.
+    fn undo(&mut self) {
+        let mut loaded = self.loaded.borrow().expect("the root keeps its document");
+        let undone = self
+            .dom
+            .in_runtime(|| loaded.write().as_mut().is_some_and(|open| open.editor.undo()));
+        assert!(undone, "the editor has an edit to undo");
+        self.render();
     }
 
     fn html(&self) -> String {
@@ -407,4 +426,24 @@ fn a_preset_button_changes_the_form_and_no_project_and_sends_nothing() {
     assert!(!page.contains("value=\"#ffd75f\""), "{page}");
     assert_eq!(panel.texts(), vec![]);
     assert_eq!(panel.outcomes(), vec![]);
+}
+
+#[test]
+fn a_remove_of_the_annotation_in_edit_ends_the_edit_also_after_an_undo() {
+    let mut panel = Panel::open();
+    panel.add("1", "2", "Hello");
+    let (edit, remove) = (panel.newest_clicks[0], panel.newest_clicks[1]);
+    panel.click(edit);
+    assert!(panel.html().contains("Save Annotation"));
+    panel.click(remove);
+    assert_eq!(panel.texts(), vec![]);
+
+    // The undo gives back the exact marker, but not the edit of it.
+    panel.undo();
+    assert_eq!(panel.texts(), vec![(AnnotationId(1), "Hello".into())]);
+    let page = panel.html();
+    assert!(page.contains("Add Annotation"), "{page}");
+    assert!(!page.contains("Save Annotation"), "{page}");
+    assert!(!page.contains("Cancel"), "{page}");
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
 }
