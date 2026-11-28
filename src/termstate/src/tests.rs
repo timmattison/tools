@@ -265,6 +265,46 @@ fn csi_s_and_csi_u_save_and_restore_like_decsc() {
 }
 
 #[test]
+fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
+    // vte gives the markers <, = and > and the bytes 0x20 to 0x2F as
+    // intermediates. Each sequence below is a control function of its own,
+    // which this emulator does not do. A real terminal ignores it.
+    let sequences = [
+        // The kitty keyboard protocol: push, pop, and set the flags.
+        "\x1b[>1u",
+        "\x1b[<u",
+        "\x1b[=5u",
+        "\x1b[=5;2u",
+        // XTSHIFTESCAPE and the modifyOtherKeys form of XTMODKEYS.
+        "\x1b[>1s",
+        "\x1b[>4;2m",
+        // DECSMBV and DECCARA.
+        "\x1b[2 u",
+        "\x1b[1;5;10;10;1$r",
+    ];
+    // The first prefix saves a red pen and the DEC line drawing set at row 1
+    // column 5, then moves to row 10 column 10 with the default pen and the
+    // ASCII set. The second prefix fills the first row of the 10 by 3
+    // terminal, thus a wrap is pending.
+    let prefixes: [(fn(&str) -> TerminalState, &str); 2] = [
+        (feed_new, "\x1b[31m\x1b(0\x1b[1;5H\x1b[s\x1b[0m\x1b(B\x1b[10;10H"),
+        (feed_text, "\x1b[s0123456789"),
+    ];
+    for (feed, prefix) in prefixes {
+        let before = feed(prefix);
+        for sequence in sequences {
+            let after = feed(&format!("{prefix}{sequence}"));
+            assert!(after == before, "{prefix:?} then {sequence:?}");
+            assert_eq!(
+                after.restore_count(),
+                before.restore_count(),
+                "{prefix:?} then {sequence:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn decrc_restores_the_character_set_that_decsc_saved() {
     let state = feed_new("\x1b7\x1b(0\x1b8q");
     assert_eq!(state.get_grid()[0][0].ch, 'q');
