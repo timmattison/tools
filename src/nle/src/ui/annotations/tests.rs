@@ -8,11 +8,12 @@ use std::sync::{Arc, Once};
 use dioxus::prelude::*;
 use dioxus_core::{ElementId, Mutation};
 
-use super::{AnnotationsPanel, Document, Form, PositionChoice, TransitionChoice};
+use super::{rows_of, AnnotationsPanel, Document, Form, PositionChoice, TransitionChoice};
 use crate::annotation::{
     AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationTransition,
     HexColor,
 };
+use crate::editor::Edit;
 use crate::pipeline::FilterRegistry;
 use crate::types::Seconds;
 use crate::ui::tests::fixture;
@@ -446,4 +447,26 @@ fn a_remove_of_the_annotation_in_edit_ends_the_edit_also_after_an_undo() {
     assert!(!page.contains("Save Annotation"), "{page}");
     assert!(!page.contains("Cancel"), "{page}");
     assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
+}
+
+#[test]
+fn the_note_after_the_end_marks_each_annotation_that_starts_at_the_end_or_later() {
+    let mut document =
+        Document::open(fixture(), Arc::new(FilterRegistry::new())).expect("a document");
+    let end = document.editor.project().duration();
+    // The render drops an annotation whose start is at the end or later.
+    for (id, start) in [(1, end - 1.0), (2, end), (3, end + 1.0)] {
+        let annotation = AnnotationMarker {
+            id: AnnotationId(id),
+            start: seconds(start),
+            duration: seconds(2.0),
+            content: AnnotationPreset::CalloutBox.content("A".into()),
+        };
+        document
+            .editor
+            .apply(Edit::AddAnnotation { annotation })
+            .expect("an annotation");
+    }
+    let late: Vec<bool> = rows_of(Some(&document)).iter().map(|row| row.late).collect();
+    assert_eq!(late, vec![false, true, true]);
 }
