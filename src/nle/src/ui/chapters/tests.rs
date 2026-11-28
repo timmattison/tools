@@ -11,7 +11,7 @@ use dioxus_core::{ElementId, Mutation};
 
 use super::{ChaptersPanel, Document};
 use crate::pipeline::FilterRegistry;
-use crate::types::{ChapterId, ChapterMarker, Seconds};
+use crate::types::{ChapterId, ChapterMarker, Clip, Seconds};
 use crate::ui::tests::fixture;
 
 /// The start of the message of a chapter action that failed.
@@ -23,13 +23,22 @@ type Markers = Rc<RefCell<Vec<ChapterMarker>>>;
 /// What the test root builds its document from, and where it reports to.
 #[derive(Clone)]
 struct Setup {
+    /// The start on the timeline and the length of each clip that the
+    /// document gets after the clip of the fixture, each on a new track. Each
+    /// one plays the start of the fixture.
+    clips: Vec<(f64, f64)>,
     /// The time and the label of each marker that the document starts with.
     markers: Vec<(f64, &'static str)>,
     /// The results that the panel sent to `on_result`.
     outcomes: Outcomes,
     /// The markers of the project in the editor, as of the newest render.
     chapters: Markers,
+    /// The labels of the chapters of the render of the project, as of the
+    /// newest render of the panel.
+    rendered: Labels,
 }
+
+type Labels = Rc<RefCell<Vec<String>>>;
 
 /// A root that holds a document of 65.3 seconds and shows the chapter panel.
 fn root() -> Element {
@@ -37,6 +46,31 @@ fn root() -> Element {
     let loaded = use_signal(|| {
         let mut document =
             Document::open(fixture(), Arc::new(FilterRegistry::new())).expect("a document");
+        for (start, length) in &setup.clips {
+            let project = document.editor.project();
+            let track = project.next_track_id();
+            let clip = Clip {
+                id: project.next_clip_id(),
+                source: Arc::clone(
+                    &project
+                        .clips
+                        .first()
+                        .expect("the clip of the fixture")
+                        .source,
+                ),
+                in_point: Seconds::ZERO,
+                out_point: Seconds::new(*length).expect("a length"),
+                timeline_offset: Seconds::new(*start).expect("a start"),
+            };
+            document
+                .editor
+                .apply(crate::editor::Edit::AddTrack { id: track })
+                .expect("a track that applies");
+            document
+                .editor
+                .apply(crate::editor::Edit::AddClip { clip, track })
+                .expect("a clip that applies");
+        }
         for (index, (time, label)) in setup.markers.iter().enumerate() {
             let chapter = ChapterMarker {
                 id: ChapterId(index as u64 + 1),
@@ -54,6 +88,18 @@ fn root() -> Element {
         .read()
         .as_ref()
         .map(|open| open.editor.project().chapters.clone())
+        .unwrap_or_default();
+    *setup.rendered.borrow_mut() = loaded
+        .read()
+        .as_ref()
+        .map(|open| {
+            let recording = open.editor.render().expect("a render");
+            recording
+                .chapters
+                .into_iter()
+                .map(|chapter| chapter.label)
+                .collect()
+        })
         .unwrap_or_default();
     let outcomes = setup.outcomes;
     rsx! {
@@ -75,21 +121,31 @@ struct Panel {
     newest_clicks: Vec<ElementId>,
     outcomes: Outcomes,
     chapters: Markers,
+    rendered: Labels,
 }
 
 impl Panel {
     /// Renders the panel of a project that holds `markers`.
     fn open(markers: &[(f64, &'static str)]) -> Self {
+        Self::open_with_clips(&[], markers)
+    }
+
+    /// Renders the panel of a project that holds `markers`, and the clips of
+    /// `Setup::clips` after the clip of the fixture.
+    fn open_with_clips(clips: &[(f64, f64)], markers: &[(f64, &'static str)]) -> Self {
         static CONVERTER: Once = Once::new();
         CONVERTER.call_once(|| {
             dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
         });
         let outcomes = Outcomes::default();
         let chapters = Markers::default();
+        let rendered = Labels::default();
         let setup = Setup {
+            clips: clips.to_vec(),
             markers: markers.to_vec(),
             outcomes: Rc::clone(&outcomes),
             chapters: Rc::clone(&chapters),
+            rendered: Rc::clone(&rendered),
         };
         let mut dom = VirtualDom::new(root).with_root_context(setup);
         let edits = dom.rebuild_to_vec().edits;
@@ -100,6 +156,7 @@ impl Panel {
             newest_clicks: Vec::new(),
             outcomes,
             chapters,
+            rendered,
         };
         panel.note_listeners(&edits);
         panel
@@ -210,6 +267,11 @@ impl Panel {
     fn outcomes(&self) -> Vec<Result<(), String>> {
         self.outcomes.borrow().clone()
     }
+
+    /// The labels of the chapters that the render of the project keeps.
+    fn rendered(&self) -> Vec<String> {
+        self.rendered.borrow().clone()
+    }
 }
 
 /// The text of the row of a marker, as the page shows it.
@@ -271,6 +333,21 @@ fn a_marker_after_the_end_of_the_project_says_so() {
     assert!(before_late.contains("1:05.0"), "{page}");
     assert!(!before_late.contains("after the end"), "{page}");
     assert!(from_late.contains("after the end"), "{page}");
+}
+
+#[test]
+fn a_marker_after_the_end_of_overlapping_clips_says_so_and_the_render_drops_it() {
+    // A clip on a second track from 2 s to 12 s cuts the clip of the fixture
+    // at 2 s. Thus the timeline ends at 12 s, but the clips end at 65.3 s.
+    let panel = Panel::open_with_clips(&[(2.0, 10.0)], &[(30.0, "Late"), (5.0, "On time")]);
+    let page = panel.html();
+    assert_eq!(page.matches("class=\"chapter-late\"").count(), 1, "{page}");
+    assert_eq!(page.matches("after the end").count(), 1, "{page}");
+    let (before_late, from_late) = page.split_once("0:30.0").expect("the late row");
+    assert!(before_late.contains("0:05.0"), "{page}");
+    assert!(!before_late.contains("after the end"), "{page}");
+    assert!(from_late.contains("after the end"), "{page}");
+    assert_eq!(panel.rendered(), ["On time"], "{page}");
 }
 
 #[test]
