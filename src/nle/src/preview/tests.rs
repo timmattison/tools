@@ -199,6 +199,13 @@ fn the_names_and_labels_are_the_beta_values() {
 }
 
 #[test]
+fn each_theme_gives_the_export_theme_of_the_same_name() {
+    for theme in PreviewTheme::ALL {
+        assert_eq!(theme.export_theme().as_str(), theme.name(), "{theme:?}");
+    }
+}
+
+#[test]
 fn the_palette_matches_the_constructor_of_the_theme() {
     let want = [
         TerminalTheme::auto(),
