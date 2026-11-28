@@ -2255,6 +2255,21 @@ impl TerminalState {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        // An intermediate makes a control function of its own: ESC # 8 is
+        // DECALN, and ESC ( 7 designates a character set. Thus the final byte
+        // is DECSC, DECRC, NEL or a function below only with no intermediate.
+        if let Some(&first) = intermediates.first() {
+            if matches!(first, b'(' | b')' | b'*' | b'+') {
+                // Character set designation
+                match byte {
+                    b'0' => self.use_acs = true, // DEC Special Character and Line Drawing Set
+                    b'B' => self.use_acs = false, // ASCII character set
+                    b'A' => self.use_acs = false, // UK character set
+                    _ => {}                      // Other character sets - just use ASCII
+                }
+            }
+            return;
+        }
         // DECRC, IND, NEL, RI and RIS move the cursor, so they end a pending wrap.
         if matches!(byte, b'8' | b'D' | b'E' | b'M' | b'c') {
             self.wrap_pending = false;
@@ -2328,22 +2343,6 @@ impl TerminalState {
             }
             _ => {
                 // Ignore unhandled escape sequences
-            }
-        }
-
-        // Handle character set designation sequences
-        if !intermediates.is_empty() {
-            match intermediates[0] {
-                b'(' | b')' | b'*' | b'+' => {
-                    // Character set designation
-                    match byte {
-                        b'0' => self.use_acs = true, // DEC Special Character and Line Drawing Set
-                        b'B' => self.use_acs = false, // ASCII character set
-                        b'A' => self.use_acs = false, // UK character set
-                        _ => {}                      // Other character sets - just use ASCII
-                    }
-                }
-                _ => {}
             }
         }
     }
