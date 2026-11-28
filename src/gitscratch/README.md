@@ -1817,7 +1817,7 @@ gitscratch = { workspace = true, features = ["testing"] }
   and by how much?
 - [`bibibi`](../bibibi/README.md) — which commit caused this
   regression, found with a test from a later commit?
-- [`gsw`](../../README.md) — the rebase and the merge that one press of `m`
+- [`gsw`](../gsw/README.md) — the rebase and the merge that one press of `m`
   measures, with the same calls that `grind` and `grime` make
 
 The `testing` module is shared too. About 30 crates of this workspace take it

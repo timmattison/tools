@@ -54,9 +54,9 @@ pub(super) fn ClipsPanel(
 ) -> Element {
     let tracks = track_clips(&loaded.read());
     rsx! {
-        div { class: "clips-panel",
+        div { class: "edit-panel",
             h3 { {CLIPS_HEADING} }
-            p { class: "clips-hint", {CLIPS_HINT} }
+            p { class: "edit-hint", {CLIPS_HINT} }
             for track in tracks {
                 div { class: "clip-track", key: "{track.key}",
                     span { class: "clip-track-label", "{track.label}" }
