@@ -940,7 +940,9 @@ fn summary_keeps_the_last_scroll_region_that_the_dropped_lines_set() {
 
 #[test]
 fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines() {
-    for reset in ["\x1bc", "\x1b[!p"] {
+    // RIS moves the cursor home. DECSTR does not move the cursor, thus the
+    // kept reset of a DECSTR sits between DECSC and DECRC.
+    for (reset, kept) in [("\x1bc", "\x1b[r"), ("\x1b[!p", "\x1b7\x1b[r\x1b8")] {
         let input = [
             out(0.0, "a\r\n"),
             out(1.0, "\x1b[1;10rb\r\n"),
@@ -952,12 +954,93 @@ fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines
             vec![
                 out(0.0, "a\r\n"),
                 out(1.0, "...\r\n"),
-                out(1.0, "\x1b[r"),
+                out(1.0, kept),
                 out(2.0, "d\r\n"),
             ],
             "reset {reset:?}"
         );
     }
+}
+
+#[test]
+fn summary_keeps_the_cursor_after_the_marker_when_the_dropped_lines_restore_it() {
+    // The progress bar of apt and dpkg saves the cursor, sets the scroll
+    // region, and restores the cursor, when it starts and when it stops. The
+    // last restore here comes in a later event than its change.
+    for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, &format!("{save}\x1b[1;23r{restore}b\r\n")),
+            out(2.0, &format!("{save}\x1b[0;24r")),
+            out(3.0, &format!("{restore}c\r\n")),
+            out(4.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 5.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, "\x1b7\x1b[0;24r\x1b8"),
+                out(2.0, "d\r\n"),
+            ],
+            "restore {restore:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_the_bare_scroll_region_when_the_dropped_lines_leave_the_cursor_at_home() {
+    // DECSTBM and RIS move the cursor home. A restore brings back a cursor
+    // that was saved at home, and DECSTR and RIS put the saved cursor at home.
+    for (last, kept) in [
+        ("\x1b[1;20r", "\x1b[1;20r"),
+        ("\x1b[1;20r\x1b7\x1b8", "\x1b[1;20r"),
+        ("\x1b[!p\x1b8", "\x1b[r"),
+        ("\x1bc\x1b8", "\x1b[r"),
+    ] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+            out(2.0, &format!("{last}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, kept),
+                out(2.0, "d\r\n"),
+            ],
+            "last change {last:?}"
+        );
+    }
+}
+
+#[test]
+fn replayed_summary_of_an_apt_progress_bar_writes_the_tail_below_the_marker() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+        out(2.0, "\x1b7\x1b[0;24r\x1b8c\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    let short = run_summary(&input, &summary(0.0, 4.0, 1, 1));
+    let outputs = short
+        .iter()
+        .filter(|(_, kind, _)| *kind == EventType::Output)
+        .map(|(_, _, data)| data.as_str());
+    let state = replayed(24, outputs);
+    let rows: Vec<String> = state
+        .get_grid()
+        .iter()
+        .take(3)
+        .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
+        .map(|row| row.trim_end().to_owned())
+        .collect();
+    assert_eq!(rows, ["a", "...", "d"]);
+    assert_eq!(state.get_cursor_position(), (0, 3));
+    assert_eq!(state.scroll_region(), (0, 23));
 }
 
 #[test]
@@ -1004,17 +1087,26 @@ fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
     }
 }
 
+/// A terminal of 80 columns and `rows` rows that replays `outputs`.
+fn replayed<'a>(
+    rows: usize,
+    outputs: impl IntoIterator<Item = &'a str>,
+) -> termstate::TerminalState {
+    let mut state = termstate::TerminalState::new(80, rows, termstate::TerminalTheme::auto());
+    for data in outputs {
+        state.process_output(data).unwrap();
+    }
+    state
+}
+
 /// The scroll region of a terminal that replays the output of `recording`.
 fn replayed_scroll_region(recording: &Recording) -> (usize, usize) {
-    let mut state = termstate::TerminalState::new(80, 40, termstate::TerminalTheme::auto());
-    for event in recording
+    let outputs = recording
         .events
         .iter()
         .filter(|e| e.event_type == EventType::Output)
-    {
-        state.process_output(&event.data).unwrap();
-    }
-    state.scroll_region()
+        .map(|e| e.data.as_str());
+    replayed(40, outputs).scroll_region()
 }
 
 #[test]
