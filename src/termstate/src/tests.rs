@@ -1878,3 +1878,13 @@ fn the_marks_of_the_changed_rows_do_not_count() {
     assert_eq!(taken.take_changed_rows(), vec![0]);
     assert!(taken == feed_text("ab"));
 }
+
+#[test]
+fn an_osc_111_resets_the_background_that_an_osc_11_set() {
+    let mut state = TerminalState::new(10, 3, TerminalTheme::auto());
+    assert_eq!(state.background_override(), None);
+    state.process_output("\x1b]11;#fdf6e3\x1b\\").unwrap();
+    assert_eq!(state.background_override(), Some((0xfd, 0xf6, 0xe3)));
+    state.process_output("\x1b]111\x1b\\").unwrap();
+    assert_eq!(state.background_override(), None);
+}
