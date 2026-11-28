@@ -6,12 +6,15 @@
 //! below, and they are a part of the project file format.
 
 pub mod backspace;
+pub mod color_scheme;
 pub mod cursor;
 pub mod idle_compression;
 pub mod redaction;
 pub mod time_dilation;
 pub mod typing_speed;
 pub mod viewport;
+
+mod splice;
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -78,6 +81,7 @@ pub fn registry() -> FilterRegistry {
     backspace::register(&mut registry);
     cursor::register(&mut registry);
     idle_compression::register(&mut registry);
+    color_scheme::register(&mut registry);
     time_dilation::register(&mut registry);
     redaction::register(&mut registry);
     typing_speed::register(&mut registry);
