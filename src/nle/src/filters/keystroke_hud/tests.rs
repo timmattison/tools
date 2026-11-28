@@ -294,6 +294,49 @@ fn the_fade_steps_blend_the_colors() {
     );
 }
 
+/// A color scheme filter before the HUD sets the default background with an
+/// OSC 11, and the viewer draws that background. Thus the fade starts from it,
+/// not from the theme option.
+#[test]
+fn the_fade_starts_from_the_background_of_a_color_scheme_before_it() {
+    for swap in [false, true] {
+        let mut scheme = crate::filters::color_scheme::ColorScheme::new(
+            crate::preview::PreviewTheme::SolarizedLight,
+        );
+        scheme.swap = swap;
+        let options = HudOptions {
+            fade: 0.2,
+            ..plain()
+        };
+        let events = ended(vec![out(0.0, "$ "), inp(1.0, "a")]);
+        let result = filters::registry()
+            .run_on(
+                events.clone(),
+                &[
+                    crate::filters::color_scheme::applied(FilterRegion::All, &scheme),
+                    applied(FilterRegion::All, &options),
+                ],
+                WIDE,
+            )
+            .unwrap();
+
+        let step = replay(&result, 1.0 + 0.2 / 6.0 + 1e-6, WIDE);
+        let inside = step.get_grid()[2][35].bg_color;
+        let scheme_background = scheme.background();
+        let theme_background = TerminalTheme::auto().background;
+        let distance = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+            u32::from(a.0.abs_diff(b.0))
+                + u32::from(a.1.abs_diff(b.1))
+                + u32::from(a.2.abs_diff(b.2))
+        };
+        assert!(
+            distance(inside, scheme_background) < distance(inside, theme_background),
+            "swap {swap}: the box starts at {inside:?}, the color scheme background is \
+             {scheme_background:?}, the theme background is {theme_background:?}"
+        );
+    }
+}
+
 #[test]
 fn the_recording_keeps_its_times() {
     let events = typing();
