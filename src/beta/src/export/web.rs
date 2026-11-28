@@ -1334,4 +1334,51 @@ console.log(String(player.isPlaying));
         let lines = run_node(&recording, epilogue);
         assert_eq!(lines, vec!["2", "4", "false"]);
     }
+
+    /// A recording of 10 s whose one event at 9 s keeps the player running.
+    fn recording_that_runs_to_nine_seconds() -> Recording {
+        let mut recording = recording(Vec::new());
+        recording.events.push(Event {
+            time: 9.0,
+            event_type: EventType::Output,
+            data: String::from("x"),
+        });
+        recording
+    }
+
+    #[test]
+    fn a_pause_and_a_play_keep_the_time_at_each_speed_under_node() {
+        // At each speed: a pause at 4 s, a Play, then a jump to 5 s during play.
+        let epilogue = r#"
+for (const speed of ['2', '0.5']) {
+    player.restart();
+    player.speedSelect.listeners.change({ target: { value: speed } });
+    player.play();
+    player.startTime = Date.now() - 4000 / player.playbackSpeed;
+    player.pause();
+    player.play();
+    console.log(`${speed} ${Math.floor(player.getCurrentTime())}`);
+    player.seekTo(5);
+    console.log(`${speed} ${Math.floor(player.getCurrentTime())}`);
+    player.pause();
+}
+"#;
+        let lines = run_node(&recording_that_runs_to_nine_seconds(), epilogue);
+        assert_eq!(lines, vec!["2 4", "2 5", "0.5 4", "0.5 5"]);
+    }
+
+    #[test]
+    fn a_change_of_speed_during_play_keeps_the_time_under_node() {
+        // Play for 4 s at 1x, then change the speed two times.
+        let epilogue = r#"
+player.play();
+player.startTime = Date.now() - 4000;
+for (const speed of ['2', '0.5']) {
+    player.speedSelect.listeners.change({ target: { value: speed } });
+    console.log(`${speed} ${Math.floor(player.getCurrentTime())}`);
+}
+"#;
+        let lines = run_node(&recording_that_runs_to_nine_seconds(), epilogue);
+        assert_eq!(lines, vec!["2 4", "0.5 4"]);
+    }
 }
