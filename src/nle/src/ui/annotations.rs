@@ -9,6 +9,7 @@
 use dioxus::prelude::*;
 
 use super::chapters::{edit_document, report};
+use super::history::keep_keys_in_field;
 use super::Document;
 use crate::annotation::{
     AnnotationContent, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationStyle,
@@ -369,6 +370,7 @@ pub(super) fn AnnotationsPanel(
                     placeholder: TIME_PLACEHOLDER,
                     value: "{shown.start}",
                     oninput: move |event| change(|f, v| f.start = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -377,6 +379,7 @@ pub(super) fn AnnotationsPanel(
                     r#type: "text",
                     value: "{shown.duration}",
                     oninput: move |event| change(|f, v| f.duration = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -384,6 +387,7 @@ pub(super) fn AnnotationsPanel(
                 textarea {
                     value: "{shown.text}",
                     oninput: move |event| change(|f, v| f.text = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -426,6 +430,7 @@ pub(super) fn AnnotationsPanel(
                         min: "0",
                         value: "{shown.row}",
                         oninput: move |event| change(|f, v| f.row = v, event.value()),
+                        onkeydown: keep_keys_in_field,
                     }
                 }
                 label { class: "annotation-field",
@@ -435,6 +440,7 @@ pub(super) fn AnnotationsPanel(
                         min: "0",
                         value: "{shown.column}",
                         oninput: move |event| change(|f, v| f.column = v, event.value()),
+                        onkeydown: keep_keys_in_field,
                     }
                 }
             }
@@ -444,6 +450,7 @@ pub(super) fn AnnotationsPanel(
                     r#type: "color",
                     value: "{shown.background}",
                     oninput: move |event| change(|f, v| f.background = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -452,6 +459,7 @@ pub(super) fn AnnotationsPanel(
                     r#type: "color",
                     value: "{shown.foreground}",
                     oninput: move |event| change(|f, v| f.foreground = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -463,6 +471,7 @@ pub(super) fn AnnotationsPanel(
                     step: "0.05",
                     value: "{shown.font_scale}",
                     oninput: move |event| change(|f, v| f.font_scale = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -474,6 +483,7 @@ pub(super) fn AnnotationsPanel(
                     step: "0.1",
                     value: "{shown.corner_radius}",
                     oninput: move |event| change(|f, v| f.corner_radius = v, event.value()),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             label { class: "annotation-field",
@@ -512,6 +522,7 @@ pub(super) fn AnnotationsPanel(
                         step: "0.05",
                         value: "{shown.fade}",
                         oninput: move |event| change(|f, v| f.fade = v, event.value()),
+                        onkeydown: keep_keys_in_field,
                     }
                 }
             }
