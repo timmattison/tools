@@ -1,6 +1,6 @@
-# Terminal Image Display Utility
+# ic - Terminal Image Display Utility
 
-A fast Rust-based terminal image display utility
+A fast Rust-based terminal image and video display utility, designed as a high-performance alternative to `imgcat`.
 
 ## Features
 
@@ -14,6 +14,8 @@ A fast Rust-based terminal image display utility
 - Kitty terminal support (experimental)
 
 ## Installation
+
+To install: `cargo install --git https://github.com/timmattison/tools ic`
 
 ```bash
 cd ic
@@ -37,6 +39,8 @@ The binary will be available at `target/release/ic`.
 ```
 
 ### Play a video file:
+
+Video support requires ffmpeg.
 
 ```bash
 ./ic video.mp4
@@ -121,7 +125,7 @@ ic --emit-rgba 640x480 photo.jpg
 cat photo.jpg | ic --emit-rgba 640x480 --stdin
 ```
 
-Some programs own every cell of the screen, and they draw each cell again when something changes. Claude Code is one. An image that `ic` writes into such a program lands at a position that the next frame paints over. `--emit-rgba` gives the program the pixels instead, and the program draws the picture with its own elements. The [`ic-inline` Claude Code plugin](../../plugins/ic-inline/README.md) uses it.
+Some programs own every cell of the screen, and they draw each cell again when something changes. Claude Code is one. An image that `ic` writes into such a program lands at a position that the next frame paints over. `--emit-rgba` gives the program the pixels instead, and the program draws the picture with its own elements. The [`ic-inline` Claude Code plugin](../../plugins/ic-inline/README.md) uses it to show pictures inline in the transcript: `/plugin install ic-inline --marketplace timmattison/tools`
 
 The flag decodes the picture, fits it inside the box of `WIDTHxHEIGHT` pixels, and prints one line of JSON:
 

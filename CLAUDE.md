@@ -1028,8 +1028,8 @@ The README split (issues #831 to #838) moves the old long entries out of
 `README.md` one range of tools at a time. Until a part moves an entry, it stays
 below the heading `### Not moved yet`, in one of the two old forms: a
 **top-level list item** whose first word is the tool name, or a **level-2
-section heading** whose first word is the tool name (`## occ (old Claude
-Code)`). The guard accepts both old forms during the split. Do not use them for
+section heading** whose first word is the tool name (`## zth (zero the
+hero)`). The guard accepts both old forms during the split. Do not use them for
 a new tool.
 
 ### The Trap: A Mention Is Not An Entry

@@ -125,7 +125,7 @@ cd keyboards && cwt
 The family is the same from anywhere inside it, so `cwt` gets you out of a child
 repository as easily as it gets you in. Only one level is scanned: a child of a child
 is that child's business. `nwt` links the children into each new worktree of the parent
-(see [Child Repository Links](../../README.md#child-repository-links)).
+(see [Child Repository Links](../nwt/README.md#child-repository-links)).
 
 A directory that looks like a repository but has no worktree to offer — a bare
 repository, which git lists without a HEAD — cannot join the family, because there is
