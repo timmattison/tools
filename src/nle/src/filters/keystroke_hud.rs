@@ -44,8 +44,7 @@
 //! of filters of the project. Then the fade starts from the background of the
 //! color scheme. A color scheme filter after this filter writes its OSC 11
 //! after this filter ran. Thus the fade starts from the background of the
-//! theme option, and a box can fade from a dark color on a light screen. The
-//! color scheme panel adds its filter at the end of the list.
+//! theme option, and a box can fade from a dark color on a light screen.
 //!
 //! The limits:
 //! - A modifier key alone (Ctrl, Alt, Shift) shows nothing. A terminal sends

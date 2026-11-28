@@ -5485,8 +5485,7 @@ A color scheme filter (issue #166) must come before the HUD in the list of
 filters of the project. Then the fade starts from the background of the color
 scheme. A color scheme filter after the HUD writes its OSC 11 after the HUD
 ran. Thus the fade starts from the background of the `theme` option, and a box
-can fade from a dark color on a light screen. The color scheme panel adds its
-filter at the end of the list.
+can fade from a dark color on a light screen.
 
 The limits of the HUD:
 
