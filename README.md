@@ -3549,7 +3549,11 @@ buttons:
   (**First lines** and **Last lines**, 3 each at first), with a `...` line in
   place of the lines between them. The time of the dropped lines goes away. A
   summary also drops each terminal change that the dropped lines hold, for
-  example a color or a cursor movement. Thus it suits line-oriented output,
+  example a color or a cursor movement. It keeps the last change of the scroll
+  region of the dropped lines, so the scroll region after the span is the same
+  as in the full render and a clip after a hard cut scrolls in its own rows.
+  That change moves the cursor home, like the dropped one did. A summary
+  suits line-oriented output,
   such as a build log, and not a full-screen application. A summary after a
   screen filter, for example `viewport`, on the same part of the timeline
   fails, because the screen filter writes no line feed. The banner gives the

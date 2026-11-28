@@ -10,7 +10,7 @@ use crate::types::{Clip, EditProject, Event, EventType};
 const RESET_ATTRIBUTES: &str = "\x1b[0m";
 /// The sequence that resets the scroll region to the whole screen (DECSTBM
 /// with no parameter).
-const RESET_SCROLL_REGION: &str = "\x1b[r";
+pub(crate) const RESET_SCROLL_REGION: &str = "\x1b[r";
 /// The sequence that clears the whole screen (ED 2).
 const CLEAR_SCREEN: &str = "\x1b[2J";
 /// The sequence that moves the cursor to the top-left cell (CUP).

@@ -7,16 +7,22 @@
 //! gives all three.
 //!
 //! The summary drops the middle lines and each terminal change that they hold,
-//! for example a color, a cursor movement, or a screen clear. It suits
-//! line-oriented output, such as a build log. It does not suit a full-screen
-//! application. A summary also fails the render when a screen filter at an
+//! for example a color, a cursor movement, or a screen clear. It keeps the
+//! last change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped
+//! lines, as a scroll region sequence after the marker. Thus the scroll region
+//! after the span is the scroll region of the full render, and a clip after a
+//! hard cut scrolls in its own rows. That sequence moves the cursor home, like
+//! the dropped one did. The summary suits line-oriented output, such as a
+//! build log. It does not suit a full-screen application. A summary also fails the render when a screen filter at an
 //! earlier step, for example viewport, rewrote part of its region. Such a
 //! filter writes cells of the screen with no line feed, and a summary counts
 //! line feeds. The summary must come before the screen filter.
 
+use crate::ansi::{Scanner, Sequence, Step};
 use crate::error::NleError;
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{FilterRegistry, Span, SpanContext};
+use crate::splice::RESET_SCROLL_REGION;
 use crate::types::{AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the fast-forward filter.
@@ -109,6 +115,12 @@ pub enum Mode {
     /// the last dropped output goes away. The marker appears where the first
     /// dropped line started. The time between the first and the last dropped
     /// output goes away, and the tail keeps its own timing.
+    ///
+    /// The summary keeps the last change of the scroll region (DECSTBM, DECSTR,
+    /// or RIS) of the dropped lines, as a scroll region sequence after the
+    /// marker. Thus the scroll region after the span is that of the full
+    /// render, and a clip after a hard cut scrolls in its own rows. The
+    /// sequence moves the cursor home, like the dropped one did.
     ///
     /// The render fails when a screen filter at an earlier step rewrote part
     /// of the region, because that part holds no line feed.
@@ -240,8 +252,52 @@ struct Pieces {
     head: String,
     /// The text of the lines after the dropped lines.
     tail: String,
-    /// Whether the event holds text of a dropped line.
-    drops: bool,
+    /// The text of the dropped lines, in order. An event holds a dropped line
+    /// when this text is not empty.
+    dropped: String,
+}
+
+/// The last change of the scroll region in `texts`, read as one stream, or
+/// `None` when the stream holds none.
+///
+/// A change is DECSTBM (`CSI Pt ; Pb r`), which this function returns as it
+/// stands, or DECSTR (`CSI ! p`) or RIS (`ESC c`), which reset the region and
+/// give `RESET_SCROLL_REGION`. A private form such as `CSI ? 7 r` and a form
+/// with an intermediate such as `CSI 2 SP r` are other sequences. One scanner
+/// reads all the texts, so a sequence that starts in one text and ends in a
+/// later one is found.
+fn last_scroll_region<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut scanner = Scanner::new();
+    let mut last = None;
+    for c in texts.into_iter().flat_map(str::chars) {
+        let step = scanner.feed(c);
+        if let Some(region) = scroll_region_of(&step) {
+            last = Some(region);
+        }
+    }
+    last
+}
+
+/// The scroll region sequence that `step` holds, if any.
+fn scroll_region_of(step: &Step) -> Option<String> {
+    match step {
+        Step::Done(Sequence::Csi {
+            params,
+            intermediates,
+            final_char: 'r',
+            ..
+        }) if intermediates.is_empty() && !params.starts_with(|c| ('<'..='?').contains(&c)) => {
+            Some(format!("\x1b[{params}r"))
+        }
+        Step::Done(Sequence::Csi {
+            intermediates,
+            final_char: 'p',
+            ..
+        }) if intermediates == "!" => Some(RESET_SCROLL_REGION.to_owned()),
+        Step::Done(Sequence::Escape('c')) => Some(RESET_SCROLL_REGION.to_owned()),
+        Step::EscapeBreak(inner) => scroll_region_of(inner),
+        _ => None,
+    }
 }
 
 /// Count the lines of the output stream of a span. A line ends with a line
@@ -277,7 +333,12 @@ fn count_lines(events: &[Event]) -> usize {
 /// events included. The tail text of the last such event takes the time of the
 /// first. Each later event moves back by the time between the first and the
 /// last such event, and the length of the span shrinks by the same time. The
-/// summary drops each terminal change that a dropped line holds.
+/// summary drops each terminal change that a dropped line holds, except the
+/// last change of the scroll region (DECSTBM, DECSTR, or RIS). It keeps that
+/// change as its own output event at the time of the marker, directly after
+/// the marker and before the tail text. Thus the scroll region after the span
+/// is that of the full render, and a clip after a hard cut scrolls in its own
+/// rows. The kept sequence moves the cursor home, like the dropped one did.
 fn summarize(span: Span, head: usize, tail: usize) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
@@ -299,7 +360,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
             } else if line >= tail_start {
                 split.tail.push_str(piece);
             } else {
-                split.drops = true;
+                split.dropped.push_str(piece);
             }
             if piece.ends_with('\n') {
                 line = line.saturating_add(1);
@@ -308,13 +369,14 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
         pieces.push(Some(split));
     }
 
-    let drops = |split: &Option<Pieces>| split.as_ref().is_some_and(|p| p.drops);
+    let drops = |split: &Option<Pieces>| split.as_ref().is_some_and(|p| !p.dropped.is_empty());
     let (Some(first), Some(last)) = (
         pieces.iter().position(drops),
         pieces.iter().rposition(drops),
     ) else {
         return span;
     };
+    let region = last_scroll_region(pieces.iter().flatten().map(|piece| piece.dropped.as_str()));
     let start = span.events.get(first).map_or(0.0, |e| e.time);
     let end = span.events.get(last).map_or(start, |e| e.time);
     let shift = end - start;
@@ -335,6 +397,9 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
                     events.push(output(start, split.head));
                 }
                 events.push(output(start, SUMMARY_MARKER.to_string()));
+                if let Some(region) = region.clone() {
+                    events.push(output(start, region));
+                }
             }
             if index == last && !split.tail.is_empty() {
                 events.push(output(start, split.tail));
