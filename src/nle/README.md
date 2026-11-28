@@ -87,8 +87,9 @@ type its rows in **Ignore top rows** or **Ignore bottom rows**, so that a tick
 of the clock is not activity. The compression covers the whole timeline, and
 each later event moves back by the time that the idle stretches before it lost.
 Each compression gets a row with a **Remove** button. The strip of the timeline
-gets a tick at the start of each compressed stretch, and the text of the tick
-gives its length before and after.
+gets a tick at the start of each compressed stretch. The text of the tick gives
+the length of the stretch before and after the compression. When **Compress
+to** is 0, the text gives only the length of the removed stretch.
 
 Under the three panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not
