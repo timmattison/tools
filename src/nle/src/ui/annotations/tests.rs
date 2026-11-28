@@ -345,6 +345,23 @@ impl Panel {
         self.render();
     }
 
+    /// Applies `edit` to the editor, as a project file or another panel can,
+    /// and renders the panel again.
+    fn apply(&mut self, edit: Edit) {
+        let mut loaded = self.loaded.borrow().expect("the root keeps its document");
+        let applied = self.dom.in_runtime(|| {
+            loaded
+                .write()
+                .as_mut()
+                .map(|open| open.editor.apply(edit))
+        });
+        assert!(
+            matches!(applied, Some(Ok(()))),
+            "the editor applies the edit: {applied:?}"
+        );
+        self.render();
+    }
+
     fn html(&self) -> String {
         dioxus_ssr::render(&self.dom)
     }
@@ -469,4 +486,23 @@ fn the_note_after_the_end_marks_each_annotation_that_starts_at_the_end_or_later(
     }
     let late: Vec<bool> = rows_of(Some(&document)).iter().map(|row| row.late).collect();
     assert_eq!(late, vec![false, true, true]);
+}
+
+#[test]
+fn the_list_shows_the_first_line_of_the_text_that_is_not_blank() {
+    let mut panel = Panel::open();
+    // The form trims the text, but a recording or a project file can hold a
+    // text that starts with a blank line.
+    let annotation = AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(1.0),
+        duration: seconds(2.0),
+        content: AnnotationPreset::CalloutBox.content("\n  \n  Build  \nmore".into()),
+    };
+    panel.apply(Edit::AddAnnotation { annotation });
+    let page = panel.html();
+    assert!(
+        page.contains(r#"<span class="annotation-text">Build</span>"#),
+        "{page}"
+    );
 }

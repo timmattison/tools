@@ -522,6 +522,14 @@ fn an_annotation_row_has_the_place_and_the_width_of_its_time_span() {
 }
 
 #[test]
+fn the_label_of_an_annotation_row_is_its_first_line_that_is_not_blank() {
+    let marker = annotation_marker(10.0, 5.0, "\n  \n  Build  \nmore");
+    let row = AnnotationRow::of(&marker, fit_frame()).expect("a marker in the window");
+    assert_eq!(row.label, "Build");
+    assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
+}
+
+#[test]
 fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let frame = fit_frame();
     // It ends after the right edge: 1,100 px to 1,200 px.
