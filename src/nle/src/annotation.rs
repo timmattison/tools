@@ -34,13 +34,26 @@ impl HexColor {
     /// # Errors
     /// Returns a message that names `text` when it has another form.
     pub fn parse(text: &str) -> Result<Self, String> {
-        Err(format!("the color \"{text}\" is not #rrggbb"))
+        let error = || format!("the color \"{text}\" is not #rrggbb");
+        let digits = text.strip_prefix('#').ok_or_else(error)?;
+        // Count characters, never bytes: the text can hold multi-byte characters.
+        if digits.chars().count() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(error());
+        }
+        let channel = |index: usize| {
+            digits
+                .get(index * 2..index * 2 + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or_else(error)
+        };
+        Ok(Self([channel(0)?, channel(1)?, channel(2)?]))
     }
 
     /// The color as `#rrggbb`, in lower case.
     #[must_use]
     pub fn to_css(self) -> String {
-        String::new()
+        let [red, green, blue] = self.0;
+        format!("#{red:02x}{green:02x}{blue:02x}")
     }
 }
 
@@ -156,9 +169,37 @@ impl AnnotationContent {
     /// # Errors
     /// Returns a message for the first broken rule.
     pub fn check(&self) -> Result<(), String> {
+        if self.text.trim().is_empty() {
+            return Err("the text is empty".to_string());
+        }
+        let scale = self.style.font_scale;
+        if !(MIN_FONT_SCALE..=MAX_FONT_SCALE).contains(&scale) {
+            return Err(format!("the font scale {scale} is not from 0.25 to 4"));
+        }
+        let radius = self.style.corner_radius;
+        if !(0.0..=MAX_CORNER_RADIUS).contains(&radius) {
+            return Err(format!("the corner radius {radius} is not from 0 to 2"));
+        }
+        if let AnnotationTransition::Fade { seconds } = self.transition {
+            // A NaN fails the comparison too.
+            if !(seconds.is_finite() && seconds > 0.0) {
+                return Err(format!("the fade time {seconds} s is not above 0"));
+            }
+        }
         Ok(())
     }
 }
+
+/// The yellow of the callout box.
+const CALLOUT_BACKGROUND: HexColor = HexColor::from_rgb(0xff, 0xd7, 0x5f);
+/// The dark text of the callout box.
+const CALLOUT_FOREGROUND: HexColor = HexColor::from_rgb(0x1e, 0x1e, 0x1e);
+/// The black of the subtitle bar.
+const SUBTITLE_BACKGROUND: HexColor = HexColor::from_rgb(0, 0, 0);
+/// The white text of the subtitle bar.
+const SUBTITLE_FOREGROUND: HexColor = HexColor::from_rgb(0xff, 0xff, 0xff);
+/// The length of the fade of each preset.
+const PRESET_FADE_SECONDS: f64 = 0.25;
 
 /// A starting point for an annotation: a position, a style, and a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,22 +217,41 @@ impl AnnotationPreset {
     /// The name of the preset for a person.
     #[must_use]
     pub fn label(self) -> &'static str {
-        ""
+        match self {
+            Self::CalloutBox => "Callout box",
+            Self::SubtitleBar => "Subtitle bar",
+        }
     }
 
     /// The content of an annotation with this preset and `text`.
     #[must_use]
     pub fn content(self, text: String) -> AnnotationContent {
-        AnnotationContent {
-            text,
-            position: AnnotationPosition::Above,
-            style: AnnotationStyle {
-                background: HexColor::from_rgb(0, 0, 0),
-                foreground: HexColor::from_rgb(0, 0, 0),
-                font_scale: 1.0,
-                corner_radius: 0.0,
+        let transition = AnnotationTransition::Fade {
+            seconds: PRESET_FADE_SECONDS,
+        };
+        match self {
+            Self::CalloutBox => AnnotationContent {
+                text,
+                position: AnnotationPosition::Overlay { row: 1, column: 2 },
+                style: AnnotationStyle {
+                    background: CALLOUT_BACKGROUND,
+                    foreground: CALLOUT_FOREGROUND,
+                    font_scale: 1.0,
+                    corner_radius: 0.5,
+                },
+                transition,
             },
-            transition: AnnotationTransition::Instant,
+            Self::SubtitleBar => AnnotationContent {
+                text,
+                position: AnnotationPosition::Below,
+                style: AnnotationStyle {
+                    background: SUBTITLE_BACKGROUND,
+                    foreground: SUBTITLE_FOREGROUND,
+                    font_scale: 1.25,
+                    corner_radius: 0.0,
+                },
+                transition,
+            },
         }
     }
 }
