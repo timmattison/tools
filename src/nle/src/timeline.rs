@@ -348,14 +348,15 @@ pub struct SizeMark {
 
 /// The marks where the terminal size of `project` changes.
 ///
-/// The clips are in the play order of the render (`splice::play_order`): by
-/// their start on the timeline, and on a tie in track order, then in the
-/// order on the track. A mark is at the start of each clip
-/// whose source has a different width or height from the source of the clip
-/// before it.
+/// The clips are the clips that play, in the play order of the render
+/// (`splice::played_clips`): by their start on the timeline, and on a tie in
+/// track order, then in the order on the track. A clip that plays nothing,
+/// for example a clip with no length, gets no mark. A mark is at the start of
+/// each clip whose source has a different width or height from the source of
+/// the clip before it.
 #[must_use]
 pub fn size_marks(project: &EditProject) -> Vec<SizeMark> {
-    let ordered = crate::splice::play_order(project);
+    let ordered = crate::splice::played_clips(project);
     let size = |clip: &Clip| (clip.source.width, clip.source.height);
     ordered
         .windows(2)

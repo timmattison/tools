@@ -494,9 +494,9 @@ fn a_zoom_moves_the_chapter_marker() {
     );
 }
 
-/// The edits that put a clip of `width` x `height` cells at the end of the
-/// first clip, on a new track with the id `track`.
-fn clip_on_new_track(track: u64, width: u16, height: u16) -> [Edit; 2] {
+/// The edits that put a clip of `width` x `height` cells at `offset` seconds,
+/// on a new track with the id `track`.
+fn clip_on_new_track(track: u64, width: u16, height: u16, offset: f64) -> [Edit; 2] {
     [
         Edit::AddTrack { id: TrackId(track) },
         Edit::AddClip {
@@ -505,7 +505,7 @@ fn clip_on_new_track(track: u64, width: u16, height: u16) -> [Edit; 2] {
                 source: Arc::new(recording(width, height)),
                 in_point: Seconds::ZERO,
                 out_point: seconds(LENGTH),
-                timeline_offset: seconds(LENGTH),
+                timeline_offset: seconds(offset),
             },
             track: TrackId(track),
         },
@@ -513,11 +513,18 @@ fn clip_on_new_track(track: u64, width: u16, height: u16) -> [Edit; 2] {
 }
 
 #[test]
-fn two_size_changes_at_one_time_show_two_marks_after_a_new_render() {
-    let edits = [clip_on_new_track(2, 100, 30), clip_on_new_track(3, 120, 40)].concat();
+fn two_size_changes_show_two_marks_after_a_new_render() {
+    // The clip of 100x30 plays from 1:00.0 until the clip of 120x40 starts at
+    // 1:30.0. Two clips that start at one time do not both play, so they do
+    // not both get a mark.
+    let edits = [
+        clip_on_new_track(2, 100, 30, LENGTH),
+        clip_on_new_track(3, 120, 40, LENGTH * 1.5),
+    ]
+    .concat();
     let mut page = Page::open(edits);
-    // The zoom keeps the time of the marks, the center, in the window, and
-    // the marks render again.
+    // The project ends at 2:30.0. The zoom keeps the window from 0:12.5 to
+    // 2:17.5, which holds both marks, and the marks render again.
     page.key("+", Modifiers::empty());
     let html = page.html();
     assert_eq!(html.matches("class=\"size-mark\"").count(), 2, "{html}");

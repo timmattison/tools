@@ -115,7 +115,7 @@ pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
     for (clip, full_end, part_end) in parts(&order) {
         let start = clip.timeline_offset.get();
         end = end.max(part_end);
-        if part_end <= start {
+        if !plays(clip, part_end) {
             continue;
         }
         let rows = clip.source.height;
@@ -175,6 +175,21 @@ fn parts<'order, 'project>(
             .map_or(full_end, |next| full_end.min(next.timeline_offset.get()));
         (*clip, full_end, part_end)
     })
+}
+
+/// The clips of `project` that play, in the play order: each clip that rule 3
+/// of `splice` does not skip.
+pub(crate) fn played_clips(project: &EditProject) -> Vec<&Clip> {
+    parts(&play_order(project))
+        .filter(|&(clip, _, part_end)| plays(clip, part_end))
+        .map(|(clip, _, _)| clip)
+        .collect()
+}
+
+/// True when the part of `clip` that plays, which ends at `part_end`, ends
+/// after the start of the clip (rule 3 of `splice`).
+fn plays(clip: &Clip, part_end: f64) -> bool {
+    part_end > clip.timeline_offset.get()
 }
 
 /// True when `clip` has a length: its out point is after its in point. Only
