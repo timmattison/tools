@@ -4753,30 +4753,19 @@ mod tests {
             .map(|name| format!("--{name}"))
             .collect();
 
-        // The README of this crate documents only nwt, so the whole file is the
-        // section the flags must appear in.
-        let readme_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
-        let readme = fs::read_to_string(&readme_path).unwrap_or_else(|e| {
-            panic!(
-                "Failed to read the nwt README at '{}': {}",
-                readme_path.display(),
-                e
-            )
-        });
-
         // Collect ALL missing flags first, then assert once, so the failure
-        // message lists every undocumented flag rather than just the first.
+        // message lists every undocumented flag rather than just the first. The
+        // README of this crate documents only nwt, so the whole of
+        // [`NWT_README`] is the section the flags must appear in.
         let missing: Vec<&String> = long_flags
             .iter()
-            .filter(|flag| !readme.contains(flag.as_str()))
+            .filter(|flag| !NWT_README.contains(flag.as_str()))
             .collect();
 
         assert!(
             missing.is_empty(),
-            "The nwt README is missing documentation for these CLI flags: {:?}. \
-             Document them in {} (under the `## Options` list).",
-            missing,
-            readme_path.display()
+            "The nwt README is missing documentation for these CLI flags: {missing:?}. \
+             Document them in the README of this crate (under the `## Options` list).",
         );
     }
 
