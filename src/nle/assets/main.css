@@ -391,7 +391,8 @@ h3 {
   color: #6c7086;
 }
 
-.chapters-panel input {
+.chapter-field input,
+.chapters-panel input[type="search"] {
   background: #45475a;
   color: #cdd6f4;
   border: 1px solid #585b70;
