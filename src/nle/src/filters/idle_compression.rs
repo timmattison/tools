@@ -3,13 +3,13 @@
 //!
 //! The terminal is idle when no key is pressed and the screen does not change.
 //! The filter replays the output through the terminal emulator of
-//! `termstate`, on a screen of the size of the recording. It replays the
-//! output before its region first, so the replay of the region starts from
-//! the screen at its start. An input event is activity. An output event is activity when it changes a cell of a
-//! watched row. A cursor move, a change of the window title, or a redraw of
-//! the same text changes no cell. The rows to ignore at the top and at the
-//! bottom of the screen can hold a status bar with a clock, so a change there
-//! is not activity.
+//! `termstate`, on a screen of the size at its step of the pipeline. It
+//! replays the output before its region first, so the replay of the region
+//! starts from the screen at its start. An input event is activity. An output
+//! event is activity when it changes a cell of a watched row. A cursor move, a
+//! change of the window title, or a redraw of the same text changes no cell.
+//! The rows to ignore at the top and at the bottom of the screen can hold a
+//! status bar with a clock, so a change there is not activity.
 //!
 //! An idle period is the time from one activity to the next. The start and
 //! the end of the region count as activity too. Each idle period of at least
@@ -19,10 +19,11 @@
 //! periods before it lost. The filter marks the start of each period that it
 //! compressed.
 //!
-//! The size of the screen comes from the `SpanContext` of the region, which
-//! gives the size of the recording. The filter refuses a screen with no cell
-//! or more than `MAX_SCREEN_CELLS` cells, and more rows to ignore than the
-//! screen has.
+//! The size of the screen comes from the `SpanContext` of the region. It is
+//! the size of the recording, unless a screen filter before this filter
+//! changes it, for example a viewport filter on the whole timeline. The filter
+//! refuses a screen with no cell or more than `MAX_SCREEN_CELLS` cells, and
+//! more rows to ignore than the screen has.
 
 use std::iter;
 
@@ -95,7 +96,7 @@ impl IdleCompression {
 
     /// These settings, with `top` rows at the top and `bottom` rows at the
     /// bottom of the screen ignored. The filter refuses them when `top` and
-    /// `bottom` together are more than the rows of the recording.
+    /// `bottom` together are more than the rows of the screen at its step.
     #[must_use]
     pub fn ignoring_rows(self, top: u16, bottom: u16) -> Self {
         Self {

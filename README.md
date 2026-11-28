@@ -3677,8 +3677,9 @@ The editing engine of the crate has five parts:
   - `idle-compression` (`threshold`, `compress_to`, `ignore_top_rows`,
     `ignore_bottom_rows`, issue #167): compresses each idle stretch, and marks
     the start of each one. It replays the output through the terminal emulator
-    of the `termstate` crate, on the size of the recording, and it replays the
-    output before its region first. The idle panel below gives its rules.
+    of the `termstate` crate, on the size of the screen at its step, and it
+    replays the output before its region first. A screen filter before it can
+    change that size. The idle panel below gives its rules.
   - `backspace-removal` (no options, issue #152): removes each typo, the erase
     key after it, their output, and their time. A mark moves as a kept event
     at its time does, and a mark inside the removed time moves to the cut.

@@ -1136,7 +1136,7 @@ fn idle_rows(document: &Option<Document>) -> Vec<(usize, String)> {
 /// length in seconds, and the rows to ignore at the top and at the bottom.
 /// The answer is the idle compression of the whole timeline to add, or the
 /// reason why the fields do not make one. The render of the project refuses
-/// more rows to ignore than the recording has.
+/// more rows to ignore than the screen has after the filters before it.
 fn idle_change(fields: [&str; 4]) -> Result<AppliedFilter, String> {
     let [threshold, compress_to, top, bottom] = fields;
     let threshold: f64 = threshold
