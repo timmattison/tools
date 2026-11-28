@@ -2727,6 +2727,27 @@ fn two_annotations_with_one_start_keep_their_id_order() {
     assert_eq!(texts, ["first", "two", "five"]);
 }
 
+#[test]
+fn a_chapter_and_an_annotation_in_one_render_each_get_their_own_moved_time() {
+    // The render moves the chapter times and the annotation times in one list,
+    // the chapters first. Each kind must read its own part of that list.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let mut project = annotated_project(vec![note(1, 6.0, 2.0, "note")], vec![all("fast")]);
+    project.chapters = vec![marker(1, 4.0, "chapter")];
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_eq!(
+        rendered.chapters,
+        vec![Chapter {
+            time: 2.0,
+            label: "chapter".to_string()
+        }]
+    );
+    assert_eq!(annotation_spans(&rendered), [("note".to_string(), 3.0, 1.0)]);
+}
+
 /// Registers a cut filter under "drop-inputs" that removes each input event of
 /// its region.
 fn register_input_cut(registry: &mut FilterRegistry) {
