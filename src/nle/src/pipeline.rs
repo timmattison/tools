@@ -798,11 +798,12 @@ impl FilterRegistry {
             }
             Registered::Cut(filter) => {
                 let length = view.length;
+                let screen_rewritten = rewritten.overlaps(start, region_end);
                 let context = SpanContext {
                     before: &before,
                     after: &after,
                     size: size.unwrap_or(TerminalSize::VT100),
-                    screen_rewritten: rewritten.overlaps(start, region_end),
+                    screen_rewritten,
                 };
                 let marks = filter(&inside, context, &applied.options).map_err(|message| {
                     NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
@@ -814,8 +815,25 @@ impl FilterRegistry {
                         inside.len()
                     )));
                 }
+                // The cut takes the events of the region. A part that
+                // overlaps the region pairs them with the kept events, so they
+                // are kept only for such a part.
+                let old = if screen_rewritten {
+                    inside.clone()
+                } else {
+                    Vec::new()
+                };
                 let cut = cut_events(inside, &marks, length);
                 let shift = cut.length - length;
+                rewritten.move_through(&TimeStep {
+                    start,
+                    region_end,
+                    shift,
+                    old_times: &old_times,
+                    old: &old,
+                    answer: &cut.events,
+                    answered_end: start + cut.length,
+                });
                 seen = cut.seen;
                 known_answered = Some(cut.answered);
                 (
