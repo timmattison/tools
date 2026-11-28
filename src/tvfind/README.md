@@ -1,6 +1,6 @@
 # tvfind
 
-Find smart TVs on the local network and identify them.
+Finds smart TVs on your network and reports vendor, model, room name and firmware version.
 
 ```
 $ tvfind --vendor tcl

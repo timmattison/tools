@@ -1,4 +1,4 @@
-# UFA - UniFi API CLI Tool
+# ufa - UniFi API CLI Tool
 
 A command-line interface for interacting with UniFi Network applications via the Integration API,
 and with cloud-hosted consoles via the UniFi Site Manager API.
