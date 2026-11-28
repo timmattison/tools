@@ -395,14 +395,25 @@ impl Editor {
     pub fn export(
         &self,
         request: ExportRequest,
+        progress: impl FnMut(ExportProgress) + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
+        self.export_with(request, progress, std::env::var_os)
+    }
+
+    /// `export` with the variables of the environment from `var`, so that a
+    /// test finds a `beta` of its own.
+    pub(crate) fn export_with(
+        &self,
+        request: ExportRequest,
         mut progress: impl FnMut(ExportProgress) + Send + 'static,
+        var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
         let project = self.project.clone();
         let filters = Arc::clone(&self.filters);
         async move {
             progress(ExportProgress::Rendering);
             let recording = crate::commands::run_blocking(move || filters.render(&project)).await?;
-            crate::export::export_recording(recording, request, progress).await
+            crate::export::export_recording_with(recording, request, progress, var).await
         }
     }
 

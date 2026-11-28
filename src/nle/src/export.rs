@@ -315,4 +315,4 @@ pub(crate) fn parse_progress_line(line: &str) -> Option<ExportProgress> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
