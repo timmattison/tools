@@ -49,10 +49,10 @@ pub(super) type RenderedState = Option<Result<Rendered, String>>;
 
 /// The render of the project of `document`. The answer is `None` for no
 /// document, and the text of the error for a project that does not render.
-pub(super) fn render_of(document: &Option<Document>, _theme: PreviewTheme) -> RenderedState {
+pub(super) fn render_of(document: &Option<Document>, theme: PreviewTheme) -> RenderedState {
     document.as_ref().map(|open| {
         open.editor
-            .render()
+            .render_in(theme.export_theme())
             .map(|recording| Rendered(Arc::new(recording)))
             .map_err(|error| error.to_string())
     })

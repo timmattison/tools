@@ -6447,7 +6447,7 @@ panel for the filter yet. A project holds it in its list of filters:
 | `position` | `top-right` | `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, or `bottom-right` |
 | `duration` | `1.5` | The seconds that a box stays after its last key |
 | `fade` | `0.2` | The seconds of each fade. `0` turns the fade off |
-| `theme` | `auto` | The fade starts from the background of this theme. An export to a web page or a video uses the theme of the export in place of this option. For a recording file, give the theme of a later `beta export --theme` |
+| `theme` | `auto` | The fade starts from the background of this theme. An export to a web page or a video uses the theme of the export in place of this option. The preview uses the theme of its Theme menu in place of this option. For a recording file, give the theme of a later `beta export --theme` |
 | `text` | `#ffffff` | The color of typed text |
 | `accent` | `#ffc83c` | The color of the labels of special keys |
 | `background` | `#303030` | The color of the inside of the box |

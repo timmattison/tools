@@ -24,6 +24,7 @@
 //! - `fade`: 0.2. The seconds of each fade. 0 turns the fade off.
 //! - `theme`: `auto`. The fade starts from the background of this theme. An
 //!   export to a web page or a video uses the theme of the export in place
+//!   of this option. The preview uses the theme of its Theme menu in place
 //!   of this option.
 //! - `text`: `#ffffff`. The color of typed text.
 //! - `accent`: `#ffc83c`. The color of the labels of special keys.
@@ -87,8 +88,9 @@ pub fn kind() -> FilterKind {
 }
 
 /// Set the theme option of each keystroke HUD filter of `project` to
-/// `theme`, the theme of a web page or a video export. Then the fade of
-/// each box starts from the background that the export draws. The other
+/// `theme`, the theme of a web page or a video export, or the theme of the
+/// Theme menu of the preview. Then the fade of each box starts from the
+/// background that the export or the preview draws. The other
 /// filters do not change.
 pub(crate) fn follow_export_theme(project: &mut EditProject, theme: Theme) {
     for filter in project.filters.iter_mut().filter(|f| f.kind == kind()) {

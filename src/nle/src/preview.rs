@@ -76,6 +76,20 @@ impl PreviewTheme {
         Self::ALL.into_iter().find(|theme| theme.name() == name)
     }
 
+    /// The theme of an export that matches this theme. A web page or a video
+    /// in that theme has the same palette as the preview in this theme.
+    #[must_use]
+    pub fn export_theme(self) -> crate::export::Theme {
+        use crate::export::Theme;
+        match self {
+            Self::Auto => Theme::Auto,
+            Self::Dracula => Theme::Dracula,
+            Self::Monokai => Theme::Monokai,
+            Self::SolarizedDark => Theme::SolarizedDark,
+            Self::SolarizedLight => Theme::SolarizedLight,
+        }
+    }
+
     /// The palette of the emulator for this theme.
     #[must_use]
     pub fn palette(self) -> TerminalTheme {

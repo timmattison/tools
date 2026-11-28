@@ -160,7 +160,8 @@ pub struct HudOptions {
     /// finite and not below zero. Zero turns the fade off.
     pub fade: f64,
     /// The name of the theme where the fade starts. An export to a web page or
-    /// a video sets it to the theme of the export.
+    /// a video sets it to the theme of the export. The preview sets it to the
+    /// theme of its Theme menu.
     pub theme: String,
     /// The color of typed text.
     pub text: Rgb,
