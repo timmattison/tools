@@ -145,10 +145,10 @@ pub(super) fn ColorSchemePanel(
     let rows = scheme_rows(&loaded.read());
     let current = scheme();
     rsx! {
-        div { class: "color-scheme-panel",
+        div { class: "edit-panel",
             h3 { {COLOR_SCHEME_HEADING} }
-            p { class: "color-scheme-hint", {COLOR_SCHEME_HINT} }
-            label { class: "color-scheme-field",
+            p { class: "edit-hint", {COLOR_SCHEME_HINT} }
+            label { class: "edit-field",
                 {START_LABEL}
                 input {
                     r#type: "number",
@@ -159,7 +159,7 @@ pub(super) fn ColorSchemePanel(
                     onkeydown: keep_keys_in_field,
                 }
             }
-            label { class: "color-scheme-field",
+            label { class: "edit-field",
                 {END_LABEL}
                 input {
                     r#type: "number",
@@ -170,7 +170,7 @@ pub(super) fn ColorSchemePanel(
                     onkeydown: keep_keys_in_field,
                 }
             }
-            label { class: "color-scheme-field",
+            label { class: "edit-field",
                 {THEME_LABEL}
                 select {
                     onchange: move |event| {
@@ -188,7 +188,7 @@ pub(super) fn ColorSchemePanel(
                     }
                 }
             }
-            label { class: "color-scheme-field",
+            label { class: "edit-field",
                 {DEFAULT_COLORS_LABEL}
                 select {
                     onchange: move |event| match event.value().as_str() {
@@ -208,7 +208,7 @@ pub(super) fn ColorSchemePanel(
                     }
                 }
             }
-            label { class: "color-scheme-field",
+            label { class: "edit-field",
                 {CUBE_LABEL}
                 select {
                     onchange: move |event| {
@@ -226,7 +226,7 @@ pub(super) fn ColorSchemePanel(
                     }
                 }
             }
-            label { class: "color-scheme-field",
+            label { class: "edit-field",
                 {GRAYSCALE_LABEL}
                 select {
                     onchange: move |event| {
@@ -244,7 +244,7 @@ pub(super) fn ColorSchemePanel(
                     }
                 }
             }
-            label { class: "color-scheme-field",
+            label { class: "edit-field",
                 {TRUECOLOR_LABEL}
                 select {
                     onchange: move |event| {
@@ -270,7 +270,7 @@ pub(super) fn ColorSchemePanel(
                 },
                 {APPLY_COLOR_SCHEME_LABEL}
             }
-            {filter_rows(loaded, on_result, "color-scheme-row", COLOR_SCHEME_FAILED_PREFIX, rows)}
+            {filter_rows(loaded, on_result, COLOR_SCHEME_FAILED_PREFIX, rows)}
         }
     }
 }
