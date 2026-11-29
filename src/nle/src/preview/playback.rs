@@ -12,8 +12,7 @@ pub const FRAMES_PER_SECOND: u32 = 30;
 
 /// The time between two moves of the playhead during playback: one frame of
 /// `FRAMES_PER_SECOND`.
-pub const FRAME_INTERVAL: Duration =
-    Duration::from_nanos(1_000_000_000 / FRAMES_PER_SECOND as u64);
+pub const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / FRAMES_PER_SECOND as u64);
 
 /// The most levels of the shuttle in each direction. Level 1 plays at the
 /// normal speed, and each level above it doubles the speed, so the fastest

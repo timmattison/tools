@@ -200,8 +200,20 @@ impl View {
     /// of the project. A time that is not finite changes nothing.
     #[must_use]
     pub fn follow(self, extent: Extent, time: f64) -> Self {
-        let _ = (extent, time);
-        self
+        let frame = self.frame(extent);
+        if !time.is_finite() || (frame.start..=frame.end()).contains(&time) {
+            return self;
+        }
+        let start = if time > frame.end() {
+            time
+        } else {
+            time - frame.width / frame.pixels_per_second
+        };
+        Self {
+            zoom: self.zoom,
+            start,
+        }
+        .clamped(extent)
     }
 
     /// This view with the start that `frame` gives it in `extent`.
@@ -267,8 +279,18 @@ impl Frame {
     /// gives zero.
     #[must_use]
     pub fn seek_time(self, x: f64, duration: f64) -> f64 {
-        let _ = (SEEKS_PER_SECOND, duration);
-        self.time_at(x)
+        let duration = if duration.is_finite() {
+            duration.max(0.0)
+        } else {
+            0.0
+        };
+        let time = self.time_at(x);
+        if !time.is_finite() {
+            return 0.0;
+        }
+        let whole = (time.clamp(0.0, duration) * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND;
+        // The rounding can move a time a little past the end.
+        whole.min(duration)
     }
 }
 
@@ -513,7 +535,10 @@ impl KeyAction {
     /// double the speed at each repeat.
     #[must_use]
     pub fn repeats(self) -> bool {
-        true
+        !matches!(
+            self,
+            Self::PlayPause | Self::ShuttleBack | Self::ShuttleStop | Self::ShuttleForward
+        )
     }
 }
 
@@ -547,13 +572,21 @@ pub fn key_action(key: TimelineKey<'_>, command: bool) -> Option<KeyAction> {
     if command {
         return None;
     }
-    let TimelineKey::Text(text) = key else {
-        return None;
+    let text = match key {
+        TimelineKey::ArrowLeft => return Some(KeyAction::StepBack),
+        TimelineKey::ArrowRight => return Some(KeyAction::StepForward),
+        TimelineKey::Text(text) => text,
     };
     match text {
         "+" | "=" => Some(KeyAction::ZoomIn),
         "-" | "_" => Some(KeyAction::ZoomOut),
         "0" => Some(KeyAction::Fit),
+        " " => Some(KeyAction::PlayPause),
+        "j" | "J" => Some(KeyAction::ShuttleBack),
+        "k" | "K" => Some(KeyAction::ShuttleStop),
+        "l" | "L" => Some(KeyAction::ShuttleForward),
+        "a" | "A" => Some(KeyAction::ToStart),
+        "e" | "E" => Some(KeyAction::ToEnd),
         _ => None,
     }
 }

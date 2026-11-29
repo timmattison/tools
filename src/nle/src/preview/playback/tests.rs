@@ -116,7 +116,12 @@ fn advance_back_from_past_the_end_starts_at_the_end() {
 
 #[test]
 fn advance_at_a_pause_keeps_the_playhead_and_stops() {
-    let (next, ended) = advance(secs(3.0), Duration::from_millis(500), Rate::PAUSED, secs(10.0));
+    let (next, ended) = advance(
+        secs(3.0),
+        Duration::from_millis(500),
+        Rate::PAUSED,
+        secs(10.0),
+    );
     assert_eq!(next, secs(3.0));
     assert!(ended);
 }
@@ -236,7 +241,10 @@ fn cut_five_to_ten() -> Arc<TimeMap> {
 
 /// Asserts that two times are the same within the rounding of the maps.
 fn assert_time(got: Seconds, expected: f64) {
-    assert!((got.get() - expected).abs() < 1e-9, "expected {expected}, got {got:?}");
+    assert!(
+        (got.get() - expected).abs() < 1e-9,
+        "expected {expected}, got {got:?}"
+    );
 }
 
 #[test]
