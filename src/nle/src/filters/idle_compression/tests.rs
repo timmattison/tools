@@ -520,6 +520,7 @@ fn more_ignored_rows_than_the_screen_has_fail_the_render() {
 /// `height` rows.
 fn compress_on(width: u16, height: u16) -> Result<Span, String> {
     let span = Span {
+        knots: Vec::new(),
         events: vec![output(0.0, "a")],
         length: 5.0,
         marks: Vec::new(),

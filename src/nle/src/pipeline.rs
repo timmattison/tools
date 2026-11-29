@@ -269,9 +269,18 @@ pub struct Span {
     pub length: f64,
     /// The marks of the region, with times relative to its start.
     pub marks: Vec<Mark>,
+    /// The knots of the time map of the filter, with times relative to the
+    /// start of the region. Each one pairs a time of the region before the
+    /// filter with the time that the filter moves it to, by the rules of
+    /// `TimeMap`. The pipeline gives the filter no knot. The filter answers
+    /// the knots of its result, so that each time maps where the filter moves
+    /// an event or a mark at that time. Step 9 of `SpanFilterFn` gives what
+    /// the pipeline does with them.
+    pub knots: Vec<Knot>,
 }
 
-/// The render of a project: one recording, and the marks of the filters.
+/// The render of a project: one recording, the marks of the filters, and the
+/// time map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rendered {
     /// The recording that the project flattens into.
@@ -279,6 +288,14 @@ pub struct Rendered {
     /// The marks of the filters, in time order, on the timeline of the
     /// recording.
     pub marks: Vec<Mark>,
+    /// The map from a time of the project timeline, before the filters, to
+    /// the time of the recording, after them, and back. Each step that
+    /// changes time adds its part: a span filter by its knots, a cut filter
+    /// by its cuts, and an event filter by the rule of `move_chapter`. An
+    /// in-place filter and a screen filter add nothing. Thus a project with
+    /// no filter that changes time has a map with no knot, which gives each
+    /// time as it gets it.
+    pub time_map: TimeMap,
 }
 
 /// A span filter: a pure function from a region and its length to new events
@@ -319,6 +336,18 @@ pub struct Rendered {
 ///    answered length after it. Thus a chapter in a region with no event
 ///    scales from the start of the region, and a chapter after the last event
 ///    of the region keeps its place between that event and the end.
+/// 9. The `Span` also holds the knots of the time map of the filter. The
+///    pipeline gives the filter no knot, and the filter answers the knots of
+///    its result, relative to the region start, by the rules of `TimeMap`.
+///    A time of a knot that is not finite, or that is below the same time of
+///    the knot before it, fails the pipeline with a render error that names
+///    the kind. The pipeline holds each knot inside the region: its time
+///    before from 0 to the length, and its time after from 0 to the answered
+///    length. It then adds a knot at the start of the region, from 0 to 0,
+///    and a knot at the end, from the length to the answered length. Thus a
+///    filter that answers no knot scales its region from its start, and a
+///    filter that changes no time answers none. A time before the region
+///    does not move, and a time after it moves by the shift.
 pub type SpanFilterFn =
     dyn Fn(Span, SpanContext<'_>, &FilterOptions) -> Result<Span, String> + Send + Sync;
 
@@ -891,6 +920,7 @@ impl FilterRegistry {
                     Vec::new()
                 };
                 let span = Span {
+                    knots: Vec::new(),
                     events: inside,
                     length,
                     marks: marks_inside
@@ -1327,6 +1357,7 @@ impl FilterRegistry {
                 annotations,
             },
             marks: timeline.marks,
+            time_map: TimeMap::identity(),
         })
     }
 }

@@ -232,6 +232,7 @@ fn compress(span: Span, context: SpanContext<'_>, options: &FilterOptions) -> Re
         .chain(marks.iter().map(|mark| mark.time))
         .fold(map.apply(end), f64::max);
     Ok(Span {
+        knots: Vec::new(),
         events,
         length,
         marks,

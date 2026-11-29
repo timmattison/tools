@@ -229,6 +229,7 @@ fn normalize(
         })
         .collect();
     Ok(Span {
+        knots: Vec::new(),
         events,
         length,
         marks,

@@ -89,7 +89,10 @@ fn a_time_inside_a_cut_maps_to_the_start_of_the_cut() {
     // The stretch from 2 s to 5 s is removed: each time in it goes to 2 s.
     let cut = map(&[(0.0, 0.0), (2.0, 2.0), (5.0, 2.0)]);
 
-    assert_forward(&cut, &[(1.0, 1.0), (2.0, 2.0), (3.0, 2.0), (5.0, 2.0), (6.0, 3.0)]);
+    assert_forward(
+        &cut,
+        &[(1.0, 1.0), (2.0, 2.0), (3.0, 2.0), (5.0, 2.0), (6.0, 3.0)],
+    );
 }
 
 #[test]
@@ -119,7 +122,10 @@ fn a_time_at_a_jump_goes_after_the_inserted_stretch() {
 fn a_time_inside_an_inserted_stretch_maps_back_to_the_time_of_the_jump() {
     let jump = map(&[(0.0, 0.0), (2.0, 2.0), (2.0, 5.0)]);
 
-    assert_backward(&jump, &[(1.5, 1.5), (2.0, 2.0), (3.5, 2.0), (5.0, 2.0), (6.0, 3.0)]);
+    assert_backward(
+        &jump,
+        &[(1.5, 1.5), (2.0, 2.0), (3.5, 2.0), (5.0, 2.0), (6.0, 3.0)],
+    );
 }
 
 #[test]
@@ -129,17 +135,32 @@ fn where_the_map_is_one_to_one_the_two_functions_undo_each_other() {
     for step in 0..200 {
         let time = f64::from(step) * 0.061;
         let rendered = speeds.project_to_rendered(time);
-        assert_near(speeds.rendered_to_project(rendered), time, "round trip from before");
+        assert_near(
+            speeds.rendered_to_project(rendered),
+            time,
+            "round trip from before",
+        );
         let project = speeds.rendered_to_project(time);
-        assert_near(speeds.project_to_rendered(project), time, "round trip from after");
+        assert_near(
+            speeds.project_to_rendered(project),
+            time,
+            "round trip from after",
+        );
     }
 }
 
 #[test]
 fn from_knots_gives_the_knots_back_in_order() {
-    let knots = vec![Knot::new(0.0, 0.0), Knot::new(1.0, 2.0), Knot::new(3.0, 2.0)];
+    let knots = vec![
+        Knot::new(0.0, 0.0),
+        Knot::new(1.0, 2.0),
+        Knot::new(3.0, 2.0),
+    ];
 
-    assert_eq!(TimeMap::from_knots(knots.clone()).unwrap().knots(), &knots[..]);
+    assert_eq!(
+        TimeMap::from_knots(knots.clone()).unwrap().knots(),
+        &knots[..]
+    );
 }
 
 #[test]
@@ -154,8 +175,7 @@ fn from_knots_refuses_a_knot_that_is_not_finite() {
 
 #[test]
 fn from_knots_refuses_a_knot_whose_time_before_comes_before_the_knot_before_it() {
-    let error =
-        TimeMap::from_knots(vec![Knot::new(2.0, 2.0), Knot::new(1.0, 3.0)]).unwrap_err();
+    let error = TimeMap::from_knots(vec![Knot::new(2.0, 2.0), Knot::new(1.0, 3.0)]).unwrap_err();
 
     assert!(error.contains("comes before"), "{error}");
     assert!(error.contains("1 s"), "{error}");
@@ -163,8 +183,7 @@ fn from_knots_refuses_a_knot_whose_time_before_comes_before_the_knot_before_it()
 
 #[test]
 fn from_knots_refuses_a_knot_whose_time_after_comes_before_the_knot_before_it() {
-    let error =
-        TimeMap::from_knots(vec![Knot::new(1.0, 3.0), Knot::new(2.0, 2.0)]).unwrap_err();
+    let error = TimeMap::from_knots(vec![Knot::new(1.0, 3.0), Knot::new(2.0, 2.0)]).unwrap_err();
 
     assert!(error.contains("comes before"), "{error}");
 }
@@ -191,7 +210,10 @@ fn then_applies_the_first_map_and_then_the_second() {
 
     let composed = half.then(&cut);
 
-    assert_forward(&composed, &[(1.0, 0.5), (2.0, 1.0), (4.0, 1.0), (6.0, 1.0), (8.0, 2.0)]);
+    assert_forward(
+        &composed,
+        &[(1.0, 0.5), (2.0, 1.0), (4.0, 1.0), (6.0, 1.0), (8.0, 2.0)],
+    );
     assert_backward(&composed, &[(0.5, 1.0), (1.0, 2.0), (2.0, 8.0)]);
 }
 
@@ -204,7 +226,10 @@ fn then_keeps_a_jump_of_the_second_map_inside_a_cut_of_the_first() {
 
     let composed = cut.then(&pause);
 
-    assert_forward(&composed, &[(1.5, 1.5), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 8.0)]);
+    assert_forward(
+        &composed,
+        &[(1.5, 1.5), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 8.0)],
+    );
     assert_backward(&composed, &[(1.5, 1.5), (4.0, 2.0), (7.0, 2.0), (8.0, 5.0)]);
 }
 
@@ -260,7 +285,10 @@ fn then_gives_knots_in_order() {
 
     for pair in composed.knots().windows(2) {
         let [a, b] = pair else { unreachable!() };
-        assert!(a.before <= b.before && a.after <= b.after, "{a:?} then {b:?}");
+        assert!(
+            a.before <= b.before && a.after <= b.after,
+            "{a:?} then {b:?}"
+        );
     }
     assert!(TimeMap::from_knots(composed.knots().to_vec()).is_ok());
 }

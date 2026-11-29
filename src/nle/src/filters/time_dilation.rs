@@ -96,6 +96,7 @@ fn dilate(span: Span, _context: SpanContext<'_>, options: &FilterOptions) -> Res
 pub(crate) fn scale(span: Span, speed: Speed) -> Span {
     let factor = speed.get();
     Span {
+        knots: Vec::new(),
         events: span
             .events
             .into_iter()

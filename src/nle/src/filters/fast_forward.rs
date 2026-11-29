@@ -377,6 +377,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
         .chain(marks.iter().map(|mark| mark.time))
         .fold(0.0_f64, f64::max);
     Span {
+        knots: Vec::new(),
         events,
         length: (span.length - shift).max(latest),
         marks,
@@ -388,6 +389,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
 /// the list, and each mark keeps its text.
 fn skip_to_end(span: Span) -> Span {
     Span {
+        knots: Vec::new(),
         events: span
             .events
             .into_iter()

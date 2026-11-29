@@ -1160,6 +1160,7 @@ fn scale_span(
 ) -> impl Fn(Span, SpanContext<'_>, &FilterOptions) -> Result<Span, String> + Send + Sync {
     move |span, _, _| {
         Ok(Span {
+            knots: Vec::new(),
             events: span
                 .events
                 .into_iter()
@@ -1309,6 +1310,7 @@ fn a_span_filter_that_answers_a_bad_length_fails_and_names_the_kind() {
         let mut registry = FilterRegistry::new();
         registry.register_span(kind("len"), move |span, _, _| {
             Ok(Span {
+                knots: Vec::new(),
                 events: span.events,
                 length,
                 marks: span.marks,
@@ -1331,6 +1333,7 @@ fn a_span_filter_may_answer_a_length_equal_to_its_largest_time() {
     let mut registry = FilterRegistry::new();
     registry.register_span(kind("len"), |span, _, _| {
         Ok(Span {
+            knots: Vec::new(),
             events: span.events,
             length: 3.0,
             marks: span.marks,
@@ -1434,6 +1437,7 @@ fn a_later_span_filter_moves_the_marks_that_it_answers() {
     registry.register_span(kind("mark"), mark_span(4.0, "m"));
     registry.register_span(kind("halve"), |span: Span, _, _: &FilterOptions| {
         Ok(Span {
+            knots: Vec::new(),
             marks: span
                 .marks
                 .into_iter()
@@ -2359,6 +2363,7 @@ fn a_span_filter_after_a_span_step_that_answered_its_inputs_first_is_told_so() {
     // The step keeps each event and its time, and lists the inputs first.
     registry.register_span(kind("inputs-first"), |span, _, _| {
         Ok(Span {
+            knots: Vec::new(),
             events: inputs_first(span.events),
             length: span.length,
             marks: span.marks,
@@ -2410,6 +2415,7 @@ fn a_span_filter_after_a_step_that_reversed_its_outputs_is_told_so() {
         let mut events = span.events;
         events.reverse();
         Ok(Span {
+            knots: Vec::new(),
             events,
             length: span.length,
             marks: span.marks,
@@ -2446,6 +2452,7 @@ fn a_span_filter_after_a_step_that_changed_only_data_is_told_only_of_the_rewritt
             })
             .collect();
         Ok(Span {
+            knots: Vec::new(),
             events,
             length: span.length,
             marks: span.marks,
@@ -2958,4 +2965,340 @@ fn a_cut_filter_is_told_only_of_a_region_that_a_screen_filter_rewrote() {
         .unwrap();
 
     assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+}
+
+// Tests of the time map of a render.
+
+/// The largest difference that two times can have and still be the same time.
+const SAME_TIME: f64 = 1e-9;
+
+/// A span filter that keeps its events, makes its region `change` seconds
+/// longer, and answers `knots`.
+fn knotted(
+    knots: &'static [(f64, f64)],
+    change: f64,
+) -> impl Fn(Span, SpanContext<'_>, &FilterOptions) -> Result<Span, String> + Send + Sync {
+    move |span, _, _| {
+        Ok(Span {
+            length: span.length + change,
+            knots: knots
+                .iter()
+                .map(|&(before, after)| Knot::new(before, after))
+                .collect(),
+            ..span
+        })
+    }
+}
+
+/// The time map of the render of `project` through `registry`.
+fn time_map_of(registry: &FilterRegistry, project: &EditProject) -> TimeMap {
+    registry.render_with_marks(project).unwrap().time_map
+}
+
+/// Assert each pair: `map.project_to_rendered(project)` is `rendered`.
+fn assert_to_rendered(map: &TimeMap, pairs: &[(f64, f64)]) {
+    for &(project, rendered) in pairs {
+        let got = map.project_to_rendered(project);
+        assert!(
+            (got - rendered).abs() <= SAME_TIME,
+            "project_to_rendered({project}): expected {rendered}, got {got}"
+        );
+    }
+}
+
+/// Assert each pair: `map.rendered_to_project(rendered)` is `project`.
+fn assert_to_project(map: &TimeMap, pairs: &[(f64, f64)]) {
+    for &(rendered, project) in pairs {
+        let got = map.rendered_to_project(rendered);
+        assert!(
+            (got - project).abs() <= SAME_TIME,
+            "rendered_to_project({rendered}): expected {project}, got {got}"
+        );
+    }
+}
+
+/// Assert that the render of `project` fails with a render error that holds
+/// each of `parts`.
+fn assert_render_fails_with(registry: &FilterRegistry, project: &EditProject, parts: &[&str]) {
+    match registry.render_with_marks(project) {
+        Err(NleError::RenderError(message)) => {
+            for part in parts {
+                assert!(message.contains(part), "{message:?} lacks {part:?}");
+            }
+        }
+        other => panic!("expected a render error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_render_with_no_filter_has_a_time_map_that_gives_each_time_as_it_gets_it() {
+    let map = time_map_of(&FilterRegistry::new(), &one_clip_project(Vec::new()));
+
+    assert!(map.knots().is_empty(), "{map:?}");
+    for time in [0.0, 0.3, 8.0, 10.0] {
+        assert_eq!(map.project_to_rendered(time).to_bits(), time.to_bits());
+        assert_eq!(map.rendered_to_project(time).to_bits(), time.to_bits());
+    }
+}
+
+#[test]
+fn filters_that_change_no_time_give_a_time_map_with_no_knot() {
+    let mut registry = FilterRegistry::new();
+    registry.register_in_place(kind("same in place"), |events, _, _| Ok(events.to_vec()));
+    registry.register_span(kind("same span"), |span, _, _| Ok(span));
+
+    let map = time_map_of(
+        &registry,
+        &one_clip_project(vec![
+            range("same in place", 1.0, 3.0),
+            range("same span", 2.5, 7.25),
+            all("same span"),
+        ]),
+    );
+
+    assert!(map.knots().is_empty(), "{map:?}");
+}
+
+#[test]
+fn a_span_filter_gets_no_knot() {
+    let seen = TestArc::new(Mutex::new(Vec::new()));
+    let captured = TestArc::clone(&seen);
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("cut"), knotted(&[(1.0, 1.0), (3.0, 1.0)], -2.0));
+    registry.register_span(kind("spy"), move |span, _, _| {
+        captured.lock().unwrap().push(span.knots.len());
+        Ok(span)
+    });
+
+    registry
+        .render(&one_clip_project(vec![range("cut", 2.0, 6.0), all("spy")]))
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![0]);
+}
+
+#[test]
+fn the_knots_of_a_span_filter_go_onto_the_timeline_from_the_start_of_its_region() {
+    // The filter cuts the stretch from 1 s to 3 s of its region, which starts
+    // at 2 s: the stretch from 3 s to 5 s of the timeline.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("cut"), knotted(&[(1.0, 1.0), (3.0, 1.0)], -2.0));
+    let project = one_clip_project(vec![range("cut", 2.0, 6.0)]);
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+    let map = rendered.time_map;
+
+    // Before the region, inside it, in the cut, and after the region. The
+    // event at 8 s moves to 6 s.
+    assert_to_rendered(
+        &map,
+        &[
+            (1.0, 1.0),
+            (2.5, 2.5),
+            (3.0, 3.0),
+            (4.0, 3.0),
+            (5.5, 3.5),
+            (8.0, 6.0),
+        ],
+    );
+    assert_eq!(times(&rendered.recording.events), vec![0.0, 6.0]);
+    assert_to_project(&map, &[(1.0, 1.0), (3.0, 3.0), (3.5, 5.5), (6.0, 8.0)]);
+    // The end of the timeline moves as a time after the region does.
+    assert_to_rendered(&map, &[(10.0, rendered.recording.duration)]);
+}
+
+#[test]
+fn a_span_filter_that_answers_no_knot_scales_its_region_from_its_start() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+
+    let map = time_map_of(&registry, &one_clip_project(vec![range("halve", 2.0, 6.0)]));
+
+    assert_to_rendered(
+        &map,
+        &[(1.0, 1.0), (2.0, 2.0), (4.0, 3.0), (6.0, 4.0), (8.0, 6.0)],
+    );
+    assert_to_project(&map, &[(3.0, 4.0), (6.0, 8.0)]);
+}
+
+#[test]
+fn a_knot_outside_its_region_is_held_at_the_edge_of_the_region() {
+    // The region is 4 s long and keeps its length. The first knot goes to 0
+    // and the last one goes to the end of the region, from 4 s to 4 s.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(
+        kind("wide"),
+        knotted(&[(-1.0, -1.0), (2.0, 1.0), (9.0, 9.0)], 0.0),
+    );
+
+    let map = time_map_of(&registry, &one_clip_project(vec![range("wide", 2.0, 6.0)]));
+
+    assert_to_rendered(
+        &map,
+        &[(1.0, 1.0), (3.0, 2.5), (4.0, 3.0), (5.0, 4.5), (8.0, 8.0)],
+    );
+}
+
+#[test]
+fn a_knot_that_is_not_finite_fails_the_render_and_names_the_kind() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut registry = FilterRegistry::new();
+        let knots: &'static [(f64, f64)] = if bad.is_nan() {
+            &[(1.0, f64::NAN)]
+        } else {
+            &[(f64::INFINITY, 1.0)]
+        };
+        registry.register_span(kind("wild"), knotted(knots, 0.0));
+
+        assert_render_fails_with(
+            &registry,
+            &one_clip_project(vec![range("wild", 2.0, 6.0)]),
+            &["\"wild\"", "not finite"],
+        );
+    }
+}
+
+#[test]
+fn knots_out_of_order_fail_the_render_and_name_the_kind() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("back"), knotted(&[(2.0, 2.0), (1.0, 3.0)], 0.0));
+
+    assert_render_fails_with(
+        &registry,
+        &one_clip_project(vec![range("back", 2.0, 6.0)]),
+        &["\"back\"", "comes before"],
+    );
+}
+
+/// A project of one clip with an event at each whole second from 0 s to 9 s,
+/// and a duration of 10 s. The data of each event names its time.
+fn ten_event_project(filters: Vec<AppliedFilter>) -> EditProject {
+    let times: Vec<f64> = (0..10).map(f64::from).collect();
+    let mut project = EditProject::from_recording(Arc::new(source("ten", &times, 10.0))).unwrap();
+    project.filters = filters;
+    project
+}
+
+#[test]
+fn a_cut_filter_maps_a_time_inside_a_removed_stretch_to_the_start_of_the_cut() {
+    // The cut on 0.5 s to 3.5 s removes the events at 1 s and 2 s. The removed
+    // stretch is from 1 s to the next kept event, at 3 s.
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), |events, _, _| {
+        Ok(events
+            .iter()
+            .map(|e| e.data == "e1" || e.data == "e2")
+            .collect())
+    });
+
+    let rendered = registry
+        .render_with_marks(&ten_event_project(vec![range("cut", 0.5, 3.5)]))
+        .unwrap();
+    let map = rendered.time_map;
+
+    assert_to_rendered(
+        &map,
+        &[
+            (0.25, 0.25),
+            (0.75, 0.75),
+            (1.0, 1.0),
+            (2.0, 1.0),
+            (3.0, 1.0),
+            (3.25, 1.25),
+            (4.0, 2.0),
+        ],
+    );
+    assert_eq!(times(&rendered.recording.events)[..3], [0.0, 1.0, 2.0]);
+    assert_to_project(&map, &[(0.75, 0.75), (1.0, 1.0), (1.25, 3.25), (2.0, 4.0)]);
+}
+
+#[test]
+fn an_event_filter_maps_time_as_it_moves_a_chapter() {
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("halve"), mapper(|t| t / 2.0));
+
+    let rendered = registry
+        .render_with_marks(&one_clip_project(vec![all("halve")]))
+        .unwrap();
+
+    // The events at 0 s and 8 s go to 0 s and 4 s, and a time after the last
+    // event keeps its gap to it.
+    assert_to_rendered(&rendered.time_map, &[(2.0, 1.0), (8.0, 4.0), (9.0, 5.0)]);
+    assert_to_rendered(&rendered.time_map, &[(10.0, rendered.recording.duration)]);
+}
+
+#[test]
+fn an_in_place_filter_between_two_steps_that_change_time_adds_nothing() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_in_place(kind("same"), |events, _, _| Ok(events.to_vec()));
+
+    let alone = time_map_of(&registry, &one_clip_project(vec![range("halve", 2.0, 6.0)]));
+    let with = time_map_of(
+        &registry,
+        &one_clip_project(vec![range("halve", 2.0, 6.0), all("same")]),
+    );
+
+    assert_eq!(alone, with);
+}
+
+/// A span filter that halves the times of its events and its length. It gives
+/// no knot, so the pipeline scales its region from its start.
+fn halve_span(
+) -> impl Fn(Span, SpanContext<'_>, &FilterOptions) -> Result<Span, String> + Send + Sync {
+    |span, _, _| {
+        Ok(Span {
+            events: span
+                .events
+                .into_iter()
+                .map(|e| Event {
+                    time: e.time / 2.0,
+                    ..e
+                })
+                .collect(),
+            length: span.length / 2.0,
+            ..span
+        })
+    }
+}
+
+#[test]
+fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), halve_span());
+    registry.register_cut(kind("cut"), |events, _, _| {
+        Ok(events
+            .iter()
+            .map(|e| e.data == "e7" || e.data == "e8")
+            .collect())
+    });
+    registry.register(kind("later"), mapper(|t| t + 0.5));
+    let project = ten_event_project(vec![
+        range("halve", 2.0, 6.0),
+        all("cut"),
+        range("later", 3.0, 4.5),
+    ]);
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+
+    // Each kept event goes where the map puts its time in the project.
+    let kept: Vec<&Event> = rendered.recording.events.iter().collect();
+    assert_eq!(kept.len(), 8);
+    for event in kept {
+        let project_time: f64 = event.data.trim_start_matches('e').parse().unwrap();
+        let mapped = rendered.time_map.project_to_rendered(project_time);
+        assert!(
+            (mapped - event.time).abs() <= SAME_TIME,
+            "{}: the map gives {mapped}, the render gives {}",
+            event.data,
+            event.time
+        );
+        let back = rendered.time_map.rendered_to_project(event.time);
+        assert!(
+            (back - project_time).abs() <= SAME_TIME,
+            "{}: the map gives back {back}",
+            event.data
+        );
+    }
+    assert_to_rendered(&rendered.time_map, &[(10.0, rendered.recording.duration)]);
 }

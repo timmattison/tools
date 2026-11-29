@@ -950,6 +950,7 @@ fn bare_context() -> SpanContext<'static> {
 #[test]
 fn skip_to_end_moves_each_mark_to_the_start_of_the_region() {
     let span = Span {
+        knots: Vec::new(),
         events: events(&[1.0, 4.0]),
         length: 6.0,
         marks: vec![mark(0.0, "first"), mark(2.5, "middle"), mark(6.0, "end")],
@@ -977,6 +978,7 @@ fn summary_moves_each_mark_as_an_event_at_its_time() {
         out(4.0, "5\r\n"),
     ];
     let span = Span {
+        knots: Vec::new(),
         events: lines.iter().map(event_of).collect(),
         length: 5.0,
         marks: vec![

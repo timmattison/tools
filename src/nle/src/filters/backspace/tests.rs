@@ -867,3 +867,50 @@ fn on_a_range_a_mark_in_a_cut_moves_to_the_cut_and_a_mark_after_the_range_moves_
     // where the `e` goes, and the mark at 3.5 s moves to 2.5 s.
     assert_eq!(mark_times(&rendered.marks), vec![1.5, 2.5]);
 }
+
+// Tests of the time map.
+
+#[test]
+fn the_time_map_moves_a_time_before_inside_and_after_the_range() {
+    // The cut of the typo `r` is from 1.5 s to the `e` at 2.5 s, inside the
+    // range from 1 s to 3 s.
+    let events = vec![
+        out(0.0, "$ "),
+        input(1.0, "h"),
+        out(1.0, "h"),
+        input(1.5, "r"),
+        out(1.5, "r"),
+        input(2.0, "\x7f"),
+        out(2.0, "\x08 \x08"),
+        input(2.5, "e"),
+        out(2.5, "e"),
+        input(4.0, "\r"),
+        out(4.0, "\r\n"),
+    ];
+
+    let rendered = render_marked(events, &[], range(1.0, 3.0)).unwrap();
+    let map = &rendered.time_map;
+
+    // Before the range, inside it before the cut, inside the removed stretch,
+    // at the kept `e`, and after the range.
+    for (project, expected) in [
+        (0.5, 0.5),
+        (1.25, 1.25),
+        (1.75, 1.5),
+        (2.0, 1.5),
+        (2.5, 1.5),
+        (2.75, 1.75),
+        (4.0, 3.0),
+    ] {
+        let got = map.project_to_rendered(project);
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "project_to_rendered({project}): expected {expected}, got {got}"
+        );
+    }
+    // The time of the cut gives back the start of the removed stretch.
+    assert!((map.rendered_to_project(1.5) - 1.5).abs() < 1e-9);
+    assert!((map.rendered_to_project(3.0) - 4.0).abs() < 1e-9);
+    let enter = rendered.recording.events.last().unwrap();
+    assert!((map.project_to_rendered(4.0) - enter.time).abs() < 1e-9);
+}

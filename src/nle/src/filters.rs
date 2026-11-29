@@ -177,6 +177,7 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
         mut events,
         length,
         marks,
+        knots: _,
     } = span;
     // A stable sort: events at one time keep their order.
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -214,6 +215,7 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
         })
         .collect();
     Span {
+        knots: Vec::new(),
         events,
         length,
         marks,
@@ -276,6 +278,7 @@ fn insert_pause(span: Span, options: &PauseInsertion) -> Result<Span, String> {
     let at = at.min(span.length);
     let later = |time: f64| if time >= at { time + duration } else { time };
     Ok(Span {
+        knots: Vec::new(),
         events: span
             .events
             .into_iter()
@@ -329,6 +332,7 @@ fn trim_silence(span: Span, options: &AutoTrim) -> Span {
         mut events,
         mut length,
         mut marks,
+        knots: _,
     } = span;
     if options.leading {
         if let Some(first_input) = times_of(&events, &EventType::Input).min_by(f64::total_cmp) {
@@ -354,6 +358,7 @@ fn trim_silence(span: Span, options: &AutoTrim) -> Span {
         }
     }
     Span {
+        knots: Vec::new(),
         events,
         length,
         marks,
