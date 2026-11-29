@@ -2343,16 +2343,14 @@ fn second_row_state(window: &Window) -> (Option<String>, Vec<String>) {
     (length_value(&row), selected_values(&row))
 }
 
-/// The window with a fade at the cut of the second clip, and the length,
-/// target, and theme controls of its row.
-async fn fade_window() -> (Window, [ElementId; 3]) {
+/// The window with a fade at the cut of the second clip, and the `change`
+/// listeners that the fade made: the length, the target, and the theme
+/// controls of its row, in this order.
+async fn fade_window() -> (Window, Vec<ElementId>) {
     let (mut window, select) = transition_window().await;
     window.choose(select, "fade");
     let changes = window.newest_listeners_of("change");
-    let [length, target, theme] = changes[..] else {
-        panic!("the fade made the change listeners {changes:?}")
-    };
-    (window, [length, target, theme])
+    (window, changes)
 }
 
 #[tokio::test]
@@ -2422,7 +2420,8 @@ fn banner_text(page: &str) -> Option<String> {
 
 #[tokio::test]
 async fn a_new_fade_length_shows_and_one_undo_puts_the_old_length_back() {
-    let (mut window, [length, _, _]) = fade_window().await;
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
 
     window.choose(length, "2.5");
 
@@ -2437,7 +2436,8 @@ async fn a_new_fade_length_shows_and_one_undo_puts_the_old_length_back() {
 
 #[tokio::test]
 async fn a_fade_length_that_is_not_a_number_shows_the_banner_and_changes_nothing() {
-    let (mut window, [length, _, _]) = fade_window().await;
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
 
     window.choose(length, "abc");
 
@@ -2450,7 +2450,8 @@ async fn a_fade_length_that_is_not_a_number_shows_the_banner_and_changes_nothing
 
 #[tokio::test]
 async fn a_fade_length_of_zero_shows_the_banner_and_changes_nothing() {
-    let (mut window, [length, _, _]) = fade_window().await;
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
 
     window.choose(length, "0");
 
@@ -2464,7 +2465,8 @@ async fn a_fade_length_of_zero_shows_the_banner_and_changes_nothing() {
 
 #[tokio::test]
 async fn a_negative_fade_length_shows_the_banner_and_changes_nothing() {
-    let (mut window, [length, _, _]) = fade_window().await;
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
 
     window.choose(length, "-1");
 

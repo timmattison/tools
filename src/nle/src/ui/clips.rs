@@ -18,7 +18,7 @@ use crate::editor::Edit;
 use crate::format::format_duration;
 use crate::preview::PreviewTheme;
 use crate::splice::played_clips;
-use crate::types::{ClipId, Fade, FadeTarget, Transition};
+use crate::types::{ClipId, Fade, FadeTarget, Seconds, Transition};
 
 /// The heading of the clip list.
 const CLIPS_HEADING: &str = "Clips";
@@ -144,6 +144,15 @@ pub(super) fn ClipsPanel(
                                                 min: "0",
                                                 step: "0.1",
                                                 value: "{fade.duration.get()}",
+                                                onchange: move |event| {
+                                                    let text = event.value();
+                                                    change_transition(
+                                                        loaded,
+                                                        on_result,
+                                                        row.id,
+                                                        |present| with_length(present, &text),
+                                                    );
+                                                },
                                                 onkeydown: keep_keys_in_field,
                                             }
                                         }
@@ -209,6 +218,24 @@ fn choose_kind(value: &str) -> Transition {
     } else {
         Transition::Cut
     }
+}
+
+/// The fade `present` with the length `text`, in seconds. A `present` that is
+/// a hard cut stays a hard cut, because the length field shows only for a fade.
+///
+/// # Errors
+/// Returns the message for a `text` that is not a number, or that is not a
+/// time.
+fn with_length(present: Transition, text: &str) -> Result<Transition, String> {
+    let Transition::Fade(fade) = present else {
+        return Ok(present);
+    };
+    let number: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("The length {text} is not a number"))?;
+    let duration = Seconds::new(number).map_err(|failure| failure.to_string())?;
+    Ok(Transition::Fade(Fade { duration, ..fade }))
 }
 
 /// Sets the transition of clip `id` to what `change` makes of its present
