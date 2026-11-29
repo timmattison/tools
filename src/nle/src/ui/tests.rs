@@ -113,10 +113,11 @@ fn panels_root() -> Element {
     });
     let playhead = use_signal(|| Seconds::ZERO);
     let playing = use_signal(|| false);
-    let rendered = use_memo(move || preview::render_of(&loaded.read()));
+    let theme = use_signal(PreviewTheme::default);
+    let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
     rsx! {
-        PreviewPane { rendered, playhead, playing }
+        PreviewPane { rendered, playhead, playing, theme }
         Timeline { loaded, rendered, playhead, view }
         PropertiesPanel { loaded, on_result: |_| {} }
     }
@@ -145,9 +146,92 @@ fn preview_root() -> Element {
     input.signal.set(Some(rendered));
     let playhead = use_signal(|| Seconds::ZERO);
     let playing = use_signal(|| false);
+    let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, playhead, playing }
+        PreviewPane { rendered, playhead, playing, theme }
     }
+}
+
+/// What `theme_root` gives back to the test.
+#[derive(Clone)]
+struct ThemeInput {
+    /// The document for the first render. The root takes it out.
+    document: Rc<RefCell<Option<Document>>>,
+    /// The theme signal of the root.
+    theme: Rc<Cell<Option<Signal<PreviewTheme>>>>,
+    /// The memo of the render of the document in the theme.
+    rendered: Rc<Cell<Option<Memo<RenderedState>>>>,
+}
+
+/// A test root that renders the document in the context in the theme of a
+/// signal, as `App` does.
+fn theme_root() -> Element {
+    let input = use_context::<ThemeInput>();
+    let loaded = use_signal(|| input.document.borrow_mut().take());
+    let theme = use_signal(PreviewTheme::default);
+    let rendered = preview::use_rendered(loaded, theme);
+    input.theme.set(Some(theme));
+    input.rendered.set(Some(rendered));
+    rsx! {
+        PreviewPane { rendered, playhead: use_signal(|| Seconds::ZERO), playing: use_signal(|| false), theme }
+    }
+}
+
+#[test]
+fn the_preview_renders_the_hud_in_the_theme_of_its_menu() {
+    use crate::filters::keystroke_hud::{applied, HudOptions};
+    use crate::types::FilterRegion;
+
+    let document_with = |options: &HudOptions| {
+        let mut loaded = fixture();
+        loaded.recording.events[10] = Event {
+            time: 1.0,
+            event_type: EventType::Input,
+            data: "l".into(),
+        };
+        let mut document =
+            Document::open(loaded, Arc::new(crate::filters::registry())).expect("a document");
+        document
+            .editor
+            .apply(Edit::AddFilter {
+                index: 0,
+                filter: applied(FilterRegion::All, options),
+            })
+            .expect("an edit that applies");
+        document
+    };
+    let default_render = document_with(&HudOptions::default())
+        .editor
+        .render()
+        .unwrap();
+    let expected = document_with(&HudOptions {
+        theme: "dracula".to_string(),
+        ..HudOptions::default()
+    })
+    .editor
+    .render()
+    .unwrap();
+    assert_ne!(
+        expected, default_render,
+        "the theme must change the render, or the test proves nothing"
+    );
+
+    let input = ThemeInput {
+        document: Rc::new(RefCell::new(Some(document_with(&HudOptions::default())))),
+        theme: Rc::new(Cell::new(None)),
+        rendered: Rc::new(Cell::new(None)),
+    };
+    let mut dom = VirtualDom::new(theme_root).with_root_context(input.clone());
+    dom.rebuild_in_place();
+    let mut theme = input.theme.take().expect("the root stored its signal");
+    let rendered = input.rendered.take().expect("the root stored its memo");
+    dom.in_runtime(|| theme.set(PreviewTheme::Dracula));
+    dom.render_immediate_to_vec();
+    let state = dom.in_runtime(|| rendered.peek().clone());
+    let Some(Ok(preview::Rendered(recording))) = state else {
+        panic!("the render must succeed");
+    };
+    assert_eq!(*recording, expected);
 }
 
 #[test]
