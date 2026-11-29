@@ -9,10 +9,9 @@
 //! seeks the time under the pointer through the time map of the render. A drag
 //! of the block of a clip moves the clip, with one edit at the release. A drag
 //! of a trim handle at an edge of the block trims the clip, also with one edit
-//! at the release. The
-//! layout math and the rules of the drag are in `crate::timeline`, and this
-//! module only draws them and turns the events of the webview into changes of
-//! the view, of the transport, and of the project.
+//! at the release. The layout math and the rules of the drag are in
+//! `crate::timeline`, and this module only draws them and turns the events of
+//! the webview into changes of the view, of the transport, and of the project.
 
 use std::cell::RefCell;
 use std::ops::Range;
