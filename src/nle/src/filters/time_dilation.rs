@@ -8,7 +8,7 @@
 //! step. Different regions can have different speeds.
 
 use crate::error::NleError;
-use crate::pipeline::{FilterRegistry, Mark, Span, SpanContext};
+use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
 use crate::types::{AppliedFilter, Event, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the time dilation filter.
@@ -93,10 +93,13 @@ fn dilate(span: Span, _context: SpanContext<'_>, options: &FilterOptions) -> Res
 
 /// Divide the times of the events and the marks, and the length of a span, by
 /// `speed`. Each event keeps its data, its type, and its place in the list.
+/// The knots of the time map are the start of the span and its end, so each
+/// time of the span scales from its start.
 pub(crate) fn scale(span: Span, speed: Speed) -> Span {
     let factor = speed.get();
+    let length = span.length / factor;
     Span {
-        knots: Vec::new(),
+        knots: vec![Knot::new(0.0, 0.0), Knot::new(span.length, length)],
         events: span
             .events
             .into_iter()
@@ -105,7 +108,7 @@ pub(crate) fn scale(span: Span, speed: Speed) -> Span {
                 ..event
             })
             .collect(),
-        length: span.length / factor,
+        length,
         marks: span
             .marks
             .into_iter()
