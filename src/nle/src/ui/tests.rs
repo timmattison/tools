@@ -2328,6 +2328,91 @@ async fn a_project_with_one_clip_shows_no_transition_control() {
     );
 }
 
+/// What the second row shows for a fade: the length, then the selected
+/// options of its selects in page order.
+fn fade_row(length: &str, target: &str, theme: &str) -> (Option<String>, Vec<String>) {
+    (
+        Some(length.to_owned()),
+        vec!["fade".to_owned(), target.to_owned(), theme.to_owned()],
+    )
+}
+
+/// The length field and the selected options of the second row of `window`.
+fn second_row_state(window: &Window) -> (Option<String>, Vec<String>) {
+    let row = clip_row_html(&window.html(), 1);
+    (length_value(&row), selected_values(&row))
+}
+
+/// The window with a fade at the cut of the second clip, and the length,
+/// target, and theme controls of its row.
+async fn fade_window() -> (Window, [ElementId; 3]) {
+    let (mut window, select) = transition_window().await;
+    window.choose(select, "fade");
+    let changes = window.newest_listeners_of("change");
+    let [length, target, theme] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+    (window, [length, target, theme])
+}
+
+#[tokio::test]
+async fn choosing_a_fade_sets_the_default_fade_as_one_undo_step() {
+    let (mut window, select) = transition_window().await;
+
+    window.choose(select, "fade");
+
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+    assert_eq!(
+        second_row_state(&window),
+        fade_row("1", "black", "auto"),
+        "{page}"
+    );
+
+    window.click(window.undo_button());
+    window.settle().await;
+    let row = clip_row_html(&window.html(), 1);
+    assert_eq!(selected_values(&row), vec!["cut"], "{row}");
+    assert_eq!(length_value(&row), None, "{row}");
+}
+
+#[tokio::test]
+async fn choosing_a_fade_changes_the_render_and_choosing_a_cut_changes_it_back() {
+    let fakes = open_then_add(Answer::Ready(Ok(second_take())));
+    let fakes = (0..3).fold(fakes, |fakes, _| {
+        fakes
+            .dialog(Answer::Ready(Some(PathBuf::from(EXPORT_PICKED))))
+            .export(
+                Vec::new(),
+                Answer::Ready(Ok(PathBuf::from("/tmp/out.html"))),
+            )
+    });
+    let mut window = window_with_recording(&fakes).await;
+    window.click(window.add_button());
+    window.settle().await;
+    let changes = window.newest_listeners_of("change");
+    let [select] = changes[..] else {
+        panic!("the add render made the change listeners {changes:?}")
+    };
+
+    window.click(window.export_button());
+    window.settle().await;
+    window.choose(select, "fade");
+    window.click(window.export_button());
+    window.settle().await;
+    window.choose(select, "cut");
+    window.click(window.export_button());
+    window.settle().await;
+
+    let renders: [Recording; 3] = fakes
+        .export_renders()
+        .try_into()
+        .expect("three exports made three renders");
+    let [cut, fade, cut_again] = renders;
+    assert_ne!(cut.events, fade.events);
+    assert_eq!(cut.events, cut_again.events);
+}
+
 // Tests of the size warning of the timeline.
 
 /// The markup of the size warning of the timeline.
