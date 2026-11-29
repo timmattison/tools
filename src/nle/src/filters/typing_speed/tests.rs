@@ -535,13 +535,14 @@ fn the_time_map_moves_a_time_before_inside_and_after_the_region() {
     let events = vec![
         out(0.5, "$ "),
         key(1.0, "a"),
-        out(1.05, "a"),
+        out(1.05, "echo a"),
         key(1.1, "b"),
-        out(1.15, "b"),
+        out(1.15, "echo b"),
         key(1.7, "c"),
         key(1.8, "d"),
         out(6.0, "done"),
     ];
+    // Each event has its own data, so the data finds it after the render.
     let source: Vec<(String, f64)> = events.iter().map(|e| (e.data.clone(), e.time)).collect();
 
     let rendered = rendered(events, 7.0, vec![applied(range(1.0, 5.0), typing(4.0))]);

@@ -31,12 +31,17 @@
 //!    it is the first key after its time. Thus a mark inside a burst moves
 //!    with the keys around it, and it never comes after the new end of the
 //!    region.
+//! 8. The knots of the time map say the same as rule 7. Each key is a knot,
+//!    from its time to its new time. When the gap to the next key does not
+//!    shrink, a time keeps its delay after the key before it, so one more
+//!    knot ends that delay at the time of the next key. Thus the stretch that
+//!    a slower key inserts is a jump of the map.
 //!
 //! Each event keeps its data, its type, and its place in the list. Each mark
 //! keeps its text.
 
 use crate::error::NleError;
-use crate::pipeline::{FilterRegistry, Mark, Span, SpanContext};
+use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
 use crate::types::{
     AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion, Seconds,
 };
@@ -198,6 +203,7 @@ fn normalize(
     let settings = Normalization::from_options(options)?;
     let keys = new_keys(&span.events, &settings);
     let length = new_time(span.length, keys.last().copied(), None);
+    let knots = knots_of(&keys);
     let marks = span
         .marks
         .into_iter()
@@ -229,11 +235,39 @@ fn normalize(
         })
         .collect();
     Ok(Span {
-        knots: Vec::new(),
+        knots,
         events,
         length,
         marks,
     })
+}
+
+/// The knots of the time map of `keys`, by rule 8 of the module doc.
+///
+/// Between two keys, `new_time` shrinks a delay with the gap when the gap
+/// shrinks. Then the two keys are the knots. Else a time keeps its delay
+/// after the key before, up to the time of the next key, and the next key
+/// starts later. Then a knot at the time of the next key ends the delay, and
+/// the next key makes a jump of the map.
+fn knots_of(keys: &[Key]) -> Vec<Knot> {
+    let mut knots = Vec::with_capacity(keys.len().saturating_mul(2));
+    if let Some(first) = keys.first() {
+        knots.push(Knot::new(first.old, first.new));
+    }
+    for pair in keys.windows(2) {
+        let [before, after] = pair else {
+            continue;
+        };
+        let old_gap = after.old - before.old;
+        let new_gap = after.new - before.new;
+        if !(old_gap > 0.0 && new_gap < old_gap) {
+            // The sum can round past the next key, and a knot must not come
+            // after the knot after it.
+            knots.push(Knot::new(after.old, (before.new + old_gap).min(after.new)));
+        }
+        knots.push(Knot::new(after.old, after.new));
+    }
+    knots
 }
 
 /// A key of the region: its time in the recording, its new time, and whether
