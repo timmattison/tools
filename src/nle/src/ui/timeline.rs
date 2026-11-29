@@ -30,9 +30,9 @@ use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
-    wheel_action, ClipDrag, ClipEvents, EventCache, Extent, Frame, KeyAction, Point, SizeMark,
-    TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT,
-    ZOOM_STEP,
+    wheel_action, ClipDrag, ClipEvents, EventCache, Extent, Frame, Grip, KeyAction, Point,
+    SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH,
+    TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -67,6 +67,8 @@ const PLAYHEAD_LABEL: &str = "Playhead";
 const VIEW_ID: &str = "nle-timeline-view";
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
+/// The start of the message for a trim of a clip edge that does not apply.
+pub(super) const TRIM_FAILED_PREFIX: &str = "Failed to trim the clip";
 /// The class of the trim handle at the start of a block.
 const START_HANDLE_CLASS: &str = "timeline-trim-handle timeline-trim-handle-start";
 /// The class of the trim handle at the end of a block.
@@ -221,7 +223,11 @@ pub(super) fn TimelineView(
         let Some(edit) = outcome.transpose() else {
             return;
         };
-        show_outcome(banner, MOVE_FAILED_PREFIX, edit_document(loaded, |_| edit));
+        let prefix = match done.grip() {
+            Grip::Body => MOVE_FAILED_PREFIX,
+            Grip::Start | Grip::End => TRIM_FAILED_PREFIX,
+        };
+        show_outcome(banner, prefix, edit_document(loaded, |_| edit));
     };
     // A key that moves the playhead also moves the window to it.
     let reveal_playhead = move || follow_playhead(view, transport, duration, *width.peek());
@@ -675,11 +681,12 @@ struct ClipBlock {
     key: u64,
     /// The clip.
     id: ClipId,
-    /// The class of the block: `DRAGGED_CLIP_CLASS` during its drag, else
-    /// `CLIP_CLASS`.
+    /// The class of the block: `DRAGGED_CLIP_CLASS` during its move,
+    /// `TRIMMED_CLIP_CLASS` during its trim, else `CLIP_CLASS`.
     class: &'static str,
-    /// The place and the width of the block, and during its drag the move
-    /// from that place.
+    /// The place and the width of the block, and during its move the move
+    /// from that place. During a trim, the style gives the trimmed place and
+    /// width, and the shift of the content (`--trim-shift`).
     style: String,
     /// The title of the source recording.
     label: String,
@@ -699,7 +706,7 @@ struct ClipBlock {
 
 /// The rows of the tracks of `project` in `frame`. `events` holds the events
 /// of each clip of the project, in the order of its clips. The block of the
-/// clip of `drag` moves to the place of the drag.
+/// clip of `drag` moves to the place of the drag, or takes its trimmed shape.
 fn track_rows(
     project: &EditProject,
     events: &[ClipEvents],
@@ -726,23 +733,33 @@ fn track_rows(
 
 impl ClipBlock {
     /// The block of `clip` with `events` in `frame`. When `drag` moves the
-    /// clip, the block moves by a transform, so the move changes only its
-    /// style and no tile renders again.
+    /// clip, the block moves by a transform, and when `drag` trims it, the
+    /// block takes its trimmed place and width. Both change only the style of
+    /// the block, and no tile renders again.
     fn of(clip: &Clip, events: ClipEvents, frame: Frame, drag: Option<ClipDrag>) -> Self {
         let pixels_per_second = frame.pixels_per_second();
         let start = clip.timeline_offset.get();
         let width = events.length() * pixels_per_second;
         let x = frame.x_of(start);
         let place = format!("left: {}px; width: {width}px;", start * pixels_per_second);
-        let moved = drag
-            .filter(|drag| drag.clip() == clip.id)
-            .and_then(|drag| drag.offset(pixels_per_second));
-        let (class, style) = match moved {
-            Some((right, down)) => (
+        let dragging = drag.filter(|drag| drag.clip() == clip.id);
+        let trimmed = dragging.and_then(|drag| drag.trimmed_block(pixels_per_second));
+        let moved = dragging.and_then(|drag| drag.offset(pixels_per_second));
+        let (class, style, label_x) = match (trimmed, moved) {
+            (Some(block), _) => (
+                TRIMMED_CLIP_CLASS,
+                format!(
+                    "left: {}px; width: {}px; --trim-shift: {}px;",
+                    block.left, block.width, block.shift
+                ),
+                block.left + frame.x_of(0.0),
+            ),
+            (None, Some((right, down))) => (
                 DRAGGED_CLIP_CLASS,
                 format!("{place} transform: translate({right}px, {down}px);"),
+                x,
             ),
-            None => (CLIP_CLASS, place),
+            (None, None) => (CLIP_CLASS, place, x),
         };
         let label = if clip.source.title.is_empty() {
             UNTITLED.to_owned()
@@ -761,7 +778,7 @@ impl ClipBlock {
             style,
             title,
             label,
-            label_left: (-x).max(0.0),
+            label_left: (-label_x).max(0.0),
             handles: has_handles(width),
             tiles: visible_tiles(x, width, frame.width()),
             events,
