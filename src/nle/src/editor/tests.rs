@@ -2074,6 +2074,20 @@ fn split_clip_with_no_clip_under_the_time_fails_and_changes_nothing() {
 }
 
 #[test]
+fn split_clip_at_the_end_of_a_clip_fails_when_the_source_time_rounds_down() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 5.0, 4.2)]);
+    let before = editor.project().clone();
+
+    // In doubles, the clip ends at 4.2 + 5.0 = 9.2, but a cut at 9.2 s has the
+    // source time 9.2 - 4.2 = 4.999999999999999, before the out point.
+    assert_edit_error(editor.apply(Edit::SplitClip { at: secs(9.2) }));
+
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
 fn split_clip_refuses_when_no_clip_id_is_free() {
     let source = long_source();
     let mut editor = editor_with_clips(vec![clip(u64::MAX, &source, 0.0, 10.0, 0.0)]);

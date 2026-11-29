@@ -940,6 +940,52 @@ fn clips_under_gives_no_clip_that_a_cut_at_the_time_leaves_with_no_length() {
 }
 
 #[test]
+fn clips_under_gives_no_clip_that_ends_at_the_time_when_the_source_time_rounds_down() {
+    // In doubles, this clip ends at 4.2 + (5.0 - 0.0) = 9.2, but a cut at
+    // 9.2 s has the source time 0.0 + (9.2 - 4.2) = 4.999999999999999, before
+    // the out point.
+    let project = one_clip_project(clip(1, 0.0, 5.0, 4.2));
+
+    assert_eq!(ids_under(&project, 9.2), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, 9.0), vec![1]);
+}
+
+/// The last value, in milliseconds, of the in point, of the length, and of the
+/// start of `no_clip_is_under_the_time_of_its_start_or_its_end_on_a_grid`.
+const UNDER_GRID_END_MS: u32 = 40;
+
+#[test]
+fn no_clip_is_under_the_time_of_its_start_or_its_end_on_a_grid() {
+    let mut project = one_clip_project(clip(1, 0.0, 1.0, 0.0));
+    let mut under = Vec::new();
+    for in_ms in 0..=UNDER_GRID_END_MS {
+        for length_ms in 1..=UNDER_GRID_END_MS {
+            for start_ms in 0..=UNDER_GRID_END_MS {
+                let clip = &mut project.clips[0];
+                clip.in_point = Seconds::new(f64::from(in_ms) / 1000.0).unwrap();
+                clip.out_point = Seconds::new(f64::from(in_ms + length_ms) / 1000.0).unwrap();
+                clip.timeline_offset = Seconds::new(f64::from(start_ms) / 1000.0).unwrap();
+                let start = clip.timeline_offset.get();
+                // The key e and the end of playback put the playhead here.
+                let end = project.duration();
+                for time in [start, end] {
+                    if !project.clips_under(time).is_empty() {
+                        under.push((in_ms, in_ms + length_ms, start_ms, time));
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        under.is_empty(),
+        "{} times (in point ms, out point ms, start ms, time) at the start or the end of a clip have the clip under them, for example {:?}",
+        under.len(),
+        under.iter().take(5).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn clips_under_gives_no_clip_in_a_gap_after_the_end_or_for_a_time_that_is_not_finite() {
     let mut project = under_project();
     project.clips.retain(|clip| clip.id != ClipId(3));
