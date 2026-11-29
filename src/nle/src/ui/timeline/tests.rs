@@ -2306,3 +2306,27 @@ fn a_selection_row_is_none_for_a_region_outside_the_window() {
     assert!(SelectionRow::of(region(left - 4.0, left - 1.0), zoomed).is_none());
     assert!(SelectionRow::of(region(right + 1.0, right + 4.0), zoomed).is_none());
 }
+
+/// The tag of the band of a selection at `x` pixels in the window, `width`
+/// pixels wide, with `title`.
+fn band_tag(x: f64, width: f64, title: &str) -> String {
+    format!(
+        "class=\"timeline-selection\" style=\"left: {x}px; width: {width}px;\" aria-label=\"Selection\" title=\"{title}\""
+    )
+}
+
+#[test]
+fn the_page_shows_the_band_of_the_selection_until_x_clears_it() {
+    let mut page = Page::open(Vec::new());
+    assert!(!page.html().contains("timeline-selection"));
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+
+    let title = "Selection from 0:05.0 to 0:15.0 of the timeline";
+    let html = page.html();
+    assert!(html.contains(&band_tag(100.0, 200.0, title)), "{html}");
+    page.key("x", Modifiers::empty());
+    assert!(!page.html().contains("timeline-selection"));
+}
