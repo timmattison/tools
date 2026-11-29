@@ -536,6 +536,12 @@ pub enum KeyAction {
     StepForward,
     /// Move the playhead to the start of the timeline.
     ToStart,
+    /// Set the start of the selection at the playhead.
+    SelectFrom,
+    /// Set the end of the selection at the playhead.
+    SelectTo,
+    /// Remove the selection.
+    ClearSelection,
     /// Move the playhead to the end of the timeline.
     ToEnd,
 }

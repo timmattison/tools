@@ -505,6 +505,7 @@ pub(super) fn TimelineView(
                         transport.to_end(&state);
                         reveal_playhead();
                     }
+                    KeyAction::SelectFrom | KeyAction::SelectTo | KeyAction::ClearSelection => {}
                 }
             },
             div { class: "timeline-ruler",
