@@ -2083,3 +2083,16 @@ fn a_release_ends_the_region_drag_and_keeps_the_selection() {
 
     assert_eq!(page.selection(), Some(region(5.0, 15.0)));
 }
+
+#[test]
+fn a_move_with_no_held_button_ends_the_region_drag() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.hover_at(400.0);
+    page.drag_to(500.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
