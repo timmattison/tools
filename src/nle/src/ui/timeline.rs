@@ -103,7 +103,8 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// after the end of the render changes nothing (see `Transport::seek_chapter`).
 /// During playback, the window moves one width when the playhead leaves it.
 ///
-/// A press of the primary button on the block of a clip starts a drag after
+/// A press of the primary button on the body of the block of a clip
+/// (`crate::timeline::Grip::Body`) starts a drag after
 /// `crate::timeline::DRAG_THRESHOLD` pixels of move, and a shorter press is a
 /// click that moves nothing (see `crate::timeline::ClipDrag`). During the
 /// drag, only the style of the block changes, and the release gives one
