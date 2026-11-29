@@ -396,6 +396,7 @@ pub(super) fn TimelineView(
             },
             onpointercancel: move |_| {
                 scrubbing.set(false);
+                cancel_region();
                 if drag.peek().is_some() {
                     drag.set(None);
                 }
