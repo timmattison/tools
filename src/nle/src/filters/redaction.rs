@@ -300,6 +300,7 @@ fn missing(key: &str) -> String {
 fn redact(span: Span, _context: SpanContext<'_>, options: &FilterOptions) -> Result<Span, String> {
     let redaction = read_options(options)?;
     Ok(Span {
+        knots: Vec::new(),
         events: stream::rewrite(span.events, &redaction)?,
         length: span.length,
         marks: span.marks,

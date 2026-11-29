@@ -244,7 +244,7 @@ The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
 renderer. Its components call the Rust code directly, and the open project is
 Dioxus state, thus no IPC layer and no frontend package exist.
 
-The editing engine of the crate has five parts:
+The editing engine of the crate has six parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the transition of each clip, the filters that apply
@@ -267,9 +267,11 @@ The editing engine of the crate has five parts:
   the size that `FilterRegistry::run_on` gets, or 80 by 24 in
   `FilterRegistry::run`. A span filter can also mark places on the timeline.
   It gets the marks inside its region and answers the marks of its result,
-  and `render_with_marks` gives the marks with the recording. A cut filter
-  (`register_cut`) gets the events of its region and the same events and size
-  as a span filter. It marks each event to keep or to remove. The pipeline
+  and `render_with_marks` gives the marks with the recording. A span filter
+  that changes time also answers the knots of its time map: each knot is a
+  time of its region before the filter and the time that the filter moves it
+  to. A cut filter (`register_cut`) gets the events of its region and the same
+  events and size as a span filter. It marks each event to keep or to remove. The pipeline
   removes the marked events and their time, and the later events move earlier
   by that time. The pipeline moves the marks of the earlier filters inside the
   region as it moves a chapter. A screen filter (`register_screen`) gets the
@@ -344,7 +346,32 @@ The editing engine of the crate has five parts:
   fade, the repaint of a trimmed clip, the later start that wins, and the
   padded size. The chapter markers go into the
   `chapters` list of the recording, and the annotations go into its
-  `annotations` list.
+  `annotations` list. `render_with_marks` also gives the marks of the
+  filters and the time map (`TimeMap`, issue #819).
+- **Time map** (`TimeMap`): it turns a time of the project timeline, before
+  the filters, into a time of the rendered recording, after them
+  (`project_to_rendered`), and back (`rendered_to_project`). Thus the
+  playhead of the preview can show on the timeline, which shows project time.
+  Each filter step that changes time adds its part, and the steps compose in
+  the order of the filters:
+  - A span filter answers its knots. Between two knots, a time moves
+    linearly. A filter that answers no knot gets a map that scales its region
+    from its start.
+  - A cut filter gives no knot, because the pipeline knows each cut.
+  - An event filter moves the map as it moves a chapter.
+  - An in-place filter and a screen filter add nothing. Thus a project with
+    no filter that changes time has a map that gives each time as it gets it.
+
+  A time inside a removed stretch maps to the start of the cut, for example
+  for a skip to end, a removed idle period, or a removed typo. The time of
+  the cut maps back to the start of the removed stretch. A time at an inserted
+  pause plays after the pause, and a time inside the pause maps back to the
+  point of the pause. A slower key of the typing speed filter inserts a
+  stretch in the same way. Where the map is one to one, the two functions
+  give back the time that the other one got, within the rounding of the
+  times. Each filter that ships and changes time gives an exact map:
+  `time-dilation`, `typing-speed`, `idle-compression`, `fast-forward`,
+  `pause-removal`, `pause-insertion`, `auto-trim`, and `backspace-removal`.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step
@@ -363,11 +390,12 @@ option is missing) keeps its length, and so does the gap after a key that
 holds a line end. Thus each hesitation inside a command goes away, and each
 pause between two commands stays. An output keeps its delay after the key
 before it, so the echo of a key follows the key. When the gap to the next key
-becomes shorter, the delay becomes shorter by the same ratio. A mark of an
-earlier filter, for example the start of an idle period, moves as an output
-does. The option `jitter` (0 when missing, and below 1) changes each interval
-by up to that fraction, so the typing does not look mechanical. Each render
-gives the same times. The window cannot add the filter to a project yet.
+becomes shorter, the delay becomes shorter by the same ratio. An output at the
+time of the next key plays with that key. A mark of an earlier filter, for
+example the start of an idle period, moves as an output does. The option
+`jitter` (0 when missing, and below 1) changes each interval by up to that
+fraction, so the typing does not look mechanical. Each render gives the same
+times. The window cannot add the filter to a project yet.
 
 The keystroke HUD filter (`keystroke-hud`) shows the keys of the presenter
 in a box with rounded corners, as a screencast tool does. It reads the input
@@ -505,13 +533,18 @@ that is empty or holds only white space also stops the open, and the banner
 gives the number of the chapter in the recording.
 
 The time of a chapter is on the timeline before the filters. The render moves
-each chapter with the events around it. Thus a filter that changes the timing,
-for example a speed change, keeps the chapter on the same content. A speed
-change scales a chapter also in a region with no event, for example a silent
-build step. The backspace removal filter moves a chapter earlier by the time of
-the typos before it, and a chapter inside a removed typo moves to the place of
-the typo. The cursor filter moves no chapter. A chapter after the end of the
-rendered recording is not in it.
+each chapter through the filters. Thus a filter that changes the timing, for
+example a speed change, keeps the chapter on the same content. A span filter,
+for example a speed change, pause insertion, typing speed, or fast-forward,
+moves a chapter through its part of the time map. Thus the chapter gets the
+time that the time map gives it, as the marks of the filter do. A speed change
+scales a chapter also in a region with no event, for example a silent build
+step. A chapter at an inserted pause plays after the pause, and a chapter in
+the dropped lines of a fast-forward summary moves to the `...` line. The
+backspace removal filter moves a chapter
+earlier by the time of the typos before it, and a chapter inside a removed typo
+moves to the place of the typo. The cursor filter moves no chapter. A chapter
+after the end of the rendered recording is not in it.
 
 `beta export web` shows the chapters of a rendered recording as markers on the
 progress bar. A click on a marker moves the player to that chapter.
@@ -564,8 +597,8 @@ the banner gives the time. An empty text, a duration of 0, a color that is not
 banner gives the reason.
 
 The start of an annotation is on the timeline before the filters. The render
-moves its start and its end with the events around them, as it moves a chapter.
-Thus a speed change of 2 makes an annotation half as long. An annotation that
+moves its start and its end through the filters, as it moves a chapter. Thus a
+speed change of 2 makes an annotation half as long. An annotation that
 starts at or after the end of the rendered recording is not in it. An
 annotation that continues after the end stops at the end. An annotation whose
 whole time a filter removed is not in the rendered recording.

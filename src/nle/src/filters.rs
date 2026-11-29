@@ -21,7 +21,7 @@ mod splice;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::pipeline::{FilterRegistry, Mark, Span, SpanContext};
+use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
 use crate::types::{Event, EventType, FilterKind, FilterOptions, Seconds};
 
 /// The kind of the filter that shortens the long pauses between events.
@@ -171,12 +171,15 @@ impl TryFrom<PauseRemovalFile> for PauseRemoval {
 /// each later event moves earlier by the time that the gaps before it lost.
 /// The answer keeps the time from the last event to the end of the region, so
 /// the region gets shorter by the time that the gaps lost. Each mark moves by
-/// `moved_time`.
+/// `moved_time`. The two events of each shortened gap are the knots of the
+/// time map, so a time in that gap shrinks with it, and a time in a gap that
+/// stays keeps its distance from the events around it.
 fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
     let Span {
         mut events,
         length,
         marks,
+        knots: _,
     } = span;
     // A stable sort: events at one time keep their order.
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -185,18 +188,25 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
     let mut moves = Vec::with_capacity(events.len());
     // The old and the new time of the event before.
     let mut previous: Option<(f64, f64)> = None;
+    let mut knots = Vec::new();
     for event in &mut events {
         let old = event.time;
         let new = match previous {
             None => old,
             Some((previous_old, previous_new)) => {
                 let gap = old - previous_old;
-                if gap > options.threshold {
+                let shortened = gap > options.threshold;
+                if shortened {
                     removed += gap - options.max_pause;
                 }
                 // A rounding error must not put an event before the event
                 // that was ahead of it.
-                (old - removed).max(previous_new)
+                let new = (old - removed).max(previous_new);
+                if shortened {
+                    knots.push(Knot::new(previous_old, previous_new));
+                    knots.push(Knot::new(old, new));
+                }
+                new
             }
         };
         event.time = new;
@@ -214,6 +224,7 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
         })
         .collect();
     Span {
+        knots,
         events,
         length,
         marks,
@@ -264,7 +275,8 @@ struct PauseInsertion {
 /// also moves the events after the region and the end of the timeline, which
 /// are before the point. A point past the length by `END_TOLERANCE` or less
 /// is the length, so an event at the end of the region moves. Each mark at or
-/// after the point moves later by the duration too.
+/// after the point moves later by the duration too. The time map jumps over
+/// the pause at the point, so a time at the point plays after the pause.
 fn insert_pause(span: Span, options: &PauseInsertion) -> Result<Span, String> {
     let (at, duration) = (options.at.get(), options.duration.get());
     if at > span.length + END_TOLERANCE {
@@ -276,6 +288,7 @@ fn insert_pause(span: Span, options: &PauseInsertion) -> Result<Span, String> {
     let at = at.min(span.length);
     let later = |time: f64| if time >= at { time + duration } else { time };
     Ok(Span {
+        knots: vec![Knot::new(at, at), Knot::new(at, at + duration)],
         events: span
             .events
             .into_iter()
@@ -324,12 +337,23 @@ fn times_of<'a>(events: &'a [Event], event_type: &'a EventType) -> impl Iterator
 /// The leading cut makes the length shorter by the time of the first input
 /// event. The trailing cut makes the length the time of the last output
 /// event. Each mark moves as an event at its time does.
+///
+/// Each cut is one knot of the time map, in the times before the filter. The
+/// leading cut ends at the first input, which goes to 0. The trailing cut
+/// starts at the last output, or at the first input when the last output
+/// comes before it, and the time after the cut stays at the new length.
 fn trim_silence(span: Span, options: &AutoTrim) -> Span {
     let Span {
         mut events,
         mut length,
         mut marks,
+        knots: _,
     } = span;
+    let mut knots = Vec::new();
+    // The time that the leading cut removes, and the last output before
+    // either cut.
+    let mut removed = 0.0_f64;
+    let last_output_before = times_of(&events, &EventType::Output).max_by(f64::total_cmp);
     if options.leading {
         if let Some(first_input) = times_of(&events, &EventType::Input).min_by(f64::total_cmp) {
             let earlier = |time: f64| (time - first_input).max(0.0);
@@ -340,10 +364,15 @@ fn trim_silence(span: Span, options: &AutoTrim) -> Span {
                 mark.time = earlier(mark.time);
             }
             length = earlier(length);
+            removed = first_input;
+            knots.push(Knot::new(first_input, 0.0));
         }
     }
     if options.trailing {
-        if let Some(last_output) = times_of(&events, &EventType::Output).max_by(f64::total_cmp) {
+        if let (Some(last_output), Some(before)) = (
+            times_of(&events, &EventType::Output).max_by(f64::total_cmp),
+            last_output_before,
+        ) {
             for event in &mut events {
                 event.time = event.time.min(last_output);
             }
@@ -351,9 +380,11 @@ fn trim_silence(span: Span, options: &AutoTrim) -> Span {
                 mark.time = mark.time.min(last_output);
             }
             length = last_output;
+            knots.push(Knot::new(before.max(removed), last_output));
         }
     }
     Span {
+        knots,
         events,
         length,
         marks,

@@ -520,6 +520,7 @@ fn more_ignored_rows_than_the_screen_has_fail_the_render() {
 /// `height` rows.
 fn compress_on(width: u16, height: u16) -> Result<Span, String> {
     let span = Span {
+        knots: Vec::new(),
         events: vec![output(0.0, "a")],
         length: 5.0,
         marks: Vec::new(),
@@ -684,4 +685,126 @@ fn an_earlier_mark_moves_with_the_time_that_it_is_in() {
 #[test]
 fn the_shipped_registry_holds_idle_compression() {
     assert!(filters::registry().contains(&kind()));
+}
+
+// Tests of the time map.
+
+/// The idle compression of the range from 1 s to 15 s of a recording of 21 s.
+/// Its idle periods are from 2 s to 10 s, and from 11 s to the end of the
+/// range at 15 s.
+fn compressed_range(settings: IdleCompression) -> Rendered {
+    let events = vec![
+        output(0.0, "a"),
+        output(2.0, "b"),
+        output(10.0, "c"),
+        output(11.0, "d"),
+        output(20.0, "e"),
+    ];
+    let region = FilterRegion::Range {
+        start: Seconds::new(1.0).unwrap(),
+        end: Seconds::new(15.0).unwrap(),
+    };
+    filters::registry()
+        .render_with_marks(&project_of(events, 21.0, vec![applied(region, settings)]))
+        .unwrap()
+}
+
+#[test]
+fn the_time_map_shrinks_a_time_inside_an_idle_period_in_proportion() {
+    let rendered = compressed_range(settings());
+    let map = &rendered.time_map;
+
+    assert_eq!(
+        times(&rendered.recording.events),
+        vec![0.0, 2.0, 3.0, 4.0, 10.0]
+    );
+    map.assert_to_rendered(&[
+        // Before the range, and before its first idle period.
+        (0.5, 0.5),
+        (2.0, 2.0),
+        // The period of 8 s from 2 s becomes 1 s.
+        (6.0, 2.5),
+        (10.0, 3.0),
+        (11.0, 4.0),
+        // The period of 4 s from 11 s to the end of the range becomes 1 s.
+        (13.0, 4.5),
+        (15.0, 5.0),
+        // After the range, 10 s earlier.
+        (20.0, 10.0),
+    ]);
+    map.assert_to_project(&[(2.5, 6.0), (4.5, 13.0), (10.0, 20.0)]);
+}
+
+#[test]
+fn the_time_map_maps_a_time_inside_a_removed_idle_period_to_the_start_of_the_cut() {
+    let rendered = compressed_range(IdleCompression::new(3.0, 0.0).unwrap());
+    let map = &rendered.time_map;
+
+    // The two periods of 8 s and 4 s go away, so `e` moves 12 s earlier.
+    assert_eq!(
+        times(&rendered.recording.events),
+        vec![0.0, 2.0, 2.0, 3.0, 8.0]
+    );
+    map.assert_to_rendered(&[
+        (0.5, 0.5),
+        (2.0, 2.0),
+        (6.0, 2.0),
+        (10.0, 2.0),
+        (11.0, 3.0),
+        (13.0, 3.0),
+        (20.0, 8.0),
+    ]);
+    // The time of a cut gives back the start of the removed period.
+    map.assert_to_project(&[(2.0, 2.0), (3.0, 11.0), (8.0, 20.0)]);
+}
+
+#[test]
+fn a_speed_change_and_then_an_idle_compression_compose_into_one_time_map() {
+    // The speed of 2 on the range from 0 s to 12 s puts `c` at 4.5 s, `d` at
+    // 5 s, `e` at 12 s, and `f` at 24 s. The compression then shrinks the
+    // gaps of 4 s, 7 s, and 12 s to 1 s each.
+    let events = vec![
+        output(0.0, "a"),
+        output(1.0, "b"),
+        output(9.0, "c"),
+        output(10.0, "d"),
+        output(18.0, "e"),
+        output(30.0, "f"),
+    ];
+    let source: Vec<(String, f64)> = events.iter().map(|e| (e.data.clone(), e.time)).collect();
+    let speed = crate::filters::time_dilation::applied(
+        FilterRegion::Range {
+            start: Seconds::ZERO,
+            end: Seconds::new(12.0).unwrap(),
+        },
+        crate::filters::time_dilation::Speed::new(2.0).unwrap(),
+    );
+    let idle = applied(FilterRegion::All, settings());
+
+    let rendered = filters::registry()
+        .render_with_marks(&project_of(events, 31.0, vec![speed, idle]))
+        .unwrap();
+    let map = &rendered.time_map;
+
+    assert_eq!(
+        times(&rendered.recording.events),
+        vec![0.0, 0.5, 1.5, 2.0, 3.0, 4.0]
+    );
+    // Each event goes where the map puts its time in the project, and each
+    // time comes back.
+    for (data, time) in source {
+        let event = rendered
+            .recording
+            .events
+            .iter()
+            .find(|e| e.data == data)
+            .unwrap();
+        map.assert_to_rendered(&[(time, event.time)]);
+        map.assert_to_project(&[(event.time, time)]);
+    }
+    // 5 s is 2.5 s after the speed change, halfway through the gap from `b`
+    // to `c`. 14 s is 8 s after it, 3 s into the gap of 7 s from `d` to `e`.
+    map.assert_to_rendered(&[(5.0, 1.0), (14.0, 2.0 + 3.0 / 7.0)]);
+    map.assert_to_project(&[(1.0, 5.0), (2.0 + 3.0 / 7.0, 14.0)]);
+    map.assert_to_rendered(&[(31.0, rendered.recording.duration)]);
 }
