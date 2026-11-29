@@ -409,6 +409,21 @@ fn a_paragraph_in_the_tools_section_is_refused() {
     );
 }
 
+/// A thematic break comes from the parser as its own event, not as the start of
+/// a block, so it needs a fixture of its own.
+#[test]
+fn a_thematic_break_in_the_tools_section_is_refused() {
+    let rule = section(&[AA_ENTRY, BB_ENTRY, "", "---"]);
+
+    assert_eq!(
+        violations(&rule),
+        [Violation::StrayBlock {
+            line: line(3),
+            block: Block::ThematicBreak,
+        }]
+    );
+}
+
 /// A new bullet character starts a second list. Its items are not entries, so
 /// `bb` has no entry.
 #[test]
