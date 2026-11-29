@@ -746,3 +746,157 @@ fn a_project_with_the_cursor_filter_renders_through_the_app_registry() {
 fn the_app_registry_holds_the_color_scheme_filter() {
     assert!(registry().contains(&color_scheme::kind()));
 }
+
+// Tests of the time map.
+
+/// The render of `project(events, duration, vec![filter])`, with its time map.
+fn rendered(events: Vec<Event>, duration: f64, filter: AppliedFilter) -> crate::pipeline::Rendered {
+    registry()
+        .render_with_marks(&project(events, duration, vec![filter]))
+        .unwrap()
+}
+
+/// Assert that the map of `rendered` puts the time of each event of `events`
+/// at the time of the rendered event with the same data.
+fn assert_each_event_follows_the_map(rendered: &crate::pipeline::Rendered, events: &[Event]) {
+    for source in events {
+        let event = rendered
+            .recording
+            .events
+            .iter()
+            .find(|e| e.data == source.data)
+            .unwrap();
+        rendered
+            .time_map
+            .assert_to_rendered(&[(source.time, event.time)]);
+    }
+}
+
+#[test]
+fn the_time_map_of_pause_removal_shrinks_a_shortened_gap_in_proportion() {
+    // On the range from 3 s to 13 s, the gap from 5 s to 9 s becomes 1 s.
+    let events = outputs(&[0.0, 4.0, 5.0, 9.0, 10.0, 20.0]);
+
+    let rendered = rendered(
+        events.clone(),
+        21.0,
+        range(PAUSE_REMOVAL, 3.0, 13.0, removal(2.0, 1.0)),
+    );
+    let map = &rendered.time_map;
+
+    assert_eq!(
+        times(&rendered.recording.events),
+        vec![0.0, 4.0, 5.0, 6.0, 7.0, 17.0]
+    );
+    map.assert_to_rendered(&[
+        // Before the range, and in a gap that stays.
+        (1.0, 1.0),
+        (4.5, 4.5),
+        // In the shortened gap, a quarter of the time.
+        (7.0, 5.5),
+        (9.0, 6.0),
+        // After the last event of the range, and after the range.
+        (12.0, 9.0),
+        (20.0, 17.0),
+    ]);
+    assert_each_event_follows_the_map(&rendered, &events);
+    map.assert_to_project(&[(4.5, 4.5), (5.5, 7.0), (9.0, 12.0), (17.0, 20.0)]);
+}
+
+#[test]
+fn the_time_map_of_pause_insertion_jumps_over_the_pause() {
+    // On the range from 2 s to 8 s, a pause of 2 s goes in at 3 s of the
+    // range: at 5 s of the timeline.
+    let events = outputs(&[0.0, 4.0, 6.0, 9.0]);
+
+    let rendered = rendered(
+        events.clone(),
+        10.0,
+        range(PAUSE_INSERTION, 2.0, 8.0, insertion(3.0, 2.0)),
+    );
+    let map = &rendered.time_map;
+
+    assert_eq!(times(&rendered.recording.events), vec![0.0, 4.0, 8.0, 11.0]);
+    map.assert_to_rendered(&[
+        (1.0, 1.0),
+        (4.0, 4.0),
+        (4.5, 4.5),
+        // A time at the point plays after the pause.
+        (5.0, 7.0),
+        (6.0, 8.0),
+        (9.0, 11.0),
+    ]);
+    assert_each_event_follows_the_map(&rendered, &events);
+    // A time inside the pause gives back the point of the pause.
+    map.assert_to_project(&[
+        (4.5, 4.5),
+        (5.0, 5.0),
+        (6.0, 5.0),
+        (7.0, 5.0),
+        (8.0, 6.0),
+        (11.0, 9.0),
+    ]);
+}
+
+#[test]
+fn the_time_map_of_auto_trim_cuts_the_silence_at_both_ends_of_the_region() {
+    // On the range from 2 s to 12 s, the first input is at 5 s and the last
+    // output is at 9 s.
+    let events = vec![
+        output(0.0),
+        output(3.0),
+        input(5.0),
+        output(6.0),
+        input(8.0),
+        output(9.0),
+        output(14.0),
+    ];
+
+    let rendered = rendered(
+        events.clone(),
+        15.0,
+        range(AUTO_TRIM, 2.0, 12.0, trim(true, true)),
+    );
+    let map = &rendered.time_map;
+
+    assert_eq!(
+        times(&rendered.recording.events),
+        vec![0.0, 2.0, 2.0, 3.0, 5.0, 6.0, 8.0]
+    );
+    map.assert_to_rendered(&[
+        (1.0, 1.0),
+        // The leading silence of the range is a cut at its start.
+        (2.5, 2.0),
+        (4.0, 2.0),
+        (5.0, 2.0),
+        (6.0, 3.0),
+        (9.0, 6.0),
+        // The trailing silence is a cut at the last output.
+        (10.5, 6.0),
+        (12.0, 6.0),
+        (14.0, 8.0),
+    ]);
+    assert_each_event_follows_the_map(&rendered, &events);
+    map.assert_to_project(&[(2.0, 2.0), (3.0, 6.0), (6.0, 9.0), (8.0, 14.0)]);
+}
+
+#[test]
+fn the_time_map_of_auto_trim_with_one_end_cuts_only_that_end() {
+    let events = vec![output(3.0), input(5.0), output(6.0), output(14.0)];
+
+    let leading = rendered(
+        events.clone(),
+        15.0,
+        range(AUTO_TRIM, 2.0, 12.0, trim(true, false)),
+    );
+    let trailing = rendered(events, 15.0, range(AUTO_TRIM, 2.0, 12.0, trim(false, true)));
+
+    // The leading cut is the 3 s from 2 s to the input at 5 s.
+    leading
+        .time_map
+        .assert_to_rendered(&[(4.0, 2.0), (6.0, 3.0), (11.0, 8.0), (14.0, 11.0)]);
+    // The trailing cut is the 6 s from the output at 6 s to the end at 12 s.
+    trailing
+        .time_map
+        .assert_to_rendered(&[(4.0, 4.0), (6.0, 6.0), (9.0, 6.0), (14.0, 8.0)]);
+}
