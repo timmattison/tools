@@ -12,7 +12,7 @@ use dioxus::html::geometry::PixelsSize;
 use dioxus::html::point_interaction::SerializedPointInteraction;
 use dioxus::html::{
     Code, Key, Location, Modifiers, PlatformEventData, SerializedKeyboardData, SerializedMouseData,
-    SerializedPointerData, SerializedResizeData, SerializedWheelData,
+    SerializedResizeData, SerializedWheelData,
 };
 use dioxus_core::{ElementId, Mutation};
 
@@ -308,30 +308,7 @@ impl Page {
         buttons: u16,
         button: i16,
     ) -> dioxus::prelude::Event<dyn Any> {
-        let point = SerializedPointInteraction {
-            client_x,
-            buttons,
-            button,
-            ..SerializedPointInteraction::default()
-        };
-        let mut fields = serde_json::to_value(point).expect("a point as JSON");
-        let pointer = serde_json::json!({
-            "pointer_id": 1,
-            "width": 1.0,
-            "height": 1.0,
-            "pressure": 0.5,
-            "tangential_pressure": 0.0,
-            "tilt_x": 0,
-            "tilt_y": 0,
-            "twist": 0,
-            "pointer_type": "mouse",
-            "is_primary": true,
-        });
-        if let (Some(fields), Some(pointer)) = (fields.as_object_mut(), pointer.as_object()) {
-            fields.extend(pointer.clone());
-        }
-        let data: SerializedPointerData =
-            serde_json::from_value(fields).expect("pointer data from JSON");
+        let data = crate::ui::tests::pointer_data(client_x, buttons, button);
         self.send(name, Box::new(data), id)
     }
 

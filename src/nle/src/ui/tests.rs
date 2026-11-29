@@ -757,6 +757,25 @@ impl Window {
         !event.default_action_enabled()
     }
 
+    /// Presses and releases the primary button at `client_x` on the timeline,
+    /// as a click on the ruler or on an empty area of a track, and renders.
+    fn click_timeline_at(&mut self, client_x: f64) {
+        let view = self.timeline_view();
+        for (name, buttons) in [("pointerdown", 1), ("pointerup", 0)] {
+            let data = Rc::new(PlatformEventData::new(Box::new(pointer_data(
+                client_x, buttons, 0,
+            ))));
+            let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
+            self.dom.runtime().handle_event(name, event, view);
+            self.render();
+        }
+    }
+
+    /// The style of the content of the first track: its scroll.
+    fn content_style(&self) -> String {
+        text_between(&self.html(), "class=\"timeline-content\" style=\"", "\"")
+    }
+
     /// The area of the ruler and the tracks of the timeline: the one element
     /// with a wheel listener.
     fn timeline_view(&self) -> ElementId {
@@ -5380,6 +5399,39 @@ fn the_tooltip_of_each_button_names_its_keys() {
     }
 }
 
+/// The data of a pointer event of a mouse at `client_x`, with `buttons` held
+/// and `button` as the button that changed. Dioxus gives the serialized form
+/// no constructor, so the data comes from its JSON form.
+pub(super) fn pointer_data(
+    client_x: f64,
+    buttons: u16,
+    button: i16,
+) -> dioxus::html::SerializedPointerData {
+    let point = dioxus::html::point_interaction::SerializedPointInteraction {
+        client_x,
+        buttons,
+        button,
+        ..Default::default()
+    };
+    let mut fields = serde_json::to_value(point).expect("a point as JSON");
+    let pointer = serde_json::json!({
+        "pointer_id": 1,
+        "width": 1.0,
+        "height": 1.0,
+        "pressure": 0.5,
+        "tangential_pressure": 0.0,
+        "tilt_x": 0,
+        "tilt_y": 0,
+        "twist": 0,
+        "pointer_type": "mouse",
+        "is_primary": true,
+    });
+    if let (Some(fields), Some(pointer)) = (fields.as_object_mut(), pointer.as_object()) {
+        fields.extend(pointer.clone());
+    }
+    serde_json::from_value(fields).expect("pointer data from JSON")
+}
+
 /// The keys of playback that a test presses: each key that types a text, and
 /// each arrow key.
 fn play_keys() -> Vec<Key> {
@@ -5416,4 +5468,25 @@ async fn the_play_keys_do_nothing_while_a_text_field_has_the_focus() {
             assert_eq!(window.readout(), READOUT_AT_ZERO, "{key:?} in {field:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn during_playback_the_timeline_scrolls_to_keep_the_playhead_in_view() {
+    let mut window = open_recording().await;
+    let view = window.timeline_view();
+    // The largest zoom shows 1.2 s in the window of 1,200 px.
+    for _ in 0..30 {
+        window.press_named(view, Key::Character("+".to_owned()));
+    }
+    // The playhead starts 10 px before the right edge of the window.
+    window.click_timeline_at(1190.0);
+    let before = window.content_style();
+
+    window.click(window.play_button());
+    window.settle().await;
+
+    let after = window.content_style();
+    assert_ne!(after, before);
+    let page = window.html();
+    assert!(page.contains("class=\"timeline-playhead\""), "{page}");
 }
