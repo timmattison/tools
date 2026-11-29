@@ -416,7 +416,56 @@ impl Edit {
 ///
 /// The rules are in the doc comment of `Edit::SplitClip`.
 fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
-    let _ = (project, at);
+    let targets: Vec<ClipId> = project
+        .clips_under(at.get())
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    if targets.is_empty() {
+        return Err(NleError::EditError(format!(
+            "no clip is under {} s",
+            at.get()
+        )));
+    }
+    let no_free_id = || NleError::EditError("no clip id is free".to_string());
+    // `next_clip_id` saturates, so the first id can be in use.
+    let mut next = project.next_clip_id();
+    if project.clips.iter().any(|clip| clip.id == next) {
+        return Err(no_free_id());
+    }
+    for (index, id) in targets.into_iter().enumerate() {
+        if index > 0 {
+            next = ClipId(next.0.checked_add(1).ok_or_else(no_free_id)?);
+        }
+        let position = clip_position(project, id)?;
+        let first = project
+            .clips
+            .get_mut(position)
+            .ok_or_else(|| missing_clip(id))?;
+        // The clamp holds the rounding of the arithmetic.
+        let cut = (first.in_point.get() + (at.get() - first.timeline_offset.get()))
+            .max(first.in_point.get())
+            .min(first.out_point.get());
+        let cut = Seconds::new(cut)?;
+        // The end of the first clip on the timeline, as `clips_under` finds it.
+        let second_start =
+            Seconds::new(first.timeline_offset.get() + (cut.get() - first.in_point.get()))?;
+        let second = Clip {
+            id: next,
+            source: Arc::clone(&first.source),
+            in_point: cut,
+            out_point: first.out_point,
+            timeline_offset: second_start,
+            transition: Transition::Cut,
+        };
+        first.out_point = cut;
+        project.clips.insert(position + 1, second);
+        for track in &mut project.timeline {
+            if let Some(place) = track.clips.iter().position(|clip| *clip == id) {
+                track.clips.insert(place + 1, next);
+            }
+        }
+    }
     Ok(())
 }
 
