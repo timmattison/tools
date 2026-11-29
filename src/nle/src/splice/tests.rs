@@ -547,6 +547,24 @@ fn a_move_of_the_second_piece_ends_the_join_and_gives_it_a_hard_cut() {
 }
 
 #[test]
+fn a_move_of_the_second_piece_by_1_ms_ends_the_join() {
+    let source = four_events();
+    // A drag moves a clip on a grid of 1 ms, so 1 ms is the smallest move.
+    for offset in [3.999, 4.001] {
+        let project = project_of(vec![
+            piece(1, &source, 0.0, 4.0, 0.0),
+            piece(2, &source, 4.0, 8.0, offset),
+        ]);
+
+        assert_eq!(
+            count_cuts(&spliced_events(&project)),
+            1,
+            "a start at {offset} s"
+        );
+    }
+}
+
+#[test]
 fn a_trim_of_the_start_of_the_second_piece_ends_the_join() {
     let source = four_events();
     let project = project_of(vec![

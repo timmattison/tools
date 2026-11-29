@@ -108,10 +108,22 @@ fn join_track<'a>(project: &'a EditProject, track: &TimelineTrack) -> Vec<Joined
         .collect()
 }
 
-/// True when `clip` continues `earlier` by rule 13 of `splice`. The compare of
-/// the times is exact, because `Edit::SplitClip` makes the two times from the
-/// same numbers. Both clips need a length, and `clip` must start after
-/// `earlier`, so no chain is a cycle.
+/// The largest distance, in seconds, between the end of a clip on the timeline
+/// and the start of a clip that continues it (rule 13 of `splice`).
+///
+/// `Edit::SplitClip` gives each piece its start as a sum of doubles. A second
+/// cut inside the earlier piece makes a middle piece whose end is a different
+/// sum, so that end and the start of the later piece can differ by a few units
+/// in the last place: 2.9749999999999996 and 2.975. A microsecond is much
+/// larger than that rounding, and much smaller than a step that a person can
+/// see.
+const JOIN_TOLERANCE: f64 = 1e-6;
+
+/// True when `clip` continues `earlier` by rule 13 of `splice`. The in point of
+/// `clip` is exactly the out point of `earlier`, because `Edit::SplitClip`
+/// gives both pieces the same source time. The start of `clip` and the end of
+/// `earlier` differ by `JOIN_TOLERANCE` at most. Both clips need a length, and
+/// `clip` must start after `earlier`, so no chain is a cycle.
 fn continues_clip(earlier: &Clip, clip: &Clip) -> bool {
     Arc::ptr_eq(&earlier.source, &clip.source)
         && has_length(earlier)
@@ -119,7 +131,7 @@ fn continues_clip(earlier: &Clip, clip: &Clip) -> bool {
         && clip.transition.is_cut()
         && clip.in_point.get() == earlier.out_point.get()
         && clip.timeline_offset.get() > earlier.timeline_offset.get()
-        && clip.timeline_offset.get() == end_on_timeline(earlier)
+        && (clip.timeline_offset.get() - end_on_timeline(earlier)).abs() <= JOIN_TOLERANCE
 }
 
 /// The end of the whole `clip` on the timeline: `timeline_offset + out_point -
@@ -239,8 +251,9 @@ pub(crate) struct Spliced<'a> {
 ///     the same source (the same `Arc`), the in point of the clip is the out
 ///     point of the earlier clip, the clip starts on the timeline where the
 ///     earlier clip ends (`timeline_offset + out_point - in_point`), and the
-///     clip has a hard cut as its transition. The compare of the times is
-///     exact. Each of the two clips has a length, and the clip starts after
+///     clip has a hard cut as its transition. The start and the end can
+///     differ by 1 µs at most (`JOIN_TOLERANCE`), because the sums of a cut
+///     round. Each of the two clips has a length, and the clip starts after
 ///     the earlier clip. The splice joins each chain of such clips into one
 ///     clip before the other rules: the first clip of the chain, with the out
 ///     point of the last clip. Thus `Edit::SplitClip` changes no part of the
