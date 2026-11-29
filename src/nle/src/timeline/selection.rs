@@ -8,7 +8,7 @@
 //! (`RegionDrag`). A later issue reads the region as a start and an end in
 //! seconds.
 
-use super::Frame;
+use super::{Frame, DRAG_THRESHOLD};
 use crate::types::Seconds;
 
 /// A region of the timeline that a person selected: a start and an end in
@@ -73,6 +73,12 @@ impl Selection {
     }
 }
 
+/// The time that a place seeks on `frame`, for a project of `duration`
+/// seconds. A place that is not finite seeks time zero.
+fn seek_seconds(x: f64, frame: Frame, duration: f64) -> Seconds {
+    Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO)
+}
+
 /// A press of the pointer on an empty area of a track, and the region that
 /// its drag selects. The press is a click until the pointer moves
 /// `DRAG_THRESHOLD` pixels or more to the side. A click selects nothing. After
@@ -100,18 +106,12 @@ impl RegionDrag {
     /// `frame.seek_time(x, duration)`.
     #[must_use]
     pub fn press(x: f64, frame: Frame, duration: f64, before: Option<Selection>) -> Self {
-        let _ = (frame, duration);
         Self {
             press_x: x,
-            anchor: Seconds::ZERO,
-            before: None,
+            anchor: seek_seconds(x, frame, duration),
+            before,
             region: None,
         }
-        .with_before(before)
-    }
-
-    fn with_before(self, _before: Option<Selection>) -> Self {
-        self
     }
 
     /// The time that the press seeks, and one end of the region of the drag.
@@ -134,8 +134,16 @@ impl RegionDrag {
     /// not finite seeks time zero.
     #[must_use]
     pub fn follow(self, x: f64, frame: Frame, duration: f64) -> Self {
-        let _ = (x, frame, duration);
-        self
+        // A distance that is not a number is no move.
+        let started = self.region.is_some() || (x - self.press_x).abs() >= DRAG_THRESHOLD;
+        if !started {
+            return self;
+        }
+        let region = Selection::between(self.anchor, seek_seconds(x, frame, duration));
+        Self {
+            region: Some(region),
+            ..self
+        }
     }
 
     /// The region that the drag selects, or `None` while the press is a
