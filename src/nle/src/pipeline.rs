@@ -800,10 +800,10 @@ impl FilterRegistry {
     /// and a screen filter move none. The time map of `timeline` takes the map
     /// of the step after it: the knots of a span filter, the pairs of a cut,
     /// or the knots of the rule of `move_chapter` for an event filter. An
-    /// in-place filter and a screen filter change no time. The events draw on a terminal of the size
-    /// of `timeline`, and only a screen filter changes it. When that size is
-    /// `None`, a span filter and a cut filter get the size of a VT100 and a
-    /// screen filter fails. `rewritten` holds the parts of the timeline that
+    /// in-place filter and a screen filter change no time. The events draw on
+    /// a terminal of the size of `timeline`, and only a screen filter changes
+    /// it. When that size is `None`, a span filter and a cut filter get the
+    /// size of a VT100 and a screen filter fails. `rewritten` holds the parts of the timeline that
     /// the screen filters of earlier steps rewrote. A screen filter adds its
     /// part, and a step that changes times moves each part to the new times of
     /// its own events, or over its whole answer when the step does not pair its
@@ -1117,9 +1117,14 @@ impl FilterRegistry {
             for chapter in &mut chapters {
                 *chapter = move_chapter(*chapter, &step);
             }
-            let knots = span_knots.map_or_else(|| step.knots(), |map| map.knots().to_vec());
-            let length = view_length;
-            time_map = time_map.then(&TimeMap::of_step(start, length, length + shift, &knots));
+            // A span step and a cut step know their answered length. An event
+            // step moves the end of its region by the shift.
+            let answered_length = span_end.map_or(view_length + shift, |(_, answered)| answered);
+            let step_map = match &span_knots {
+                Some(map) => TimeMap::of_step(start, view_length, answered_length, map.knots()),
+                None => TimeMap::of_step(start, view_length, answered_length, &step.knots()),
+            };
+            time_map = time_map.then(&step_map);
             if cut_form {
                 for mark in &mut answer_marks {
                     mark.time = move_chapter(mark.time, &step);
