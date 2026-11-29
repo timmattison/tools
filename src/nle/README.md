@@ -252,11 +252,11 @@ The editing engine of the crate has six parts:
   the size that `FilterRegistry::run_on` gets, or 80 by 24 in
   `FilterRegistry::run`. A span filter can also mark places on the timeline.
   It gets the marks inside its region and answers the marks of its result,
-  and `render_with_marks` gives the marks with the recording. A span filter that changes time also answers
-  the knots of its time map: each knot is a time of its region before the
-  filter and the time that the filter moves it to. A cut filter
-  (`register_cut`) gets the events of its region and the same events and size
-  as a span filter. It marks each event to keep or to remove. The pipeline
+  and `render_with_marks` gives the marks with the recording. A span filter
+  that changes time also answers the knots of its time map: each knot is a
+  time of its region before the filter and the time that the filter moves it
+  to. A cut filter (`register_cut`) gets the events of its region and the same
+  events and size as a span filter. It marks each event to keep or to remove. The pipeline
   removes the marked events and their time, and the later events move earlier
   by that time. The pipeline moves the marks of the earlier filters inside the
   region as it moves a chapter. A screen filter (`register_screen`) gets the
@@ -376,9 +376,10 @@ pause between two commands stays. An output keeps its delay after the key
 before it, so the echo of a key follows the key. When the gap to the next key
 becomes shorter, the delay becomes shorter by the same ratio. An output at the
 time of the next key plays with that key. A mark of an earlier filter, for
-example the start of an idle period, moves as an output does. The option `jitter` (0 when missing, and below 1) changes each interval
-by up to that fraction, so the typing does not look mechanical. Each render
-gives the same times. The window cannot add the filter to a project yet.
+example the start of an idle period, moves as an output does. The option
+`jitter` (0 when missing, and below 1) changes each interval by up to that
+fraction, so the typing does not look mechanical. Each render gives the same
+times. The window cannot add the filter to a project yet.
 
 The keystroke HUD filter (`keystroke-hud`) shows the keys of the presenter
 in a box with rounded corners, as a screencast tool does. It reads the input
