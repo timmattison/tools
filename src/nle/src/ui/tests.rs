@@ -3891,6 +3891,36 @@ async fn a_new_recording_opens_with_the_whole_timeline() {
     assert_eq!(window.clip_style(), whole);
 }
 
+/// The key `i` of the selection, with no modifier.
+const SELECT_FROM_KEY: Press = Press {
+    text: "i",
+    code: Code::KeyI,
+    modifiers: Modifiers::empty(),
+};
+
+#[tokio::test]
+async fn a_new_recording_opens_with_no_selection() {
+    let fakes = Fakes::new()
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())))
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())));
+    let mut window = Window::open(&fakes);
+    window.click(window.open_button());
+    window.settle().await;
+    window.note_open_buttons();
+    assert!(!window.html().contains(SELECTION_CLASS));
+    window.press(window.timeline_view(), &SELECT_FROM_KEY);
+    assert!(window.html().contains(SELECTION_CLASS), "{}", window.html());
+
+    window.click(window.open_button());
+    window.settle().await;
+    assert!(!window.html().contains(SELECTION_CLASS));
+}
+
+/// The class of the band of the selection.
+const SELECTION_CLASS: &str = "class=\"timeline-selection\"";
+
 #[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
     let mut window = open_recording().await;
