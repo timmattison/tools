@@ -893,7 +893,7 @@ fn the_time_map_moves_a_time_before_inside_and_after_the_range() {
 
     // Before the range, inside it before the cut, inside the removed stretch,
     // at the kept `e`, and after the range.
-    for (project, expected) in [
+    map.assert_to_rendered(&[
         (0.5, 0.5),
         (1.25, 1.25),
         (1.75, 1.5),
@@ -901,16 +901,9 @@ fn the_time_map_moves_a_time_before_inside_and_after_the_range() {
         (2.5, 1.5),
         (2.75, 1.75),
         (4.0, 3.0),
-    ] {
-        let got = map.project_to_rendered(project);
-        assert!(
-            (got - expected).abs() < 1e-9,
-            "project_to_rendered({project}): expected {expected}, got {got}"
-        );
-    }
+    ]);
     // The time of the cut gives back the start of the removed stretch.
-    assert!((map.rendered_to_project(1.5) - 1.5).abs() < 1e-9);
-    assert!((map.rendered_to_project(3.0) - 4.0).abs() < 1e-9);
+    map.assert_to_project(&[(1.5, 1.5), (1.75, 2.75), (3.0, 4.0)]);
     let enter = rendered.recording.events.last().unwrap();
-    assert!((map.project_to_rendered(4.0) - enter.time).abs() < 1e-9);
+    map.assert_to_rendered(&[(4.0, enter.time)]);
 }

@@ -2,11 +2,6 @@
 
 use super::*;
 
-/// The largest difference that two times can have and still be the same time.
-/// It is far below a microsecond, and far above the rounding of an `f64` time
-/// of a recording.
-const CLOSE: f64 = 1e-9;
-
 fn map(knots: &[(f64, f64)]) -> TimeMap {
     TimeMap::from_knots(
         knots
@@ -19,31 +14,9 @@ fn map(knots: &[(f64, f64)]) -> TimeMap {
 
 fn assert_near(actual: f64, expected: f64, what: &str) {
     assert!(
-        (actual - expected).abs() <= CLOSE,
+        (actual - expected).abs() <= SAME_TIME,
         "{what}: expected {expected}, got {actual}"
     );
-}
-
-/// Assert each pair: `map.project_to_rendered(before)` is `after`.
-fn assert_forward(map: &TimeMap, pairs: &[(f64, f64)]) {
-    for &(before, after) in pairs {
-        assert_near(
-            map.project_to_rendered(before),
-            after,
-            &format!("project_to_rendered({before})"),
-        );
-    }
-}
-
-/// Assert each pair: `map.rendered_to_project(after)` is `before`.
-fn assert_backward(map: &TimeMap, pairs: &[(f64, f64)]) {
-    for &(after, before) in pairs {
-        assert_near(
-            map.rendered_to_project(after),
-            before,
-            &format!("rendered_to_project({after})"),
-        );
-    }
 }
 
 // The rules of one map.
@@ -62,16 +35,16 @@ fn a_map_with_no_knot_gives_each_time_as_it_gets_it() {
 fn a_time_between_two_knots_moves_linearly() {
     let half = map(&[(0.0, 0.0), (10.0, 5.0)]);
 
-    assert_forward(&half, &[(4.0, 2.0), (10.0, 5.0), (2.5, 1.25)]);
-    assert_backward(&half, &[(2.0, 4.0), (5.0, 10.0), (1.25, 2.5)]);
+    half.assert_to_rendered(&[(4.0, 2.0), (10.0, 5.0), (2.5, 1.25)]);
+    half.assert_to_project(&[(2.0, 4.0), (5.0, 10.0), (1.25, 2.5)]);
 }
 
 #[test]
 fn a_time_outside_the_knots_keeps_its_distance_from_the_nearest_knot() {
     let squeeze = map(&[(2.0, 2.0), (4.0, 3.0)]);
 
-    assert_forward(&squeeze, &[(1.0, 1.0), (6.0, 5.0), (3.0, 2.5)]);
-    assert_backward(&squeeze, &[(1.0, 1.0), (5.0, 6.0), (2.5, 3.0)]);
+    squeeze.assert_to_rendered(&[(1.0, 1.0), (6.0, 5.0), (3.0, 2.5)]);
+    squeeze.assert_to_project(&[(1.0, 1.0), (5.0, 6.0), (2.5, 3.0)]);
 }
 
 #[test]
@@ -89,25 +62,22 @@ fn a_time_inside_a_cut_maps_to_the_start_of_the_cut() {
     // The stretch from 2 s to 5 s is removed: each time in it goes to 2 s.
     let cut = map(&[(0.0, 0.0), (2.0, 2.0), (5.0, 2.0)]);
 
-    assert_forward(
-        &cut,
-        &[(1.0, 1.0), (2.0, 2.0), (3.0, 2.0), (5.0, 2.0), (6.0, 3.0)],
-    );
+    cut.assert_to_rendered(&[(1.0, 1.0), (2.0, 2.0), (3.0, 2.0), (5.0, 2.0), (6.0, 3.0)]);
 }
 
 #[test]
 fn the_time_of_a_cut_maps_back_to_the_start_of_the_removed_stretch() {
     let cut = map(&[(0.0, 0.0), (2.0, 2.0), (5.0, 2.0)]);
 
-    assert_backward(&cut, &[(1.0, 1.0), (2.0, 2.0), (3.0, 6.0)]);
+    cut.assert_to_project(&[(1.0, 1.0), (2.0, 2.0), (3.0, 6.0)]);
 }
 
 #[test]
 fn a_cut_at_the_first_knot_maps_back_to_the_start_of_the_removed_stretch() {
     let cut = map(&[(0.0, 0.0), (4.0, 0.0)]);
 
-    assert_backward(&cut, &[(0.0, 0.0), (1.0, 5.0)]);
-    assert_forward(&cut, &[(0.0, 0.0), (2.0, 0.0), (5.0, 1.0)]);
+    cut.assert_to_project(&[(0.0, 0.0), (1.0, 5.0)]);
+    cut.assert_to_rendered(&[(0.0, 0.0), (2.0, 0.0), (5.0, 1.0)]);
 }
 
 #[test]
@@ -115,17 +85,14 @@ fn a_time_at_a_jump_goes_after_the_inserted_stretch() {
     // A pause of 3 s at 2 s: a time at 2 s plays after the pause.
     let jump = map(&[(0.0, 0.0), (2.0, 2.0), (2.0, 5.0)]);
 
-    assert_forward(&jump, &[(1.5, 1.5), (2.0, 5.0), (3.0, 6.0)]);
+    jump.assert_to_rendered(&[(1.5, 1.5), (2.0, 5.0), (3.0, 6.0)]);
 }
 
 #[test]
 fn a_time_inside_an_inserted_stretch_maps_back_to_the_time_of_the_jump() {
     let jump = map(&[(0.0, 0.0), (2.0, 2.0), (2.0, 5.0)]);
 
-    assert_backward(
-        &jump,
-        &[(1.5, 1.5), (2.0, 2.0), (3.5, 2.0), (5.0, 2.0), (6.0, 3.0)],
-    );
+    jump.assert_to_project(&[(1.5, 1.5), (2.0, 2.0), (3.5, 2.0), (5.0, 2.0), (6.0, 3.0)]);
 }
 
 #[test]
@@ -198,7 +165,7 @@ fn then_with_the_identity_gives_the_same_times() {
         speeds.then(&TimeMap::identity()),
         TimeMap::identity().then(&speeds),
     ] {
-        assert_forward(&composed, &[(1.0, 0.5), (4.0, 3.0), (8.0, 7.0)]);
+        composed.assert_to_rendered(&[(1.0, 0.5), (4.0, 3.0), (8.0, 7.0)]);
     }
 }
 
@@ -210,11 +177,8 @@ fn then_applies_the_first_map_and_then_the_second() {
 
     let composed = half.then(&cut);
 
-    assert_forward(
-        &composed,
-        &[(1.0, 0.5), (2.0, 1.0), (4.0, 1.0), (6.0, 1.0), (8.0, 2.0)],
-    );
-    assert_backward(&composed, &[(0.5, 1.0), (1.0, 2.0), (2.0, 8.0)]);
+    composed.assert_to_rendered(&[(1.0, 0.5), (2.0, 1.0), (4.0, 1.0), (6.0, 1.0), (8.0, 2.0)]);
+    composed.assert_to_project(&[(0.5, 1.0), (1.0, 2.0), (2.0, 8.0)]);
 }
 
 #[test]
@@ -226,11 +190,8 @@ fn then_keeps_a_jump_of_the_second_map_inside_a_cut_of_the_first() {
 
     let composed = cut.then(&pause);
 
-    assert_forward(
-        &composed,
-        &[(1.5, 1.5), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 8.0)],
-    );
-    assert_backward(&composed, &[(1.5, 1.5), (4.0, 2.0), (7.0, 2.0), (8.0, 5.0)]);
+    composed.assert_to_rendered(&[(1.5, 1.5), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 8.0)]);
+    composed.assert_to_project(&[(1.5, 1.5), (4.0, 2.0), (7.0, 2.0), (8.0, 5.0)]);
 }
 
 #[test]
@@ -241,8 +202,8 @@ fn then_keeps_a_knot_of_the_second_map_inside_a_jump_of_the_first() {
 
     let composed = pause.then(&double);
 
-    assert_forward(&composed, &[(0.5, 0.5), (1.0, 3.5), (3.0, 4.5), (6.0, 6.0)]);
-    assert_backward(&composed, &[(2.0, 1.0), (3.5, 1.0), (4.5, 3.0)]);
+    composed.assert_to_rendered(&[(0.5, 0.5), (1.0, 3.5), (3.0, 4.5), (6.0, 6.0)]);
+    composed.assert_to_project(&[(2.0, 1.0), (3.5, 1.0), (4.5, 3.0)]);
 }
 
 #[test]

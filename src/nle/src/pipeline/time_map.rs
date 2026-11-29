@@ -227,5 +227,38 @@ impl TimeMap {
     }
 }
 
+/// The largest difference, in seconds, that two times can have and still be
+/// the same time in a test. It is far below a microsecond, and far above the
+/// rounding of an `f64` time of a recording.
+#[cfg(test)]
+pub(crate) const SAME_TIME: f64 = 1e-9;
+
+#[cfg(test)]
+impl TimeMap {
+    /// Assert each pair `(project, rendered)`: `project_to_rendered(project)`
+    /// is `rendered`, within `SAME_TIME`.
+    pub(crate) fn assert_to_rendered(&self, pairs: &[(f64, f64)]) {
+        for &(project, rendered) in pairs {
+            let got = self.project_to_rendered(project);
+            assert!(
+                (got - rendered).abs() <= SAME_TIME,
+                "project_to_rendered({project}): expected {rendered}, got {got}"
+            );
+        }
+    }
+
+    /// Assert each pair `(rendered, project)`: `rendered_to_project(rendered)`
+    /// is `project`, within `SAME_TIME`.
+    pub(crate) fn assert_to_project(&self, pairs: &[(f64, f64)]) {
+        for &(rendered, project) in pairs {
+            let got = self.rendered_to_project(rendered);
+            assert!(
+                (got - project).abs() <= SAME_TIME,
+                "rendered_to_project({rendered}): expected {project}, got {got}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

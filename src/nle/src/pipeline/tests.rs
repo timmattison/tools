@@ -2969,9 +2969,6 @@ fn a_cut_filter_is_told_only_of_a_region_that_a_screen_filter_rewrote() {
 
 // Tests of the time map of a render.
 
-/// The largest difference that two times can have and still be the same time.
-const SAME_TIME: f64 = 1e-9;
-
 /// A span filter that keeps its events, makes its region `change` seconds
 /// longer, and answers `knots`.
 fn knotted(
@@ -2993,28 +2990,6 @@ fn knotted(
 /// The time map of the render of `project` through `registry`.
 fn time_map_of(registry: &FilterRegistry, project: &EditProject) -> TimeMap {
     registry.render_with_marks(project).unwrap().time_map
-}
-
-/// Assert each pair: `map.project_to_rendered(project)` is `rendered`.
-fn assert_to_rendered(map: &TimeMap, pairs: &[(f64, f64)]) {
-    for &(project, rendered) in pairs {
-        let got = map.project_to_rendered(project);
-        assert!(
-            (got - rendered).abs() <= SAME_TIME,
-            "project_to_rendered({project}): expected {rendered}, got {got}"
-        );
-    }
-}
-
-/// Assert each pair: `map.rendered_to_project(rendered)` is `project`.
-fn assert_to_project(map: &TimeMap, pairs: &[(f64, f64)]) {
-    for &(rendered, project) in pairs {
-        let got = map.rendered_to_project(rendered);
-        assert!(
-            (got - project).abs() <= SAME_TIME,
-            "rendered_to_project({rendered}): expected {project}, got {got}"
-        );
-    }
 }
 
 /// Assert that the render of `project` fails with a render error that holds
@@ -3090,21 +3065,18 @@ fn the_knots_of_a_span_filter_go_onto_the_timeline_from_the_start_of_its_region(
 
     // Before the region, inside it, in the cut, and after the region. The
     // event at 8 s moves to 6 s.
-    assert_to_rendered(
-        &map,
-        &[
-            (1.0, 1.0),
-            (2.5, 2.5),
-            (3.0, 3.0),
-            (4.0, 3.0),
-            (5.5, 3.5),
-            (8.0, 6.0),
-        ],
-    );
+    map.assert_to_rendered(&[
+        (1.0, 1.0),
+        (2.5, 2.5),
+        (3.0, 3.0),
+        (4.0, 3.0),
+        (5.5, 3.5),
+        (8.0, 6.0),
+    ]);
     assert_eq!(times(&rendered.recording.events), vec![0.0, 6.0]);
-    assert_to_project(&map, &[(1.0, 1.0), (3.0, 3.0), (3.5, 5.5), (6.0, 8.0)]);
+    map.assert_to_project(&[(1.0, 1.0), (3.0, 3.0), (3.5, 5.5), (6.0, 8.0)]);
     // The end of the timeline moves as a time after the region does.
-    assert_to_rendered(&map, &[(10.0, rendered.recording.duration)]);
+    map.assert_to_rendered(&[(10.0, rendered.recording.duration)]);
 }
 
 #[test]
@@ -3114,11 +3086,8 @@ fn a_span_filter_that_answers_no_knot_scales_its_region_from_its_start() {
 
     let map = time_map_of(&registry, &one_clip_project(vec![range("halve", 2.0, 6.0)]));
 
-    assert_to_rendered(
-        &map,
-        &[(1.0, 1.0), (2.0, 2.0), (4.0, 3.0), (6.0, 4.0), (8.0, 6.0)],
-    );
-    assert_to_project(&map, &[(3.0, 4.0), (6.0, 8.0)]);
+    map.assert_to_rendered(&[(1.0, 1.0), (2.0, 2.0), (4.0, 3.0), (6.0, 4.0), (8.0, 6.0)]);
+    map.assert_to_project(&[(3.0, 4.0), (6.0, 8.0)]);
 }
 
 #[test]
@@ -3133,10 +3102,7 @@ fn a_knot_outside_its_region_is_held_at_the_edge_of_the_region() {
 
     let map = time_map_of(&registry, &one_clip_project(vec![range("wide", 2.0, 6.0)]));
 
-    assert_to_rendered(
-        &map,
-        &[(1.0, 1.0), (3.0, 2.5), (4.0, 3.0), (5.0, 4.5), (8.0, 8.0)],
-    );
+    map.assert_to_rendered(&[(1.0, 1.0), (3.0, 2.5), (4.0, 3.0), (5.0, 4.5), (8.0, 8.0)]);
 }
 
 #[test]
@@ -3196,20 +3162,17 @@ fn a_cut_filter_maps_a_time_inside_a_removed_stretch_to_the_start_of_the_cut() {
         .unwrap();
     let map = rendered.time_map;
 
-    assert_to_rendered(
-        &map,
-        &[
-            (0.25, 0.25),
-            (0.75, 0.75),
-            (1.0, 1.0),
-            (2.0, 1.0),
-            (3.0, 1.0),
-            (3.25, 1.25),
-            (4.0, 2.0),
-        ],
-    );
+    map.assert_to_rendered(&[
+        (0.25, 0.25),
+        (0.75, 0.75),
+        (1.0, 1.0),
+        (2.0, 1.0),
+        (3.0, 1.0),
+        (3.25, 1.25),
+        (4.0, 2.0),
+    ]);
     assert_eq!(times(&rendered.recording.events)[..3], [0.0, 1.0, 2.0]);
-    assert_to_project(&map, &[(0.75, 0.75), (1.0, 1.0), (1.25, 3.25), (2.0, 4.0)]);
+    map.assert_to_project(&[(0.75, 0.75), (1.0, 1.0), (1.25, 3.25), (2.0, 4.0)]);
 }
 
 #[test]
@@ -3223,8 +3186,12 @@ fn an_event_filter_maps_time_as_it_moves_a_chapter() {
 
     // The events at 0 s and 8 s go to 0 s and 4 s, and a time after the last
     // event keeps its gap to it.
-    assert_to_rendered(&rendered.time_map, &[(2.0, 1.0), (8.0, 4.0), (9.0, 5.0)]);
-    assert_to_rendered(&rendered.time_map, &[(10.0, rendered.recording.duration)]);
+    rendered
+        .time_map
+        .assert_to_rendered(&[(2.0, 1.0), (8.0, 4.0), (9.0, 5.0)]);
+    rendered
+        .time_map
+        .assert_to_rendered(&[(10.0, rendered.recording.duration)]);
 }
 
 #[test]
@@ -3288,7 +3255,7 @@ fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
         let project_time: f64 = event.data.trim_start_matches('e').parse().unwrap();
         let mapped = rendered.time_map.project_to_rendered(project_time);
         assert!(
-            (mapped - event.time).abs() <= SAME_TIME,
+            (mapped - event.time).abs() <= time_map::SAME_TIME,
             "{}: the map gives {mapped}, the render gives {}",
             event.data,
             event.time
@@ -3303,10 +3270,12 @@ fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
             project_time
         };
         assert!(
-            (back - expected).abs() <= SAME_TIME,
+            (back - expected).abs() <= time_map::SAME_TIME,
             "{}: the map gives back {back}, not {expected}",
             event.data
         );
     }
-    assert_to_rendered(&rendered.time_map, &[(10.0, rendered.recording.duration)]);
+    rendered
+        .time_map
+        .assert_to_rendered(&[(10.0, rendered.recording.duration)]);
 }
