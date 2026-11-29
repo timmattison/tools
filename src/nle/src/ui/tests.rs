@@ -469,6 +469,21 @@ fn text_between(page: &str, start: &str, end: &str) -> String {
     text.to_owned()
 }
 
+/// The place of the first field of the speed panel in `Window::open_inputs`.
+const SPEED_INPUTS: usize = 0;
+/// The place of the first field of the fast-forward panel.
+const FAST_FORWARD_INPUTS: usize = 3;
+/// The place of the first field of the redaction panel.
+const REDACTION_INPUTS: usize = 8;
+/// The place of the first field of the color scheme panel.
+const COLOR_SCHEME_INPUTS: usize = 13;
+/// The place of the first field of the keystroke HUD panel.
+const HUD_INPUTS: usize = 15;
+/// The place of the first field of the chapter panel.
+const CHAPTER_INPUTS: usize = 25;
+/// The place of the first field of the annotation panel.
+const ANNOTATION_INPUTS: usize = 28;
+
 /// A window of the app that a test drives: it renders, it clicks, and it
 /// reads the page as text.
 struct Window {
@@ -492,6 +507,8 @@ struct Window {
     redact: Option<ElementId>,
     /// The Apply Color Scheme button, when a test noted it.
     apply_color: Option<ElementId>,
+    /// The Add Keystroke HUD button, when a test noted it.
+    add_hud: Option<ElementId>,
     /// The Play and Pause button, when a test noted it.
     play: Option<ElementId>,
     /// The Stop button, when a test noted it.
@@ -520,6 +537,7 @@ impl Window {
             fast_forward_buttons: None,
             redact: None,
             apply_color: None,
+            add_hud: None,
             play: None,
             stop: None,
             zoom_in: None,
@@ -741,14 +759,14 @@ impl Window {
     /// then the five fields of the fast-forward panel, then the Find, Pattern,
     /// Replace with, Replacement text, and Events fields of the redaction
     /// panel, then the Start and End fields of the color scheme panel, then the
-    /// time, the label, and the search fields of the chapter panel, then the
-    /// Start, Duration, Text, Position, Background, Text color, Font scale,
-    /// Corner radius, and Transition fields of the annotation panel, and its
-    /// Fade time, Row, and Column fields, then the playhead control of the
-    /// timeline. The properties panel mounts before the timeline, so the
-    /// playhead is the last one. An export bar that shows no video settings has
-    /// no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 31] {
+    /// ten fields of the keystroke HUD panel, then the time, the label, and the
+    /// search fields of the chapter panel, then the Start, Duration, Text,
+    /// Position, Background, Text color, Font scale, Corner radius, and
+    /// Transition fields of the annotation panel, and its Fade time, Row, and
+    /// Column fields, then the playhead control of the timeline. The properties
+    /// panel mounts before the timeline, so the playhead is the last one. An
+    /// export bar that shows no video settings has no `input` listener.
+    fn open_inputs(&self) -> [ElementId; 41] {
         self.listeners
             .get("input")
             .cloned()
@@ -757,39 +775,48 @@ impl Window {
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the inputs {ids:?}"))
     }
 
+    /// The `N` input listeners of `open_inputs` from the place `first` on.
+    fn open_inputs_at<const N: usize>(&self, first: usize) -> [ElementId; N] {
+        let inputs = self.open_inputs();
+        inputs
+            .get(first..first + N)
+            .and_then(|group| group.try_into().ok())
+            .unwrap_or_else(|| panic!("no {N} inputs from {first} in {inputs:?}"))
+    }
+
     /// The Start, End, and Speed fields of the speed panel, in this order.
     fn speed_fields(&self) -> [ElementId; 3] {
-        let [start, end, speed, ..] = self.open_inputs();
-        [start, end, speed]
+        self.open_inputs_at(SPEED_INPUTS)
     }
 
     /// The Start, End, Speed, First lines, and Last lines fields of the
     /// fast-forward panel, in this order.
     fn fast_forward_fields(&self) -> [ElementId; 5] {
-        let [_, _, _, start, end, speed, first, last, ..] = self.open_inputs();
-        [start, end, speed, first, last]
+        self.open_inputs_at(FAST_FORWARD_INPUTS)
     }
 
     /// The Find, Pattern, Replace with, Replacement text, and Events fields,
     /// in this order.
     fn redaction_fields(&self) -> [ElementId; 5] {
-        let [_, _, _, _, _, _, _, _, find, pattern, replace, replacement, events, ..] =
-            self.open_inputs();
-        [find, pattern, replace, replacement, events]
+        self.open_inputs_at(REDACTION_INPUTS)
     }
 
     /// The Start and End fields of the color scheme panel, in this order.
     fn color_fields(&self) -> [ElementId; 2] {
-        let [_, _, _, _, _, _, _, _, _, _, _, _, _, start, end, ..] = self.open_inputs();
-        [start, end]
+        self.open_inputs_at(COLOR_SCHEME_INPUTS)
+    }
+
+    /// The fields of the keystroke HUD panel, in page order: Start, End,
+    /// Position, Duration, Fade, Theme, and the Text, Accent, Background, and
+    /// Border color wells.
+    fn hud_fields(&self) -> [ElementId; 10] {
+        self.open_inputs_at(HUD_INPUTS)
     }
 
     /// The time, the label, and the search fields of the chapter panel, in
     /// this order.
     fn chapter_fields(&self) -> [ElementId; 3] {
-        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, time, label, search, ..] =
-            self.open_inputs();
-        [time, label, search]
+        self.open_inputs_at(CHAPTER_INPUTS)
     }
 
     /// The text fields and the text area of the annotation panel, in creation
@@ -797,8 +824,8 @@ impl Window {
     /// then the Fade time, Row, and Column fields. The color wells and the
     /// Position and Transition menus are not in this list.
     fn annotation_fields(&self) -> [ElementId; 8] {
-        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column, _] =
-            self.open_inputs();
+        let [start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column] =
+            self.open_inputs_at(ANNOTATION_INPUTS);
         [
             start,
             duration,
@@ -813,8 +840,8 @@ impl Window {
 
     /// The Background and the Text color wells of the annotation panel.
     fn annotation_color_wells(&self) -> [ElementId; 2] {
-        let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, background, foreground, ..] =
-            self.open_inputs();
+        let [_, _, _, _, background, foreground, ..]: [ElementId; 12] =
+            self.open_inputs_at(ANNOTATION_INPUTS);
         [background, foreground]
     }
 
@@ -828,14 +855,15 @@ impl Window {
     /// button of the export bar, in creation order: Apply Speed of the speed
     /// panel, Skip to End, Accelerate, and Summarize of the fast-forward panel,
     /// Apply Redaction of the redaction panel, Apply Color Scheme of the color
-    /// scheme panel, Add Chapter of the chapter panel, Add Annotation and the
+    /// scheme panel, Add Keystroke HUD of the keystroke HUD panel, Add Chapter
+    /// of the chapter panel, Add Annotation and the
     /// two presets of the annotation panel, the Zoom out, Zoom in, and Fit
     /// buttons of the timeline, then Play and Stop of the preview toolbar. The
     /// properties panel mounts before the timeline, and the timeline before the
     /// preview toolbar, as for the input listeners. A recording with chapters
     /// adds the buttons of its rows, thus this list is for a recording with no
     /// chapter.
-    fn load_buttons(&self) -> [ElementId; 15] {
+    fn load_buttons(&self) -> [ElementId; 16] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -873,16 +901,17 @@ impl Window {
     }
 
     /// Notes the Apply Speed, Skip to End, Accelerate, Summarize, Apply
-    /// Redaction, Apply Color Scheme, Zoom in, Play, and Stop buttons of the
-    /// render of an open recording. `Window::load_buttons` gives their order,
-    /// thus the recording must hold no chapter.
+    /// Redaction, Apply Color Scheme, Add Keystroke HUD, Zoom in, Play, and
+    /// Stop buttons of the render of an open recording. `Window::load_buttons`
+    /// gives their order, thus the recording must hold no chapter.
     fn note_open_buttons(&mut self) {
-        let [apply, skip, accelerate, summarize, redact, apply_color, _, _, _, _, _, zoom_in, _, play, stop] =
+        let [apply, skip, accelerate, summarize, redact, apply_color, add_hud, _, _, _, _, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
         self.redact = Some(redact);
         self.apply_color = Some(apply_color);
+        self.add_hud = Some(add_hud);
         self.zoom_in = Some(zoom_in);
         self.play = Some(play);
         self.stop = Some(stop);
@@ -908,6 +937,26 @@ impl Window {
     /// The Apply Color Scheme button. `open_recording` noted it.
     fn apply_color_button(&self) -> ElementId {
         self.apply_color.expect("a window with an open recording")
+    }
+
+    /// The Add Keystroke HUD button. `open_recording` noted it.
+    fn add_hud_button(&self) -> ElementId {
+        self.add_hud.expect("a window with an open recording")
+    }
+
+    /// The Add Chapter button of the render of a recording with no chapter.
+    fn add_chapter_button(&self) -> ElementId {
+        let [_, _, _, _, _, _, _, add, ..] = self.load_buttons();
+        add
+    }
+
+    /// Fills the ten fields of the keystroke HUD panel with `text`, and clicks
+    /// Add Keystroke HUD.
+    fn add_keystroke_hud(&mut self, text: &HudText) {
+        for (field, value) in self.hud_fields().into_iter().zip(text.values()) {
+            self.type_into(field, value);
+        }
+        self.click(self.add_hud_button());
     }
 
     /// The Play and Pause button. `open_recording` noted it.
@@ -1389,7 +1438,7 @@ async fn a_failed_chapter_action_shows_the_banner_and_a_good_one_removes_it() {
         "{}",
         window.html()
     );
-    let [_, _, _, _, _, _, add, ..] = window.load_buttons();
+    let add = window.add_chapter_button();
     let [time, label, _] = window.chapter_fields();
     window.click(add);
     let page = window.html();
@@ -1426,7 +1475,7 @@ async fn a_second_recording_starts_the_chapter_panel_with_no_edit_and_no_search(
     let mut window = Window::open(&fakes);
     window.click(window.open_button());
     window.settle().await;
-    let [_, _, _, _, _, _, add, ..] = window.load_buttons();
+    let add = window.add_chapter_button();
     let [time, label, search] = window.chapter_fields();
     window.type_into(time, "5");
     window.type_into(label, "Intro");
@@ -2313,9 +2362,10 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
     // The First lines and Last lines fields of the fast-forward panel, and the
     // Duration field of the annotation panel.
     assert_eq!(page.matches("value=\"3\"").count(), 3, "{page}");
-    // The speed panel, the fast-forward panel, and the color scheme panel.
-    assert_eq!(page.matches("Start (s)").count(), 3, "{page}");
-    assert_eq!(page.matches("End (s)").count(), 3, "{page}");
+    // The speed panel, the fast-forward panel, the color scheme panel, and the
+    // keystroke HUD panel.
+    assert_eq!(page.matches("Start (s)").count(), 4, "{page}");
+    assert_eq!(page.matches("End (s)").count(), 4, "{page}");
     let hint = "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
     assert_eq!(page.matches("Edited duration").count(), 1, "{page}");
@@ -3301,6 +3351,517 @@ async fn a_speed_row_and_a_color_scheme_row_keep_their_own_remove() {
     assert!(!page.contains(" at 2\u{d7}"), "{page}");
 }
 
+// The keystroke HUD panel.
+
+use crate::filters::keystroke_hud::{HudOptions, Position};
+
+/// The text of the ten fields of the keystroke HUD panel.
+#[derive(Clone, Debug)]
+struct HudText {
+    start: String,
+    end: String,
+    position: String,
+    duration: String,
+    fade: String,
+    theme: String,
+    text: String,
+    accent: String,
+    background: String,
+    border: String,
+}
+
+impl Default for HudText {
+    /// Empty times, for the whole timeline, and the text of each option of
+    /// `HudOptions::default()`.
+    fn default() -> Self {
+        let options = HudOptions::default();
+        Self {
+            start: String::new(),
+            end: String::new(),
+            position: options.position.as_str().to_owned(),
+            duration: options.duration.to_string(),
+            fade: options.fade.to_string(),
+            theme: options.theme,
+            text: options.text.to_hex(),
+            accent: options.accent.to_hex(),
+            background: options.background.to_hex(),
+            border: options.border.to_hex(),
+        }
+    }
+}
+
+impl HudText {
+    /// The text of each field, in the order of `Window::hud_fields`.
+    fn values(&self) -> [&str; 10] {
+        [
+            &self.start,
+            &self.end,
+            &self.position,
+            &self.duration,
+            &self.fade,
+            &self.theme,
+            &self.text,
+            &self.accent,
+            &self.background,
+            &self.border,
+        ]
+    }
+}
+
+/// The heading of the keystroke HUD panel, as the page shows it.
+const HUD_HEADING_MARKUP: &str = "<h3>Keystroke HUD</h3>";
+/// The end of the Add Keystroke HUD button, as the page shows it.
+const ADD_HUD_MARKUP: &str = ">Add Keystroke HUD</button>";
+/// The start of the banner of a keystroke HUD that the panel does not add.
+const HUD_FAILED: &str = "Failed to add the keystroke HUD";
+/// The row of a keystroke HUD with the default options on the whole timeline.
+const DEFAULT_HUD_ROW: &str = "the whole timeline: Top right, 1.5 s, fade 0.2 s";
+
+/// The page markup of the row of a keystroke HUD filter.
+fn hud_row(text: &str) -> String {
+    format!("<span>{text}</span>")
+}
+
+/// The markup of the keystroke HUD panel from its heading to its button.
+fn hud_panel(page: &str) -> String {
+    text_between(page, HUD_HEADING_MARKUP, ADD_HUD_MARKUP)
+}
+
+/// The page markup of an option of a menu, selected or not.
+fn menu_option(value: &str, label: &str, selected: bool) -> String {
+    let flag = if selected { " selected=true" } else { "" };
+    format!("<option value=\"{value}\"{flag}>{label}</option>")
+}
+
+/// The keys of the password of the tests of the keystroke HUD. No character
+/// of it is an `x`, the output of the fixture.
+const PASSWORD: &str = "hunter2";
+/// A time of the playhead at which the box of the HUD shows the whole password.
+const PASSWORD_SHOWN_AT: &str = "2.0";
+
+/// The fixture, with one input event for each key of `PASSWORD`, 0.1 s apart
+/// from 1.0 s on. No output echoes a key, as at a password prompt. Thus only
+/// the box of a keystroke HUD can show the keys.
+fn password_recording() -> LoadedRecording {
+    let mut loaded = fixture();
+    for (index, key) in PASSWORD.chars().enumerate() {
+        loaded.recording.events[10 + index] = Event {
+            time: 1.0 + 0.1 * index as f64,
+            event_type: EventType::Input,
+            data: key.to_string(),
+        };
+    }
+    loaded
+}
+
+/// The text of the terminal of the preview, with no markup.
+fn screen_text(page: &str) -> String {
+    let screen = text_between(page, "class=\"preview-screen\"", "<div class=\"timeline\">");
+    let mut text = String::new();
+    // The text starts inside the start tag of the screen.
+    let mut in_tag = true;
+    for ch in screen.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn the_keystroke_hud_panel_starts_at_the_default_options() {
+    let window = open_recording().await;
+    let page = window.html();
+    let panel = hud_panel(&page);
+    for text in [
+        "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.",
+        "A redaction always runs before each keystroke HUD. Thus a redaction of the input events also hides the keys in the box.",
+        "A new color scheme goes after each keystroke HUD. Add a color scheme before you add a HUD, so that a fade starts from the background of the color scheme.",
+        "Start (s)",
+        "End (s)",
+        "Position",
+        "Duration (s)",
+        "Fade (s)",
+        "Theme",
+        "Text color",
+        "Accent color",
+        "Background",
+        "Border",
+    ] {
+        assert!(panel.contains(text), "{text} missing in {panel}");
+    }
+    let defaults = HudOptions::default();
+    for value in [
+        defaults.duration.to_string(),
+        defaults.fade.to_string(),
+        defaults.text.to_hex(),
+        defaults.accent.to_hex(),
+        defaults.background.to_hex(),
+        defaults.border.to_hex(),
+    ] {
+        let markup = format!("value=\"{value}\"");
+        assert!(panel.contains(&markup), "{markup} missing in {panel}");
+    }
+    let positions = [
+        "Top left",
+        "Top center",
+        "Top right",
+        "Bottom left",
+        "Bottom center",
+        "Bottom right",
+    ];
+    for (position, label) in Position::ALL.into_iter().zip(positions) {
+        let option = menu_option(position.as_str(), label, position == defaults.position);
+        assert!(panel.contains(&option), "{option} missing in {panel}");
+    }
+    let themes = [
+        ("auto", "Auto"),
+        ("black", "Black"),
+        ("dracula", "Dracula"),
+        ("monokai", "Monokai"),
+        ("solarized-dark", "Solarized Dark"),
+        ("solarized-light", "Solarized Light"),
+    ];
+    for (theme, label) in themes {
+        let option = menu_option(theme, label, theme == defaults.theme);
+        assert!(panel.contains(&option), "{option} missing in {panel}");
+    }
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn adding_a_keystroke_hud_at_the_defaults_adds_a_row_and_keeps_the_duration() {
+    let mut window = open_recording().await;
+
+    window.click(window.add_hud_button());
+
+    let page = window.html();
+    assert!(page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_keystroke_hud_row_names_each_option_that_is_not_the_default() {
+    let mut window = open_recording().await;
+
+    window.add_keystroke_hud(&HudText {
+        start: "10".into(),
+        end: "20".into(),
+        position: "bottom-left".into(),
+        duration: "2".into(),
+        fade: "0".into(),
+        theme: "dracula".into(),
+        text: "#000000".into(),
+        accent: "#FF0000".into(),
+        background: "#ffffff".into(),
+        border: "#00ff00".into(),
+    });
+
+    let page = window.html();
+    let row = hud_row(
+        "10 s to 20 s: Bottom left, 2 s, no fade, theme Dracula, text #000000, \
+         accent #ff0000, background #ffffff, border #00ff00",
+    );
+    assert!(page.contains(&row), "{row} missing in {page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_bad_keystroke_hud_shows_the_reason_and_adds_no_row() {
+    let base = HudText::default;
+    let cases = [
+        (
+            HudText {
+                start: "abc".into(),
+                end: "20".into(),
+                ..base()
+            },
+            "the start is not a number",
+        ),
+        (
+            HudText {
+                start: "10".into(),
+                end: "5".into(),
+                ..base()
+            },
+            "the end must come after the start",
+        ),
+        (
+            HudText {
+                duration: "abc".into(),
+                ..base()
+            },
+            "the duration is not a number",
+        ),
+        (
+            HudText {
+                duration: "0".into(),
+                ..base()
+            },
+            "the option \"duration\" must be a number of seconds above zero",
+        ),
+        (
+            HudText {
+                fade: "".into(),
+                ..base()
+            },
+            "the fade is not a number",
+        ),
+        (
+            HudText {
+                fade: "-0.5".into(),
+                ..base()
+            },
+            "the option \"fade\" must be a number of seconds, zero or more",
+        ),
+        (
+            HudText {
+                position: "middle".into(),
+                ..base()
+            },
+            "the option \"position\" must be one of top-left, top-center, \
+             top-right, bottom-left, bottom-center, bottom-right",
+        ),
+        (
+            HudText {
+                theme: "nord".into(),
+                ..base()
+            },
+            "the option \"theme\" must be one of auto, black, dracula, monokai, \
+             solarized-dark, solarized-light",
+        ),
+        (
+            HudText {
+                text: "red".into(),
+                ..base()
+            },
+            "the option \"text\" must be a color in the form \"#rrggbb\"",
+        ),
+        (
+            HudText {
+                accent: "#12345".into(),
+                ..base()
+            },
+            "the option \"accent\" must be a color in the form \"#rrggbb\"",
+        ),
+        (
+            HudText {
+                background: "#gggggg".into(),
+                ..base()
+            },
+            "the option \"background\" must be a color in the form \"#rrggbb\"",
+        ),
+        (
+            HudText {
+                border: "".into(),
+                ..base()
+            },
+            "the option \"border\" must be a color in the form \"#rrggbb\"",
+        ),
+    ];
+    for (text, reason) in cases {
+        let mut window = open_recording().await;
+        window.add_keystroke_hud(&text);
+        let page = window.html();
+        // The page writes each quote of the reason as a character reference.
+        let banner = format!("{HUD_FAILED}: {}", reason.replace('"', "&#34;"));
+        assert!(page.contains(&banner), "{banner} missing in {page}");
+        assert!(!page.contains("class=\"edit-row\""), "{text:?}: {page}");
+        assert_eq!(window.history_disabled(), [true, true], "{text:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_good_keystroke_hud_after_a_bad_one_removes_the_banner() {
+    let mut window = open_recording().await;
+    window.add_keystroke_hud(&HudText {
+        duration: "abc".into(),
+        ..HudText::default()
+    });
+    assert!(window.html().contains(HUD_FAILED));
+
+    window.add_keystroke_hud(&HudText::default());
+
+    let page = window.html();
+    assert!(page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn removing_a_keystroke_hud_row_removes_it() {
+    let mut window = open_recording().await;
+    window.click(window.add_hud_button());
+
+    window.click(window.remove_button());
+
+    let page = window.html();
+    assert!(!page.contains("class=\"edit-row\""), "{page}");
+    assert!(!page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn an_add_and_a_remove_of_a_keystroke_hud_are_each_one_undo_step() {
+    let mut window = open_recording().await;
+    let row = hud_row(DEFAULT_HUD_ROW);
+    let shows_row = |window: &Window| window.html().contains(&row);
+
+    window.click(window.add_hud_button());
+    assert!(shows_row(&window), "{}", window.html());
+    window.click(window.undo_button());
+    assert!(!shows_row(&window), "{}", window.html());
+    assert_eq!(window.history_disabled(), [true, false]);
+    window.click(window.redo_button());
+    assert!(shows_row(&window), "{}", window.html());
+
+    window.click(window.remove_button());
+    assert!(!shows_row(&window), "{}", window.html());
+    window.click(window.undo_button());
+    assert!(shows_row(&window), "{}", window.html());
+    window.click(window.undo_button());
+    assert!(!shows_row(&window), "{}", window.html());
+    assert_eq!(window.history_disabled(), [true, false]);
+}
+
+#[tokio::test]
+async fn a_keystroke_hud_shows_the_typed_keys_in_the_preview() {
+    let mut window = open_loaded(password_recording()).await;
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    assert!(
+        !screen_text(&window.html()).contains(PASSWORD),
+        "the recording shows no key without a HUD"
+    );
+
+    window.click(window.add_hud_button());
+
+    let shown = screen_text(&window.html());
+    assert!(
+        shown.contains(&format!("\u{2502} {PASSWORD} \u{2502}")),
+        "{shown}"
+    );
+}
+
+/// The times of the playhead at which the box of the HUD shows a key of
+/// `PASSWORD`: after the first key, during the typing, after the last key,
+/// and late in the time that the box stays.
+const KEYS_SHOWN_AT: [&str; 4] = ["1.05", "1.35", "1.65", "2.9"];
+
+/// Adds a redaction of `PASSWORD` in the output and the input events.
+fn redact_password(window: &mut Window) {
+    window.apply_redaction("text", PASSWORD, "asterisks", "", "output-and-input");
+}
+
+/// Asserts that the box of the HUD shows the masked password, and that the
+/// preview shows no key of `PASSWORD` at each time of `KEYS_SHOWN_AT`. The
+/// playhead stays at `PASSWORD_SHOWN_AT`.
+fn assert_password_hidden(window: &mut Window) {
+    let masked = format!("\u{2502} {} \u{2502}", "*".repeat(PASSWORD.len()));
+    for at in KEYS_SHOWN_AT {
+        window.type_into(window.playhead_control(), at);
+        let shown = screen_text(&window.html());
+        assert!(
+            !shown.contains(|key| PASSWORD.contains(key)),
+            "the preview at {at} s shows a key of the password: {shown}"
+        );
+    }
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    let shown = screen_text(&window.html());
+    assert!(shown.contains(&masked), "{masked} missing in {shown}");
+}
+
+#[tokio::test]
+async fn a_redaction_after_a_keystroke_hud_also_hides_the_keys_in_the_box() {
+    let mut window = open_loaded(password_recording()).await;
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.click(window.add_hud_button());
+    assert!(
+        screen_text(&window.html()).contains(PASSWORD),
+        "the box shows the password before the redaction"
+    );
+
+    redact_password(&mut window);
+
+    assert_password_hidden(&mut window);
+    let page = window.html();
+    assert!(page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_keystroke_hud_after_a_redaction_also_hides_the_keys_in_the_box() {
+    let mut window = open_loaded(password_recording()).await;
+    redact_password(&mut window);
+
+    window.click(window.add_hud_button());
+
+    assert_password_hidden(&mut window);
+}
+
+#[tokio::test]
+async fn a_redaction_after_a_keystroke_hud_is_one_undo_step() {
+    let mut window = open_loaded(password_recording()).await;
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.click(window.add_hud_button());
+    redact_password(&mut window);
+
+    window.click(window.undo_button());
+
+    let page = window.html();
+    assert!(screen_text(&page).contains(PASSWORD), "{page}");
+    assert!(page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(!page.contains("\u{2192} asterisks"), "{page}");
+
+    window.click(window.redo_button());
+
+    assert_password_hidden(&mut window);
+}
+
+/// A filter of `kind` on the whole timeline. `new_filter_index` reads only the
+/// kind of a filter.
+fn filter_of(kind: crate::types::FilterKind) -> AppliedFilter {
+    AppliedFilter {
+        kind,
+        region: FilterRegion::All,
+        options: crate::types::FilterOptions::default(),
+    }
+}
+
+#[test]
+fn a_new_redaction_goes_before_the_first_keystroke_hud_and_each_other_filter_to_the_end() {
+    let hud = || filter_of(crate::filters::keystroke_hud::kind());
+    let speed = || filter_of(time_dilation::kind());
+    let redaction = filter_of(redaction::kind());
+    let others = [
+        speed(),
+        hud(),
+        filter_of(crate::filters::color_scheme::kind()),
+    ];
+    for (filters, redaction_at) in [
+        (vec![], 0),
+        (vec![speed()], 1),
+        (vec![hud(), hud()], 0),
+        (vec![speed(), hud(), hud()], 1),
+        (vec![hud(), speed(), hud()], 0),
+    ] {
+        assert_eq!(
+            new_filter_index(&filters, &redaction),
+            redaction_at,
+            "{filters:?}"
+        );
+        for other in &others {
+            assert_eq!(
+                new_filter_index(&filters, other),
+                filters.len(),
+                "{other:?} in {filters:?}"
+            );
+        }
+    }
+}
+
 // The Undo and Redo buttons of the menu bar.
 
 /// The page markup of a run of `count` asterisks: the run ends at the cursor.
@@ -3458,7 +4019,7 @@ async fn an_undo_removes_the_banner_of_a_failed_edit() {
 #[tokio::test]
 async fn an_undo_that_removes_the_chapter_in_edit_empties_the_chapter_form() {
     let mut window = open_recording().await;
-    let [_, _, _, _, _, _, add, ..] = window.load_buttons();
+    let add = window.add_chapter_button();
     let [time, label, _] = window.chapter_fields();
     window.type_into(time, "5");
     window.type_into(label, "Intro");
@@ -3490,7 +4051,7 @@ async fn an_undo_that_removes_the_chapter_in_edit_empties_the_chapter_form() {
 #[tokio::test]
 async fn an_undo_that_gives_the_id_in_edit_to_another_chapter_empties_the_chapter_form() {
     let mut window = open_recording().await;
-    let [_, _, _, _, _, _, add, ..] = window.load_buttons();
+    let add = window.add_chapter_button();
     let [time, label, _] = window.chapter_fields();
     window.type_into(time, "1");
     window.type_into(label, "One");
@@ -3535,7 +4096,7 @@ async fn an_undo_that_gives_the_id_in_edit_to_another_chapter_empties_the_chapte
 #[tokio::test]
 async fn a_redo_that_gives_back_the_chapter_in_edit_gives_back_the_edit() {
     let mut window = open_recording().await;
-    let [_, _, _, _, _, _, add, ..] = window.load_buttons();
+    let add = window.add_chapter_button();
     let [time, label, _] = window.chapter_fields();
     window.type_into(time, "5");
     window.type_into(label, "Intro");
@@ -3573,7 +4134,7 @@ async fn a_redo_that_gives_back_the_chapter_in_edit_gives_back_the_edit() {
 #[tokio::test]
 async fn a_redo_that_removes_the_chapter_in_edit_empties_the_chapter_form() {
     let mut window = open_recording().await;
-    let [_, _, _, _, _, _, add, ..] = window.load_buttons();
+    let add = window.add_chapter_button();
     let [time, label, _] = window.chapter_fields();
     window.type_into(time, "5");
     window.type_into(label, "Intro");
@@ -3661,14 +4222,16 @@ impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
     /// Pattern and Replacement text fields of the redaction panel, the Start
-    /// and End fields of the color scheme panel, and the text fields and the
-    /// text area of the annotation panel. The two text fields of the export bar
+    /// and End fields of the color scheme panel, the Start, End, Duration, and
+    /// Fade fields of the keystroke HUD panel, and the text fields and the text
+    /// area of the annotation panel. The two text fields of the export bar
     /// show only for a video kind, thus `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 20] {
+    fn text_fields(&self) -> [ElementId; 24] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
+        let [hud_start, hud_end, _, hud_duration, hud_fade, ..] = self.hud_fields();
         let [a_start, a_duration, a_text, font_scale, corner_radius, fade, row, column] =
             self.annotation_fields();
         [
@@ -3684,6 +4247,10 @@ impl Window {
             replacement,
             color_start,
             color_end,
+            hud_start,
+            hud_end,
+            hud_duration,
+            hud_fade,
             a_start,
             a_duration,
             a_text,
@@ -3697,15 +4264,25 @@ impl Window {
 
     /// Elements that have the focus in turn and are not text fields: the
     /// Apply Speed button, the Find menu, the playhead control, the theme
-    /// menu, and the Background and Text color wells of the annotation panel.
-    fn other_controls(&self) -> [ElementId; 6] {
+    /// menu, the Position and Theme menus and the four color wells of the
+    /// keystroke HUD panel, and the Background and Text color wells of the
+    /// annotation panel.
+    fn other_controls(&self) -> [ElementId; 12] {
         let [find, ..] = self.redaction_fields();
+        let [_, _, position, _, _, hud_theme, text, accent, hud_background, border] =
+            self.hud_fields();
         let [background, foreground] = self.annotation_color_wells();
         [
             self.apply_button(),
             find,
             self.playhead_control(),
             self.theme_menu(),
+            position,
+            hud_theme,
+            text,
+            accent,
+            hud_background,
+            border,
             background,
             foreground,
         ]

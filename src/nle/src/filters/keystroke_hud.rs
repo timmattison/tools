@@ -73,6 +73,9 @@ mod options;
 mod paint;
 mod timeline;
 
+/// The theme names that the `theme` option accepts. The menu of the
+/// keystroke HUD panel lists them.
+pub(crate) use options::THEMES;
 pub use options::{
     HudOptions, Position, Rgb, ACCENT_OPTION, BACKGROUND_OPTION, BORDER_OPTION, DURATION_OPTION,
     FADE_OPTION, POSITION_OPTION, TEXT_OPTION, THEME_OPTION,
@@ -115,6 +118,17 @@ pub fn applied(region: FilterRegion, options: &HudOptions) -> AppliedFilter {
         region,
         options: options.to_options(),
     }
+}
+
+/// The options of `filter`, when it is a keystroke HUD filter. The answer is
+/// `None` for a filter of another kind, and for a keystroke HUD filter with an
+/// option that `HudOptions::from_options` refuses.
+#[must_use]
+pub fn options_of(filter: &AppliedFilter) -> Option<HudOptions> {
+    if filter.kind != kind() {
+        return None;
+    }
+    HudOptions::from_options(&filter.options).ok()
 }
 
 /// The most cells of a screen that the HUD replays. A larger size fails the
