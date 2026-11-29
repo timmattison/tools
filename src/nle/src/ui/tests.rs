@@ -4120,6 +4120,18 @@ fn the_style_sheet_fits_the_grid_to_the_pane() {
     );
 }
 
+/// The transition controls of a clip row take a line of their own, under the
+/// title and the move buttons. On one line with the two buttons, the controls
+/// are wider than the properties panel, and the title, the one item that
+/// shrinks, gets no width.
+#[test]
+fn the_transition_controls_of_a_clip_row_take_a_line_of_their_own() {
+    let row = rule_body(".clip-row");
+    assert!(row.contains("flex-wrap: wrap;"), "{row}");
+    let transition = rule_body(".clip-transition");
+    assert!(transition.contains("flex-basis: 100%;"), "{transition}");
+}
+
 #[tokio::test]
 async fn the_color_scheme_panel_shows_its_fields_and_menus() {
     let window = open_recording().await;
