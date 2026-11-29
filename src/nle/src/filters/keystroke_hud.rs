@@ -121,8 +121,11 @@ pub fn applied(region: FilterRegion, options: &HudOptions) -> AppliedFilter {
 /// `None` for a filter of another kind, and for a keystroke HUD filter with an
 /// option that `HudOptions::from_options` refuses.
 #[must_use]
-pub fn options_of(_filter: &AppliedFilter) -> Option<HudOptions> {
-    None
+pub fn options_of(filter: &AppliedFilter) -> Option<HudOptions> {
+    if filter.kind != kind() {
+        return None;
+    }
+    HudOptions::from_options(&filter.options).ok()
 }
 
 /// The most cells of a screen that the HUD replays. A larger size fails the
