@@ -1233,6 +1233,83 @@ async fn an_export_of_a_kept_render_writes_that_render_with_no_copy() {
     );
 }
 
+// Tests of the kept render and the theme of a keystroke HUD filter.
+
+#[test]
+fn render_in_after_a_kept_render_fades_the_hud_from_the_background_of_its_theme() {
+    let editor = hud_editor(None);
+    let kept = editor.render().unwrap();
+    let dracula = hud_editor(Some("dracula")).render().unwrap();
+    assert_ne!(
+        kept, dracula,
+        "the theme must change the render, or the test proves nothing"
+    );
+
+    assert_eq!(
+        editor.render_in(crate::export::Theme::Dracula).unwrap(),
+        dracula
+    );
+    // The render in the theme does not take the place of the kept render.
+    assert!(Arc::ptr_eq(&editor.render().unwrap(), &kept));
+}
+
+#[test]
+fn render_in_with_no_hud_gives_the_kept_render_with_no_second_render() {
+    let (filters, renders) = marking_registry();
+    let mut editor = Editor::new(project(), filters).unwrap();
+    editor.apply_renderable(add_mark()).unwrap();
+    let kept = editor.render().unwrap();
+
+    for theme in crate::export::Theme::ALL {
+        assert!(
+            Arc::ptr_eq(&editor.render_in(theme).unwrap(), &kept),
+            "{theme:?}"
+        );
+    }
+    assert_eq!(render_count(&renders), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the_export_theme() {
+    use crate::commands::tests::{finder_vars, home_with_beta_script};
+
+    let editor = hud_editor(None);
+    let kept = editor.render().unwrap();
+    assert_ne!(
+        kept,
+        hud_editor(Some("dracula")).render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("page.html");
+    let request = ExportRequest {
+        output_path: file.clone(),
+        target: ExportTarget::Web {
+            theme: crate::export::Theme::Dracula,
+            compress: false,
+        },
+    };
+
+    editor
+        .export_with(request, |_| {}, finder_vars(&home))
+        .await
+        .unwrap();
+
+    // The expected render takes the same round trip through a file, which
+    // rounds the event times.
+    let expected_file = dir.path().join("expected.json");
+    hud_editor(Some("dracula"))
+        .export(recording_request(&expected_file), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        Recording::load(&file).unwrap(),
+        Recording::load(&expected_file).unwrap()
+    );
+}
+
 // Tests of annotation edits.
 
 use crate::annotation::{AnnotationId, AnnotationMarker, AnnotationPreset};
