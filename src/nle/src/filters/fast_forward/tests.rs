@@ -1055,3 +1055,100 @@ fn skip_to_end_over_a_mark_of_idle_compression_renders() {
     assert_eq!(rendered.recording.duration, 1.25);
     assert_eq!(mark_labels(&rendered.marks), mark_labels(&compressed.marks));
 }
+
+// Tests of the time map.
+
+use crate::pipeline::{Knot, Rendered};
+
+/// The ten lines `l1` to `l10` at 11 s to 20 s, and the output `late` at 35 s.
+fn ten_lines_then_late() -> Vec<(f64, String)> {
+    let mut items = numbered_lines(11.0, 10);
+    items.push((35.0, "late".to_string()));
+    items
+}
+
+/// The render of `ten_lines_then_late`, 40 s long, through `filter`.
+fn rendered_lines(filter: AppliedFilter) -> Rendered {
+    let items = ten_lines_then_late();
+    let mut project = project_of(&borrowed(&items), 40.0);
+    project.filters.push(filter);
+    filters::registry().render_with_marks(&project).unwrap()
+}
+
+#[test]
+fn skip_to_end_answers_the_knots_of_its_region() {
+    let span = Span {
+        events: events(&[1.0, 4.0]),
+        length: 6.0,
+        marks: Vec::new(),
+        knots: Vec::new(),
+    };
+
+    assert_eq!(
+        skip_to_end(span).knots,
+        vec![Knot::new(0.0, 0.0), Knot::new(6.0, 0.0)]
+    );
+}
+
+#[test]
+fn the_time_map_of_skip_to_end_puts_each_time_of_the_region_at_its_start() {
+    let rendered = rendered_lines(skip(10.0, 30.0));
+
+    rendered.time_map.assert_to_rendered(&[
+        (5.0, 5.0),
+        (10.0, 10.0),
+        (15.0, 10.0),
+        (30.0, 10.0),
+        (35.0, 15.0),
+    ]);
+    rendered
+        .time_map
+        .assert_to_project(&[(10.0, 10.0), (15.0, 35.0)]);
+}
+
+#[test]
+fn the_time_map_of_accelerate_scales_the_region_from_its_start() {
+    let rendered = rendered_lines(accelerate(10.0, 30.0, 4.0));
+
+    rendered
+        .time_map
+        .assert_to_rendered(&[(5.0, 5.0), (15.0, 11.25), (30.0, 15.0), (35.0, 20.0)]);
+    rendered
+        .time_map
+        .assert_to_project(&[(11.25, 15.0), (20.0, 35.0)]);
+}
+
+#[test]
+fn the_time_map_of_a_summary_maps_the_dropped_time_to_the_marker() {
+    // The lines `l3` to `l8`, from 13 s to 18 s, go away. The marker takes
+    // 13 s, and each later time moves 5 s earlier.
+    let rendered = rendered_lines(summary(10.0, 30.0, 2, 2));
+    let map = &rendered.time_map;
+
+    map.assert_to_rendered(&[
+        (5.0, 5.0),
+        (12.0, 12.0),
+        (13.0, 13.0),
+        (15.0, 13.0),
+        (18.0, 13.0),
+        (19.0, 14.0),
+        (25.0, 20.0),
+        (35.0, 30.0),
+    ]);
+    let late = rendered.recording.events.last().unwrap();
+    assert_eq!(late.data, "late");
+    map.assert_to_rendered(&[(35.0, late.time)]);
+    // The time of the marker gives back the start of the dropped lines.
+    map.assert_to_project(&[(12.0, 12.0), (13.0, 13.0), (14.0, 19.0), (30.0, 35.0)]);
+}
+
+#[test]
+fn the_time_map_of_a_summary_that_drops_nothing_has_no_knot() {
+    let rendered = rendered_lines(summary(10.0, 30.0, 6, 6));
+
+    assert!(
+        rendered.time_map.knots().is_empty(),
+        "{:?}",
+        rendered.time_map
+    );
+}
