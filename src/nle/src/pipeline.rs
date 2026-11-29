@@ -1308,7 +1308,10 @@ impl FilterRegistry {
     ///    keeps track order, then clip order). The start of a clip with a
     ///    length cuts each clip that still plays at that time, and each clip
     ///    that plays after the first starts with a hard cut that clears the
-    ///    screen.
+    ///    screen. A clip whose in point is above 0 starts with the whole
+    ///    screen of its source at the in point. A clip with a fade as its
+    ///    transition starts after a fade of the last seconds of the clip
+    ///    before it, which goes to black or to the background of a theme.
     /// 3. The filters of the project run on them by the steps of their form,
     ///    with the end of the timeline starting at the end of the splice: the
     ///    latest end of the part of a clip that plays. With no overlap, it is
@@ -1364,7 +1367,7 @@ impl FilterRegistry {
     /// Returns the errors of `render`.
     pub fn render_with_marks(&self, project: &EditProject) -> Result<Rendered, NleError> {
         project.validate()?;
-        let Some(spliced) = crate::splice::splice(project) else {
+        let Some(spliced) = crate::splice::splice(project)? else {
             return Err(NleError::RenderError(
                 "the project has no clip to render".to_string(),
             ));

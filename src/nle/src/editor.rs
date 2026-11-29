@@ -11,7 +11,7 @@ use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered};
 use crate::types::{
     AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
-    TimelineTrack, TrackId,
+    TimelineTrack, TrackId, Transition,
 };
 
 /// One edit of a project.
@@ -77,6 +77,14 @@ pub enum Edit {
         id: ClipId,
         /// The new place of the clip in the play order of its track, from 0.
         index: usize,
+    },
+    /// Set the transition at the cut that starts a clip.
+    SetTransition {
+        /// The clip whose transition changes.
+        id: ClipId,
+        /// The new transition. A fade of 0 s is refused with
+        /// `NleError::InvalidProject`.
+        transition: Transition,
     },
     /// Insert a filter at an index. The index may be the length of the list.
     AddFilter {
@@ -162,6 +170,7 @@ impl Edit {
                 in_point: Seconds::ZERO,
                 out_point,
                 timeline_offset,
+                transition: Transition::Cut,
             },
             track,
         })
@@ -260,6 +269,15 @@ impl Edit {
                 Ok(())
             }
             Self::ReorderClip { id, index } => reorder_clip(project, *id, *index),
+            Self::SetTransition { id, transition } => {
+                let position = clip_position(project, *id)?;
+                project
+                    .clips
+                    .get_mut(position)
+                    .ok_or_else(|| missing_clip(*id))?
+                    .transition = *transition;
+                Ok(())
+            }
             Self::AddFilter { index, filter } => {
                 if *index > project.filters.len() {
                     return Err(missing_filter(*index));

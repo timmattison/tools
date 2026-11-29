@@ -7,6 +7,7 @@ use super::*;
 use crate::filters;
 use crate::types::{
     Clip, ClipId, EditProject, Event, EventType, Recording, Seconds, TimelineTrack, TrackId,
+    Transition,
 };
 
 fn ev(time: f64) -> Event {
@@ -1179,6 +1180,7 @@ fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
         in_point: Seconds::new(0.0).unwrap(),
         out_point: Seconds::new(10.0).unwrap(),
         timeline_offset: Seconds::new(offset).unwrap(),
+        transition: Transition::Cut,
     }
 }
 

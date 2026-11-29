@@ -87,30 +87,20 @@
 //! correctly. The filter removes each other byte of the event, and it removes
 //! an output event whose new data is empty. An input event stays as it is.
 
-mod writer;
-
 use serde::Deserialize;
 
 use termstate::{Cell, TerminalState, TerminalTheme};
 
-use self::writer::{Glyph, Look, Writer, HIDE_CURSOR, SHOW_CURSOR};
-use crate::ansi::{Scanner, Sequence, Step, SAVE_CURSOR};
+use crate::ansi::{Scanner, Sequence, Step};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
+use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer, ASCII_SET};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 /// The character BEL, which passes through.
 const BEL: char = '\x07';
 /// The character ESC, which starts an escape sequence.
 const ESC: char = '\x1b';
-/// The sequence that selects the ASCII character set.
-const ASCII_SET: &str = "\x1b(B";
-/// The sequence that selects the line-drawing character set.
-const LINE_DRAWING_SET: &str = "\x1b(0";
-/// The sequence that turns autowrap on (mode 7, DECAWM).
-const AUTOWRAP_ON: &str = "\x1b[?7h";
-/// The sequence that turns autowrap off (mode 7, DECAWM).
-const AUTOWRAP_OFF: &str = "\x1b[?7l";
 
 /// The kind of the viewport filter.
 pub const VIEWPORT: &str = "viewport";
@@ -504,60 +494,6 @@ impl Replay {
         data
     }
 
-    /// The data of the event that ends a range: the full screen, then the
-    /// state of the terminal, in the order that the module doc gives.
-    fn restore(&mut self) -> String {
-        let mut data = String::new();
-        self.writer
-            .paint_cells(&full_target(&self.terminal), &mut data);
-        let (top, bottom) = self.terminal.scroll_region();
-        data.push_str(&format!(
-            "\x1b[{};{}r",
-            top.saturating_add(1),
-            bottom.saturating_add(1)
-        ));
-        data.push_str(if self.terminal.uses_autowrap() {
-            AUTOWRAP_ON
-        } else {
-            AUTOWRAP_OFF
-        });
-        let pen = pen_of(&self.terminal);
-        data.push_str(&writer::sgr(&pen));
-        self.writer.set_pen(pen);
-        let (saved_x, saved_y) = self.terminal.saved_cursor_position();
-        data.push_str(&writer::cup(saved_x, saved_y));
-        data.push_str(SAVE_CURSOR);
-        let (cursor_x, cursor_y) = self.terminal.get_cursor_position();
-        // The real terminal holds a pending wrap only after it writes the
-        // character in the last column again. This step comes before the
-        // line-drawing set, because the real terminal is in the ASCII set.
-        let wrap_pending = self.terminal.is_wrap_pending();
-        if wrap_pending {
-            // A wide character in the last two columns holds the pending wrap
-            // in the last column, thus the write starts at its first cell.
-            if let Some((column, cell)) = self.terminal.character_at(cursor_x, cursor_y) {
-                self.writer
-                    .rewrite(column, cursor_y, glyph_of(cell), &mut data);
-            }
-        }
-        if self.terminal.uses_line_drawing() {
-            data.push_str(LINE_DRAWING_SET);
-        }
-        // A CUP ends a pending wrap, so a pending wrap gets none.
-        if !wrap_pending {
-            data.push_str(&writer::cup(cursor_x, cursor_y));
-        }
-        data.push_str(if self.terminal.is_cursor_visible() {
-            SHOW_CURSOR
-        } else {
-            HIDE_CURSOR
-        });
-        // The real terminal reads the start of the open sequence again, so
-        // the events after the range finish it.
-        data.push_str(self.reader.open());
-        data
-    }
-
     /// The events of the region after the filter. The first event is the
     /// start, at time 0. When `restore_at` is a time, the last event is the
     /// restore at that time.
@@ -594,10 +530,13 @@ impl Replay {
             }
         }
         if let Some(time) = restore_at {
+            // The event that ends a range: the full screen, then the state of
+            // the terminal, in the order that the module doc gives.
+            let data = restore(&self.terminal, &mut self.writer, self.reader.open());
             answer.push(Event {
                 time,
                 event_type: EventType::Output,
-                data: self.restore(),
+                data,
             });
         }
         Ok(answer)
@@ -708,50 +647,6 @@ fn shown_glyph(cells: &[Cell], column: usize, column_shown: &[bool]) -> Glyph {
         Glyph { ch: ' ', ..glyph }
     } else {
         glyph
-    }
-}
-
-/// The glyphs of the whole grid of `terminal`, in row order.
-fn full_target(terminal: &TerminalState) -> Vec<Glyph> {
-    terminal
-        .get_grid()
-        .iter()
-        .flat_map(|cells| cells.iter().map(glyph_of))
-        .collect()
-}
-
-/// The look that the pen of `terminal` gives the next printed character.
-fn pen_of(terminal: &TerminalState) -> Look {
-    Look {
-        fg: terminal.current_fg_source,
-        bg: terminal.current_bg_source,
-        bold: terminal.bold,
-        italic: terminal.italic,
-        underline: terminal.underline,
-        dim: terminal.dim,
-        blink: terminal.blink,
-        reverse: terminal.reverse,
-        hidden: terminal.hidden,
-        strikethrough: terminal.strikethrough,
-    }
-}
-
-/// The glyph that an emulator cell shows.
-fn glyph_of(cell: &Cell) -> Glyph {
-    Glyph {
-        ch: cell.ch,
-        look: Look {
-            fg: cell.fg_source,
-            bg: cell.bg_source,
-            bold: cell.bold,
-            italic: cell.italic,
-            underline: cell.underline,
-            dim: cell.dim,
-            blink: cell.blink,
-            reverse: cell.reverse,
-            hidden: cell.hidden,
-            strikethrough: cell.strikethrough,
-        },
     }
 }
 

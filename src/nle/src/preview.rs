@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use termstate::{TerminalState, TerminalTheme};
 
 use crate::types::{EventType, Recording, Seconds};
@@ -20,8 +21,10 @@ const THEME_NAME_SOLARIZED_DARK: &str = "solarized-dark";
 /// The `--theme` value of `beta` for `PreviewTheme::SolarizedLight`.
 const THEME_NAME_SOLARIZED_LIGHT: &str = "solarized-light";
 
-/// One theme of the preview: one palette of `beta export --theme`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// One theme of the preview: one palette of `beta export --theme`. In a
+/// project file, a theme is its `name()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PreviewTheme {
     /// The default palette.
     #[default]

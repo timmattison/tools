@@ -3,8 +3,14 @@
 //! plays, the hard cut at the start of each clip after the first, and the
 //! size of the terminal that holds every clip that plays.
 
+use termstate::{TerminalState, TerminalTheme};
+
+use crate::error::NleError;
 use crate::pipeline::TerminalSize;
-use crate::types::{Clip, EditProject, Event, EventType};
+use crate::repaint::{self, Writer, ASCII_SET, SHOW_CURSOR};
+use crate::types::{Clip, EditProject, Event, EventType, Fade, Transition};
+
+mod fade;
 
 /// The sequence that resets the attributes of the text (SGR 0).
 pub(crate) const RESET_ATTRIBUTES: &str = "\x1b[0m";
@@ -21,10 +27,6 @@ const CURSOR_HOME: &str = "\x1b[H";
 const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 /// The sequence that resets origin mode (DECRST 6).
 const RESET_ORIGIN_MODE: &str = "\x1b[?6l";
-/// The sequence that selects the ASCII set as the G0 character set (SCS).
-const SELECT_ASCII: &str = "\x1b(B";
-/// The sequence that shows the cursor (DECSET 25).
-const SHOW_CURSOR: &str = "\x1b[?25h";
 
 /// The clips of `project` in the order that they play: by their start on the
 /// timeline. A tie keeps track order, then the order on the track.
@@ -122,25 +124,64 @@ pub(crate) struct Spliced<'a> {
 ///    the end is `EditProject::duration`.
 /// 10. The header is the first clip that plays, or the first clip in the play
 ///     order when no clip plays.
-pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
+/// 11. A clip that plays and whose in point is above 0 starts with the whole
+///     screen of its source at the in point, the first clip too. The output
+///     event at its start also holds the bytes that bring a blank terminal of
+///     the size of the source to that screen and to the state that the source
+///     shows after its output events before the in point
+///     (`repaint::restore`). An event of the source at the in point is the
+///     first event of the clip, thus it is not in the repaint.
+/// 12. A clip that plays, and whose next clip that plays has a fade as its
+///     transition, ends with that fade (the private `fade` module). The
+///     events of the clip go through the fade, and no clip moves.
+///     - The window starts `Fade::duration` before the end of the part of the
+///       clip, or at the start of the clip when the part is shorter.
+///     - An event before the window, and each input event, stay as they are.
+///       An output event in the window goes to the emulator and not to the
+///       stream.
+///     - The window has 30 frames for each second, from 2 to 300. Each frame
+///       is one output event. Its progress goes from 0 at the first frame to 1
+///       at the last frame.
+///     - A frame paints the live screen with 24-bit colors that go toward the
+///       target color. The emulator runs in the theme of the fade, thus its
+///       default colors and base colors come from that theme.
+///     - A cell with equal colors is a space with no attribute, because the
+///       draw of `termstate` forces a text color on such a cell.
+///     - The first frame resets origin mode and insert mode. Each frame hides
+///       the cursor. The hard cut of the next clip follows the last frame.
+///
+/// # Errors
+/// Returns `NleError::RenderError` when the emulator of a source fails on an
+/// event before the in point of a clip.
+pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleError> {
     let order = play_order(project);
-    let first = *order.first()?;
-    let size = largest_size(sizing_clips(&order))?;
+    let Some(&first) = order.first() else {
+        return Ok(None);
+    };
+    let Some(size) = largest_size(sizing_clips(&order)) else {
+        return Ok(None);
+    };
     let mut header = None;
     let mut events = Vec::new();
     let mut end = 0.0_f64;
-    for (clip, full_end, part_end) in parts(&order) {
+    let parts: Vec<_> = parts(&order).collect();
+    for (index, &(clip, full_end, part_end)) in parts.iter().enumerate() {
         let start = clip.timeline_offset.get();
         end = end.max(part_end);
         if !plays(clip, part_end) {
             continue;
         }
         let region = own_region(clip.source.height, size.height);
-        let opening = if header.is_some() {
+        let mut opening = if header.is_some() {
             Some(cut_text(region))
         } else {
             region.map(scroll_region)
         };
+        if clip.in_point.get() > 0.0 {
+            opening
+                .get_or_insert_with(String::new)
+                .push_str(&repaint(clip)?);
+        }
         if let Some(data) = opening {
             events.push(Event {
                 time: start,
@@ -150,19 +191,77 @@ pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
         }
         header.get_or_insert(clip);
         let cut = part_end < full_end;
-        events.extend(
-            clip.timeline_events()
-                .filter(|event| !cut || event.time < part_end),
-        );
+        let held = clip
+            .timeline_events()
+            .filter(|event| !cut || event.time < part_end);
+        match fade_after(&parts[index + 1..]) {
+            Some(fade) => events.extend(fade::faded(clip, part_end, fade, held)?),
+            None => events.extend(held),
+        }
     }
     // A stable sort keeps the play order on a tie.
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
-    Some(Spliced {
+    Ok(Some(Spliced {
         events,
         end,
         size,
         header: header.unwrap_or(first),
-    })
+    }))
+}
+
+/// The fade at the cut that ends the part of the clip before `later`, which
+/// holds the parts after it in the play order. It is the fade of the first
+/// clip in `later` that plays, or `None` when that clip has a hard cut or no
+/// clip plays (rule 12 of `splice`).
+fn fade_after(later: &[(&Clip, f64, f64)]) -> Option<Fade> {
+    let &(next, _, _) = later.iter().find(|&&(clip, _, end)| plays(clip, end))?;
+    match next.transition {
+        Transition::Fade(fade) => Some(fade),
+        Transition::Cut => None,
+    }
+}
+
+/// The bytes that bring a blank terminal of the size of the source of `clip`
+/// to the whole screen of that source at the in point of `clip` (rule 11 of
+/// `splice`). An output event at the in point is not in the screen.
+fn repaint(clip: &Clip) -> Result<String, NleError> {
+    let terminal = emulator_at_in_point(clip, TerminalTheme::auto())?;
+    Ok(repaint::restore(
+        &terminal,
+        &mut Writer::blank(
+            usize::from(clip.source.width),
+            usize::from(clip.source.height),
+        ),
+        &terminal.unfinished_sequence(),
+    ))
+}
+
+/// An emulator of the size of the source of `clip`, in `theme`, that has read
+/// each output event of the source before the in point of `clip`. It shows the
+/// screen of the source at the in point.
+///
+/// # Errors
+/// Returns `NleError::RenderError` with the id of `clip` when the emulator
+/// fails on an event.
+fn emulator_at_in_point(clip: &Clip, theme: TerminalTheme) -> Result<TerminalState, NleError> {
+    let mut terminal = TerminalState::new(
+        usize::from(clip.source.width),
+        usize::from(clip.source.height),
+        theme,
+    );
+    for event in
+        clip.source.events.iter().filter(|event| {
+            event.event_type == EventType::Output && event.time < clip.in_point.get()
+        })
+    {
+        terminal.process_output(&event.data).map_err(|error| {
+            NleError::RenderError(format!(
+                "the emulator of clip {} failed before its in point: {error}",
+                clip.id.0
+            ))
+        })?;
+    }
+    Ok(terminal)
 }
 
 /// The end of the timeline of `project` before the filters, by rule 9 of
@@ -249,7 +348,7 @@ fn own_region(rows: u16, terminal_rows: u16) -> Option<u16> {
 fn cut_text(rows: Option<u16>) -> String {
     let region = rows.map_or_else(|| RESET_SCROLL_REGION.to_owned(), scroll_region);
     format!(
-        "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{SELECT_ASCII}{SHOW_CURSOR}\
+        "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{ASCII_SET}{SHOW_CURSOR}\
          {RESET_ATTRIBUTES}{region}{CLEAR_SCREEN}{CURSOR_HOME}"
     )
 }
@@ -259,3 +358,6 @@ fn cut_text(rows: Option<u16>) -> String {
 fn scroll_region(rows: u16) -> String {
     format!("\x1b[1;{rows}r")
 }
+
+#[cfg(test)]
+mod tests;
