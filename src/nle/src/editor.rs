@@ -364,23 +364,22 @@ impl Edit {
     }
 }
 
-/// Put the clips of a track in the order of their starts. The sort is stable,
-/// so a clip that the caller pushed last goes after the clips that start at the
-/// same time. A track index with no track changes nothing. A clip id that the
-/// project does not hold sorts last, because the edit checked the ids before
-/// and the sort must not panic.
+/// Put the clips of a track in their play order, `EditProject::track_order`.
+/// Thus one function holds the rule of the play order, and the order on the
+/// track is the order that a drag counts. A tie keeps the order on the track,
+/// so a clip that the caller pushed last goes after the clips that start at
+/// the same time. A track index with no track changes nothing.
 fn order_by_start(project: &mut EditProject, track_index: usize) {
-    let clips = &project.clips;
+    let Some(track) = project.timeline.get(track_index) else {
+        return;
+    };
+    let order: Vec<ClipId> = project
+        .track_order(track)
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
     if let Some(track) = project.timeline.get_mut(track_index) {
-        track.clips.sort_by(|a, b| {
-            let start = |id: &ClipId| {
-                clips
-                    .iter()
-                    .find(|clip| clip.id == *id)
-                    .map_or(f64::INFINITY, |clip| clip.timeline_offset.get())
-            };
-            start(a).total_cmp(&start(b))
-        });
+        track.clips = order;
     }
 }
 
