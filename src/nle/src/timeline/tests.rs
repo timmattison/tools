@@ -335,18 +335,142 @@ fn the_zoom_keys_are_the_keys_of_remotion() {
         ("_", KeyAction::ZoomOut),
         ("0", KeyAction::Fit),
     ] {
-        assert_eq!(key_action(key, false), Some(action), "{key}");
+        assert_eq!(
+            key_action(TimelineKey::Text(key), false),
+            Some(action),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn the_keys_of_playback_are_the_keys_of_an_editor() {
+    for (key, action) in [
+        (TimelineKey::Text(" "), KeyAction::PlayPause),
+        (TimelineKey::Text("j"), KeyAction::ShuttleBack),
+        (TimelineKey::Text("k"), KeyAction::ShuttleStop),
+        (TimelineKey::Text("l"), KeyAction::ShuttleForward),
+        (TimelineKey::ArrowLeft, KeyAction::StepBack),
+        (TimelineKey::ArrowRight, KeyAction::StepForward),
+        (TimelineKey::Text("a"), KeyAction::ToStart),
+        (TimelineKey::Text("e"), KeyAction::ToEnd),
+    ] {
+        assert_eq!(key_action(key, false), Some(action), "{key:?}");
+    }
+}
+
+#[test]
+fn a_capital_letter_does_the_same_as_its_small_letter() {
+    for letter in ["j", "k", "l", "a", "e"] {
+        let capital = letter.to_uppercase();
+        assert_eq!(
+            key_action(TimelineKey::Text(&capital), false),
+            key_action(TimelineKey::Text(letter), false),
+            "{letter}"
+        );
     }
 }
 
 #[test]
 fn other_keys_and_keys_with_a_modifier_do_nothing() {
-    for key in ["+", "-", "0"] {
-        assert_eq!(key_action(key, true), None, "{key}");
+    for key in ["+", "-", "0", " ", "j", "k", "l", "a", "e"] {
+        assert_eq!(key_action(TimelineKey::Text(key), true), None, "{key}");
     }
-    for key in ["a", "1", " ", "ArrowLeft", "日"] {
-        assert_eq!(key_action(key, false), None, "{key}");
+    for key in [TimelineKey::ArrowLeft, TimelineKey::ArrowRight] {
+        assert_eq!(key_action(key, true), None, "{key:?}");
     }
+    for key in ["b", "1", "ArrowLeft", "日", ""] {
+        assert_eq!(key_action(TimelineKey::Text(key), false), None, "{key}");
+    }
+}
+
+#[test]
+fn only_the_steps_the_jumps_and_the_zoom_repeat_while_a_key_is_held() {
+    for action in [
+        KeyAction::ZoomIn,
+        KeyAction::ZoomOut,
+        KeyAction::Fit,
+        KeyAction::StepBack,
+        KeyAction::StepForward,
+        KeyAction::ToStart,
+        KeyAction::ToEnd,
+    ] {
+        assert!(action.repeats(), "{action:?}");
+    }
+    for action in [
+        KeyAction::PlayPause,
+        KeyAction::ShuttleBack,
+        KeyAction::ShuttleStop,
+        KeyAction::ShuttleForward,
+    ] {
+        assert!(!action.repeats(), "{action:?}");
+    }
+}
+
+/// A view of `minute()` at 100 pixels per second: a window of 12 seconds
+/// that starts at `start`.
+fn zoomed_at(start: f64) -> View {
+    let zoomed = View::default().zoom(minute(), 5.0, 0.0);
+    zoomed.pan(minute(), start * 100.0)
+}
+
+#[test]
+fn a_time_in_the_window_keeps_the_view() {
+    let view = zoomed_at(10.0);
+    for time in [10.0, 15.0, 22.0] {
+        assert_eq!(view.follow(minute(), time), view, "{time}");
+    }
+}
+
+#[test]
+fn a_time_past_the_right_edge_moves_the_window_one_width_later() {
+    let frame = zoomed_at(10.0).follow(minute(), 22.5).frame(minute());
+    assert_close(frame.pixels_per_second(), 100.0);
+    assert_close(frame.start(), 22.5);
+    assert_close(frame.end(), 34.5);
+}
+
+#[test]
+fn a_time_before_the_left_edge_moves_the_window_one_width_earlier() {
+    let frame = zoomed_at(30.0).follow(minute(), 29.0).frame(minute());
+    assert_close(frame.pixels_per_second(), 100.0);
+    assert_close(frame.start(), 17.0);
+    assert_close(frame.end(), 29.0);
+}
+
+#[test]
+fn a_move_of_the_window_stops_at_each_end_of_the_project() {
+    let frame = zoomed_at(40.0).follow(minute(), 55.0).frame(minute());
+    assert_close(frame.start(), 48.0);
+    let frame = zoomed_at(20.0).follow(minute(), 5.0).frame(minute());
+    assert_close(frame.start(), 0.0);
+}
+
+#[test]
+fn the_view_of_the_whole_project_and_a_bad_time_never_move() {
+    assert_eq!(View::default().follow(minute(), 59.0), View::default());
+    let view = zoomed_at(10.0);
+    for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(view.follow(minute(), time), view, "{time}");
+    }
+}
+
+#[test]
+fn a_pointer_seeks_the_time_under_it_on_a_whole_millisecond() {
+    let frame = zoomed_at(10.0).frame(minute());
+    assert_close(frame.seek_time(250.0, 60.0), 12.5);
+    assert_close(frame.seek_time(250.04, 60.0), 12.5);
+    assert_close(frame.seek_time(250.06, 60.0), 12.501);
+}
+
+#[test]
+fn a_pointer_outside_the_project_seeks_an_end_of_the_project() {
+    let frame = View::default().frame(minute());
+    assert_close(frame.seek_time(-40.0, 60.0), 0.0);
+    assert_close(frame.seek_time(5000.0, 60.0), 60.0);
+    // The rounding to a millisecond must not go past the end.
+    assert_close(frame.seek_time(5000.0, 1.0005), 1.0005);
+    assert_close(frame.seek_time(f64::NAN, 60.0), 0.0);
 }
 
 /// The labels of the ruler of `frame`, with their places.

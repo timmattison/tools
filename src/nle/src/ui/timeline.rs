@@ -21,8 +21,8 @@ use crate::annotation::AnnotationMarker;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
-    ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, View, Wheel, WheelAction,
-    WheelUnit, TILE_WIDTH, ZOOM_STEP,
+    ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, TimelineKey, View, Wheel,
+    WheelAction, WheelUnit, TILE_WIDTH, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, EditProject};
 
@@ -190,7 +190,7 @@ pub(super) fn TimelineView(loaded: Signal<Option<Document>>, view: Signal<View>)
                 let command = modifiers.contains(Modifiers::CONTROL)
                     || modifiers.contains(Modifiers::META)
                     || modifiers.contains(Modifiers::ALT);
-                let Some(action) = key_action(&text, command) else {
+                let Some(action) = key_action(TimelineKey::Text(&text), command) else {
                     return;
                 };
                 event.prevent_default();
@@ -201,6 +201,7 @@ pub(super) fn TimelineView(loaded: Signal<Option<Document>>, view: Signal<View>)
                         let mut view = view;
                         view.set(View::default());
                     }
+                    _ => {}
                 }
             },
             div { class: "timeline-ruler",
