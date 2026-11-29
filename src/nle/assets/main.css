@@ -110,11 +110,6 @@ body,
   width: 2ch;
 }
 
-.playhead {
-  width: 100%;
-  margin-bottom: 8px;
-}
-
 .timeline {
   grid-area: timeline;
   background: #181825;
@@ -315,6 +310,33 @@ body,
   font-size: 10px;
   white-space: nowrap;
   pointer-events: auto;
+}
+
+/* The playhead: a line of 1 px over the ruler and the tracks, with a
+   triangle in the ruler. A transform moves it, so a move during playback
+   changes no layout. The pointer goes through it to the view, which starts
+   the scrub. */
+.timeline-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 5;
+  width: 1px;
+  background: #f38ba8;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.timeline-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 11px;
+  height: 10px;
+  background: #f38ba8;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
 .properties-panel {

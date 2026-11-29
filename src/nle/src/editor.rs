@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
-use crate::pipeline::{FilterRegistry, Mark, Rendered};
+use crate::pipeline::{FilterRegistry, Mark, Rendered, TimeMap};
 use crate::types::{
     AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
     TimelineTrack, TrackId, Transition,
@@ -470,12 +470,14 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
         .ok_or_else(|| missing_track(id))
 }
 
-/// What the editor keeps of the render of its project: the recording and the
-/// marks. The recording is shared, so the preview holds it with no copy.
+/// What the editor keeps of the render of its project: the recording, the
+/// marks, and the time map. The recording and the time map are shared, so the
+/// preview holds them with no copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
+    time_map: Arc<TimeMap>,
 }
 
 impl From<Rendered> for Kept {
@@ -483,6 +485,7 @@ impl From<Rendered> for Kept {
         Self {
             recording: Arc::new(rendered.recording),
             marks: rendered.marks,
+            time_map: Arc::new(rendered.time_map),
         }
     }
 }
@@ -745,6 +748,20 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_marks(&self) -> Result<Vec<Mark>, NleError> {
         self.kept().map(|kept| kept.marks.clone())
+    }
+
+    /// The time map of the render of the project in its present state: the
+    /// map from a time of the project timeline to the time of the rendered
+    /// recording, and back. One render of a state gives its recording, its
+    /// duration, its marks, and its time map.
+    ///
+    /// The recording of `render_in` has the same map. A theme changes only
+    /// the keystroke HUD filters, and a screen filter moves no time.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_time_map(&self) -> Result<Arc<TimeMap>, NleError> {
+        self.kept().map(|kept| Arc::clone(&kept.time_map))
     }
 
     /// Write the rendered recording of this state to `path`.

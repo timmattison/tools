@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use crate::format::format_recorded;
+use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
 use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
@@ -34,6 +35,9 @@ const FIXTURE_TIMESTAMP: f64 = 1_700_000_000.0;
 /// differs from `FIXTURE_TIMESTAMP`, so the recording cannot stand in for it.
 const METADATA_TIMESTAMP: f64 = 1_600_000_000.0;
 
+/// The length of the recording of `fixture`, in seconds.
+const FIXTURE_DURATION: f64 = 65.3;
+
 /// A recording with the metadata of the React tests: 65.3 seconds, 42 events,
 /// 120x40 cells.
 pub(super) fn fixture() -> LoadedRecording {
@@ -43,7 +47,7 @@ pub(super) fn fixture() -> LoadedRecording {
             width: 120,
             height: 40,
             timestamp: FIXTURE_TIMESTAMP,
-            duration: 65.3,
+            duration: FIXTURE_DURATION,
             command: "echo hello".into(),
             title: "Demo Recording".into(),
             env: BTreeMap::new(),
@@ -61,7 +65,7 @@ pub(super) fn fixture() -> LoadedRecording {
             file_path: FIXTURE_PATH.into(),
             title: "Demo Recording".into(),
             command: "echo hello".into(),
-            duration: 65.3,
+            duration: FIXTURE_DURATION,
             event_count: EVENT_COUNT as usize,
             width: 120,
             height: 40,
@@ -111,14 +115,13 @@ fn panels_root() -> Element {
         }
         Some(document)
     });
-    let playhead = use_signal(|| Seconds::ZERO);
-    let playing = use_signal(|| false);
+    let transport = preview::use_transport();
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
     rsx! {
-        PreviewPane { rendered, playhead, playing, theme }
-        Timeline { loaded, rendered, playhead, view }
+        PreviewPane { rendered, transport, theme }
+        Timeline { loaded, rendered, transport, view }
         PropertiesPanel { loaded, on_result: |_| {} }
     }
 }
@@ -131,24 +134,38 @@ struct PreviewInput {
     recording: Rc<RefCell<Option<Arc<Recording>>>>,
     /// The signal of the root. The root puts it here, so the test can write it.
     signal: Rc<Cell<Option<Signal<RenderedState>>>>,
+    /// The transport of the root. The root puts it here, so the test can play.
+    transport: Rc<Cell<Option<preview::Transport>>>,
+}
+
+impl PreviewInput {
+    /// The input of a root whose first render is `recording`.
+    fn of(recording: Arc<Recording>) -> Self {
+        Self {
+            recording: Rc::new(RefCell::new(Some(recording))),
+            signal: Rc::new(Cell::new(None)),
+            transport: Rc::new(Cell::new(None)),
+        }
+    }
 }
 
 /// A test root that shows the preview pane of the recording in the context.
 fn preview_root() -> Element {
     let input = use_context::<PreviewInput>();
     let rendered = use_signal(|| {
-        input
-            .recording
-            .borrow_mut()
-            .take()
-            .map(|recording| Ok(preview::Rendered(recording)))
+        input.recording.borrow_mut().take().map(|recording| {
+            Ok(preview::Rendered {
+                recording,
+                time_map: Arc::new(crate::pipeline::TimeMap::identity()),
+            })
+        })
     });
     input.signal.set(Some(rendered));
-    let playhead = use_signal(|| Seconds::ZERO);
-    let playing = use_signal(|| false);
+    let transport = preview::use_transport();
+    input.transport.set(Some(transport));
     let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, playhead, playing, theme }
+        PreviewPane { rendered, transport, theme }
     }
 }
 
@@ -173,7 +190,7 @@ fn theme_root() -> Element {
     input.theme.set(Some(theme));
     input.rendered.set(Some(rendered));
     rsx! {
-        PreviewPane { rendered, playhead: use_signal(|| Seconds::ZERO), playing: use_signal(|| false), theme }
+        PreviewPane { rendered, transport: preview::use_transport(), theme }
     }
 }
 
@@ -228,7 +245,7 @@ fn the_preview_renders_the_hud_in_the_theme_of_its_menu() {
     dom.in_runtime(|| theme.set(PreviewTheme::Dracula));
     dom.render_immediate_to_vec();
     let state = dom.in_runtime(|| rendered.peek().clone());
-    let Some(Ok(preview::Rendered(recording))) = state else {
+    let Some(Ok(preview::Rendered { recording, .. })) = state else {
         panic!("the render must succeed");
     };
     assert_eq!(recording, expected);
@@ -238,10 +255,7 @@ fn the_preview_renders_the_hud_in_the_theme_of_its_menu() {
 fn a_failed_render_frees_the_old_preview() {
     let recording = Arc::new(fixture().recording);
     let weak = Arc::downgrade(&recording);
-    let input = PreviewInput {
-        recording: Rc::new(RefCell::new(Some(recording))),
-        signal: Rc::new(Cell::new(None)),
-    };
+    let input = PreviewInput::of(recording);
     let mut dom = VirtualDom::new(preview_root).with_root_context(input.clone());
     dom.rebuild_in_place();
     assert!(weak.upgrade().is_some(), "the engine holds the recording");
@@ -254,6 +268,55 @@ fn a_failed_render_frees_the_old_preview() {
         "the pane cannot show the old preview, so it must drop it"
     );
     assert!(dioxus_ssr::render(&dom).contains(preview::PREVIEW_FAILED_PREFIX));
+}
+
+/// The rounds that the ticker gets to move the playhead before the render
+/// goes away. Each round waits for one frame.
+const FRAMES_BEFORE_THE_RENDER_GOES: usize = 3;
+
+/// Runs the tasks of `dom` for at most `rounds` rounds, and renders after
+/// each round. It stops at the first round that gets no work.
+async fn run_rounds(dom: &mut VirtualDom, rounds: usize) {
+    for _ in 0..rounds {
+        if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, dom.wait_for_work())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        dom.render_immediate_to_vec();
+    }
+}
+
+#[tokio::test]
+async fn a_render_that_goes_away_during_playback_pauses_the_ticker() {
+    for (name, gone) in [("missing", None), ("failed", Some(Err("boom".to_owned())))] {
+        let input = PreviewInput::of(Arc::new(fixture().recording));
+        let mut dom = VirtualDom::new(preview_root).with_root_context(input.clone());
+        dom.rebuild_in_place();
+        let mut signal = input.signal.take().expect("the root stored its signal");
+        let mut transport = input
+            .transport
+            .take()
+            .expect("the root stored its transport");
+        dom.in_runtime(|| transport.rate.set(Rate::FORWARD));
+        dom.render_immediate_to_vec();
+        run_rounds(&mut dom, FRAMES_BEFORE_THE_RENDER_GOES).await;
+        let moved = dom.in_runtime(|| transport.playhead.peek().project());
+        assert!(
+            moved > Seconds::ZERO,
+            "the ticker must move the playhead, or the test proves nothing"
+        );
+
+        dom.in_runtime(|| signal.set(gone));
+        dom.render_immediate_to_vec();
+        run_rounds(&mut dom, MAX_SETTLE_ROUNDS).await;
+
+        let (rate, held) =
+            dom.in_runtime(|| (*transport.rate.peek(), transport.playhead.peek().project()));
+        assert_eq!(rate, Rate::PAUSED, "a {name} render");
+        assert_eq!(held, moved, "a {name} render");
+    }
 }
 
 /// Renders the `App` with no recording. The fakes are never called.
@@ -737,6 +800,68 @@ impl Window {
         !event.default_action_enabled()
     }
 
+    /// Sends a key down of `key` to the element with no modifier, as if the
+    /// user pressed the key while the element had the focus, and renders. The
+    /// answer is true when a handler prevented the default action of the key.
+    fn press_named(&mut self, id: ElementId, key: Key) -> bool {
+        let data = SerializedKeyboardData::new(
+            key,
+            Code::Unidentified,
+            Location::Standard,
+            false,
+            Modifiers::empty(),
+            false,
+        );
+        let data = Rc::new(PlatformEventData::new(Box::new(data)));
+        let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
+        self.dom
+            .runtime()
+            .handle_event("keydown", event.clone(), id);
+        self.render();
+        !event.default_action_enabled()
+    }
+
+    /// Sends the pointer event `name` of the primary button at `client_x`, with
+    /// `buttons` held, to the area of the ruler and the tracks, and renders.
+    fn pointer_on_timeline(&mut self, name: &str, client_x: f64, buttons: u16) {
+        let view = self.timeline_view();
+        let data = Rc::new(PlatformEventData::new(Box::new(pointer_data(
+            client_x, buttons, 0,
+        ))));
+        let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
+        self.dom.runtime().handle_event(name, event, view);
+        self.render();
+    }
+
+    /// Presses and releases the primary button at `client_x` on the timeline,
+    /// as a click on the ruler or on an empty area of a track, and renders.
+    fn click_timeline_at(&mut self, client_x: f64) {
+        self.pointer_on_timeline("pointerdown", client_x, 1);
+        self.pointer_on_timeline("pointerup", client_x, 0);
+    }
+
+    /// Seeks `seconds` of the timeline of a project of `FIXTURE_DURATION`
+    /// seconds with a click, in the view of the whole project before its
+    /// first resize.
+    fn seek(&mut self, seconds: f64) {
+        self.click_timeline_at(timeline_x(seconds));
+    }
+
+    /// The style of the content of the first track: its scroll.
+    fn content_style(&self) -> String {
+        text_between(&self.html(), "class=\"timeline-content\" style=\"", "\"")
+    }
+
+    /// The area of the ruler and the tracks of the timeline: the one element
+    /// with a wheel listener.
+    fn timeline_view(&self) -> ElementId {
+        let wheels = &self.listeners["wheel"];
+        let [view] = wheels[..] else {
+            panic!("the page has the wheel listeners {wheels:?}")
+        };
+        view
+    }
+
     /// The change listeners that the open render created beside the kind
     /// select of the export bar, in creation order: the five menus of the
     /// color scheme panel, then the theme menu of the preview toolbar. The
@@ -775,11 +900,9 @@ impl Window {
     /// panel, then the time, the label, and the search fields of the chapter
     /// panel, then the Start, Duration, Text, Position, Background, Text color,
     /// Font scale, Corner radius, and Transition fields of the annotation
-    /// panel, and its Fade time, Row, and Column fields, then the playhead
-    /// control of the timeline. The properties panel mounts before the
-    /// timeline, so the playhead is the last one. An export bar that shows no
-    /// video settings has no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 45] {
+    /// panel, and its Fade time, Row, and Column fields. An export bar that
+    /// shows no video settings has no `input` listener.
+    fn open_inputs(&self) -> [ElementId; 44] {
         self.listeners
             .get("input")
             .cloned()
@@ -863,12 +986,6 @@ impl Window {
         let [_, _, _, _, background, foreground, ..]: [ElementId; 12] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [background, foreground]
-    }
-
-    /// The playhead control of the timeline.
-    fn playhead_control(&self) -> ElementId {
-        let [.., playhead] = self.open_inputs();
-        playhead
     }
 
     /// The Compress Idle Time button. `open_recording` noted it.
@@ -3683,41 +3800,51 @@ fn x_run(count: usize) -> String {
 }
 
 #[tokio::test]
-async fn scrubbing_the_timeline_moves_the_preview() {
+async fn a_click_and_a_drag_on_the_timeline_move_the_preview() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
     let page = window.html();
-    assert!(page.contains("max=\"65.3\""), "{page}");
     assert!(page.contains("aria-label=\"Playhead\""), "{page}");
     assert!(page.contains(&x_run(1)), "{page}");
 
-    window.type_into(control, "1.0");
+    window.seek(1.0);
     let page = window.html();
     assert!(page.contains(&x_run(11)), "{page}");
     assert!(!page.contains(&x_run(12)), "{page}");
-    assert!(page.contains("value=\"1\""), "{page}");
+    assert_eq!(window.readout(), "0m 1.0s / 1m 5.3s");
 
-    window.type_into(control, "0.5");
+    window.seek(0.5);
     let page = window.html();
     assert!(page.contains(&x_run(6)), "{page}");
     assert!(!page.contains(&x_run(7)), "{page}");
 
-    window.type_into(control, "abc");
+    window.pointer_on_timeline("pointerdown", timeline_x(0.5), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(1.0), 1);
     let page = window.html();
-    assert!(page.contains(&x_run(6)), "{page}");
-    assert!(page.contains("value=\"0.5\""), "{page}");
+    assert!(page.contains(&x_run(11)), "{page}");
+    assert!(!page.contains(&x_run(12)), "{page}");
+    window.pointer_on_timeline("pointerup", timeline_x(1.0), 0);
 }
 
 #[tokio::test]
-async fn an_edit_updates_the_preview_at_the_same_playhead() {
+async fn the_timeline_has_no_range_input_for_the_playhead() {
+    let window = open_recording().await;
+    let page = window.html();
+    assert!(!page.contains("type=\"range\""), "{page}");
+    assert!(!page.contains("class=\"playhead\""), "{page}");
+}
+
+#[tokio::test]
+async fn an_edit_that_changes_time_keeps_the_project_time_of_the_playhead() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
-    window.type_into(control, "1.0");
+    window.seek(1.0);
     assert!(window.html().contains(&x_run(11)));
     window.apply_speed("0", "10", "2");
+    // Decision D-820-2: the playhead stays at 1 s of the timeline, which the
+    // speed of 2 renders at 0.5 s, so the preview shows the same events.
     let page = window.html();
-    assert!(page.contains(&x_run(21)), "{page}");
-    assert!(!page.contains(&x_run(22)), "{page}");
+    assert!(page.contains(&x_run(11)), "{page}");
+    assert!(!page.contains(&x_run(12)), "{page}");
+    assert_eq!(window.readout(), "0m 0.5s / 1m 0.3s");
 }
 
 #[tokio::test]
@@ -3730,8 +3857,7 @@ async fn a_new_recording_starts_at_time_zero() {
     let mut window = Window::open(&fakes);
     window.click(window.open_button());
     window.settle().await;
-    let control = window.playhead_control();
-    window.type_into(control, "1.0");
+    window.seek(1.0);
     assert!(window.html().contains(&x_run(11)));
 
     window.click(window.open_button());
@@ -3739,7 +3865,7 @@ async fn a_new_recording_starts_at_time_zero() {
     let page = window.html();
     assert!(page.contains(&x_run(1)), "{page}");
     assert!(!page.contains(&x_run(2)), "{page}");
-    assert!(page.contains("value=\"0\""), "{page}");
+    assert_eq!(window.readout(), READOUT_AT_ZERO);
 }
 
 #[tokio::test]
@@ -3763,15 +3889,14 @@ async fn a_new_recording_opens_with_the_whole_timeline() {
 }
 
 #[tokio::test]
-async fn a_playhead_past_the_end_stops_at_the_end() {
+async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
-    window.type_into(control, "999");
+    window.click_timeline_at(5000.0);
     let page = window.html();
-    assert!(page.contains("value=\"65.3\""), "{page}");
+    assert_eq!(window.readout(), "1m 5.3s / 1m 5.3s");
     assert!(page.contains(&x_run(42)), "{page}");
-    window.type_into(control, "-1");
-    assert!(window.html().contains("value=\"65.3\""));
+    window.click_timeline_at(-40.0);
+    assert_eq!(window.readout(), READOUT_AT_ZERO);
 }
 
 /// The readout of the fixture at time zero.
@@ -3785,8 +3910,7 @@ async fn the_toolbar_shows_the_time_and_stop_returns_to_the_start() {
     assert!(page.contains(">Stop</button>"), "{page}");
     assert_eq!(window.readout(), READOUT_AT_ZERO);
 
-    let control = window.playhead_control();
-    window.type_into(control, "1.0");
+    window.seek(1.0);
     assert_eq!(window.readout(), "0m 1.0s / 1m 5.3s");
 
     window.click(window.stop_button());
@@ -3832,8 +3956,7 @@ async fn playback_stops_at_the_end() {
 #[tokio::test]
 async fn play_at_the_end_starts_again_from_the_beginning() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
-    window.type_into(control, "65.3");
+    window.seek(FIXTURE_DURATION);
     assert_eq!(window.readout(), "1m 5.3s / 1m 5.3s");
 
     window.click(window.play_button());
@@ -3895,8 +4018,7 @@ async fn the_theme_menu_lists_the_five_themes() {
 #[tokio::test]
 async fn a_chosen_theme_recolors_the_preview() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
-    window.type_into(control, "1.0");
+    window.seek(1.0);
 
     window.choose(window.theme_menu(), "dracula");
 
@@ -4175,8 +4297,7 @@ const DEFAULT_MENUS_WITH_LIGHT: [&str; 5] = ["solarized-light", "theme", "keep",
 #[tokio::test]
 async fn applying_a_color_scheme_adds_a_row_and_recolors_the_preview() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
-    window.type_into(control, "1.0");
+    window.seek(1.0);
 
     window.apply_color_scheme("", "", DEFAULT_MENUS_WITH_LIGHT);
 
@@ -4235,8 +4356,7 @@ async fn a_row_names_each_option_that_is_not_the_default() {
 #[tokio::test]
 async fn removing_a_color_scheme_row_restores_the_theme_background() {
     let mut window = open_recording().await;
-    let control = window.playhead_control();
-    window.type_into(control, "1.0");
+    window.seek(1.0);
     window.apply_color_scheme("", "", DEFAULT_MENUS_WITH_LIGHT);
     assert!(window.html().contains("background-color:#fdf6e3"));
 
@@ -4373,7 +4493,7 @@ fn menu_option(value: &str, label: &str, selected: bool) -> String {
 /// of it is an `x`, the output of the fixture.
 const PASSWORD: &str = "hunter2";
 /// A time of the playhead at which the box of the HUD shows the whole password.
-const PASSWORD_SHOWN_AT: &str = "2.0";
+const PASSWORD_SHOWN_AT: f64 = 2.0;
 
 /// The fixture, with one input event for each key of `PASSWORD`, 0.1 s apart
 /// from 1.0 s on. No output echoes a key, as at a password prompt. Thus only
@@ -4666,7 +4786,7 @@ async fn an_add_and_a_remove_of_a_keystroke_hud_are_each_one_undo_step() {
 #[tokio::test]
 async fn a_keystroke_hud_shows_the_typed_keys_in_the_preview() {
     let mut window = open_loaded(password_recording()).await;
-    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.seek(PASSWORD_SHOWN_AT);
     assert!(
         !screen_text(&window.html()).contains(PASSWORD),
         "the recording shows no key without a HUD"
@@ -4684,7 +4804,7 @@ async fn a_keystroke_hud_shows_the_typed_keys_in_the_preview() {
 /// The times of the playhead at which the box of the HUD shows a key of
 /// `PASSWORD`: after the first key, during the typing, after the last key,
 /// and late in the time that the box stays.
-const KEYS_SHOWN_AT: [&str; 4] = ["1.05", "1.35", "1.65", "2.9"];
+const KEYS_SHOWN_AT: [f64; 4] = [1.05, 1.35, 1.65, 2.9];
 
 /// Adds a redaction of `PASSWORD` in the output and the input events.
 fn redact_password(window: &mut Window) {
@@ -4697,14 +4817,14 @@ fn redact_password(window: &mut Window) {
 fn assert_password_hidden(window: &mut Window) {
     let masked = format!("\u{2502} {} \u{2502}", "*".repeat(PASSWORD.len()));
     for at in KEYS_SHOWN_AT {
-        window.type_into(window.playhead_control(), at);
+        window.seek(at);
         let shown = screen_text(&window.html());
         assert!(
             !shown.contains(|key| PASSWORD.contains(key)),
             "the preview at {at} s shows a key of the password: {shown}"
         );
     }
-    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.seek(PASSWORD_SHOWN_AT);
     let shown = screen_text(&window.html());
     assert!(shown.contains(&masked), "{masked} missing in {shown}");
 }
@@ -4712,7 +4832,7 @@ fn assert_password_hidden(window: &mut Window) {
 #[tokio::test]
 async fn a_redaction_after_a_keystroke_hud_also_hides_the_keys_in_the_box() {
     let mut window = open_loaded(password_recording()).await;
-    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.seek(PASSWORD_SHOWN_AT);
     window.click(window.add_hud_button());
     assert!(
         screen_text(&window.html()).contains(PASSWORD),
@@ -4740,7 +4860,7 @@ async fn a_keystroke_hud_after_a_redaction_also_hides_the_keys_in_the_box() {
 #[tokio::test]
 async fn a_redaction_after_a_keystroke_hud_is_one_undo_step() {
     let mut window = open_loaded(password_recording()).await;
-    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.seek(PASSWORD_SHOWN_AT);
     window.click(window.add_hud_button());
     redact_password(&mut window);
 
@@ -4811,10 +4931,11 @@ fn first_ten_seconds_row() -> String {
 }
 
 /// Opens the fixture with the playhead at one second, and doubles the speed of
-/// the first ten seconds. The preview then shows 21 events, not 11.
+/// the first ten seconds. The playhead keeps its project time (decision
+/// D-820-2), thus the preview shows the same 11 events at 0.5 s of the render.
 async fn open_with_a_speed_change() -> Window {
     let mut window = open_recording().await;
-    window.type_into(window.playhead_control(), "1.0");
+    window.seek(1.0);
     window.apply_speed("0", "10", "2");
     window
 }
@@ -4825,10 +4946,10 @@ async fn open_with_a_speed_change() -> Window {
 fn assert_sped_up(window: &Window) {
     let page = window.html();
     assert!(page.contains(&first_ten_seconds_row()), "{page}");
-    assert!(page.contains(&x_run(21)), "{page}");
-    assert!(!page.contains(&x_run(22)), "{page}");
+    assert!(page.contains(&x_run(11)), "{page}");
+    assert!(!page.contains(&x_run(12)), "{page}");
     assert!(page.contains(&edited_row("1m 0.3s")), "{page}");
-    assert!(!page.contains("max=\"65.3\""), "{page}");
+    assert_eq!(window.readout(), "0m 0.5s / 1m 0.3s");
 }
 
 /// Asserts that the window shows the project with no speed change.
@@ -4838,7 +4959,7 @@ fn assert_original_speed(window: &Window) {
     assert!(page.contains(&x_run(11)), "{page}");
     assert!(!page.contains(&x_run(12)), "{page}");
     assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
-    assert!(page.contains("max=\"65.3\""), "{page}");
+    assert_eq!(window.readout(), "0m 1.0s / 1m 5.3s");
 }
 
 #[test]
@@ -4892,7 +5013,7 @@ async fn undo_and_redo_of_a_speed_change_update_the_preview_the_timeline_and_the
 #[tokio::test]
 async fn undo_and_redo_of_a_redaction_update_the_preview_and_the_row() {
     let mut window = open_recording().await;
-    window.type_into(window.playhead_control(), "1.0");
+    window.seek(1.0);
     window.apply_redaction("text", "x", "asterisks", "", "output");
     let row = redaction_row("text \u{201c}x\u{201d} \u{2192} asterisks (output)");
     let assert_redacted = |window: &Window| {
@@ -5205,7 +5326,7 @@ impl Window {
     }
 
     /// Elements that have the focus in turn and are not text fields: the
-    /// Apply Speed button, the Find menu, the playhead control, the theme
+    /// Apply Speed button, the Find menu, the area of the timeline, the theme
     /// menu, the Position and Theme menus and the four color wells of the
     /// keystroke HUD panel, and the Background and Text color wells of the
     /// annotation panel.
@@ -5217,7 +5338,7 @@ impl Window {
         [
             self.apply_button(),
             find,
-            self.playhead_control(),
+            self.timeline_view(),
             self.theme_menu(),
             position,
             hud_theme,
@@ -5344,4 +5465,103 @@ fn the_tooltip_of_each_button_names_its_keys() {
             "{tooltip} missing in {page}"
         );
     }
+}
+
+/// The data of a pointer event of a mouse at `client_x`, with `buttons` held
+/// and `button` as the button that changed. Dioxus gives the serialized form
+/// no constructor, so the data comes from its JSON form.
+pub(super) fn pointer_data(
+    client_x: f64,
+    buttons: u16,
+    button: i16,
+) -> dioxus::html::SerializedPointerData {
+    let point = dioxus::html::point_interaction::SerializedPointInteraction {
+        client_x,
+        buttons,
+        button,
+        ..Default::default()
+    };
+    let mut fields = serde_json::to_value(point).expect("a point as JSON");
+    let pointer = serde_json::json!({
+        "pointer_id": 1,
+        "width": 1.0,
+        "height": 1.0,
+        "pressure": 0.5,
+        "tangential_pressure": 0.0,
+        "tilt_x": 0,
+        "tilt_y": 0,
+        "twist": 0,
+        "pointer_type": "mouse",
+        "is_primary": true,
+    });
+    if let (Some(fields), Some(pointer)) = (fields.as_object_mut(), pointer.as_object()) {
+        fields.extend(pointer.clone());
+    }
+    serde_json::from_value(fields).expect("pointer data from JSON")
+}
+
+/// The place on the timeline of `seconds` of a project of `FIXTURE_DURATION`
+/// seconds, in pixels, in the view of the whole project before its first
+/// resize.
+fn timeline_x(seconds: f64) -> f64 {
+    seconds * timeline::START_WIDTH / FIXTURE_DURATION
+}
+
+/// The keys of playback that a test presses: each key that types a text, and
+/// each arrow key.
+fn play_keys() -> Vec<Key> {
+    [" ", "j", "k", "l", "a", "e"]
+        .into_iter()
+        .map(|text| Key::Character(text.to_owned()))
+        .chain([Key::ArrowLeft, Key::ArrowRight])
+        .collect()
+}
+
+#[tokio::test]
+async fn the_play_keys_work_when_the_timeline_has_the_focus() {
+    let mut window = open_recording().await;
+    let view = window.timeline_view();
+
+    assert!(window.press_named(view, Key::Character(" ".to_owned())));
+    assert_eq!(window.play_label(), "Pause");
+    assert!(window.press_named(view, Key::Character("k".to_owned())));
+    assert_eq!(window.play_label(), "Play");
+    assert!(window.press_named(view, Key::Character("e".to_owned())));
+    assert_eq!(window.readout(), "1m 5.3s / 1m 5.3s");
+}
+
+#[tokio::test]
+async fn the_play_keys_do_nothing_while_a_text_field_has_the_focus() {
+    let mut window = open_recording().await;
+    for field in window.text_fields() {
+        for key in play_keys() {
+            assert!(
+                !window.press_named(field, key.clone()),
+                "{key:?} in {field:?}"
+            );
+            assert_eq!(window.play_label(), "Play", "{key:?} in {field:?}");
+            assert_eq!(window.readout(), READOUT_AT_ZERO, "{key:?} in {field:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn during_playback_the_timeline_scrolls_to_keep_the_playhead_in_view() {
+    let mut window = open_recording().await;
+    let view = window.timeline_view();
+    // The largest zoom shows 1.2 s in the window of 1,200 px.
+    for _ in 0..30 {
+        window.press_named(view, Key::Character("+".to_owned()));
+    }
+    // The playhead starts 10 px before the right edge of the window.
+    window.click_timeline_at(1190.0);
+    let before = window.content_style();
+
+    window.click(window.play_button());
+    window.settle().await;
+
+    let after = window.content_style();
+    assert_ne!(after, before);
+    let page = window.html();
+    assert!(page.contains("class=\"timeline-playhead\""), "{page}");
 }

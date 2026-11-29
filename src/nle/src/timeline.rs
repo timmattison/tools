@@ -57,6 +57,9 @@ const MAX_TICKS: i64 = 100_000;
 const EDGE_MARGIN: f64 = 1e-9;
 /// The largest integer below which an `f64` holds each integer: 2^53.
 const MAX_EXACT_INTEGER: f64 = 9_007_199_254_740_992.0;
+/// The places of the playhead in one second that a pointer can choose: one
+/// for each millisecond.
+const SEEKS_PER_SECOND: f64 = 1000.0;
 /// The smallest width of the window in pixels. A window that has no layout
 /// yet counts as this width, so no division is by zero.
 const MIN_WIDTH: f64 = 1.0;
@@ -186,6 +189,33 @@ impl View {
         .clamped(extent)
     }
 
+    /// The view that shows `time` in `extent`: this view when `time` is in
+    /// the window, else the view one window later or earlier.
+    ///
+    /// A time past the right edge of the window moves the window so that its
+    /// left edge is at `time`, and a time before the left edge moves the
+    /// window so that its right edge is at `time`. During playback, the
+    /// playhead thus leaves the window and the window moves one width, as in
+    /// Remotion Studio. The zoom stays, and the window never goes past an end
+    /// of the project. A time that is not finite changes nothing.
+    #[must_use]
+    pub fn follow(self, extent: Extent, time: f64) -> Self {
+        let frame = self.frame(extent);
+        if !time.is_finite() || (frame.start..=frame.end()).contains(&time) {
+            return self;
+        }
+        let start = if time > frame.end() {
+            time
+        } else {
+            time - frame.width / frame.pixels_per_second
+        };
+        Self {
+            zoom: self.zoom,
+            start,
+        }
+        .clamped(extent)
+    }
+
     /// This view with the start that `frame` gives it in `extent`.
     fn clamped(self, extent: Extent) -> Self {
         Self {
@@ -239,6 +269,28 @@ impl Frame {
     #[must_use]
     pub fn time_at(self, x: f64) -> f64 {
         self.start + x / self.pixels_per_second
+    }
+
+    /// The time that a pointer at `x`, a place in the window in pixels from
+    /// the left edge, moves the playhead to on a project of `duration`
+    /// seconds: the time at `x`, held from zero to `duration`, on a whole
+    /// millisecond. The largest zoom gives one pixel for each millisecond, so
+    /// a pointer cannot place the playhead closer. A place that is not finite
+    /// gives zero.
+    #[must_use]
+    pub fn seek_time(self, x: f64, duration: f64) -> f64 {
+        let duration = if duration.is_finite() {
+            duration.max(0.0)
+        } else {
+            0.0
+        };
+        let time = self.time_at(x);
+        if !time.is_finite() {
+            return 0.0;
+        }
+        let whole = (time.clamp(0.0, duration) * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND;
+        // The rounding can move a time a little past the end.
+        whole.min(duration)
     }
 }
 
@@ -458,22 +510,83 @@ pub enum KeyAction {
     ZoomOut,
     /// Show the whole project.
     Fit,
+    /// Play, or pause during playback.
+    PlayPause,
+    /// Play back, or play back two times faster during playback back.
+    ShuttleBack,
+    /// Pause.
+    ShuttleStop,
+    /// Play forward, or play two times faster during forward playback.
+    ShuttleForward,
+    /// Move the playhead one frame earlier.
+    StepBack,
+    /// Move the playhead one frame later.
+    StepForward,
+    /// Move the playhead to the start of the timeline.
+    ToStart,
+    /// Move the playhead to the end of the timeline.
+    ToEnd,
 }
 
-/// What the key with the text `key` does to the timeline. `+` and `=` zoom in,
-/// `-` and `_` zoom out, and `0` shows the whole project. Remotion Studio uses
-/// the keys `+`, `-`, and `0`. The other two keys share a key with `+` and `-`
-/// on a US keyboard. A key with Cmd, Ctrl, or Alt does nothing, so the
-/// shortcuts of the system stay.
+impl KeyAction {
+    /// Whether a key that the system repeats while it is held down does this
+    /// action again. A held arrow key steps frame after frame, but a held
+    /// space does not play and pause in turn, and a held `l` or `j` does not
+    /// double the speed at each repeat.
+    #[must_use]
+    pub fn repeats(self) -> bool {
+        !matches!(
+            self,
+            Self::PlayPause | Self::ShuttleBack | Self::ShuttleStop | Self::ShuttleForward
+        )
+    }
+}
+
+/// A key that the timeline reads: the text that a key types, or an arrow key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineKey<'a> {
+    /// A key that types `text`.
+    Text(&'a str),
+    /// The left arrow key.
+    ArrowLeft,
+    /// The right arrow key.
+    ArrowRight,
+}
+
+/// What `key` does to the timeline.
+///
+/// The keys of the view: `+` and `=` zoom in, `-` and `_` zoom out, and `0`
+/// shows the whole project. Remotion Studio uses the keys `+`, `-`, and `0`.
+/// The other two keys share a key with `+` and `-` on a US keyboard.
+///
+/// The keys of playback are the keys of an editor: space plays and pauses,
+/// `j`, `k`, and `l` play back, pause, and play forward, the left and the
+/// right arrows step one frame, `a` goes to the start, and `e` goes to the
+/// end. A capital letter does the same as its small letter, so Caps Lock
+/// changes nothing.
+///
+/// A key with Cmd, Ctrl, or Alt does nothing, so the shortcuts of the system
+/// stay.
 #[must_use]
-pub fn key_action(key: &str, command: bool) -> Option<KeyAction> {
+pub fn key_action(key: TimelineKey<'_>, command: bool) -> Option<KeyAction> {
     if command {
         return None;
     }
-    match key {
+    let text = match key {
+        TimelineKey::ArrowLeft => return Some(KeyAction::StepBack),
+        TimelineKey::ArrowRight => return Some(KeyAction::StepForward),
+        TimelineKey::Text(text) => text,
+    };
+    match text {
         "+" | "=" => Some(KeyAction::ZoomIn),
         "-" | "_" => Some(KeyAction::ZoomOut),
         "0" => Some(KeyAction::Fit),
+        " " => Some(KeyAction::PlayPause),
+        "j" | "J" => Some(KeyAction::ShuttleBack),
+        "k" | "K" => Some(KeyAction::ShuttleStop),
+        "l" | "L" => Some(KeyAction::ShuttleForward),
+        "a" | "A" => Some(KeyAction::ToStart),
+        "e" | "E" => Some(KeyAction::ToEnd),
         _ => None,
     }
 }

@@ -8,8 +8,8 @@ remove the chapter markers and the annotations of the project, and the
 timeline shows them. Under the tracks, the timeline shows the marks of the
 filters on a strip of the edited recording.
 
-The preview pane draws the terminal of the edited recording at the playhead.
-Drag the playhead control under **Timeline** to go to a time. **Play** plays
+The preview pane draws the terminal of the edited recording at the playhead,
+the red line on the timeline. **Play** plays
 the recording from the playhead, and the same button then says **Pause**.
 **Stop** stops playback and goes back to the start. Playback stops at the end,
 and **Play** at the end starts again from the beginning. The readout shows the
@@ -39,9 +39,36 @@ of its text that is not blank. The list shows the same label.
 - Click **Fit**, or press `0`, to show the whole project. A new recording opens
   with the whole project in view.
 
-The playhead control above the tracks is in the time of the edited recording,
-after the filters. Thus a filter that changes the speed moves the playhead
-away from the time of the ruler.
+The playhead shows on the timeline at its time of the project. A filter that
+changes the speed or cuts time moves the edited recording away from the time
+of the ruler, and the render gives a map between the two times (see **Time
+map** below). The preview and the readout show the time of the edited
+recording.
+
+- Click the ruler or an empty area of a track to pause and move the playhead
+  to that time. Drag to scrub the preview. A click on a clip does not move the
+  playhead. Click the label of a chapter to go to the chapter.
+- During playback, the timeline scrolls one window when the playhead leaves
+  the window.
+- An edit that changes time keeps the playhead at its place on the timeline,
+  and the preview shows the same part of the recording. An undo does the same.
+
+Click the tracks, so the timeline has the focus. Then these keys control
+playback. They do nothing while a text field of a panel has the focus, and
+they do nothing with Cmd, Ctrl, or Alt.
+
+| Key | What it does |
+| --- | --- |
+| Space | Play, or pause during playback. At the end, play from the start. |
+| `l` | Play forward. Each more press doubles the speed, up to 8 times. |
+| `j` | Play back. Each more press doubles the speed, up to 8 times. |
+| `k` | Pause. |
+| Left arrow, right arrow | Pause, and move one frame (1/30 s) back or forward. |
+| `a` | Go to the start. |
+| `e` | Go to the end. |
+
+A held arrow key moves frame after frame. A held `j`, `l`, or space does the
+action one time. A key that moves the playhead also scrolls the timeline to it.
 
 **Add Recording** in the menu bar puts one more recording into the open
 project, for example a second take, a step of a tutorial that you recorded
@@ -244,7 +271,7 @@ The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
 renderer. Its components call the Rust code directly, and the open project is
 Dioxus state, thus no IPC layer and no frontend package exist.
 
-The editing engine of the crate has six parts:
+The editing engine of the crate has seven parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the transition of each clip, the filters that apply
@@ -382,6 +409,11 @@ The editing engine of the crate has six parts:
   about one for each second of the recording, so a seek replays only from the
   nearest snapshot and not from time zero. The number of snapshots has a
   limit that depends on the size of the grid.
+- **Playback** (`preview::playback`): a `Rate` moves the playhead forward or
+  back at 1, 2, 4, or 8 times the normal speed, in frames of 1/30 s. The
+  `Playhead` holds its time of the rendered recording, its time of the
+  project, and the time map of its render. On a render with a different map,
+  it seeks the time that the new map gives for its project time.
 
 The typing speed filter plays each burst of typing at one rate. Its option
 `chars_per_second` sets the rate, and each input event counts as one
@@ -549,11 +581,10 @@ after the end of the rendered recording is not in it.
 `beta export web` shows the chapters of a rendered recording as markers on the
 progress bar. A click on a marker moves the player to that chapter.
 `beta export video` writes them into an MP4 as chapters. The timeline
-shows a marker at the time of each chapter, with its label. A click on a marker
-that moves the playhead to its chapter waits for the playhead on the timeline
-(issue #820). The chapter panel does not read or move the
-playhead. The playhead is a time of the edited recording, but the time of a
-chapter is before the filters.
+shows a marker at the time of each chapter, with its label. A click on the
+label of a marker moves the playhead to its chapter. A chapter after the end
+of the rendered recording is not in it, so a click on its label does not move
+the playhead. The chapter panel does not read or move the playhead.
 
 ## Annotations
 
