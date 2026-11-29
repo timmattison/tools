@@ -1287,6 +1287,32 @@ fn rendered_marks_gives_the_marks_of_the_render() {
 }
 
 #[test]
+fn rendered_time_map_gives_the_map_from_project_time_to_rendered_time() {
+    let mut editor = dilation_editor();
+    editor.apply_renderable(dilation(4.0, 2.0)).unwrap();
+
+    let map = editor.rendered_time_map().unwrap();
+
+    assert!((map.project_to_rendered(4.0) - 2.0).abs() < 1e-9, "{map:?}");
+    assert!((map.project_to_rendered(5.0) - 3.0).abs() < 1e-9, "{map:?}");
+    assert!((map.rendered_to_project(1.0) - 2.0).abs() < 1e-9, "{map:?}");
+}
+
+#[test]
+fn the_time_map_is_kept_with_the_render_of_the_state() {
+    let (filters, renders) = marking_registry();
+    let mut editor = Editor::new(project(), filters).unwrap();
+    editor.apply_renderable(add_mark()).unwrap();
+
+    let first = editor.rendered_time_map().unwrap();
+    editor.rendered_duration().unwrap();
+    let second = editor.rendered_time_map().unwrap();
+
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(render_count(&renders), 1);
+}
+
+#[test]
 fn an_edit_that_renders_gives_its_duration_and_its_marks_in_one_render() {
     let (filters, renders) = marking_registry();
     let mut editor = Editor::new(project(), filters).unwrap();
