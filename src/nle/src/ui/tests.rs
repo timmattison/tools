@@ -119,10 +119,11 @@ fn panels_root() -> Element {
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
+    let selection = use_signal(|| None::<Selection>);
     let banner = use_signal(|| None::<String>);
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, banner }
+        Timeline { loaded, rendered, transport, view, selection, banner }
         PropertiesPanel { loaded, on_result: |_| {} }
     }
 }

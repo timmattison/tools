@@ -87,6 +87,10 @@ struct DocumentProbe(Rc<Cell<Option<Signal<Option<Document>>>>>);
 #[derive(Clone, Default)]
 struct BannerProbe(Rc<Cell<Option<Signal<Option<String>>>>>);
 
+/// What the test root gives back to the test: the signal of its selection.
+#[derive(Clone, Default)]
+struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selection>>>>>);
+
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
 fn root() -> Element {
@@ -94,6 +98,7 @@ fn root() -> Element {
     let Probe(probe) = use_context::<Probe>();
     let DocumentProbe(document_probe) = use_context::<DocumentProbe>();
     let BannerProbe(banner_probe) = use_context::<BannerProbe>();
+    let SelectionProbe(selection_probe) = use_context::<SelectionProbe>();
     let loaded = use_signal(|| {
         let mut document =
             Document::open(loaded(), Arc::new(crate::filters::registry())).expect("a document");
@@ -110,8 +115,10 @@ fn root() -> Element {
     let banner = use_signal(|| None::<String>);
     document_probe.set(Some(loaded));
     banner_probe.set(Some(banner));
+    let selection = use_signal(|| None::<Selection>);
+    selection_probe.set(Some(selection));
     rsx! {
-        TimelineView { loaded, view, rendered, transport, banner }
+        TimelineView { loaded, view, selection, rendered, transport, banner }
     }
 }
 
@@ -126,6 +133,8 @@ struct Page {
     document: DocumentProbe,
     /// The signal of the banner of the root.
     banner: BannerProbe,
+    /// The signal of the selection of the root.
+    selection: SelectionProbe,
     /// The mutations of the render after the last event.
     last: Vec<Mutation>,
 }
@@ -140,11 +149,13 @@ impl Page {
         let probe = Probe::default();
         let document = DocumentProbe::default();
         let banner = BannerProbe::default();
+        let selection = SelectionProbe::default();
         let mut dom = VirtualDom::new(root)
             .with_root_context(Edits(edits))
             .with_root_context(probe.clone())
             .with_root_context(document.clone())
-            .with_root_context(banner.clone());
+            .with_root_context(banner.clone())
+            .with_root_context(selection.clone());
         let edits = dom.rebuild_to_vec().edits;
         let mut page = Self {
             dom,
@@ -152,6 +163,7 @@ impl Page {
             probe,
             document,
             banner,
+            selection,
             last: Vec::new(),
         };
         page.note(&edits);
@@ -334,15 +346,28 @@ impl Page {
         self.one("keydown")
     }
 
-    /// The elements other than the view with a pointer down listener, in
-    /// creation order: the labels of the chapters, then the blocks of the
-    /// clips. Dioxus creates the dynamic nodes of the view from the last to
-    /// the first, and the chapters come after the tracks in the view.
-    fn pointer_targets(&self) -> Vec<ElementId> {
+    /// The area of the tracks: the element with a pointer down listener that
+    /// Dioxus creates right after the view, with the template of the view. A
+    /// press on it that no clip takes starts a selection.
+    fn tracks_area(&self) -> ElementId {
         let view = self.view();
         self.with("pointerdown")
             .into_iter()
-            .filter(|id| *id != view)
+            .find(|id| *id != view)
+            .expect("an area of the tracks")
+    }
+
+    /// The elements other than the view and the area of the tracks with a
+    /// pointer down listener, in creation order: the labels of the chapters,
+    /// then the blocks of the clips. Dioxus creates the dynamic nodes of the
+    /// view from the last to the first, and the chapters come after the
+    /// tracks in the view.
+    fn pointer_targets(&self) -> Vec<ElementId> {
+        let view = self.view();
+        let tracks = self.tracks_area();
+        self.with("pointerdown")
+            .into_iter()
+            .filter(|id| *id != view && *id != tracks)
             .collect()
     }
 
@@ -432,6 +457,12 @@ impl Page {
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note(&edits);
         undone
+    }
+
+    /// The selection of the root, or `None` for no selection.
+    fn selection(&self) -> Option<Selection> {
+        let selection = self.selection.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| *selection.peek())
     }
 
     /// The message of the banner of the root, or `None` for no banner.
