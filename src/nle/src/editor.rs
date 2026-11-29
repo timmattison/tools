@@ -60,8 +60,10 @@ pub enum Edit {
     /// start of the clip on the timeline, as one edit. A trim of the left edge
     /// of a clip on the timeline uses it: a change of both by the same time
     /// keeps each part of the clip after the new edge at its time on the
-    /// timeline. The out point and the track do not change. An in point after
-    /// the out point is refused with `NleError::InvalidProject`.
+    /// timeline. The out point and the track do not change. The clip goes to
+    /// the place of its new start on its track, so the clips of the track stay
+    /// in the order of their starts, as with `Edit::MoveClip`. An in point
+    /// after the out point is refused with `NleError::InvalidProject`.
     TrimClipStart {
         /// The clip to trim.
         id: ClipId,
@@ -277,6 +279,13 @@ impl Edit {
                     .ok_or_else(|| missing_clip(*id))?;
                 clip.in_point = *in_point;
                 clip.timeline_offset = *timeline_offset;
+                if let Some(track_index) = project
+                    .timeline
+                    .iter()
+                    .position(|track| track.clips.contains(id))
+                {
+                    order_by_start(project, track_index);
+                }
                 Ok(())
             }
             Self::MoveClip {
