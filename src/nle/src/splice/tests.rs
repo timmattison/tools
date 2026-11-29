@@ -140,3 +140,14 @@ fn a_trimmed_clip_after_a_cut_starts_with_the_whole_screen_of_its_source_at_the_
 
     assert_same_screen(&actual, &expected, 20, 5);
 }
+
+#[test]
+fn a_trimmed_first_clip_starts_with_the_whole_screen_of_its_source_at_the_in_point() {
+    let source = busy_source();
+    let expected = screen_of(20, 5, &source.events, |time| time < 2.5);
+    let project = project_of(vec![clip(1, source, 2.5, 0.0)]);
+
+    let actual = rendered_screen(&project, 0.0);
+
+    assert_same_screen(&actual, &expected, 20, 5);
+}
