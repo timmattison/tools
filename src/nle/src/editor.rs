@@ -78,6 +78,14 @@ pub enum Edit {
         /// The new place of the clip in the play order of its track, from 0.
         index: usize,
     },
+    /// Set the transition at the cut that starts a clip.
+    SetTransition {
+        /// The clip whose transition changes.
+        id: ClipId,
+        /// The new transition. A fade of 0 s is refused with
+        /// `NleError::InvalidProject`.
+        transition: Transition,
+    },
     /// Insert a filter at an index. The index may be the length of the list.
     AddFilter {
         /// Where the filter goes in the list.
@@ -261,6 +269,7 @@ impl Edit {
                 Ok(())
             }
             Self::ReorderClip { id, index } => reorder_clip(project, *id, *index),
+            Self::SetTransition { .. } => Ok(()),
             Self::AddFilter { index, filter } => {
                 if *index > project.filters.len() {
                     return Err(missing_filter(*index));

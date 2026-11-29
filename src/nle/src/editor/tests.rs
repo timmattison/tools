@@ -3,8 +3,8 @@
 use super::*;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::types::{
-    ChapterId, ChapterMarker, EventType, FilterKind, FilterOptions, FilterRegion, TimelineTrack,
-    Transition,
+    ChapterId, ChapterMarker, EventType, Fade, FilterKind, FilterOptions, FilterRegion,
+    TimelineTrack, Transition,
 };
 
 fn secs(value: f64) -> Seconds {
@@ -1615,6 +1615,67 @@ fn annotation_edits_are_refused_in_their_error_cases_and_change_nothing() {
     }));
     assert_invalid_project(editor.apply(Edit::AddAnnotation {
         annotation: annotation(2, 1.0, ""),
+    }));
+
+    assert_eq!(editor.project(), &before);
+}
+
+#[test]
+fn set_transition_sets_the_transition_of_the_named_clip_only() {
+    let mut editor = editor();
+    let fade = Transition::Fade(Fade::default());
+
+    editor
+        .apply(Edit::SetTransition {
+            id: ClipId(1),
+            transition: fade,
+        })
+        .unwrap();
+
+    assert_eq!(clip_in(editor.project(), 1).transition, fade);
+    assert!(clip_in(editor.project(), 2).transition.is_cut());
+}
+
+#[test]
+fn undo_of_set_transition_puts_the_old_transition_back() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+    let fade = Transition::Fade(Fade::default());
+    editor
+        .apply(Edit::SetTransition {
+            id: ClipId(1),
+            transition: fade,
+        })
+        .unwrap();
+    assert_eq!(clip_in(editor.project(), 1).transition, fade);
+
+    assert!(editor.undo());
+
+    assert_eq!(editor.project(), &before);
+    assert!(clip_in(editor.project(), 1).transition.is_cut());
+}
+
+#[test]
+fn set_transition_with_a_missing_id_fails() {
+    let mut editor = editor();
+
+    assert_edit_error(editor.apply(Edit::SetTransition {
+        id: ClipId(50),
+        transition: Transition::Fade(Fade::default()),
+    }));
+}
+
+#[test]
+fn set_transition_to_a_fade_of_no_duration_fails_as_an_invalid_project() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    assert_invalid_project(editor.apply(Edit::SetTransition {
+        id: ClipId(1),
+        transition: Transition::Fade(Fade {
+            duration: Seconds::ZERO,
+            ..Fade::default()
+        }),
     }));
 
     assert_eq!(editor.project(), &before);
