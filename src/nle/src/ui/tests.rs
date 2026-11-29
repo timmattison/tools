@@ -2328,6 +2328,62 @@ async fn a_project_with_one_clip_shows_no_transition_control() {
     );
 }
 
+/// The edit that puts the second take on the timeline at `offset`, on `track`.
+fn second_take_at(offset: Seconds, track: crate::types::TrackId) -> Edit {
+    let project = EditProject::from_recording(Arc::new(fixture().recording)).unwrap();
+    let Edit::AddClip { mut clip, .. } =
+        Edit::append_recording(&project, Arc::new(second_take().recording)).unwrap()
+    else {
+        panic!("append_recording gives an AddClip");
+    };
+    clip.timeline_offset = offset;
+    Edit::AddClip { clip, track }
+}
+
+#[test]
+fn a_clip_that_is_first_on_its_own_track_and_starts_with_a_cut_shows_the_transition() {
+    // The second take is the only clip of track 2, and it starts after the end
+    // of the first clip. Thus it is second in the play order of the project,
+    // and it starts with a cut.
+    let after_the_first = Seconds::new(fixture().recording.duration).unwrap();
+    let page = render_edited_panels(
+        fixture(),
+        vec![
+            Edit::AddTrack {
+                id: crate::types::TrackId(2),
+            },
+            second_take_at(after_the_first, crate::types::TrackId(2)),
+        ],
+    );
+
+    let first = clip_row_html(&page, 0);
+    let second = clip_row_html(&page, 1);
+    assert!(!first.contains(TRANSITION_CLASS), "{first}");
+    assert!(second.contains(TRANSITION_CLASS), "{second}");
+}
+
+#[test]
+fn the_first_clip_that_plays_shows_no_transition_after_a_clip_that_plays_nothing() {
+    // The first clip has no length, thus it plays nothing. The second take
+    // starts at the same time, and it is the first clip that plays. It starts
+    // with no cut, although it is second on its track.
+    let page = render_edited_panels(
+        fixture(),
+        vec![
+            Edit::TrimClip {
+                id: ClipId(1),
+                in_point: Seconds::ZERO,
+                out_point: Seconds::ZERO,
+            },
+            second_take_at(Seconds::ZERO, crate::types::TrackId(1)),
+        ],
+    );
+
+    let second = clip_row_html(&page, 1);
+    assert!(second.contains("Second Take"), "{second}");
+    assert!(!second.contains(TRANSITION_CLASS), "{second}");
+}
+
 /// What the second row shows for a fade: the length, then the selected
 /// options of its selects in page order.
 fn fade_row(length: &str, target: &str, theme: &str) -> (Option<String>, Vec<String>) {
