@@ -598,7 +598,8 @@ fn pick_and_load(
 /// when the clips have different terminal sizes, the view of the tracks with
 /// the playhead, and the strip of the marks of the filters. `view` holds the
 /// zoom and the scroll of the view, and `transport` holds the playhead and the
-/// rate of playback. `banner` holds the message of the error banner: an edit
+/// rate of playback. `selection` holds the region that a person selected on
+/// the tracks, and `banner` holds the message of the error banner: an edit
 /// of the view that applies clears it, and a refused edit writes its reason.
 /// It is a signal and not an `EventHandler`, so a render of `App` does not
 /// render the timeline again.

@@ -46,8 +46,8 @@ map** below). The preview and the readout show the time of the edited
 recording.
 
 - Click the ruler or an empty area of a track to pause and move the playhead
-  to that time. Drag to scrub the preview. A click on a clip does not move the
-  playhead. Click the label of a chapter to go to the chapter.
+  to that time. Drag on the ruler to scrub the preview. A click on a clip does
+  not move the playhead. Click the label of a chapter to go to the chapter.
 - During playback, the timeline scrolls one window when the playhead leaves
   the window.
 - An edit that changes time keeps the playhead at its place on the timeline,
@@ -66,9 +66,26 @@ they do nothing with Cmd, Ctrl, or Alt.
 | Left arrow, right arrow | Pause, and move one frame (1/30 s) back or forward. |
 | `a` | Go to the start. |
 | `e` | Go to the end. |
+| `i` | Set the start of the selection at the playhead. |
+| `o` | Set the end of the selection at the playhead. |
+| `x` | Remove the selection. |
 
 A held arrow key moves frame after frame. A held `j`, `l`, or space does the
 action one time. A key that moves the playhead also scrolls the timeline to it.
+
+Drag on an empty area of a track to select a region of the timeline. The
+timeline shows the region as a blue band:
+
+- The press moves the playhead to that time, and the playhead stays there
+  during the drag. The drag starts after the pointer moves 4 px. A shorter
+  press is a click, and it changes no selection.
+- The region is between the time of the press and the time under the pointer.
+  The release keeps it. Press Escape during the drag to put back the selection
+  of before the press.
+- With no selection, `i` selects from the playhead to the end of the project,
+  and `o` selects from the start of the project to the playhead. With a
+  selection, they move only one end of it.
+- A new recording opens with no selection.
 
 Drag the block of a clip to move the clip in time, or to another track:
 

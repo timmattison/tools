@@ -384,6 +384,22 @@ body,
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
+/* The selection: a translucent box from the top of the tracks to the bottom
+   of the view, 25 px under the top for the ruler, as .timeline-tracks is. It
+   is under the playhead (z-index 5), and the pointer goes through it to the
+   clips and the tracks below. */
+.timeline-selection {
+  position: absolute;
+  top: 25px;
+  bottom: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  border-left: 1px solid #89b4fa;
+  border-right: 1px solid #89b4fa;
+  background: rgba(137, 180, 250, 0.25);
+  pointer-events: none;
+}
+
 .properties-panel {
   grid-area: properties;
   background: #181825;

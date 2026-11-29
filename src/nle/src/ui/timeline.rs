@@ -1,12 +1,14 @@
 //! The view of the timeline: the Add Track button and the zoom buttons, the
 //! ruler, the tracks with a block for each clip, the event density of each
 //! clip, the marks where the terminal size changes, the chapter markers, a bar
-//! for each annotation, and the playhead.
+//! for each annotation, the band of the selection, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom and
 //! the scroll, so a new recording opens with the whole project in the window.
-//! The playhead shows at its project time, and a press or a drag on the view
+//! The playhead shows at its project time, and a press or a drag on the ruler
 //! seeks the time under the pointer through the time map of the render. A drag
+//! on an empty area of a track selects the region between the press and the
+//! pointer, and `App` holds the selection. A drag
 //! of the block of a clip moves the clip, with one edit at the release. A drag
 //! of a trim handle at an edge of the block trims the clip, also with one edit
 //! at the release. The layout math and the rules of the drag are in
@@ -100,12 +102,25 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// zooms at the pointer, and a horizontal wheel scrolls (see
 /// `crate::timeline::wheel_action`).
 ///
-/// A press of the primary button on the ruler or on a track, but not on a
-/// clip, pauses playback and seeks the time under the pointer, and a drag
-/// scrubs until the release. The scrub holds the playhead in the window. A
+/// A press of the primary button on the ruler pauses playback and seeks the
+/// time under the pointer, and a drag scrubs until the release. The scrub
+/// holds the playhead in the window. A
 /// press on the label of a chapter seeks the chapter, but a press on a chapter
 /// after the end of the render changes nothing (see `Transport::seek_chapter`).
 /// During playback, the window moves one width when the playhead leaves it.
+///
+/// A press of the primary button on an empty area of a track, but not on a
+/// clip, pauses playback and seeks the time under the pointer, like a press
+/// on the ruler. A drag from there selects the region between the time of the
+/// press and the time under the pointer (see `crate::timeline::RegionDrag`),
+/// and the playhead stays at the time of the press. A press and a release
+/// with no move of `crate::timeline::DRAG_THRESHOLD` pixels is a click that
+/// changes no selection. The release ends the drag and keeps the selection.
+/// Escape and a cancel of the pointer put back the selection of before the
+/// press. A move with no held button ends the drag and keeps the selection
+/// that shows. `selection` holds the region (see `crate::timeline::Selection`),
+/// and `SelectionBand` draws it. The key `i` sets its start at the playhead,
+/// `o` sets its end, and `x` removes it.
 ///
 /// A press of the primary button on the body of the block of a clip
 /// (`crate::timeline::Grip::Body`) starts a drag after
