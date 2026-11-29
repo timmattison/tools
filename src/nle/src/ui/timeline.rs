@@ -77,6 +77,8 @@ const START_HANDLE_TITLE: &str = "Drag to trim the start of the clip";
 const END_HANDLE_TITLE: &str = "Drag to trim the end of the clip";
 /// The class of the block of a clip during its drag.
 const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
+/// The class of the block of a clip during its trim.
+const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll, and `transport` holds the playhead and the rate of playback.

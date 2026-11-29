@@ -1827,3 +1827,65 @@ fn a_press_on_the_end_of_a_block_and_a_move_of_less_than_4_px_is_a_click() {
     assert_eq!(page.project(), before);
     assert!(!page.can_undo());
 }
+
+/// The place of a press on the end handle of the block of the fixture clip,
+/// which is 1,200 px wide.
+const END_HANDLE: (f64, f64) = (1196.0, 20.0);
+/// The place of a press on the start handle of the block of the fixture clip.
+const START_HANDLE: (f64, f64) = (4.0, 20.0);
+
+/// The in point, the out point, and the offset of the first clip of
+/// `project`, in seconds.
+fn first_clip_range(project: &EditProject) -> (f64, f64, f64) {
+    let clip = project.clips.first().expect("a clip");
+    (
+        clip.in_point.get(),
+        clip.out_point.get(),
+        clip.timeline_offset.get(),
+    )
+}
+
+#[test]
+fn a_drag_of_the_end_handle_changes_only_the_style_of_its_block() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    let tiles = TILE_RENDERS.with(Cell::get);
+
+    page.drag_clip_to(END_HANDLE.0 - 100.0, END_HANDLE.1);
+
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(clip, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id == clip), "{changed:?}");
+    assert_eq!(TILE_RENDERS.with(Cell::get), tiles);
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+    let html = page.html();
+    assert!(html.contains(TRIMMED_CLIP_CLASS), "{html}");
+    assert!(html.contains("width: 1100px;"), "{html}");
+}
+
+#[test]
+fn a_drop_of_the_end_handle_trims_the_out_point_and_one_undo_puts_it_back() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.show_banner("An earlier edit failed");
+
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    page.drag_clip_to(END_HANDLE.0 - 100.0, END_HANDLE.1);
+    page.drop_at(END_HANDLE.0 - 100.0, END_HANDLE.1);
+
+    // 100 px at 20 px each second.
+    let (in_point, out_point, offset) = first_clip_range(&page.project());
+    assert_time(in_point, 0.0);
+    assert_time(out_point, 55.0);
+    assert_time(offset, 0.0);
+    assert_eq!(page.banner(), None);
+    let html = page.html();
+    assert!(!html.contains(TRIMMED_CLIP_CLASS), "{html}");
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo(), "the drop was more than one edit");
+}
