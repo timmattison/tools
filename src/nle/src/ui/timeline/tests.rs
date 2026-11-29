@@ -893,6 +893,11 @@ fn playhead_tag(x: f64) -> String {
 
 /// The edit that plays the first ten seconds at a speed of 2.
 fn twice_as_fast() -> Edit {
+    first_ten_seconds_at(2.0)
+}
+
+/// The edit that plays the first ten seconds at `speed`.
+fn first_ten_seconds_at(speed: f64) -> Edit {
     use crate::filters::time_dilation::{applied, Speed};
     use crate::types::FilterRegion;
     Edit::AddFilter {
@@ -902,7 +907,7 @@ fn twice_as_fast() -> Edit {
                 start: seconds(0.0),
                 end: seconds(10.0),
             },
-            Speed::new(2.0).expect("a valid speed"),
+            Speed::new(speed).expect("a valid speed"),
         ),
     }
 }
@@ -1116,6 +1121,29 @@ fn a_press_on_the_label_of_a_chapter_after_the_end_of_the_render_leaves_the_play
 
     assert_time(page.project_time(), 5.0);
     assert_time(page.rendered_time(), 5.0);
+}
+
+#[test]
+fn a_press_on_the_label_of_a_chapter_seeks_the_chapter_when_the_project_does_not_render() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render, but the timeline still shows its chapters.
+    let mut page = Page::open(vec![
+        first_ten_seconds_at(1e-320),
+        chapter(1, 12.0, "Setup"),
+    ]);
+    assert_eq!(page.rendered_end(), None);
+    let [label, _] = page.pointer_targets()[..] else {
+        panic!(
+            "a chapter label and a clip expected: {:?}",
+            page.pointer_targets()
+        );
+    };
+
+    page.press_at(label, 250.0);
+
+    // No render drops the chapter, so the press seeks it, as a press on the
+    // ruler does.
+    assert_time(page.project_time(), 12.0);
 }
 
 /// The time of one frame of the preview, in seconds.
