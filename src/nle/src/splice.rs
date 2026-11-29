@@ -111,12 +111,12 @@ fn join_track<'a>(project: &'a EditProject, track: &TimelineTrack) -> Vec<Joined
 /// The largest distance, in seconds, between the end of a clip on the timeline
 /// and the start of a clip that continues it (rule 13 of `splice`).
 ///
-/// `Edit::SplitClip` gives each piece its start as a sum of doubles. A second
-/// cut inside the earlier piece makes a middle piece whose end is a different
-/// sum, so that end and the start of the later piece can differ by a few units
-/// in the last place: 2.9749999999999996 and 2.975. A microsecond is much
-/// larger than that rounding, and much smaller than a step that a person can
-/// see.
+/// `Edit::SplitClip` starts the later piece at the time of the cut, but the end
+/// of the earlier piece is a sum of doubles. The two can differ by a few units
+/// in the last place: 2.9749999999999996 and 2.975 for a middle piece that a
+/// second cut makes, and 0.30000000000000004 and 0.3 for a cut at 0.3 s of a
+/// clip with in point 0.1 s at 0 s. A microsecond is much larger than that
+/// rounding, and much smaller than a step that a person can see.
 const JOIN_TOLERANCE: f64 = 1e-6;
 
 /// True when `clip` continues `earlier` by rule 13 of `splice`. The in point of

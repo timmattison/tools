@@ -85,13 +85,14 @@ pub enum Edit {
     ///   cut.
     /// - The second clip gets a new id and the same source. Its in point is the
     ///   source time of the cut, and its out point is the old out point. Its
-    ///   transition is a hard cut. It starts where the first clip ends on the
-    ///   timeline.
+    ///   transition is a hard cut. It starts at `at`. The end of the first clip
+    ///   on the timeline is a sum of doubles, which can differ from `at` in the
+    ///   last place.
     /// - The second clip comes right after the first clip in the clips of the
     ///   project. On its track, it goes to the place of its start, so the
     ///   clips of the track stay in the order of their starts, as with
-    ///   `Edit::MoveClip`. A clip of the track that starts at the same time and
-    ///   came after the first clip goes after the second clip.
+    ///   `Edit::MoveClip`. A clip of the track that starts at `at` and came
+    ///   after the first clip goes after the second clip.
     ///
     /// The first new clip gets `EditProject::next_clip_id`, and each next new
     /// clip gets the id after the one before it. The edit is refused with
@@ -468,15 +469,12 @@ fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
             .max(first.in_point.get())
             .min(first.out_point.get());
         let cut = Seconds::new(cut)?;
-        // The end of the first clip on the timeline, as `clips_under` finds it.
-        let second_start =
-            Seconds::new(first.timeline_offset.get() + (cut.get() - first.in_point.get()))?;
         let second = Clip {
             id: next,
             source: Arc::clone(&first.source),
             in_point: cut,
             out_point: first.out_point,
-            timeline_offset: second_start,
+            timeline_offset: at,
             transition: Transition::Cut,
         };
         first.out_point = cut;
