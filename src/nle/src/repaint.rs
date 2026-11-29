@@ -11,8 +11,8 @@ mod writer;
 
 use termstate::{Cell, TerminalState};
 
-use self::writer::{cup, sgr, HIDE_CURSOR, SHOW_CURSOR};
-pub(crate) use self::writer::{Glyph, Look, Writer};
+use self::writer::{cup, sgr, HIDE_CURSOR};
+pub(crate) use self::writer::{Glyph, Look, Writer, SHOW_CURSOR};
 use crate::ansi::SAVE_CURSOR;
 
 /// The sequence that selects the ASCII character set.

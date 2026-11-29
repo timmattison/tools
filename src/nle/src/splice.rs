@@ -7,7 +7,7 @@ use termstate::{TerminalState, TerminalTheme};
 
 use crate::error::NleError;
 use crate::pipeline::TerminalSize;
-use crate::repaint::{self, Writer};
+use crate::repaint::{self, Writer, ASCII_SET, SHOW_CURSOR};
 use crate::types::{Clip, EditProject, Event, EventType};
 
 /// The sequence that resets the attributes of the text (SGR 0).
@@ -25,10 +25,6 @@ const CURSOR_HOME: &str = "\x1b[H";
 const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 /// The sequence that resets origin mode (DECRST 6).
 const RESET_ORIGIN_MODE: &str = "\x1b[?6l";
-/// The sequence that selects the ASCII set as the G0 character set (SCS).
-const SELECT_ASCII: &str = "\x1b(B";
-/// The sequence that shows the cursor (DECSET 25).
-const SHOW_CURSOR: &str = "\x1b[?25h";
 
 /// The clips of `project` in the order that they play: by their start on the
 /// timeline. A tie keeps track order, then the order on the track.
@@ -193,25 +189,43 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
 /// to the whole screen of that source at the in point of `clip` (rule 11 of
 /// `splice`). An output event at the in point is not in the screen.
 fn repaint(clip: &Clip) -> Result<String, NleError> {
-    let (width, height) = (
+    let terminal = emulator_at_in_point(clip, TerminalTheme::auto())?;
+    Ok(repaint::restore(
+        &terminal,
+        &mut Writer::blank(
+            usize::from(clip.source.width),
+            usize::from(clip.source.height),
+        ),
+        &terminal.unfinished_sequence(),
+    ))
+}
+
+/// An emulator of the size of the source of `clip`, in `theme`, that has read
+/// each output event of the source before the in point of `clip`. It shows the
+/// screen of the source at the in point.
+///
+/// # Errors
+/// Returns `NleError::RenderError` with the id of `clip` when the emulator
+/// fails on an event.
+fn emulator_at_in_point(clip: &Clip, theme: TerminalTheme) -> Result<TerminalState, NleError> {
+    let mut terminal = TerminalState::new(
         usize::from(clip.source.width),
         usize::from(clip.source.height),
+        theme,
     );
-    let mut terminal = TerminalState::new(width, height, TerminalTheme::auto());
     for event in
         clip.source.events.iter().filter(|event| {
             event.event_type == EventType::Output && event.time < clip.in_point.get()
         })
     {
         terminal.process_output(&event.data).map_err(|error| {
-            NleError::RenderError(format!("the repaint of clip {} failed: {error}", clip.id.0))
+            NleError::RenderError(format!(
+                "the emulator of clip {} failed before its in point: {error}",
+                clip.id.0
+            ))
         })?;
     }
-    Ok(repaint::restore(
-        &terminal,
-        &mut Writer::blank(width, height),
-        &terminal.unfinished_sequence(),
-    ))
+    Ok(terminal)
 }
 
 /// The end of the timeline of `project` before the filters, by rule 9 of
@@ -298,7 +312,7 @@ fn own_region(rows: u16, terminal_rows: u16) -> Option<u16> {
 fn cut_text(rows: Option<u16>) -> String {
     let region = rows.map_or_else(|| RESET_SCROLL_REGION.to_owned(), scroll_region);
     format!(
-        "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{SELECT_ASCII}{SHOW_CURSOR}\
+        "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{ASCII_SET}{SHOW_CURSOR}\
          {RESET_ATTRIBUTES}{region}{CLEAR_SCREEN}{CURSOR_HOME}"
     )
 }
