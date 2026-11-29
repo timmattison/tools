@@ -290,10 +290,15 @@ impl Frame {
         if !time.is_finite() {
             return 0.0;
         }
-        let whole = (time.clamp(0.0, duration) * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND;
         // The rounding can move a time a little past the end.
-        whole.min(duration)
+        whole_millisecond(time.clamp(0.0, duration)).min(duration)
     }
+}
+
+/// `time` in seconds on the nearest whole millisecond. The largest zoom gives
+/// one pixel for each millisecond, so a pointer cannot choose a time closer.
+fn whole_millisecond(time: f64) -> f64 {
+    (time * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND
 }
 
 /// A tick of the ruler.

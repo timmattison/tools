@@ -11,10 +11,10 @@
 //! distance of Remotion Studio, and the snap targets that a clip needs to join
 //! the end of another clip.
 
-use super::Frame;
+use super::{whole_millisecond, whole_number, Frame};
 use crate::editor::Edit;
 use crate::error::NleError;
-use crate::types::{ClipId, EditProject};
+use crate::types::{ClipId, EditProject, Seconds};
 
 /// The distance in pixels that the pointer moves from the press before a
 /// press on a clip starts a drag. A shorter move is a click, and it moves
@@ -105,32 +105,95 @@ impl ClipDrag {
 
     /// The drag after a move of the pointer to `pointer`, in the window of
     /// `frame`, on `project`, with the playhead at `playhead` seconds.
+    ///
+    /// The drag starts when the pointer is `DRAG_THRESHOLD` pixels or more
+    /// from the press, and then it stays a drag. The clip keeps the time of
+    /// the press under the pointer, and its start stops at zero, on a whole
+    /// millisecond. A vertical move of half a track or more moves the clip to
+    /// the next track, and the first and the last track hold it. A place that
+    /// is not finite changes nothing.
     #[must_use]
     pub fn follow(
         self,
-        _pointer: Point,
-        _frame: Frame,
-        _project: &EditProject,
+        pointer: Point,
+        frame: Frame,
+        project: &EditProject,
         _playhead: f64,
     ) -> Self {
-        self
+        let distance = (pointer.x - self.press.x).hypot(pointer.y - self.press.y);
+        // A distance that is not a number is no move.
+        let started = self.placement.is_some() || distance >= DRAG_THRESHOLD;
+        if !started {
+            return self;
+        }
+        let start = frame.time_at(pointer.x) - self.grab;
+        if !start.is_finite() {
+            return self;
+        }
+        Self {
+            placement: Some(Placement {
+                track: self.track_at(pointer, project.timeline.len()),
+                start: whole_millisecond(start.max(0.0)),
+            }),
+            ..self
+        }
+    }
+
+    /// The index of the track that a move of the pointer to `pointer` puts
+    /// the clip on, in a timeline of `tracks` tracks: the track of the press,
+    /// moved by the vertical move in whole tracks, held to the tracks there
+    /// are.
+    fn track_at(&self, pointer: Point, tracks: usize) -> usize {
+        let last = tracks.saturating_sub(1);
+        let rows = whole_number(((pointer.y - self.press.y) / TRACK_HEIGHT).round()).unwrap_or(0);
+        let origin = i64::try_from(self.origin.track).unwrap_or(i64::MAX);
+        let track = origin.saturating_add(rows).max(0);
+        usize::try_from(track).map_or(last, |track| track.min(last))
     }
 
     /// The move of the block of the clip from its place, in pixels at
     /// `pixels_per_second`: to the right, then down. The answer is `None`
     /// while the press is a click.
     #[must_use]
-    pub fn offset(&self, _pixels_per_second: f64) -> Option<(f64, f64)> {
-        None
+    pub fn offset(&self, pixels_per_second: f64) -> Option<(f64, f64)> {
+        let placement = self.placement?;
+        let tracks = placement.track as f64 - self.origin.track as f64;
+        Some((
+            (placement.start - self.origin.start) * pixels_per_second,
+            tracks * TRACK_HEIGHT,
+        ))
     }
 
-    /// The edit of a drop of the clip on `project`.
+    /// The edit of a drop of the clip on `project`: one `Edit::MoveClip` to
+    /// the placement. The answer is `None` while the press is a click, and
+    /// for a placement at the track and the start of the press.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the
-    /// index of the placement.
-    pub fn drop_edit(&self, _project: &EditProject) -> Result<Option<Edit>, NleError> {
-        Ok(None)
+    /// index of the placement, and `NleError::InvalidTime` when the start is
+    /// not a valid time.
+    pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
+        let Some(placement) = self.placement else {
+            return Ok(None);
+        };
+        if placement == self.origin {
+            return Ok(None);
+        }
+        let track = project
+            .timeline
+            .get(placement.track)
+            .ok_or_else(|| {
+                NleError::EditError(format!(
+                    "the timeline has no track {}",
+                    placement.track.saturating_add(1)
+                ))
+            })?
+            .id;
+        Ok(Some(Edit::MoveClip {
+            id: self.clip,
+            track,
+            timeline_offset: Seconds::new(placement.start)?,
+        }))
     }
 }
 
