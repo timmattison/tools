@@ -17,7 +17,7 @@
 //! distance of Remotion Studio, and the snap targets that a clip needs to join
 //! the end of another clip.
 
-use super::{whole_millisecond, whole_number, Frame};
+use super::{whole_millisecond, whole_number, Frame, SEEKS_PER_SECOND};
 use crate::editor::Edit;
 use crate::error::NleError;
 use crate::types::{ClipId, EditProject, Seconds};
@@ -39,6 +39,13 @@ pub const HANDLE_WIDTH: f64 = 8.0;
 /// edge, and the width of one handle between them for a press that moves the
 /// clip. A trim stops at this width, thus a trimmed block keeps its handles.
 pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
+
+/// The largest change of a time, in seconds, that a drop takes as no change
+/// of the clip. An edge that snaps to no target goes to a whole millisecond,
+/// so a return of the pointer to the press can move it by half a
+/// millisecond. One nanosecond more holds the rounding error of the
+/// arithmetic.
+const NO_CHANGE: f64 = 0.5 / SEEKS_PER_SECOND + 1e-9;
 
 /// The part of the block of a clip that a press is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +392,8 @@ impl ClipDrag {
     /// gives one `Edit::TrimClip`, and a press on the start handle gives one
     /// `Edit::TrimClipStart`. Each is one edit, so one undo puts the clip
     /// back. The answer is `None` while the press is a click, and for a
-    /// placement or a trim equal to the clip at the press.
+    /// placement or a trim that changes no time of the clip by more than half
+    /// a millisecond.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the
@@ -400,13 +408,13 @@ impl ClipDrag {
     }
 
     /// The `Edit::MoveClip` that puts the clip at `placement`, or `None` for
-    /// the place of the press.
+    /// the track of the press and a start within `NO_CHANGE` of its start.
     fn move_edit(
         &self,
         placement: Placement,
         project: &EditProject,
     ) -> Result<Option<Edit>, NleError> {
-        if placement == self.origin {
+        if placement.track == self.origin.track && same_time(placement.start, self.origin.start) {
             return Ok(None);
         }
         let track = project
@@ -426,15 +434,13 @@ impl ClipDrag {
         }))
     }
 
-    /// The edit that gives the clip `trim`, or `None` for the clip at the
-    /// press.
+    /// The edit that gives the clip `trim`, or `None` when each time of `trim`
+    /// is within `NO_CHANGE` of the clip at the press.
     fn trim_edit(&self, trim: Trim) -> Result<Option<Edit>, NleError> {
-        let unchanged = Trim {
-            in_point: self.in_point,
-            out_point: self.out_point,
-            start: self.origin.start,
-        };
-        if trim == unchanged {
+        if same_time(trim.in_point, self.in_point)
+            && same_time(trim.out_point, self.out_point)
+            && same_time(trim.start, self.origin.start)
+        {
             return Ok(None);
         }
         Ok(Some(match self.grip {
@@ -493,6 +499,13 @@ fn nearest(candidates: impl Iterator<Item = f64>, time: f64, pixels_per_second: 
         .filter(|(_, pixels)| *pixels <= SNAP_DISTANCE)
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
         .map_or_else(|| whole_millisecond(time), |(candidate, _)| candidate)
+}
+
+/// Whether a drop takes the times `a` and `b`, in seconds, as the same: they
+/// differ by `NO_CHANGE` or less. A time that is not a number is the same as
+/// no other time.
+fn same_time(a: f64, b: f64) -> bool {
+    (a - b).abs() <= NO_CHANGE
 }
 
 #[cfg(test)]
