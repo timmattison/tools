@@ -758,6 +758,70 @@ fn a_move_drag_gives_no_insertion() {
     ));
 }
 
+/// The press of a reorder drag at `time` seconds on the clip `id` of
+/// `project`, with the grip that the place on its block gives. The clip must
+/// have the grip `grip` there, so the test presses on the part it names.
+fn alt_press_at(project: &EditProject, id: u64, time: f64, grip: Grip) -> ClipDrag {
+    let found = project
+        .clips
+        .iter()
+        .find(|known| known.id == ClipId(id))
+        .expect("the clip");
+    let start = found.timeline_offset.get();
+    let width = (found.out_point.get() - found.in_point.get()) * frame().pixels_per_second();
+    assert_eq!(
+        Grip::at(frame().x_of(time) - frame().x_of(start), width),
+        grip,
+        "the press is on the {grip:?} part of the block"
+    );
+    ClipDrag::press_at(
+        project,
+        ClipId(id),
+        Point {
+            x: frame().x_of(time),
+            y: PRESS_Y,
+        },
+        frame(),
+        DragKind::Reorder,
+    )
+    .expect(ON_A_TRACK)
+}
+
+#[test]
+fn an_alt_drag_of_the_end_handle_reorders_the_clip_and_trims_nothing() {
+    let project = three_in_a_row();
+    // The press is 0.1 s, 2 px, before the end of clip 1. A move of 2.5 s puts
+    // the end of the clip at 12.5 s, past the middle of clip 2.
+    let drag = moved_to(alt_press_at(&project, 1, 9.9, Grip::End), &project, 12.4);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 1
+        })
+    );
+    assert_eq!(drag.trim(), None);
+    assert_eq!(drag.grip(), Grip::Body);
+}
+
+#[test]
+fn an_alt_drag_of_the_start_handle_reorders_the_clip_and_trims_nothing() {
+    let project = three_in_a_row();
+    // The press is 0.1 s, 2 px, after the start of clip 2. A move of 5.5 s to
+    // the left puts the start of the clip at 4.5 s, before the middle of
+    // clip 1.
+    let drag = moved_to(alt_press_at(&project, 2, 10.1, Grip::Start), &project, 4.6);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(2),
+            index: 0
+        })
+    );
+    assert_eq!(drag.trim(), None);
+    assert_eq!(drag.grip(), Grip::Body);
+}
+
 /// The press on the end handle of clip 1 of `one_clip`: 10 s long at 20 s, so
 /// its end is at 30 s, 600 px. The press is 2 px left of the end.
 fn grab_end(project: &EditProject) -> ClipDrag {
