@@ -364,12 +364,6 @@ impl Edit {
     }
 }
 
-/// The edit `Edit::ReorderClip`: put clip `id` at `index` in the play order
-/// of its track, then start each clip of the track at the end of the clip
-/// before it, from the earliest start on the track.
-///
-/// The play order of a track is `EditProject::track_order`. After the edit,
-/// the order on the track is the new play order.
 /// Put the clips of a track in the order of their starts. The sort is stable,
 /// so a clip that the caller pushed last goes after the clips that start at the
 /// same time. A track index with no track changes nothing. A clip id that the
@@ -390,6 +384,12 @@ fn order_by_start(project: &mut EditProject, track_index: usize) {
     }
 }
 
+/// The edit `Edit::ReorderClip`: put clip `id` at `index` in the play order
+/// of its track, then start each clip of the track at the end of the clip
+/// before it, from the earliest start on the track.
+///
+/// The play order of a track is `EditProject::track_order`. After the edit,
+/// the order on the track is the new play order.
 fn reorder_clip(project: &mut EditProject, id: ClipId, index: usize) -> Result<(), NleError> {
     clip_position(project, id)?;
     let position = project
