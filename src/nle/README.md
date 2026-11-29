@@ -174,7 +174,7 @@ The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
 renderer. Its components call the Rust code directly, and the open project is
 Dioxus state, thus no IPC layer and no frontend package exist.
 
-The editing engine of the crate has five parts:
+The editing engine of the crate has six parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the filters that apply to the result, the chapter
@@ -197,8 +197,11 @@ The editing engine of the crate has five parts:
   `FilterRegistry::run_on` gets, or 80 by 24 in `FilterRegistry::run`. A span
   filter can also mark places on the timeline. It gets the marks inside its
   region and answers the marks of its result, and `render_with_marks` gives
-  the marks with the recording. A cut filter (`register_cut`) gets the events
-  of its region and the same events and size as a span filter. It marks each
+  the marks with the recording. A span filter that changes time also answers
+  the knots of its time map: each knot is a time of its region before the
+  filter and the time that the filter moves it to. A cut filter
+  (`register_cut`) gets the events of its region and the same events and size
+  as a span filter. It marks each
   event to keep or to remove. The pipeline removes the marked events and their
   time, and the later events move earlier by that time. The pipeline moves the
   marks of the earlier filters inside the region as it moves a chapter. A
@@ -271,7 +274,32 @@ The editing engine of the crate has five parts:
   event where it ends.
 - **Render**: the registry flattens a project into one `beta` recording. The
   chapter markers go into the `chapters` list of the recording, and the
-  annotations go into its `annotations` list.
+  annotations go into its `annotations` list. `render_with_marks` also gives
+  the marks of the filters and the time map (`TimeMap`, issue #819).
+- **Time map** (`TimeMap`): it turns a time of the project timeline, before
+  the filters, into a time of the rendered recording, after them
+  (`project_to_rendered`), and back (`rendered_to_project`). Thus the
+  playhead of the preview can show on the timeline, which shows project time.
+  Each filter step that changes time adds its part, and the steps compose in
+  the order of the filters:
+  - A span filter answers its knots. Between two knots, a time moves
+    linearly. A filter that answers no knot gets a map that scales its region
+    from its start.
+  - A cut filter gives no knot, because the pipeline knows each cut.
+  - An event filter moves the map as it moves a chapter.
+  - An in-place filter and a screen filter add nothing. Thus a project with
+    no filter that changes time has a map that gives each time as it gets it.
+
+  A time inside a removed stretch maps to the start of the cut, for example
+  for a skip to end, a removed idle period, or a removed typo. The time of
+  the cut maps back to the start of the removed stretch. A time at an inserted
+  pause plays after the pause, and a time inside the pause maps back to the
+  point of the pause. A slower key of the typing speed filter inserts a
+  stretch in the same way. Where the map is one to one, the two functions
+  give back the time that the other one got, within the rounding of the
+  times. Each filter that ships and changes time gives an exact map:
+  `time-dilation`, `typing-speed`, `idle-compression`, `fast-forward`,
+  `pause-removal`, `pause-insertion`, `auto-trim`, and `backspace-removal`.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step

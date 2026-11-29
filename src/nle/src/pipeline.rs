@@ -59,6 +59,10 @@ pub use time_map::{Knot, TimeMap};
 ///     the shift. A chapter inside the region keeps its place between the
 ///     events around it. If the filter adds or removes events, it keeps its
 ///     place in proportion to the last time of the region instead.
+/// 11. The time map of the render moves as a chapter time does in step 10:
+///     its knots are the pairs of times that `move_chapter` uses, and the end
+///     of the region. A time after a knot is never below the time after of
+///     the knot before it, so the map never decreases.
 ///
 /// The region of a later filter is in the time that the earlier filters leave.
 /// After the last filter, `FilterRegistry::run` fails when an event time or
@@ -381,6 +385,10 @@ pub type SpanFilterFn =
 ///    does in step 6. Thus it moves earlier by the cuts before it, and a mark
 ///    inside a cut moves to the place of the cut, where the next kept event
 ///    goes.
+/// 8. The time map of the render takes the cuts. The filter answers no knot,
+///    because the pipeline knows each cut. A time inside a cut maps to the
+///    place of the cut, and the place of the cut maps back to the start of
+///    the removed stretch.
 pub type CutFilterFn =
     dyn Fn(&[Event], SpanContext<'_>, &FilterOptions) -> Result<Vec<bool>, String> + Send + Sync;
 
@@ -1301,7 +1309,10 @@ impl FilterRegistry {
     ///    the start and the end did not move, else the end minus the start.
     ///    The others are in the order of their start, and two at one start
     ///    keep the order of `EditProject::annotations_in_order`.
-    ///
+    /// 9. `render_with_marks` also gives the time map: from a time of the
+    ///    project timeline to the time of the recording, and back. Each
+    ///    filter step that changes time adds its part, in the order of the
+    ///    filters, and an in-place filter and a screen filter add nothing.
     /// A project from `EditProject::from_recording` with no filter renders a
     /// recording equal to its source, when the chapters and the annotations of
     /// the source are in time order and none is after its duration.
@@ -1316,7 +1327,7 @@ impl FilterRegistry {
     }
 
     /// Flatten `project` into one recording, by the rules of `render`, and
-    /// give the marks of its filters too.
+    /// give the marks of its filters and the time map too.
     ///
     /// # Errors
     /// Returns the errors of `render`.

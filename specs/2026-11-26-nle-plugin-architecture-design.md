@@ -229,6 +229,13 @@ interface types {
         label: string,
     }
 
+    /// One point of a time map: a time before a filter, and the time that the
+    /// filter moves it to. Both are in seconds, as for an event.
+    record knot {
+        before: f64,
+        after: f64,
+    }
+
     /// The value of one option. The manifest declares its type.
     variant option-value {
         number(f64),
@@ -325,7 +332,7 @@ of a region that holds no event.
 
 ```wit
 interface span-filter {
-    use types.{event, mark, option-entry};
+    use types.{event, knot, mark, option-entry};
 
     /// A region of the timeline.
     record span {
@@ -335,14 +342,18 @@ interface span-filter {
         length: f64,
         /// The marks of the region, with times relative to its start.
         marks: list<mark>,
+        /// The knots of the time map of the filter, with times relative to
+        /// the start of the region. The host gives none.
+        knots: list<knot>,
     }
 
     /// The span filter. It obeys the steps on `SpanFilterFn` in
     /// `src/nle/src/pipeline.rs`: it gets the events, the length, and the
-    /// marks of its region, and it answers new events, a new length, and the
-    /// marks of its result. It moves each mark that it keeps as it moves
-    /// time, and it can add marks. The pipeline moves the events and the
-    /// marks after the region by the change in the length.
+    /// marks of its region, and it answers new events, a new length, the
+    /// marks of its result, and the knots of its time map. It moves each mark
+    /// that it keeps as it moves time, and it can add marks. The pipeline
+    /// moves the events and the marks after the region by the change in the
+    /// length.
     ///
     /// An `err` answer fails the render with the message.
     apply: func(region: span, options: list<option-entry>) -> result<span, string>;
@@ -353,6 +364,33 @@ world span-filter-plugin {
     export span-filter;
 }
 ```
+
+The knots of a span are the part of the filter in the time map of the render
+(issue #819, decision D-819-1). The time map turns a time of the project into
+a time of the rendered recording, and back, thus a playhead in project time can
+follow the preview. Each knot pairs a time of the region before the filter with
+the time that the filter moves it to. The rules are the rules of `TimeMap` and
+of step 9 of `SpanFilterFn` in `src/nle/src/pipeline.rs`:
+
+- The knots are in order: from one knot to the next, neither time decreases.
+  Between two knots, a time moves linearly.
+- Two knots with one time before make a jump, for example an inserted pause. A
+  time at the jump goes after the inserted stretch.
+- Two knots with one time after make a cut. Each time of the removed stretch
+  maps to the start of the cut.
+- The host refuses a knot that is not finite and knots out of order, and the
+  render fails with a message that names the kind. It holds each other knot
+  inside the region: the time before from 0 to the length, and the time after
+  from 0 to the answered length.
+- The host adds a knot at the start of the region, from 0 to 0, and one at its
+  end, from the length to the answered length. Thus a filter that changes no
+  time answers no knot, and a filter that answers no knot scales its region
+  from its start.
+
+A filter that moves events at different rates must answer its knots, else the
+playhead moves at the wrong place inside the region. Each built-in span filter
+that changes time answers its knots. Issue #819 added the field before the
+first release of the ABI, thus the version stays 0.1.0.
 
 The host wraps the component in a closure, and it registers that closure in
 `FilterRegistry` like a built-in filter: a `filter` plugin through
