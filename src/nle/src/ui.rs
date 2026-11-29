@@ -75,6 +75,9 @@ const SPEED_HEADING: &str = "Speed";
 /// A new filter goes to the end of the list of the project, and the pipeline
 /// runs the list in order, so this rule holds for both panels.
 const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.";
+/// The hint of a panel whose region can be the whole timeline: the color
+/// scheme panel and the keystroke HUD panel.
+const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
 /// The label of the field for the start of a region.
 const START_LABEL: &str = "Start (s)";
 /// The label of the field for the end of a region.
@@ -944,6 +947,17 @@ fn range_from(start: &str, end: &str) -> Result<FilterRegion, String> {
         return Err(END_BEFORE_START.to_owned());
     }
     Ok(FilterRegion::Range { start, end })
+}
+
+/// Reads the start and the end fields of a panel as a region: the whole
+/// timeline when both are empty, else the range that the fields state. The
+/// answer is the region, or the reason why the fields do not make one.
+fn region_from_fields(start: &str, end: &str) -> Result<FilterRegion, String> {
+    if start.trim().is_empty() && end.trim().is_empty() {
+        Ok(FilterRegion::All)
+    } else {
+        range_from(start, end)
+    }
 }
 
 /// Reads the three fields of the speed panel: the start and the end of a
