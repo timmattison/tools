@@ -52,6 +52,9 @@ const BLACK: (u8, u8, u8) = (0, 0, 0);
 ///   not black, and the text shows again at the end of a fade to the
 ///   background of a theme. A wide character and its continuation cell both
 ///   become spaces, or neither.
+/// - The colors of the screen are resolved before the first frame, and again
+///   only for a frame that feeds an event, because only a feed changes them.
+///   The other frames mix the colors that they have.
 /// - The first frame starts with a reset of origin mode and of insert mode and
 ///   with the selection of the ASCII set, because the emulator models none of
 ///   them and the paint uses absolute positions. The cursor is hidden.
@@ -109,13 +112,18 @@ pub(super) fn faded_with(
     );
     let frames = frame_count(length);
     let mut waiting = waiting.into_iter().peekable();
+    let mut screen = resolve(&terminal);
     for k in 0..frames {
         let time = window_start + length * f64::from(k) / f64::from(frames);
+        let mut fed = false;
         while let Some(event) = waiting.next_if(|event| event.time <= time) {
             feed(&mut terminal, clip, &event)?;
+            fed = true;
+        }
+        if fed {
+            screen = resolve(&terminal);
         }
         let progress = f64::from(k) / f64::from(frames - 1);
-        let screen = resolve(&terminal);
         let glyphs = target_of(&screen, target, progress);
         let mut data = String::new();
         if k == 0 {
