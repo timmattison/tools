@@ -155,10 +155,16 @@ impl Transport {
     /// A press on the label of the chapter at `project`, a time of the
     /// project timeline: pauses, and puts the playhead at the chapter on
     /// `rendered`. The render drops a chapter that its map puts after its
-    /// end, so a press on such a chapter changes nothing.
+    /// end, so a press on such a chapter changes nothing. A missing or a
+    /// failed render drops no chapter, so a press seeks as a press on the
+    /// ruler does.
     pub(super) fn seek_chapter(self, project: Seconds, rendered: &RenderedState) {
-        let (map, end) = map_and_end(rendered);
-        if map.project_to_rendered(project.get()) > end.get() {
+        let dropped = matches!(
+            rendered,
+            Some(Ok(current))
+                if current.time_map.project_to_rendered(project.get()) > current.end().get()
+        );
+        if dropped {
             return;
         }
         self.pause();
