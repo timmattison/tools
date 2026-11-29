@@ -648,3 +648,43 @@ fn the_theme_option_accepts_each_theme_of_an_export() {
         assert!(filters::registry().render(&project).is_ok(), "{theme:?}");
     }
 }
+
+// The reader of the options of a filter.
+
+#[test]
+fn the_options_of_a_keystroke_hud_filter_are_the_options_it_was_made_with() {
+    let options = HudOptions {
+        position: Position::BottomLeft,
+        duration: 2.5,
+        fade: 0.0,
+        theme: "dracula".to_string(),
+        text: Rgb::new(1, 2, 3),
+        ..HudOptions::default()
+    };
+    let region = FilterRegion::Range {
+        start: Seconds::new(1.0).unwrap(),
+        end: Seconds::new(2.0).unwrap(),
+    };
+
+    assert_eq!(options_of(&applied(region, &options)), Some(options));
+}
+
+#[test]
+fn a_filter_of_another_kind_has_no_hud_options() {
+    let filter = AppliedFilter {
+        kind: FilterKind::new("cursor"),
+        ..applied(FilterRegion::All, &HudOptions::default())
+    };
+
+    assert_eq!(options_of(&filter), None);
+}
+
+#[test]
+fn a_keystroke_hud_filter_with_a_bad_option_has_no_hud_options() {
+    let filter = AppliedFilter {
+        options: FilterOptions::new().with(DURATION_OPTION, 0.0),
+        ..applied(FilterRegion::All, &HudOptions::default())
+    };
+
+    assert_eq!(options_of(&filter), None);
+}

@@ -117,6 +117,14 @@ pub fn applied(region: FilterRegion, options: &HudOptions) -> AppliedFilter {
     }
 }
 
+/// The options of `filter`, when it is a keystroke HUD filter. The answer is
+/// `None` for a filter of another kind, and for a keystroke HUD filter with an
+/// option that `HudOptions::from_options` refuses.
+#[must_use]
+pub fn options_of(_filter: &AppliedFilter) -> Option<HudOptions> {
+    None
+}
+
 /// The most cells of a screen that the HUD replays. A larger size fails the
 /// render, so that a header with a bad size does not take all the memory.
 pub const MAX_CELLS: usize = 1_000_000;
