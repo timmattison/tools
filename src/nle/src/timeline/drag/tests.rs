@@ -457,3 +457,80 @@ fn a_trim_has_no_placement_and_no_offset() {
     assert_eq!(drag.placement(), None);
     assert_eq!(drag.offset(20.0), None);
 }
+
+/// A clip `id` that shows 10 s of the source from `in_point`, at `start`
+/// seconds on the timeline.
+fn cut(id: u64, in_point: f64, start: f64) -> Clip {
+    Clip {
+        in_point: seconds(in_point),
+        out_point: seconds(in_point + 10.0),
+        ..clip(id, start, 10.0)
+    }
+}
+
+/// One track that holds clip 1: 10 s of the source from 5 s, at 20 s on the
+/// timeline. Its start is at 400 px.
+fn cut_clip() -> EditProject {
+    arranged(vec![vec![cut(1, 5.0, 20.0)]])
+}
+
+/// The press on the start handle of clip 1 of `cut_clip`, 2 px right of its
+/// start.
+fn grab_start(project: &EditProject) -> ClipDrag {
+    press_grip(project, 1, Grip::Start, 402.0, PRESS_Y)
+}
+
+#[test]
+fn a_drag_of_the_start_handle_moves_the_in_point_and_the_start_together() {
+    let project = cut_clip();
+    // 442 px is 22.1 s, and the press was 0.1 s right of the start: the edge
+    // moves 2 s to the right.
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    let trim = drag.trim().expect("a trim");
+    assert_close(trim.in_point, 7.0);
+    assert_close(trim.start, 22.0);
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn a_drag_of_the_start_handle_to_the_left_lengthens_the_clip() {
+    let project = cut_clip();
+    let drag = moved(grab_start(&project), &project, 322.0, PRESS_Y);
+    let trim = drag.trim().expect("a trim");
+    assert_close(trim.in_point, 1.0);
+    assert_close(trim.start, 16.0);
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn a_trim_of_the_start_keeps_the_content_at_its_time_on_the_timeline() {
+    let project = cut_clip();
+    for x in [442.0, 322.0, 410.0] {
+        let trim = moved(grab_start(&project), &project, x, PRESS_Y)
+            .trim()
+            .expect("a trim");
+        assert_close(trim.start - trim.in_point, 20.0 - 5.0);
+    }
+}
+
+#[test]
+fn a_move_of_the_start_handle_shorter_than_the_threshold_is_a_click() {
+    let project = cut_clip();
+    let after = moved(grab_start(&project), &project, 405.0, PRESS_Y);
+    assert_eq!(after.trim(), None);
+    assert_eq!(after.placement(), None);
+}
+
+#[test]
+fn a_drag_of_the_start_handle_has_no_placement_and_no_offset() {
+    let project = cut_clip();
+    let drag = moved(
+        grab_start(&project),
+        &project,
+        442.0,
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    assert!(drag.trim().is_some(), "the trim started");
+    assert_eq!(drag.placement(), None);
+    assert_eq!(drag.offset(20.0), None);
+}
