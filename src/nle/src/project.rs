@@ -269,8 +269,19 @@ impl EditProject {
     /// the order on the track. A clip that starts or ends at `time` is not under
     /// it. A time that is not finite has no clip under it.
     #[must_use]
-    pub fn clips_under(&self, _time: f64) -> Vec<&Clip> {
-        Vec::new()
+    pub fn clips_under(&self, time: f64) -> Vec<&Clip> {
+        if !time.is_finite() {
+            return Vec::new();
+        }
+        self.timeline
+            .iter()
+            .flat_map(|track| self.track_order(track))
+            .filter(|clip| {
+                let start = clip.timeline_offset.get();
+                let end = start + (clip.out_point.get() - clip.in_point.get());
+                start < time && time < end
+            })
+            .collect()
     }
 
     /// The end of the timeline in seconds: the largest

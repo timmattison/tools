@@ -872,7 +872,7 @@ fn validate_accepts_a_fade_longer_than_its_clip() {
 }
 
 /// Track 1 holds clip 1 (0 s to 4 s) and clip 2 (6 s to 10 s). Track 2 holds
-/// clip 3 (2 s to 8 s). The clips are listed in an order that is not the order
+/// clip 3 (2 s to 7 s). The clips are listed in an order that is not the order
 /// of the timeline.
 fn under_project() -> EditProject {
     EditProject {
@@ -901,7 +901,7 @@ fn clips_under_gives_each_clip_that_holds_the_time_in_the_order_of_the_timeline(
     let project = under_project();
 
     assert_eq!(ids_under(&project, 3.0), vec![1, 3]);
-    assert_eq!(ids_under(&project, 7.0), vec![2, 3]);
+    assert_eq!(ids_under(&project, 6.5), vec![2, 3]);
 }
 
 #[test]
