@@ -5480,19 +5480,43 @@ pub(super) fn pointer_data(
 }
 
 /// The data of a pointer event of a mouse at `client_x` and `client_y`, with
-/// `buttons` held and `button` as the button that changed. Dioxus gives the
-/// serialized form no constructor, so the data comes from its JSON form.
+/// `buttons` held and `button` as the button that changed, and no modifier
+/// key held. See `pointer_data_with`.
 pub(super) fn pointer_data_at(
     client_x: f64,
     client_y: f64,
     buttons: u16,
     button: i16,
 ) -> dioxus::html::SerializedPointerData {
+    pointer_data_with(
+        client_x,
+        client_y,
+        buttons,
+        button,
+        dioxus::html::Modifiers::empty(),
+    )
+}
+
+/// The data of a pointer event of a mouse at `client_x` and `client_y`, with
+/// `buttons` held, `button` as the button that changed, and the modifier keys
+/// of `modifiers` held. Dioxus gives the serialized form no constructor, so
+/// the data comes from its JSON form.
+pub(super) fn pointer_data_with(
+    client_x: f64,
+    client_y: f64,
+    buttons: u16,
+    button: i16,
+    modifiers: dioxus::html::Modifiers,
+) -> dioxus::html::SerializedPointerData {
     let point = dioxus::html::point_interaction::SerializedPointInteraction {
         client_x,
         client_y,
         buttons,
         button,
+        alt_key: modifiers.contains(dioxus::html::Modifiers::ALT),
+        ctrl_key: modifiers.contains(dioxus::html::Modifiers::CONTROL),
+        meta_key: modifiers.contains(dioxus::html::Modifiers::META),
+        shift_key: modifiers.contains(dioxus::html::Modifiers::SHIFT),
         ..Default::default()
     };
     let mut fields = serde_json::to_value(point).expect("a point as JSON");

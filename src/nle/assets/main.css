@@ -259,6 +259,18 @@ body,
   cursor: grabbing;
 }
 
+/* The mark of a reorder drag: the new place of the clip in its track. */
+.timeline-insertion-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  width: 2px;
+  margin-left: -1px;
+  background: #f9e2af;
+  pointer-events: none;
+}
+
 .timeline-trim-handle {
   position: absolute;
   top: 0;

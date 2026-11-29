@@ -32,7 +32,10 @@ pub enum Edit {
         /// The track to remove.
         id: TrackId,
     },
-    /// Append a clip to the clips of the project and to the end of a track.
+    /// Append a clip to the clips of the project and put it on a track, at the
+    /// place of its start. The clips of the track stay in the order of their
+    /// starts. A tie puts the new clip after the clips that start at the same
+    /// time.
     AddClip {
         /// The new clip.
         clip: Clip,
@@ -57,8 +60,10 @@ pub enum Edit {
     /// start of the clip on the timeline, as one edit. A trim of the left edge
     /// of a clip on the timeline uses it: a change of both by the same time
     /// keeps each part of the clip after the new edge at its time on the
-    /// timeline. The out point and the track do not change. An in point after
-    /// the out point is refused with `NleError::InvalidProject`.
+    /// timeline. The out point and the track do not change. The clip goes to
+    /// the place of its new start on its track, so the clips of the track stay
+    /// in the order of their starts, as with `Edit::MoveClip`. An in point
+    /// after the out point is refused with `NleError::InvalidProject`.
     TrimClipStart {
         /// The clip to trim.
         id: ClipId,
@@ -67,8 +72,10 @@ pub enum Edit {
         /// The new start of the clip on the timeline.
         timeline_offset: Seconds,
     },
-    /// Place a clip at the end of a track, at a time on the timeline. The
-    /// track may be the one that holds the clip now.
+    /// Place a clip on a track, at a time on the timeline. The track may be
+    /// the one that holds the clip now. The clip goes to the place of its
+    /// start, so the clips of the track stay in the order of their starts. A
+    /// tie puts the moved clip after the clips that start at the same time.
     MoveClip {
         /// The clip to move.
         id: ClipId,
@@ -235,6 +242,7 @@ impl Edit {
                     .ok_or_else(|| missing_track(track_id))?;
                 track.clips.push(clip.id);
                 project.clips.push(clip.clone());
+                order_by_start(project, position);
                 Ok(())
             }
             Self::RemoveClip { id } => {
@@ -271,6 +279,13 @@ impl Edit {
                     .ok_or_else(|| missing_clip(*id))?;
                 clip.in_point = *in_point;
                 clip.timeline_offset = *timeline_offset;
+                if let Some(track_index) = project
+                    .timeline
+                    .iter()
+                    .position(|track| track.clips.contains(id))
+                {
+                    order_by_start(project, track_index);
+                }
                 Ok(())
             }
             Self::MoveClip {
@@ -294,6 +309,7 @@ impl Edit {
                     .get_mut(clip_index)
                     .ok_or_else(|| missing_clip(*id))?
                     .timeline_offset = *timeline_offset;
+                order_by_start(project, track_index);
                 Ok(())
             }
             Self::ReorderClip { id, index } => reorder_clip(project, *id, *index),
@@ -382,6 +398,25 @@ impl Edit {
                 Ok(())
             }
         }
+    }
+}
+
+/// Put the clips of a track in their play order, `EditProject::track_order`.
+/// Thus one function holds the rule of the play order, and the order on the
+/// track is the order that a drag counts. A tie keeps the order on the track,
+/// so a clip that the caller pushed last goes after the clips that start at
+/// the same time. A track index with no track changes nothing.
+fn order_by_start(project: &mut EditProject, track_index: usize) {
+    let Some(track) = project.timeline.get(track_index) else {
+        return;
+    };
+    let order: Vec<ClipId> = project
+        .track_order(track)
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    if let Some(track) = project.timeline.get_mut(track_index) {
+        track.clips = order;
     }
 }
 
