@@ -1,17 +1,22 @@
 //! The view of the timeline: the zoom buttons, the ruler, the tracks with a
 //! block for each clip, the event density of each clip, the marks where the
-//! terminal size changes, the chapter markers, and a bar for each annotation.
+//! terminal size changes, the chapter markers, a bar for each annotation, and
+//! the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom and
 //! the scroll, so a new recording opens with the whole project in the window.
-//! The layout math is in `crate::timeline`, and this module only draws it and
-//! turns the events of the webview into changes of the view.
+//! The playhead shows at its project time, and a press or a drag on the view
+//! seeks the time under the pointer through the time map of the render. The
+//! layout math is in `crate::timeline`, and this module only draws it and
+//! turns the events of the webview into changes of the view and of the
+//! transport.
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use dioxus::html::geometry::WheelDelta;
+use dioxus::html::input_data::MouseButton;
 use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
@@ -25,7 +30,7 @@ use crate::timeline::{
     ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, TimelineKey, View, Wheel,
     WheelAction, WheelUnit, TILE_WIDTH, ZOOM_STEP,
 };
-use crate::types::{ChapterMarker, Clip, EditProject};
+use crate::types::{ChapterMarker, Clip, EditProject, Seconds};
 
 /// The width of the view in pixels until the first resize event gives the
 /// real width. The window opens a little wider than this width.
@@ -47,13 +52,23 @@ const TICK_CLASS: &str = "timeline-tick";
 const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 /// The text before the number of a track.
 pub(super) const TRACK_PREFIX: &str = "Track";
+/// The accessible label of the playhead.
+const PLAYHEAD_LABEL: &str = "Playhead";
+/// The id of the area of the ruler and the tracks. A scrub captures the
+/// pointer on it.
+const VIEW_ID: &str = "nle-timeline-view";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
-/// the scroll.
+/// the scroll, and `transport` holds the playhead and the rate of playback.
 ///
 /// The area of the ruler and the tracks takes the focus, so the keys `+`,
 /// `-`, and `0` work on it. Cmd or Ctrl with the wheel zooms at the pointer,
 /// and a horizontal wheel scrolls (see `crate::timeline::wheel_action`).
+///
+/// A press of the primary button on the ruler or on a track, but not on a
+/// clip, pauses playback and seeks the time under the pointer, and a drag
+/// scrubs until the release. The scrub holds the playhead in the window. A
+/// press on the label of a chapter seeks the chapter.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -61,13 +76,15 @@ pub(super) fn TimelineView(
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
 ) -> Element {
-    let _ = (rendered, transport);
     let mut width = use_signal(|| START_WIDTH);
     // The left edge of the area in the coordinates of the window. A wheel
     // event gives the place of the pointer in the same coordinates.
     let left = use_signal(|| 0.0);
     let mut area = use_signal(|| None::<Rc<MountedData>>);
     let cache = use_hook(|| Rc::new(RefCell::new(EventCache::default())));
+    // True from a press that starts a scrub until its release. Only the
+    // handlers read it, so a change renders nothing.
+    let mut scrubbing = use_signal(|| false);
 
     let document = loaded.read();
     let Some(open) = document.as_ref() else {
@@ -108,6 +125,12 @@ pub(super) fn TimelineView(
 
     // Each handler reads the width when the event comes, so a resize that
     // has not rendered yet still counts.
+    let seek_at = move |client_x: f64| {
+        let frame = view.peek().frame(Extent::new(duration, *width.peek()));
+        let x = (client_x - *left.peek()).clamp(0.0, frame.width());
+        let time = Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO);
+        transport.seek_project(time, &rendered.peek());
+    };
     let zoom_at_center = move |factor: f64| {
         let mut view = view;
         let extent = Extent::new(duration, width());
@@ -139,10 +162,39 @@ pub(super) fn TimelineView(
             }
         }
         div {
+            id: VIEW_ID,
             class: "timeline-view",
             tabindex: "0",
             role: "group",
             aria_label: VIEW_LABEL,
+            onpointerdown: move |event| {
+                if event.trigger_button() != Some(MouseButton::Primary) {
+                    return;
+                }
+                transport.pause();
+                scrubbing.set(true);
+                capture_pointer(event.pointer_id());
+                seek_at(event.client_coordinates().x);
+            },
+            onpointermove: move |event| {
+                if !*scrubbing.peek() {
+                    return;
+                }
+                // A release outside the window can reach no handler, so a
+                // move with no held button ends the scrub too.
+                if event.held_buttons().is_empty() {
+                    scrubbing.set(false);
+                    return;
+                }
+                seek_at(event.client_coordinates().x);
+            },
+            onpointerup: move |event| {
+                if *scrubbing.peek() {
+                    scrubbing.set(false);
+                    seek_at(event.client_coordinates().x);
+                }
+            },
+            onpointercancel: move |_| scrubbing.set(false),
             onmounted: move |event| {
                 let data = event.data();
                 area.set(Some(Rc::clone(&data)));
@@ -235,6 +287,9 @@ pub(super) fn TimelineView(
                                     class: "timeline-clip",
                                     style: "left: {block.left}px; width: {block.width}px;",
                                     title: "{block.title}",
+                                    // A press on a clip is for the clip, not
+                                    // for the playhead.
+                                    onpointerdown: move |event| event.stop_propagation(),
                                     span {
                                         class: "timeline-clip-label",
                                         style: "left: {block.label_left}px;",
@@ -278,10 +333,18 @@ pub(super) fn TimelineView(
                         class: "chapter-mark-label",
                         title: "{chapter.description}",
                         aria_label: "{chapter.description}",
+                        onpointerdown: move |event| {
+                            event.stop_propagation();
+                            if event.trigger_button() == Some(MouseButton::Primary) {
+                                transport.pause();
+                                transport.seek_project(chapter.time, &rendered.peek());
+                            }
+                        },
                         "{chapter.label}"
                     }
                 }
             }
+            PlayheadLine { transport, frame }
             for row in annotations {
                 div {
                     key: "{row.key}",
@@ -297,6 +360,45 @@ pub(super) fn TimelineView(
             }
         }
     }
+}
+
+/// The playhead of the view: a line at its project time in `frame`, or
+/// nothing when that time is outside the window.
+///
+/// The line reads the playhead, so a move of the playhead renders only this
+/// component, and its `transform` changes no layout.
+#[component]
+fn PlayheadLine(transport: Transport, frame: Frame) -> Element {
+    let project = transport.playhead.read().project().get();
+    let x = frame.x_of(project);
+    if !(0.0..=frame.width()).contains(&x) {
+        return rsx! {};
+    }
+    let title = format!(
+        "{PLAYHEAD_LABEL}: {} of the timeline",
+        format_clock(project, true)
+    );
+    rsx! {
+        div {
+            class: "timeline-playhead",
+            style: "transform: translateX({x}px);",
+            aria_label: PLAYHEAD_LABEL,
+            title,
+        }
+    }
+}
+
+/// Sends each later event of the pointer `pointer_id` to the area of the
+/// ruler and the tracks until its release, also when the pointer leaves the
+/// area. Dioxus 0.7 gives no method for pointer capture, so a script asks for
+/// it. A capture that fails changes nothing: the scrub then ends at the next
+/// move with no held button.
+fn capture_pointer(pointer_id: i32) {
+    let script = format!(
+        "try {{ document.getElementById(\"{VIEW_ID}\").setPointerCapture({pointer_id}); }} catch (error) {{}}"
+    );
+    // The script gives back no value, so nothing waits for it.
+    let _ = document::eval(&script);
 }
 
 /// Reads the left edge of the area of `data` into `left`. A read that fails
@@ -454,6 +556,8 @@ impl MarkRow {
 struct ChapterRow {
     /// The identifier of the chapter, as the key of the element.
     key: u64,
+    /// The time of the chapter. A press on its label seeks it.
+    time: Seconds,
     /// The place of the marker in the window, in pixels.
     x: f64,
     /// The label of the chapter.
@@ -473,6 +577,7 @@ impl ChapterRow {
         }
         Some(Self {
             key: chapter.id.0,
+            time: chapter.time,
             x,
             label: chapter.label.clone(),
             description: format!("Chapter {} at {}", chapter.label, format_clock(time, true)),

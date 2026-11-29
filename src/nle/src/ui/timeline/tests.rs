@@ -21,12 +21,12 @@ use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::ui::preview::{use_rendered, use_transport};
 use crate::timeline::{Extent, ZOOM_STEP};
 use crate::types::{
     ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
     TrackId, Transition,
 };
+use crate::ui::preview::{use_rendered, use_transport};
 
 /// The length of the fixture recording, in seconds.
 const LENGTH: f64 = 60.0;
@@ -71,10 +71,13 @@ fn loaded() -> LoadedRecording {
 #[derive(Clone)]
 struct Edits(Vec<Edit>);
 
+/// The transport and the render of the window of the test root.
+type Window = (Transport, Memo<RenderedState>);
+
 /// What the test root gives back to the test: the transport and the render
 /// of its window.
 #[derive(Clone, Default)]
-struct Probe(Rc<Cell<Option<(Transport, Memo<RenderedState>)>>>);
+struct Probe(Rc<Cell<Option<Window>>>);
 
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
@@ -226,7 +229,7 @@ impl Page {
     }
 
     /// The transport and the render of the root.
-    fn transport(&self) -> (Transport, Memo<RenderedState>) {
+    fn transport(&self) -> Window {
         self.probe.0.get().expect("a root that ran")
     }
 
@@ -273,8 +276,9 @@ impl Page {
     }
 
     /// The elements other than the view with a pointer down listener, in
-    /// creation order: the blocks of the clips, then the labels of the
-    /// chapters.
+    /// creation order: the labels of the chapters, then the blocks of the
+    /// clips. Dioxus creates the dynamic nodes of the view from the last to
+    /// the first, and the chapters come after the tracks in the view.
     fn pointer_targets(&self) -> Vec<ElementId> {
         let view = self.view();
         self.with("pointerdown")
@@ -908,7 +912,10 @@ fn twice_as_fast() -> Edit {
 
 /// Asserts that two times are the same within the rounding of the maps.
 fn assert_time(got: f64, expected: f64) {
-    assert!((got - expected).abs() < 1e-9, "expected {expected}, got {got}");
+    assert!(
+        (got - expected).abs() < 1e-9,
+        "expected {expected}, got {got}"
+    );
 }
 
 #[test]
@@ -947,7 +954,11 @@ fn a_pointer_down_on_the_timeline_seeks_the_time_under_it() {
     // The first ten seconds play in five, so 15 s of the timeline is 10 s
     // of the render.
     assert_time(page.rendered_time(), 10.0);
-    assert!(page.html().contains(&playhead_tag(300.0)), "{}", page.html());
+    assert!(
+        page.html().contains(&playhead_tag(300.0)),
+        "{}",
+        page.html()
+    );
 }
 
 #[test]
@@ -1036,8 +1047,11 @@ fn a_press_of_another_button_does_not_seek() {
 #[test]
 fn a_press_on_the_label_of_a_chapter_seeks_the_chapter() {
     let mut page = Page::open(vec![chapter(1, 12.0, "Setup")]);
-    let [_, label] = page.pointer_targets()[..] else {
-        panic!("a clip and a chapter label expected: {:?}", page.pointer_targets());
+    let [label, _] = page.pointer_targets()[..] else {
+        panic!(
+            "a clip and a chapter label expected: {:?}",
+            page.pointer_targets()
+        );
     };
 
     page.press_at(label, 260.0);
