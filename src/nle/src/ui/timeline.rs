@@ -49,6 +49,10 @@ const DENSITY_HEIGHT: f64 = 32.0;
 const ADD_TRACK_LABEL: &str = "Add Track";
 /// The start of the message for a track that the engine does not add.
 const ADD_TRACK_FAILED_PREFIX: &str = "Failed to add a track";
+/// The text of the button that cuts the clips under the playhead.
+const CUT_LABEL: &str = "Cut";
+/// The text that shows when the pointer is on the Cut button.
+const CUT_TITLE: &str = "Cut each clip under the playhead into two clips at the playhead";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -313,6 +317,7 @@ pub(super) fn TimelineView(
                 },
                 {ADD_TRACK_LABEL}
             }
+            button { title: CUT_TITLE, onclick: move |_| {}, {CUT_LABEL} }
             button {
                 aria_label: ZOOM_OUT_LABEL,
                 title: "{ZOOM_OUT_LABEL} (-)",

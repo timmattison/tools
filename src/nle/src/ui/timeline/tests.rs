@@ -197,8 +197,8 @@ impl Page {
         id
     }
 
-    /// The Add Track, Zoom out, Zoom in, and Fit buttons, in this order.
-    fn tools(&self) -> [ElementId; 4] {
+    /// The Add Track, Cut, Zoom out, Zoom in, and Fit buttons, in this order.
+    fn tools(&self) -> [ElementId; 5] {
         self.with("click")
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the buttons {ids:?}"))
@@ -206,8 +206,14 @@ impl Page {
 
     /// The Zoom out, Zoom in, and Fit buttons, in this order.
     fn buttons(&self) -> [ElementId; 3] {
-        let [_, zoom_out, zoom_in, fit] = self.tools();
+        let [_, _, zoom_out, zoom_in, fit] = self.tools();
         [zoom_out, zoom_in, fit]
+    }
+
+    /// The Cut button.
+    fn cut_button(&self) -> ElementId {
+        let [_, cut, ..] = self.tools();
+        cut
     }
 
     /// The Add Track button.
@@ -1804,6 +1810,139 @@ fn an_add_track_that_the_engine_refuses_shows_why() {
     let message = page.banner().expect("a banner");
     let prefix = format!("{ADD_TRACK_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
+}
+
+/// The message of an earlier failed edit, which a click that does nothing
+/// leaves in the banner.
+const EARLIER_FAILURE: &str = "An earlier edit failed";
+
+/// The source range and the start on the timeline of each clip of `project`,
+/// in the order of its clips.
+fn clip_ranges(project: &EditProject) -> Vec<(ClipId, f64, f64, f64)> {
+    project
+        .clips
+        .iter()
+        .map(|clip| {
+            (
+                clip.id,
+                clip.in_point.get(),
+                clip.out_point.get(),
+                clip.timeline_offset.get(),
+            )
+        })
+        .collect()
+}
+
+/// The id and the clips of each track of `project`, in the order of the
+/// timeline.
+fn track_clips(project: &EditProject) -> Vec<(TrackId, Vec<ClipId>)> {
+    project
+        .timeline
+        .iter()
+        .map(|track| (track.id, track.clips.clone()))
+        .collect()
+}
+
+#[test]
+fn the_cut_button_cuts_the_clip_under_the_playhead_as_one_edit() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    page.seek_rendered(20.0);
+    page.show_banner(EARLIER_FAILURE);
+
+    page.click(page.cut_button());
+
+    let project = page.project();
+    assert_eq!(
+        clip_ranges(&project),
+        vec![(ClipId(1), 0.0, 20.0, 0.0), (ClipId(2), 20.0, LENGTH, 20.0)]
+    );
+    assert_eq!(
+        track_clips(&project),
+        vec![(TrackId(1), vec![ClipId(1), ClipId(2)])]
+    );
+    let html = page.html();
+    assert_eq!(
+        html.matches(&format!("class=\"{CLIP_CLASS}\"")).count(),
+        2,
+        "{html}"
+    );
+    assert_eq!(page.banner(), None, "a cut that applies clears the banner");
+    assert!(page.undo());
+    assert_eq!(page.project(), before, "one undo puts the clip back");
+}
+
+#[test]
+fn the_cut_button_cuts_each_clip_under_the_playhead_on_each_track() {
+    // Clip 2 on track 2 plays from 10 s to 70 s, so both clips are under 30 s.
+    let mut page = Page::open(clip_on_new_track(2, 80, 24, 10.0).to_vec());
+    let before = page.project();
+    page.seek_rendered(30.0);
+
+    page.click(page.cut_button());
+
+    let project = page.project();
+    assert_eq!(
+        track_clips(&project),
+        vec![
+            (TrackId(1), vec![ClipId(1), ClipId(3)]),
+            (TrackId(2), vec![ClipId(2), ClipId(4)]),
+        ]
+    );
+    assert_eq!(
+        clip_ranges(&project),
+        vec![
+            (ClipId(1), 0.0, 30.0, 0.0),
+            (ClipId(3), 30.0, LENGTH, 30.0),
+            (ClipId(2), 0.0, 20.0, 10.0),
+            (ClipId(4), 20.0, LENGTH, 30.0),
+        ]
+    );
+    assert!(page.undo());
+    assert_eq!(page.project(), before, "one undo puts both clips back");
+}
+
+/// A page of the document whose editor applied `edits`, after a click of the
+/// Cut button with the playhead at `at`, where no clip is under the playhead.
+/// It asserts that the click changed no project, and that the banner still
+/// shows the message of an earlier failed edit.
+fn cut_with_no_clip_under(edits: Vec<Edit>, at: f64) -> Page {
+    let mut page = Page::open(edits);
+    let before = page.project();
+    page.seek_rendered(at);
+    assert_time(page.project_time(), at);
+    page.show_banner(EARLIER_FAILURE);
+
+    page.click(page.cut_button());
+
+    assert_eq!(page.project(), before, "a cut at {at} s");
+    assert_eq!(
+        page.banner().as_deref(),
+        Some(EARLIER_FAILURE),
+        "a cut at {at} s shows no error"
+    );
+    page
+}
+
+#[test]
+fn the_cut_button_at_an_edge_of_the_clip_does_nothing() {
+    for at in [0.0, LENGTH] {
+        let page = cut_with_no_clip_under(Vec::new(), at);
+        assert!(!page.can_undo(), "a cut at {at} s adds no undo step");
+    }
+}
+
+#[test]
+fn the_cut_button_in_a_gap_between_clips_does_nothing() {
+    // The clip of track 1 ends at 60 s, and the clip of track 2 starts at 70 s.
+    let mut page = cut_with_no_clip_under(clip_on_new_track(2, 80, 24, 70.0).to_vec(), 65.0);
+
+    // The last undo step is still the edit that added the clip of track 2.
+    assert!(page.undo());
+    assert_eq!(
+        track_clips(&page.project()),
+        vec![(TrackId(1), vec![ClipId(1)]), (TrackId(2), Vec::new())]
+    );
 }
 
 /// The class that marks the trim handle at the start of a block.
