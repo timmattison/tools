@@ -137,7 +137,7 @@ pub enum ToolIndexError {
     )]
     NoBinaries,
 
-    /// `README.md` has no `## The tools` heading, so the list index is gone.
+    /// `README.md` has no `## The tools` heading, so the tool index cannot be found.
     #[error(
         "{} has no `## {TOOLS_SECTION}` heading; refusing to audit a README whose tool list cannot be found",
         path.display()
