@@ -334,11 +334,16 @@ pub struct Rendered {
 ///    time must be finite, not below zero, and not after the answered length.
 ///    Else the pipeline fails with a render error that names the kind. The
 ///    marks after the region move by the shift, as in step 9 of `FilterFn`.
-/// 8. A chapter time moves as in step 10 of `FilterFn`, with the end of the
-///    region as one more event: at the length before the filter, and at the
-///    answered length after it. Thus a chapter in a region with no event
-///    scales from the start of the region, and a chapter after the last event
-///    of the region keeps its place between that event and the end.
+/// 8. A chapter time moves through the time map of the step, which step 9
+///    gives, by `TimeMap::project_to_rendered`. Thus a chapter gets the time
+///    that the time map of the render gives it, and a filter that moves its
+///    marks by its knots puts a mark and a chapter at one time at the same
+///    place. A chapter before the region stays, and a chapter after the region
+///    moves by the shift. Inside the region, a chapter moves linearly between
+///    two knots, thus with no knot it scales from the start of the region. A
+///    chapter inside a stretch that the filter removes moves to the start of
+///    the cut, and a chapter at an inserted pause plays after the pause. The
+///    events around a chapter do not move it.
 /// 9. The `Span` also holds the knots of the time map of the filter. The
 ///    pipeline gives the filter no knot, and the filter answers the knots of
 ///    its result, relative to the region start, by the rules of `TimeMap`.
@@ -603,19 +608,20 @@ fn moved_annotations(notes: &[&AnnotationMarker], times: &[f64], end: f64) -> Ve
     annotations
 }
 
-/// What one filter step did to the times of its region, as `move_chapter` needs it.
+/// What one event step or cut step did to the times of its region, as
+/// `move_chapter` needs it. A span step moves its chapters by its time map.
 struct StepTimes {
     /// The start of the region.
     start: f64,
     /// The end of the region, or infinity for `FilterRegion::All`.
     region_end: f64,
     /// The times of the events that the filter saw, relative to `start`, in time
-    /// order. For a span filter, the last entry is the length of the region. For
-    /// a cut filter, they are the pairs of `Cut`.
+    /// order. For a cut filter, they are the pairs of `Cut`, and the last entry
+    /// is the length of the region.
     seen: Vec<f64>,
     /// The times of the answer, relative to `start`, in ascending order. For a
-    /// span filter, the last entry is the answered length. For a cut filter,
-    /// they are the pairs of `Cut`.
+    /// cut filter, they are the pairs of `Cut`, and the last entry is the
+    /// answered length.
     answered: Vec<f64>,
     /// How far the events after the region move.
     shift: f64,
@@ -640,8 +646,14 @@ impl StepTimes {
     }
 }
 
-/// Move the chapter time `time` through one filter step. The result is never below 0.
-/// A cut step moves the time of each mark inside its region by this rule too.
+/// Move the chapter time `time` through one event step or cut step. The result
+/// is never below 0. A cut step moves the time of each mark inside its region
+/// by this rule too.
+///
+/// A span step does not use this rule. It moves each chapter through the time
+/// map of the step, by `TimeMap::project_to_rendered`, as step 8 of
+/// `SpanFilterFn` says. Thus inside the region of a span step, the chapters,
+/// the marks of the filter, and the time map of the render agree.
 ///
 /// A time before the region start does not move. A time at or after the region
 /// end moves by the shift, like the events after the region.
@@ -650,17 +662,16 @@ impl StepTimes {
 /// for each seen time, the chapter keeps its place between the events around
 /// it. It keeps its fraction of the gap between the event before and the event
 /// after. Before the first event, it scales from the region start. After the
-/// last event, it keeps its gap to that event. For a span filter, the end of
-/// the region is the last pair of `seen` and `answered`. For a cut filter, the
-/// pairs are the kept events and the first event of each removed run, thus a
-/// chapter moves earlier by the cuts before it, and a chapter inside a cut
-/// moves to the place of the cut.
+/// last event, it keeps its gap to that event. For a cut filter, the pairs are
+/// the kept events, the first event of each removed run, and the end of the
+/// region, thus a chapter moves earlier by the cuts before it, and a chapter
+/// inside a cut moves to the place of the cut.
 ///
 /// If the counts of seen and answered times differ, or the step has no seen
 /// time, a chapter up to the last seen time moves in proportion to the last
 /// answered time over the last seen time. A chapter after that moves by the
-/// shift. An event filter or a span filter that adds or removes events gets
-/// this rule. A cut filter never gets it.
+/// shift. An event filter that adds or removes events gets this rule. A cut
+/// filter never gets it.
 fn move_chapter(time: f64, step: &StepTimes) -> f64 {
     if time < step.start {
         return time.max(0.0);
@@ -796,8 +807,10 @@ impl FilterRegistry {
 
     /// One filter step: the steps on `FilterFn`, on `InPlaceFilterFn`, on
     /// `SpanFilterFn`, on `CutFilterFn`, or on `ScreenFilterFn`. The chapter
-    /// times of `timeline` each move by `move_chapter`, but an in-place filter
-    /// and a screen filter move none. The time map of `timeline` takes the map
+    /// times of `timeline` each move through the step: by the map of the step
+    /// for a span filter, and by `move_chapter` for an event filter and a cut
+    /// filter. An in-place filter and a screen filter move none. The time map
+    /// of `timeline` takes the map
     /// of the step after it: the knots of a span filter, the pairs of a cut,
     /// or the knots of the rule of `move_chapter` for an event filter. An
     /// in-place filter and a screen filter change no time. The events draw on
@@ -859,8 +872,9 @@ impl FilterRegistry {
             }
         }
 
-        // A span filter and a cut filter take `inside`, so the chapter step keeps
-        // its times first.
+        // A span filter and a cut filter take `inside`, so the chapter step of
+        // an event filter keeps its times first. A cut replaces them with its
+        // pairs, and a span step moves its chapters by its map.
         let mut seen: Vec<f64> = inside.iter().map(|event| event.time).collect();
         let kind = applied.kind.as_str();
         // The answered times of a cut filter. The cut gives them in pairs with
@@ -1095,41 +1109,48 @@ impl FilterRegistry {
         // An in-place filter and a screen filter move nothing, thus they move
         // no chapter.
         if view.is_none() {
-            let mut answered = known_answered.unwrap_or_else(|| {
-                let mut times: Vec<f64> = answer.iter().map(|event| event.time).collect();
-                times.sort_by(f64::total_cmp);
-                times
-            });
-            // The end of a span region is one more pair of times. No seen time
-            // is after the length, and no answered time is after the answered
-            // length, so both lists stay in order.
-            if let Some((length, answered_length)) = span_end {
-                seen.push(length);
-                answered.push(answered_length);
-            }
-            let step = StepTimes {
-                start,
-                region_end,
-                seen,
-                answered,
-                shift,
-            };
-            for chapter in &mut chapters {
-                *chapter = move_chapter(*chapter, &step);
-            }
             // A span step and a cut step know their answered length. An event
             // step moves the end of its region by the shift.
             let answered_length = span_end.map_or(view_length + shift, |(_, answered)| answered);
-            let step_map = match &span_knots {
-                Some(map) => TimeMap::of_step(start, view_length, answered_length, map.knots()),
-                None => TimeMap::of_step(start, view_length, answered_length, &step.knots()),
+            let step_map = if let Some(knots) = &span_knots {
+                // A span step moves each chapter through the map of its knots,
+                // by step 8 of `SpanFilterFn`.
+                let step_map = TimeMap::of_step(start, view_length, answered_length, knots.knots());
+                for chapter in &mut chapters {
+                    *chapter = step_map.project_to_rendered(*chapter).max(0.0);
+                }
+                step_map
+            } else {
+                let mut answered = known_answered.unwrap_or_else(|| {
+                    let mut times: Vec<f64> = answer.iter().map(|event| event.time).collect();
+                    times.sort_by(f64::total_cmp);
+                    times
+                });
+                // The end of a cut region is one more pair of times. No seen
+                // time is after the length, and no answered time is after the
+                // answered length, so both lists stay in order.
+                if let Some((length, answered_length)) = span_end {
+                    seen.push(length);
+                    answered.push(answered_length);
+                }
+                let step = StepTimes {
+                    start,
+                    region_end,
+                    seen,
+                    answered,
+                    shift,
+                };
+                for chapter in &mut chapters {
+                    *chapter = move_chapter(*chapter, &step);
+                }
+                if cut_form {
+                    for mark in &mut answer_marks {
+                        mark.time = move_chapter(mark.time, &step);
+                    }
+                }
+                TimeMap::of_step(start, view_length, answered_length, &step.knots())
             };
             time_map = time_map.then(&step_map);
-            if cut_form {
-                for mark in &mut answer_marks {
-                    mark.time = move_chapter(mark.time, &step);
-                }
-            }
         }
 
         let mut result = before;

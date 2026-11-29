@@ -2103,8 +2103,9 @@ fn a_span_filter_scales_a_chapter_after_the_last_event_of_its_region() {
 
 #[test]
 fn a_span_filter_that_drops_an_event_scales_a_chapter_by_the_length_of_its_region() {
-    // The filter halves its region and drops the last event of it, thus the
-    // count of times before the filter is not the count after it.
+    // The filter halves its region and drops the last event of it. It answers
+    // no knot, thus the map of its step scales the region from its start, and
+    // the dropped event does not change the place of the chapter.
     let mut registry = FilterRegistry::new();
     let halve = scale_span(0.5);
     registry.register_span(kind("halve-and-drop"), move |span, context, options| {

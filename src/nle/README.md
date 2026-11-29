@@ -484,13 +484,18 @@ that is empty or holds only white space also stops the open, and the banner
 gives the number of the chapter in the recording.
 
 The time of a chapter is on the timeline before the filters. The render moves
-each chapter with the events around it. Thus a filter that changes the timing,
-for example a speed change, keeps the chapter on the same content. A speed
-change scales a chapter also in a region with no event, for example a silent
-build step. The backspace removal filter moves a chapter earlier by the time of
-the typos before it, and a chapter inside a removed typo moves to the place of
-the typo. The cursor filter moves no chapter. A chapter after the end of the
-rendered recording is not in it.
+each chapter through the filters. Thus a filter that changes the timing, for
+example a speed change, keeps the chapter on the same content. A span filter,
+for example a speed change, pause insertion, typing speed, or fast-forward,
+moves a chapter through its part of the time map. Thus the chapter gets the
+time that the time map gives it, as the marks of the filter do. A speed change
+scales a chapter also in a region with no event, for example a silent build
+step. A chapter at an inserted pause plays after the pause, and a chapter in
+the dropped lines of a fast-forward summary moves to the `...` line. The
+backspace removal filter moves a chapter
+earlier by the time of the typos before it, and a chapter inside a removed typo
+moves to the place of the typo. The cursor filter moves no chapter. A chapter
+after the end of the rendered recording is not in it.
 
 `beta export web` shows the chapters of a rendered recording as markers on the
 progress bar. A click on a marker moves the player to that chapter.
@@ -543,8 +548,8 @@ the banner gives the time. An empty text, a duration of 0, a color that is not
 banner gives the reason.
 
 The start of an annotation is on the timeline before the filters. The render
-moves its start and its end with the events around them, as it moves a chapter.
-Thus a speed change of 2 makes an annotation half as long. An annotation that
+moves its start and its end through the filters, as it moves a chapter. Thus a
+speed change of 2 makes an annotation half as long. An annotation that
 starts at or after the end of the rendered recording is not in it. An
 annotation that continues after the end stops at the end. An annotation whose
 whole time a filter removed is not in the rendered recording.
