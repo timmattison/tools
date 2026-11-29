@@ -92,7 +92,7 @@ fn one_clip() -> EditProject {
 
 /// The press at `x` and `y` on the clip `id` of `project`.
 fn press(project: &EditProject, id: u64, x: f64, y: f64) -> ClipDrag {
-    ClipDrag::press(project, ClipId(id), Point { x, y }, frame())
+    ClipDrag::press(project, ClipId(id), Point { x, y }, frame(), DragKind::Move)
         .expect("a press on a clip of a track")
 }
 
@@ -215,6 +215,7 @@ fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_win
             y: PRESS_Y,
         },
         zoomed,
+        DragKind::Move,
     )
     .expect("a press on a clip of a track");
     let pointer = Point {
@@ -277,7 +278,13 @@ fn a_drop_on_a_track_that_the_project_lost_is_refused() {
 fn a_press_on_a_clip_on_no_track_is_no_drag() {
     let mut project = one_clip();
     project.clips.push(clip(2, 0.0, 5.0));
-    let drag = ClipDrag::press(&project, ClipId(2), Point { x: 50.0, y: 0.0 }, frame());
+    let drag = ClipDrag::press(
+        &project,
+        ClipId(2),
+        Point { x: 50.0, y: 0.0 },
+        frame(),
+        DragKind::Move,
+    );
     assert_eq!(drag, None);
 }
 
@@ -306,8 +313,8 @@ fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) ->
         x: frame.x_of(time),
         y: PRESS_Y,
     };
-    let drag =
-        ClipDrag::press(project, ClipId(3), at(15.0), frame).expect("a press on a clip of a track");
+    let drag = ClipDrag::press(project, ClipId(3), at(15.0), frame, DragKind::Move)
+        .expect("a press on a clip of a track");
     placement(drag.follow(at(start), frame, project, playhead)).start
 }
 

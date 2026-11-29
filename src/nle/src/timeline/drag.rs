@@ -46,6 +46,29 @@ pub struct Placement {
     pub start: f64,
 }
 
+/// What a drag does with its clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragKind {
+    /// The drag moves the clip in time or to another track. The drop gives
+    /// one `Edit::MoveClip`.
+    Move,
+    /// The drag puts the clip at a new place in the play order of its track.
+    /// The drop gives one `Edit::ReorderClip`.
+    Reorder,
+}
+
+/// The new place that a reorder drag marks for its clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Insertion {
+    /// The index of the track in the timeline of the project, from 0.
+    pub track: usize,
+    /// The new place of the clip in the play order of the track, from 0. It
+    /// is the `index` of `Edit::ReorderClip`.
+    pub index: usize,
+    /// The time on the timeline of the insertion mark, in seconds.
+    pub time: f64,
+}
+
 /// A press of the pointer on a clip, and the drag that it starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipDrag {
@@ -62,18 +85,23 @@ pub struct ClipDrag {
     grab: f64,
     /// Where the drag puts the clip, or `None` while the press is a click.
     placement: Option<Placement>,
+    /// What the drag does with the clip.
+    kind: DragKind,
+    /// The new place that a reorder drag marks, or `None`.
+    insertion: Option<Insertion>,
 }
 
 impl ClipDrag {
     /// The press of the pointer at `pointer` on the clip `clip` of `project`,
     /// in the window of `frame`. The answer is `None` when no track of the
-    /// project holds the clip.
+    /// project holds the clip. `kind` tells what the drag does with the clip.
     #[must_use]
     pub fn press(
         project: &EditProject,
         clip: ClipId,
         pointer: Point,
         frame: Frame,
+        kind: DragKind,
     ) -> Option<Self> {
         let track = project
             .timeline
@@ -88,6 +116,8 @@ impl ClipDrag {
             press: pointer,
             grab: frame.time_at(pointer.x) - start,
             placement: None,
+            kind,
+            insertion: None,
         })
     }
 
@@ -101,6 +131,19 @@ impl ClipDrag {
     #[must_use]
     pub fn placement(&self) -> Option<Placement> {
         self.placement
+    }
+
+    /// What the drag does with the clip.
+    #[must_use]
+    pub fn kind(&self) -> DragKind {
+        self.kind
+    }
+
+    /// The new place that a reorder drag marks, or `None` while the press is
+    /// a click, for a move drag, and when the drop gives no reorder.
+    #[must_use]
+    pub fn insertion(&self) -> Option<Insertion> {
+        self.insertion
     }
 
     /// The drag after a move of the pointer to `pointer`, in the window of
