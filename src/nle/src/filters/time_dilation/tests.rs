@@ -255,3 +255,46 @@ fn a_mark_inside_the_region_moves_with_the_speed() {
     let times: Vec<f64> = rendered.marks.iter().map(|mark| mark.time).collect();
     assert_eq!(times, vec![4.0]);
 }
+
+// Tests of the time map.
+
+use crate::pipeline::{Knot, Rendered};
+
+/// The render of a recording with an event at each of `event_times`, of
+/// `duration` seconds, through the filters that ship and `filters`.
+fn rendered(event_times: &[f64], duration: f64, filters: Vec<AppliedFilter>) -> Rendered {
+    let recording = Recording {
+        duration,
+        events: events(event_times),
+        ..Recording::test_fixture()
+    };
+    let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
+    project.filters = filters;
+    filters::registry().render_with_marks(&project).unwrap()
+}
+
+#[test]
+fn scale_answers_the_knots_of_its_region() {
+    let span = Span {
+        events: events(&[1.0, 4.0]),
+        length: 6.0,
+        marks: Vec::new(),
+        knots: Vec::new(),
+    };
+
+    let answer = scale(span, speed(2.0));
+
+    assert_eq!(answer.knots, vec![Knot::new(0.0, 0.0), Knot::new(6.0, 3.0)]);
+}
+
+#[test]
+fn the_time_map_moves_a_time_before_inside_and_after_the_region() {
+    let rendered = rendered(&[0.0, 3.0, 5.0, 9.0], 10.0, vec![dilation(2.0, 6.0, 2.0)]);
+    let map = &rendered.time_map;
+
+    // Before the region, inside it at half the time from its start, and after
+    // it, 2 s earlier.
+    map.assert_to_rendered(&[(1.0, 1.0), (3.0, 2.5), (4.0, 3.0), (5.0, 3.5), (8.0, 6.0)]);
+    assert_eq!(times(&rendered.recording.events), vec![0.0, 2.5, 3.5, 7.0]);
+    map.assert_to_project(&[(1.0, 1.0), (3.0, 4.0), (6.0, 8.0)]);
+}
