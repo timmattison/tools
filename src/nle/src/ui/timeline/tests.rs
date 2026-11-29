@@ -185,11 +185,23 @@ impl Page {
         id
     }
 
-    /// The Zoom out, Zoom in, and Fit buttons, in this order.
-    fn buttons(&self) -> [ElementId; 3] {
+    /// The Add Track, Zoom out, Zoom in, and Fit buttons, in this order.
+    fn tools(&self) -> [ElementId; 4] {
         self.with("click")
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the buttons {ids:?}"))
+    }
+
+    /// The Zoom out, Zoom in, and Fit buttons, in this order.
+    fn buttons(&self) -> [ElementId; 3] {
+        let [_, zoom_out, zoom_in, fit] = self.tools();
+        [zoom_out, zoom_in, fit]
+    }
+
+    /// The Add Track button.
+    fn add_track_button(&self) -> ElementId {
+        let [add_track, ..] = self.tools();
+        add_track
     }
 
     /// Sends the event `name` with `data` to `id`, renders, and gives back
@@ -1707,5 +1719,49 @@ fn a_drop_that_the_engine_refuses_shows_why_and_changes_nothing() {
     assert_eq!(page.project(), before);
     let message = page.banner().expect("a banner");
     let prefix = format!("{}: ", crate::ui::clips::MOVE_FAILED_PREFIX);
+    assert!(message.starts_with(&prefix), "{message}");
+}
+
+#[test]
+fn the_add_track_button_adds_an_empty_track_as_one_edit() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    page.show_banner("An earlier edit failed");
+
+    page.click(page.add_track_button());
+
+    let project = page.project();
+    let tracks: Vec<(TrackId, Vec<ClipId>)> = project
+        .timeline
+        .iter()
+        .map(|track| (track.id, track.clips.clone()))
+        .collect();
+    assert_eq!(
+        tracks,
+        vec![(TrackId(1), vec![ClipId(1)]), (TrackId(2), Vec::new())]
+    );
+    let html = page.html();
+    assert!(html.contains(">Track 2<"), "{html}");
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn an_add_track_that_the_engine_refuses_shows_why() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render, and the engine refuses each edit.
+    let mut page = Page::open(vec![first_ten_seconds_at(1e-320)]);
+    let before = page.project();
+
+    page.click(page.add_track_button());
+
+    assert_eq!(page.project(), before);
+    let message = page.banner().expect("a banner");
+    let prefix = format!("{ADD_TRACK_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
 }

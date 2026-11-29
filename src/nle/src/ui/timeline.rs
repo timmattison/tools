@@ -39,6 +39,10 @@ pub(super) const START_WIDTH: f64 = 1200.0;
 /// The height of the event density of a clip, in the units of its path. The
 /// style sheet sets the height on the screen, and the path scales to it.
 const DENSITY_HEIGHT: f64 = 32.0;
+/// The text of the button that adds a track.
+const ADD_TRACK_LABEL: &str = "Add Track";
+/// The start of the message for a track that the engine does not add.
+const ADD_TRACK_FAILED_PREFIX: &str = "Failed to add a track";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -205,7 +209,8 @@ pub(super) fn TimelineView(
     };
 
     rsx! {
-        div { class: "timeline-zoom",
+        div { class: "timeline-tools",
+            button { onclick: move |_| {}, {ADD_TRACK_LABEL} }
             button {
                 aria_label: ZOOM_OUT_LABEL,
                 title: "{ZOOM_OUT_LABEL} (-)",

@@ -1013,13 +1013,14 @@ impl Window {
     /// Time of the idle panel, Apply Redaction of the redaction panel, Apply
     /// Color Scheme of the color scheme panel, Add Keystroke HUD of the
     /// keystroke HUD panel, Add Chapter of the chapter panel, Add Annotation and
-    /// the two presets of the annotation panel, the Zoom out, Zoom in, and Fit
-    /// buttons of the timeline, then Play and Stop of the preview toolbar. The
+    /// the two presets of the annotation panel, the Add Track, Zoom out, Zoom
+    /// in, and Fit buttons of the timeline, then Play and Stop of the preview
+    /// toolbar. The
     /// properties panel mounts before the timeline, and the timeline before the
     /// preview toolbar, as for the input listeners. Each more clip adds the two
     /// buttons of its row, and a recording with chapters adds the buttons of its
     /// rows, thus this list is for a recording with one clip and no chapter.
-    fn load_buttons(&self) -> [ElementId; 19] {
+    fn load_buttons(&self) -> [ElementId; 20] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -1079,7 +1080,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, zoom_in, _, play, stop] =
+        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
