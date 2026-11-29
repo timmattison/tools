@@ -12,6 +12,10 @@ use crate::types::{
     Recording,
 };
 
+mod time_map;
+
+pub use time_map::{Knot, TimeMap};
+
 /// A filter: a pure function from the events of a region to new events.
 ///
 /// This is the event form. `InPlaceFilterFn` is the in-place form, for a
