@@ -77,9 +77,9 @@ pub enum Edit {
     /// undo puts all the clips back.
     ///
     /// For each clip under `at`, in the order of `EditProject::clips_under`:
-    /// - The source time of the cut is the in point plus the distance of `at`
-    ///   from the start of the clip, held between the in point and the out
-    ///   point.
+    /// - The source time of the cut is `Clip::cut_point`: the in point plus the
+    ///   distance of `at` from the start of the clip. It is after the in point
+    ///   and before the out point, thus each piece has a length.
     /// - The first clip keeps the id, the source, the in point, the start, and
     ///   the transition of the clip. Its out point is the source time of the
     ///   cut.
@@ -464,11 +464,9 @@ fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
             .clips
             .get_mut(position)
             .ok_or_else(|| missing_clip(id))?;
-        // The clamp holds the rounding of the arithmetic.
-        let cut = (first.in_point.get() + (at.get() - first.timeline_offset.get()))
-            .max(first.in_point.get())
-            .min(first.out_point.get());
-        let cut = Seconds::new(cut)?;
+        let cut = first.cut_point(at.get()).ok_or_else(|| {
+            NleError::EditError(format!("clip {} is not under {} s", id.0, at.get()))
+        })?;
         let second = Clip {
             id: next,
             source: Arc::clone(&first.source),

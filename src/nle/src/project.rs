@@ -263,25 +263,17 @@ impl EditProject {
         clips
     }
 
-    /// The clips under `time` on the timeline: each clip on a track that starts
-    /// before `time` and ends after it. The start of a clip is its
-    /// `timeline_offset`, and its end is `timeline_offset + (out_point -
-    /// in_point)`. The answer is in the order of the timeline: track order,
-    /// then the play order of the track (`EditProject::track_order`). A clip that starts or ends at `time` is
-    /// not under it. A time that is not finite has no clip under it.
+    /// The clips under `time` on the timeline: each clip on a track that
+    /// `Clip::cut_point` can cut at `time`. Thus a clip that starts or ends at
+    /// `time` is not under it, and a time that is not finite has no clip under
+    /// it. The answer is in the order of the timeline: track order, then the
+    /// play order of the track (`EditProject::track_order`).
     #[must_use]
     pub fn clips_under(&self, time: f64) -> Vec<&Clip> {
-        if !time.is_finite() {
-            return Vec::new();
-        }
         self.timeline
             .iter()
             .flat_map(|track| self.track_order(track))
-            .filter(|clip| {
-                let start = clip.timeline_offset.get();
-                let end = start + (clip.out_point.get() - clip.in_point.get());
-                start < time && time < end
-            })
+            .filter(|clip| clip.cut_point(time).is_some())
             .collect()
     }
 
@@ -477,6 +469,30 @@ impl Clip {
                 time: event.time - in_point + self.timeline_offset.get(),
                 ..event.clone()
             })
+    }
+
+    /// The source time of a cut of this clip at `time` on the timeline, or
+    /// `None` when the cut does not give two pieces that each have a length.
+    ///
+    /// The source time is `in_point + (time - timeline_offset)`, and the cut
+    /// needs it after the in point and before the out point. The sum is in
+    /// doubles, thus it can disagree with the end of the clip on the timeline
+    /// in the last place. A clip with in point 0.1 s and out point 0.4 s at
+    /// 0 s ends at 0.30000000000000004 s, but a cut at 0.3 s gives 0.4 s, the
+    /// out point, so the clip has no cut at 0.3 s. A time that is not finite
+    /// gives `None`.
+    #[must_use]
+    pub fn cut_point(&self, time: f64) -> Option<Seconds> {
+        if !time.is_finite() {
+            return None;
+        }
+        let (in_point, out_point) = (self.in_point.get(), self.out_point.get());
+        let cut = in_point + (time - self.timeline_offset.get());
+        if in_point < cut && cut < out_point {
+            Seconds::new(cut).ok()
+        } else {
+            None
+        }
     }
 
     /// True when this clip holds an event of its source at `time`, by the
