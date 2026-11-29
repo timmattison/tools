@@ -315,9 +315,10 @@ const COMPRESS_LABEL: &str = "Compress";
 /// during a dialog, a load, or another export.
 #[component]
 pub(super) fn ExportBar(
-    loaded: ReadSignal<Option<Document>>,
-    /// True from a click on Open Recording or Export until its dialog and its
-    /// work end. Both buttons are disabled while it is true.
+    loaded: Signal<Option<Document>>,
+    /// True from a click on Open Recording, Add Recording or Export until its
+    /// dialog and its work end. Each of the three buttons is disabled while it
+    /// is true.
     mut busy: Signal<bool>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
@@ -483,7 +484,7 @@ struct ExportView {
 /// `Some(Ok(()))` after a success, and `Some(Err(message))` after a failure.
 async fn export_once(
     services: &Services,
-    loaded: ReadSignal<Option<Document>>,
+    loaded: Signal<Option<Document>>,
     settings: &ExportSettings,
     source: &str,
     mut view: ExportView,

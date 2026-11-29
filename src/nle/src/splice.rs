@@ -1,0 +1,261 @@
+//! The splice of the clips of a project into one stream of events, before the
+//! filters: the order in which the clips play, the part of each clip that
+//! plays, the hard cut at the start of each clip after the first, and the
+//! size of the terminal that holds every clip that plays.
+
+use crate::pipeline::TerminalSize;
+use crate::types::{Clip, EditProject, Event, EventType};
+
+/// The sequence that resets the attributes of the text (SGR 0).
+pub(crate) const RESET_ATTRIBUTES: &str = "\x1b[0m";
+/// The sequence that resets the scroll region to the whole screen (DECSTBM
+/// with no parameter).
+pub(crate) const RESET_SCROLL_REGION: &str = "\x1b[r";
+/// The sequence that clears the whole screen (ED 2).
+pub(crate) const CLEAR_SCREEN: &str = "\x1b[2J";
+/// The sequence that moves the cursor to the top-left cell (CUP).
+const CURSOR_HOME: &str = "\x1b[H";
+/// The sequence that leaves the alternate screen (DECRST 1049). A terminal
+/// also restores the cursor that the entry saved, with its attributes, its
+/// character set, and origin mode. Thus a hard cut writes it first.
+const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
+/// The sequence that resets origin mode (DECRST 6).
+const RESET_ORIGIN_MODE: &str = "\x1b[?6l";
+/// The sequence that selects the ASCII set as the G0 character set (SCS).
+const SELECT_ASCII: &str = "\x1b(B";
+/// The sequence that shows the cursor (DECSET 25).
+const SHOW_CURSOR: &str = "\x1b[?25h";
+
+/// The clips of `project` in the order that they play: by their start on the
+/// timeline. A tie keeps track order, then the order on the track.
+pub(crate) fn play_order(project: &EditProject) -> Vec<&Clip> {
+    let mut ordered: Vec<&Clip> = project
+        .timeline
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter_map(|id| project.clips.iter().find(|clip| clip.id == *id))
+        .collect();
+    // A stable sort keeps track order, then clip order, on a tie.
+    ordered.sort_by(|a, b| a.timeline_offset.get().total_cmp(&b.timeline_offset.get()));
+    ordered
+}
+
+/// The padded size of the terminal of `project`, when the clips that give the
+/// size by rule 5 of `splice` do not all have one terminal size: the largest
+/// width and the largest height of the sources of those clips. The answer is
+/// `None` when every such clip has one size, or when no clip is on a track.
+pub(crate) fn mixed_padded_size(project: &EditProject) -> Option<TerminalSize> {
+    let clips = sizing_clips(&play_order(project));
+    let size = largest_size(clips.iter().copied())?;
+    clips
+        .iter()
+        .any(|clip| (clip.source.width, clip.source.height) != (size.width, size.height))
+        .then_some(size)
+}
+
+/// The largest width and the largest height of the sources of `clips`, or
+/// `None` when there is no clip.
+fn largest_size<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Option<TerminalSize> {
+    clips
+        .into_iter()
+        .map(|clip| TerminalSize {
+            width: clip.source.width,
+            height: clip.source.height,
+        })
+        .reduce(|a, b| TerminalSize {
+            width: a.width.max(b.width),
+            height: a.height.max(b.height),
+        })
+}
+
+/// The clips of a project, spliced into one stream of events.
+pub(crate) struct Spliced<'a> {
+    /// The events on the timeline, in time order, with the cuts.
+    pub(crate) events: Vec<Event>,
+    /// The end of the timeline.
+    pub(crate) end: f64,
+    /// The size of the terminal that holds every clip that plays (rule 5).
+    pub(crate) size: TerminalSize,
+    /// The clip whose source gives the header of the recording.
+    pub(crate) header: &'a Clip,
+}
+
+/// Splice the clips of `project` into one stream of events. The answer is
+/// `None` for a project with no clip on a track.
+///
+/// The rules:
+/// 1. The clips play in `play_order`.
+/// 2. The later start wins. A clip plays from its start to its end on the
+///    timeline (`timeline_offset + out_point - in_point`), or to the start of
+///    the next clip with a length in the play order when that comes first.
+///    Thus the start of a clip with a length cuts each clip that still plays
+///    at that time, and the rest of the earlier clip does not play. A tie of
+///    two starts goes to the clip later in the play order.
+/// 3. A clip whose part does not end after its start plays nothing. It gets
+///    no cut, and its events do not play. A clip with no length
+///    (`out_point == in_point`) cuts no clip.
+/// 4. A clip that plays holds the events of `Clip::timeline_events`. A clip
+///    that a later start cuts holds only the events before that start.
+/// 5. The terminal has the largest width and the largest height of the
+///    clips that play. A clip that plays nothing does not change the size.
+///    When no clip plays, the terminal has the size of the header (rule 10).
+/// 6. Each clip that plays, after the first one, starts with a hard cut: one
+///    output event at its start that leaves the alternate screen, resets
+///    origin mode, selects the ASCII character set, shows the cursor, resets
+///    the attributes, sets the scroll region, clears the screen, and moves the
+///    cursor home. Thus the next clip gets none of these modes of the earlier
+///    clip. The cut resets no other mode, for example autowrap (DECAWM).
+/// 7. The scroll region of a clip with fewer rows than the terminal holds the
+///    rows of the clip, so the clip scrolls in its own rows. The first clip
+///    that plays gets that scroll region in one output event at its start.
+///    The cut into a clip with all the rows resets the scroll region. A clip
+///    of 1 row scrolls in the whole terminal, because a terminal ignores a
+///    scroll region whose top is not above its bottom. Thus the cut into a
+///    clip of 1 row resets the scroll region, and a first clip of 1 row gets
+///    no scroll region. A narrower clip keeps the whole width, because the
+///    terminal has no left and right margins.
+/// 8. The events of each clip come after the events of the clips before it in
+///    the play order. Then a stable sort puts them in time order. Thus an
+///    event of a clip at the start of the next clip plays before the cut.
+/// 9. The end of the timeline is the latest end of the part of a clip. The
+///    part of a clip that plays nothing ends at its start. With no overlap,
+///    the end is `EditProject::duration`.
+/// 10. The header is the first clip that plays, or the first clip in the play
+///     order when no clip plays.
+pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
+    let order = play_order(project);
+    let first = *order.first()?;
+    let size = largest_size(sizing_clips(&order))?;
+    let mut header = None;
+    let mut events = Vec::new();
+    let mut end = 0.0_f64;
+    for (clip, full_end, part_end) in parts(&order) {
+        let start = clip.timeline_offset.get();
+        end = end.max(part_end);
+        if !plays(clip, part_end) {
+            continue;
+        }
+        let region = own_region(clip.source.height, size.height);
+        let opening = if header.is_some() {
+            Some(cut_text(region))
+        } else {
+            region.map(scroll_region)
+        };
+        if let Some(data) = opening {
+            events.push(Event {
+                time: start,
+                event_type: EventType::Output,
+                data,
+            });
+        }
+        header.get_or_insert(clip);
+        let cut = part_end < full_end;
+        events.extend(
+            clip.timeline_events()
+                .filter(|event| !cut || event.time < part_end),
+        );
+    }
+    // A stable sort keeps the play order on a tie.
+    events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    Some(Spliced {
+        events,
+        end,
+        size,
+        header: header.unwrap_or(first),
+    })
+}
+
+/// The end of the timeline of `project` before the filters, by rule 9 of
+/// `splice`: the latest end of the part of a clip, or 0.0 for a project with
+/// no clip on a track. It is the `end` of `splice` with no work on the events.
+/// With overlap, it is earlier than `EditProject::duration`.
+pub(crate) fn timeline_end(project: &EditProject) -> f64 {
+    parts(&play_order(project))
+        .map(|(_, _, part_end)| part_end)
+        .fold(0.0, f64::max)
+}
+
+/// Each clip of `order`, a play order, with the end of the whole clip on the
+/// timeline and the end of the part of the clip that plays (rule 2 of
+/// `splice`). The next clip with a length starts at or after the start of a
+/// clip, so the part never ends before its start.
+fn parts<'order, 'project>(
+    order: &'order [&'project Clip],
+) -> impl Iterator<Item = (&'project Clip, f64, f64)> + 'order {
+    order.iter().enumerate().map(|(index, clip)| {
+        let full_end = clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get());
+        let part_end = order
+            .iter()
+            .skip(index + 1)
+            .find(|next| has_length(next))
+            .map_or(full_end, |next| full_end.min(next.timeline_offset.get()));
+        (*clip, full_end, part_end)
+    })
+}
+
+/// The clips of `project` that play, in the play order: each clip that rule 3
+/// of `splice` does not skip.
+pub(crate) fn played_clips(project: &EditProject) -> Vec<&Clip> {
+    played(&play_order(project))
+}
+
+/// The clips of `order`, a play order, that play: each clip that rule 3 of
+/// `splice` does not skip.
+fn played<'project>(order: &[&'project Clip]) -> Vec<&'project Clip> {
+    parts(order)
+        .filter(|&(clip, _, part_end)| plays(clip, part_end))
+        .map(|(clip, _, _)| clip)
+        .collect()
+}
+
+/// The clips of `order`, a play order, whose sources give the size of the
+/// terminal by rule 5 of `splice`: the clips that play, or the first clip of
+/// `order` when no clip plays. That first clip gives the header by rule 10.
+fn sizing_clips<'project>(order: &[&'project Clip]) -> Vec<&'project Clip> {
+    let clips = played(order);
+    if clips.is_empty() {
+        order.first().copied().into_iter().collect()
+    } else {
+        clips
+    }
+}
+
+/// True when the part of `clip` that plays, which ends at `part_end`, ends
+/// after the start of the clip (rule 3 of `splice`).
+fn plays(clip: &Clip, part_end: f64) -> bool {
+    part_end > clip.timeline_offset.get()
+}
+
+/// True when `clip` has a length: its out point is after its in point. Only
+/// the start of such a clip cuts the clips before it.
+fn has_length(clip: &Clip) -> bool {
+    clip.out_point.get() > clip.in_point.get()
+}
+
+/// The height of the scroll region of a clip of `rows` rows in a terminal of
+/// `terminal_rows` rows, by rule 7 of `splice`, or `None` when the clip scrolls
+/// in the whole terminal: a clip with all the rows, or a clip of 1 row.
+fn own_region(rows: u16, terminal_rows: u16) -> Option<u16> {
+    (rows > 1 && rows < terminal_rows).then_some(rows)
+}
+
+/// The text of the output event of a hard cut (rule 6 of `splice`). `rows` is
+/// the height of the scroll region of the clip (`own_region`), or `None` for
+/// the whole screen.
+///
+/// The exit from the alternate screen comes first, because it restores the
+/// cursor that the entry saved. The resets after it undo what that restore
+/// gives back, and the move home comes last.
+fn cut_text(rows: Option<u16>) -> String {
+    let region = rows.map_or_else(|| RESET_SCROLL_REGION.to_owned(), scroll_region);
+    format!(
+        "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{SELECT_ASCII}{SHOW_CURSOR}\
+         {RESET_ATTRIBUTES}{region}{CLEAR_SCREEN}{CURSOR_HOME}"
+    )
+}
+
+/// The sequence that sets the scroll region to the rows from 1 to `rows`
+/// (DECSTBM).
+fn scroll_region(rows: u16) -> String {
+    format!("\x1b[1;{rows}r")
+}
