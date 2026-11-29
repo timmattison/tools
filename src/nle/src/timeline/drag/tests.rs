@@ -265,6 +265,23 @@ fn a_drop_at_the_place_of_the_press_gives_no_edit() {
 }
 
 #[test]
+fn a_drop_at_the_place_of_the_press_gives_no_edit_for_a_start_off_the_millisecond() {
+    // A start that snaps to no target goes to a whole millisecond: 20.0004 s
+    // goes to 20 s, and 20.0005 s goes to 20.001 s.
+    for start in [20.0004, 20.0005] {
+        let project = arranged(vec![vec![clip(1, start, 10.0)]]);
+        let drag = moved(press(&project, 1, 450.0, PRESS_Y), &project, 550.0, PRESS_Y);
+        let back = moved(drag, &project, 450.0, PRESS_Y);
+        assert!(back.placement().is_some(), "the drag started");
+        assert_eq!(
+            back.drop_edit(&project).expect("an edit"),
+            None,
+            "a start at {start}"
+        );
+    }
+}
+
+#[test]
 fn a_drop_on_a_track_that_the_project_lost_is_refused() {
     let project = one_clip();
     let drag = moved(
@@ -766,6 +783,54 @@ fn a_drop_of_a_trim_at_the_origin_gives_no_edit() {
         let back = moved(away, &project, drag.press.x, PRESS_Y);
         assert_eq!(back.drop_edit(&project).expect("an edit"), None, "{grip:?}");
     }
+}
+
+/// One track that holds clip 1: the source from `in_point` to `out_point`
+/// seconds, at `start` seconds on the timeline.
+fn placed(in_point: f64, out_point: f64, start: f64) -> EditProject {
+    arranged(vec![vec![Clip {
+        in_point: seconds(in_point),
+        out_point: seconds(out_point),
+        ..clip(1, start, 1.0)
+    }]])
+}
+
+#[test]
+fn a_drop_of_a_trim_at_the_origin_gives_no_edit_for_an_edge_off_the_millisecond() {
+    // The end of the first clip is at 6.4996 s, and an edge that snaps to no
+    // target goes to a whole millisecond. Both edges of the second clip are
+    // on a half millisecond.
+    for (index, project) in [placed(0.5004, 5.0, 2.0), placed(0.0, 5.0, 2.0005)]
+        .into_iter()
+        .enumerate()
+    {
+        for grip in [Grip::Start, Grip::End] {
+            let drag = press_at_edge(&project, grip, frame());
+            let away = moved(drag, &project, 700.0, PRESS_Y);
+            assert!(away.trim().is_some(), "the trim started");
+            let back = moved(away, &project, drag.press.x, PRESS_Y);
+            assert_eq!(
+                back.drop_edit(&project).expect("an edit"),
+                None,
+                "{grip:?} of project {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drop_one_millisecond_from_the_press_gives_an_edit() {
+    let project = one_clip();
+    // 0.02 px is one millisecond at 20 px each second.
+    let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
+    let back = moved(drag, &project, 450.02, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(matches!(edit, Ok(Some(Edit::MoveClip { .. }))), "{edit:?}");
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let away = moved(drag, &project, 700.0, PRESS_Y);
+    let back = moved(away, &project, drag.press.x + 0.02, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(matches!(edit, Ok(Some(Edit::TrimClip { .. }))), "{edit:?}");
 }
 
 #[test]
