@@ -245,8 +245,9 @@ fn a_second_paragraph_in_an_entry_is_refused() {
 }
 
 /// A line that starts at the left margin, with no marker, continues the
-/// paragraph of the item above it. The parser gives no event for the second
-/// line, so only the source range of the item shows it.
+/// paragraph of the item above it. The item still holds one paragraph, so a
+/// check that counts blocks passes it, and the source range of the item shows
+/// the second line.
 #[test]
 fn a_lazy_continuation_line_is_refused() {
     let lazy = section(&[
