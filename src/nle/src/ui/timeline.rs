@@ -9,10 +9,11 @@
 //! seeks the time under the pointer through the time map of the render. A drag
 //! of the block of a clip moves the clip, with one edit at the release. A drag
 //! with Alt held (Option on macOS) reorders the clips of the track instead: an
-//! insertion mark shows the new place, and the release gives one edit. The
-//! layout math and the rules of the drag are in `crate::timeline`, and this
-//! module only draws them and turns the events of the webview into changes of
-//! the view, of the transport, and of the project.
+//! insertion mark shows the new place, and the release gives one edit. A drag
+//! of a trim handle at an edge of the block trims the clip, also with one edit
+//! at the release. The layout math and the rules of the drag are in
+//! `crate::timeline`, and this module only draws them and turns the events of
+//! the webview into changes of the view, of the transport, and of the project.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -31,9 +32,10 @@ use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
-    ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, KeyAction, Point, SizeMark,
-    TimelineKey, View, Wheel, WheelAction, WheelUnit, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
+    wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip, KeyAction,
+    Point, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH,
+    TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -68,8 +70,20 @@ const PLAYHEAD_LABEL: &str = "Playhead";
 const VIEW_ID: &str = "nle-timeline-view";
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
+/// The start of the message for a trim of a clip edge that does not apply.
+pub(super) const TRIM_FAILED_PREFIX: &str = "Failed to trim the clip";
+/// The class of the trim handle at the start of a block.
+const START_HANDLE_CLASS: &str = "timeline-trim-handle timeline-trim-handle-start";
+/// The class of the trim handle at the end of a block.
+const END_HANDLE_CLASS: &str = "timeline-trim-handle timeline-trim-handle-end";
+/// The text that shows when the pointer is on the start handle.
+const START_HANDLE_TITLE: &str = "Drag to trim the start of the clip";
+/// The text that shows when the pointer is on the end handle.
+const END_HANDLE_TITLE: &str = "Drag to trim the end of the clip";
 /// The class of the block of a clip during its drag.
 const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
+/// The class of the block of a clip during its trim.
+const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// The class of the insertion mark of a reorder drag.
 const INSERTION_CLASS: &str = "timeline-insertion-mark";
 
@@ -93,7 +107,8 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// after the end of the render changes nothing (see `Transport::seek_chapter`).
 /// During playback, the window moves one width when the playhead leaves it.
 ///
-/// A press of the primary button on the block of a clip starts a drag after
+/// A press of the primary button on the body of the block of a clip
+/// (`crate::timeline::Grip::Body`) starts a drag after
 /// `crate::timeline::DRAG_THRESHOLD` pixels of move, and a shorter press is a
 /// click that moves nothing (see `crate::timeline::ClipDrag`). During the
 /// drag, only the style of the block changes, and the release gives one
@@ -106,6 +121,17 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// and the insertion mark change. Escape, a cancel of the pointer, and a move
 /// with no held button stop the drag with no edit. Add Track gives one
 /// `Edit::AddTrack` to the engine.
+///
+/// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
+/// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
+/// no listener of its own: the press bubbles to the block, and
+/// `crate::timeline::ClipDrag::press_at` picks the grip from the place of the
+/// pointer. A drag of the end handle gives `Edit::TrimClip` at the release,
+/// and a drag of the start handle gives `Edit::TrimClipStart`, so one undo
+/// puts the clip back. During a trim, only the style of the block changes: it
+/// takes its trimmed place and width, and `--trim-shift` keeps the tiles at
+/// their time. The trim ends in the same ways as a move, and a refusal of the
+/// engine shows `TRIM_FAILED_PREFIX` in the banner.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -220,7 +246,11 @@ pub(super) fn TimelineView(
         let Some(edit) = outcome.transpose() else {
             return;
         };
-        show_outcome(banner, MOVE_FAILED_PREFIX, edit_document(loaded, |_| edit));
+        let prefix = match done.grip() {
+            Grip::Body => MOVE_FAILED_PREFIX,
+            Grip::Start | Grip::End => TRIM_FAILED_PREFIX,
+        };
+        show_outcome(banner, prefix, edit_document(loaded, |_| edit));
     };
     // A key that moves the playhead also moves the window to it.
     let reveal_playhead = move || follow_playhead(view, transport, duration, *width.peek());
@@ -476,7 +506,7 @@ pub(super) fn TimelineView(
                                             DragKind::Move
                                         };
                                         let press = loaded.peek().as_ref().and_then(|open| {
-                                            ClipDrag::press(
+                                            ClipDrag::press_at(
                                                 open.editor.project(),
                                                 block.id,
                                                 pointer,
@@ -489,6 +519,18 @@ pub(super) fn TimelineView(
                                             capture_pointer(event.pointer_id());
                                         }
                                     },
+                                    if block.handles {
+                                        div {
+                                            class: START_HANDLE_CLASS,
+                                            style: "width: {HANDLE_WIDTH}px;",
+                                            title: START_HANDLE_TITLE,
+                                        }
+                                        div {
+                                            class: END_HANDLE_CLASS,
+                                            style: "width: {HANDLE_WIDTH}px;",
+                                            title: END_HANDLE_TITLE,
+                                        }
+                                    }
                                     span {
                                         class: "timeline-clip-label",
                                         style: "left: {block.label_left}px;",
@@ -677,11 +719,12 @@ struct ClipBlock {
     key: u64,
     /// The clip.
     id: ClipId,
-    /// The class of the block: `DRAGGED_CLIP_CLASS` during its drag, else
-    /// `CLIP_CLASS`.
+    /// The class of the block: `DRAGGED_CLIP_CLASS` during its move,
+    /// `TRIMMED_CLIP_CLASS` during its trim, else `CLIP_CLASS`.
     class: &'static str,
-    /// The place and the width of the block, and during its drag the move
-    /// from that place.
+    /// The place and the width of the block, and during its move the move
+    /// from that place. During a trim, the style gives the trimmed place and
+    /// width, and the shift of the content (`--trim-shift`).
     style: String,
     /// The title of the source recording.
     label: String,
@@ -690,6 +733,9 @@ struct ClipBlock {
     /// The place of the label in the block. It keeps the label in the window
     /// when the start of the block is to the left of the window.
     label_left: f64,
+    /// Whether the block shows a trim handle at each edge. It follows the width
+    /// of the block before a trim, so the handles stay during the trim.
+    handles: bool,
     /// The tiles of the block that render.
     tiles: Range<usize>,
     /// The events of the clip.
@@ -698,8 +744,8 @@ struct ClipBlock {
 
 /// The rows of the tracks of `project` in `frame`. `events` holds the events
 /// of each clip of the project, in the order of its clips. The block of the
-/// clip of `drag` moves to the place of the drag, and the track of its
-/// insertion gets the place of the mark.
+/// clip of `drag` moves to the place of the drag, or takes its trimmed shape,
+/// and the track of its insertion gets the place of the mark.
 fn track_rows(
     project: &EditProject,
     events: &[ClipEvents],
@@ -732,23 +778,33 @@ fn track_rows(
 
 impl ClipBlock {
     /// The block of `clip` with `events` in `frame`. When `drag` moves the
-    /// clip, the block moves by a transform, so the move changes only its
-    /// style and no tile renders again.
+    /// clip, the block moves by a transform, and when `drag` trims it, the
+    /// block takes its trimmed place and width. Both change only the style of
+    /// the block, and no tile renders again.
     fn of(clip: &Clip, events: ClipEvents, frame: Frame, drag: Option<ClipDrag>) -> Self {
         let pixels_per_second = frame.pixels_per_second();
         let start = clip.timeline_offset.get();
         let width = events.length() * pixels_per_second;
         let x = frame.x_of(start);
         let place = format!("left: {}px; width: {width}px;", start * pixels_per_second);
-        let moved = drag
-            .filter(|drag| drag.clip() == clip.id)
-            .and_then(|drag| drag.offset(pixels_per_second));
-        let (class, style) = match moved {
-            Some((right, down)) => (
+        let dragging = drag.filter(|drag| drag.clip() == clip.id);
+        let trimmed = dragging.and_then(|drag| drag.trimmed_block(pixels_per_second));
+        let moved = dragging.and_then(|drag| drag.offset(pixels_per_second));
+        let (class, style, label_x) = match (trimmed, moved) {
+            (Some(block), _) => (
+                TRIMMED_CLIP_CLASS,
+                format!(
+                    "left: {}px; width: {}px; --trim-shift: {}px;",
+                    block.left, block.width, block.shift
+                ),
+                block.left + frame.x_of(0.0),
+            ),
+            (None, Some((right, down))) => (
                 DRAGGED_CLIP_CLASS,
                 format!("{place} transform: translate({right}px, {down}px);"),
+                x,
             ),
-            None => (CLIP_CLASS, place),
+            (None, None) => (CLIP_CLASS, place, x),
         };
         let label = if clip.source.title.is_empty() {
             UNTITLED.to_owned()
@@ -767,7 +823,8 @@ impl ClipBlock {
             style,
             title,
             label,
-            label_left: (-x).max(0.0),
+            label_left: (-label_x).max(0.0),
+            handles: has_handles(width),
             tiles: visible_tiles(x, width, frame.width()),
             events,
         }

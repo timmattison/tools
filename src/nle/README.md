@@ -78,7 +78,8 @@ Drag the block of a clip to move the clip in time, or to another track:
   with one edit, thus one **Undo** puts the clip back.
 - An edge of the clip snaps to the nearest target within 10 px: time 0, the
   playhead, and the start and the end of each other clip on each track. A
-  start that snaps to no target is on a whole millisecond.
+  start that snaps to no target goes to the nearest whole millisecond, or
+  back to its start before the drag when that is as near.
 - Move the pointer half a track or more up or down to put the clip on the
   track above or below.
 - Press Escape during the drag to stop it. The project does not change. If
@@ -111,6 +112,27 @@ put the clip at a new place in the play order of its track:
   stops the drag with no change.
 - The press decides the kind of the drag. A press with no Alt held is a move,
   also when you press Alt later in the drag.
+
+Drag an edge of the block of a clip to trim the clip:
+
+- Each block has a handle of 8 px at each edge. A block narrower than 24 px
+  has no handles, and a press on it moves the clip. Zoom in to trim a short
+  clip. The largest zoom is 1000 px each second, thus a clip shorter than
+  24 ms has no handles at any zoom.
+- The trim starts after the pointer moves 4 px. A shorter press is a click,
+  and it changes nothing.
+- The right edge changes where the clip ends in its recording. The left edge
+  changes where the clip starts in its recording, and it moves the start of
+  the clip on the timeline by the same time. Thus the rest of the clip stays
+  at its time on the timeline.
+- The edge snaps to the same targets as a move, within 10 px. An edge that
+  snaps to no target goes to the nearest whole millisecond, or back to its
+  place before the drag when that is as near.
+- The trim stops at the start and at the end of the recording, at time 0, and
+  where the block is 24 px wide.
+- During the drag, only the block changes. The project changes at the
+  release, with one edit, thus one **Undo** puts the clip back.
+- Press Escape during the drag to stop it. The project does not change.
 
 **Add Track**, beside the zoom buttons, adds an empty track under the last
 track. One **Undo** removes it.

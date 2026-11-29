@@ -271,6 +271,35 @@ body,
   pointer-events: none;
 }
 
+.timeline-trim-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  cursor: ew-resize;
+}
+
+.timeline-trim-handle:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.timeline-trim-handle-start {
+  left: 0;
+}
+
+.timeline-trim-handle-end {
+  right: 0;
+}
+
+.timeline-clip-trimmed {
+  box-shadow: inset 0 0 0 2px #f9e2af;
+  cursor: ew-resize;
+}
+
+.timeline-clip-trimmed .timeline-tile {
+  transform: translateX(var(--trim-shift));
+}
+
 .timeline-clip-label {
   position: absolute;
   top: 1px;
