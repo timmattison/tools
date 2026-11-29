@@ -152,6 +152,19 @@ impl Transport {
         self.playhead.set(Playhead::at_project(project, map, end));
     }
 
+    /// A press on the label of the chapter at `project`, a time of the
+    /// project timeline: pauses, and puts the playhead at the chapter on
+    /// `rendered`. The render drops a chapter that its map puts after its
+    /// end, so a press on such a chapter changes nothing.
+    pub(super) fn seek_chapter(self, project: Seconds, rendered: &RenderedState) {
+        let (map, end) = map_and_end(rendered);
+        if map.project_to_rendered(project.get()) > end.get() {
+            return;
+        }
+        self.pause();
+        self.seek_project(project, rendered);
+    }
+
     /// The key `l`: plays forward at the normal speed from a pause or from
     /// playback back, and two times faster during forward playback. A
     /// playback that starts at the end starts at the start, as Play does.

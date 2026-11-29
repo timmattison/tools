@@ -72,8 +72,9 @@ const VIEW_ID: &str = "nle-timeline-view";
 /// A press of the primary button on the ruler or on a track, but not on a
 /// clip, pauses playback and seeks the time under the pointer, and a drag
 /// scrubs until the release. The scrub holds the playhead in the window. A
-/// press on the label of a chapter seeks the chapter. During playback, the
-/// window moves one width when the playhead leaves it.
+/// press on the label of a chapter seeks the chapter, but a press on a chapter
+/// after the end of the render changes nothing (see `Transport::seek_chapter`).
+/// During playback, the window moves one width when the playhead leaves it.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -386,8 +387,7 @@ pub(super) fn TimelineView(
                         onpointerdown: move |event| {
                             event.stop_propagation();
                             if event.trigger_button() == Some(MouseButton::Primary) {
-                                transport.pause();
-                                transport.seek_project(chapter.time, &rendered.peek());
+                                transport.seek_chapter(chapter.time, &rendered.peek());
                             }
                         },
                         "{chapter.label}"

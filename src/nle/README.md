@@ -582,8 +582,9 @@ after the end of the rendered recording is not in it.
 progress bar. A click on a marker moves the player to that chapter.
 `beta export video` writes them into an MP4 as chapters. The timeline
 shows a marker at the time of each chapter, with its label. A click on the
-label of a marker moves the playhead to its chapter. The chapter panel does
-not read or move the playhead.
+label of a marker moves the playhead to its chapter. A chapter after the end
+of the rendered recording is not in it, so a click on its label does not move
+the playhead. The chapter panel does not read or move the playhead.
 
 ## Annotations
 
