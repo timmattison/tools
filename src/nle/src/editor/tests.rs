@@ -1815,7 +1815,10 @@ fn split_clip_cuts_a_clip_into_two_at_the_time() {
     assert_eq!(range_and_start(project, 1), (0.0, 20.0, 0.0));
     assert_eq!(range_and_start(project, 2), (20.0, 60.0, 20.0));
     assert_eq!(clip_ids_of(project, 1), vec![ClipId(1), ClipId(2)]);
-    assert!(Arc::ptr_eq(&project.clips[0].source, &project.clips[1].source));
+    assert!(Arc::ptr_eq(
+        &project.clips[0].source,
+        &project.clips[1].source
+    ));
 }
 
 #[test]
@@ -1964,10 +1967,7 @@ fn render_state(editor: &Editor) -> (Recording, Vec<Mark>, TimeMap) {
 /// render is the same after each cut as before the first one.
 fn assert_cuts_keep_the_render(editor: &mut Editor, times: &[f64]) {
     let before = render_state(editor);
-    assert!(
-        !before.0.events.is_empty(),
-        "the fixture renders no event"
-    );
+    assert!(!before.0.events.is_empty(), "the fixture renders no event");
     for at in times {
         editor.apply(Edit::SplitClip { at: secs(*at) }).unwrap();
         let after = render_state(editor);

@@ -264,10 +264,11 @@ impl EditProject {
     }
 
     /// The clips under `time` on the timeline: each clip on a track that starts
-    /// before `time` and ends after it (`timeline_offset < time < timeline_offset
-    /// + (out_point - in_point)`), in the order of the timeline: track order, then
-    /// the order on the track. A clip that starts or ends at `time` is not under
-    /// it. A time that is not finite has no clip under it.
+    /// before `time` and ends after it. The start of a clip is its
+    /// `timeline_offset`, and its end is `timeline_offset + (out_point -
+    /// in_point)`. The answer is in the order of the timeline: track order,
+    /// then the order on the track. A clip that starts or ends at `time` is
+    /// not under it. A time that is not finite has no clip under it.
     #[must_use]
     pub fn clips_under(&self, time: f64) -> Vec<&Clip> {
         if !time.is_finite() {

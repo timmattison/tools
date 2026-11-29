@@ -416,7 +416,11 @@ fn played<'project>(order: &[Joined<'project>]) -> Vec<&'project Clip> {
 fn sizing_clips<'project>(order: &[Joined<'project>]) -> Vec<&'project Clip> {
     let clips = played(order);
     if clips.is_empty() {
-        order.first().map(|joined| joined.head).into_iter().collect()
+        order
+            .first()
+            .map(|joined| joined.head)
+            .into_iter()
+            .collect()
     } else {
         clips
     }
