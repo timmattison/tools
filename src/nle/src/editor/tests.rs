@@ -263,6 +263,29 @@ fn trim_clip_with_a_missing_id_fails() {
 }
 
 #[test]
+fn a_trim_of_the_start_sets_the_in_point_and_the_start_on_the_timeline_as_one_edit() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    editor
+        .apply(Edit::TrimClipStart {
+            id: ClipId(1),
+            in_point: secs(1.5),
+            timeline_offset: secs(1.5),
+        })
+        .unwrap();
+
+    let trimmed = clip_in(editor.project(), 1);
+    assert_eq!(trimmed.in_point, secs(1.5));
+    assert_eq!(trimmed.timeline_offset, secs(1.5));
+    assert_eq!(trimmed.out_point, secs(5.0));
+
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
 fn move_clip_sets_the_offset_and_moves_it_to_the_end_of_the_track() {
     let mut editor = editor();
     editor
