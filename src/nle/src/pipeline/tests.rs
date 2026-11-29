@@ -2221,6 +2221,24 @@ fn the_size_warning_skips_a_clip_that_plays_nothing() {
 }
 
 #[test]
+fn render_does_not_pad_the_terminal_to_a_clip_with_a_length_that_a_tie_cuts() {
+    // Both clips have a length and start at 0 s. The tie goes to "b", the
+    // clip later in track order, so "b" cuts "a" at its start and "a" plays
+    // nothing (rules 2 and 3 of `splice`). Thus the size of "a" does not pad
+    // the terminal, and "b" has all the rows, with no scroll region.
+    let project = one_clip_per_track(vec![
+        clip_of(1, sized(texts("a", &[0.0, 1.0], 3.0), 200, 60), 0.0),
+        clip_of(2, sized(texts("b", &[0.0, 1.0], 2.0), 80, 24), 0.0),
+    ]);
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!((rendered.width, rendered.height), (80, 24));
+    assert_eq!(timed_data(&rendered), vec![(0.0, "b0"), (1.0, "b1")]);
+    assert_eq!(crate::splice::mixed_padded_size(&project), None);
+}
+
+#[test]
 fn render_takes_the_size_from_the_header_clip_when_no_clip_plays() {
     // No clip has a length. The header is the first clip in the play order
     // (rule 10 of `splice`), and the size comes from the same clip.
