@@ -2070,3 +2070,16 @@ fn a_drag_on_the_tracks_selects_the_region_and_leaves_the_playhead() {
     assert_eq!(page.selection(), Some(region(5.0, 15.0)));
     assert_time(page.project_time(), 5.0);
 }
+
+#[test]
+fn a_release_ends_the_region_drag_and_keeps_the_selection() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.release_at(300.0);
+    page.drag_to(500.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
