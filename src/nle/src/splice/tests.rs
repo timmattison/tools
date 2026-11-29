@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use termstate::{TerminalState, TerminalTheme};
+use termstate::{ColorSource, TerminalState, TerminalTheme};
 
+use super::cut_text;
 use crate::pipeline::FilterRegistry;
+use crate::preview::PreviewTheme;
 use crate::repaint::{glyph_of, pen_of, Glyph};
 use crate::types::{
-    Clip, ClipId, EditProject, Event, EventType, Recording, Seconds, TimelineTrack, TrackId,
-    Transition,
+    Clip, ClipId, EditProject, Event, EventType, Fade, FadeTarget, Recording, Seconds,
+    TimelineTrack, TrackId, Transition,
 };
 
 // Tests of the repaint of a clip whose in point is above 0 (rule 11).
@@ -182,4 +184,100 @@ fn a_padded_terminal_keeps_the_repaint_in_the_rows_and_the_columns_of_the_clip()
             }
         }
     }
+}
+
+// Tests of the fade at a cut (rule 12).
+
+/// The fade of `duration` seconds to `target` in `theme`.
+fn fade_of(duration: f64, target: FadeTarget, theme: PreviewTheme) -> Transition {
+    Transition::Fade(Fade {
+        duration: Seconds::new(duration).unwrap(),
+        target,
+        theme,
+    })
+}
+
+/// A project of clip A, which starts at 0, and clip B, which starts at the end
+/// of A and starts with `transition`.
+fn faded_project(a: Recording, transition: Transition, b: Recording) -> EditProject {
+    let offset = a.duration;
+    let mut second = clip(2, b, 0.0, offset);
+    second.transition = transition;
+    project_of(vec![clip(1, a, 0.0, 0.0), second])
+}
+
+/// The render of `project` and, for each output event with a time in
+/// `start..end`, the screen after that event.
+fn frames_in(
+    project: &EditProject,
+    start: f64,
+    end: f64,
+) -> (crate::types::Recording, Vec<(f64, TerminalState)>) {
+    let rendered = FilterRegistry::new().render(project).unwrap();
+    let frames = rendered
+        .events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| {
+            event.event_type == EventType::Output && event.time >= start && event.time < end
+        })
+        .map(|(index, event)| {
+            let mut terminal = TerminalState::new(
+                usize::from(rendered.width),
+                usize::from(rendered.height),
+                TerminalTheme::auto(),
+            );
+            for earlier in &rendered.events[..=index] {
+                if earlier.event_type == EventType::Output {
+                    terminal.process_output(&earlier.data).unwrap();
+                }
+            }
+            (event.time, terminal)
+        })
+        .collect();
+    (rendered, frames)
+}
+
+/// The color sources of the cell at `column` and `row`.
+fn sources(terminal: &TerminalState, column: usize, row: usize) -> (ColorSource, ColorSource) {
+    let cell = &terminal.get_grid()[row][column];
+    (cell.fg_source, cell.bg_source)
+}
+
+/// The text of the source of a fade test: one cell with 24-bit colors that
+/// halve exactly.
+const COLORED: &str = "\x1b[38;2;200;100;50m\x1b[48;2;20;40;60mab";
+
+#[test]
+fn a_fade_goes_from_the_screen_of_the_earlier_clip_to_black_and_then_the_next_clip_starts_with_a_hard_cut(
+) {
+    let a = recording(4, 2, vec![output(0.0, COLORED)], 2.0);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let transition = fade_of(0.5, FadeTarget::Black, PreviewTheme::Auto);
+    let project = faded_project(a, transition, b);
+
+    let (rendered, frames) = frames_in(&project, 1.5, 2.0);
+
+    assert_eq!(frames.len(), 15);
+    assert_eq!(frames[0].0, 1.5);
+    assert_eq!(
+        sources(&frames[0].1, 0, 0),
+        (ColorSource::Rgb(200, 100, 50), ColorSource::Rgb(20, 40, 60))
+    );
+    assert_eq!(
+        sources(&frames[7].1, 0, 0),
+        (ColorSource::Rgb(100, 50, 25), ColorSource::Rgb(10, 20, 30))
+    );
+    assert_eq!(
+        sources(&frames[14].1, 0, 0),
+        (ColorSource::Rgb(0, 0, 0), ColorSource::Rgb(0, 0, 0))
+    );
+    let after: Vec<&Event> = rendered
+        .events
+        .iter()
+        .filter(|event| event.event_type == EventType::Output && event.time >= 2.0)
+        .collect();
+    assert_eq!(after[0].time, 2.0);
+    assert_eq!(after[0].data, cut_text(None));
+    assert_eq!(after[1].data, "b0");
 }

@@ -8,7 +8,9 @@ use termstate::{TerminalState, TerminalTheme};
 use crate::error::NleError;
 use crate::pipeline::TerminalSize;
 use crate::repaint::{self, Writer, ASCII_SET, SHOW_CURSOR};
-use crate::types::{Clip, EditProject, Event, EventType};
+use crate::types::{Clip, EditProject, Event, EventType, Fade, Transition};
+
+mod fade;
 
 /// The sequence that resets the attributes of the text (SGR 0).
 pub(crate) const RESET_ATTRIBUTES: &str = "\x1b[0m";
@@ -144,7 +146,8 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
     let mut header = None;
     let mut events = Vec::new();
     let mut end = 0.0_f64;
-    for (clip, full_end, part_end) in parts(&order) {
+    let parts: Vec<_> = parts(&order).collect();
+    for (index, &(clip, full_end, part_end)) in parts.iter().enumerate() {
         let start = clip.timeline_offset.get();
         end = end.max(part_end);
         if !plays(clip, part_end) {
@@ -170,10 +173,13 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
         }
         header.get_or_insert(clip);
         let cut = part_end < full_end;
-        events.extend(
-            clip.timeline_events()
-                .filter(|event| !cut || event.time < part_end),
-        );
+        let held = clip
+            .timeline_events()
+            .filter(|event| !cut || event.time < part_end);
+        match fade_after(&parts[index + 1..]) {
+            Some(fade) => events.extend(fade::faded(clip, part_end, fade, held)?),
+            None => events.extend(held),
+        }
     }
     // A stable sort keeps the play order on a tie.
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -183,6 +189,18 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
         size,
         header: header.unwrap_or(first),
     }))
+}
+
+/// The fade at the cut that ends the part of the clip before `later`, which
+/// holds the parts after it in the play order. It is the fade of the first
+/// clip in `later` that plays, or `None` when that clip has a hard cut or no
+/// clip plays (rule 12 of `splice`).
+fn fade_after(later: &[(&Clip, f64, f64)]) -> Option<Fade> {
+    let &(next, _, _) = later.iter().find(|&&(clip, _, end)| plays(clip, end))?;
+    match next.transition {
+        Transition::Fade(fade) => Some(fade),
+        Transition::Cut => None,
+    }
 }
 
 /// The bytes that bring a blank terminal of the size of the source of `clip`
