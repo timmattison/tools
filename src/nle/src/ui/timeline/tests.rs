@@ -1159,15 +1159,40 @@ fn a_and_e_go_to_the_start_and_the_end_of_the_render() {
     assert_time(page.project_time(), 0.0);
 }
 
-#[test]
-fn a_jump_in_a_zoomed_view_moves_the_window_to_the_playhead() {
+/// The number of presses of `+` that make the window of `zoomed_page`.
+const ZOOMS: usize = 10;
+
+/// A page whose window shows the middle of the project after `ZOOMS` steps
+/// of zoom, so a playhead at either end of the project is outside it.
+fn zoomed_page() -> Page {
     let mut page = Page::open(Vec::new());
-    for _ in 0..10 {
+    for _ in 0..ZOOMS {
         page.key("+", Modifiers::empty());
     }
-    assert!(!page
-        .html()
-        .contains("timeline-playhead\" style=\"transform: translateX(1"));
+    page
+}
+
+/// The tag of the playhead at `project` seconds, after the window of
+/// `zoomed_page` moves to show it.
+fn revealed_playhead_tag(project: f64) -> String {
+    let view = (0..ZOOMS).fold(View::default(), |view, _| {
+        view.zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+    });
+    let frame = view.follow(start_extent(), project).frame(start_extent());
+    playhead_tag(frame.x_of(project))
+}
+
+/// Asserts that the page shows no playhead, thus that the playhead is outside
+/// the window.
+fn assert_no_playhead(page: &Page) {
+    let html = page.html();
+    assert!(!html.contains("class=\"timeline-playhead\""), "{html}");
+}
+
+#[test]
+fn a_jump_in_a_zoomed_view_moves_the_window_to_the_playhead() {
+    let mut page = zoomed_page();
+    assert_no_playhead(&page);
 
     page.key("e", Modifiers::empty());
 
@@ -1175,6 +1200,49 @@ fn a_jump_in_a_zoomed_view_moves_the_window_to_the_playhead() {
     // right edge.
     let html = page.html();
     assert!(html.contains(&playhead_tag(START_WIDTH)), "{html}");
+}
+
+#[test]
+fn a_in_a_zoomed_view_moves_the_window_to_the_playhead() {
+    let mut page = zoomed_page();
+    page.seek_rendered(LENGTH);
+    assert_no_playhead(&page);
+
+    page.key("a", Modifiers::empty());
+
+    // The window starts at the start of the project, so the playhead is at
+    // its left edge.
+    let html = page.html();
+    assert!(html.contains(&playhead_tag(0.0)), "{html}");
+}
+
+#[test]
+fn the_right_arrow_in_a_zoomed_view_moves_the_window_to_the_playhead() {
+    let mut page = zoomed_page();
+    assert_no_playhead(&page);
+
+    page.press_key(Key::ArrowRight, Modifiers::empty(), false);
+
+    let html = page.html();
+    assert!(
+        html.contains(&revealed_playhead_tag(page.project_time())),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_left_arrow_in_a_zoomed_view_moves_the_window_to_the_playhead() {
+    let mut page = zoomed_page();
+    page.seek_rendered(LENGTH);
+    assert_no_playhead(&page);
+
+    page.press_key(Key::ArrowLeft, Modifiers::empty(), false);
+
+    let html = page.html();
+    assert!(
+        html.contains(&revealed_playhead_tag(page.project_time())),
+        "{html}"
+    );
 }
 
 #[test]
