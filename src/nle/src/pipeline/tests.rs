@@ -3293,10 +3293,18 @@ fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
             event.data,
             event.time
         );
+        // The cut removes the stretch from 7 s to 9 s, so the time of `e9`
+        // gives back the start of that stretch. Each other time is where the
+        // map is one to one.
         let back = rendered.time_map.rendered_to_project(event.time);
+        let expected = if event.data == "e9" {
+            7.0
+        } else {
+            project_time
+        };
         assert!(
-            (back - project_time).abs() <= SAME_TIME,
-            "{}: the map gives back {back}",
+            (back - expected).abs() <= SAME_TIME,
+            "{}: the map gives back {back}, not {expected}",
             event.data
         );
     }

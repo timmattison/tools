@@ -475,15 +475,17 @@ impl fmt::Debug for FilterRegistry {
 }
 
 /// The timeline between two filter steps: the events, the marks, the chapter
-/// times, the end, and the size of the screen. The size is `None` when the run
-/// has no header. The chapter times are in the order of the chapters that the
-/// caller gave, not in time order.
+/// times, the end, the size of the screen, and the time map from the timeline
+/// before the first step. The size is `None` when the run has no header. The
+/// chapter times are in the order of the chapters that the caller gave, not in
+/// time order.
 struct Timeline {
     events: Vec<Event>,
     marks: Vec<Mark>,
     chapters: Vec<f64>,
     end: f64,
     size: Option<TerminalSize>,
+    time_map: TimeMap,
 }
 
 /// The largest time of `events`, or 0.0 when there is none.
@@ -609,6 +611,25 @@ struct StepTimes {
     answered: Vec<f64>,
     /// How far the events after the region move.
     shift: f64,
+}
+
+impl StepTimes {
+    /// The knots of the rule of `move_chapter`, relative to `start`. When the
+    /// step has one answered time for each seen time, each pair is a knot.
+    /// Else the one knot is the last seen time and the last answered time, so
+    /// the times up to it scale from the start of the region.
+    fn knots(&self) -> Vec<Knot> {
+        if self.seen.len() == self.answered.len() {
+            return self
+                .seen
+                .iter()
+                .zip(&self.answered)
+                .map(|(&before, &after)| Knot::new(before, after))
+                .collect();
+        }
+        let last = |list: &[f64]| list.last().copied().unwrap_or(0.0);
+        vec![Knot::new(last(&self.seen), last(&self.answered))]
+    }
 }
 
 /// Move the chapter time `time` through one filter step. The result is never below 0.
@@ -768,7 +789,10 @@ impl FilterRegistry {
     /// One filter step: the steps on `FilterFn`, on `InPlaceFilterFn`, on
     /// `SpanFilterFn`, on `CutFilterFn`, or on `ScreenFilterFn`. The chapter
     /// times of `timeline` each move by `move_chapter`, but an in-place filter
-    /// and a screen filter move none. The events draw on a terminal of the size
+    /// and a screen filter move none. The time map of `timeline` takes the map
+    /// of the step after it: the knots of a span filter, the pairs of a cut,
+    /// or the knots of the rule of `move_chapter` for an event filter. An
+    /// in-place filter and a screen filter change no time. The events draw on a terminal of the size
     /// of `timeline`, and only a screen filter changes it. When that size is
     /// `None`, a span filter and a cut filter get the size of a VT100 and a
     /// screen filter fails. `rewritten` holds the parts of the timeline that
@@ -793,6 +817,7 @@ impl FilterRegistry {
             mut chapters,
             mut end,
             mut size,
+            mut time_map,
         } = timeline;
 
         let mut before = Vec::new();
@@ -840,9 +865,13 @@ impl FilterRegistry {
             length: top - start,
             open: after.is_empty() && region_end >= end,
         };
+        let view_length = view.length;
         // A cut filter does not see the marks. The marks inside its region move
         // by the step of the chapters, after the match.
         let cut_form = matches!(filter, Registered::Cut(_));
+        // The knots that a span filter answers, as a map relative to the
+        // start of its region.
+        let mut span_knots: Option<TimeMap> = None;
         // The answer, its marks on the timeline, the view of an in-place or a
         // screen filter, the latest time on the timeline that the answer can
         // get, how far the events after the region move, and, for a span or
@@ -957,6 +986,11 @@ impl FilterRegistry {
                         )));
                     }
                 }
+                span_knots = Some(TimeMap::from_knots(answer.knots).map_err(|message| {
+                    NleError::RenderError(format!(
+                        "filter \"{kind}\" answered knots that make no time map: {message}"
+                    ))
+                })?);
                 let shift = answer.length - length;
                 rewritten.move_through(&TimeStep {
                     start,
@@ -1075,6 +1109,9 @@ impl FilterRegistry {
             for chapter in &mut chapters {
                 *chapter = move_chapter(*chapter, &step);
             }
+            let knots = span_knots.map_or_else(|| step.knots(), |map| map.knots().to_vec());
+            let length = view_length;
+            time_map = time_map.then(&TimeMap::of_step(start, length, length + shift, &knots));
             if cut_form {
                 for mark in &mut answer_marks {
                     mark.time = move_chapter(mark.time, &step);
@@ -1118,6 +1155,7 @@ impl FilterRegistry {
             chapters,
             end,
             size,
+            time_map,
         })
     }
 
@@ -1202,6 +1240,7 @@ impl FilterRegistry {
             chapters,
             end,
             size,
+            time_map: TimeMap::identity(),
         };
         let mut rewritten = RewrittenParts::default();
         for applied in filters {
@@ -1357,7 +1396,7 @@ impl FilterRegistry {
                 annotations,
             },
             marks: timeline.marks,
-            time_map: TimeMap::identity(),
+            time_map: timeline.time_map,
         })
     }
 }

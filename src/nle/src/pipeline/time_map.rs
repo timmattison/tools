@@ -84,6 +84,51 @@ impl TimeMap {
         Ok(Self { knots })
     }
 
+    /// The map of one filter step on the timeline: a region that starts at
+    /// `start` and is `length` seconds long, and that the step makes
+    /// `answered` seconds long. `knots` are in order, with times relative to
+    /// the start of the region.
+    ///
+    /// Each knot is held inside the region: its time before from 0 to
+    /// `length`, and its time after from 0 to `answered`. The map adds a knot
+    /// at the start of the region, from 0 to 0, and a knot at its end, from
+    /// `length` to `answered`. A time after a knot is never below the time
+    /// after of the knot before it, so the map never decreases, also for an
+    /// event filter that moves an event before the start of its region. Thus
+    /// a time before the region does not move, and a time after the region
+    /// moves by `answered - length`. When each of these knots keeps its time,
+    /// the map has no knot.
+    pub(super) fn of_step(start: f64, length: f64, answered: f64, knots: &[Knot]) -> Self {
+        let length = length.max(0.0);
+        let answered = answered.max(0.0);
+        let inside = knots.iter().map(|knot| {
+            Knot::new(
+                knot.before.max(0.0).min(length),
+                knot.after.max(0.0).min(answered),
+            )
+        });
+        let relative: Vec<Knot> = std::iter::once(Knot::new(0.0, 0.0))
+            .chain(inside)
+            .chain(std::iter::once(Knot::new(length, answered)))
+            .collect();
+        if relative
+            .iter()
+            .all(|knot| knot.before.to_bits() == knot.after.to_bits())
+        {
+            return Self::identity();
+        }
+        let mut highest = 0.0_f64;
+        let mut knots: Vec<Knot> = relative
+            .into_iter()
+            .map(|knot| {
+                highest = highest.max(knot.after);
+                Knot::new(start + knot.before, start + highest)
+            })
+            .collect();
+        knots.dedup();
+        Self { knots }
+    }
+
     /// The knots of the map, in order.
     #[must_use]
     pub fn knots(&self) -> &[Knot] {
