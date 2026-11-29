@@ -505,7 +505,23 @@ pub(super) fn TimelineView(
                         transport.to_end(&state);
                         reveal_playhead();
                     }
-                    KeyAction::SelectFrom | KeyAction::SelectTo | KeyAction::ClearSelection => {}
+                    KeyAction::SelectFrom => {
+                        let playhead = transport.playhead.peek().project();
+                        let end = Seconds::new(duration).unwrap_or(playhead);
+                        let current = *selection.peek();
+                        let mut selection = selection;
+                        selection.set(Some(Selection::with_start(current, playhead, end)));
+                    }
+                    KeyAction::SelectTo => {
+                        let playhead = transport.playhead.peek().project();
+                        let current = *selection.peek();
+                        let mut selection = selection;
+                        selection.set(Some(Selection::with_end(current, playhead)));
+                    }
+                    KeyAction::ClearSelection => {
+                        let mut selection = selection;
+                        selection.set(None);
+                    }
                 }
             },
             div { class: "timeline-ruler",
