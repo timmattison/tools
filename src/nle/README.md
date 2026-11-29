@@ -79,39 +79,6 @@ timeline:
   default is a hard cut. A fade is the other choice, and the first clip that
   plays has no cut. See [Fade transitions](#fade-transitions).
 
-### Fade transitions
-
-A fade takes the last seconds of the clip before the cut. That clip keeps
-playing under the fade, and each frame paints its live screen. No clip moves,
-and the timeline does not get longer. A fade that is longer than the clip
-before it takes that whole clip. The next clip starts after a hard cut.
-
-- The colors of each cell go from the screen of the earlier clip to the target
-  color. The target is black, or the background of the theme of the fade. The
-  fade has 30 frames for each second, at least 2 frames and at most 300.
-- A fade names a theme of `beta export --theme`: `auto`, `dracula`, `monokai`,
-  `solarized-dark`, or `solarized-light`. A new fade is 1 s long, goes to
-  black, and names `auto`.
-- The render does not know the theme of the preview or of the export, because
-  they choose it later. Thus a fade writes 24-bit colors. It takes the default
-  colors of a cell (SGR 39 and 49) and the 16 base colors from the theme that
-  it names.
-- **Limit:** an export or a preview with a different theme shows a jump of
-  color at the start of the fade, because the first frame paints the screen in
-  the colors of the theme of the fade. To prevent the jump, give the fade the
-  theme of the export.
-- In a padded terminal, the fade covers only the rows and the columns of the
-  earlier clip. The rest of the terminal keeps its colors until the hard cut.
-- The cursor is hidden during the fade. The hard cut shows it again.
-- A cell whose two colors are equal in a frame shows a space with no
-  attribute. The draw of `beta` and of the preview forces a contrasting text
-  color onto such a cell. Without this rule, the text shows again at the end of
-  a fade to the background of a theme.
-- The project file saves the transition of each clip that has a fade. A project
-  file from an older version loads each clip with a hard cut.
-- The first frame turns origin mode and insert mode off and selects the ASCII
-  character set, because the emulator does not model these modes.
-
 The clip list under the metadata shows the clips of each track in their play
 order, with the title and the length of each one. **Move Earlier** and
 **Move Later** move a clip one place. The clips of the track then play back to
@@ -481,6 +448,39 @@ The limits of the HUD:
 - When the region ends inside a string sequence of the program (OSC or DCS),
   the viewer gets that sequence twice: first cut at the last draw of the HUD,
   then whole.
+
+## Fade transitions
+
+A fade takes the last seconds of the clip before the cut. That clip keeps
+playing under the fade, and each frame paints its live screen. No clip moves,
+and the timeline does not get longer. A fade that is longer than the clip
+before it takes that whole clip. The next clip starts after a hard cut.
+
+- The colors of each cell go from the screen of the earlier clip to the target
+  color. The target is black, or the background of the theme of the fade. The
+  fade has 30 frames for each second, at least 2 frames and at most 300.
+- A fade names a theme of `beta export --theme`: `auto`, `dracula`, `monokai`,
+  `solarized-dark`, or `solarized-light`. A new fade is 1 s long, goes to
+  black, and names `auto`.
+- The render does not know the theme of the preview or of the export, because
+  they choose it later. Thus a fade writes 24-bit colors. It takes the default
+  colors of a cell (SGR 39 and 49) and the 16 base colors from the theme that
+  it names.
+- **Limit:** an export or a preview with a different theme shows a jump of
+  color at the start of the fade, because the first frame paints the screen in
+  the colors of the theme of the fade. To prevent the jump, give the fade the
+  theme of the export.
+- In a padded terminal, the fade covers only the rows and the columns of the
+  earlier clip. The rest of the terminal keeps its colors until the hard cut.
+- The cursor is hidden during the fade. The hard cut shows it again.
+- A cell whose two colors are equal in a frame shows a space with no
+  attribute. The draw of `beta` and of the preview forces a contrasting text
+  color onto such a cell. Without this rule, the text shows again at the end of
+  a fade to the background of a theme.
+- The project file saves the transition of each clip that has a fade. A project
+  file from an older version loads each clip with a hard cut.
+- The first frame turns origin mode and insert mode off and selects the ASCII
+  character set, because the emulator does not model these modes.
 
 ## Chapters
 
