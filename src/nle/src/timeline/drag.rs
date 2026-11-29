@@ -108,17 +108,20 @@ impl ClipDrag {
     ///
     /// The drag starts when the pointer is `DRAG_THRESHOLD` pixels or more
     /// from the press, and then it stays a drag. The clip keeps the time of
-    /// the press under the pointer, and its start stops at zero, on a whole
-    /// millisecond. A vertical move of half a track or more moves the clip to
-    /// the next track, and the first and the last track hold it. A place that
-    /// is not finite changes nothing.
+    /// the press under the pointer, and its start stops at zero. Then an edge
+    /// of the clip snaps to the nearest target within `SNAP_DISTANCE` pixels:
+    /// time zero, the playhead, or the start or the end of each other clip on
+    /// each track. A start that snaps to no target is on a whole millisecond.
+    /// A vertical move of half a track or more moves the clip to the next
+    /// track, and the first and the last track hold it. A place that is not
+    /// finite changes nothing.
     #[must_use]
     pub fn follow(
         self,
         pointer: Point,
         frame: Frame,
         project: &EditProject,
-        _playhead: f64,
+        playhead: f64,
     ) -> Self {
         let distance = (pointer.x - self.press.x).hypot(pointer.y - self.press.y);
         // A distance that is not a number is no move.
@@ -130,10 +133,16 @@ impl ClipDrag {
         if !start.is_finite() {
             return self;
         }
+        let targets = snap_targets(project, self.clip, playhead);
         Self {
             placement: Some(Placement {
                 track: self.track_at(pointer, project.timeline.len()),
-                start: whole_millisecond(start.max(0.0)),
+                start: snap(
+                    start.max(0.0),
+                    self.length,
+                    &targets,
+                    frame.pixels_per_second(),
+                ),
             }),
             ..self
         }
@@ -195,6 +204,39 @@ impl ClipDrag {
             timeline_offset: Seconds::new(placement.start)?,
         }))
     }
+}
+
+/// The times that an edge of the clip `moved` of `project` snaps to: zero,
+/// `playhead`, and the start and the end of each other clip. Each clip of a
+/// valid project is on one track, so these are the clip edges of each track.
+fn snap_targets(project: &EditProject, moved: ClipId, playhead: f64) -> Vec<f64> {
+    let edges = project
+        .clips
+        .iter()
+        .filter(|clip| clip.id != moved)
+        .flat_map(|clip| {
+            let start = clip.timeline_offset.get();
+            [start, start + (clip.out_point.get() - clip.in_point.get())]
+        });
+    [0.0, playhead].into_iter().chain(edges).collect()
+}
+
+/// The start of a clip of `length` seconds that the pointer puts at `start`,
+/// at a zoom of `pixels_per_second`: the nearest start within
+/// `SNAP_DISTANCE` pixels that puts the start or the end of the clip on one
+/// of `targets`, else `start` on a whole millisecond. On a tie, the first
+/// target wins.
+///
+/// `start` is at least zero, and zero is a target. Thus a start below zero
+/// is never the nearest start.
+fn snap(start: f64, length: f64, targets: &[f64], pixels_per_second: f64) -> f64 {
+    targets
+        .iter()
+        .flat_map(|&target| [target, target - length])
+        .map(|candidate| (candidate, (candidate - start).abs() * pixels_per_second))
+        .filter(|(_, pixels)| *pixels <= SNAP_DISTANCE)
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map_or_else(|| whole_millisecond(start), |(candidate, _)| candidate)
 }
 
 #[cfg(test)]
