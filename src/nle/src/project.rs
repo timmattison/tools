@@ -277,14 +277,13 @@ impl EditProject {
             .collect()
     }
 
-    /// The end of the timeline in seconds: the largest
-    /// `timeline_offset + (out_point - in_point)` over all clips, or 0.0 when
-    /// the project has no clip.
+    /// The end of the timeline in seconds: the largest `Clip::timeline_end`
+    /// over all clips, or 0.0 when the project has no clip.
     #[must_use]
     pub fn duration(&self) -> f64 {
         self.clips
             .iter()
-            .map(|clip| clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get()))
+            .map(Clip::timeline_end)
             .fold(0.0, f64::max)
     }
 
@@ -471,24 +470,35 @@ impl Clip {
             })
     }
 
+    /// The end of this clip on the timeline in seconds:
+    /// `timeline_offset + (out_point - in_point)`.
+    #[must_use]
+    pub fn timeline_end(&self) -> f64 {
+        self.timeline_offset.get() + (self.out_point.get() - self.in_point.get())
+    }
+
     /// The source time of a cut of this clip at `time` on the timeline, or
     /// `None` when the cut does not give two pieces that each have a length.
     ///
-    /// The source time is `in_point + (time - timeline_offset)`, and the cut
-    /// needs it after the in point and before the out point. The sum is in
-    /// doubles, thus it can disagree with the end of the clip on the timeline
-    /// in the last place. A clip with in point 0.1 s and out point 0.4 s at
-    /// 0 s ends at 0.30000000000000004 s, but a cut at 0.3 s gives 0.4 s, the
-    /// out point, so the clip has no cut at 0.3 s. A time that is not finite
-    /// gives `None`.
+    /// The cut needs `time` after the start and before the end
+    /// (`Clip::timeline_end`) on the timeline, and the source time
+    /// `in_point + (time - timeline_offset)` after the in point and before the
+    /// out point. Both sums are in doubles, and they can disagree in the last
+    /// place in each direction, thus the cut needs both tests. A clip with in
+    /// point 0.1 s and out point 0.4 s at 0 s ends at 0.30000000000000004 s,
+    /// but a cut at 0.3 s gives the out point. A clip with in point 0 s and
+    /// out point 5 s at 4.2 s ends at 9.2 s, but a cut at 9.2 s gives
+    /// 4.999999999999999 s. Neither clip has a cut there. A time that is not
+    /// finite gives `None`.
     #[must_use]
     pub fn cut_point(&self, time: f64) -> Option<Seconds> {
         if !time.is_finite() {
             return None;
         }
         let (in_point, out_point) = (self.in_point.get(), self.out_point.get());
-        let cut = in_point + (time - self.timeline_offset.get());
-        if in_point < cut && cut < out_point {
+        let start = self.timeline_offset.get();
+        let cut = in_point + (time - start);
+        if start < time && time < self.timeline_end() && in_point < cut && cut < out_point {
             Seconds::new(cut).ok()
         } else {
             None
