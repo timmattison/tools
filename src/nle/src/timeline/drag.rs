@@ -235,13 +235,9 @@ impl ClipDrag {
         if !start.is_finite() {
             return self;
         }
-        if self.grip == Grip::End {
+        if self.grip != Grip::Body {
             return Self {
-                change: Some(Change::Trim(Trim {
-                    in_point: self.in_point,
-                    out_point: self.in_point + (whole_millisecond(start) - self.origin.start),
-                    start: self.origin.start,
-                })),
+                change: Some(Change::Trim(self.trim_to(whole_millisecond(start)))),
                 ..self
             };
         }
@@ -257,6 +253,24 @@ impl ClipDrag {
                 ),
             })),
             ..self
+        }
+    }
+
+    /// The trim that puts the gripped edge of the clip at `edge` seconds on
+    /// the timeline.
+    fn trim_to(&self, edge: f64) -> Trim {
+        let moved = self.in_point + (edge - self.origin.start);
+        match self.grip {
+            Grip::Start => Trim {
+                in_point: moved,
+                out_point: self.out_point,
+                start: self.origin.start + (moved - self.in_point),
+            },
+            Grip::End | Grip::Body => Trim {
+                in_point: self.in_point,
+                out_point: moved,
+                start: self.origin.start,
+            },
         }
     }
 
