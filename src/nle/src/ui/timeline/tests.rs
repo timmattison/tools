@@ -2003,7 +2003,8 @@ fn escape_during_an_alt_drag_cancels_it_and_the_project_does_not_change() {
     let html = page.html();
     assert!(html.contains(INSERTION_CLASS), "{html}");
 
-    let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+    // The user still holds Alt (Option on macOS) from the press.
+    let event = page.press_key(Key::Escape, Modifiers::ALT, false);
 
     assert_prevented(&event);
     let html = page.html();
