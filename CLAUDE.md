@@ -1043,8 +1043,8 @@ the rule, because a library is not a binary.
 
 ### The Trap: A Mention Is Not An Entry
 
-The index is full of mentions. The line of `sirn` names `portplz`, and the line
-of `prgz` names `prcp`. So the guard **parses** the Markdown rather than
+The index is full of mentions. The line of `nle` names `beta`, and the line of
+`prgz` names `prcp`. So the guard **parses** the Markdown rather than
 searching it for the tool name — it reads the link at the start of each
 top-level item. A text search would pass on a tool whose own entry is gone, and
 a search that reports clean for the wrong reason is indistinguishable from a

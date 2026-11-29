@@ -22,7 +22,7 @@
 //!    names a syntactic category of Markdown, so it is answered with a
 //!    Markdown parser. Searching the file for the tool's name instead would
 //!    pass on a *mention*, and the index is full of mentions: the line of
-//!    `sirn` names `portplz`, and the line of `prgz` names `prcp`. Delete
+//!    `nle` names `beta`, and the line of `prgz` names `prcp`. Delete
 //!    either of those tools' own lines and a text search still reports clean —
 //!    which is indistinguishable from a guard doing real work.
 //! 3. **Refuse rather than shrink.** Everything that could quietly reduce the
