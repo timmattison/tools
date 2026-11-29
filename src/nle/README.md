@@ -5,7 +5,8 @@ a `.json` or `.json.gz` recording, makes an edit project of it, shows its
 metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
 remove the chapter markers and the annotations of the project, and the
-timeline shows them.
+timeline shows them. Under the tracks, the timeline shows the marks of the
+filters on a strip of the edited recording.
 
 The preview pane draws the terminal of the edited recording at the playhead.
 Drag the playhead control under **Timeline** to go to a time. **Play** plays
@@ -84,7 +85,7 @@ at half speed. Each later event moves by the change in the length of the
 region, also when the region holds no event, for example a silent build step.
 Each region gets a row with a **Remove** button, and different regions can have
 different speeds. The times of a new region are on the timeline after the
-speed changes and fast-forwards that you applied before it.
+speed changes, idle compressions, and fast-forwards that you applied before it.
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.
@@ -123,8 +124,8 @@ buttons:
   application. A summary after a screen filter, for example `viewport`, on the
   same part of the timeline fails, because the screen filter writes no line
   feed. The banner gives the
-  reason. A speed change, a fast-forward, or a redaction between them moves
-  that part with its events. A filter between them that removes or adds events
+  reason. A speed change, an idle compression, a fast-forward, or a redaction
+  between them moves that part with its events. A filter between them that removes or adds events
   in its region, for example backspace removal, or that answers its events in a
   different order, makes the failure cover the whole region of that filter. In the `filters` list of the project file, put
   the summary before the screen filter.
@@ -133,7 +134,21 @@ A button reads only the fields that its mode uses. Each fast-forward gets a row
 with a **Remove** button. The panel does not find a burst of output itself, so
 you give the region by its times.
 
-Under the two panels, the properties panel shows the duration of the edited
+The idle panel under the fast-forward panel compresses idle time. The terminal
+is idle when no key is pressed and no cell of the screen changes. A cursor
+move, a change of the window title, or a redraw of the same text changes no
+cell. Type the shortest idle stretch to compress (**Idle after**, 3 s at first)
+and its new length (**Compress to**, 1 s at first), then click **Compress Idle
+Time**. A length of 0 removes the idle time. If a status bar shows a clock,
+type its rows in **Ignore top rows** or **Ignore bottom rows**, so that a tick
+of the clock is not activity. The compression covers the whole timeline, and
+each later event moves back by the time that the idle stretches before it lost.
+Each compression gets a row with a **Remove** button. The strip of the timeline
+gets a tick at the start of each compressed stretch. The text of the tick gives
+the length of the stretch before and after the compression. When **Compress
+to** is 0, the text gives only the length of the removed stretch.
+
+Under the three panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not
 render, and it shows the reason in the banner.
 
@@ -235,18 +250,21 @@ The editing engine of the crate has five parts:
   filter at an earlier step rewrote part of its region, and the size of the
   terminal: the largest width and the largest height of the clips that play,
   the size that `FilterRegistry::run_on` gets, or 80 by 24 in
-  `FilterRegistry::run`. A cut filter (`register_cut`) gets the events of its
-  region and the same events and size as a span filter. It marks each event
-  to keep or to remove. The pipeline removes the marked events and their time,
-  and the later events move earlier by that time. A screen filter
-  (`register_screen`) gets the same view as an in-place filter, the size of
-  the screen, and the events before its region, so that it can replay the
-  screen. It rewrites its region, moves nothing, and on the region `All` it
-  can change the size of the screen. A later span filter, cut filter, or
-  screen filter gets that size, and the rendered recording has the size that
-  the last screen filter gives. `FilterRegistry::run_on` and the render give a
-  screen filter its size. `FilterRegistry::run` has no size, so a screen
-  filter fails there.
+  `FilterRegistry::run`. A span filter can also mark places on the timeline.
+  It gets the marks inside its region and answers the marks of its result,
+  and `render_with_marks` gives the marks with the recording. A cut filter
+  (`register_cut`) gets the events of its region and the same events and size
+  as a span filter. It marks each event to keep or to remove. The pipeline
+  removes the marked events and their time, and the later events move earlier
+  by that time. The pipeline moves the marks of the earlier filters inside the
+  region as it moves a chapter. A screen filter (`register_screen`) gets the
+  same view as an in-place filter, the size of the screen, and the events
+  before its region, so that it can replay the screen. It rewrites its region,
+  moves nothing, and on the region `All` it can change the size of the screen.
+  A later span filter, cut filter, or screen filter gets that size, and the
+  rendered recording has the size that the last screen filter gives.
+  `FilterRegistry::run_on` and the render give a screen filter its size.
+  `FilterRegistry::run` has no size, so a screen filter fails there.
   `filters::registry()` holds the filters that ship. The cursor filter and the
   color scheme filter are in-place filters, the backspace removal filter is a
   cut filter, the keystroke HUD and the viewport filter are screen filters,
@@ -261,7 +279,8 @@ The editing engine of the crate has five parts:
   - `time-dilation` (`speed`, issue #153): plays its region faster or slower.
   - `fast-forward` (`mode`, `speed`, `head`, `tail`, issue #162): compresses a
     region of command output. The `mode` is `skip-to-end`, `accelerate`, or
-    `summary`. The fast-forward panel above adds it.
+    `summary`. A mark moves as an event at its time does. The fast-forward
+    panel above adds it.
   - `keystroke-hud` (`position`, `duration`, `fade`, `theme`, `text`,
     `accent`, `background`, `border`, issue #161): draws the keys of the
     presenter in a box on the screen. The keystroke HUD panel above adds it.
@@ -273,16 +292,24 @@ The editing engine of the crate has five parts:
     each burst of typing at one rate. The paragraph on this filter below gives
     its rules.
   - `pause-removal` (`threshold`, `max_pause`, issue #154): each gap between two
-    events that is longer than `threshold` becomes `max_pause` long.
-  - `pause-insertion` (`at`, `duration`, issue #154): each event at or after
-    `at` moves later by `duration`, and so do the events after a range and the
-    end of the timeline. An `at` past the end of the region by more than a
+    events that is longer than `threshold` becomes `max_pause` long. A mark in
+    a shortened gap shrinks with it in proportion.
+  - `pause-insertion` (`at`, `duration`, issue #154): each event and each mark
+    at or after `at` moves later by `duration`, and so do the events after a
+    range and the end of the timeline. An `at` past the end of the region by more than a
     microsecond is an error.
   - `auto-trim` (`leading`, `trailing`, both on when not set, issue #154):
     removes the time before the first input event and the time after the last
-    output event.
+    output event. A mark moves as an event at its time does.
+  - `idle-compression` (`threshold`, `compress_to`, `ignore_top_rows`,
+    `ignore_bottom_rows`, issue #167): compresses each idle stretch, and marks
+    the start of each one. It replays the output through the terminal emulator
+    of the `termstate` crate, on the size of the screen at its step, and it
+    replays the output before its region first. A screen filter before it can
+    change that size. The idle panel below gives its rules.
   - `backspace-removal` (no options, issue #152): removes each typo, the erase
-    key after it, their output, and their time.
+    key after it, their output, and their time. A mark moves as a kept event
+    at its time does, and a mark inside the removed time moves to the cut.
     [The backspace removal filter](#the-backspace-removal-filter) below gives
     its rules.
   - `viewport` (`rows`, `columns`, `hide_rows`, `hide_columns`, issue #165):
@@ -292,8 +319,7 @@ The editing engine of the crate has five parts:
   The filters of issue #154 parse their options as a Rust type, so the render
   refuses a missing option, a value of the wrong type, and a key that the
   filter does not know. The window cannot add them yet. Issue #804 adds the
-  click on the timeline that places a pause. Issue #167 adds one more
-  filter.
+  click on the timeline that places a pause. Issue #846 adds more filters.
 
   The two in-place filters read the escape sequences with one reader, and one
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
@@ -321,10 +347,11 @@ option is missing) keeps its length, and so does the gap after a key that
 holds a line end. Thus each hesitation inside a command goes away, and each
 pause between two commands stays. An output keeps its delay after the key
 before it, so the echo of a key follows the key. When the gap to the next key
-becomes shorter, the delay becomes shorter by the same ratio. The option
-`jitter` (0 when missing, and below 1) changes each interval by up to that
-fraction, so the typing does not look mechanical. Each render gives the same
-times. The window cannot add the filter to a project yet.
+becomes shorter, the delay becomes shorter by the same ratio. A mark of an
+earlier filter, for example the start of an idle period, moves as an output
+does. The option `jitter` (0 when missing, and below 1) changes each interval
+by up to that fraction, so the typing does not look mechanical. Each render
+gives the same times. The window cannot add the filter to a project yet.
 
 The keystroke HUD filter (`keystroke-hud`) shows the keys of the presenter
 in a box with rounded corners, as a screencast tool does. It reads the input
@@ -641,7 +668,10 @@ The `backspace-removal` filter removes the typing errors of a recording. It
 removes a typed key, the key that erased it, and the output of both, so the
 recording shows the text that the typist meant. It also removes their time, so
 no pause shows where the error was. For example, `h`, `r`, Backspace, `e`
-becomes `h`, `e`, and the `e` comes at the time of the `r`.
+becomes `h`, `e`, and the `e` comes at the time of the `r`. A mark of an
+earlier filter, for example the start of a compressed idle stretch, moves
+earlier by the removed time before it. A mark inside the removed time moves to
+the place of the cut, where the `e` goes.
 
 The filter removes keys only when the screen proves that the removal changes
 nothing that a viewer sees after it. The filter keeps a model of the screen,
@@ -704,9 +734,10 @@ The limits:
 
 ## Export
 
-The export bar in the menu bar writes the edited recording. The editor first
-renders the project into one `beta` recording, with each filter, clip, and time
-change applied. Then it writes that recording in the format that you pick:
+The export bar in the menu bar writes the edited recording. The edited
+recording is the render of the project into one `beta` recording, with each
+filter, clip, and time change applied. The export writes that recording in the
+format that you pick:
 
 | Format | File | How |
 | ------ | ---- | --- |
@@ -738,9 +769,10 @@ that `beta` reports (`Processed frame N / M`). When the export ends, the bar
 shows the path of the file. If the export fails, the error banner shows the
 reason.
 
-In code, `Editor::export` does the render and the export, and reports each
-stage through an `ExportProgress` callback. `Editor::save_recording` writes the
-rendered recording only.
+In code, `Editor::export` writes the render of the present state of the
+project, and reports each stage through an `ExportProgress` callback. Its doc
+comment states when the export uses the render that the editor keeps.
+`Editor::save_recording` writes the rendered recording only.
 
 The crate also has functions that list the recordings in a directory, and
 export a recording file through the `beta` CLI as a video or a web player.

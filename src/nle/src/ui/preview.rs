@@ -53,7 +53,7 @@ pub(super) fn render_of(document: &Option<Document>, theme: PreviewTheme) -> Ren
     document.as_ref().map(|open| {
         open.editor
             .render_in(theme.export_theme())
-            .map(|recording| Rendered(Arc::new(recording)))
+            .map(Rendered)
             .map_err(|error| error.to_string())
     })
 }

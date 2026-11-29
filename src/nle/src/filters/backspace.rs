@@ -58,7 +58,9 @@
 //! its first event to the next kept event, or to the end of the region.
 //! Each kept event moves earlier by the cuts before it. The length of the
 //! region becomes the old length less all cuts, but never below the last
-//! kept event.
+//! kept event. A mark of an earlier filter moves earlier by the cuts before
+//! it, as a kept event does. A mark inside a cut moves to the place of the
+//! cut, where the next kept event goes.
 //!
 //! The screen starts empty. The filter feeds the output events before the
 //! region into it, so a filter on a range sees the screen that the viewer

@@ -96,8 +96,8 @@ fn root() -> Element {
             let recording = open.editor.render().expect("a render");
             recording
                 .chapters
-                .into_iter()
-                .map(|chapter| chapter.label)
+                .iter()
+                .map(|chapter| chapter.label.clone())
                 .collect()
         })
         .unwrap_or_default();

@@ -1456,3 +1456,138 @@ fn summary_keeps_no_clear_when_the_dropped_lines_leave_the_cursor_away_from_home
         ]
     );
 }
+
+// The marks of an earlier filter.
+
+/// A mark of an earlier filter at `time`, with the text `label`.
+fn mark(time: f64, label: &str) -> crate::pipeline::Mark {
+    crate::pipeline::Mark {
+        time,
+        label: label.to_string(),
+    }
+}
+
+fn mark_times(marks: &[crate::pipeline::Mark]) -> Vec<f64> {
+    marks.iter().map(|mark| mark.time).collect()
+}
+
+fn mark_labels(marks: &[crate::pipeline::Mark]) -> Vec<&str> {
+    marks.iter().map(|mark| mark.label.as_str()).collect()
+}
+
+/// The context of a span with no event around it, on a VT100.
+fn bare_context() -> SpanContext<'static> {
+    SpanContext {
+        before: &[],
+        after: &[],
+        size: crate::pipeline::TerminalSize::VT100,
+        screen_rewritten: false,
+    }
+}
+
+#[test]
+fn skip_to_end_moves_each_mark_to_the_start_of_the_region() {
+    let span = Span {
+        events: events(&[1.0, 4.0]),
+        length: 6.0,
+        marks: vec![mark(0.0, "first"), mark(2.5, "middle"), mark(6.0, "end")],
+    };
+
+    let answer = fast_forward(
+        span,
+        bare_context(),
+        &applied(FilterRegion::All, Mode::SkipToEnd).options,
+    )
+    .unwrap();
+
+    assert_eq!(answer.length, 0.0);
+    assert_eq!(mark_times(&answer.marks), vec![0.0, 0.0, 0.0]);
+    assert_eq!(mark_labels(&answer.marks), vec!["first", "middle", "end"]);
+}
+
+#[test]
+fn summary_moves_each_mark_as_an_event_at_its_time() {
+    let lines = [
+        out(0.0, "1\r\n"),
+        out(1.0, "2\r\n"),
+        out(2.0, "3\r\n"),
+        out(3.0, "4\r\n"),
+        out(4.0, "5\r\n"),
+    ];
+    let span = Span {
+        events: lines.iter().map(event_of).collect(),
+        length: 5.0,
+        marks: vec![
+            mark(0.5, "before"),
+            mark(1.0, "first dropped"),
+            mark(2.5, "inside"),
+            mark(3.0, "last dropped"),
+            mark(4.5, "after"),
+            mark(5.0, "end"),
+        ],
+    };
+
+    let answer = fast_forward(
+        span,
+        bare_context(),
+        &applied(FilterRegion::All, Mode::Summary { head: 1, tail: 1 }).options,
+    )
+    .unwrap();
+
+    // The lines 2 to 4 drop, with the time from 1 s to 3 s.
+    assert_eq!(
+        triples(&answer.events),
+        vec![
+            out(0.0, "1\r\n"),
+            out(1.0, SUMMARY_MARKER),
+            out(2.0, "5\r\n")
+        ]
+    );
+    assert_eq!(answer.length, 3.0);
+    // A mark before the dropped time keeps its time. A mark in the dropped
+    // time moves to the marker line. A mark after it moves back by the
+    // dropped time.
+    assert_eq!(
+        mark_times(&answer.marks),
+        vec![0.5, 1.0, 1.0, 1.0, 2.5, 3.0]
+    );
+    assert_eq!(
+        mark_labels(&answer.marks),
+        vec![
+            "before",
+            "first dropped",
+            "inside",
+            "last dropped",
+            "after",
+            "end"
+        ]
+    );
+}
+
+#[test]
+fn skip_to_end_over_a_mark_of_idle_compression_renders() {
+    use crate::filters::idle_compression::{self, IdleCompression};
+    // Each output writes a character, so each event is activity. Idle
+    // compression shortens the gap of 4 s to 1 s, and marks its start.
+    let mut project = project_of(&[(0.5, "a"), (4.5, "b")], 5.0);
+    project.filters = vec![idle_compression::applied(
+        FilterRegion::All,
+        IdleCompression::new(2.0, 1.0).unwrap(),
+    )];
+    let compressed = filters::registry().render_with_marks(&project).unwrap();
+    assert_eq!(times(&compressed.recording.events), vec![0.5, 1.5]);
+    assert_eq!(mark_times(&compressed.marks), vec![0.5]);
+    project.filters.push(skip(0.25, 1.0));
+
+    let rendered = filters::registry()
+        .render_with_marks(&project)
+        .expect("the render must not fail");
+
+    // The region from 0.25 s to 1 s gets no length. The mark in it moves to
+    // its start, as the event at its time does, and the later event moves
+    // back by 0.75 s.
+    assert_eq!(times(&rendered.recording.events), vec![0.25, 0.75]);
+    assert_eq!(mark_times(&rendered.marks), vec![0.25]);
+    assert_eq!(rendered.recording.duration, 1.25);
+    assert_eq!(mark_labels(&rendered.marks), mark_labels(&compressed.marks));
+}
