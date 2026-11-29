@@ -2148,3 +2148,76 @@ fn a_cancel_of_the_pointer_during_a_region_drag_puts_back_the_selection() {
 
     assert_eq!(page.selection(), Some(region(40.0, 50.0)));
 }
+
+#[test]
+fn a_drag_to_the_left_selects_from_the_pointer_to_the_press() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 300.0);
+    page.drag_to(100.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+    assert_time(page.project_time(), 15.0);
+}
+
+#[test]
+fn the_release_follows_the_pointer_to_the_place_of_the_release() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(200.0);
+    page.release_at(300.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
+
+#[test]
+fn a_click_on_the_tracks_seeks_and_keeps_the_selection() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    page.select(Some(region(40.0, 50.0)));
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(102.0);
+    page.release_at(102.0);
+
+    assert_time(page.project_time(), 5.0);
+    assert_eq!(page.selection(), Some(region(40.0, 50.0)));
+}
+
+#[test]
+fn a_press_on_the_tracks_pauses_playback() {
+    let mut page = Page::open(Vec::new());
+    page.set_rate(Rate::FORWARD);
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+
+    assert_eq!(page.rate(), Rate::PAUSED);
+}
+
+#[test]
+fn a_press_of_another_button_on_the_tracks_starts_no_region() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.pointer_with("pointerdown", tracks, 100.0, 2, 2);
+    page.drag_to(300.0);
+
+    assert_eq!(page.selection(), None);
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_drag_on_the_ruler_scrubs_and_selects_nothing() {
+    let mut page = Page::open(Vec::new());
+    let view = page.view();
+
+    page.press_at(view, 100.0);
+    page.drag_to(300.0);
+
+    assert_time(page.project_time(), 15.0);
+    assert_eq!(page.selection(), None);
+}
