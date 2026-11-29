@@ -339,6 +339,13 @@ pub(super) fn TimelineView(
                 }
                 let held = *region.peek();
                 if let Some(press) = held {
+                    // A release outside the window can reach no handler, so
+                    // a move with no held button ends the drag. The
+                    // selection that shows stays.
+                    if event.held_buttons().is_empty() {
+                        region.set(None);
+                        return;
+                    }
                     follow_region(press, event.client_coordinates());
                     return;
                 }
