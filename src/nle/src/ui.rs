@@ -6,10 +6,10 @@
 //! Undo button and the Redo button of the `history` module, and the export bar
 //! of the `export` module. The properties panel holds the metadata of the
 //! recording, the speed panel, the fast-forward panel, the idle panel, the
-//! redaction panel, the color scheme panel, the chapter panel, and the
-//! annotation panel. The open document lives in the state of `App`: the
-//! `Editor` of its project, and the metadata of the recording file that it
-//! came from.
+//! redaction panel, the color scheme panel, the keystroke HUD panel, the
+//! chapter panel, and the annotation panel. The open document lives in the
+//! state of `App`: the `Editor` of its project, and the metadata of the
+//! recording file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open Recording
 //! or Export until its dialog and its work end, and it disables both buttons.
@@ -43,6 +43,7 @@ use export::SaveDialog;
 
 mod color_scheme;
 mod history;
+mod keystroke_hud;
 use history::{
     keep_keys_in_field, key_forwarder, step_history, window_shortcut, HistoryButtons, HistoryStep,
 };
@@ -50,6 +51,7 @@ use history::{
 mod preview;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
+use keystroke_hud::KeystrokeHudPanel;
 use preview::{end_of, use_rendered, PreviewPane, RenderedState};
 mod timeline;
 use timeline::TimelineView;
@@ -74,9 +76,13 @@ const OPEN_FAILED_PREFIX: &str = "Failed to open recording";
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
 /// The hint under the heading of the speed panel and the fast-forward panel.
-/// A new filter goes to the end of the list of the project, and the pipeline
-/// runs the list in order, so this rule holds for both panels.
+/// A new speed change, idle compression, or fast-forward goes to the end of the
+/// list of the project (`new_filter_index`), and the pipeline runs the list in
+/// order, so this rule holds for both panels.
 const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
+/// The hint of a panel whose region can be the whole timeline: the color
+/// scheme panel and the keystroke HUD panel.
+const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
 /// The label of the field for the start of a region.
 const START_LABEL: &str = "Start (s)";
 /// The label of the field for the end of a region.
@@ -646,8 +652,9 @@ fn mark_text(mark: &Mark) -> String {
 
 /// The metadata of the open recording, the speed panel, the fast-forward panel,
 /// the idle panel, the duration after all edits, the redaction panel, the color
-/// scheme panel, the chapter panel, and the annotation panel. `on_result` gets
-/// the outcome of each edit: `Ok`, or the message of the banner.
+/// scheme panel, the keystroke HUD panel, the chapter panel, and the annotation
+/// panel. `on_result` gets the outcome of each edit: `Ok`, or the message of
+/// the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
@@ -673,6 +680,7 @@ fn PropertiesPanel(
                 }
                 RedactionPanel { loaded, on_result }
                 ColorSchemePanel { loaded, on_result }
+                KeystrokeHudPanel { loaded, on_result }
                 // A key counts only on the first node of a block. A keyed node
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
@@ -1046,9 +1054,10 @@ fn region_text(region: &FilterRegion) -> String {
     }
 }
 
-/// Adds the filter of `change` at the end of the filter list of the open
-/// document, and sends the outcome to `on_result` with `prefix`. A `change`
-/// that is an error adds nothing, and its text goes to the banner.
+/// Adds the filter of `change` to the filter list of the open document, at
+/// the index of `new_filter_index`, and sends the outcome to `on_result` with
+/// `prefix`. A `change` that is an error adds nothing, and its text goes to
+/// the banner.
 fn add_filter(
     loaded: Signal<Option<Document>>,
     on_result: EventHandler<Result<(), String>>,
@@ -1057,11 +1066,26 @@ fn add_filter(
 ) {
     let outcome = change.and_then(|filter| {
         edit_document(loaded, |project| Edit::AddFilter {
-            index: project.filters.len(),
+            index: new_filter_index(&project.filters, &filter),
             filter,
         })
     });
     report(on_result, prefix, outcome);
+}
+
+/// The index in `filters` where the panels put a new `filter`. A redaction
+/// goes before the first keystroke HUD, because a box shows each key that a
+/// redaction after it does not hide. Each other filter goes to the end of the
+/// list, after each redaction. Thus each keystroke HUD stays after each
+/// redaction.
+fn new_filter_index(filters: &[AppliedFilter], filter: &AppliedFilter) -> usize {
+    let first_hud = filters
+        .iter()
+        .position(|other| other.kind == crate::filters::keystroke_hud::kind());
+    match first_hud {
+        Some(index) if filter.kind == redaction::kind() => index,
+        _ => filters.len(),
+    }
 }
 
 /// The rows of the filters of one panel. Each row shows its text and a
@@ -1173,6 +1197,17 @@ fn range_from(start: &str, end: &str) -> Result<FilterRegion, String> {
         return Err(END_BEFORE_START.to_owned());
     }
     Ok(FilterRegion::Range { start, end })
+}
+
+/// Reads the start and the end fields of a panel as a region: the whole
+/// timeline when both are empty, else the range that the fields state. The
+/// answer is the region, or the reason why the fields do not make one.
+fn region_from_fields(start: &str, end: &str) -> Result<FilterRegion, String> {
+    if start.trim().is_empty() && end.trim().is_empty() {
+        Ok(FilterRegion::All)
+    } else {
+        range_from(start, end)
+    }
 }
 
 /// Reads the three fields of the speed panel: the start and the end of a

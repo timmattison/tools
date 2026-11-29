@@ -139,6 +139,28 @@ the start and the end of a range in seconds. Each color scheme gets a row with
 a **Remove** button. See [The color scheme filter](#the-color-scheme-filter)
 for the options.
 
+The keystroke HUD panel under the color scheme panel shows the keys of the
+presenter in a box on the screen. Leave both times empty for the whole
+timeline, or type the start and the end of a range in seconds. Pick a
+**Position**, type a **Duration** and a **Fade** in seconds, pick a **Theme**,
+and pick the **Text color**, the **Accent color**, the **Background**, and the
+**Border** of the box. Each field starts at the default of its option. Then
+click **Add Keystroke HUD**. A bad value, for example a duration that is not a
+number above 0, shows its reason in the banner, and the panel adds no HUD.
+Each HUD gets a row with a **Remove** button. The row names the theme and each
+color that is not the default. The paragraphs on the keystroke HUD filter
+below give its options.
+
+A redaction always runs before each keystroke HUD. A new HUD goes to the end
+of the list of filters, and a new redaction goes before the first HUD, also
+when you add the redaction after the HUD. Thus a redaction of the input events
+also hides the keys in the box, for example the keys of a password.
+
+A new color scheme also goes to the end of the list, after each HUD. Thus add
+a color scheme before you add a HUD. Then a fade of the box starts from the
+background of the color scheme, as the paragraphs on the keystroke HUD filter
+below say.
+
 **Undo** and **Redo** in the menu bar take back the last edit of the project
 and apply it again, for example a speed change, a redaction, or the removal of
 a row. The keys are Cmd+Z and Cmd+Shift+Z on macOS, and Ctrl+Z and
@@ -206,8 +228,8 @@ The editing engine of the crate has five parts:
     panel above adds it.
   - `keystroke-hud` (`position`, `duration`, `fade`, `theme`, `text`,
     `accent`, `background`, `border`, issue #161): draws the keys of the
-    presenter in a box on the screen. The paragraphs on this filter below give
-    its rules and its options.
+    presenter in a box on the screen. The keystroke HUD panel above adds it.
+    The paragraphs on this filter below give its rules and its options.
   - `redaction` (`find`, `replace`, `input`, issue #156): replaces text in the
     data of the events and keeps each time. The paragraphs on the redaction
     panel above give its rules.
@@ -294,8 +316,8 @@ box goes away, and it keeps the box in place when the output scrolls. Thus
 change. The filter draws nothing while the output of the program stops inside
 an escape sequence, because the first `ESC` of a draw ends that sequence in the
 viewer. At the end of the region, the last draw writes the start of that
-sequence again, so the output after the region finishes it. The window has no
-panel for the filter yet. A project holds it in its list of filters:
+sequence again, so the output after the region finishes it. The keystroke HUD
+panel adds the filter. A project holds it in its list of filters:
 
 ```json
 {
@@ -321,13 +343,16 @@ of filters of the project. Then the HUD does not show the hidden keys, for
 example a password. A redaction after the HUD does not protect the keys. It
 finds a match in the text that the output writes, but a draw of a box writes
 only the cells that change. Thus a box can show all of the hidden keys, for
-example a whole password.
+example a whole password. The window keeps this order: it puts a new redaction
+before the first HUD.
 
 A color scheme filter (issue #166) must come before the HUD in the list of
 filters of the project. Then the fade starts from the background of the color
 scheme. A color scheme filter after the HUD writes its OSC 11 after the HUD
 ran. Thus the fade starts from the background of the `theme` option, and a box
-can fade from a dark color on a light screen.
+can fade from a dark color on a light screen. The window does not keep this
+order: it puts a new color scheme at the end of the list. Thus add the color
+scheme before you add the HUD.
 
 The limits of the HUD:
 
