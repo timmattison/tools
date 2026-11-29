@@ -315,18 +315,32 @@ impl ClipDrag {
         ))
     }
 
-    /// The edit of a drop of the clip on `project`: one `Edit::MoveClip` to
-    /// the placement. The answer is `None` while the press is a click, and
-    /// for a placement at the track and the start of the press.
+    /// The edit of a drop of the clip on `project`. A press on the body
+    /// gives one `Edit::MoveClip` to the placement. A press on the end handle
+    /// gives one `Edit::TrimClip`, and a press on the start handle gives one
+    /// `Edit::TrimClipStart`. Each is one edit, so one undo puts the clip
+    /// back. The answer is `None` while the press is a click, and for a
+    /// placement or a trim equal to the clip at the press.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the
-    /// index of the placement, and `NleError::InvalidTime` when the start is
-    /// not a valid time.
+    /// index of the placement, and `NleError::InvalidTime` when the start or
+    /// a point of the trim is not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
-        let Some(placement) = self.placement() else {
-            return Ok(None);
-        };
+        match self.change {
+            None => Ok(None),
+            Some(Change::Move(placement)) => self.move_edit(placement, project),
+            Some(Change::Trim(trim)) => self.trim_edit(trim),
+        }
+    }
+
+    /// The `Edit::MoveClip` that puts the clip at `placement`, or `None` for
+    /// the place of the press.
+    fn move_edit(
+        &self,
+        placement: Placement,
+        project: &EditProject,
+    ) -> Result<Option<Edit>, NleError> {
         if placement == self.origin {
             return Ok(None);
         }
@@ -344,6 +358,31 @@ impl ClipDrag {
             id: self.clip,
             track,
             timeline_offset: Seconds::new(placement.start)?,
+        }))
+    }
+
+    /// The edit that gives the clip `trim`, or `None` for the clip at the
+    /// press.
+    fn trim_edit(&self, trim: Trim) -> Result<Option<Edit>, NleError> {
+        let unchanged = Trim {
+            in_point: self.in_point,
+            out_point: self.out_point,
+            start: self.origin.start,
+        };
+        if trim == unchanged {
+            return Ok(None);
+        }
+        Ok(Some(match self.grip {
+            Grip::Start => Edit::TrimClipStart {
+                id: self.clip,
+                in_point: Seconds::new(trim.in_point)?,
+                timeline_offset: Seconds::new(trim.start)?,
+            },
+            Grip::End | Grip::Body => Edit::TrimClip {
+                id: self.clip,
+                in_point: Seconds::new(trim.in_point)?,
+                out_point: Seconds::new(trim.out_point)?,
+            },
         }))
     }
 }
