@@ -263,6 +263,16 @@ impl EditProject {
         clips
     }
 
+    /// The clips under `time` on the timeline: each clip on a track that starts
+    /// before `time` and ends after it (`timeline_offset < time < timeline_offset
+    /// + (out_point - in_point)`), in the order of the timeline: track order, then
+    /// the order on the track. A clip that starts or ends at `time` is not under
+    /// it. A time that is not finite has no clip under it.
+    #[must_use]
+    pub fn clips_under(&self, _time: f64) -> Vec<&Clip> {
+        Vec::new()
+    }
+
     /// The end of the timeline in seconds: the largest
     /// `timeline_offset + (out_point - in_point)` over all clips, or 0.0 when
     /// the project has no clip.

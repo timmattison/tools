@@ -870,3 +870,70 @@ fn validate_accepts_a_fade_longer_than_its_clip() {
 
     project.validate().unwrap();
 }
+
+/// Track 1 holds clip 1 (0 s to 4 s) and clip 2 (6 s to 10 s). Track 2 holds
+/// clip 3 (2 s to 8 s). The clips are listed in an order that is not the order
+/// of the timeline.
+fn under_project() -> EditProject {
+    EditProject {
+        clips: vec![
+            clip(3, 0.0, 5.0, 2.0),
+            clip(2, 0.0, 4.0, 6.0),
+            clip(1, 0.0, 4.0, 0.0),
+        ],
+        timeline: vec![track(1, &[1, 2]), track(2, &[3])],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+fn ids_under(project: &EditProject, time: f64) -> Vec<u64> {
+    project
+        .clips_under(time)
+        .iter()
+        .map(|clip| clip.id.0)
+        .collect()
+}
+
+#[test]
+fn clips_under_gives_each_clip_that_holds_the_time_in_the_order_of_the_timeline() {
+    let project = under_project();
+
+    assert_eq!(ids_under(&project, 3.0), vec![1, 3]);
+    assert_eq!(ids_under(&project, 7.0), vec![2, 3]);
+}
+
+#[test]
+fn clips_under_gives_no_clip_that_starts_or_ends_at_the_time() {
+    let project = under_project();
+
+    assert_eq!(ids_under(&project, 2.0), vec![1]);
+    assert_eq!(ids_under(&project, 4.0), vec![3]);
+    assert_eq!(ids_under(&project, 0.0), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, 10.0), Vec::<u64>::new());
+}
+
+#[test]
+fn clips_under_gives_no_clip_in_a_gap_after_the_end_or_for_a_time_that_is_not_finite() {
+    let mut project = under_project();
+    project.clips.retain(|clip| clip.id != ClipId(3));
+    project.timeline[1].clips.clear();
+
+    assert_eq!(ids_under(&project, 5.0), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, 11.0), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, f64::NAN), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, f64::INFINITY), Vec::<u64>::new());
+}
+
+#[test]
+fn clips_under_follows_the_play_order_of_a_track_and_skips_an_unknown_id() {
+    let mut project = under_project();
+    // Clip 4 overlaps clip 1 on track 1, and track 1 lists it before clip 1.
+    project.clips.push(clip(4, 0.0, 4.0, 1.0));
+    project.timeline[0].clips = vec![ClipId(99), ClipId(1), ClipId(4)];
+    project.timeline[0].clips.swap(1, 2);
+
+    // The play order of the track is by start: clip 1 (0 s), then clip 4 (1 s).
+    assert_eq!(ids_under(&project, 3.0), vec![1, 4, 3]);
+}
