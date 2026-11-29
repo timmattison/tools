@@ -103,6 +103,28 @@ fn a_binary_with_no_tldr_row_is_reported() {
     assert_eq!(report.binaries_examined(), 2);
 }
 
+/// The index of `README.md` replaces `TLDR.md`, so a workspace with no
+/// `TLDR.md` must reach a verdict. A guard that still reads `TLDR.md` refuses
+/// this workspace because it cannot read the file.
+#[test]
+fn a_workspace_with_no_tldr_reaches_a_verdict() {
+    let dir = TempDir::new().expect("a temp dir");
+    let root = dir.path();
+    write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
+    write(root, "README.md", README_AA_ONLY);
+    let member = root.join("src").join("aa");
+    write(
+        &member,
+        "Cargo.toml",
+        "[package]\nname = \"aa\"\nedition = \"2021\"\n",
+    );
+    write(&member, "src/main.rs", "fn main() {}\n");
+
+    let report = tool_index::audit(root).expect("a workspace with no TLDR.md reaches a verdict");
+
+    assert!(report.is_compliant(), "{report}");
+}
+
 /// Absolute, canonical path to this repository's root, derived from the crate
 /// being compiled rather than the working directory (which `cargo test` does
 /// not pin).
