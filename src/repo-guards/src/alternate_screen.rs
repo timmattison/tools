@@ -129,12 +129,12 @@ pub struct Exemption {
 /// Every use of an entry spelling that is deliberate.
 ///
 /// Each entry is final. Two cover `altscreen` itself, the one entrance, one
-/// covers the pty tests of `krt`, and two cover the tests that feed the entry
-/// sequence to an emulator as input.
+/// covers the pty tests of `krt`, and five cover the tests that feed an entry
+/// sequence to an emulator, to a filter, or to the render as input.
 ///
 /// Public so a test can measure the list against what the repository holds. An
 /// entry that matches nothing is reported by [`Report::unused_exemptions`].
-pub const EXEMPTIONS: [Exemption; 7] = [
+pub const EXEMPTIONS: [Exemption; 8] = [
     Exemption {
         file: "src/altscreen/src/lib.rs",
         spelling: "EnterAlternateScreen",
@@ -174,6 +174,12 @@ pub const EXEMPTIONS: [Exemption; 7] = [
         spelling: "CSI ?1049 h",
         reason: "the tests feed the entry sequence to the viewport filter and expect that it \
                  does not pass through; they write to no user terminal",
+    },
+    Exemption {
+        file: "src/nle/src/pipeline/tests.rs",
+        spelling: "CSI ?1049 h",
+        reason: "a clip of the test of the hard cut ends on the alternate screen, and the test \
+                 expects that the cut leaves it; it writes to no user terminal",
     },
 ];
 

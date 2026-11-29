@@ -15,7 +15,7 @@ use crate::annotation::{
 };
 use crate::editor::Edit;
 use crate::pipeline::FilterRegistry;
-use crate::types::Seconds;
+use crate::types::{Clip, Seconds};
 use crate::ui::tests::fixture;
 
 /// The start of the message of an annotation action that failed.
@@ -490,6 +490,59 @@ fn the_note_after_the_end_marks_each_annotation_that_starts_at_the_end_or_later(
         .map(|row| row.late)
         .collect();
     assert_eq!(late, vec![false, true, true]);
+}
+
+#[test]
+fn the_note_after_the_end_uses_the_end_of_the_splice_that_the_render_uses() {
+    // A clip on a second track from 2 s to 12 s cuts the clip of the fixture
+    // at 2 s, thus the timeline ends at 12 s, before the end of the fixture.
+    // The render drops an annotation that starts at 30 s.
+    let mut document =
+        Document::open(fixture(), Arc::new(FilterRegistry::new())).expect("a document");
+    let project = document.editor.project();
+    let track = project.next_track_id();
+    let clip = Clip {
+        id: project.next_clip_id(),
+        source: Arc::clone(
+            &project
+                .clips
+                .first()
+                .expect("the clip of the fixture")
+                .source,
+        ),
+        in_point: Seconds::ZERO,
+        out_point: seconds(10.0),
+        timeline_offset: seconds(2.0),
+    };
+    document
+        .editor
+        .apply(Edit::AddTrack { id: track })
+        .expect("a track that applies");
+    document
+        .editor
+        .apply(Edit::AddClip { clip, track })
+        .expect("a clip that applies");
+    let annotation = AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(30.0),
+        duration: seconds(2.0),
+        content: AnnotationPreset::CalloutBox.content("A".into()),
+    };
+    document
+        .editor
+        .apply(Edit::AddAnnotation { annotation })
+        .expect("an annotation");
+    let rendered = document.editor.render().expect("a render");
+    assert!(
+        rendered.annotations.is_empty(),
+        "{:?}",
+        rendered.annotations
+    );
+    let late: Vec<bool> = rows_of(Some(&document))
+        .iter()
+        .map(|row| row.late)
+        .collect();
+    assert_eq!(late, vec![true]);
 }
 
 #[test]

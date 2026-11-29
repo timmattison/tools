@@ -62,6 +62,11 @@ pub(crate) enum Step {
     EscapeBreak(Box<Step>),
 }
 
+/// The sequence that saves the cursor (DECSC).
+pub(crate) const SAVE_CURSOR: &str = "\x1b7";
+/// The sequence that restores the cursor that DECSC saved (DECRC).
+pub(crate) const RESTORE_CURSOR: &str = "\x1b8";
+
 const ESC: char = '\x1b';
 const BEL: char = '\x07';
 const CAN: char = '\x18';

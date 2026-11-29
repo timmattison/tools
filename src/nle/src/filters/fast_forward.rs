@@ -8,16 +8,35 @@
 //! at its time does.
 //!
 //! The summary drops the middle lines and each terminal change that they hold,
-//! for example a color, a cursor movement, or a screen clear. It suits
-//! line-oriented output, such as a build log. It does not suit a full-screen
-//! application. A summary also fails the render when a screen filter at an
-//! earlier step, for example viewport, rewrote part of its region. Such a
-//! filter writes cells of the screen with no line feed, and a summary counts
-//! line feeds. The summary must come before the screen filter.
+//! for example a color, a cursor movement, or a screen clear. It keeps the last
+//! change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped lines,
+//! as a scroll region sequence. A DECSTBM that the terminal ignores is no
+//! change. Thus the scroll region after the span is the scroll region of the
+//! full render, and a clip after a hard cut scrolls in its own rows. That
+//! sequence moves the cursor home. The summary writes it bare when the dropped
+//! lines move the cursor home and do not restore an earlier cursor after that,
+//! as in a hard cut. Else, for example for the progress bar of apt, the
+//! sequence sits between DECSC and DECRC, and the tail starts below the
+//! marker.
+//!
+//! A bare sequence goes directly after the marker, and the tail goes on from
+//! the top of the screen. If the dropped lines also clear the whole screen
+//! (ED 2 or RIS), as a hard cut does, the summary writes a reset of the
+//! colors, the sequence, and a clear screen before the marker. Thus the marker
+//! and the tail start on a clear screen in the default colors, as the next
+//! clip does in the full render.
+//!
+//! The summary suits line-oriented output, such as a build log. It does not
+//! suit a full-screen application. A summary also fails the render when a
+//! screen filter at an earlier step, for example viewport, rewrote part of its
+//! region. Such a filter writes cells of the screen with no line feed, and a
+//! summary counts line feeds. The summary must come before the screen filter.
 
+use crate::ansi::{Scanner, Sequence, Step, RESTORE_CURSOR, SAVE_CURSOR};
 use crate::error::NleError;
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
+use crate::splice::{CLEAR_SCREEN, RESET_ATTRIBUTES, RESET_SCROLL_REGION};
 use crate::types::{AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the fast-forward filter.
@@ -111,6 +130,20 @@ pub enum Mode {
     /// dropped line started. The time between the first and the last dropped
     /// output goes away, and the tail keeps its own timing.
     ///
+    /// The summary keeps the last change of the scroll region (DECSTBM, DECSTR,
+    /// or RIS) of the dropped lines, as a scroll region sequence. A DECSTBM
+    /// that the terminal ignores is no change. Thus the scroll region after
+    /// the span is that of the full render, and a clip after a hard cut
+    /// scrolls in its own rows. The sequence moves the cursor home only when
+    /// the dropped lines move the cursor home and do not restore an earlier
+    /// cursor after that. Else it sits between DECSC and DECRC after the
+    /// marker, and the tail starts below the marker.
+    ///
+    /// When the cursor ends at home and the dropped lines clear the whole
+    /// screen (ED 2 or RIS), as a hard cut does, the summary writes a reset of
+    /// the colors, the sequence, and a clear screen before the marker. Thus
+    /// the marker and the tail start on a clear screen in the default colors.
+    ///
     /// The render fails when a screen filter at an earlier step rewrote part
     /// of the region, because that part holds no line feed.
     Summary {
@@ -185,7 +218,7 @@ fn fast_forward(
             if context.screen_rewritten {
                 return Err(SUMMARY_AFTER_SCREEN_FILTER.to_string());
             }
-            summarize(span, head, tail)
+            summarize(span, head, tail, context.size.height)
         }
     })
 }
@@ -241,8 +274,191 @@ struct Pieces {
     head: String,
     /// The text of the lines after the dropped lines.
     tail: String,
-    /// Whether the event holds text of a dropped line.
-    drops: bool,
+    /// The text of the dropped lines, in order. An event holds a dropped line
+    /// when this text is not empty.
+    dropped: String,
+}
+
+/// What one sequence of the dropped lines does to the scroll region and to
+/// the cursor, as in xterm.
+enum Effect {
+    /// DECSTBM (`CSI Pt ; Pb r`) sets the region to the sequence that it
+    /// holds, and moves the cursor home. A DECSTBM that the terminal ignores
+    /// is no `Effect`.
+    SetRegion(String),
+    /// DECSTR (`CSI ! p`) resets the region and puts the saved cursor at
+    /// home. It does not move the cursor.
+    SoftReset,
+    /// RIS (`ESC c`) resets the region, clears the whole screen, moves the
+    /// cursor home, and puts the saved cursor at home.
+    FullReset,
+    /// ED 2 (`CSI 2 J`) clears the whole screen. It does not move the cursor.
+    ClearScreen,
+    /// DECSC (`ESC 7`) or SCOSC (`CSI s`) saves the cursor.
+    SaveCursor,
+    /// DECRC (`ESC 8`) or SCORC (`CSI u`) restores the saved cursor.
+    RestoreCursor,
+}
+
+/// The effect of the sequence that `step` completes, if any. A private form
+/// such as `CSI ? 7 r` and a form with an intermediate such as `CSI 2 SP r`
+/// are other sequences. `CSI s` and `CSI u` count only with no parameter. A
+/// DECSTBM counts only when it applies to a screen of `rows` rows.
+fn effect_of(step: &Step, rows: u16) -> Option<Effect> {
+    match step {
+        Step::Done(Sequence::Csi {
+            params,
+            intermediates,
+            final_char,
+            ..
+        }) => match (*final_char, intermediates.as_str()) {
+            ('r', "") if !params.starts_with(|c| ('<'..='?').contains(&c)) => {
+                decstbm_applies(params, rows).then(|| Effect::SetRegion(format!("\x1b[{params}r")))
+            }
+            ('J', "") if clears_whole_screen(params) => Some(Effect::ClearScreen),
+            ('p', "!") => Some(Effect::SoftReset),
+            ('s', "") if params.is_empty() => Some(Effect::SaveCursor),
+            ('u', "") if params.is_empty() => Some(Effect::RestoreCursor),
+            _ => None,
+        },
+        Step::Done(Sequence::Escape('c')) => Some(Effect::FullReset),
+        Step::Done(Sequence::Escape('7')) => Some(Effect::SaveCursor),
+        Step::Done(Sequence::Escape('8')) => Some(Effect::RestoreCursor),
+        Step::EscapeBreak(inner) => effect_of(inner, rows),
+        _ => None,
+    }
+}
+
+/// The numbers of the parameter text `params` of a CSI sequence, one for each
+/// parameter. A missing parameter is 0. Each parameter reads only up to its
+/// first `:`, as `termstate` does. A number that is too large saturates.
+fn parameter_numbers(params: &str) -> impl Iterator<Item = u16> + '_ {
+    params.split(';').map(|parameter| {
+        parameter
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter_map(|c| c.to_digit(10))
+            .fold(0_u16, |number, digit| {
+                number
+                    .saturating_mul(10)
+                    .saturating_add(u16::try_from(digit).unwrap_or(u16::MAX))
+            })
+    })
+}
+
+/// Whether an ED (`CSI Ps J`) with the parameter text `params` clears the
+/// whole screen. The rule is that of `termstate`: the first parameter is 2. A
+/// private form such as `CSI ? 2 J` is another sequence.
+fn clears_whole_screen(params: &str) -> bool {
+    !params.starts_with(|c| ('<'..='?').contains(&c)) && parameter_numbers(params).next() == Some(2)
+}
+
+/// Whether a DECSTBM with the parameter text `params` applies to a screen of
+/// `rows` rows. The rule is that of `termstate` and of CASE_DECSTBM in xterm:
+/// the top is the first parameter, where a missing parameter or 0 is 1. The
+/// bottom is the second parameter, where a missing parameter or 0 is `rows`,
+/// and a larger number is `rows`. The terminal ignores the sequence unless the
+/// top is above the bottom.
+///
+/// Each parameter reads only up to its first `:`, as `termstate` does. A
+/// number that is too large saturates.
+fn decstbm_applies(params: &str, rows: u16) -> bool {
+    let mut numbers = parameter_numbers(params);
+    let top = numbers.next().unwrap_or(0).max(1);
+    let bottom = match numbers.next().unwrap_or(0) {
+        0 => rows,
+        number => number.min(rows),
+    };
+    top < bottom
+}
+
+/// The scroll region text that a summary keeps for the dropped lines, and
+/// where it goes.
+enum Kept {
+    /// The dropped lines clear the whole screen and leave the cursor at home.
+    /// The text holds a reset of the colors, the scroll region sequence, and
+    /// a clear screen. It goes directly before the marker.
+    BeforeMarker(String),
+    /// The text holds the scroll region sequence, bare or between DECSC and
+    /// DECRC. It goes directly after the marker.
+    AfterMarker(String),
+}
+
+/// What a summary keeps for the dropped `texts`, read as one stream, or `None`
+/// when the stream changes no scroll region.
+///
+/// The kept text holds the last change of the scroll region: a DECSTBM that
+/// applies to a screen of `rows` rows, as it stands, or `RESET_SCROLL_REGION`
+/// for a DECSTR or a RIS. That sequence moves the cursor home. The sequence is
+/// bare when the stream leaves the cursor at home. Else it sits between DECSC
+/// and DECRC, so the cursor stays below the marker. The progress bar of apt
+/// and dpkg leaves the cursor away from home: it saves the cursor, sets the
+/// region, and restores the cursor.
+///
+/// The tail of a summary with a bare sequence goes on from the top of the
+/// screen. The screen still holds the text of the earlier lines, in the
+/// colors that they left. The full render has a clear screen there only when
+/// the dropped lines clear it. Thus, when the stream leaves the cursor at home
+/// and clears the whole screen (ED 2 or RIS) anywhere, the result is
+/// `Kept::BeforeMarker`. Its text is `RESET_ATTRIBUTES`, the bare sequence,
+/// and `CLEAR_SCREEN`. Else the result is `Kept::AfterMarker`. A clear with
+/// the cursor away from home keeps no clear, because the tail then writes
+/// below the marker.
+///
+/// In a terminal of 1 row, a summary over a hard cut keeps no reset of the
+/// colors and no clear. The terminal ignores the reset of the scroll region in
+/// the cut there, thus the stream changes no scroll region, and the result is
+/// `None`, also when the stream clears the screen. The tail then shows in the
+/// colors that the earlier clip left, but the full render shows it in the
+/// default colors.
+///
+/// A summary over a hard cut keeps none of the mode resets of the cut: it
+/// does not leave the alternate screen, reset origin mode, select the ASCII
+/// character set, or show the cursor. Thus the tail gets each of these modes
+/// as the output before the dropped lines left it, for example a hidden cursor
+/// or the line-drawing set, but the full render resets each one at the cut.
+///
+/// This function follows the cursor and the saved cursor through each
+/// `Effect`. Each one is at home, or at the start of the dropped lines, which
+/// is the line below the marker. Both start at the start of the dropped
+/// lines. Text and the other cursor movements do not change that, because
+/// the marker stands for them. One scanner reads all the texts, so a sequence
+/// that starts in one text and ends in a later one is found.
+fn kept_changes<'a>(texts: impl IntoIterator<Item = &'a str>, rows: u16) -> Option<Kept> {
+    let mut scanner = Scanner::new();
+    let mut last = None;
+    let mut cursor_home = false;
+    let mut saved_home = false;
+    let mut cleared = false;
+    for c in texts.into_iter().flat_map(str::chars) {
+        match effect_of(&scanner.feed(c), rows) {
+            Some(Effect::SetRegion(sequence)) => {
+                last = Some(sequence);
+                cursor_home = true;
+            }
+            Some(Effect::SoftReset) => {
+                last = Some(RESET_SCROLL_REGION.to_owned());
+                saved_home = true;
+            }
+            Some(Effect::FullReset) => {
+                last = Some(RESET_SCROLL_REGION.to_owned());
+                cursor_home = true;
+                saved_home = true;
+                cleared = true;
+            }
+            Some(Effect::ClearScreen) => cleared = true,
+            Some(Effect::SaveCursor) => saved_home = cursor_home,
+            Some(Effect::RestoreCursor) => cursor_home = saved_home,
+            None => {}
+        }
+    }
+    last.map(|sequence| match (cursor_home, cleared) {
+        (true, true) => Kept::BeforeMarker(format!("{RESET_ATTRIBUTES}{sequence}{CLEAR_SCREEN}")),
+        (true, false) => Kept::AfterMarker(sequence),
+        (false, _) => Kept::AfterMarker(format!("{SAVE_CURSOR}{sequence}{RESTORE_CURSOR}")),
+    })
 }
 
 /// Count the lines of the output stream of a span. A line ends with a line
@@ -278,14 +494,24 @@ fn count_lines(events: &[Event]) -> usize {
 /// events included. The tail text of the last such event takes the time of the
 /// first. Each later event moves back by the time between the first and the
 /// last such event, and the length of the span shrinks by the same time. The
-/// summary drops each terminal change that a dropped line holds.
+/// summary drops each terminal change that a dropped line holds, except the
+/// last change of the scroll region (DECSTBM, DECSTR, or RIS), where a DECSTBM
+/// that the terminal ignores is no change. It keeps that change as its own
+/// output event at the time of the marker. The event goes directly after the
+/// marker and before the tail text, except when the dropped lines clear the
+/// whole screen and leave the cursor at home. Then the event goes directly
+/// before the marker, after the head text, and it also resets the colors and
+/// clears the screen. Thus the scroll region after the span is that of the
+/// full render, and a clip after a hard cut scrolls in its own rows and starts
+/// on a clear screen. `kept_changes` gives that event and its place. `rows` is
+/// the height of the terminal that the events draw on.
 ///
 /// Each mark of an earlier filter moves as an event at its time does. A mark
 /// before the first such event keeps its time. A mark from the first to the
 /// last such event moves to the time of the marker. A later mark moves back
 /// by the time between them. The knots of the time map say the same: the time
 /// from the first to the last such event is a cut at the time of the marker.
-fn summarize(span: Span, head: usize, tail: usize) -> Span {
+fn summarize(span: Span, head: usize, tail: usize, rows: u16) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
         return span;
@@ -306,7 +532,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
             } else if line >= tail_start {
                 split.tail.push_str(piece);
             } else {
-                split.drops = true;
+                split.dropped.push_str(piece);
             }
             if piece.ends_with('\n') {
                 line = line.saturating_add(1);
@@ -315,13 +541,17 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
         pieces.push(Some(split));
     }
 
-    let drops = |split: &Option<Pieces>| split.as_ref().is_some_and(|p| p.drops);
+    let drops = |split: &Option<Pieces>| split.as_ref().is_some_and(|p| !p.dropped.is_empty());
     let (Some(first), Some(last)) = (
         pieces.iter().position(drops),
         pieces.iter().rposition(drops),
     ) else {
         return span;
     };
+    let mut kept = kept_changes(
+        pieces.iter().flatten().map(|piece| piece.dropped.as_str()),
+        rows,
+    );
     let start = span.events.get(first).map_or(0.0, |e| e.time);
     let end = span.events.get(last).map_or(start, |e| e.time);
     let shift = end - start;
@@ -341,7 +571,18 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
                 if !split.head.is_empty() {
                     events.push(output(start, split.head));
                 }
-                events.push(output(start, SUMMARY_MARKER.to_string()));
+                let marker = output(start, SUMMARY_MARKER.to_string());
+                match kept.take() {
+                    Some(Kept::BeforeMarker(text)) => {
+                        events.push(output(start, text));
+                        events.push(marker);
+                    }
+                    Some(Kept::AfterMarker(text)) => {
+                        events.push(marker);
+                        events.push(output(start, text));
+                    }
+                    None => events.push(marker),
+                }
             }
             if index == last && !split.tail.is_empty() {
                 events.push(output(start, split.tail));

@@ -197,7 +197,7 @@ pub(super) fn step_history(
 /// document is open. A click sends its step to `on_step`.
 #[component]
 pub(super) fn HistoryButtons(
-    loaded: ReadSignal<Option<Document>>,
+    loaded: Signal<Option<Document>>,
     on_step: EventHandler<HistoryStep>,
 ) -> Element {
     let (can_undo, can_redo) = loaded.read().as_ref().map_or((false, false), |open| {

@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use super::*;
 use crate::filters;
-use crate::types::{EditProject, Event, EventType, Recording, Seconds};
+use crate::types::{
+    Clip, ClipId, EditProject, Event, EventType, Recording, Seconds, TimelineTrack, TrackId,
+};
 
 fn ev(time: f64) -> Event {
     Event {
@@ -917,6 +919,542 @@ fn skip_and_accelerate_after_a_viewport_crop_still_render() {
         );
         assert!(result.is_ok(), "{result:?}");
     }
+}
+
+#[test]
+fn summary_keeps_the_last_scroll_region_that_the_dropped_lines_set() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[1;10rb\r\n"),
+        out(2.0, "c\x1b[1;"),
+        out(3.0, "20r\r\n"),
+        out(4.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 5.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b[1;20r"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+}
+
+#[test]
+fn summary_skips_a_scroll_region_that_the_terminal_ignores() {
+    // A DECSTBM whose top is not above its bottom has no effect, as in xterm
+    // and termstate. The summary keeps the last DECSTBM that the terminal
+    // applies, and the region after the span is that of the full render.
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[1;10rb\r\n"),
+        out(2.0, "c\x1b[5;5r\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    let short = run_summary(&input, &summary(0.0, 4.0, 1, 1));
+    assert_eq!(
+        short,
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b[1;10r"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+    let outputs = |events: &[(f64, EventType, String)]| -> Vec<String> {
+        events
+            .iter()
+            .filter(|(_, kind, _)| *kind == EventType::Output)
+            .map(|(_, _, data)| data.clone())
+            .collect()
+    };
+    let full = replayed(24, input.iter().map(|(_, _, data)| data.as_str()));
+    let summarized = outputs(&short);
+    let state = replayed(24, summarized.iter().map(String::as_str));
+    assert_eq!(full.scroll_region(), (0, 9));
+    assert_eq!(state.scroll_region(), full.scroll_region());
+}
+
+#[test]
+fn summary_skips_a_scroll_region_below_the_screen() {
+    // On 24 rows, a bottom beyond the screen reads as row 24, and a top of 30
+    // is not above it. A top of 3 is above it, thus it applies.
+    for (ignored, kept) in [("\x1b[30;40r", "\x1b[1;10r"), ("\x1b[24;r", "\x1b[1;10r")] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b[1;10rb\r\n"),
+            out(2.0, &format!("{ignored}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, kept),
+                out(2.0, "d\r\n"),
+            ],
+            "ignored {ignored:?}"
+        );
+    }
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[1;10rb\r\n"),
+        out(2.0, "\x1b[3;99rc\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b[3;99r"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+}
+
+#[test]
+fn summary_does_not_move_the_cursor_home_for_a_scroll_region_that_the_terminal_ignores() {
+    // The ignored DECSTBM comes after the valid one, which sits between DECSC
+    // and DECRC. It does not move the cursor home, thus the kept form stays
+    // wrapped and the tail starts below the marker.
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
+        out(2.0, "\x1b[5;5rc\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b7\x1b[1;10r\x1b8"),
+            out(2.0, "d\r\n"),
+        ]
+    );
+}
+
+#[test]
+fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines() {
+    // The first change restores the cursor. DECSTR does not move the cursor,
+    // thus the kept reset of a DECSTR sits between DECSC and DECRC. The
+    // tests of the clear screen hold the rows of RIS.
+    let reset = "\x1b[!p";
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
+        out(2.0, &format!("{reset}c\r\n")),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b7\x1b[r\x1b8"),
+            out(2.0, "d\r\n"),
+        ],
+        "reset {reset:?}"
+    );
+}
+
+#[test]
+fn summary_keeps_the_cursor_after_the_marker_when_the_dropped_lines_restore_it() {
+    // The progress bar of apt and dpkg saves the cursor, sets the scroll
+    // region, and restores the cursor, when it starts and when it stops. The
+    // last restore here comes in a later event than its change.
+    for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, &format!("{save}\x1b[1;23r{restore}b\r\n")),
+            out(2.0, &format!("{save}\x1b[0;24r")),
+            out(3.0, &format!("{restore}c\r\n")),
+            out(4.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 5.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, "\x1b7\x1b[0;24r\x1b8"),
+                out(2.0, "d\r\n"),
+            ],
+            "restore {restore:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_the_bare_scroll_region_when_the_dropped_lines_leave_the_cursor_at_home() {
+    // DECSTBM moves the cursor home, and the text after it goes on from
+    // there. A restore brings back a cursor that was saved at home, and DECSTR
+    // puts the saved cursor at home. The tests of the clear screen hold the
+    // rows of RIS.
+    for (last, kept) in [
+        ("\x1b[1;20r", "\x1b[1;20r"),
+        ("\x1b[1;20rx\x1b[!p", "\x1b[r"),
+        ("\x1b[1;20r\x1b7\x1b8", "\x1b[1;20r"),
+        ("\x1b[!p\x1b8", "\x1b[r"),
+    ] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+            out(2.0, &format!("{last}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, kept),
+                out(2.0, "d\r\n"),
+            ],
+            "last change {last:?}"
+        );
+    }
+}
+
+#[test]
+fn replayed_summary_of_an_apt_progress_bar_writes_the_tail_below_the_marker() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+        out(2.0, "\x1b7\x1b[0;24r\x1b8c\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    let short = run_summary(&input, &summary(0.0, 4.0, 1, 1));
+    let outputs = short
+        .iter()
+        .filter(|(_, kind, _)| *kind == EventType::Output)
+        .map(|(_, _, data)| data.as_str());
+    let state = replayed(24, outputs);
+    assert_eq!(text_rows(&state)[..3], ["a", "...", "d"]);
+    assert_eq!(state.get_cursor_position(), (0, 3));
+    assert_eq!(state.scroll_region(), (0, 23));
+}
+
+#[test]
+fn summary_keeps_no_scroll_region_for_other_sequences_that_end_in_r() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b[?7rb\r\n"),
+        out(2.0, "\x1b[2 rc\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![out(0.0, "a\r\n"), out(1.0, "...\r\n"), out(2.0, "d\r\n")]
+    );
+}
+
+/// A clip of `height` rows whose output events are `{prefix}{n}\r\n` at time
+/// n, for n from 0 to 9, placed at `offset` on the timeline.
+fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
+    let recording = Recording {
+        version: 2,
+        width: 80,
+        height,
+        timestamp: 0.0,
+        duration: 10.0,
+        command: String::new(),
+        title: String::new(),
+        env: BTreeMap::new(),
+        events: (0..10_u32)
+            .map(|n| Event {
+                time: f64::from(n),
+                event_type: EventType::Output,
+                data: format!("{prefix}{n}\r\n"),
+            })
+            .collect(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+    Clip {
+        id: ClipId(id),
+        source: Arc::new(recording),
+        in_point: Seconds::new(0.0).unwrap(),
+        out_point: Seconds::new(10.0).unwrap(),
+        timeline_offset: Seconds::new(offset).unwrap(),
+    }
+}
+
+/// A terminal of 80 columns and `rows` rows that replays `outputs`.
+fn replayed<'a>(
+    rows: usize,
+    outputs: impl IntoIterator<Item = &'a str>,
+) -> termstate::TerminalState {
+    let mut state = termstate::TerminalState::new(80, rows, termstate::TerminalTheme::auto());
+    for data in outputs {
+        state.process_output(data).unwrap();
+    }
+    state
+}
+
+/// The text of each row of `state`, with no trailing space.
+fn text_rows(state: &termstate::TerminalState) -> Vec<String> {
+    state
+        .get_grid()
+        .iter()
+        .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
+        .map(|row| row.trim_end().to_owned())
+        .collect()
+}
+
+/// A project of one track that plays `clips` in order.
+fn one_track_project(clips: Vec<Clip>) -> EditProject {
+    EditProject {
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: clips.iter().map(|clip| clip.id).collect(),
+        }],
+        clips,
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+/// The scroll region of a terminal that replays the output of `recording`.
+fn replayed_scroll_region(recording: &Recording) -> (usize, usize) {
+    let outputs = recording
+        .events
+        .iter()
+        .filter(|e| e.event_type == EventType::Output)
+        .map(|e| e.data.as_str());
+    replayed(40, outputs).scroll_region()
+}
+
+#[test]
+fn summary_over_a_hard_cut_keeps_the_scroll_region_of_the_next_clip() {
+    for (h1, h2) in [(24_u16, 40_u16), (40, 24)] {
+        let project = one_track_project(vec![
+            numbered_clip(1, "a", h1, 0.0),
+            numbered_clip(2, "b", h2, 10.0),
+        ]);
+        let full = filters::registry().render(&project).unwrap();
+        let mut summarized = project.clone();
+        summarized.filters.push(applied(
+            range(5.0, 15.0),
+            Mode::Summary { head: 1, tail: 1 },
+        ));
+        let short = filters::registry().render(&summarized).unwrap();
+
+        let expected = (0, usize::from(h2) - 1);
+        assert_eq!(replayed_scroll_region(&full), expected, "full, {h1}/{h2}");
+        assert_eq!(
+            replayed_scroll_region(&short),
+            expected,
+            "summary, {h1}/{h2}"
+        );
+    }
+}
+
+#[test]
+fn summary_over_a_hard_cut_writes_the_marker_and_the_tail_on_a_clear_screen() {
+    for (h1, h2) in [(24_u16, 40_u16), (40, 24)] {
+        let project = one_track_project(vec![
+            numbered_clip(1, "\x1b[31ma-long-line-of-clip-a-", h1, 0.0),
+            numbered_clip(2, "b", h2, 10.0),
+        ]);
+        let mut summarized = project;
+        summarized.filters.push(applied(
+            range(5.0, 15.0),
+            Mode::Summary { head: 1, tail: 1 },
+        ));
+        let short = filters::registry().render(&summarized).unwrap();
+        let outputs = short
+            .events
+            .iter()
+            .filter(|e| e.event_type == EventType::Output)
+            .map(|e| e.data.as_str());
+        let state = replayed(40, outputs);
+
+        let mut expected: Vec<String> = ["...", "b4", "b5", "b6", "b7", "b8", "b9"]
+            .iter()
+            .map(|row| (*row).to_owned())
+            .collect();
+        expected.resize(40, String::new());
+        assert_eq!(text_rows(&state), expected, "{h1}/{h2}");
+        for cell in state.get_grid().iter().flatten().filter(|c| c.ch != ' ') {
+            assert_eq!(
+                cell.fg_source,
+                termstate::ColorSource::Default,
+                "{h1}/{h2}: color of {:?}",
+                cell.ch
+            );
+        }
+    }
+}
+
+/// The text of the output events of `recording`, joined in order.
+fn output_stream(recording: &Recording) -> String {
+    recording
+        .events
+        .iter()
+        .filter(|e| e.event_type == EventType::Output)
+        .map(|e| e.data.as_str())
+        .collect()
+}
+
+#[test]
+fn summary_over_a_hard_cut_in_a_terminal_of_one_row_keeps_no_reset_and_no_clear() {
+    // Each clip has 1 row, thus the terminal has 1 row, and the terminal
+    // ignores the reset of the scroll region in the cut. The last event of
+    // "b" has no line feed, thus its text stays on the row.
+    let mut later = numbered_clip(2, "b", 1, 10.0);
+    if let Some(last) = Arc::make_mut(&mut later.source).events.last_mut() {
+        "b9".clone_into(&mut last.data);
+    }
+    let project = one_track_project(vec![numbered_clip(1, "\x1b[31ma", 1, 0.0), later]);
+    let mut summarized = project.clone();
+    summarized.filters.push(applied(
+        range(5.0, 20.0),
+        Mode::Summary { head: 1, tail: 1 },
+    ));
+    let full = filters::registry().render(&project).unwrap();
+    let short = filters::registry().render(&summarized).unwrap();
+
+    let full_stream = output_stream(&full);
+    assert!(full_stream.contains(RESET_ATTRIBUTES), "{full_stream:?}");
+    assert!(full_stream.contains(CLEAR_SCREEN), "{full_stream:?}");
+    // The summary drops the cut, and it keeps no reset of the colors and no
+    // clear.
+    let short_stream = output_stream(&short);
+    assert!(!short_stream.contains(RESET_ATTRIBUTES), "{short_stream:?}");
+    assert!(!short_stream.contains(CLEAR_SCREEN), "{short_stream:?}");
+    // Thus the tail shows in the color that the earlier clip left, but the
+    // full render shows it in the default color.
+    for (name, recording, color) in [
+        ("full", &full, termstate::ColorSource::Default),
+        ("summary", &short, termstate::ColorSource::Base(1)),
+    ] {
+        let state = replayed(1, recording.events.iter().map(|e| e.data.as_str()));
+        assert_eq!(text_rows(&state), vec!["b9".to_owned()], "{name}");
+        for cell in state.get_grid().iter().flatten().filter(|c| c.ch != ' ') {
+            assert_eq!(cell.fg_source, color, "{name}: color of {:?}", cell.ch);
+        }
+    }
+}
+
+#[test]
+fn summary_over_a_hard_cut_drops_the_mode_resets_of_the_cut() {
+    // The mode resets of the hard cut: leave the alternate screen, reset
+    // origin mode, select the ASCII set, and show the cursor.
+    const MODE_RESETS: [&str; 4] = ["\x1b[?1049l", "\x1b[?6l", "\x1b(B", "\x1b[?25h"];
+    // Clip "a" hides the cursor and selects the line-drawing set before the
+    // span of the summary.
+    let mut earlier = numbered_clip(1, "a", 24, 0.0);
+    if let Some(first) = Arc::make_mut(&mut earlier.source).events.first_mut() {
+        "\x1b[?25l\x1b(0a0\r\n".clone_into(&mut first.data);
+    }
+    let project = one_track_project(vec![earlier, numbered_clip(2, "b", 24, 10.0)]);
+    let mut summarized = project.clone();
+    summarized.filters.push(applied(
+        range(5.0, 15.0),
+        Mode::Summary { head: 1, tail: 1 },
+    ));
+    let full = filters::registry().render(&project).unwrap();
+    let short = filters::registry().render(&summarized).unwrap();
+
+    let full_stream = output_stream(&full);
+    for reset in MODE_RESETS {
+        assert!(full_stream.contains(reset), "full: {reset:?}");
+    }
+    // The summary clears the screen before the marker, but it drops the mode
+    // resets.
+    let short_stream = output_stream(&short);
+    assert!(short_stream.contains(CLEAR_SCREEN), "{short_stream:?}");
+    for reset in MODE_RESETS {
+        assert!(!short_stream.contains(reset), "summary: {reset:?}");
+    }
+    // Thus the tail keeps the hidden cursor and the line-drawing set of the
+    // earlier clip, but the full render resets both at the cut.
+    for (name, recording, reset) in [("full", &full, true), ("summary", &short, false)] {
+        let state = replayed(24, recording.events.iter().map(|e| e.data.as_str()));
+        assert_eq!(state.is_cursor_visible(), reset, "{name}: cursor");
+        assert_eq!(state.uses_line_drawing(), !reset, "{name}: line drawing");
+    }
+}
+
+#[test]
+fn summary_clears_the_screen_before_the_marker_when_the_dropped_lines_clear_it_and_leave_the_cursor_at_home(
+) {
+    for (last, kept) in [
+        // The clear after the move home, as in a hard cut.
+        ("\x1b[1;20r\x1b[2J", "\x1b[0m\x1b[1;20r\x1b[2J"),
+        // The clear before the move home.
+        ("\x1b[2J\x1b[1;20r", "\x1b[0m\x1b[1;20r\x1b[2J"),
+        // Another spelling of ED 2.
+        ("\x1b[1;20r\x1b[02;5J", "\x1b[0m\x1b[1;20r\x1b[2J"),
+        // RIS.
+        ("\x1bc", "\x1b[0m\x1b[r\x1b[2J"),
+        // RIS, then a restore of the cursor that RIS put at home.
+        ("\x1bc\x1b8", "\x1b[0m\x1b[r\x1b[2J"),
+    ] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+            out(2.0, &format!("{last}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, kept),
+                out(1.0, "...\r\n"),
+                out(2.0, "d\r\n"),
+            ],
+            "last change {last:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_the_old_order_when_the_dropped_lines_do_not_clear_the_whole_screen() {
+    for other in [
+        "\x1b[J", "\x1b[0J", "\x1b[1J", "\x1b[3J", "\x1b[?2J", "\x1b[2 J",
+    ] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+            out(2.0, &format!("\x1b[1;20r{other}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, "\x1b[1;20r"),
+                out(2.0, "d\r\n"),
+            ],
+            "other {other:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_no_clear_when_the_dropped_lines_leave_the_cursor_away_from_home() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+        out(2.0, "\x1b[2J\x1b7\x1b[1;20r\x1b8c\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b7\x1b[1;20r\x1b8"),
+            out(2.0, "d\r\n"),
+        ]
+    );
 }
 
 // The marks of an earlier filter.

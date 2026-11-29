@@ -611,6 +611,35 @@ h3 {
   height: 28px;
 }
 
+.size-warning {
+  color: #f9e2af;
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.clip-track-label {
+  display: block;
+  color: #a6adc8;
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid #313244;
+  font-size: 13px;
+}
+
+.clip-row-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .edit-row {
   display: flex;
   justify-content: space-between;

@@ -45,7 +45,7 @@ const TICK_CLASS: &str = "timeline-tick";
 /// The class of a tick of the ruler with a label.
 const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 /// The text before the number of a track.
-const TRACK_PREFIX: &str = "Track";
+pub(super) const TRACK_PREFIX: &str = "Track";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll.
@@ -54,7 +54,7 @@ const TRACK_PREFIX: &str = "Track";
 /// `-`, and `0` work on it. Cmd or Ctrl with the wheel zooms at the pointer,
 /// and a horizontal wheel scrolls (see `crate::timeline::wheel_action`).
 #[component]
-pub(super) fn TimelineView(loaded: ReadSignal<Option<Document>>, view: Signal<View>) -> Element {
+pub(super) fn TimelineView(loaded: Signal<Option<Document>>, view: Signal<View>) -> Element {
     let mut width = use_signal(|| START_WIDTH);
     // The left edge of the area in the coordinates of the window. A wheel
     // event gives the place of the pointer in the same coordinates.

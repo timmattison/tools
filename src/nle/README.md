@@ -24,10 +24,12 @@ the times before the filters change them. Each clip is a block with the title
 of its recording, and the lines in the block show how many events each part of
 the clip holds. The ruler above the tracks shows the time, and its labels
 adapt to the zoom. A dashed line marks the start of a clip whose terminal size
-differs from the size of the clip before it, with the new size as its label.
-A blue line marks the time of each chapter, with its label on the ruler. A
-yellow bar at the bottom of the tracks marks the time of each annotation, with
-the first line of its text that is not blank. The list shows the same label.
+differs from the size of the clip that plays before it, with the new size as
+its label. A clip that plays nothing gets no line: for example a clip with no
+length, or a clip that a clip on a later track cuts at its start. A blue line
+marks the time of each chapter, with its label on the ruler. A yellow bar at
+the bottom of the tracks marks the time of each annotation, with the first line
+of its text that is not blank. The list shows the same label.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
@@ -41,7 +43,42 @@ The playhead control above the tracks is in the time of the edited recording,
 after the filters. Thus a filter that changes the speed moves the playhead
 away from the time of the ruler.
 
-The speed panel under the metadata changes the speed of a region. Type the
+**Add Recording** in the menu bar puts one more recording into the open
+project, for example a second take, a step of a tutorial that you recorded
+alone, or an intro. The whole recording becomes one clip, after the end of the
+timeline, on the first track. **Open Recording** still starts a new project.
+One **Undo** removes an added recording.
+
+The edited recording plays the clips in the order of their start on the
+timeline:
+
+- Each clip after the first starts with a hard cut. The cut resets the colors
+  and the scroll region, clears the screen, and moves the cursor home, so no
+  output of one clip stays under the next clip. It also leaves the alternate
+  screen, resets origin mode, selects the ASCII character set, and shows the
+  cursor, so the next clip gets none of these modes of the earlier clip. The
+  cut resets no other mode, for example autowrap.
+- When two clips overlap, for example on two tracks, the later start wins. The
+  start of a clip ends each clip that still plays, and the rest of the earlier
+  clip does not play. A clip with no length plays nothing, and it ends no clip.
+- The edited recording has the largest width and the largest height of the
+  clips that play. A clip that plays nothing does not change the size. A
+  smaller clip draws at the top left, and a clip with fewer rows
+  scrolls in its own rows. A clip of 1 row scrolls in the whole terminal,
+  because a terminal cannot hold a scroll region of 1 row. A narrower clip
+  does not wrap at its own width. The timeline then shows a warning that names
+  the padded size.
+- A clip that starts after the beginning of its recording shows only the
+  changes after its start. Issue #840 repaints the screen of such a clip at a
+  cut, and adds a fade transition.
+
+The clip list under the metadata shows the clips of each track in their play
+order, with the title and the length of each one. **Move Earlier** and
+**Move Later** move a clip one place. The clips of the track then play back to
+back, from the start of the first clip of the track, and one **Undo** puts the
+order back. Issue #841 adds a drag on the timeline that reorders the clips.
+
+The speed panel under the clip list changes the speed of a region. Type the
 start and the end of the region in seconds and a speed, then click
 **Apply Speed**. A speed of 2 plays the region twice as fast, and 0.5 plays it
 at half speed. Each later event moves by the change in the length of the
@@ -65,10 +102,28 @@ buttons:
   (**First lines** and **Last lines**, 3 each at first), with a `...` line in
   place of the lines between them. The time of the dropped lines goes away. A
   summary also drops each terminal change that the dropped lines hold, for
-  example a color or a cursor movement. Thus it suits line-oriented output,
-  such as a build log, and not a full-screen application. A summary after a
-  screen filter, for example `viewport`, on the same part of the timeline
-  fails, because the screen filter writes no line feed. The banner gives the
+  example a color or a cursor movement. It keeps the last change of the scroll
+  region of the dropped lines. A scroll region change that the terminal
+  ignores, because its top is not above its bottom, is no change. So the
+  scroll region after the span is the same as in the full render and a clip
+  after a hard cut scrolls in its own rows.
+  That change moves the cursor home only when the dropped lines move the
+  cursor home and do not restore an earlier cursor after that, as in a hard
+  cut. Else, for example after the progress bar of apt, which saves and
+  restores the cursor, the cursor stays below the `...` line. When that change
+  moves the cursor home and the dropped lines clear the whole screen, as a hard
+  cut does, the summary also resets the colors and clears the screen before the
+  `...` line. Then the `...` line and the last lines start at the top of a
+  clear screen, as the next clip does in the full render. In a terminal of 1
+  row, a summary over a hard cut keeps no reset of the colors and no clear, so
+  the last lines show in the colors that the earlier clip left. A summary over
+  a hard cut also drops the mode resets of the cut. Thus the last lines keep
+  each mode that the earlier clip set before the `...` line, for example a
+  hidden cursor or the line-drawing set. A summary suits
+  line-oriented output, such as a build log, and not a full-screen
+  application. A summary after a screen filter, for example `viewport`, on the
+  same part of the timeline fails, because the screen filter writes no line
+  feed. The banner gives the
   reason. A speed change, an idle compression, a fast-forward, or a redaction
   between them moves that part with its events. A filter between them that removes or adds events
   in its region, for example backspace removal, or that answers its events in a
@@ -193,26 +248,25 @@ The editing engine of the crate has six parts:
   a new length, and the later events move by the change in the length. A span
   filter also gets the events before and after its region, whether a screen
   filter at an earlier step rewrote part of its region, and the size of the
-  terminal: the size of the clip that starts first, the size that
-  `FilterRegistry::run_on` gets, or 80 by 24 in `FilterRegistry::run`. A span
-  filter can also mark places on the timeline. It gets the marks inside its
-  region and answers the marks of its result, and `render_with_marks` gives
-  the marks with the recording. A span filter that changes time also answers
+  terminal: the largest width and the largest height of the clips that play,
+  the size that `FilterRegistry::run_on` gets, or 80 by 24 in
+  `FilterRegistry::run`. A span filter can also mark places on the timeline.
+  It gets the marks inside its region and answers the marks of its result,
+  and `render_with_marks` gives the marks with the recording. A span filter that changes time also answers
   the knots of its time map: each knot is a time of its region before the
   filter and the time that the filter moves it to. A cut filter
   (`register_cut`) gets the events of its region and the same events and size
-  as a span filter. It marks each
-  event to keep or to remove. The pipeline removes the marked events and their
-  time, and the later events move earlier by that time. The pipeline moves the
-  marks of the earlier filters inside the region as it moves a chapter. A
-  screen filter (`register_screen`) gets the same view as an in-place filter,
-  the size of the screen, and the events before its region, so that it can
-  replay the screen. It rewrites its region, moves nothing, and on the region
-  `All` it can change the size of the screen. A later span filter, cut filter,
-  or screen filter gets that size, and the rendered recording has the size
-  that the last screen filter gives. `FilterRegistry::run_on` and the render
-  give a screen filter its size. `FilterRegistry::run` has no size, so a
-  screen filter fails there.
+  as a span filter. It marks each event to keep or to remove. The pipeline
+  removes the marked events and their time, and the later events move earlier
+  by that time. The pipeline moves the marks of the earlier filters inside the
+  region as it moves a chapter. A screen filter (`register_screen`) gets the
+  same view as an in-place filter, the size of the screen, and the events
+  before its region, so that it can replay the screen. It rewrites its region,
+  moves nothing, and on the region `All` it can change the size of the screen.
+  A later span filter, cut filter, or screen filter gets that size, and the
+  rendered recording has the size that the last screen filter gives.
+  `FilterRegistry::run_on` and the render give a screen filter its size.
+  `FilterRegistry::run` has no size, so a screen filter fails there.
   `filters::registry()` holds the filters that ship. The cursor filter and the
   color scheme filter are in-place filters, the backspace removal filter is a
   cut filter, the keystroke HUD and the viewport filter are screen filters,
@@ -272,10 +326,12 @@ The editing engine of the crate has six parts:
   The two in-place filters read the escape sequences with one reader, and one
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
   event where it ends.
-- **Render**: the registry flattens a project into one `beta` recording. The
-  chapter markers go into the `chapters` list of the recording, and the
-  annotations go into its `annotations` list. `render_with_marks` also gives
-  the marks of the filters and the time map (`TimeMap`, issue #819).
+- **Render**: the registry flattens a project into one `beta` recording. It
+  splices the clips by the rules above: the play order, the hard cut, the
+  later start that wins, and the padded size. The chapter markers go into the
+  `chapters` list of the recording, and the annotations go into its
+  `annotations` list. `render_with_marks` also gives the marks of the
+  filters and the time map (`TimeMap`, issue #819).
 - **Time map** (`TimeMap`): it turns a time of the project timeline, before
   the filters, into a time of the rendered recording, after them
   (`project_to_rendered`), and back (`rendered_to_project`). Thus the
@@ -729,9 +785,9 @@ you select is a symbolic link, the export writes the file that the link points
 to, and keeps the link. That file must have the same ending as the link, so a
 link `out.mp4` to `real.gif` is refused.
 
-Open Recording and Export are disabled while a dialog, a load, or an export
-runs. Thus a new recording cannot open during an export, and an export cannot
-start during an open.
+Open Recording, Add Recording and Export are disabled while a dialog, a load,
+or an export runs. Thus a recording cannot open or go onto the timeline during
+an export, and an export cannot start during an open or an add.
 
 For a web page or a video, the editor writes the rendered recording to a
 temporary file and runs `beta export` on it. The editor deletes the temporary
