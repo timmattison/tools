@@ -2052,3 +2052,21 @@ fn a_trim_that_the_engine_refuses_shows_why_and_changes_nothing() {
     let prefix = format!("{TRIM_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
 }
+
+/// The selection from `start` to `end` seconds.
+fn region(start: f64, end: f64) -> Selection {
+    Selection::between(seconds(start), seconds(end))
+}
+
+#[test]
+fn a_drag_on_the_tracks_selects_the_region_and_leaves_the_playhead() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    assert_eq!(page.selection(), None);
+    page.drag_to(300.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+    assert_time(page.project_time(), 5.0);
+}
