@@ -1963,6 +1963,39 @@ fn split_clip_cuts_each_clip_under_the_time_and_one_undo_puts_them_back() {
 }
 
 #[test]
+fn split_clip_keeps_the_clips_of_the_track_in_the_order_of_their_starts() {
+    let source = long_source();
+    // Clip 1 plays from 0 s to 30 s, and clip 2 plays from 5 s to 25 s on the
+    // same track. Overlap is legal, so a cut at 10 s cuts both clips.
+    let project = EditProject {
+        clips: vec![
+            clip(1, &source, 0.0, 30.0, 0.0),
+            clip(2, &source, 0.0, 20.0, 5.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+    let mut editor = Editor::new(project, registry()).unwrap();
+
+    editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
+
+    // Clip 3 is the later piece of clip 1, and clip 4 is the later piece of
+    // clip 2. Both start at 10 s, after the start of clip 2 at 5 s.
+    let project = editor.project();
+    assert_eq!(range_and_start(project, 3), (10.0, 30.0, 10.0));
+    assert_eq!(range_and_start(project, 4), (5.0, 20.0, 10.0));
+    assert_eq!(
+        clip_ids_of(project, 1),
+        vec![ClipId(1), ClipId(2), ClipId(3), ClipId(4)]
+    );
+}
+
+#[test]
 fn split_clip_with_no_clip_under_the_time_fails_and_changes_nothing() {
     let source = long_source();
     let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 10.0, 5.0)]);
