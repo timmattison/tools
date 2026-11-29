@@ -7,7 +7,9 @@
 //! the scroll, so a new recording opens with the whole project in the window.
 //! The playhead shows at its project time, and a press or a drag on the view
 //! seeks the time under the pointer through the time map of the render. A drag
-//! of the block of a clip moves the clip, with one edit at the release. The
+//! of the block of a clip moves the clip, with one edit at the release. A drag
+//! with Alt held (Option on macOS) reorders the clips of the track instead: an
+//! insertion mark shows the new place, and the release gives one edit. The
 //! layout math and the rules of the drag are in `crate::timeline`, and this
 //! module only draws them and turns the events of the webview into changes of
 //! the view, of the transport, and of the project.
@@ -68,6 +70,8 @@ const VIEW_ID: &str = "nle-timeline-view";
 const CLIP_CLASS: &str = "timeline-clip";
 /// The class of the block of a clip during its drag.
 const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
+/// The class of the insertion mark of a reorder drag.
+const INSERTION_CLASS: &str = "timeline-insertion-mark";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll, and `transport` holds the playhead and the rate of playback.
@@ -93,7 +97,13 @@ const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 /// `crate::timeline::DRAG_THRESHOLD` pixels of move, and a shorter press is a
 /// click that moves nothing (see `crate::timeline::ClipDrag`). During the
 /// drag, only the style of the block changes, and the release gives one
-/// `Edit::MoveClip` to the engine. Escape, a cancel of the pointer, and a move
+/// `Edit::MoveClip` to the engine. A press with Alt held (Option on macOS)
+/// starts a reorder drag instead, and a change of Alt during the drag changes
+/// nothing. Past the middle of a neighbor clip on its own track, an insertion
+/// mark shows the new place of the clip, and the release gives one
+/// `Edit::ReorderClip`. On another track, and at the old place, the release
+/// applies nothing. During a drag of either kind, only the style of the block
+/// and the insertion mark change. Escape, a cancel of the pointer, and a move
 /// with no held button stop the drag with no edit. Add Track gives one
 /// `Edit::AddTrack` to the engine.
 #[component]
@@ -457,13 +467,21 @@ pub(super) fn TimelineView(
                                             return;
                                         }
                                         let pointer = pointer_at(event.client_coordinates());
+                                        // Alt, or Option on macOS, picks the
+                                        // kind of the drag for its whole
+                                        // length.
+                                        let kind = if event.modifiers().contains(Modifiers::ALT) {
+                                            DragKind::Reorder
+                                        } else {
+                                            DragKind::Move
+                                        };
                                         let press = loaded.peek().as_ref().and_then(|open| {
                                             ClipDrag::press(
                                                 open.editor.project(),
                                                 block.id,
                                                 pointer,
                                                 current_frame(),
-                                                DragKind::Move,
+                                                kind,
                                             )
                                         });
                                         if press.is_some() {
@@ -485,6 +503,9 @@ pub(super) fn TimelineView(
                                         }
                                     }
                                 }
+                            }
+                            if let Some(left) = row.insertion {
+                                div { class: INSERTION_CLASS, style: "left: {left}px;" }
                             }
                         }
                     }
@@ -645,6 +666,9 @@ struct TrackRow {
     label: String,
     /// The blocks of the clips of the track.
     clips: Vec<ClipBlock>,
+    /// The left of the insertion mark of a reorder drag on this track, in the
+    /// coordinates of the content of the track, or `None` for no mark.
+    insertion: Option<f64>,
 }
 
 /// A clip as the view draws it.
@@ -674,7 +698,8 @@ struct ClipBlock {
 
 /// The rows of the tracks of `project` in `frame`. `events` holds the events
 /// of each clip of the project, in the order of its clips. The block of the
-/// clip of `drag` moves to the place of the drag.
+/// clip of `drag` moves to the place of the drag, and the track of its
+/// insertion gets the place of the mark.
 fn track_rows(
     project: &EditProject,
     events: &[ClipEvents],
@@ -682,11 +707,14 @@ fn track_rows(
     drag: Option<ClipDrag>,
 ) -> Vec<TrackRow> {
     let clips = &project.clips;
+    let insertion = drag.and_then(|drag| drag.insertion());
+    let pixels_per_second = frame.pixels_per_second();
     project
         .timeline
         .iter()
+        .enumerate()
         .zip(1_u32..)
-        .map(|(track, number)| TrackRow {
+        .map(|((index, track), number)| TrackRow {
             key: track.id.0,
             label: format!("{TRACK_PREFIX} {number}"),
             clips: track
@@ -695,6 +723,9 @@ fn track_rows(
                 .filter_map(|id| clips.iter().zip(events).find(|(clip, _)| clip.id == *id))
                 .map(|(clip, events)| ClipBlock::of(clip, events.clone(), frame, drag))
                 .collect(),
+            insertion: insertion
+                .filter(|place| place.track == index)
+                .map(|place| place.time * pixels_per_second),
         })
         .collect()
 }
