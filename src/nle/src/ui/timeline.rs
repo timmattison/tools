@@ -34,7 +34,7 @@ use crate::types::{ChapterMarker, Clip, EditProject, Seconds};
 
 /// The width of the view in pixels until the first resize event gives the
 /// real width. The window opens a little wider than this width.
-const START_WIDTH: f64 = 1200.0;
+pub(super) const START_WIDTH: f64 = 1200.0;
 /// The height of the event density of a clip, in the units of its path. The
 /// style sheet sets the height on the screen, and the path scales to it.
 const DENSITY_HEIGHT: f64 = 32.0;
