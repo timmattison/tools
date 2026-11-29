@@ -5,7 +5,7 @@
 I started this repo forever ago (2014!) to hold some tools I needed at the time. I converted the tools from ~~Golang~~
 to Rust for fun, and that conversion is now complete: no Go is left in this repository.
 
-> **In a hurry?** See [TLDR.md](./TLDR.md) for a one-line description of every tool.
+> **In a hurry?** See [The tools](#the-tools) for a one-line description of every tool.
 
 ## Shared Libraries
 
