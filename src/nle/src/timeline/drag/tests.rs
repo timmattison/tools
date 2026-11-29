@@ -362,6 +362,20 @@ fn the_nearest_target_wins() {
 }
 
 #[test]
+fn a_nearer_end_edge_wins_over_a_start_edge() {
+    // The end of the clip is at 29.8 s, 4 px from clip 2, and its start is
+    // 6 px from the playhead.
+    assert_close(snapped(&four_clips(), 24.8, 24.5), 25.0);
+}
+
+#[test]
+fn a_nearer_start_edge_wins_over_an_end_edge() {
+    // The start of the clip is 2 px from the playhead, and its end is at
+    // 29.8 s, 4 px from clip 2.
+    assert_close(snapped(&four_clips(), 24.8, 24.9), 24.9);
+}
+
+#[test]
 fn a_clip_does_not_snap_to_its_own_edges() {
     // The clip was at 15 s, 4 px away.
     assert_close(snapped(&four_clips(), 15.2, 0.0), 15.2);
