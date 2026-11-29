@@ -216,11 +216,22 @@ impl Page {
 
     /// Sends a press of the key with the text `text`, with `modifiers`.
     fn key(&mut self, text: &str, modifiers: Modifiers) -> dioxus::prelude::Event<dyn Any> {
+        self.press_key(Key::Character(text.into()), modifiers, false)
+    }
+
+    /// Sends a press of `key` with `modifiers`. A press with `repeat` is one
+    /// that the system repeats while the key is held down.
+    fn press_key(
+        &mut self,
+        key: Key,
+        modifiers: Modifiers,
+        repeat: bool,
+    ) -> dioxus::prelude::Event<dyn Any> {
         let data = SerializedKeyboardData::new(
-            Key::Character(text.into()),
+            key,
             Code::Unidentified,
             Location::Standard,
-            false,
+            repeat,
             modifiers,
             false,
         );
@@ -1057,4 +1068,147 @@ fn a_press_on_the_label_of_a_chapter_seeks_the_chapter() {
     page.press_at(label, 260.0);
 
     assert_time(page.project_time(), 12.0);
+}
+
+/// The time of one frame of the preview, in seconds.
+fn frame_time() -> f64 {
+    1.0 / f64::from(crate::preview::playback::FRAMES_PER_SECOND)
+}
+
+/// Asserts that a press of the key took its default action away.
+fn assert_prevented(event: &dioxus::prelude::Event<dyn Any>) {
+    assert!(!event.default_action_enabled(), "the key kept its default action");
+}
+
+#[test]
+fn space_plays_and_pauses() {
+    let mut page = Page::open(Vec::new());
+
+    assert_prevented(&page.key(" ", Modifiers::empty()));
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert_prevented(&page.key(" ", Modifiers::empty()));
+    assert_eq!(page.rate(), Rate::PAUSED);
+}
+
+#[test]
+fn space_at_the_end_plays_from_the_start() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(60.0);
+
+    page.key(" ", Modifiers::empty());
+
+    assert_time(page.rendered_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+}
+
+#[test]
+fn l_plays_forward_and_a_second_l_plays_faster() {
+    let mut page = Page::open(Vec::new());
+
+    assert_prevented(&page.key("l", Modifiers::empty()));
+    assert_eq!(page.rate(), Rate::FORWARD);
+    page.key("l", Modifiers::empty());
+
+    assert_eq!(page.rate(), Rate::FORWARD.forward());
+}
+
+#[test]
+fn j_plays_back_and_a_second_j_plays_back_faster() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(30.0);
+
+    assert_prevented(&page.key("j", Modifiers::empty()));
+    assert_eq!(page.rate(), Rate::REVERSE);
+    page.key("j", Modifiers::empty());
+
+    assert_eq!(page.rate(), Rate::REVERSE.reverse());
+    assert_time(page.rendered_time(), 30.0);
+}
+
+#[test]
+fn k_pauses() {
+    let mut page = Page::open(Vec::new());
+    page.key("l", Modifiers::empty());
+
+    assert_prevented(&page.key("k", Modifiers::empty()));
+
+    assert_eq!(page.rate(), Rate::PAUSED);
+}
+
+#[test]
+fn a_held_l_does_not_play_faster_at_each_repeat() {
+    let mut page = Page::open(Vec::new());
+    page.key("l", Modifiers::empty());
+
+    let repeat = page.press_key(Key::Character("l".into()), Modifiers::empty(), true);
+
+    assert_prevented(&repeat);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    // A held space does not pause and play in turn either.
+    page.press_key(Key::Character(" ".into()), Modifiers::empty(), true);
+    assert_eq!(page.rate(), Rate::FORWARD);
+}
+
+#[test]
+fn the_arrows_pause_and_step_one_frame() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(1.0);
+    page.set_rate(Rate::FORWARD);
+
+    assert_prevented(&page.press_key(Key::ArrowRight, Modifiers::empty(), false));
+    assert_eq!(page.rate(), Rate::PAUSED);
+    assert_time(page.rendered_time(), 1.0 + frame_time());
+    page.press_key(Key::ArrowLeft, Modifiers::empty(), false);
+    assert_time(page.rendered_time(), 1.0);
+    // A held arrow steps at each repeat.
+    page.press_key(Key::ArrowLeft, Modifiers::empty(), true);
+    assert_time(page.rendered_time(), 1.0 - frame_time());
+}
+
+#[test]
+fn a_and_e_go_to_the_start_and_the_end_of_the_render() {
+    let mut page = Page::open(vec![twice_as_fast()]);
+    page.seek_rendered(20.0);
+
+    assert_prevented(&page.key("e", Modifiers::empty()));
+    // The speed of 2 makes the render of 60 s last 55 s.
+    assert_time(page.rendered_time(), 55.0);
+    assert_time(page.project_time(), 60.0);
+    assert_prevented(&page.key("a", Modifiers::empty()));
+    assert_time(page.rendered_time(), 0.0);
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_jump_in_a_zoomed_view_moves_the_window_to_the_playhead() {
+    let mut page = Page::open(Vec::new());
+    for _ in 0..10 {
+        page.key("+", Modifiers::empty());
+    }
+    assert!(!page.html().contains("timeline-playhead\" style=\"transform: translateX(1"));
+
+    page.key("e", Modifiers::empty());
+
+    // The window ends at the end of the project, so the playhead is at its
+    // right edge.
+    let html = page.html();
+    assert!(html.contains(&playhead_tag(START_WIDTH)), "{html}");
+}
+
+#[test]
+fn the_play_keys_with_command_do_nothing() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+    for modifier in [Modifiers::META, Modifiers::CONTROL, Modifiers::ALT] {
+        for text in [" ", "j", "k", "l", "a", "e"] {
+            let event = page.key(text, modifier);
+            assert!(event.default_action_enabled(), "{text} with {modifier:?}");
+        }
+        for key in [Key::ArrowLeft, Key::ArrowRight] {
+            page.press_key(key, modifier, false);
+        }
+    }
+
+    assert_eq!(page.rate(), Rate::PAUSED);
+    assert_time(page.rendered_time(), 10.0);
 }

@@ -161,6 +161,36 @@ impl Transport {
         self.playhead.set(Playhead::at_project(project, map, end));
     }
 
+    /// The key `l`: plays forward at the normal speed from a pause or from
+    /// playback back, and two times faster during forward playback. A
+    /// playback that starts at the end starts at the start, as Play does.
+    pub(super) fn shuttle_forward(self, rendered: &RenderedState) {
+        let _ = rendered;
+    }
+
+    /// The key `j`: plays back at the normal speed from a pause or from
+    /// forward playback, and two times faster during playback back.
+    pub(super) fn shuttle_back(self) {}
+
+    /// The arrow keys: pauses, and moves the playhead one frame of the
+    /// preview later when `forward` is true, else one frame earlier, held
+    /// from zero to the end of `rendered`.
+    pub(super) fn step(self, forward: bool, rendered: &RenderedState) {
+        let _ = (forward, rendered);
+    }
+
+    /// The key `a`: puts the playhead at the start of `rendered`. The rate
+    /// stays.
+    pub(super) fn to_start(self, rendered: &RenderedState) {
+        let _ = rendered;
+    }
+
+    /// The key `e`: puts the playhead at the end of `rendered`. The rate
+    /// stays, so forward playback stops there.
+    pub(super) fn to_end(self, rendered: &RenderedState) {
+        let _ = rendered;
+    }
+
     /// Puts the playhead at `at`, a time of `rendered`.
     pub(super) fn seek_rendered(mut self, at: Seconds, rendered: &RenderedState) {
         let (map, _) = map_and_end(rendered);

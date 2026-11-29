@@ -736,6 +736,37 @@ impl Window {
         !event.default_action_enabled()
     }
 
+    /// Sends a key down of `key` to the element with no modifier, as if the
+    /// user pressed the key while the element had the focus, and renders. The
+    /// answer is true when a handler prevented the default action of the key.
+    fn press_named(&mut self, id: ElementId, key: Key) -> bool {
+        let data = SerializedKeyboardData::new(
+            key,
+            Code::Unidentified,
+            Location::Standard,
+            false,
+            Modifiers::empty(),
+            false,
+        );
+        let data = Rc::new(PlatformEventData::new(Box::new(data)));
+        let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
+        self.dom
+            .runtime()
+            .handle_event("keydown", event.clone(), id);
+        self.render();
+        !event.default_action_enabled()
+    }
+
+    /// The area of the ruler and the tracks of the timeline: the one element
+    /// with a wheel listener.
+    fn timeline_view(&self) -> ElementId {
+        let wheels = &self.listeners["wheel"];
+        let [view] = wheels[..] else {
+            panic!("the page has the wheel listeners {wheels:?}")
+        };
+        view
+    }
+
     /// The change listeners that the open render created beside the kind
     /// select of the export bar, in creation order: the five menus of the
     /// color scheme panel, then the theme menu of the preview toolbar. The
@@ -5346,5 +5377,40 @@ fn the_tooltip_of_each_button_names_its_keys() {
             page.contains(&format!("title=\"{tooltip}\"")),
             "{tooltip} missing in {page}"
         );
+    }
+}
+
+/// The keys of playback that a test presses: each key that types a text, and
+/// each arrow key.
+fn play_keys() -> Vec<Key> {
+    [" ", "j", "k", "l", "a", "e"]
+        .into_iter()
+        .map(|text| Key::Character(text.to_owned()))
+        .chain([Key::ArrowLeft, Key::ArrowRight])
+        .collect()
+}
+
+#[tokio::test]
+async fn the_play_keys_work_when_the_timeline_has_the_focus() {
+    let mut window = open_recording().await;
+    let view = window.timeline_view();
+
+    assert!(window.press_named(view, Key::Character(" ".to_owned())));
+    assert_eq!(window.play_label(), "Pause");
+    assert!(window.press_named(view, Key::Character("k".to_owned())));
+    assert_eq!(window.play_label(), "Play");
+    assert!(window.press_named(view, Key::Character("e".to_owned())));
+    assert_eq!(window.readout(), "1m 5.3s / 1m 5.3s");
+}
+
+#[tokio::test]
+async fn the_play_keys_do_nothing_while_a_text_field_has_the_focus() {
+    let mut window = open_recording().await;
+    for field in window.text_fields() {
+        for key in play_keys() {
+            assert!(!window.press_named(field, key.clone()), "{key:?} in {field:?}");
+            assert_eq!(window.play_label(), "Play", "{key:?} in {field:?}");
+            assert_eq!(window.readout(), READOUT_AT_ZERO, "{key:?} in {field:?}");
+        }
     }
 }
