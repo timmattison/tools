@@ -852,6 +852,80 @@ fn a_drop_one_millisecond_from_the_press_gives_an_edit() {
     assert!(matches!(edit, Ok(Some(Edit::TrimClip { .. }))), "{edit:?}");
 }
 
+/// Two tracks. Track 1 holds clip 1, 10 s long at 20 s. Track 2 holds clip 2
+/// from 15.0003 s to 20.0003 s, and clip 3 from 30.0003 s to 35.0003 s. Thus
+/// each edge of clip 1 has a snap target 0.3 ms to its right.
+fn targets_near_the_press() -> EditProject {
+    arranged(vec![
+        vec![clip(1, 20.0, 10.0)],
+        vec![clip(2, 15.0003, 5.0), clip(3, 30.0003, 5.0)],
+    ])
+}
+
+/// Whether `time` is within `TOLERANCE` of `expected`.
+fn is_close(time: Seconds, expected: f64) -> bool {
+    (time.get() - expected).abs() <= TOLERANCE
+}
+
+#[test]
+fn a_drop_that_snaps_to_a_target_near_the_press_gives_an_edit() {
+    let project = targets_near_the_press();
+
+    let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
+    let back = moved(drag, &project, 450.0, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(
+        matches!(
+            edit,
+            Ok(Some(Edit::MoveClip { id: ClipId(1), track: TrackId(1), timeline_offset }))
+                if is_close(timeline_offset, 20.0003)
+        ),
+        "body: {edit:?}"
+    );
+
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let away = moved(drag, &project, 700.0, PRESS_Y);
+    let back = moved(away, &project, drag.press.x, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(
+        matches!(
+            edit,
+            Ok(Some(Edit::TrimClip { id: ClipId(1), in_point, out_point }))
+                if is_close(in_point, 0.0) && is_close(out_point, 10.0003)
+        ),
+        "end: {edit:?}"
+    );
+
+    let drag = press_at_edge(&project, Grip::Start, frame());
+    let away = moved(drag, &project, 500.0, PRESS_Y);
+    let back = moved(away, &project, drag.press.x, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(
+        matches!(
+            edit,
+            Ok(Some(Edit::TrimClipStart { id: ClipId(1), in_point, timeline_offset }))
+                if is_close(in_point, 0.0003) && is_close(timeline_offset, 20.0003)
+        ),
+        "start: {edit:?}"
+    );
+}
+
+#[test]
+fn a_trim_to_the_end_of_the_source_near_the_out_point_gives_an_edit() {
+    // The source is 60 s long, and the out point is 0.3 ms before its end.
+    let project = placed(0.0, 59.9997, 0.0);
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let away = moved(drag, &project, 5000.0, PRESS_Y);
+    assert_eq!(
+        away.drop_edit(&project).expect("an edit"),
+        Some(Edit::TrimClip {
+            id: ClipId(1),
+            in_point: seconds(0.0),
+            out_point: seconds(60.0),
+        })
+    );
+}
+
 #[test]
 fn a_drop_of_a_trim_is_one_undo() {
     let project = cut_clip();
