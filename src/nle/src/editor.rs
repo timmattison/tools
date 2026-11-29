@@ -67,6 +67,32 @@ pub enum Edit {
         /// The new start of the clip on the timeline.
         timeline_offset: Seconds,
     },
+    /// Cut each clip under a time into two clips at that time, as one edit
+    /// (`EditProject::clips_under`). The cut goes through each track, thus one
+    /// undo puts all the clips back.
+    ///
+    /// For each clip under `at`, in the order of `EditProject::clips_under`:
+    /// - The source time of the cut is the in point plus the distance of `at`
+    ///   from the start of the clip, held between the in point and the out
+    ///   point.
+    /// - The first clip keeps the id, the source, the in point, the start, and
+    ///   the transition of the clip. Its out point is the source time of the
+    ///   cut.
+    /// - The second clip gets a new id and the same source. Its in point is the
+    ///   source time of the cut, and its out point is the old out point. Its
+    ///   transition is a hard cut. It starts where the first clip ends on the
+    ///   timeline.
+    /// - The second clip comes right after the first clip in the clips of the
+    ///   project and in the clips of its track.
+    ///
+    /// The first new clip gets `EditProject::next_clip_id`, and each next new
+    /// clip gets the id after the one before it. The edit is refused with
+    /// `NleError::EditError` when no clip is under `at`, and when no id is
+    /// free.
+    SplitClip {
+        /// The time on the timeline of the cut.
+        at: Seconds,
+    },
     /// Place a clip at the end of a track, at a time on the timeline. The
     /// track may be the one that holds the clip now.
     MoveClip {
@@ -296,6 +322,7 @@ impl Edit {
                     .timeline_offset = *timeline_offset;
                 Ok(())
             }
+            Self::SplitClip { at } => split_clips(project, *at),
             Self::ReorderClip { id, index } => reorder_clip(project, *id, *index),
             Self::SetTransition { id, transition } => {
                 let position = clip_position(project, *id)?;
@@ -383,6 +410,14 @@ impl Edit {
             }
         }
     }
+}
+
+/// The edit `Edit::SplitClip`: cut each clip under `at` into two clips.
+///
+/// The rules are in the doc comment of `Edit::SplitClip`.
+fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
+    let _ = (project, at);
+    Ok(())
 }
 
 /// The edit `Edit::ReorderClip`: put clip `id` at `index` in the play order

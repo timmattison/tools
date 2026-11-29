@@ -1761,3 +1761,139 @@ fn set_transition_to_a_fade_of_no_duration_fails_as_an_invalid_project() {
 
     assert_eq!(editor.project(), &before);
 }
+
+// Tests of `Edit::SplitClip`.
+
+/// A recording of 60 s, with the events of the fixture.
+fn long_source() -> Arc<Recording> {
+    let mut recording = Recording::test_fixture();
+    recording.duration = 60.0;
+    Arc::new(recording)
+}
+
+/// An editor with the given clips, each on its own track. The id of the track
+/// is the id of the clip.
+fn editor_with_clips(clips: Vec<Clip>) -> Editor {
+    let timeline = clips
+        .iter()
+        .map(|clip| TimelineTrack {
+            id: TrackId(clip.id.0),
+            clips: vec![clip.id],
+        })
+        .collect();
+    let project = EditProject {
+        clips,
+        timeline,
+        filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+    Editor::new(project, registry()).unwrap()
+}
+
+fn range_and_start(project: &EditProject, id: u64) -> (f64, f64, f64) {
+    let clip = project.clips.iter().find(|c| c.id == ClipId(id)).unwrap();
+    (
+        clip.in_point.get(),
+        clip.out_point.get(),
+        clip.timeline_offset.get(),
+    )
+}
+
+#[test]
+fn split_clip_cuts_a_clip_into_two_at_the_time() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 60.0, 0.0)]);
+
+    editor.apply(Edit::SplitClip { at: secs(20.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(
+        project.clips.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![ClipId(1), ClipId(2)]
+    );
+    assert_eq!(range_and_start(project, 1), (0.0, 20.0, 0.0));
+    assert_eq!(range_and_start(project, 2), (20.0, 60.0, 20.0));
+    assert_eq!(clip_ids_of(project, 1), vec![ClipId(1), ClipId(2)]);
+    assert!(Arc::ptr_eq(&project.clips[0].source, &project.clips[1].source));
+}
+
+#[test]
+fn split_clip_gives_the_second_clip_a_hard_cut_and_keeps_the_fade_of_the_first() {
+    let source = long_source();
+    let mut first = clip(1, &source, 0.0, 60.0, 0.0);
+    let fade = Transition::Fade(Fade {
+        duration: secs(2.0),
+        ..Fade::default()
+    });
+    first.transition = fade;
+    let mut editor = editor_with_clips(vec![first]);
+
+    editor.apply(Edit::SplitClip { at: secs(20.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(project.clips[0].transition, fade);
+    assert_eq!(project.clips[1].transition, Transition::Cut);
+}
+
+#[test]
+fn split_clip_maps_the_time_through_the_in_point_and_the_start_of_the_clip() {
+    let source = long_source();
+    // The clip shows 10 s to 40 s of the source, from 5 s on the timeline.
+    let mut editor = editor_with_clips(vec![clip(1, &source, 10.0, 40.0, 5.0)]);
+
+    editor.apply(Edit::SplitClip { at: secs(12.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(range_and_start(project, 1), (10.0, 17.0, 5.0));
+    assert_eq!(range_and_start(project, 2), (17.0, 40.0, 12.0));
+}
+
+#[test]
+fn split_clip_cuts_each_clip_under_the_time_and_one_undo_puts_them_back() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![
+        clip(1, &source, 0.0, 30.0, 0.0),
+        clip(2, &source, 10.0, 30.0, 5.0),
+    ]);
+    let before = editor.project().clone();
+
+    editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(project.clips.len(), 4);
+    // The new ids follow the order of the timeline: track 1, then track 2.
+    assert_eq!(clip_ids_of(project, 1), vec![ClipId(1), ClipId(3)]);
+    assert_eq!(clip_ids_of(project, 2), vec![ClipId(2), ClipId(4)]);
+    assert_eq!(range_and_start(project, 3), (10.0, 30.0, 10.0));
+    assert_eq!(range_and_start(project, 4), (15.0, 30.0, 10.0));
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn split_clip_with_no_clip_under_the_time_fails_and_changes_nothing() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 10.0, 5.0)]);
+    let before = editor.project().clone();
+
+    // A gap before the clip, each edge of the clip, and a time after its end.
+    for at in [2.0, 5.0, 15.0, 99.0] {
+        assert_edit_error(editor.apply(Edit::SplitClip { at: secs(at) }));
+    }
+
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn split_clip_refuses_when_no_clip_id_is_free() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(u64::MAX, &source, 0.0, 10.0, 0.0)]);
+    let before = editor.project().clone();
+
+    assert_edit_error(editor.apply(Edit::SplitClip { at: secs(5.0) }));
+
+    assert_eq!(editor.project(), &before);
+}
