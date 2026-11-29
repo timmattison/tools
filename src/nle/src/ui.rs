@@ -55,7 +55,7 @@ mod preview;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
-use preview::{end_of, use_rendered, use_transport, PreviewPane, RenderedState, Transport};
+use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod timeline;
 use timeline::TimelineView;
 
@@ -242,9 +242,6 @@ const SIZE_WARNING_PREFIX: &str =
     "The clips have different terminal sizes. The render pads each clip to";
 /// The end of the warning for clips of different terminal sizes.
 const SIZE_WARNING_SUFFIX: &str = "at the top left.";
-
-/// The accessible label of the playhead control.
-const PLAYHEAD_LABEL: &str = "Playhead";
 
 /// The id of the root element of the app. The script of `key_forwarder` sends
 /// to it each key press that lands outside the app.
@@ -595,15 +592,15 @@ fn pick_and_load(
 }
 
 /// The timeline of the open recording: its heading and summary, a warning
-/// when the clips have different terminal sizes, the playhead control, the
-/// view of the tracks, and the strip of the marks of the filters. `view`
-/// holds the zoom and the scroll of the view.
+/// when the clips have different terminal sizes, the view of the tracks with
+/// the playhead, and the strip of the marks of the filters. `view` holds the
+/// zoom and the scroll of the view, and `transport` holds the playhead and the
+/// rate of playback.
 ///
-/// The playhead control and the strip of the marks are in the time of the
-/// render, after the filters. The view of the tracks shows project time,
-/// before the filters. The render gives the map between the two times
-/// (`Rendered::time_map`, issue #819), and a playhead on the view waits for
-/// issue #820.
+/// The view of the tracks shows project time, before the filters. The strip
+/// of the marks is in the time of the render, after the filters. The playhead
+/// moves through the time map of the render (`Rendered::time_map`) between the
+/// two times.
 #[component]
 fn Timeline(
     loaded: Signal<Option<Document>>,
@@ -612,13 +609,6 @@ fn Timeline(
     view: Signal<View>,
 ) -> Element {
     let document = loaded.read();
-    let end = end_of(&rendered.read());
-    let at = {
-        // A read that subscribes, so each move of the playhead renders the
-        // control.
-        let _ = transport.playhead.read();
-        transport.rendered_at(&rendered.read())
-    };
     rsx! {
         div { class: "timeline",
             if let Some(open) = document.as_ref() {
@@ -631,20 +621,6 @@ fn Timeline(
                         "{SIZE_WARNING_PREFIX} {size.width}x{size.height}, {SIZE_WARNING_SUFFIX}"
                     }
                 }
-                input {
-                    class: "playhead",
-                    r#type: "range",
-                    aria_label: PLAYHEAD_LABEL,
-                    min: "0",
-                    max: "{end.get()}",
-                    step: "any",
-                    value: "{at.get()}",
-                    oninput: move |event| {
-                        if let Some(at) = playhead_from(&event.value(), end) {
-                            transport.seek_rendered(at, &rendered.peek());
-                        }
-                    },
-                }
                 TimelineView { loaded, view, rendered, transport }
                 {mark_strip(open)}
             } else {
@@ -652,14 +628,6 @@ fn Timeline(
             }
         }
     }
-}
-
-/// The playhead that the text of the control states, held at or below `end`.
-/// The answer is `None` for text that is not a valid time.
-fn playhead_from(text: &str, end: Seconds) -> Option<Seconds> {
-    let value: f64 = text.trim().parse().ok()?;
-    let at = Seconds::new(value).ok()?;
-    Some(if at > end { end } else { at })
 }
 
 /// The event count and the duration of the project of the document.

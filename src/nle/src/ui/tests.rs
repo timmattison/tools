@@ -839,11 +839,9 @@ impl Window {
     /// panel, then the time, the label, and the search fields of the chapter
     /// panel, then the Start, Duration, Text, Position, Background, Text color,
     /// Font scale, Corner radius, and Transition fields of the annotation
-    /// panel, and its Fade time, Row, and Column fields, then the playhead
-    /// control of the timeline. The properties panel mounts before the
-    /// timeline, so the playhead is the last one. An export bar that shows no
-    /// video settings has no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 45] {
+    /// panel, and its Fade time, Row, and Column fields. An export bar that
+    /// shows no video settings has no `input` listener.
+    fn open_inputs(&self) -> [ElementId; 44] {
         self.listeners
             .get("input")
             .cloned()
@@ -927,12 +925,6 @@ impl Window {
         let [_, _, _, _, background, foreground, ..]: [ElementId; 12] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [background, foreground]
-    }
-
-    /// The playhead control of the timeline.
-    fn playhead_control(&self) -> ElementId {
-        let [.., playhead] = self.open_inputs();
-        playhead
     }
 
     /// The Compress Idle Time button. `open_recording` noted it.

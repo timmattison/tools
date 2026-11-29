@@ -85,15 +85,6 @@ pub(super) fn use_rendered(
     use_memo(move || render_of(&loaded.read(), theme()))
 }
 
-/// The end of the timeline of the render: its duration, or zero for no
-/// recording or a failed render.
-pub(super) fn end_of(rendered: &RenderedState) -> Seconds {
-    match rendered {
-        Some(Ok(rendered)) => rendered.end(),
-        _ => Seconds::ZERO,
-    }
-}
-
 /// The time map of the render and its end. A missing or a failed render has
 /// a map with no knot and an end of zero.
 fn map_and_end(rendered: &RenderedState) -> (Arc<TimeMap>, Seconds) {
