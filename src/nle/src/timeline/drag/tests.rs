@@ -26,6 +26,15 @@ fn frame() -> Frame {
     View::default().frame(Extent::new(60.0, 1200.0))
 }
 
+/// The window of a project of 60 seconds in 6,000 pixels: 100 pixels for each
+/// second, from time zero. A distance in pixels is thus a different time than
+/// in `frame`.
+fn zoomed_frame() -> Frame {
+    let zoomed = View::default().frame(Extent::new(60.0, 6000.0));
+    assert_close(zoomed.pixels_per_second(), 100.0);
+    zoomed
+}
+
 /// A time in seconds.
 fn seconds(value: f64) -> Seconds {
     Seconds::new(value).expect("a valid time")
@@ -194,6 +203,32 @@ fn the_block_of_the_clip_moves_by_the_change_of_its_place() {
 }
 
 #[test]
+fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_window() {
+    let project = one_clip();
+    let zoomed = zoomed_frame();
+    // The press is at 22.5 s, which is 2.5 s into the clip.
+    let drag = ClipDrag::press(
+        &project,
+        ClipId(1),
+        Point {
+            x: zoomed.x_of(22.5),
+            y: PRESS_Y,
+        },
+        zoomed,
+    )
+    .expect("a press on a clip of a track");
+    let pointer = Point {
+        x: zoomed.x_of(32.5),
+        y: PRESS_Y + TRACK_HEIGHT,
+    };
+    let drag = drag.follow(pointer, zoomed, &project, 0.0);
+    let (right, down) = drag.offset(zoomed.pixels_per_second()).expect("an offset");
+    // 10 s later at 100 px each second, and one track down.
+    assert_close(right, 1000.0);
+    assert_close(down, TRACK_HEIGHT);
+}
+
+#[test]
 fn a_drop_gives_one_move_of_the_clip_to_its_new_place() {
     let project = one_clip();
     let drag = moved(
@@ -259,13 +294,21 @@ fn four_clips() -> EditProject {
 /// The start of clip 3 of `project` after a drag that puts its start at
 /// `start` seconds before the snap, with the playhead at `playhead` seconds.
 fn snapped(project: &EditProject, start: f64, playhead: f64) -> f64 {
+    snapped_in(project, start, playhead, frame())
+}
+
+/// The start of clip 3 of `project` after a drag in the window of `frame`
+/// that puts its start at `start` seconds before the snap, with the playhead
+/// at `playhead` seconds.
+fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) -> f64 {
     // The press is at the start of the clip, so the start follows the pointer.
-    let drag = press(project, 3, 300.0, PRESS_Y);
-    let pointer = Point {
-        x: start * 20.0,
+    let at = |time: f64| Point {
+        x: frame.x_of(time),
         y: PRESS_Y,
     };
-    placement(drag.follow(pointer, frame(), project, playhead)).start
+    let drag =
+        ClipDrag::press(project, ClipId(3), at(15.0), frame).expect("a press on a clip of a track");
+    placement(drag.follow(at(start), frame, project, playhead)).start
 }
 
 #[test]
@@ -301,6 +344,15 @@ fn an_edge_snaps_within_the_snap_distance_and_not_past_it() {
     // 9.8 px and 10.2 px from the end of clip 1, at 20 px each second.
     assert_close(snapped(&project, 10.49, 0.0), 10.0);
     assert_close(snapped(&project, 10.51, 0.0), 10.51);
+}
+
+#[test]
+fn the_snap_distance_is_in_pixels_at_the_zoom_of_the_window() {
+    let project = four_clips();
+    let zoomed = zoomed_frame();
+    // 9 px and 11 px from the end of clip 1, at 100 px each second.
+    assert_close(snapped_in(&project, 10.09, 0.0, zoomed), 10.0);
+    assert_close(snapped_in(&project, 10.11, 0.0, zoomed), 10.11);
 }
 
 #[test]
