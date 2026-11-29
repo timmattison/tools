@@ -983,28 +983,32 @@ An outer allowance is written `#[expect(lint, reason = "...")]`. `clippy::allow_
 
 ## Tool Indexes
 
-Every binary this workspace builds **must** appear in both `README.md` and
-`TLDR.md`.
+Every binary this workspace builds **must** have exactly one line in the index
+of `README.md`, and the crate that builds it **must** have a
+`src/<crate>/README.md`.
 
 ### Why
 
 The long entry of a tool — what the tool is for, how to run it, how to install
-it — is in `src/<tool>/README.md`. `README.md` gives each tool one line, with a
-link to that file. `TLDR.md` carries one line per tool, alphabetized, for a
-reader who only needs to know which tool to reach for. A tool that is missing
-from either index is a tool nobody finds.
+it — is in `src/<crate>/README.md`. `README.md` gives each tool one line, with a
+link to that file. Tim decided on 2026-11-27 that this index is the only
+one-line summary of each tool. Each summary thus lives in one place, and no
+second list drifts away from it.
 
-Nothing enforced this before. The omission is spelled as an *absence*, which is
-why it spread: a crate that nobody remembers to document is born undocumented,
-and no build step ever said so. One binary, `seescc`, had drifted out of an
-index by the time the guard was written: it carried a `README.md` entry and no
-`TLDR.md` row.
+The README split (issues #831 to #838) put each tool into this shape. Nothing
+kept the shape, because each way to break it is spelled as an *absence*, and
+nothing fails. Three faults spread in this way:
+
+- A new tool gets a long entry in `README.md` again, or a `## <tool>` section.
+- A new tool gets no README of its own.
+- An entry stays after its tool leaves the workspace, as `tsm` and
+  `claude-usage` did.
 
 ### Usage
 
-A new tool gets three things:
+A new tool gets two things:
 
-1. **`src/<tool>/README.md`** holds the long entry. Start it with a `# `
+1. **`src/<crate>/README.md`** holds the long entry. Start it with a `# `
    heading whose first word is the name of the binary, for example
    `# krt (Knights of the Round Trip)`.
 2. **One line in the index of `README.md`.** The index is the bulleted list
@@ -1016,46 +1020,62 @@ A new tool gets three things:
    - [krt](src/krt/README.md) — Records the network path to a destination, hop by hop.
    ```
 
-3. **A row in `TLDR.md`**, until issue #838 (part 8 of the README split) merges
-   `TLDR.md` into `README.md`. `TLDR.md` is one table, alphabetized. Add a row
-   whose **first cell** is the tool name:
+### The Rule
 
-   ```markdown
-   | `krt` | Knights of the Round Trip — records the network path to a destination. |
-   ```
+`repo_guards::tool_index` fails `cargo test` unless each of these is true:
 
-The README split (issues #831 to #838) moves the old long entries out of
-`README.md` one range of tools at a time. Until a part moves an entry, it stays
-below the heading `### Not moved yet`, in one of the two old forms: a
-**top-level list item** whose first word is the tool name, or a **level-2
-section heading** whose first word is the tool name (`## zth (zero the
-hero)`). The guard accepts both old forms during the split. Do not use them for
-a new tool.
+1. Each binary that cargo builds has exactly one entry in the list under
+   `## The tools`.
+2. The entry starts with a link. The text of the link is the name of the
+   binary. The target is `src/<crate>/README.md` of the crate that builds the
+   binary, and that file exists.
+3. The entry is one line: a top-level list item that holds one paragraph on
+   one source line, with no nested list and no second block. The line has at
+   most 200 characters, which `tool_index::MAX_ENTRY_CHARS` holds.
+4. No entry names a binary that cargo does not build.
+5. The section `## The tools` holds only the list: no heading, no paragraph, no
+   second list. No other level-2 heading of `README.md` starts with the name of
+   a tool.
+
+A `README.md` with no `## The tools` section, or one that is not UTF-8, is a
+refusal, not a clean report. The section `## Shared Libraries` is not under
+the rule, because a library is not a binary.
 
 ### The Trap: A Mention Is Not An Entry
 
-Both indexes are full of mentions. The row of `sirn` names `portplz`, and the
-row of `prgz` names `prcp`. So the guard **parses** the Markdown rather than
-searching it for the tool name — it reads the first cell of a table body row,
-and the first word of a top-level item or a level-2 heading. A text search
-would pass on a tool whose own entry is gone, and a search that reports clean
-for the wrong reason is indistinguishable from a guard doing real work.
+The index is full of mentions. The line of `sirn` names `portplz`, and the line
+of `prgz` names `prcp`. So the guard **parses** the Markdown rather than
+searching it for the tool name — it reads the link at the start of each
+top-level item. A text search would pass on a tool whose own entry is gone, and
+a search that reports clean for the wrong reason is indistinguishable from a
+guard doing real work.
 
-A nested list item is not an entry either. The `- To install: …` line under a
-tool's own entry would otherwise document a tool named `To`.
+A nested list item is not an entry, and an item of a second list in the
+section is not an entry either. Rule 3 reads the source range of each item
+from the parser, not only its events. Thus a lazy continuation line and a hard
+line break fail the same check as a nested list.
 
-The text of a link counts as the first word of an item, thus
-`- [krt](src/krt/README.md) — …` is the entry of `krt`. A level-3 heading does
-not end the tools section, thus a top-level item below `### Not moved yet` is
-still an entry.
+### The Pre-Commit Hook
+
+The index is Markdown, thus a commit that changes only `README.md` runs no
+Rust gate. The index block of `.husky/pre-commit` therefore runs
+`cargo test -p repo-guards --test tool_index_coverage` for each staged change
+of `README.md` or of a `src/<crate>/README.md`: an edit, a deletion, or a
+rename. The guard refuses an entry whose README is gone, so a commit that only
+deletes that file must run the guard too.
 
 ### Guards Enforcing This
 
 - `repo_guards::tool_index` (`src/repo-guards/src/tool_index.rs`) — every binary
-  cargo builds has an entry in `README.md` and a row in `TLDR.md`. Its companion
-  test asks `cargo metadata` whether the guard's set of binaries is the set
-  cargo actually builds, so a binary the guard never learned to discover shows
-  up as a set difference instead of a clean report
+  cargo builds has one line in `README.md` that obeys the rule above.
+  `src/repo-guards/tests/tool_index_coverage.rs` holds one mutation fixture for
+  each refused form. Its companion test asks `cargo metadata` whether the
+  guard's set of binaries is the set cargo actually builds, so a binary the
+  guard never learned to discover shows up as a set difference instead of a
+  clean report
+- `src/repo-guards/tests/pre_commit_hook.rs` — an edit, a deletion, and a
+  rename of `README.md` or of a crate README each run the index block of the
+  hook
 
 ## 1Password Access
 
@@ -1450,10 +1470,10 @@ does the work of CI a second time, and it slows each other step on the machine.
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `README.md`, `TLDR.md`, `clippy.toml`,
-     `.gitignore`, `rust-toolchain.toml`, `.husky/pre-commit`, the scripts that
-     the hook starts, `test.sh`, and each file in a `specs` or `plans`
-     directory. Thus a change to Rust code also needs the tests of
+     compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
+     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.husky/pre-commit`,
+     the scripts that the hook starts, `test.sh`, and each file in a `specs` or
+     `plans` directory. Thus a change to Rust code also needs the tests of
      `repo-guards`.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
