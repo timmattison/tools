@@ -6,8 +6,8 @@
 //!
 //! The list also sets the transition of each cut. A clip that starts with a
 //! cut has the transition controls in its row: a clip that plays and is not
-//! the first clip of its track. A change applies `Edit::SetTransition`, so it
-//! is one undo step.
+//! the first clip that plays in the project. A change applies
+//! `Edit::SetTransition`, so it is one undo step.
 
 use dioxus::prelude::*;
 
@@ -78,7 +78,8 @@ struct ClipRow {
     /// The place of a Move Later, or `None` for the last clip.
     later: Option<usize>,
     /// The transition at the cut that starts the clip, or `None` when the
-    /// clip does not start with a cut: it does not play, or it is first.
+    /// clip does not start with a cut: it does not play, or it is the first
+    /// clip that plays in the project.
     transition: Option<Transition>,
 }
 
@@ -318,7 +319,12 @@ fn track_clips(document: &Option<Document>) -> Vec<TrackClips> {
         return Vec::new();
     };
     let project = open.editor.project();
-    let played: Vec<ClipId> = played_clips(project).iter().map(|clip| clip.id).collect();
+    // The clips that start with a cut: each clip that plays after the first.
+    let cut: Vec<ClipId> = played_clips(project)
+        .iter()
+        .skip(1)
+        .map(|clip| clip.id)
+        .collect();
     project
         .timeline
         .iter()
@@ -342,8 +348,7 @@ fn track_clips(document: &Option<Document>) -> Vec<TrackClips> {
                         text: format!("{}. {title}, {}", index + 1, format_duration(length)),
                         earlier: index.checked_sub(1),
                         later: (index < last).then_some(index + 1),
-                        transition: (index > 0 && played.contains(&clip.id))
-                            .then_some(clip.transition),
+                        transition: cut.contains(&clip.id).then_some(clip.transition),
                     }
                 })
                 .collect();
