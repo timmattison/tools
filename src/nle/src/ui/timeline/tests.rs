@@ -2330,3 +2330,21 @@ fn the_page_shows_the_band_of_the_selection_until_x_clears_it() {
     page.key("x", Modifiers::empty());
     assert!(!page.html().contains("timeline-selection"));
 }
+
+#[test]
+fn a_selection_drag_and_the_keys_of_the_selection_render_no_tile_again() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    let before = TILE_RENDERS.with(std::cell::Cell::get);
+    assert!(before > 0, "the tiles rendered");
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.drag_to(500.0);
+    page.release_at(500.0);
+    page.key("i", Modifiers::empty());
+    page.key("o", Modifiers::empty());
+    page.key("x", Modifiers::empty());
+
+    assert_eq!(TILE_RENDERS.with(std::cell::Cell::get), before);
+}
