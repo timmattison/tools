@@ -1042,24 +1042,23 @@ fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines
     // The first change restores the cursor. DECSTR does not move the cursor,
     // thus the kept reset of a DECSTR sits between DECSC and DECRC. The
     // tests of the clear screen hold the rows of RIS.
-    for (reset, kept) in [("\x1b[!p", "\x1b7\x1b[r\x1b8")] {
-        let input = [
+    let reset = "\x1b[!p";
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
+        out(2.0, &format!("{reset}c\r\n")),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
             out(0.0, "a\r\n"),
-            out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
-            out(2.0, &format!("{reset}c\r\n")),
-            out(3.0, "d\r\n"),
-        ];
-        assert_eq!(
-            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
-            vec![
-                out(0.0, "a\r\n"),
-                out(1.0, "...\r\n"),
-                out(1.0, kept),
-                out(2.0, "d\r\n"),
-            ],
-            "reset {reset:?}"
-        );
-    }
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b7\x1b[r\x1b8"),
+            out(2.0, "d\r\n"),
+        ],
+        "reset {reset:?}"
+    );
 }
 
 #[test]

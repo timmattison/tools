@@ -106,7 +106,11 @@ buttons:
   That change moves the cursor home only when the dropped lines move the
   cursor home and do not restore an earlier cursor after that, as in a hard
   cut. Else, for example after the progress bar of apt, which saves and
-  restores the cursor, the cursor stays below the `...` line. A summary suits
+  restores the cursor, the cursor stays below the `...` line. When that change
+  moves the cursor home and the dropped lines clear the whole screen, as a hard
+  cut does, the summary also resets the colors and clears the screen before the
+  `...` line. Then the `...` line and the last lines start at the top of a
+  clear screen, as the next clip does in the full render. A summary suits
   line-oriented output, such as a build log, and not a full-screen
   application. A summary after a screen filter, for example `viewport`, on the
   same part of the timeline fails, because the screen filter writes no line
