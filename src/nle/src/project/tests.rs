@@ -843,3 +843,30 @@ fn a_file_with_no_transition_key_loads_each_clip_with_a_cut() {
 
     assert!(loaded.clips.iter().all(|clip| clip.transition.is_cut()));
 }
+
+#[test]
+fn validate_refuses_a_fade_of_no_duration() {
+    let mut project = two_clip_project();
+    project.clips[1].transition = Transition::Fade(Fade {
+        duration: Seconds::ZERO,
+        ..a_fade()
+    });
+
+    match project.validate() {
+        Err(NleError::InvalidProject(message)) => {
+            assert_eq!(message, "clip 2 has a fade of no duration");
+        }
+        other => panic!("a fade of 0 s gave {other:?}"),
+    }
+}
+
+#[test]
+fn validate_accepts_a_fade_longer_than_its_clip() {
+    let mut project = two_clip_project();
+    project.clips[0].transition = Transition::Fade(Fade {
+        duration: Seconds::new(60.0).unwrap(),
+        ..a_fade()
+    });
+
+    project.validate().unwrap();
+}
