@@ -259,3 +259,6 @@ fn cut_text(rows: Option<u16>) -> String {
 fn scroll_region(rows: u16) -> String {
     format!("\x1b[1;{rows}r")
 }
+
+#[cfg(test)]
+mod tests;
