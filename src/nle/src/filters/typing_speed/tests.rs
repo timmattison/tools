@@ -542,8 +542,7 @@ fn the_time_map_moves_a_time_before_inside_and_after_the_region() {
         key(1.8, "d"),
         out(6.0, "done"),
     ];
-    // Each event has its own data, so the data finds it after the render.
-    let source: Vec<(String, f64)> = events.iter().map(|e| (e.data.clone(), e.time)).collect();
+    let source = source_times(&events);
 
     let rendered = rendered(events, 7.0, vec![applied(range(1.0, 5.0), typing(4.0))]);
     let map = &rendered.time_map;
@@ -564,16 +563,52 @@ fn the_time_map_moves_a_time_before_inside_and_after_the_region() {
         (3.0, 2.95),
         (6.0, 5.95),
     ]);
-    // Each event goes where the map puts its time.
+    assert_each_event_goes_where_the_map_puts_it(&rendered, &source);
+    // A time inside the stretch that the slower `b` inserts gives back `b`.
+    map.assert_to_project(&[(1.2, 1.1), (1.25, 1.1), (1.375, 1.4), (5.95, 6.0)]);
+}
+
+#[test]
+fn an_output_at_the_time_of_a_slower_key_plays_with_that_key() {
+    // `b` was typed faster than the rate, so it moves from 1.1 s to 1.25 s,
+    // and the map jumps at 1.1 s. The output `x` is at the time of `b` and
+    // comes before it in the list. It plays with `b`, after the jump, and
+    // keeps its place before `b`.
+    let events = vec![
+        key(1.0, "a"),
+        out(1.1, "x"),
+        key(1.1, "b"),
+        out(2.0, "done"),
+    ];
+    let source = source_times(&events);
+
+    let rendered = rendered(events, 3.0, vec![applied(FilterRegion::All, typing(4.0))]);
+
+    let got = &rendered.recording.events;
+    assert_eq!(data(got), vec!["a", "x", "b", "done"]);
+    assert_eq!(times(got.get(..3).unwrap()), vec![1.0, 1.25, 1.25]);
+    assert_each_event_goes_where_the_map_puts_it(&rendered, &source);
+}
+
+/// The data and the time of each event of `events`. Each event of a test of
+/// the map has its own data, so the data finds the event after the render.
+fn source_times(events: &[Event]) -> Vec<(String, f64)> {
+    events.iter().map(|e| (e.data.clone(), e.time)).collect()
+}
+
+/// Assert that each event of `source` is in `rendered` at the time that the
+/// time map of the render gives its time in `source`.
+fn assert_each_event_goes_where_the_map_puts_it(
+    rendered: &crate::pipeline::Rendered,
+    source: &[(String, f64)],
+) {
     for (data, time) in source {
         let event = rendered
             .recording
             .events
             .iter()
-            .find(|e| e.data == data)
+            .find(|e| &e.data == data)
             .unwrap();
-        map.assert_to_rendered(&[(time, event.time)]);
+        rendered.time_map.assert_to_rendered(&[(*time, event.time)]);
     }
-    // A time inside the stretch that the slower `b` inserts gives back `b`.
-    map.assert_to_project(&[(1.2, 1.1), (1.25, 1.1), (1.375, 1.4), (5.95, 6.0)]);
 }
