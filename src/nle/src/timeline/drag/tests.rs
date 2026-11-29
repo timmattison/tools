@@ -387,3 +387,181 @@ fn a_clip_does_not_snap_to_its_own_edges() {
     // The clip was at 15 s, 4 px away.
     assert_close(snapped(&four_clips(), 15.2, 0.0), 15.2);
 }
+
+/// Two tracks. The first holds three clips one after the other: clip 1 from
+/// 0 s to 10 s, clip 2 from 10 s to 14 s (its middle is at 12 s), and clip 3
+/// from 14 s to 30 s (its middle is at 22 s). The second is empty.
+fn three_in_a_row() -> EditProject {
+    arranged(vec![
+        vec![clip(1, 0.0, 10.0), clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+        Vec::new(),
+    ])
+}
+
+/// The press at `time` seconds on the clip `id` of `project`, for a drag that
+/// reorders.
+fn reorder_press(project: &EditProject, id: u64, time: f64) -> ClipDrag {
+    ClipDrag::press(
+        project,
+        ClipId(id),
+        Point {
+            x: frame().x_of(time),
+            y: PRESS_Y,
+        },
+        frame(),
+        DragKind::Reorder,
+    )
+    .expect("a press on a clip of a track")
+}
+
+/// `drag` after a move of the pointer to `time` seconds, at the height of the
+/// press.
+fn moved_to(drag: ClipDrag, project: &EditProject, time: f64) -> ClipDrag {
+    moved(drag, project, frame().x_of(time), PRESS_Y)
+}
+
+#[test]
+fn a_reorder_drag_past_the_middle_of_the_next_clip_puts_the_clip_after_it() {
+    let project = three_in_a_row();
+    // The press is 5 s into clip 1, so the end of the clip is 5 s right of
+    // the pointer, and 12.5 s is past the middle of clip 2.
+    let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 7.5);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 1));
+    assert_close(place.time, 14.0);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 1
+        })
+    );
+}
+
+#[test]
+fn a_reorder_drag_past_the_last_clip_marks_the_end_of_the_last_clip() {
+    let project = three_in_a_row();
+    // The end of the clip is at 22.5 s, past the middle of clip 3.
+    let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 17.5);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 2));
+    assert_close(place.time, 30.0);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 2
+        })
+    );
+}
+
+#[test]
+fn a_reorder_drag_past_the_middle_of_the_clip_before_puts_the_clip_before_it() {
+    let project = three_in_a_row();
+    // The press is 6 s into clip 3. The start of the clip is at 11.9 s, before
+    // the middle of clip 2 and after the middle of clip 1.
+    let drag = moved_to(reorder_press(&project, 3, 20.0), &project, 17.9);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 1));
+    assert_close(place.time, 10.0);
+    // The start of the clip is at 4.9 s, before the middle of clip 1.
+    let drag = moved_to(drag, &project, 10.9);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 0));
+    assert_close(place.time, 0.0);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(3),
+            index: 0
+        })
+    );
+}
+
+#[test]
+fn a_reorder_drag_counts_the_play_order_of_the_track() {
+    let mut project = three_in_a_row();
+    // The list of the track is not the play order. The play order is by start.
+    if let Some(track) = project.timeline.first_mut() {
+        track.clips = vec![ClipId(3), ClipId(1), ClipId(2)];
+    }
+    let drag = moved_to(reorder_press(&project, 3, 20.0), &project, 17.9);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!(place.index, 1);
+    assert_close(place.time, 10.0);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(3),
+            index: 1
+        })
+    );
+}
+
+#[test]
+fn a_reorder_drag_short_of_the_middle_gives_no_insertion_and_no_edit() {
+    let project = three_in_a_row();
+    // The end of the clip is at 11.5 s, before the middle of clip 2.
+    let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 6.5);
+    assert!(drag.placement().is_some(), "the drag started");
+    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
+}
+
+#[test]
+fn a_reorder_drag_onto_another_track_gives_no_insertion_and_no_edit() {
+    let project = three_in_a_row();
+    let drag = moved(
+        reorder_press(&project, 1, 5.0),
+        &project,
+        frame().x_of(7.5),
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    assert_eq!(placement(drag).track, 1);
+    let (_, down) = drag.offset(20.0).expect("an offset");
+    assert_close(down, TRACK_HEIGHT);
+    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
+}
+
+#[test]
+fn a_reorder_drag_shorter_than_the_threshold_is_a_click() {
+    let project = three_in_a_row();
+    let press = reorder_press(&project, 1, 5.0);
+    let drag = moved(press, &project, frame().x_of(5.0) + 3.0, PRESS_Y);
+    assert_eq!(drag.placement(), None);
+    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
+}
+
+#[test]
+fn a_reorder_drag_does_not_snap() {
+    let project = four_clips();
+    let drag = ClipDrag::press(
+        &project,
+        ClipId(3),
+        Point {
+            x: frame().x_of(15.0),
+            y: PRESS_Y,
+        },
+        frame(),
+        DragKind::Reorder,
+    )
+    .expect("a press on a clip of a track");
+    // A move drag snaps this start to 10 s, the end of clip 1.
+    let drag = moved_to(drag, &project, 10.3);
+    assert_close(placement(drag).start, 10.3);
+}
+
+#[test]
+fn a_move_drag_gives_no_insertion() {
+    let project = three_in_a_row();
+    let press = press(&project, 1, frame().x_of(5.0), PRESS_Y);
+    let drag = moved_to(press, &project, 7.5);
+    assert_eq!(drag.kind(), DragKind::Move);
+    assert_eq!(drag.insertion(), None);
+    assert!(matches!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::MoveClip { .. })
+    ));
+}
