@@ -1039,10 +1039,10 @@ fn summary_does_not_move_the_cursor_home_for_a_scroll_region_that_the_terminal_i
 
 #[test]
 fn summary_keeps_a_whole_screen_scroll_region_after_a_reset_in_the_dropped_lines() {
-    // The first change restores the cursor. RIS moves the cursor home.
-    // DECSTR does not move the cursor, thus the kept reset of a DECSTR sits
-    // between DECSC and DECRC.
-    for (reset, kept) in [("\x1bc", "\x1b[r"), ("\x1b[!p", "\x1b7\x1b[r\x1b8")] {
+    // The first change restores the cursor. DECSTR does not move the cursor,
+    // thus the kept reset of a DECSTR sits between DECSC and DECRC. The
+    // tests of the clear screen hold the rows of RIS.
+    for (reset, kept) in [("\x1b[!p", "\x1b7\x1b[r\x1b8")] {
         let input = [
             out(0.0, "a\r\n"),
             out(1.0, "\x1b7\x1b[1;10r\x1b8b\r\n"),
@@ -1090,15 +1090,15 @@ fn summary_keeps_the_cursor_after_the_marker_when_the_dropped_lines_restore_it()
 
 #[test]
 fn summary_keeps_the_bare_scroll_region_when_the_dropped_lines_leave_the_cursor_at_home() {
-    // DECSTBM and RIS move the cursor home, and the text after them goes on
-    // from there. A restore brings back a cursor that was saved at home, and
-    // DECSTR and RIS put the saved cursor at home.
+    // DECSTBM moves the cursor home, and the text after it goes on from
+    // there. A restore brings back a cursor that was saved at home, and DECSTR
+    // puts the saved cursor at home. The tests of the clear screen hold the
+    // rows of RIS.
     for (last, kept) in [
         ("\x1b[1;20r", "\x1b[1;20r"),
         ("\x1b[1;20rx\x1b[!p", "\x1b[r"),
         ("\x1b[1;20r\x1b7\x1b8", "\x1b[1;20r"),
         ("\x1b[!p\x1b8", "\x1b[r"),
-        ("\x1bc\x1b8", "\x1b[r"),
     ] {
         let input = [
             out(0.0, "a\r\n"),
@@ -1133,14 +1133,7 @@ fn replayed_summary_of_an_apt_progress_bar_writes_the_tail_below_the_marker() {
         .filter(|(_, kind, _)| *kind == EventType::Output)
         .map(|(_, _, data)| data.as_str());
     let state = replayed(24, outputs);
-    let rows: Vec<String> = state
-        .get_grid()
-        .iter()
-        .take(3)
-        .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
-        .map(|row| row.trim_end().to_owned())
-        .collect();
-    assert_eq!(rows, ["a", "...", "d"]);
+    assert_eq!(text_rows(&state)[..3], ["a", "...", "d"]);
     assert_eq!(state.get_cursor_position(), (0, 3));
     assert_eq!(state.scroll_region(), (0, 23));
 }
@@ -1202,6 +1195,30 @@ fn replayed<'a>(
     state
 }
 
+/// The text of each row of `state`, with no trailing space.
+fn text_rows(state: &termstate::TerminalState) -> Vec<String> {
+    state
+        .get_grid()
+        .iter()
+        .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
+        .map(|row| row.trim_end().to_owned())
+        .collect()
+}
+
+/// A project of one track that plays `clips` in order.
+fn one_track_project(clips: Vec<Clip>) -> EditProject {
+    EditProject {
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: clips.iter().map(|clip| clip.id).collect(),
+        }],
+        clips,
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
 /// The scroll region of a terminal that replays the output of `recording`.
 fn replayed_scroll_region(recording: &Recording) -> (usize, usize) {
     let outputs = recording
@@ -1215,19 +1232,10 @@ fn replayed_scroll_region(recording: &Recording) -> (usize, usize) {
 #[test]
 fn summary_over_a_hard_cut_keeps_the_scroll_region_of_the_next_clip() {
     for (h1, h2) in [(24_u16, 40_u16), (40, 24)] {
-        let project = EditProject {
-            clips: vec![
-                numbered_clip(1, "a", h1, 0.0),
-                numbered_clip(2, "b", h2, 10.0),
-            ],
-            timeline: vec![TimelineTrack {
-                id: TrackId(1),
-                clips: vec![ClipId(1), ClipId(2)],
-            }],
-            filters: Vec::new(),
-            chapters: Vec::new(),
-            annotations: Vec::new(),
-        };
+        let project = one_track_project(vec![
+            numbered_clip(1, "a", h1, 0.0),
+            numbered_clip(2, "b", h2, 10.0),
+        ]);
         let full = filters::registry().render(&project).unwrap();
         let mut summarized = project.clone();
         summarized.filters.push(applied(
@@ -1244,4 +1252,118 @@ fn summary_over_a_hard_cut_keeps_the_scroll_region_of_the_next_clip() {
             "summary, {h1}/{h2}"
         );
     }
+}
+
+#[test]
+fn summary_over_a_hard_cut_writes_the_marker_and_the_tail_on_a_clear_screen() {
+    for (h1, h2) in [(24_u16, 40_u16), (40, 24)] {
+        let project = one_track_project(vec![
+            numbered_clip(1, "\x1b[31ma-long-line-of-clip-a-", h1, 0.0),
+            numbered_clip(2, "b", h2, 10.0),
+        ]);
+        let mut summarized = project;
+        summarized.filters.push(applied(
+            range(5.0, 15.0),
+            Mode::Summary { head: 1, tail: 1 },
+        ));
+        let short = filters::registry().render(&summarized).unwrap();
+        let outputs = short
+            .events
+            .iter()
+            .filter(|e| e.event_type == EventType::Output)
+            .map(|e| e.data.as_str());
+        let state = replayed(40, outputs);
+
+        let mut expected: Vec<String> = ["...", "b4", "b5", "b6", "b7", "b8", "b9"]
+            .iter()
+            .map(|row| (*row).to_owned())
+            .collect();
+        expected.resize(40, String::new());
+        assert_eq!(text_rows(&state), expected, "{h1}/{h2}");
+        for cell in state.get_grid().iter().flatten().filter(|c| c.ch != ' ') {
+            assert_eq!(
+                cell.fg_source,
+                termstate::ColorSource::Default,
+                "{h1}/{h2}: color of {:?}",
+                cell.ch
+            );
+        }
+    }
+}
+
+#[test]
+fn summary_clears_the_screen_before_the_marker_when_the_dropped_lines_clear_it_and_leave_the_cursor_at_home(
+) {
+    for (last, kept) in [
+        // The clear after the move home, as in a hard cut.
+        ("\x1b[1;20r\x1b[2J", "\x1b[0m\x1b[1;20r\x1b[2J"),
+        // The clear before the move home.
+        ("\x1b[2J\x1b[1;20r", "\x1b[0m\x1b[1;20r\x1b[2J"),
+        // Another spelling of ED 2.
+        ("\x1b[1;20r\x1b[02;5J", "\x1b[0m\x1b[1;20r\x1b[2J"),
+        // RIS.
+        ("\x1bc", "\x1b[0m\x1b[r\x1b[2J"),
+        // RIS, then a restore of the cursor that RIS put at home.
+        ("\x1bc\x1b8", "\x1b[0m\x1b[r\x1b[2J"),
+    ] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+            out(2.0, &format!("{last}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, kept),
+                out(1.0, "...\r\n"),
+                out(2.0, "d\r\n"),
+            ],
+            "last change {last:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_the_old_order_when_the_dropped_lines_do_not_clear_the_whole_screen() {
+    for other in [
+        "\x1b[J", "\x1b[0J", "\x1b[1J", "\x1b[3J", "\x1b[?2J", "\x1b[2 J",
+    ] {
+        let input = [
+            out(0.0, "a\r\n"),
+            out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+            out(2.0, &format!("\x1b[1;20r{other}c\r\n")),
+            out(3.0, "d\r\n"),
+        ];
+        assert_eq!(
+            run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+            vec![
+                out(0.0, "a\r\n"),
+                out(1.0, "...\r\n"),
+                out(1.0, "\x1b[1;20r"),
+                out(2.0, "d\r\n"),
+            ],
+            "other {other:?}"
+        );
+    }
+}
+
+#[test]
+fn summary_keeps_no_clear_when_the_dropped_lines_leave_the_cursor_away_from_home() {
+    let input = [
+        out(0.0, "a\r\n"),
+        out(1.0, "\x1b7\x1b[1;23r\x1b8b\r\n"),
+        out(2.0, "\x1b[2J\x1b7\x1b[1;20r\x1b8c\r\n"),
+        out(3.0, "d\r\n"),
+    ];
+    assert_eq!(
+        run_summary(&input, &summary(0.0, 4.0, 1, 1)),
+        vec![
+            out(0.0, "a\r\n"),
+            out(1.0, "...\r\n"),
+            out(1.0, "\x1b7\x1b[1;20r\x1b8"),
+            out(2.0, "d\r\n"),
+        ]
+    );
 }
