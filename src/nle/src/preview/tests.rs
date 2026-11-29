@@ -256,3 +256,13 @@ fn the_snapshots_stay_in_the_cell_budget() {
         "{count} snapshots do not fill the budget"
     );
 }
+
+#[test]
+fn a_theme_serializes_to_its_name_and_reads_back() {
+    for theme in PreviewTheme::ALL {
+        let json = serde_json::to_string(&theme).unwrap();
+        assert_eq!(json, format!("\"{}\"", theme.name()));
+        let back: PreviewTheme = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, theme);
+    }
+}
