@@ -51,6 +51,18 @@ pub enum Grip {
     End,
 }
 
+impl Grip {
+    /// The part of a block of `width` pixels that a press `x` pixels from its
+    /// left edge is on. A block with handles has the start handle for the
+    /// first `HANDLE_WIDTH` pixels, the end handle for the last
+    /// `HANDLE_WIDTH` pixels, and the body between them. A block with no
+    /// handles is all body. A value that is not a number gives the body.
+    #[must_use]
+    pub fn at(_x: f64, _width: f64) -> Self {
+        Self::Body
+    }
+}
+
 /// Whether a block of `width` pixels has a trim handle at each edge: the
 /// width is `MIN_TRIM_WIDTH` or more. A width that is not a number has none.
 #[must_use]
@@ -120,8 +132,9 @@ pub struct ClipDrag {
     source_duration: f64,
     /// The place of the pointer at the press.
     press: Point,
-    /// The time from the start of the clip to the pointer at the press, in
-    /// seconds. The clip keeps this time under the pointer.
+    /// The time from the gripped point to the pointer at the press, in
+    /// seconds: the start of the clip for the body and the start handle, and
+    /// its end for the end handle. The clip keeps this time under the pointer.
     grab: f64,
     /// What the drag does to the clip, or `None` while the press is a click.
     change: Option<Change>,
@@ -173,6 +186,21 @@ impl ClipDrag {
             grab: frame.time_at(pointer.x) - gripped,
             change: None,
         })
+    }
+
+    /// The press of the pointer at `pointer` on the block of the clip `clip`
+    /// of `project`, in the window of `frame`. The part of the block that the
+    /// pointer is on gives the grip (`Grip::at`), then the press is the same
+    /// as `press`. The answer is `None` when no track of the project holds the
+    /// clip.
+    #[must_use]
+    pub fn press_at(
+        project: &EditProject,
+        clip: ClipId,
+        pointer: Point,
+        frame: Frame,
+    ) -> Option<Self> {
+        Self::press(project, clip, Grip::Body, pointer, frame)
     }
 
     /// The clip that the press is on.

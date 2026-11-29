@@ -853,3 +853,54 @@ fn a_move_and_a_click_have_no_trimmed_block() {
     assert_eq!(click.trimmed_block(20.0), None);
     assert_eq!(grab_end(&project).trimmed_block(20.0), None);
 }
+
+#[test]
+fn a_block_with_handles_has_a_start_handle_a_body_and_an_end_handle() {
+    for width in [MIN_TRIM_WIDTH, 200.0] {
+        assert_eq!(Grip::at(0.0, width), Grip::Start, "width {width}");
+        assert_eq!(Grip::at(HANDLE_WIDTH - 0.1, width), Grip::Start);
+        assert_eq!(Grip::at(HANDLE_WIDTH, width), Grip::Body);
+        assert_eq!(Grip::at(width - HANDLE_WIDTH - 0.1, width), Grip::Body);
+        assert_eq!(Grip::at(width - HANDLE_WIDTH, width), Grip::End);
+        assert_eq!(Grip::at(width, width), Grip::End);
+    }
+}
+
+#[test]
+fn a_block_narrower_than_the_trim_width_is_all_body() {
+    let width = MIN_TRIM_WIDTH - 0.1;
+    for x in [0.0, 1.0, width / 2.0, width - 1.0, width] {
+        assert_eq!(Grip::at(x, width), Grip::Body, "x {x}");
+    }
+}
+
+#[test]
+fn a_press_that_is_not_a_number_is_on_the_body() {
+    assert_eq!(Grip::at(f64::NAN, 200.0), Grip::Body);
+    assert_eq!(Grip::at(3.0, f64::NAN), Grip::Body);
+}
+
+#[test]
+fn a_press_at_the_pointer_takes_its_grip_from_the_place_on_the_block() {
+    let project = one_clip();
+    let at = |x: f64| {
+        ClipDrag::press_at(&project, ClipId(1), Point { x, y: PRESS_Y }, frame())
+            .expect("a press on a clip of a track")
+            .grip()
+    };
+    assert_eq!(at(403.0), Grip::Start);
+    assert_eq!(at(597.0), Grip::End);
+    assert_eq!(at(500.0), Grip::Body);
+    assert_eq!(
+        ClipDrag::press_at(
+            &project,
+            ClipId(9),
+            Point {
+                x: 500.0,
+                y: PRESS_Y
+            },
+            frame()
+        ),
+        None
+    );
+}
