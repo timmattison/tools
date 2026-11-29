@@ -697,6 +697,50 @@ fn render_sets_the_scroll_region_at_a_cut_into_a_shorter_clip() {
 }
 
 #[test]
+fn render_resets_the_scroll_region_at_a_cut_into_a_clip_of_one_row() {
+    let mut project = three_sizes_project();
+    project.clips[1].source = Arc::new(sized(texts("b", &[0.0], 1.0), 80, 1));
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    // A terminal ignores a scroll region of 1 row, so a clip of 1 row scrolls
+    // in the whole terminal. The cut from the 24 rows of "a" into "b" thus
+    // resets the scroll region, and does not write "\x1b[1;1r".
+    assert_eq!(
+        timed_data(&rendered),
+        vec![
+            (0.0, "\x1b[1;24r"),
+            (0.0, "a0"),
+            (1.0, CUT),
+            (1.0, "b0"),
+            (2.0, CUT),
+            (2.0, "c0"),
+        ]
+    );
+}
+
+#[test]
+fn render_gives_a_first_clip_of_one_row_no_scroll_region() {
+    let mut project = three_sizes_project();
+    project.clips[0].source = Arc::new(sized(texts("a", &[0.0], 1.0), 80, 1));
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    // A clip of 1 row scrolls in the whole terminal, which is the scroll region
+    // at the start, so the first clip gets no scroll region.
+    assert_eq!(
+        timed_data(&rendered),
+        vec![
+            (0.0, "a0"),
+            (1.0, CUT),
+            (1.0, "b0"),
+            (2.0, CUT),
+            (2.0, "c0"),
+        ]
+    );
+}
+
+#[test]
 fn render_puts_no_cut_at_a_clip_that_plays_nothing() {
     let mut empty = clip_of(2, texts("e", &[0.0], 1.0), 5.0);
     empty.out_point = Seconds::ZERO;
