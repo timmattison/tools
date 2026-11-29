@@ -11,12 +11,14 @@
 
 use dioxus::prelude::*;
 
+use super::history::keep_keys_in_field;
 use super::timeline::TRACK_PREFIX;
 use super::{edit_document, report, Document, UNTITLED};
 use crate::editor::Edit;
 use crate::format::format_duration;
+use crate::preview::PreviewTheme;
 use crate::splice::played_clips;
-use crate::types::{ClipId, Transition};
+use crate::types::{ClipId, Fade, FadeTarget, Transition};
 
 /// The heading of the clip list.
 const CLIPS_HEADING: &str = "Clips";
@@ -34,6 +36,22 @@ const TRANSITION_LABEL: &str = "Transition";
 const HARD_CUT_LABEL: &str = "Hard cut";
 /// The text of the option for a fade.
 const FADE_OPTION_LABEL: &str = "Fade";
+/// The start of the message for a transition that does not apply.
+const TRANSITION_FAILED_PREFIX: &str = "Failed to set the transition";
+/// The label of the number field of the length of a fade.
+const FADE_LENGTH_LABEL: &str = "Fade length (s)";
+/// The label of the select of the target of a fade.
+const FADE_TARGET_LABEL: &str = "Fade to";
+/// The label of the select of the theme of a fade.
+const FADE_THEME_LABEL: &str = "Theme";
+/// The text of the option for the target black.
+const BLACK_LABEL: &str = "Black";
+/// The text of the option for the target background.
+const BACKGROUND_LABEL: &str = "Background";
+/// The value of the option for the target black.
+const VALUE_BLACK: &str = "black";
+/// The value of the option for the target background.
+const VALUE_BACKGROUND: &str = "background";
 /// The value of the option for a hard cut.
 const VALUE_CUT: &str = "cut";
 /// The value of the option for a fade.
@@ -97,6 +115,15 @@ pub(super) fn ClipsPanel(
                                     label {
                                         {TRANSITION_LABEL}
                                         select {
+                                            onchange: move |event| {
+                                                let value = event.value();
+                                                change_transition(
+                                                    loaded,
+                                                    on_result,
+                                                    row.id,
+                                                    |_| Ok(choose_kind(&value)),
+                                                );
+                                            },
                                             option {
                                                 value: VALUE_CUT,
                                                 selected: transition == Transition::Cut,
@@ -106,6 +133,46 @@ pub(super) fn ClipsPanel(
                                                 value: VALUE_FADE,
                                                 selected: matches!(transition, Transition::Fade(_)),
                                                 {FADE_OPTION_LABEL}
+                                            }
+                                        }
+                                    }
+                                    if let Transition::Fade(fade) = transition {
+                                        label {
+                                            {FADE_LENGTH_LABEL}
+                                            input {
+                                                r#type: "number",
+                                                min: "0",
+                                                step: "0.1",
+                                                value: "{fade.duration.get()}",
+                                                onkeydown: keep_keys_in_field,
+                                            }
+                                        }
+                                        label {
+                                            {FADE_TARGET_LABEL}
+                                            select {
+                                                option {
+                                                    value: VALUE_BLACK,
+                                                    selected: fade.target == FadeTarget::Black,
+                                                    {BLACK_LABEL}
+                                                }
+                                                option {
+                                                    value: VALUE_BACKGROUND,
+                                                    selected: fade.target == FadeTarget::Background,
+                                                    {BACKGROUND_LABEL}
+                                                }
+                                            }
+                                        }
+                                        label {
+                                            {FADE_THEME_LABEL}
+                                            select {
+                                                for theme in PreviewTheme::ALL {
+                                                    option {
+                                                        key: "{theme.name()}",
+                                                        value: theme.name(),
+                                                        selected: fade.theme == theme,
+                                                        {theme.label()}
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -132,6 +199,47 @@ fn move_clip(
     };
     let outcome = edit_document(loaded, |_| Ok(Edit::ReorderClip { id, index }));
     report(on_result, MOVE_FAILED_PREFIX, outcome);
+}
+
+/// The transition that the choice `value` of the Transition select means: a
+/// new fade for `fade`, and a hard cut for each other value.
+fn choose_kind(value: &str) -> Transition {
+    if value == VALUE_FADE {
+        Transition::Fade(Fade::default())
+    } else {
+        Transition::Cut
+    }
+}
+
+/// Sets the transition of clip `id` to what `change` makes of its present
+/// transition, and sends the outcome to `on_result`. A `change` that fails
+/// sends its message and changes nothing. A transition that equals the present
+/// one applies no edit, so no empty undo step appears.
+fn change_transition(
+    loaded: Signal<Option<Document>>,
+    on_result: EventHandler<Result<(), String>>,
+    id: ClipId,
+    change: impl FnOnce(Transition) -> Result<Transition, String>,
+) {
+    let present = loaded.read().as_ref().and_then(|open| {
+        open.editor
+            .project()
+            .clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .map(|clip| clip.transition)
+    });
+    let Some(present) = present else {
+        return;
+    };
+    let outcome = change(present).and_then(|transition| {
+        if transition == present {
+            Ok(())
+        } else {
+            edit_document(loaded, |_| Ok(Edit::SetTransition { id, transition }))
+        }
+    });
+    report(on_result, TRANSITION_FAILED_PREFIX, outcome);
 }
 
 /// The groups of the list: one for each track of the project that holds a
