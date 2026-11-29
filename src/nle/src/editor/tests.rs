@@ -1897,3 +1897,136 @@ fn split_clip_refuses_when_no_clip_id_is_free() {
 
     assert_eq!(editor.project(), &before);
 }
+
+// Tests that a cut changes no part of the render (rule 13 of `splice`).
+
+/// A recording of 20 columns by 5 rows and 30 s. Its output events change the
+/// screen with text and new lines. They include an event just before 10 s and
+/// an event at exactly 10 s.
+fn busy_source() -> Arc<Recording> {
+    let mut recording = Recording::test_fixture();
+    recording.width = 20;
+    recording.height = 5;
+    recording.duration = 30.0;
+    let output = |time: f64, data: &str| crate::types::Event {
+        time,
+        event_type: EventType::Output,
+        data: data.to_string(),
+    };
+    recording.events = vec![
+        output(0.0, "first\r\nsecond"),
+        output(2.0, "\x1b[31mred\r\n"),
+        output(4.0, "four\r\nfour b"),
+        output(5.0, "five\r\n"),
+        output(9.99, "\x1b[1mbold"),
+        output(10.0, "ten\r\n"),
+        output(12.0, "twelve\r\n"),
+        output(20.0, "twenty\r\n"),
+        output(29.5, "end"),
+    ];
+    Arc::new(recording)
+}
+
+/// An editor with the real filters, a chapter marker, and the given tracks. A
+/// track is its id and its clips.
+fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
+    let timeline = tracks
+        .iter()
+        .map(|(id, clips)| TimelineTrack {
+            id: TrackId(*id),
+            clips: clips.iter().map(|clip| clip.id).collect(),
+        })
+        .collect();
+    let project = EditProject {
+        clips: tracks.into_iter().flat_map(|(_, clips)| clips).collect(),
+        timeline,
+        filters: vec![],
+        chapters: vec![ChapterMarker {
+            id: ChapterId(1),
+            time: secs(10.0),
+            label: "Ten".to_string(),
+        }],
+        annotations: Vec::new(),
+    };
+    Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
+}
+
+/// What a render gives, by value: the recording, the marks, and the time map.
+fn render_state(editor: &Editor) -> (Recording, Vec<Mark>, TimeMap) {
+    (
+        (*editor.render().unwrap()).clone(),
+        editor.rendered_marks().unwrap(),
+        (*editor.rendered_time_map().unwrap()).clone(),
+    )
+}
+
+/// Apply one cut for each time of `times`, in order, and check that the
+/// render is the same after each cut as before the first one.
+fn assert_cuts_keep_the_render(editor: &mut Editor, times: &[f64]) {
+    let before = render_state(editor);
+    assert!(
+        !before.0.events.is_empty(),
+        "the fixture renders no event"
+    );
+    for at in times {
+        editor.apply(Edit::SplitClip { at: secs(*at) }).unwrap();
+        let after = render_state(editor);
+        assert_eq!(after.0, before.0, "the recording changed at {at} s");
+        assert_eq!(after.1, before.1, "the marks changed at {at} s");
+        assert_eq!(after.2, before.2, "the time map changed at {at} s");
+    }
+}
+
+#[test]
+fn a_cut_in_the_middle_of_a_trimmed_clip_keeps_the_render() {
+    let source = busy_source();
+    // The clip shows 3 s to 25 s of the source, from 2 s on the timeline.
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 3.0, 25.0, 2.0)])]);
+
+    assert_cuts_keep_the_render(&mut editor, &[12.5]);
+}
+
+#[test]
+fn a_cut_at_the_time_of_an_event_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 3.0, 25.0, 2.0)])]);
+
+    // The event at 10 s of the source is at 9 s on the timeline.
+    assert_cuts_keep_the_render(&mut editor, &[9.0]);
+}
+
+#[test]
+fn a_chain_of_cuts_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 3.0, 25.0, 2.0)])]);
+
+    assert_cuts_keep_the_render(&mut editor, &[10.0, 20.0]);
+    assert_eq!(editor.project().clips.len(), 3);
+}
+
+#[test]
+fn a_cut_inside_the_fade_window_of_a_clip_keeps_the_render() {
+    let source = busy_source();
+    let first = clip(1, &source, 3.0, 23.0, 0.0);
+    let mut second = clip(2, &busy_source(), 5.0, 25.0, 20.0);
+    second.transition = Transition::Fade(Fade {
+        duration: secs(4.0),
+        ..Fade::default()
+    });
+    let mut editor = render_editor(vec![(1, vec![first, second])]);
+
+    // The first clip ends at 20 s, so its fade window is 16 s to 20 s.
+    assert_cuts_keep_the_render(&mut editor, &[18.5]);
+}
+
+#[test]
+fn a_cut_of_two_clips_on_two_tracks_keeps_the_render() {
+    let source = busy_source();
+    // Clip 2 on track 2 is cut at 5 s by the start of clip 1 on track 1.
+    let covered = clip(2, &source, 0.0, 10.0, 0.0);
+    let covering = clip(1, &source, 3.0, 13.0, 5.0);
+    let mut editor = render_editor(vec![(1, vec![covering]), (2, vec![covered])]);
+
+    assert_cuts_keep_the_render(&mut editor, &[7.0]);
+    assert_eq!(editor.project().clips.len(), 4);
+}
