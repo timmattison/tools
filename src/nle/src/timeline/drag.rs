@@ -16,7 +16,7 @@
 use super::{whole_millisecond, whole_number, Frame};
 use crate::editor::Edit;
 use crate::error::NleError;
-use crate::types::{ClipId, EditProject, Seconds};
+use crate::types::{Clip, ClipId, EditProject, Seconds};
 
 /// The distance in pixels that the pointer moves from the press before a
 /// press on a clip starts a drag. A shorter move is a click, and it moves
@@ -224,10 +224,15 @@ impl ClipDrag {
     /// puts its start at `start`, or `None` when that is the place of the
     /// clip now.
     ///
-    /// The middle of a clip is its start plus half its length. The leading
+    /// The middle of a clip is its start plus half its length. The front
     /// edge of the dragged clip is its end when its start is at or right of
-    /// its start at the press, else its start. The new place is the number of
-    /// the other clips of the track whose middle is before the leading edge.
+    /// its start at the press, else its start. The index changes only for the
+    /// middles that the front edge passes between the press and now. To the
+    /// right, the clip goes after the last other clip whose middle the end
+    /// passes. To the left, it goes before the first other clip whose middle
+    /// the start passes. If the edge passes no middle, the clip keeps its
+    /// place. Thus a track with no overlap gives the same index as a count
+    /// of the middles before the edge.
     /// The mark is at the start of the clip that the dragged clip goes
     /// before, or at the end of the last other clip when it goes last.
     fn new_place(&self, project: &EditProject, start: f64) -> Option<Insertion> {
@@ -235,18 +240,19 @@ impl ClipDrag {
         let played = project.track_order(track);
         let from = played.iter().position(|clip| clip.id == self.clip)?;
         let others: Vec<_> = played.iter().filter(|clip| clip.id != self.clip).collect();
-        let edge = if start >= self.origin.start {
-            start + self.length
+        let index = if start >= self.origin.start {
+            let was = self.origin.start + self.length;
+            let now = start + self.length;
+            others
+                .iter()
+                .rposition(|clip| (was..now).contains(&middle_of(clip)))
+                .map_or(from, |last| from.max(last.saturating_add(1)))
         } else {
-            start
+            others
+                .iter()
+                .position(|clip| (start..self.origin.start).contains(&middle_of(clip)))
+                .map_or(from, |first| from.min(first))
         };
-        let index = others
-            .iter()
-            .filter(|clip| {
-                let length = clip.out_point.get() - clip.in_point.get();
-                clip.timeline_offset.get() + length / 2.0 < edge
-            })
-            .count();
         if index == from {
             return None;
         }
@@ -363,6 +369,11 @@ fn snap(start: f64, length: f64, targets: &[f64], pixels_per_second: f64) -> f64
         .filter(|(_, pixels)| *pixels <= SNAP_DISTANCE)
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
         .map_or_else(|| whole_millisecond(start), |(candidate, _)| candidate)
+}
+
+/// The middle of `clip` on the timeline: its start plus half its length.
+fn middle_of(clip: &Clip) -> f64 {
+    clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get()) / 2.0
 }
 
 #[cfg(test)]
