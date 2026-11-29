@@ -3,12 +3,15 @@
 //! plays, the hard cut at the start of each clip after the first, and the
 //! size of the terminal that holds every clip that plays.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use termstate::{TerminalState, TerminalTheme};
 
 use crate::error::NleError;
 use crate::pipeline::TerminalSize;
 use crate::repaint::{self, Writer, ASCII_SET, SHOW_CURSOR};
-use crate::types::{Clip, EditProject, Event, EventType, Fade, Transition};
+use crate::types::{Clip, EditProject, Event, EventType, Fade, TimelineTrack, Transition};
 
 mod fade;
 
@@ -28,18 +31,101 @@ const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 /// The sequence that resets origin mode (DECRST 6).
 const RESET_ORIGIN_MODE: &str = "\x1b[?6l";
 
-/// The clips of `project` in the order that they play: by their start on the
-/// timeline. A tie keeps track order, then the order on the track.
-pub(crate) fn play_order(project: &EditProject) -> Vec<&Clip> {
-    let mut ordered: Vec<&Clip> = project
+/// A clip that plays, after the join of rule 13 of `splice`.
+pub(crate) struct Joined<'a> {
+    /// The first clip of the chain that the join made, in the project. It is
+    /// the clip itself when no clip continues it.
+    head: &'a Clip,
+    /// The clip that plays: `head` with the out point of the last clip of the
+    /// chain.
+    clip: Clip,
+}
+
+/// The clips of `project` in the order that they play, after the join of rule
+/// 13 of `splice`: by their start on the timeline. A tie keeps track order,
+/// then the order on the track. A joined clip has the place of the first clip
+/// of its chain.
+pub(crate) fn play_order(project: &EditProject) -> Vec<Joined<'_>> {
+    let mut ordered: Vec<Joined> = project
         .timeline
         .iter()
-        .flat_map(|track| &track.clips)
-        .filter_map(|id| project.clips.iter().find(|clip| clip.id == *id))
+        .flat_map(|track| join_track(project, track))
         .collect();
     // A stable sort keeps track order, then clip order, on a tie.
-    ordered.sort_by(|a, b| a.timeline_offset.get().total_cmp(&b.timeline_offset.get()));
+    ordered.sort_by(|a, b| {
+        a.clip
+            .timeline_offset
+            .get()
+            .total_cmp(&b.clip.timeline_offset.get())
+    });
     ordered
+}
+
+/// The clips of `track`, in the order on the track, with each chain of clips
+/// that rule 13 of `splice` joins as one clip. An id that names no clip of the
+/// project is skipped.
+fn join_track<'a>(project: &'a EditProject, track: &TimelineTrack) -> Vec<Joined<'a>> {
+    let clips: Vec<&Clip> = track
+        .clips
+        .iter()
+        .filter_map(|id| project.clips.iter().find(|clip| clip.id == *id))
+        .collect();
+    // The index of the clip that continues each clip, if any. A clip continues
+    // one clip at most, thus no clip is in two chains.
+    let mut claimed: HashSet<usize> = HashSet::new();
+    let mut successor: Vec<Option<usize>> = Vec::with_capacity(clips.len());
+    for (index, &clip) in clips.iter().enumerate() {
+        let next = clips
+            .iter()
+            .enumerate()
+            .find(|&(other, &candidate)| {
+                other != index && !claimed.contains(&other) && continues_clip(clip, candidate)
+            })
+            .map(|(other, _)| other);
+        claimed.extend(next);
+        successor.push(next);
+    }
+    clips
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !claimed.contains(index))
+        .map(|(index, &head)| {
+            let mut last = head;
+            let mut at = index;
+            while let Some(next) = successor.get(at).copied().flatten() {
+                let Some(&clip) = clips.get(next) else { break };
+                last = clip;
+                at = next;
+            }
+            Joined {
+                head,
+                clip: Clip {
+                    out_point: last.out_point,
+                    ..head.clone()
+                },
+            }
+        })
+        .collect()
+}
+
+/// True when `clip` continues `earlier` by rule 13 of `splice`. The compare of
+/// the times is exact, because `Edit::SplitClip` makes the two times from the
+/// same numbers. Both clips need a length, and `clip` must start after
+/// `earlier`, so no chain is a cycle.
+fn continues_clip(earlier: &Clip, clip: &Clip) -> bool {
+    Arc::ptr_eq(&earlier.source, &clip.source)
+        && has_length(earlier)
+        && has_length(clip)
+        && clip.transition.is_cut()
+        && clip.in_point.get() == earlier.out_point.get()
+        && clip.timeline_offset.get() > earlier.timeline_offset.get()
+        && clip.timeline_offset.get() == end_on_timeline(earlier)
+}
+
+/// The end of the whole `clip` on the timeline: `timeline_offset + out_point -
+/// in_point`.
+fn end_on_timeline(clip: &Clip) -> f64 {
+    clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get())
 }
 
 /// The padded size of the terminal of `project`, when the clips that give the
@@ -86,7 +172,7 @@ pub(crate) struct Spliced<'a> {
 /// `None` for a project with no clip on a track.
 ///
 /// The rules:
-/// 1. The clips play in `play_order`.
+/// 1. The clips play in `play_order`, after the join of rule 13.
 /// 2. The later start wins. A clip plays from its start to its end on the
 ///    timeline (`timeline_offset + out_point - in_point`), or to the start of
 ///    the next clip with a length in the play order when that comes first.
@@ -149,13 +235,25 @@ pub(crate) struct Spliced<'a> {
 ///       draw of `termstate` forces a text color on such a cell.
 ///     - The first frame resets origin mode and insert mode. Each frame hides
 ///       the cursor. The hard cut of the next clip follows the last frame.
+/// 13. A clip continues an earlier clip when both are on one track, they have
+///     the same source (the same `Arc`), the in point of the clip is the out
+///     point of the earlier clip, the clip starts on the timeline where the
+///     earlier clip ends (`timeline_offset + out_point - in_point`), and the
+///     clip has a hard cut as its transition. The compare of the times is
+///     exact. Each of the two clips has a length, and the clip starts after
+///     the earlier clip. The splice joins each chain of such clips into one
+///     clip before the other rules: the first clip of the chain, with the out
+///     point of the last clip. Thus `Edit::SplitClip` changes no part of the
+///     render, and the second clip gets no cut and no repaint. A move or a
+///     trim that parts the two clips ends the join. A clip continues one clip
+///     at most, and one clip continues it at most.
 ///
 /// # Errors
 /// Returns `NleError::RenderError` when the emulator of a source fails on an
 /// event before the in point of a clip.
 pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleError> {
     let order = play_order(project);
-    let Some(&first) = order.first() else {
+    let Some(first) = order.first().map(|joined| joined.head) else {
         return Ok(None);
     };
     let Some(size) = largest_size(sizing_clips(&order)) else {
@@ -165,7 +263,8 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
     let mut events = Vec::new();
     let mut end = 0.0_f64;
     let parts: Vec<_> = parts(&order).collect();
-    for (index, &(clip, full_end, part_end)) in parts.iter().enumerate() {
+    for (index, &(joined, full_end, part_end)) in parts.iter().enumerate() {
+        let clip = &joined.clip;
         let start = clip.timeline_offset.get();
         end = end.max(part_end);
         if !plays(clip, part_end) {
@@ -189,7 +288,7 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
                 data,
             });
         }
-        header.get_or_insert(clip);
+        header.get_or_insert(joined.head);
         let cut = part_end < full_end;
         let held = clip
             .timeline_events()
@@ -213,9 +312,11 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
 /// holds the parts after it in the play order. It is the fade of the first
 /// clip in `later` that plays, or `None` when that clip has a hard cut or no
 /// clip plays (rule 12 of `splice`).
-fn fade_after(later: &[(&Clip, f64, f64)]) -> Option<Fade> {
-    let &(next, _, _) = later.iter().find(|&&(clip, _, end)| plays(clip, end))?;
-    match next.transition {
+fn fade_after(later: &[(&Joined, f64, f64)]) -> Option<Fade> {
+    let &(next, _, _) = later
+        .iter()
+        .find(|&&(joined, _, end)| plays(&joined.clip, end))?;
+    match next.clip.transition {
         Transition::Fade(fade) => Some(fade),
         Transition::Cut => None,
     }
@@ -279,41 +380,43 @@ pub(crate) fn timeline_end(project: &EditProject) -> f64 {
 /// `splice`). The next clip with a length starts at or after the start of a
 /// clip, so the part never ends before its start.
 fn parts<'order, 'project>(
-    order: &'order [&'project Clip],
-) -> impl Iterator<Item = (&'project Clip, f64, f64)> + 'order {
-    order.iter().enumerate().map(|(index, clip)| {
-        let full_end = clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get());
+    order: &'order [Joined<'project>],
+) -> impl Iterator<Item = (&'order Joined<'project>, f64, f64)> + 'order {
+    order.iter().enumerate().map(|(index, joined)| {
+        let full_end = end_on_timeline(&joined.clip);
         let part_end = order
             .iter()
             .skip(index + 1)
-            .find(|next| has_length(next))
-            .map_or(full_end, |next| full_end.min(next.timeline_offset.get()));
-        (*clip, full_end, part_end)
+            .find(|next| has_length(&next.clip))
+            .map_or(full_end, |next| {
+                full_end.min(next.clip.timeline_offset.get())
+            });
+        (joined, full_end, part_end)
     })
 }
 
 /// The clips of `project` that play, in the play order: each clip that rule 3
-/// of `splice` does not skip.
+/// of `splice` does not skip. A joined clip is its first clip in the project.
 pub(crate) fn played_clips(project: &EditProject) -> Vec<&Clip> {
     played(&play_order(project))
 }
 
 /// The clips of `order`, a play order, that play: each clip that rule 3 of
-/// `splice` does not skip.
-fn played<'project>(order: &[&'project Clip]) -> Vec<&'project Clip> {
+/// `splice` does not skip. A joined clip is its first clip in the project.
+fn played<'project>(order: &[Joined<'project>]) -> Vec<&'project Clip> {
     parts(order)
-        .filter(|&(clip, _, part_end)| plays(clip, part_end))
-        .map(|(clip, _, _)| clip)
+        .filter(|&(joined, _, part_end)| plays(&joined.clip, part_end))
+        .map(|(joined, _, _)| joined.head)
         .collect()
 }
 
 /// The clips of `order`, a play order, whose sources give the size of the
 /// terminal by rule 5 of `splice`: the clips that play, or the first clip of
 /// `order` when no clip plays. That first clip gives the header by rule 10.
-fn sizing_clips<'project>(order: &[&'project Clip]) -> Vec<&'project Clip> {
+fn sizing_clips<'project>(order: &[Joined<'project>]) -> Vec<&'project Clip> {
     let clips = played(order);
     if clips.is_empty() {
-        order.first().copied().into_iter().collect()
+        order.first().map(|joined| joined.head).into_iter().collect()
     } else {
         clips
     }
