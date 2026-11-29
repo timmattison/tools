@@ -727,3 +727,80 @@ fn a_trimmed_clip_does_not_snap_to_its_own_edges() {
     let trim = trimmed_edge(Grip::End, 20.2, 0.0, frame());
     assert_close(trim.out_point, 5.2);
 }
+
+#[test]
+fn a_drop_of_the_end_handle_gives_one_trim_of_the_out_point() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::TrimClip {
+            id: ClipId(1),
+            in_point: seconds(0.0),
+            out_point: seconds(13.0),
+        })
+    );
+}
+
+#[test]
+fn a_drop_of_the_start_handle_gives_one_trim_of_the_in_point_and_the_start() {
+    let project = cut_clip();
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::TrimClipStart {
+            id: ClipId(1),
+            in_point: seconds(7.0),
+            timeline_offset: seconds(22.0),
+        })
+    );
+}
+
+#[test]
+fn a_drop_of_a_trim_at_the_origin_gives_no_edit() {
+    let project = cut_clip();
+    for grip in [Grip::Start, Grip::End] {
+        let drag = press_at_edge(&project, grip, frame());
+        let away = moved(drag, &project, 700.0, PRESS_Y);
+        assert!(away.trim().is_some(), "the trim started");
+        let back = moved(away, &project, drag.press.x, PRESS_Y);
+        assert_eq!(back.drop_edit(&project).expect("an edit"), None, "{grip:?}");
+    }
+}
+
+#[test]
+fn a_drop_of_a_trim_is_one_undo() {
+    let project = cut_clip();
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    let edit = drag
+        .drop_edit(&project)
+        .expect("an edit")
+        .expect("an edit to apply");
+    let mut editor = crate::editor::Editor::new(project, Arc::new(crate::filters::registry()))
+        .expect("an editor");
+    editor.apply(edit).expect("the edit applies");
+    let trimmed = editor.project().clips.first().expect("a clip");
+    assert_close(trimmed.in_point.get(), 7.0);
+    assert_close(trimmed.timeline_offset.get(), 22.0);
+    assert!(editor.undo(), "one undo");
+    let restored = editor.project().clips.first().expect("a clip");
+    assert_close(restored.in_point.get(), 5.0);
+    assert_close(restored.timeline_offset.get(), 20.0);
+    assert_close(restored.out_point.get(), 15.0);
+}
+
+#[test]
+fn a_drop_of_a_trim_that_is_not_a_valid_time_is_refused() {
+    let project = one_clip();
+    let mut drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    drag.change = Some(Change::Trim(Trim {
+        in_point: 0.0,
+        out_point: f64::NAN,
+        start: 20.0,
+    }));
+    let refused = drag.drop_edit(&project);
+    assert!(
+        matches!(refused, Err(NleError::InvalidTime(_))),
+        "{refused:?}"
+    );
+}
