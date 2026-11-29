@@ -92,7 +92,13 @@ fn one_clip() -> EditProject {
 
 /// The press at `x` and `y` on the clip `id` of `project`.
 fn press(project: &EditProject, id: u64, x: f64, y: f64) -> ClipDrag {
-    ClipDrag::press(project, ClipId(id), Point { x, y }, frame())
+    press_grip(project, id, Grip::Body, x, y)
+}
+
+/// The press at `x` and `y` on the part `grip` of the block of the clip `id`
+/// of `project`.
+fn press_grip(project: &EditProject, id: u64, grip: Grip, x: f64, y: f64) -> ClipDrag {
+    ClipDrag::press(project, ClipId(id), grip, Point { x, y }, frame())
         .expect("a press on a clip of a track")
 }
 
@@ -210,6 +216,7 @@ fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_win
     let drag = ClipDrag::press(
         &project,
         ClipId(1),
+        Grip::Body,
         Point {
             x: zoomed.x_of(22.5),
             y: PRESS_Y,
@@ -277,7 +284,13 @@ fn a_drop_on_a_track_that_the_project_lost_is_refused() {
 fn a_press_on_a_clip_on_no_track_is_no_drag() {
     let mut project = one_clip();
     project.clips.push(clip(2, 0.0, 5.0));
-    let drag = ClipDrag::press(&project, ClipId(2), Point { x: 50.0, y: 0.0 }, frame());
+    let drag = ClipDrag::press(
+        &project,
+        ClipId(2),
+        Grip::Body,
+        Point { x: 50.0, y: 0.0 },
+        frame(),
+    );
     assert_eq!(drag, None);
 }
 
@@ -306,8 +319,8 @@ fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) ->
         x: frame.x_of(time),
         y: PRESS_Y,
     };
-    let drag =
-        ClipDrag::press(project, ClipId(3), at(15.0), frame).expect("a press on a clip of a track");
+    let drag = ClipDrag::press(project, ClipId(3), Grip::Body, at(15.0), frame)
+        .expect("a press on a clip of a track");
     placement(drag.follow(at(start), frame, project, playhead)).start
 }
 
@@ -379,4 +392,68 @@ fn a_nearer_start_edge_wins_over_an_end_edge() {
 fn a_clip_does_not_snap_to_its_own_edges() {
     // The clip was at 15 s, 4 px away.
     assert_close(snapped(&four_clips(), 15.2, 0.0), 15.2);
+}
+
+/// The press on the end handle of clip 1 of `one_clip`: 10 s long at 20 s, so
+/// its end is at 30 s, 600 px. The press is 2 px left of the end.
+fn grab_end(project: &EditProject) -> ClipDrag {
+    press_grip(project, 1, Grip::End, 598.0, PRESS_Y)
+}
+
+#[test]
+fn a_press_remembers_its_grip() {
+    let project = one_clip();
+    assert_eq!(press(&project, 1, 450.0, PRESS_Y).grip(), Grip::Body);
+    assert_eq!(grab_end(&project).grip(), Grip::End);
+}
+
+#[test]
+fn a_move_of_the_end_handle_shorter_than_the_threshold_is_a_click() {
+    let project = one_clip();
+    let drag = grab_end(&project);
+    for (x, y) in [(601.0, PRESS_Y), (598.0, PRESS_Y + 3.9)] {
+        let after = moved(drag, &project, x, y);
+        assert_eq!(after.trim(), None, "a move to {x}, {y}");
+        assert_eq!(after.drop_edit(&project).expect("an edit"), None);
+    }
+}
+
+#[test]
+fn a_drag_of_the_end_handle_moves_the_out_point_with_the_pointer() {
+    let project = one_clip();
+    // 658 px is 32.9 s, and the press was 2 px (0.1 s) left of the end.
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let trim = drag.trim().expect("a trim");
+    assert_close(trim.out_point, 13.0);
+    assert_close(trim.in_point, 0.0);
+    assert_close(trim.start, 20.0);
+}
+
+#[test]
+fn a_drag_of_the_end_handle_to_the_left_shortens_the_clip() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 498.0, PRESS_Y);
+    assert_close(drag.trim().expect("a trim").out_point, 5.0);
+}
+
+#[test]
+fn a_vertical_move_changes_no_track_of_a_trim() {
+    let project = one_clip();
+    let drag = moved(
+        grab_end(&project),
+        &project,
+        658.0,
+        PRESS_Y + 3.0 * TRACK_HEIGHT,
+    );
+    assert_close(drag.trim().expect("a trim").out_point, 13.0);
+    assert_eq!(drag.placement(), None);
+}
+
+#[test]
+fn a_trim_has_no_placement_and_no_offset() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    assert!(drag.trim().is_some(), "the trim started");
+    assert_eq!(drag.placement(), None);
+    assert_eq!(drag.offset(20.0), None);
 }

@@ -30,8 +30,8 @@ use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
-    ClipDrag, ClipEvents, EventCache, Extent, Frame, KeyAction, Point, SizeMark, TimelineKey, View,
-    Wheel, WheelAction, WheelUnit, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    ClipDrag, ClipEvents, EventCache, Extent, Frame, Grip, KeyAction, Point, SizeMark, TimelineKey,
+    View, Wheel, WheelAction, WheelUnit, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -461,6 +461,7 @@ pub(super) fn TimelineView(
                                             ClipDrag::press(
                                                 open.editor.project(),
                                                 block.id,
+                                                Grip::Body,
                                                 pointer,
                                                 current_frame(),
                                             )

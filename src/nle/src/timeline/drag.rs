@@ -27,6 +27,55 @@ pub const SNAP_DISTANCE: f64 = 10.0;
 /// this height, so a vertical move of the pointer counts in tracks.
 pub const TRACK_HEIGHT: f64 = 40.0;
 
+/// The width in pixels of the trim handle at each edge of the block of a clip.
+pub const HANDLE_WIDTH: f64 = 8.0;
+/// The narrowest block, in pixels, that has trim handles: a handle at each
+/// edge, and the width of one handle between them for a press that moves the
+/// clip. A trim stops at this width, thus a trimmed block keeps its handles.
+pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
+
+/// The part of the block of a clip that a press is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grip {
+    /// The body of the block. A drag moves the clip.
+    Body,
+    /// The handle at the left edge. A drag trims the start of the clip.
+    Start,
+    /// The handle at the right edge. A drag trims the end of the clip.
+    End,
+}
+
+/// Whether a block of `width` pixels has a trim handle at each edge: the
+/// width is `MIN_TRIM_WIDTH` or more. A width that is not a number has none.
+#[must_use]
+pub fn has_handles(_width: f64) -> bool {
+    false
+}
+
+/// The range of the source that a trim gives its clip, and the start of the
+/// clip on the timeline, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trim {
+    /// The start within the source.
+    pub in_point: f64,
+    /// The end within the source.
+    pub out_point: f64,
+    /// The start of the clip on the timeline.
+    pub start: f64,
+}
+
+/// The block of a clip during its trim, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrimmedBlock {
+    /// The left edge of the block, from time zero.
+    pub left: f64,
+    /// The width of the block.
+    pub width: f64,
+    /// The move to the right of the content of the block, which keeps the
+    /// content at its time on the timeline.
+    pub shift: f64,
+}
+
 /// A place of the pointer, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -53,8 +102,16 @@ pub struct ClipDrag {
     clip: ClipId,
     /// The track and the start of the clip at the press.
     origin: Placement,
+    /// The part of the block that the press is on.
+    grip: Grip,
     /// The length of the clip on the timeline, in seconds.
     length: f64,
+    /// The start of the range of the source at the press, in seconds.
+    in_point: f64,
+    /// The end of the range of the source at the press, in seconds.
+    out_point: f64,
+    /// The duration of the source, in seconds.
+    source_duration: f64,
     /// The place of the pointer at the press.
     press: Point,
     /// The time from the start of the clip to the pointer at the press, in
@@ -72,6 +129,7 @@ impl ClipDrag {
     pub fn press(
         project: &EditProject,
         clip: ClipId,
+        grip: Grip,
         pointer: Point,
         frame: Frame,
     ) -> Option<Self> {
@@ -84,7 +142,11 @@ impl ClipDrag {
         Some(Self {
             clip,
             origin: Placement { track, start },
+            grip,
             length: found.out_point.get() - found.in_point.get(),
+            in_point: found.in_point.get(),
+            out_point: found.out_point.get(),
+            source_duration: found.source.duration,
             press: pointer,
             grab: frame.time_at(pointer.x) - start,
             placement: None,
@@ -95,6 +157,26 @@ impl ClipDrag {
     #[must_use]
     pub fn clip(&self) -> ClipId {
         self.clip
+    }
+
+    /// The part of the block that the press is on.
+    #[must_use]
+    pub fn grip(&self) -> Grip {
+        self.grip
+    }
+
+    /// The trim that the drag gives the clip, or `None` for a press on the
+    /// body and while the press is a click.
+    #[must_use]
+    pub fn trim(&self) -> Option<Trim> {
+        None
+    }
+
+    /// The block of the clip during a trim, at `pixels_per_second`, or `None`
+    /// for a press on the body and while the press is a click.
+    #[must_use]
+    pub fn trimmed_block(&self, _pixels_per_second: f64) -> Option<TrimmedBlock> {
+        None
     }
 
     /// Where the drag puts the clip, or `None` while the press is a click.
