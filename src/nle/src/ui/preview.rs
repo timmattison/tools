@@ -146,6 +146,16 @@ impl Transport {
         self.playhead.set(Playhead::start(map));
     }
 
+    /// Pauses playback. The playhead stays.
+    pub(super) fn pause(self) {}
+
+    /// Puts the playhead at `project`, a time of the project timeline, on
+    /// `rendered`. The preview seeks the time that the map of `rendered` gives
+    /// for it, held at or below the end.
+    pub(super) fn seek_project(self, project: Seconds, rendered: &RenderedState) {
+        let _ = (project, rendered);
+    }
+
     /// Puts the playhead at `at`, a time of `rendered`.
     pub(super) fn seek_rendered(mut self, at: Seconds, rendered: &RenderedState) {
         let (map, _) = map_and_end(rendered);

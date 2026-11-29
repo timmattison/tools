@@ -3,6 +3,7 @@
 //! as text.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Once};
@@ -11,13 +12,16 @@ use dioxus::html::geometry::PixelsSize;
 use dioxus::html::point_interaction::SerializedPointInteraction;
 use dioxus::html::{
     Code, Key, Location, Modifiers, PlatformEventData, SerializedKeyboardData, SerializedMouseData,
-    SerializedResizeData, SerializedWheelData,
+    SerializedPointerData, SerializedResizeData, SerializedWheelData,
 };
 use dioxus_core::{ElementId, Mutation};
 
 use super::*;
 use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
+use crate::preview::playback::Rate;
+use crate::preview::PreviewTheme;
+use crate::ui::preview::{use_rendered, use_transport};
 use crate::timeline::{Extent, ZOOM_STEP};
 use crate::types::{
     ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
@@ -67,9 +71,16 @@ fn loaded() -> LoadedRecording {
 #[derive(Clone)]
 struct Edits(Vec<Edit>);
 
-/// A test root that shows the view of the timeline of a document.
+/// What the test root gives back to the test: the transport and the render
+/// of its window.
+#[derive(Clone, Default)]
+struct Probe(Rc<Cell<Option<(Transport, Memo<RenderedState>)>>>);
+
+/// A test root that shows the view of the timeline of a document, with the
+/// transport and the render of a window.
 fn root() -> Element {
     let Edits(edits) = use_context::<Edits>();
+    let Probe(probe) = use_context::<Probe>();
     let loaded = use_signal(|| {
         let mut document =
             Document::open(loaded(), Arc::new(crate::filters::registry())).expect("a document");
@@ -79,8 +90,12 @@ fn root() -> Element {
         Some(document)
     });
     let view = use_signal(View::default);
+    let theme = use_signal(PreviewTheme::default);
+    let rendered = use_rendered(loaded, theme);
+    let transport = use_transport();
+    probe.set(Some((transport, rendered)));
     rsx! {
-        TimelineView { loaded, view }
+        TimelineView { loaded, view, rendered, transport }
     }
 }
 
@@ -89,6 +104,8 @@ struct Page {
     dom: VirtualDom,
     /// The name and the element of each listener, in creation order.
     listeners: Vec<(String, ElementId)>,
+    /// The transport and the render of the root.
+    probe: Probe,
 }
 
 impl Page {
@@ -98,11 +115,15 @@ impl Page {
         CONVERTER.call_once(|| {
             dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
         });
-        let mut dom = VirtualDom::new(root).with_root_context(Edits(edits));
+        let probe = Probe::default();
+        let mut dom = VirtualDom::new(root)
+            .with_root_context(Edits(edits))
+            .with_root_context(probe.clone());
         let edits = dom.rebuild_to_vec().edits;
         let mut page = Self {
             dom,
             listeners: Vec::new(),
+            probe,
         };
         page.note(&edits);
         page
@@ -202,6 +223,124 @@ impl Page {
         );
         let view = self.one("keydown");
         self.send("keydown", Box::new(data), view)
+    }
+
+    /// The transport and the render of the root.
+    fn transport(&self) -> (Transport, Memo<RenderedState>) {
+        self.probe.0.get().expect("a root that ran")
+    }
+
+    /// The project time of the playhead.
+    fn project_time(&self) -> f64 {
+        let (transport, _) = self.transport();
+        self.dom
+            .in_runtime(|| transport.playhead.peek().project().get())
+    }
+
+    /// The time of the render that the playhead shows.
+    fn rendered_time(&self) -> f64 {
+        let (transport, rendered) = self.transport();
+        self.dom
+            .in_runtime(|| transport.rendered_at(&rendered.peek()).get())
+    }
+
+    /// The rate of playback.
+    fn rate(&self) -> Rate {
+        let (transport, _) = self.transport();
+        self.dom.in_runtime(|| *transport.rate.peek())
+    }
+
+    /// Sets the rate of playback, as a key or a button would, and renders.
+    fn set_rate(&mut self, rate: Rate) {
+        let (mut transport, _) = self.transport();
+        self.dom.in_runtime(|| transport.rate.set(rate));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
+    }
+
+    /// Puts the playhead at `at`, a time of the render, and renders.
+    fn seek_rendered(&mut self, at: f64) {
+        let (transport, rendered) = self.transport();
+        self.dom
+            .in_runtime(|| transport.seek_rendered(seconds(at), &rendered.peek()));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
+    }
+
+    /// The view: the element with the key listener.
+    fn view(&self) -> ElementId {
+        self.one("keydown")
+    }
+
+    /// The elements other than the view with a pointer down listener, in
+    /// creation order: the blocks of the clips, then the labels of the
+    /// chapters.
+    fn pointer_targets(&self) -> Vec<ElementId> {
+        let view = self.view();
+        self.with("pointerdown")
+            .into_iter()
+            .filter(|id| *id != view)
+            .collect()
+    }
+
+    /// Sends the pointer event `name` at `client_x` to `id`, with `buttons`
+    /// held and `button` as the button that changed, and gives back the event.
+    fn pointer_with(
+        &mut self,
+        name: &str,
+        id: ElementId,
+        client_x: f64,
+        buttons: u16,
+        button: i16,
+    ) -> dioxus::prelude::Event<dyn Any> {
+        let point = SerializedPointInteraction {
+            client_x,
+            buttons,
+            button,
+            ..SerializedPointInteraction::default()
+        };
+        let mut fields = serde_json::to_value(point).expect("a point as JSON");
+        let pointer = serde_json::json!({
+            "pointer_id": 1,
+            "width": 1.0,
+            "height": 1.0,
+            "pressure": 0.5,
+            "tangential_pressure": 0.0,
+            "tilt_x": 0,
+            "tilt_y": 0,
+            "twist": 0,
+            "pointer_type": "mouse",
+            "is_primary": true,
+        });
+        if let (Some(fields), Some(pointer)) = (fields.as_object_mut(), pointer.as_object()) {
+            fields.extend(pointer.clone());
+        }
+        let data: SerializedPointerData =
+            serde_json::from_value(fields).expect("pointer data from JSON");
+        self.send(name, Box::new(data), id)
+    }
+
+    /// Presses the primary button at `client_x` on `id`.
+    fn press_at(&mut self, id: ElementId, client_x: f64) {
+        self.pointer_with("pointerdown", id, client_x, 1, 0);
+    }
+
+    /// Moves the pointer to `client_x` on the view with the primary button held.
+    fn drag_to(&mut self, client_x: f64) {
+        let view = self.view();
+        self.pointer_with("pointermove", view, client_x, 1, 0);
+    }
+
+    /// Moves the pointer to `client_x` on the view with no button held.
+    fn hover_at(&mut self, client_x: f64) {
+        let view = self.view();
+        self.pointer_with("pointermove", view, client_x, 0, 0);
+    }
+
+    /// Releases the primary button at `client_x` on the view.
+    fn release_at(&mut self, client_x: f64) {
+        let view = self.view();
+        self.pointer_with("pointerup", view, client_x, 0, 0);
     }
 
     /// Sends a resize of the view to `width` pixels.
@@ -744,4 +883,164 @@ fn a_scroll_renders_no_tile_again() {
     assert!(html.contains(&content_style(view, extent)), "{html}");
     assert_eq!(html.matches("<svg").count(), 3, "{html}");
     assert_eq!(TILE_RENDERS.with(std::cell::Cell::get), before);
+}
+
+/// The tag of the playhead at `x` pixels in the window.
+fn playhead_tag(x: f64) -> String {
+    format!("class=\"timeline-playhead\" style=\"transform: translateX({x}px);\"")
+}
+
+/// The edit that plays the first ten seconds at a speed of 2.
+fn twice_as_fast() -> Edit {
+    use crate::filters::time_dilation::{applied, Speed};
+    use crate::types::FilterRegion;
+    Edit::AddFilter {
+        index: 0,
+        filter: applied(
+            FilterRegion::Range {
+                start: seconds(0.0),
+                end: seconds(10.0),
+            },
+            Speed::new(2.0).expect("a valid speed"),
+        ),
+    }
+}
+
+/// Asserts that two times are the same within the rounding of the maps.
+fn assert_time(got: f64, expected: f64) {
+    assert!((got - expected).abs() < 1e-9, "expected {expected}, got {got}");
+}
+
+#[test]
+fn the_playhead_shows_at_its_time_on_the_timeline() {
+    let mut page = Page::open(Vec::new());
+    assert!(page.html().contains(&playhead_tag(0.0)), "{}", page.html());
+
+    page.seek_rendered(10.0);
+
+    // The fixture of 60 s fills 1,200 px, 20 px for each second.
+    let html = page.html();
+    assert!(html.contains(&playhead_tag(200.0)), "{html}");
+    assert!(html.contains("aria-label=\"Playhead\""), "{html}");
+}
+
+#[test]
+fn the_playhead_shows_at_its_project_time_when_a_filter_changes_time() {
+    let mut page = Page::open(vec![twice_as_fast()]);
+
+    page.seek_rendered(2.5);
+
+    // A speed of 2 renders 5 s of the timeline at 2.5 s.
+    assert_time(page.project_time(), 5.0);
+    let html = page.html();
+    assert!(html.contains(&playhead_tag(100.0)), "{html}");
+}
+
+#[test]
+fn a_pointer_down_on_the_timeline_seeks_the_time_under_it() {
+    let mut page = Page::open(vec![twice_as_fast()]);
+    let view = page.view();
+
+    page.press_at(view, 300.0);
+
+    assert_time(page.project_time(), 15.0);
+    // The first ten seconds play in five, so 15 s of the timeline is 10 s
+    // of the render.
+    assert_time(page.rendered_time(), 10.0);
+    assert!(page.html().contains(&playhead_tag(300.0)), "{}", page.html());
+}
+
+#[test]
+fn a_pointer_down_on_a_clip_leaves_the_playhead() {
+    let mut page = Page::open(Vec::new());
+    let [clip] = page.pointer_targets()[..] else {
+        panic!("one clip expected: {:?}", page.pointer_targets());
+    };
+
+    page.press_at(clip, 300.0);
+
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_drag_scrubs_the_playhead_and_a_release_ends_the_scrub() {
+    let mut page = Page::open(Vec::new());
+    let view = page.view();
+
+    page.press_at(view, 100.0);
+    assert_time(page.project_time(), 5.0);
+    page.drag_to(300.0);
+    assert_time(page.project_time(), 15.0);
+    page.release_at(300.0);
+    page.drag_to(500.0);
+
+    assert_time(page.project_time(), 15.0);
+}
+
+#[test]
+fn a_move_with_no_held_button_ends_the_scrub() {
+    let mut page = Page::open(Vec::new());
+    let view = page.view();
+
+    page.press_at(view, 100.0);
+    page.hover_at(400.0);
+    page.drag_to(500.0);
+
+    assert_time(page.project_time(), 5.0);
+}
+
+#[test]
+fn a_move_with_no_pointer_down_does_nothing() {
+    let mut page = Page::open(Vec::new());
+
+    page.drag_to(300.0);
+
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_scrub_past_an_edge_of_the_window_holds_the_playhead_at_the_edge() {
+    let mut page = Page::open(Vec::new());
+    let view = page.view();
+
+    page.press_at(view, 100.0);
+    page.drag_to(5000.0);
+    assert_time(page.project_time(), 60.0);
+    page.drag_to(-300.0);
+
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_pointer_down_pauses_playback() {
+    let mut page = Page::open(Vec::new());
+    page.set_rate(Rate::FORWARD);
+    let view = page.view();
+
+    page.press_at(view, 100.0);
+
+    assert_eq!(page.rate(), Rate::PAUSED);
+}
+
+#[test]
+fn a_press_of_another_button_does_not_seek() {
+    let mut page = Page::open(Vec::new());
+    let view = page.view();
+
+    page.pointer_with("pointerdown", view, 300.0, 2, 2);
+    page.drag_to(400.0);
+
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_press_on_the_label_of_a_chapter_seeks_the_chapter() {
+    let mut page = Page::open(vec![chapter(1, 12.0, "Setup")]);
+    let [_, label] = page.pointer_targets()[..] else {
+        panic!("a clip and a chapter label expected: {:?}", page.pointer_targets());
+    };
+
+    page.press_at(label, 260.0);
+
+    assert_time(page.project_time(), 12.0);
 }

@@ -645,7 +645,7 @@ fn Timeline(
                         }
                     },
                 }
-                TimelineView { loaded, view }
+                TimelineView { loaded, view, rendered, transport }
                 {mark_strip(open)}
             } else {
                 div { class: "placeholder", "No recording loaded" }

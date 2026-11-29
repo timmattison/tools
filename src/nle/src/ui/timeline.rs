@@ -16,6 +16,7 @@ use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
 use super::annotations::label_of;
+use super::preview::{RenderedState, Transport};
 use super::{Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
 use crate::format::{format_clock, format_duration};
@@ -54,7 +55,13 @@ pub(super) const TRACK_PREFIX: &str = "Track";
 /// `-`, and `0` work on it. Cmd or Ctrl with the wheel zooms at the pointer,
 /// and a horizontal wheel scrolls (see `crate::timeline::wheel_action`).
 #[component]
-pub(super) fn TimelineView(loaded: Signal<Option<Document>>, view: Signal<View>) -> Element {
+pub(super) fn TimelineView(
+    loaded: Signal<Option<Document>>,
+    view: Signal<View>,
+    rendered: ReadSignal<RenderedState>,
+    transport: Transport,
+) -> Element {
+    let _ = (rendered, transport);
     let mut width = use_signal(|| START_WIDTH);
     // The left edge of the area in the coordinates of the window. A wheel
     // event gives the place of the pointer in the same coordinates.
