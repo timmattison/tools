@@ -15,6 +15,16 @@ pub(crate) const RESET_SCROLL_REGION: &str = "\x1b[r";
 pub(crate) const CLEAR_SCREEN: &str = "\x1b[2J";
 /// The sequence that moves the cursor to the top-left cell (CUP).
 const CURSOR_HOME: &str = "\x1b[H";
+/// The sequence that leaves the alternate screen (DECRST 1049). A terminal
+/// also restores the cursor that the entry saved, with its attributes, its
+/// character set, and origin mode. Thus a hard cut writes it first.
+const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
+/// The sequence that resets origin mode (DECRST 6).
+const RESET_ORIGIN_MODE: &str = "\x1b[?6l";
+/// The sequence that selects the ASCII set as the G0 character set (SCS).
+const SELECT_ASCII: &str = "\x1b(B";
+/// The sequence that shows the cursor (DECSET 25).
+const SHOW_CURSOR: &str = "\x1b[?25h";
 
 /// The clips of `project` in the order that they play: by their start on the
 /// timeline. A tie keeps track order, then the order on the track.
@@ -90,8 +100,10 @@ pub(crate) struct Spliced<'a> {
 ///    clips that play. A clip that plays nothing does not change the size.
 ///    When no clip plays, the terminal has the size of the header (rule 10).
 /// 6. Each clip that plays, after the first one, starts with a hard cut: one
-///    output event at its start that resets the attributes, sets the scroll
-///    region, clears the screen, and moves the cursor home.
+///    output event at its start that leaves the alternate screen, resets
+///    origin mode, selects the ASCII character set, shows the cursor, resets
+///    the attributes, sets the scroll region, clears the screen, and moves the
+///    cursor home. Thus the next clip gets no mode of the earlier clip.
 /// 7. The scroll region of a clip with fewer rows than the terminal holds the
 ///    rows of the clip, so the clip scrolls in its own rows. The first clip
 ///    that plays gets that scroll region in one output event at its start.
@@ -226,11 +238,19 @@ fn own_region(rows: u16, terminal_rows: u16) -> Option<u16> {
     (rows > 1 && rows < terminal_rows).then_some(rows)
 }
 
-/// The text of the output event of a hard cut. `rows` is the height of the
-/// scroll region of the clip (`own_region`), or `None` for the whole screen.
+/// The text of the output event of a hard cut (rule 6 of `splice`). `rows` is
+/// the height of the scroll region of the clip (`own_region`), or `None` for
+/// the whole screen.
+///
+/// The exit from the alternate screen comes first, because it restores the
+/// cursor that the entry saved. The resets after it undo what that restore
+/// gives back, and the move home comes last.
 fn cut_text(rows: Option<u16>) -> String {
     let region = rows.map_or_else(|| RESET_SCROLL_REGION.to_owned(), scroll_region);
-    format!("{RESET_ATTRIBUTES}{region}{CLEAR_SCREEN}{CURSOR_HOME}")
+    format!(
+        "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{SELECT_ASCII}{SHOW_CURSOR}\
+         {RESET_ATTRIBUTES}{region}{CLEAR_SCREEN}{CURSOR_HOME}"
+    )
 }
 
 /// The sequence that sets the scroll region to the rows from 1 to `rows`

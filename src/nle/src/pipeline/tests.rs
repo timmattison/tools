@@ -468,10 +468,11 @@ fn two_clip_project() -> EditProject {
     }
 }
 
-/// The output event of a hard cut into a clip of the full size: reset the
-/// attributes, reset the scroll region, clear the screen, and move the cursor
-/// home.
-const CUT: &str = "\x1b[0m\x1b[r\x1b[2J\x1b[H";
+/// The output event of a hard cut into a clip of the full size: leave the
+/// alternate screen, reset origin mode, select the ASCII character set, show
+/// the cursor, reset the attributes, reset the scroll region, clear the
+/// screen, and move the cursor home.
+const CUT: &str = "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[r\x1b[2J\x1b[H";
 
 #[test]
 fn render_merges_two_clips_in_time_order_and_cuts_after_the_last_event_of_the_first() {
@@ -620,11 +621,12 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
         Some('l'),
         "the alternate screen stays"
     );
-    assert_eq!(last_private_mode(&stream, 6), Some('l'), "origin mode stays");
-    assert!(
-        !terminal.uses_line_drawing(),
-        "the line-drawing set stays"
+    assert_eq!(
+        last_private_mode(&stream, 6),
+        Some('l'),
+        "origin mode stays"
     );
+    assert!(!terminal.uses_line_drawing(), "the line-drawing set stays");
     // The exit from the alternate screen restores the cursor that its entry
     // saved. The next clip still starts at home, on a clear screen.
     let first_row: String = terminal
@@ -765,7 +767,10 @@ fn render_sets_the_scroll_region_at_a_cut_into_a_shorter_clip() {
         timed_data(&rendered),
         vec![
             (0.0, "b0"),
-            (1.0, "\x1b[0m\x1b[1;24r\x1b[2J\x1b[H"),
+            (
+                1.0,
+                "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
+            ),
             (1.0, "a0"),
             (2.0, CUT),
             (2.0, "c0"),

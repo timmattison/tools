@@ -53,7 +53,9 @@ timeline:
 
 - Each clip after the first starts with a hard cut. The cut resets the colors
   and the scroll region, clears the screen, and moves the cursor home, so no
-  output of one clip stays under the next clip.
+  output of one clip stays under the next clip. It also leaves the alternate
+  screen, resets origin mode, selects the ASCII character set, and shows the
+  cursor, so the next clip gets no mode of the earlier clip.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
