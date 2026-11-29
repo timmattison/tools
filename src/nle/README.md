@@ -78,7 +78,8 @@ Drag the block of a clip to move the clip in time, or to another track:
   with one edit, thus one **Undo** puts the clip back.
 - An edge of the clip snaps to the nearest target within 10 px: time 0, the
   playhead, and the start and the end of each other clip on each track. A
-  start that snaps to no target is on a whole millisecond.
+  start that snaps to no target goes to the nearest whole millisecond, or
+  back to its start before the drag when that is as near.
 - Move the pointer half a track or more up or down to put the clip on the
   track above or below.
 - Press Escape during the drag to stop it. The project does not change. If
@@ -99,7 +100,8 @@ Drag an edge of the block of a clip to trim the clip:
   the clip on the timeline by the same time. Thus the rest of the clip stays
   at its time on the timeline.
 - The edge snaps to the same targets as a move, within 10 px. An edge that
-  snaps to no target is on a whole millisecond.
+  snaps to no target goes to the nearest whole millisecond, or back to its
+  place before the drag when that is as near.
 - The trim stops at the start and at the end of the recording, at time 0, and
   where the block is 24 px wide.
 - During the drag, only the block changes. The project changes at the

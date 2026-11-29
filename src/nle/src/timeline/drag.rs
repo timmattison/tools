@@ -17,7 +17,7 @@
 //! distance of Remotion Studio, and the snap targets that a clip needs to join
 //! the end of another clip.
 
-use super::{whole_millisecond, whole_number, Frame, SEEKS_PER_SECOND};
+use super::{whole_millisecond, whole_number, Frame};
 use crate::editor::Edit;
 use crate::error::NleError;
 use crate::types::{ClipId, EditProject, Seconds};
@@ -40,12 +40,10 @@ pub const HANDLE_WIDTH: f64 = 8.0;
 /// clip. A trim stops at this width, thus a trimmed block keeps its handles.
 pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
 
-/// The largest change of a time, in seconds, that a drop takes as no change
-/// of the clip. An edge that snaps to no target goes to a whole millisecond,
-/// so a return of the pointer to the press can move it by half a
-/// millisecond. One nanosecond more holds the rounding error of the
-/// arithmetic.
-const NO_CHANGE: f64 = 0.5 / SEEKS_PER_SECOND + 1e-9;
+/// The largest difference, in seconds, between two times that a drop takes as
+/// the same time. It holds the rounding error of the arithmetic of a drag, and
+/// it is far below the millisecond of the grid.
+const ROUNDING: f64 = 1e-9;
 
 /// The part of the block of a clip that a press is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,10 +183,7 @@ impl ClipDrag {
         let found = project.clips.iter().find(|known| known.id == clip)?;
         let start = found.timeline_offset.get();
         let length = found.out_point.get() - found.in_point.get();
-        let gripped = match grip {
-            Grip::Body | Grip::Start => start,
-            Grip::End => start + length,
-        };
+        let gripped = gripped_edge(grip, start, length);
         Some(Self {
             clip,
             origin: Placement { track, start },
@@ -277,15 +272,17 @@ impl ClipDrag {
     /// the press under the pointer, and its start stops at zero. Then an edge
     /// of the clip snaps to the nearest target within `SNAP_DISTANCE` pixels:
     /// time zero, the playhead, or the start or the end of each other clip on
-    /// each track. A start that snaps to no target is on a whole millisecond.
+    /// each track. A start that snaps to no target goes to the nearest whole
+    /// millisecond, or to its start at the press when that is as near. Thus a
+    /// return of the pointer to the press puts the clip back at its place.
     /// A vertical move of half a track or more moves the clip to the next
     /// track, and the first and the last track hold it. A place that is not
     /// finite changes nothing.
     ///
     /// A press on a handle trims an edge instead. The edge keeps the time of
     /// the press under the pointer, and it snaps to the same targets as a
-    /// moved edge, or else to a whole millisecond. A vertical move changes
-    /// nothing. The trim stops at the source: the out point at its duration,
+    /// moved edge. An edge that snaps to no target goes to the same grid, with
+    /// its time at the press. A vertical move changes nothing. The trim stops at the source: the out point at its duration,
     /// and the in point at zero. A trim of the start stops at time zero of the
     /// timeline too. It leaves the clip at least `MIN_TRIM_WIDTH` pixels long,
     /// or its own width when that is shorter.
@@ -310,7 +307,8 @@ impl ClipDrag {
         let targets = snap_targets(project, self.clip, playhead);
         if self.grip != Grip::Body {
             let pixels_per_second = frame.pixels_per_second();
-            let edge = nearest(targets.iter().copied(), start, pixels_per_second);
+            let origin = gripped_edge(self.grip, self.origin.start, self.length);
+            let edge = nearest(targets.iter().copied(), start, origin, pixels_per_second);
             return Self {
                 change: Some(Change::Trim(self.trim_to(edge, pixels_per_second))),
                 ..self
@@ -323,6 +321,7 @@ impl ClipDrag {
                     start.max(0.0),
                     self.length,
                     &targets,
+                    self.origin.start,
                     frame.pixels_per_second(),
                 ),
             })),
@@ -393,7 +392,8 @@ impl ClipDrag {
     /// `Edit::TrimClipStart`. Each is one edit, so one undo puts the clip
     /// back. The answer is `None` while the press is a click, and for a
     /// placement on the track of the press, or a trim, that changes no time
-    /// of the clip by more than half a millisecond.
+    /// of the clip by more than the rounding error of the arithmetic
+    /// (`ROUNDING`).
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the
@@ -408,7 +408,7 @@ impl ClipDrag {
     }
 
     /// The `Edit::MoveClip` that puts the clip at `placement`, or `None` for
-    /// the track of the press and a start within `NO_CHANGE` of its start.
+    /// the track of the press and a start within `ROUNDING` of its start.
     fn move_edit(
         &self,
         placement: Placement,
@@ -435,7 +435,7 @@ impl ClipDrag {
     }
 
     /// The edit that gives the clip `trim`, or `None` when each time of `trim`
-    /// is within `NO_CHANGE` of the clip at the press.
+    /// is within `ROUNDING` of the clip at the press.
     fn trim_edit(&self, trim: Trim) -> Result<Option<Edit>, NleError> {
         if same_time(trim.in_point, self.in_point)
             && same_time(trim.out_point, self.out_point)
@@ -473,39 +473,68 @@ fn snap_targets(project: &EditProject, moved: ClipId, playhead: f64) -> Vec<f64>
     [0.0, playhead].into_iter().chain(edges).collect()
 }
 
+/// The time of the gripped edge of a clip that starts at `start` and is
+/// `length` seconds long: its start for the body and the start handle, and its
+/// end for the end handle.
+fn gripped_edge(grip: Grip, start: f64, length: f64) -> f64 {
+    match grip {
+        Grip::Body | Grip::Start => start,
+        Grip::End => start + length,
+    }
+}
+
 /// The start of a clip of `length` seconds that the pointer puts at `start`,
 /// at a zoom of `pixels_per_second`: the nearest start within
 /// `SNAP_DISTANCE` pixels that puts the start or the end of the clip on one
-/// of `targets`, else `start` on a whole millisecond. On a tie, the first
-/// target wins.
+/// of `targets`, else the grid time of `start` (`on_grid`) with `origin`, the
+/// start of the clip at the press. On a tie, the first target wins.
 ///
 /// `start` is at least zero, and zero is a target. Thus a start below zero
 /// is never the nearest start.
-fn snap(start: f64, length: f64, targets: &[f64], pixels_per_second: f64) -> f64 {
+fn snap(start: f64, length: f64, targets: &[f64], origin: f64, pixels_per_second: f64) -> f64 {
     nearest(
         targets.iter().flat_map(|&target| [target, target - length]),
         start,
+        origin,
         pixels_per_second,
     )
 }
 
 /// The candidate nearest to `time` that is within `SNAP_DISTANCE` pixels at a
-/// zoom of `pixels_per_second`, else `time` on a whole millisecond. On a tie,
-/// the first candidate wins. The move of a clip and the trim of an edge both
-/// snap through this function.
-fn nearest(candidates: impl Iterator<Item = f64>, time: f64, pixels_per_second: f64) -> f64 {
+/// zoom of `pixels_per_second`, else the grid time of `time` (`on_grid`) with
+/// `origin`. On a tie, the first candidate wins. The move of a clip and the
+/// trim of an edge both snap through this function.
+fn nearest(
+    candidates: impl Iterator<Item = f64>,
+    time: f64,
+    origin: f64,
+    pixels_per_second: f64,
+) -> f64 {
     candidates
         .map(|candidate| (candidate, (candidate - time).abs() * pixels_per_second))
         .filter(|(_, pixels)| *pixels <= SNAP_DISTANCE)
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map_or_else(|| whole_millisecond(time), |(candidate, _)| candidate)
+        .map_or_else(|| on_grid(time, origin), |(candidate, _)| candidate)
+}
+
+/// The time that an edge at `time` goes to when it snaps to no target: the
+/// nearest whole millisecond, or `origin`, the time of the same edge at the
+/// press, when that is as near. Thus a return of the pointer to the press
+/// gives `origin`, also when `origin` is not on a whole millisecond.
+fn on_grid(time: f64, origin: f64) -> f64 {
+    let millisecond = whole_millisecond(time);
+    if (time - origin).abs() <= (time - millisecond).abs() {
+        origin
+    } else {
+        millisecond
+    }
 }
 
 /// Whether a drop takes the times `a` and `b`, in seconds, as the same: they
-/// differ by `NO_CHANGE` or less. A time that is not a number is the same as
+/// differ by `ROUNDING` or less. A time that is not a number is the same as
 /// no other time.
 fn same_time(a: f64, b: f64) -> bool {
-    (a - b).abs() <= NO_CHANGE
+    (a - b).abs() <= ROUNDING
 }
 
 #[cfg(test)]

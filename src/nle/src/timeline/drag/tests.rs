@@ -285,8 +285,10 @@ fn a_drop_at_the_place_of_the_press_gives_no_edit() {
 
 #[test]
 fn a_drop_at_the_place_of_the_press_gives_no_edit_for_a_start_off_the_millisecond() {
-    // A start that snaps to no target goes to a whole millisecond: 20.0004 s
-    // goes to 20 s, and 20.0005 s goes to 20.001 s.
+    // A start that snaps to no target goes to the nearest whole millisecond,
+    // or to its start at the press when that is as near. The nearest whole
+    // millisecond of 20.0004 s is 20 s, and that of 20.0005 s is 20.001 s.
+    // The start at the press is nearer than both.
     for start in [20.0004, 20.0005] {
         let project = arranged(vec![vec![clip(1, start, 10.0)]]);
         let drag = moved(press(&project, 1, 450.0, PRESS_Y), &project, 550.0, PRESS_Y);
@@ -817,8 +819,10 @@ fn placed(in_point: f64, out_point: f64, start: f64) -> EditProject {
 #[test]
 fn a_drop_of_a_trim_at_the_origin_gives_no_edit_for_an_edge_off_the_millisecond() {
     // The end of the first clip is at 6.4996 s, and an edge that snaps to no
-    // target goes to a whole millisecond. Both edges of the second clip are
-    // on a half millisecond.
+    // target goes to the nearest whole millisecond, or to its time at the
+    // press when that is as near. Both edges of the second clip are on a half
+    // millisecond. The edge at the press is nearer than the whole
+    // millisecond.
     for (index, project) in [placed(0.5004, 5.0, 2.0), placed(0.0, 5.0, 2.0005)]
         .into_iter()
         .enumerate()
