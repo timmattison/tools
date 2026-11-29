@@ -53,6 +53,20 @@ pub enum Edit {
         /// The new end within the source.
         out_point: Seconds,
     },
+    /// Set the start of the range of the source that a clip uses and the
+    /// start of the clip on the timeline, as one edit. A trim of the left edge
+    /// of a clip on the timeline uses it: a change of both by the same time
+    /// keeps each part of the clip after the new edge at its time on the
+    /// timeline. The out point and the track do not change. An in point after
+    /// the out point is refused with `NleError::InvalidProject`.
+    TrimClipStart {
+        /// The clip to trim.
+        id: ClipId,
+        /// The new start within the source.
+        in_point: Seconds,
+        /// The new start of the clip on the timeline.
+        timeline_offset: Seconds,
+    },
     /// Place a clip at the end of a track, at a time on the timeline. The
     /// track may be the one that holds the clip now.
     MoveClip {
@@ -243,6 +257,20 @@ impl Edit {
                     .ok_or_else(|| missing_clip(*id))?;
                 clip.in_point = *in_point;
                 clip.out_point = *out_point;
+                Ok(())
+            }
+            Self::TrimClipStart {
+                id,
+                in_point,
+                timeline_offset,
+            } => {
+                let position = clip_position(project, *id)?;
+                let clip = project
+                    .clips
+                    .get_mut(position)
+                    .ok_or_else(|| missing_clip(*id))?;
+                clip.in_point = *in_point;
+                clip.timeline_offset = *timeline_offset;
                 Ok(())
             }
             Self::MoveClip {

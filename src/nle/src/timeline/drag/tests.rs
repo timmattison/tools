@@ -11,6 +11,8 @@ use crate::types::{Clip, Recording, Seconds, TimelineTrack, TrackId, Transition}
 const TOLERANCE: f64 = 1e-9;
 /// The place of the press of most tests, from the top.
 const PRESS_Y: f64 = 20.0;
+/// The `expect` text of a press on a clip that a track of the project holds.
+const ON_A_TRACK: &str = "a press on a clip of a track";
 
 /// Fails the test when `actual` is not within `TOLERANCE` of `expected`.
 fn assert_close(actual: f64, expected: f64) {
@@ -92,8 +94,13 @@ fn one_clip() -> EditProject {
 
 /// The press at `x` and `y` on the clip `id` of `project`.
 fn press(project: &EditProject, id: u64, x: f64, y: f64) -> ClipDrag {
-    ClipDrag::press(project, ClipId(id), Point { x, y }, frame())
-        .expect("a press on a clip of a track")
+    press_grip(project, id, Grip::Body, x, y)
+}
+
+/// The press at `x` and `y` on the part `grip` of the block of the clip `id`
+/// of `project`.
+fn press_grip(project: &EditProject, id: u64, grip: Grip, x: f64, y: f64) -> ClipDrag {
+    ClipDrag::press(project, ClipId(id), grip, Point { x, y }, frame()).expect(ON_A_TRACK)
 }
 
 /// `drag` after a move of the pointer to `x` and `y` on `project`, with the
@@ -210,13 +217,14 @@ fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_win
     let drag = ClipDrag::press(
         &project,
         ClipId(1),
+        Grip::Body,
         Point {
             x: zoomed.x_of(22.5),
             y: PRESS_Y,
         },
         zoomed,
     )
-    .expect("a press on a clip of a track");
+    .expect(ON_A_TRACK);
     let pointer = Point {
         x: zoomed.x_of(32.5),
         y: PRESS_Y + TRACK_HEIGHT,
@@ -248,12 +256,50 @@ fn a_drop_gives_one_move_of_the_clip_to_its_new_place() {
 }
 
 #[test]
+fn a_drop_on_another_track_at_the_start_of_the_press_gives_a_move() {
+    let project = one_clip();
+    let drag = moved(
+        grab_one_clip(&project),
+        &project,
+        450.0,
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::MoveClip {
+            id: ClipId(1),
+            track: TrackId(2),
+            timeline_offset: seconds(20.0),
+        })
+    );
+}
+
+#[test]
 fn a_drop_at_the_place_of_the_press_gives_no_edit() {
     let project = one_clip();
     let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
     let back = moved(drag, &project, 450.0, PRESS_Y);
     assert!(back.placement().is_some(), "the drag started");
     assert_eq!(back.drop_edit(&project).expect("an edit"), None);
+}
+
+#[test]
+fn a_drop_at_the_place_of_the_press_gives_no_edit_for_a_start_off_the_millisecond() {
+    // A start that snaps to no target goes to the nearest whole millisecond,
+    // or to its start at the press when that is as near. The nearest whole
+    // millisecond of 20.0004 s is 20 s, and that of 20.0005 s is 20.001 s.
+    // The start at the press is nearer than both.
+    for start in [20.0004, 20.0005] {
+        let project = arranged(vec![vec![clip(1, start, 10.0)]]);
+        let drag = moved(press(&project, 1, 450.0, PRESS_Y), &project, 550.0, PRESS_Y);
+        let back = moved(drag, &project, 450.0, PRESS_Y);
+        assert!(back.placement().is_some(), "the drag started");
+        assert_eq!(
+            back.drop_edit(&project).expect("an edit"),
+            None,
+            "a start at {start}"
+        );
+    }
 }
 
 #[test]
@@ -277,7 +323,13 @@ fn a_drop_on_a_track_that_the_project_lost_is_refused() {
 fn a_press_on_a_clip_on_no_track_is_no_drag() {
     let mut project = one_clip();
     project.clips.push(clip(2, 0.0, 5.0));
-    let drag = ClipDrag::press(&project, ClipId(2), Point { x: 50.0, y: 0.0 }, frame());
+    let drag = ClipDrag::press(
+        &project,
+        ClipId(2),
+        Grip::Body,
+        Point { x: 50.0, y: 0.0 },
+        frame(),
+    );
     assert_eq!(drag, None);
 }
 
@@ -306,8 +358,7 @@ fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) ->
         x: frame.x_of(time),
         y: PRESS_Y,
     };
-    let drag =
-        ClipDrag::press(project, ClipId(3), at(15.0), frame).expect("a press on a clip of a track");
+    let drag = ClipDrag::press(project, ClipId(3), Grip::Body, at(15.0), frame).expect(ON_A_TRACK);
     placement(drag.follow(at(start), frame, project, playhead)).start
 }
 
@@ -379,4 +430,639 @@ fn a_nearer_start_edge_wins_over_an_end_edge() {
 fn a_clip_does_not_snap_to_its_own_edges() {
     // The clip was at 15 s, 4 px away.
     assert_close(snapped(&four_clips(), 15.2, 0.0), 15.2);
+}
+
+/// The press on the end handle of clip 1 of `one_clip`: 10 s long at 20 s, so
+/// its end is at 30 s, 600 px. The press is 2 px left of the end.
+fn grab_end(project: &EditProject) -> ClipDrag {
+    press_grip(project, 1, Grip::End, 598.0, PRESS_Y)
+}
+
+#[test]
+fn a_press_remembers_its_grip() {
+    let project = one_clip();
+    assert_eq!(press(&project, 1, 450.0, PRESS_Y).grip(), Grip::Body);
+    assert_eq!(grab_end(&project).grip(), Grip::End);
+}
+
+#[test]
+fn a_move_of_the_end_handle_shorter_than_the_threshold_is_a_click() {
+    let project = one_clip();
+    let drag = grab_end(&project);
+    for (x, y) in [(601.0, PRESS_Y), (598.0, PRESS_Y + 3.9)] {
+        let after = moved(drag, &project, x, y);
+        assert_eq!(after.trim(), None, "a move to {x}, {y}");
+        assert_eq!(after.drop_edit(&project).expect("an edit"), None);
+    }
+}
+
+#[test]
+fn a_drag_of_the_end_handle_moves_the_out_point_with_the_pointer() {
+    let project = one_clip();
+    // 658 px is 32.9 s, and the press was 2 px (0.1 s) left of the end.
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let trim = drag.trim().expect("a trim");
+    assert_close(trim.out_point, 13.0);
+    assert_close(trim.in_point, 0.0);
+    assert_close(trim.start, 20.0);
+}
+
+#[test]
+fn a_drag_of_the_end_handle_to_the_left_shortens_the_clip() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 498.0, PRESS_Y);
+    assert_close(drag.trim().expect("a trim").out_point, 5.0);
+}
+
+#[test]
+fn a_vertical_move_changes_no_track_of_a_trim() {
+    let project = one_clip();
+    let drag = moved(
+        grab_end(&project),
+        &project,
+        658.0,
+        PRESS_Y + 3.0 * TRACK_HEIGHT,
+    );
+    assert_close(drag.trim().expect("a trim").out_point, 13.0);
+    assert_eq!(drag.placement(), None);
+}
+
+#[test]
+fn a_trim_has_no_placement_and_no_offset() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    assert!(drag.trim().is_some(), "the trim started");
+    assert_eq!(drag.placement(), None);
+    assert_eq!(drag.offset(20.0), None);
+}
+
+/// A clip `id` that shows 10 s of the source from `in_point`, at `start`
+/// seconds on the timeline.
+fn cut(id: u64, in_point: f64, start: f64) -> Clip {
+    Clip {
+        in_point: seconds(in_point),
+        out_point: seconds(in_point + 10.0),
+        ..clip(id, start, 10.0)
+    }
+}
+
+/// One track that holds clip 1: 10 s of the source from 5 s, at 20 s on the
+/// timeline. Its start is at 400 px.
+fn cut_clip() -> EditProject {
+    arranged(vec![vec![cut(1, 5.0, 20.0)]])
+}
+
+/// The press on the start handle of clip 1 of `cut_clip`, 2 px right of its
+/// start.
+fn grab_start(project: &EditProject) -> ClipDrag {
+    press_grip(project, 1, Grip::Start, 402.0, PRESS_Y)
+}
+
+#[test]
+fn a_drag_of_the_start_handle_moves_the_in_point_and_the_start_together() {
+    let project = cut_clip();
+    // 442 px is 22.1 s, and the press was 0.1 s right of the start: the edge
+    // moves 2 s to the right.
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    let trim = drag.trim().expect("a trim");
+    assert_close(trim.in_point, 7.0);
+    assert_close(trim.start, 22.0);
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn a_drag_of_the_start_handle_to_the_left_lengthens_the_clip() {
+    let project = cut_clip();
+    let drag = moved(grab_start(&project), &project, 322.0, PRESS_Y);
+    let trim = drag.trim().expect("a trim");
+    assert_close(trim.in_point, 1.0);
+    assert_close(trim.start, 16.0);
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn a_trim_of_the_start_keeps_the_content_at_its_time_on_the_timeline() {
+    let project = cut_clip();
+    for x in [442.0, 322.0, 410.0] {
+        let trim = moved(grab_start(&project), &project, x, PRESS_Y)
+            .trim()
+            .expect("a trim");
+        assert_close(trim.start - trim.in_point, 20.0 - 5.0);
+    }
+}
+
+#[test]
+fn a_move_of_the_start_handle_shorter_than_the_threshold_is_a_click() {
+    let project = cut_clip();
+    let after = moved(grab_start(&project), &project, 405.0, PRESS_Y);
+    assert_eq!(after.trim(), None);
+    assert_eq!(after.placement(), None);
+}
+
+#[test]
+fn a_drag_of_the_start_handle_has_no_placement_and_no_offset() {
+    let project = cut_clip();
+    let drag = moved(
+        grab_start(&project),
+        &project,
+        442.0,
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    assert!(drag.trim().is_some(), "the trim started");
+    assert_eq!(drag.placement(), None);
+    assert_eq!(drag.offset(20.0), None);
+}
+
+/// The trim of `drag` after a move of the pointer to `x` in the window of
+/// `frame`, with the playhead at zero.
+fn trimmed_in(drag: ClipDrag, project: &EditProject, x: f64, frame: Frame) -> Trim {
+    drag.follow(Point { x, y: PRESS_Y }, frame, project, 0.0)
+        .trim()
+        .expect("a trim")
+}
+
+/// The press on the handle `grip` of clip 1 of `project`, exactly at its
+/// edge, in the window of `frame`.
+fn press_at_edge(project: &EditProject, grip: Grip, frame: Frame) -> ClipDrag {
+    let found = project.clips.first().expect("a clip");
+    let start = found.timeline_offset.get();
+    let edge = match grip {
+        Grip::End => start + (found.out_point.get() - found.in_point.get()),
+        Grip::Start | Grip::Body => start,
+    };
+    ClipDrag::press(
+        project,
+        found.id,
+        grip,
+        Point {
+            x: frame.x_of(edge),
+            y: PRESS_Y,
+        },
+        frame,
+    )
+    .expect(ON_A_TRACK)
+}
+
+#[test]
+fn the_end_stops_at_the_end_of_the_source() {
+    let project = one_clip();
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let trim = trimmed_in(drag, &project, 5000.0, frame());
+    assert_eq!(trim.out_point.to_bits(), 60.0_f64.to_bits());
+    assert_close(trim.in_point, 0.0);
+}
+
+#[test]
+fn the_start_stops_at_the_start_of_the_source() {
+    let project = cut_clip();
+    let drag = press_at_edge(&project, Grip::Start, frame());
+    let trim = trimmed_in(drag, &project, -500.0, frame());
+    assert_eq!(trim.in_point.to_bits(), 0.0_f64.to_bits());
+    assert_close(trim.start, 15.0);
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn the_start_stops_at_time_zero_of_the_timeline() {
+    let project = arranged(vec![vec![cut(1, 10.0, 4.0)]]);
+    let drag = press_at_edge(&project, Grip::Start, frame());
+    let trim = trimmed_in(drag, &project, -500.0, frame());
+    assert_close(trim.start, 0.0);
+    assert_close(trim.in_point, 6.0);
+}
+
+#[test]
+fn a_trim_leaves_the_clip_at_least_the_minimum_width_at_the_zoom_of_the_window() {
+    let project = one_clip();
+    for window in [frame(), zoomed_frame()] {
+        let minimum = MIN_TRIM_WIDTH / window.pixels_per_second();
+        for grip in [Grip::Start, Grip::End] {
+            let drag = press_at_edge(&project, grip, window);
+            // Past the other edge of the clip.
+            let target = if grip == Grip::End { 15.0 } else { 35.0 };
+            let trim = trimmed_in(drag, &project, window.x_of(target), window);
+            assert_close(trim.out_point - trim.in_point, minimum);
+        }
+    }
+}
+
+#[test]
+fn a_clip_shorter_than_the_minimum_gets_no_shorter_but_can_get_longer() {
+    // 0.5 s is 10 px at 20 px each second, less than the minimum.
+    let project = arranged(vec![vec![clip(1, 20.0, 0.5)]]);
+    let end = press_at_edge(&project, Grip::End, frame());
+    assert_close(trimmed_in(end, &project, 0.0, frame()).out_point, 0.5);
+    assert_close(trimmed_in(end, &project, 450.0, frame()).out_point, 2.5);
+    let start = press_at_edge(&project, Grip::Start, frame());
+    let shorter = trimmed_in(start, &project, 800.0, frame());
+    assert_close(shorter.in_point, 0.0);
+    assert_close(shorter.start, 20.0);
+}
+
+#[test]
+fn a_block_has_trim_handles_from_the_minimum_trim_width() {
+    assert!(!has_handles(MIN_TRIM_WIDTH - 0.01));
+    assert!(has_handles(MIN_TRIM_WIDTH));
+    assert!(has_handles(500.0));
+    assert!(!has_handles(0.0));
+    assert!(!has_handles(f64::NAN));
+}
+
+/// The trim of clip 3 of `four_clips` after a drag of its handle `grip` to
+/// `time` seconds, with the playhead at `playhead` seconds, in the window of
+/// `frame`. The press is exactly at the edge, so the edge follows the pointer.
+fn trimmed_edge(grip: Grip, time: f64, playhead: f64, frame: Frame) -> Trim {
+    let project = four_clips();
+    let found = project
+        .clips
+        .iter()
+        .find(|known| known.id == ClipId(3))
+        .expect("clip 3");
+    let edge = match grip {
+        Grip::End => 20.0,
+        Grip::Start | Grip::Body => found.timeline_offset.get(),
+    };
+    let press = Point {
+        x: frame.x_of(edge),
+        y: PRESS_Y,
+    };
+    let drag = ClipDrag::press(&project, ClipId(3), grip, press, frame).expect("a press");
+    let pointer = Point {
+        x: frame.x_of(time),
+        y: PRESS_Y,
+    };
+    drag.follow(pointer, frame, &project, playhead)
+        .trim()
+        .expect("a trim")
+}
+
+#[test]
+fn the_end_edge_snaps_to_the_start_of_a_clip_on_another_track() {
+    // 29.8 s is 4 px from the start of clip 2, at 30 s.
+    let trim = trimmed_edge(Grip::End, 29.8, 0.0, frame());
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn the_start_edge_snaps_to_the_playhead() {
+    // The start of clip 3 cannot go before 15 s, thus the target is the end
+    // of a clip of the other track that is near 15 s: the playhead stands in.
+    // 15.3 s is 4 px from the playhead at 15.5 s.
+    let trim = trimmed_edge(Grip::Start, 15.3, 15.5, frame());
+    assert_close(trim.start, 15.5);
+    assert_close(trim.in_point, 0.5);
+}
+
+#[test]
+fn a_trimmed_edge_snaps_to_an_edge_of_a_clip_on_its_own_track() {
+    // 53.8 s is 4 px from the start of clip 4, at 54 s.
+    let trim = trimmed_edge(Grip::End, 53.8, 0.0, frame());
+    assert_close(trim.out_point, 39.0);
+}
+
+#[test]
+fn the_end_edge_snaps_to_the_playhead() {
+    let trim = trimmed_edge(Grip::End, 25.0, 25.3, frame());
+    assert_close(trim.out_point, 10.3);
+}
+
+#[test]
+fn a_trimmed_edge_snaps_within_the_snap_distance_and_not_past_it() {
+    // 9.8 px and 10.2 px from the playhead, at 20 px each second.
+    let near = trimmed_edge(Grip::End, 25.0 + 9.8 / 20.0, 25.0, frame());
+    assert_close(near.out_point, 10.0);
+    let far = trimmed_edge(Grip::End, 25.0 + 10.2 / 20.0, 25.0, frame());
+    assert_close(far.out_point, 10.51);
+}
+
+#[test]
+fn the_snap_distance_of_a_trim_is_in_pixels_at_the_zoom_of_the_window() {
+    let zoomed = zoomed_frame();
+    // 9 px and 11 px from the playhead, at 100 px each second.
+    let near = trimmed_edge(Grip::End, 25.09, 25.0, zoomed);
+    assert_close(near.out_point, 10.0);
+    let far = trimmed_edge(Grip::End, 25.11, 25.0, zoomed);
+    assert_close(far.out_point, 10.11);
+}
+
+#[test]
+fn the_nearest_target_wins_for_a_trim() {
+    // The playhead is 5 px away, and the start of clip 2 is 4 px away.
+    let trim = trimmed_edge(Grip::End, 29.8, 29.55, frame());
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn a_trimmed_edge_that_snaps_to_no_target_is_on_a_whole_millisecond() {
+    // 25.0006 s is 5.0006 s into the clip.
+    let trim = trimmed_edge(Grip::End, 25.0006, 0.0, frame());
+    assert_close(trim.out_point, 10.001);
+}
+
+#[test]
+fn a_trimmed_clip_does_not_snap_to_its_own_edges() {
+    // The end of the clip is at 20 s, 4 px from 20.2 s.
+    let trim = trimmed_edge(Grip::End, 20.2, 0.0, frame());
+    assert_close(trim.out_point, 5.2);
+}
+
+#[test]
+fn a_drop_of_the_end_handle_gives_one_trim_of_the_out_point() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::TrimClip {
+            id: ClipId(1),
+            in_point: seconds(0.0),
+            out_point: seconds(13.0),
+        })
+    );
+}
+
+#[test]
+fn a_drop_of_the_start_handle_gives_one_trim_of_the_in_point_and_the_start() {
+    let project = cut_clip();
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::TrimClipStart {
+            id: ClipId(1),
+            in_point: seconds(7.0),
+            timeline_offset: seconds(22.0),
+        })
+    );
+}
+
+#[test]
+fn a_drop_of_a_trim_at_the_origin_gives_no_edit() {
+    let project = cut_clip();
+    for grip in [Grip::Start, Grip::End] {
+        let drag = press_at_edge(&project, grip, frame());
+        let away = moved(drag, &project, 700.0, PRESS_Y);
+        assert!(away.trim().is_some(), "the trim started");
+        let back = moved(away, &project, drag.press.x, PRESS_Y);
+        assert_eq!(back.drop_edit(&project).expect("an edit"), None, "{grip:?}");
+    }
+}
+
+/// One track that holds clip 1: the source from `in_point` to `out_point`
+/// seconds, at `start` seconds on the timeline.
+fn placed(in_point: f64, out_point: f64, start: f64) -> EditProject {
+    arranged(vec![vec![Clip {
+        in_point: seconds(in_point),
+        out_point: seconds(out_point),
+        ..clip(1, start, 1.0)
+    }]])
+}
+
+#[test]
+fn a_drop_of_a_trim_at_the_origin_gives_no_edit_for_an_edge_off_the_millisecond() {
+    // The end of the first clip is at 6.4996 s, and an edge that snaps to no
+    // target goes to the nearest whole millisecond, or to its time at the
+    // press when that is as near. Both edges of the second clip are on a half
+    // millisecond. The edge at the press is nearer than the whole
+    // millisecond.
+    for (index, project) in [placed(0.5004, 5.0, 2.0), placed(0.0, 5.0, 2.0005)]
+        .into_iter()
+        .enumerate()
+    {
+        for grip in [Grip::Start, Grip::End] {
+            let drag = press_at_edge(&project, grip, frame());
+            let away = moved(drag, &project, 700.0, PRESS_Y);
+            assert!(away.trim().is_some(), "the trim started");
+            let back = moved(away, &project, drag.press.x, PRESS_Y);
+            assert_eq!(
+                back.drop_edit(&project).expect("an edit"),
+                None,
+                "{grip:?} of project {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drop_one_millisecond_from_the_press_gives_an_edit() {
+    let project = one_clip();
+    // 0.02 px is one millisecond at 20 px each second.
+    let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
+    let back = moved(drag, &project, 450.02, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(matches!(edit, Ok(Some(Edit::MoveClip { .. }))), "{edit:?}");
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let away = moved(drag, &project, 700.0, PRESS_Y);
+    let back = moved(away, &project, drag.press.x + 0.02, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(matches!(edit, Ok(Some(Edit::TrimClip { .. }))), "{edit:?}");
+}
+
+/// Two tracks. Track 1 holds clip 1, 10 s long at 20 s. Track 2 holds clip 2
+/// from 15.0003 s to 20.0003 s, and clip 3 from 30.0003 s to 35.0003 s. Thus
+/// each edge of clip 1 has a snap target 0.3 ms to its right.
+fn targets_near_the_press() -> EditProject {
+    arranged(vec![
+        vec![clip(1, 20.0, 10.0)],
+        vec![clip(2, 15.0003, 5.0), clip(3, 30.0003, 5.0)],
+    ])
+}
+
+/// Whether `time` is within `TOLERANCE` of `expected`.
+fn is_close(time: Seconds, expected: f64) -> bool {
+    (time.get() - expected).abs() <= TOLERANCE
+}
+
+#[test]
+fn a_drop_that_snaps_to_a_target_near_the_press_gives_an_edit() {
+    let project = targets_near_the_press();
+
+    let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
+    let back = moved(drag, &project, 450.0, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(
+        matches!(
+            edit,
+            Ok(Some(Edit::MoveClip { id: ClipId(1), track: TrackId(1), timeline_offset }))
+                if is_close(timeline_offset, 20.0003)
+        ),
+        "body: {edit:?}"
+    );
+
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let away = moved(drag, &project, 700.0, PRESS_Y);
+    let back = moved(away, &project, drag.press.x, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(
+        matches!(
+            edit,
+            Ok(Some(Edit::TrimClip { id: ClipId(1), in_point, out_point }))
+                if is_close(in_point, 0.0) && is_close(out_point, 10.0003)
+        ),
+        "end: {edit:?}"
+    );
+
+    let drag = press_at_edge(&project, Grip::Start, frame());
+    let away = moved(drag, &project, 500.0, PRESS_Y);
+    let back = moved(away, &project, drag.press.x, PRESS_Y);
+    let edit = back.drop_edit(&project);
+    assert!(
+        matches!(
+            edit,
+            Ok(Some(Edit::TrimClipStart { id: ClipId(1), in_point, timeline_offset }))
+                if is_close(in_point, 0.0003) && is_close(timeline_offset, 20.0003)
+        ),
+        "start: {edit:?}"
+    );
+}
+
+#[test]
+fn a_trim_to_the_end_of_the_source_near_the_out_point_gives_an_edit() {
+    // The source is 60 s long, and the out point is 0.3 ms before its end.
+    let project = placed(0.0, 59.9997, 0.0);
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let away = moved(drag, &project, 5000.0, PRESS_Y);
+    assert_eq!(
+        away.drop_edit(&project).expect("an edit"),
+        Some(Edit::TrimClip {
+            id: ClipId(1),
+            in_point: seconds(0.0),
+            out_point: seconds(60.0),
+        })
+    );
+}
+
+#[test]
+fn a_drop_of_a_trim_is_one_undo() {
+    let project = cut_clip();
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    let edit = drag
+        .drop_edit(&project)
+        .expect("an edit")
+        .expect("an edit to apply");
+    let mut editor = crate::editor::Editor::new(project, Arc::new(crate::filters::registry()))
+        .expect("an editor");
+    editor.apply(edit).expect("the edit applies");
+    let trimmed = editor.project().clips.first().expect("a clip");
+    assert_close(trimmed.in_point.get(), 7.0);
+    assert_close(trimmed.timeline_offset.get(), 22.0);
+    assert!(editor.undo(), "one undo");
+    let restored = editor.project().clips.first().expect("a clip");
+    assert_close(restored.in_point.get(), 5.0);
+    assert_close(restored.timeline_offset.get(), 20.0);
+    assert_close(restored.out_point.get(), 15.0);
+}
+
+#[test]
+fn a_drop_of_a_trim_that_is_not_a_valid_time_is_refused() {
+    let project = one_clip();
+    let mut drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    drag.change = Some(Change::Trim(Trim {
+        in_point: 0.0,
+        out_point: f64::NAN,
+        start: 20.0,
+    }));
+    let refused = drag.drop_edit(&project);
+    assert!(
+        matches!(refused, Err(NleError::InvalidTime(_))),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn the_block_of_an_end_trim_keeps_its_left_edge_and_changes_its_width() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let block = drag.trimmed_block(20.0).expect("a block");
+    // The clip starts at 20 s, 400 px, and is 13 s, 260 px, long.
+    assert_close(block.left, 400.0);
+    assert_close(block.width, 260.0);
+    assert_close(block.shift, 0.0);
+}
+
+#[test]
+fn the_block_of_a_start_trim_moves_its_left_edge_and_shifts_its_content_back() {
+    let project = cut_clip();
+    // The start moves 2 s right: from 400 px to 440 px, and the clip is 8 s,
+    // 160 px, long.
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    let block = drag.trimmed_block(20.0).expect("a block");
+    assert_close(block.left, 440.0);
+    assert_close(block.width, 160.0);
+    assert_close(block.shift, -40.0);
+    // The other way: 4 s left, 320 px.
+    let drag = moved(grab_start(&project), &project, 322.0, PRESS_Y);
+    let block = drag.trimmed_block(20.0).expect("a block");
+    assert_close(block.left, 320.0);
+    assert_close(block.width, 280.0);
+    assert_close(block.shift, 80.0);
+}
+
+#[test]
+fn the_block_of_a_trim_follows_the_zoom() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let block = drag.trimmed_block(100.0).expect("a block");
+    assert_close(block.left, 2000.0);
+    assert_close(block.width, 1300.0);
+}
+
+#[test]
+fn a_move_and_a_click_have_no_trimmed_block() {
+    let project = one_clip();
+    let body = moved(grab_one_clip(&project), &project, 650.0, PRESS_Y);
+    assert_eq!(body.trim(), None);
+    assert_eq!(body.trimmed_block(20.0), None);
+    let click = moved(grab_end(&project), &project, 600.0, PRESS_Y);
+    assert_eq!(click.trimmed_block(20.0), None);
+    assert_eq!(grab_end(&project).trimmed_block(20.0), None);
+}
+
+#[test]
+fn a_block_with_handles_has_a_start_handle_a_body_and_an_end_handle() {
+    for width in [MIN_TRIM_WIDTH, 200.0] {
+        assert_eq!(Grip::at(0.0, width), Grip::Start, "width {width}");
+        assert_eq!(Grip::at(HANDLE_WIDTH - 0.1, width), Grip::Start);
+        assert_eq!(Grip::at(HANDLE_WIDTH, width), Grip::Body);
+        assert_eq!(Grip::at(width - HANDLE_WIDTH - 0.1, width), Grip::Body);
+        assert_eq!(Grip::at(width - HANDLE_WIDTH, width), Grip::End);
+        assert_eq!(Grip::at(width, width), Grip::End);
+    }
+}
+
+#[test]
+fn a_block_narrower_than_the_trim_width_is_all_body() {
+    let width = MIN_TRIM_WIDTH - 0.1;
+    for x in [0.0, 1.0, width / 2.0, width - 1.0, width] {
+        assert_eq!(Grip::at(x, width), Grip::Body, "x {x}");
+    }
+}
+
+#[test]
+fn a_press_that_is_not_a_number_is_on_the_body() {
+    assert_eq!(Grip::at(f64::NAN, 200.0), Grip::Body);
+    assert_eq!(Grip::at(3.0, f64::NAN), Grip::Body);
+}
+
+#[test]
+fn a_press_at_the_pointer_takes_its_grip_from_the_place_on_the_block() {
+    let project = one_clip();
+    let at = |x: f64| {
+        ClipDrag::press_at(&project, ClipId(1), Point { x, y: PRESS_Y }, frame())
+            .expect(ON_A_TRACK)
+            .grip()
+    };
+    assert_eq!(at(403.0), Grip::Start);
+    assert_eq!(at(597.0), Grip::End);
+    assert_eq!(at(500.0), Grip::Body);
+    assert_eq!(
+        ClipDrag::press_at(
+            &project,
+            ClipId(9),
+            Point {
+                x: 500.0,
+                y: PRESS_Y
+            },
+            frame()
+        ),
+        None
+    );
 }

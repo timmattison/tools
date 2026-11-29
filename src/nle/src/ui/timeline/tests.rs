@@ -21,7 +21,7 @@ use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::timeline::{Extent, TRACK_HEIGHT, ZOOM_STEP};
+use crate::timeline::{Extent, HANDLE_WIDTH, MIN_TRIM_WIDTH, TRACK_HEIGHT, ZOOM_STEP};
 use crate::types::{
     ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
     TrackId, Transition,
@@ -1763,5 +1763,261 @@ fn an_add_track_that_the_engine_refuses_shows_why() {
     assert_eq!(page.project(), before);
     let message = page.banner().expect("a banner");
     let prefix = format!("{ADD_TRACK_FAILED_PREFIX}: ");
+    assert!(message.starts_with(&prefix), "{message}");
+}
+
+/// The class that marks the trim handle at the start of a block.
+const START_HANDLE_CLASS: &str = "timeline-trim-handle-start";
+/// The class that marks the trim handle at the end of a block.
+const END_HANDLE_CLASS: &str = "timeline-trim-handle-end";
+
+#[test]
+fn each_clip_block_has_a_trim_handle_of_the_handle_width_at_each_edge() {
+    let page = Page::open(Vec::new());
+
+    let html = page.html();
+
+    assert_eq!(html.matches(START_HANDLE_CLASS).count(), 1, "{html}");
+    assert_eq!(html.matches(END_HANDLE_CLASS).count(), 1, "{html}");
+    let width = format!("width: {HANDLE_WIDTH}px;");
+    assert_eq!(html.matches(&width).count(), 2, "{html}");
+}
+
+#[test]
+fn a_block_narrower_than_the_trim_width_has_no_trim_handle() {
+    // Clip 1 is 1 s long, thus 20 px wide at 20 px each second, which is
+    // under `MIN_TRIM_WIDTH`. Clip 2 fills the rest of the 60 s project, thus
+    // the zoom stays the same.
+    const NARROW_SECONDS: f64 = 1.0;
+    const PIXELS_PER_SECOND: f64 = 20.0;
+    const _: () = assert!(NARROW_SECONDS * PIXELS_PER_SECOND < MIN_TRIM_WIDTH);
+    let narrow = Edit::TrimClip {
+        id: ClipId(1),
+        in_point: Seconds::ZERO,
+        out_point: seconds(NARROW_SECONDS),
+    };
+    let wide = Edit::AddClip {
+        clip: crate::types::Clip {
+            id: ClipId(2),
+            source: Arc::new(recording(80, 24)),
+            in_point: Seconds::ZERO,
+            out_point: seconds(59.0),
+            timeline_offset: seconds(1.0),
+            transition: Transition::Cut,
+        },
+        track: TrackId(1),
+    };
+
+    let html = Page::open(vec![narrow, wide]).html();
+
+    assert_eq!(html.matches(START_HANDLE_CLASS).count(), 1, "{html}");
+    assert_eq!(html.matches(END_HANDLE_CLASS).count(), 1, "{html}");
+}
+
+#[test]
+fn a_press_on_the_end_of_a_block_and_a_move_of_less_than_4_px_is_a_click() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+
+    page.press_clip(clip, 1196.0, 20.0);
+    page.drag_clip_to(1193.0, 20.0);
+    page.drop_at(1193.0, 20.0);
+
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+/// The place of a press on the end handle of the block of the fixture clip,
+/// which is 1,200 px wide.
+const END_HANDLE: (f64, f64) = (1196.0, 20.0);
+/// The place of a press on the start handle of the block of the fixture clip.
+const START_HANDLE: (f64, f64) = (4.0, 20.0);
+
+/// The in point, the out point, and the offset of the first clip of
+/// `project`, in seconds.
+fn first_clip_range(project: &EditProject) -> (f64, f64, f64) {
+    let clip = project.clips.first().expect("a clip");
+    (
+        clip.in_point.get(),
+        clip.out_point.get(),
+        clip.timeline_offset.get(),
+    )
+}
+
+#[test]
+fn a_drag_of_the_end_handle_changes_only_the_style_of_its_block() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    let tiles = TILE_RENDERS.with(Cell::get);
+
+    page.drag_clip_to(END_HANDLE.0 - 100.0, END_HANDLE.1);
+
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(clip, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id == clip), "{changed:?}");
+    assert_eq!(TILE_RENDERS.with(Cell::get), tiles);
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+    let html = page.html();
+    assert!(html.contains(TRIMMED_CLIP_CLASS), "{html}");
+    assert!(html.contains("width: 1100px;"), "{html}");
+}
+
+#[test]
+fn a_drop_of_the_end_handle_trims_the_out_point_and_one_undo_puts_it_back() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.show_banner("An earlier edit failed");
+
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    page.drag_clip_to(END_HANDLE.0 - 100.0, END_HANDLE.1);
+    page.drop_at(END_HANDLE.0 - 100.0, END_HANDLE.1);
+
+    // 100 px at 20 px each second.
+    let (in_point, out_point, offset) = first_clip_range(&page.project());
+    assert_time(in_point, 0.0);
+    assert_time(out_point, 55.0);
+    assert_time(offset, 0.0);
+    assert_eq!(page.banner(), None);
+    let html = page.html();
+    assert!(!html.contains(TRIMMED_CLIP_CLASS), "{html}");
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo(), "the drop was more than one edit");
+}
+
+#[test]
+fn a_drag_of_the_start_handle_shows_the_shift_of_the_content() {
+    let mut page = Page::open(Vec::new());
+    let clip = page.clip();
+    page.press_clip(clip, START_HANDLE.0, START_HANDLE.1);
+
+    page.drag_clip_to(START_HANDLE.0 + 100.0, START_HANDLE.1);
+
+    let html = page.html();
+    assert!(html.contains(TRIMMED_CLIP_CLASS), "{html}");
+    assert!(html.contains("left: 100px; width: 1100px;"), "{html}");
+    assert!(html.contains("--trim-shift: -100px;"), "{html}");
+}
+
+#[test]
+fn a_drop_of_the_start_handle_trims_the_in_point_and_the_offset_as_one_edit() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let (in_before, out_before, offset_before) = first_clip_range(&before);
+    let clip = page.clip();
+
+    page.press_clip(clip, START_HANDLE.0, START_HANDLE.1);
+    page.drag_clip_to(START_HANDLE.0 + 100.0, START_HANDLE.1);
+    page.drop_at(START_HANDLE.0 + 100.0, START_HANDLE.1);
+
+    let project = page.project();
+    let (in_point, out_point, offset) = first_clip_range(&project);
+    assert_time(in_point, 5.0);
+    assert_time(offset, 5.0);
+    assert_time(out_point, out_before);
+    // The content after the edge stays at its project time.
+    assert_time(offset - in_point, offset_before - in_before);
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo(), "the drop was more than one edit");
+}
+
+#[test]
+fn a_trim_snaps_to_the_playhead() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(20.0);
+    let clip = page.clip();
+
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    // The end of the block is 4 px right of the pointer. A move of 805 px puts
+    // the end at 19.75 s, 5 px before the playhead.
+    page.drag_clip_to(END_HANDLE.0 - 805.0, END_HANDLE.1);
+    page.drop_at(END_HANDLE.0 - 805.0, END_HANDLE.1);
+
+    let (_, out_point, _) = first_clip_range(&page.project());
+    assert_time(out_point, 20.0);
+}
+
+#[test]
+fn the_end_stops_at_the_end_of_the_source() {
+    let shorter = Edit::TrimClip {
+        id: ClipId(1),
+        in_point: Seconds::ZERO,
+        out_point: seconds(30.0),
+    };
+    let mut page = Page::open(vec![shorter]);
+    let clip = page.clip();
+
+    // The project is 30 s long, thus 40 px each second, and the block is
+    // 1,200 px wide. A pointer at 4,000 px is at 100 s.
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    page.drag_clip_to(4000.0, END_HANDLE.1);
+    page.drop_at(4000.0, END_HANDLE.1);
+
+    let (_, out_point, _) = first_clip_range(&page.project());
+    assert_time(out_point, LENGTH);
+}
+
+#[test]
+fn the_start_stops_at_the_start_of_the_source() {
+    let later = Edit::TrimClipStart {
+        id: ClipId(1),
+        in_point: seconds(10.0),
+        timeline_offset: seconds(20.0),
+    };
+    let mut page = Page::open(vec![later]);
+    let clip = page.clip();
+    // The clip is 50 s long and starts at 20 s, thus the project is 70 s long
+    // in 1,200 px.
+    let left = 20.0 * START_WIDTH / 70.0;
+
+    page.press_clip(clip, left + START_HANDLE.0, START_HANDLE.1);
+    page.drag_clip_to(0.0, START_HANDLE.1);
+    page.drop_at(0.0, START_HANDLE.1);
+
+    let (in_point, _, offset) = first_clip_range(&page.project());
+    assert_time(in_point, 0.0);
+    assert_time(offset, 10.0);
+}
+
+#[test]
+fn escape_during_a_trim_cancels_it_and_the_project_does_not_change() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    page.drag_clip_to(END_HANDLE.0 - 100.0, END_HANDLE.1);
+
+    let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+
+    assert_prevented(&event);
+    let html = page.html();
+    assert!(!html.contains(TRIMMED_CLIP_CLASS), "{html}");
+    page.drag_clip_to(END_HANDLE.0 - 200.0, END_HANDLE.1);
+    page.drop_at(END_HANDLE.0 - 200.0, END_HANDLE.1);
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+#[test]
+fn a_trim_that_the_engine_refuses_shows_why_and_changes_nothing() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render, and the engine refuses each edit.
+    let mut page = Page::open(vec![first_ten_seconds_at(1e-320)]);
+    let before = page.project();
+    let clip = page.clip();
+
+    page.press_clip(clip, END_HANDLE.0, END_HANDLE.1);
+    page.drag_clip_to(END_HANDLE.0 - 100.0, END_HANDLE.1);
+    page.drop_at(END_HANDLE.0 - 100.0, END_HANDLE.1);
+
+    assert_eq!(page.project(), before);
+    let message = page.banner().expect("a banner");
+    let prefix = format!("{TRIM_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
 }
