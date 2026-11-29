@@ -1,0 +1,138 @@
+//! The drag of a clip on the timeline: the move that tells a drag from a
+//! click, the place that the pointer gives the clip, the snap of its edges to
+//! the targets near them, and the edit of the drop. The functions are pure,
+//! so a test needs no webview.
+//!
+//! During a drag, the view changes only the style of the clip:
+//! `ClipDrag::offset` gives the move of its block. The drop gives one
+//! `Edit::MoveClip` to the engine (`ClipDrag::drop_edit`), so one undo puts
+//! the clip back. The rules come from
+//! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
+//! distance of Remotion Studio, and the snap targets that a clip needs to join
+//! the end of another clip.
+
+use super::Frame;
+use crate::editor::Edit;
+use crate::error::NleError;
+use crate::types::{ClipId, EditProject};
+
+/// The distance in pixels that the pointer moves from the press before a
+/// press on a clip starts a drag. A shorter move is a click, and it moves
+/// nothing. Remotion Studio starts a trim after the same distance.
+pub const DRAG_THRESHOLD: f64 = 4.0;
+/// The distance in pixels within which an edge of a moved clip snaps to a
+/// target. Remotion Studio snaps within the same distance.
+pub const SNAP_DISTANCE: f64 = 10.0;
+/// The height of one track of the view, in pixels. The view gives each track
+/// this height, so a vertical move of the pointer counts in tracks.
+pub const TRACK_HEIGHT: f64 = 40.0;
+
+/// A place of the pointer, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    /// The place from the left edge of the window of the timeline.
+    pub x: f64,
+    /// The place from the top, in any coordinates that do not move during the
+    /// drag. Only the vertical move from the press counts.
+    pub y: f64,
+}
+
+/// Where a drag puts its clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// The index of the track in the timeline of the project, from 0.
+    pub track: usize,
+    /// The start of the clip on the timeline, in seconds.
+    pub start: f64,
+}
+
+/// A press of the pointer on a clip, and the drag that it starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipDrag {
+    /// The clip that the press is on.
+    clip: ClipId,
+    /// The track and the start of the clip at the press.
+    origin: Placement,
+    /// The length of the clip on the timeline, in seconds.
+    length: f64,
+    /// The place of the pointer at the press.
+    press: Point,
+    /// The time from the start of the clip to the pointer at the press, in
+    /// seconds. The clip keeps this time under the pointer.
+    grab: f64,
+    /// Where the drag puts the clip, or `None` while the press is a click.
+    placement: Option<Placement>,
+}
+
+impl ClipDrag {
+    /// The press of the pointer at `pointer` on the clip `clip` of `project`,
+    /// in the window of `frame`. The answer is `None` when no track of the
+    /// project holds the clip.
+    #[must_use]
+    pub fn press(
+        project: &EditProject,
+        clip: ClipId,
+        pointer: Point,
+        frame: Frame,
+    ) -> Option<Self> {
+        let track = project
+            .timeline
+            .iter()
+            .position(|track| track.clips.contains(&clip))?;
+        let found = project.clips.iter().find(|known| known.id == clip)?;
+        let start = found.timeline_offset.get();
+        Some(Self {
+            clip,
+            origin: Placement { track, start },
+            length: found.out_point.get() - found.in_point.get(),
+            press: pointer,
+            grab: frame.time_at(pointer.x) - start,
+            placement: None,
+        })
+    }
+
+    /// The clip that the press is on.
+    #[must_use]
+    pub fn clip(&self) -> ClipId {
+        self.clip
+    }
+
+    /// Where the drag puts the clip, or `None` while the press is a click.
+    #[must_use]
+    pub fn placement(&self) -> Option<Placement> {
+        self.placement
+    }
+
+    /// The drag after a move of the pointer to `pointer`, in the window of
+    /// `frame`, on `project`, with the playhead at `playhead` seconds.
+    #[must_use]
+    pub fn follow(
+        self,
+        _pointer: Point,
+        _frame: Frame,
+        _project: &EditProject,
+        _playhead: f64,
+    ) -> Self {
+        self
+    }
+
+    /// The move of the block of the clip from its place, in pixels at
+    /// `pixels_per_second`: to the right, then down. The answer is `None`
+    /// while the press is a click.
+    #[must_use]
+    pub fn offset(&self, _pixels_per_second: f64) -> Option<(f64, f64)> {
+        None
+    }
+
+    /// The edit of a drop of the clip on `project`.
+    ///
+    /// # Errors
+    /// Returns `NleError::EditError` when the project has no track at the
+    /// index of the placement.
+    pub fn drop_edit(&self, _project: &EditProject) -> Result<Option<Edit>, NleError> {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests;
