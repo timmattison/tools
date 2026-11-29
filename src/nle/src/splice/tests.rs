@@ -314,3 +314,97 @@ fn the_default_colors_of_a_fade_come_from_the_theme_of_the_fade() {
     assert_theme_colors(PreviewTheme::Dracula);
     assert_theme_colors(PreviewTheme::SolarizedLight);
 }
+
+#[test]
+fn the_earlier_clip_keeps_playing_under_the_fade() {
+    let a = recording(
+        4,
+        2,
+        vec![
+            output(0.0, "ab"),
+            output(1.75, "\x1b[2;1H\x1b[38;2;140;70;0mZ"),
+        ],
+        2.0,
+    );
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let project = faded_project(a, fade_of(0.5, FadeTarget::Black, PreviewTheme::Auto), b);
+
+    let (rendered, frames) = frames_in(&project, 1.5, 2.0);
+
+    // Frame 7 is at 1.7333 and frame 8 is at 1.7667, thus the event at 1.75
+    // shows from frame 8 on, at 8 / 14 of the way to black.
+    assert_eq!(frames[7].1.get_grid()[1][0].ch, ' ');
+    let shown = &frames[8].1.get_grid()[1][0];
+    assert_eq!(shown.ch, 'Z');
+    assert_eq!(shown.fg_source, ColorSource::Rgb(60, 30, 0));
+    // The raw data of the event is not in the render, only its effect.
+    assert!(rendered
+        .events
+        .iter()
+        .all(|event| !event.data.contains("140;70;0")));
+}
+
+#[test]
+fn a_fade_to_a_theme_background_leaves_no_text_and_no_attribute() {
+    let a = recording(4, 2, vec![output(0.0, "\x1b[1;4mab")], 2.0);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let transition = fade_of(0.5, FadeTarget::Background, PreviewTheme::Dracula);
+    let project = faded_project(a, transition, b);
+
+    let (_, frames) = frames_in(&project, 1.5, 2.0);
+
+    let last = &frames.last().unwrap().1;
+    for cell in last.get_grid().iter().flatten() {
+        assert_eq!(cell.ch, ' ');
+        assert!(!cell.bold && !cell.underline);
+    }
+    // Before the end, the text still shows with its attributes.
+    let first = &frames[0].1.get_grid()[0][0];
+    assert!(first.ch == 'a' && first.bold && first.underline);
+}
+
+#[test]
+fn a_fade_covers_only_the_rows_and_the_columns_of_the_earlier_clip() {
+    let a = recording(4, 2, vec![output(0.0, COLORED)], 2.0);
+    let b = recording(8, 4, vec![output(0.0, "b0")], 1.0);
+    let project = faded_project(a, fade_of(0.5, FadeTarget::Black, PreviewTheme::Auto), b);
+
+    let (_, frames) = frames_in(&project, 1.5, 2.0);
+
+    let last = &frames.last().unwrap().1;
+    assert_eq!(
+        sources(last, 0, 0),
+        (ColorSource::Rgb(0, 0, 0), ColorSource::Rgb(0, 0, 0))
+    );
+    assert_eq!(sources(last, 3, 1).1, ColorSource::Rgb(0, 0, 0));
+    assert_eq!(
+        sources(last, 6, 3),
+        (ColorSource::Default, ColorSource::Default)
+    );
+    assert_eq!(
+        sources(last, 4, 0),
+        (ColorSource::Default, ColorSource::Default)
+    );
+    assert_eq!(
+        sources(last, 0, 2),
+        (ColorSource::Default, ColorSource::Default)
+    );
+}
+
+#[test]
+fn a_fade_longer_than_the_earlier_clip_takes_the_whole_part_of_that_clip() {
+    let a = recording(4, 2, vec![output(0.0, COLORED)], 1.0);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let project = faded_project(a, fade_of(5.0, FadeTarget::Black, PreviewTheme::Auto), b);
+
+    let (_, frames) = frames_in(&project, 0.0, 1.0);
+
+    assert_eq!(frames.len(), 30);
+    assert_eq!(frames[0].0, 0.0);
+    assert_eq!(frames[0].1.get_grid()[0][0].ch, 'a');
+    assert_eq!(
+        sources(&frames[0].1, 0, 0),
+        (ColorSource::Rgb(200, 100, 50), ColorSource::Rgb(20, 40, 60))
+    );
+    assert!(frames[29].0 < 1.0);
+}
