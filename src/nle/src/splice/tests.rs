@@ -410,6 +410,30 @@ fn a_fade_longer_than_the_earlier_clip_takes_the_whole_part_of_that_clip() {
 }
 
 #[test]
+fn a_fade_of_a_trimmed_clip_starts_from_the_screen_of_its_source_at_the_in_point() {
+    // The one event of A comes before its in point, thus only the screen at
+    // the in point holds the text.
+    let a = recording(4, 2, vec![output(0.0, COLORED)], 2.5);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let mut second = clip(2, b, 0.0, 2.0);
+    second.transition = fade_of(0.5, FadeTarget::Black, PreviewTheme::Auto);
+    let project = project_of(vec![clip(1, a, 0.5, 0.0), second]);
+
+    let (_, frames) = frames_in(&project, 1.5, 2.0);
+
+    assert_eq!(frames.len(), 15);
+    assert_eq!(frames[0].1.get_grid()[0][0].ch, 'a');
+    assert_eq!(
+        sources(&frames[0].1, 0, 0),
+        (ColorSource::Rgb(200, 100, 50), ColorSource::Rgb(20, 40, 60))
+    );
+    assert_eq!(
+        sources(&frames[7].1, 0, 0),
+        (ColorSource::Rgb(100, 50, 25), ColorSource::Rgb(10, 20, 30))
+    );
+}
+
+#[test]
 fn a_wide_character_of_a_fade_keeps_its_pair_and_ends_as_two_spaces() {
     let a = recording(4, 2, vec![output(0.0, "日x")], 2.0);
     let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
