@@ -534,3 +534,96 @@ fn a_drag_of_the_start_handle_has_no_placement_and_no_offset() {
     assert_eq!(drag.placement(), None);
     assert_eq!(drag.offset(20.0), None);
 }
+
+/// The trim of `drag` after a move of the pointer to `x` in the window of
+/// `frame`, with the playhead at zero.
+fn trimmed_in(drag: ClipDrag, project: &EditProject, x: f64, frame: Frame) -> Trim {
+    drag.follow(Point { x, y: PRESS_Y }, frame, project, 0.0)
+        .trim()
+        .expect("a trim")
+}
+
+/// The press on the handle `grip` of clip 1 of `project`, exactly at its
+/// edge, in the window of `frame`.
+fn press_at_edge(project: &EditProject, grip: Grip, frame: Frame) -> ClipDrag {
+    let found = project.clips.first().expect("a clip");
+    let start = found.timeline_offset.get();
+    let edge = match grip {
+        Grip::End => start + (found.out_point.get() - found.in_point.get()),
+        Grip::Start | Grip::Body => start,
+    };
+    ClipDrag::press(
+        project,
+        found.id,
+        grip,
+        Point {
+            x: frame.x_of(edge),
+            y: PRESS_Y,
+        },
+        frame,
+    )
+    .expect("a press on a clip of a track")
+}
+
+#[test]
+fn the_end_stops_at_the_end_of_the_source() {
+    let project = one_clip();
+    let drag = press_at_edge(&project, Grip::End, frame());
+    let trim = trimmed_in(drag, &project, 5000.0, frame());
+    assert_eq!(trim.out_point.to_bits(), 60.0_f64.to_bits());
+    assert_close(trim.in_point, 0.0);
+}
+
+#[test]
+fn the_start_stops_at_the_start_of_the_source() {
+    let project = cut_clip();
+    let drag = press_at_edge(&project, Grip::Start, frame());
+    let trim = trimmed_in(drag, &project, -500.0, frame());
+    assert_eq!(trim.in_point.to_bits(), 0.0_f64.to_bits());
+    assert_close(trim.start, 15.0);
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn the_start_stops_at_time_zero_of_the_timeline() {
+    let project = arranged(vec![vec![cut(1, 10.0, 4.0)]]);
+    let drag = press_at_edge(&project, Grip::Start, frame());
+    let trim = trimmed_in(drag, &project, -500.0, frame());
+    assert_close(trim.start, 0.0);
+    assert_close(trim.in_point, 6.0);
+}
+
+#[test]
+fn a_trim_leaves_the_clip_at_least_the_minimum_width_at_the_zoom_of_the_window() {
+    let project = one_clip();
+    for window in [frame(), zoomed_frame()] {
+        let minimum = MIN_TRIM_WIDTH / window.pixels_per_second();
+        for grip in [Grip::Start, Grip::End] {
+            let drag = press_at_edge(&project, grip, window);
+            let trim = trimmed_in(drag, &project, window.x_of(25.0), window);
+            assert_close(trim.out_point - trim.in_point, minimum);
+        }
+    }
+}
+
+#[test]
+fn a_clip_shorter_than_the_minimum_gets_no_shorter_but_can_get_longer() {
+    // 0.5 s is 10 px at 20 px each second, less than the minimum.
+    let project = arranged(vec![vec![clip(1, 20.0, 0.5)]]);
+    let end = press_at_edge(&project, Grip::End, frame());
+    assert_close(trimmed_in(end, &project, 0.0, frame()).out_point, 0.5);
+    assert_close(trimmed_in(end, &project, 450.0, frame()).out_point, 3.0);
+    let start = press_at_edge(&project, Grip::Start, frame());
+    let shorter = trimmed_in(start, &project, 800.0, frame());
+    assert_close(shorter.in_point, 0.0);
+    assert_close(shorter.start, 20.0);
+}
+
+#[test]
+fn a_block_has_trim_handles_from_the_minimum_trim_width() {
+    assert!(!has_handles(MIN_TRIM_WIDTH - 0.01));
+    assert!(has_handles(MIN_TRIM_WIDTH));
+    assert!(has_handles(500.0));
+    assert!(!has_handles(0.0));
+    assert!(!has_handles(f64::NAN));
+}
