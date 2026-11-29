@@ -1,16 +1,13 @@
-//! Guard: every binary the workspace builds must appear in both tool indexes.
+//! Guard: every binary the workspace builds must appear in the tool index.
 //!
 //! The long entry of a tool — what the tool is for, how to run it, how to
 //! install it — is in `src/<tool>/README.md`. `README.md` gives each tool one
-//! line, with a link to that file. `TLDR.md` carries one line per tool,
-//! alphabetized, for a reader who only needs to know which tool to reach for. A
-//! tool missing from either index is a tool nobody finds.
+//! line, with a link to that file. A tool missing from the index is a tool
+//! nobody finds.
 //!
 //! Nothing enforced this before. The omission is spelled as an *absence*, which
 //! is why it spread: a crate that nobody remembers to document is born
-//! undocumented, and no build step ever says so. One binary, `seescc`, had
-//! drifted out of an index by the time this guard was written: it carried a
-//! `README.md` entry and no `TLDR.md` row.
+//! undocumented, and no build step ever says so.
 //!
 //! [`audit`] closes that hole. Three design rules make it a real guard rather
 //! than a comfortable one:
@@ -19,25 +16,20 @@
 //!    cargo builds, resolved from [`workspace_lints::members`] and each member's
 //!    manifest. A hardcoded list of tool names would make the next new tool
 //!    invisible to the guard, which is the exact failure this exists to prevent.
-//! 2. **Parse, never text-match.** "`TLDR.md` has a table row whose first cell
-//!    names this tool" and "`README.md` has an entry for this tool" both name
-//!    syntactic categories of Markdown, so both are answered with a Markdown
-//!    parser. Searching the file for the tool's name instead would pass on a
-//!    *mention*, and the indexes are full of mentions: `sirn`'s row names
-//!    `portplz`, and `prgz`'s row names `prcp`. Delete either of those tools'
-//!    own rows and a text search still reports clean — which is
-//!    indistinguishable from a guard doing real work.
+//! 2. **Parse, never text-match.** "`README.md` has an entry for this tool"
+//!    names a syntactic category of Markdown, so it is answered with a
+//!    Markdown parser. Searching the file for the tool's name instead would
+//!    pass on a *mention*, and the index is full of mentions: the line of
+//!    `sirn` names `portplz`, and the line of `prgz` names `prcp`. Delete
+//!    either of those tools' own lines and a text search still reports clean —
+//!    which is indistinguishable from a guard doing real work.
 //! 3. **Refuse rather than shrink.** Everything that could quietly reduce the
-//!    audited set — an unreadable index, a `TLDR.md` with no table, a `README.md`
-//!    with no tools section, a workspace with no binaries, a manifest that moves
-//!    cargo's target discovery — is an error rather than a clean verdict. See
+//!    audited set — an unreadable index, a `README.md` with no tools section, a
+//!    workspace with no binaries, a manifest that moves cargo's target
+//!    discovery — is an error rather than a clean verdict. See
 //!    [`ToolIndexError`].
 //!
 //! # What counts as an entry
-//!
-//! `TLDR.md` is one table, and a tool is listed when the **first cell of a body
-//! row** names it. The head row and every later cell are ignored, so the prose
-//! that describes one tool can name another without documenting it.
 //!
 //! `README.md` uses two forms, both of which are in service today, so the guard
 //! accepts either:
@@ -62,11 +54,8 @@ use toml::Value;
 
 use crate::workspace_lints::{self, parse_manifest, WorkspaceLintsError, CARGO_TOML};
 
-/// The long index, at the repository root.
+/// The tool index, at the repository root.
 const README: &str = "README.md";
-
-/// The one-line index, at the repository root.
-const TLDR: &str = "TLDR.md";
 
 /// The `README.md` heading that opens the list of tools. Matched on its prefix,
 /// so the heading may carry trailing words without breaking the guard.
@@ -127,16 +116,6 @@ pub enum ToolIndexError {
     )]
     NoBinaries,
 
-    /// `TLDR.md` holds no table body row, so no tool can be listed in it.
-    #[error(
-        "{} holds no table row; refusing to report a clean index that lists nothing",
-        path.display()
-    )]
-    NoTableRows {
-        /// The index that holds no table.
-        path: PathBuf,
-    },
-
     /// `README.md` has no `## The tools` heading, so the list index is gone.
     #[error(
         "{} has no `## {TOOLS_SECTION}` heading; refusing to audit a README whose tool list cannot be found",
@@ -194,7 +173,7 @@ pub enum ToolIndexError {
 }
 
 /// The verdict of one audit: how many binaries were examined, and which of them
-/// are absent from each index.
+/// are absent from the index.
 ///
 /// The remediation text lives here rather than at the call site, so every
 /// caller — test, CI job, or CLI — reports the same thing.
@@ -204,27 +183,19 @@ pub struct Report {
     binaries_examined: usize,
     /// Binary names with no entry in `README.md`. Sorted.
     missing_from_readme: Vec<String>,
-    /// Binary names with no row in `TLDR.md`. Sorted.
-    missing_from_tldr: Vec<String>,
 }
 
 impl Report {
-    /// True when every examined binary appears in both indexes.
+    /// True when every examined binary appears in the index.
     #[must_use]
     pub fn is_compliant(&self) -> bool {
-        self.missing_from_readme.is_empty() && self.missing_from_tldr.is_empty()
+        self.missing_from_readme.is_empty()
     }
 
     /// Binary names with no entry in `README.md`, sorted.
     #[must_use]
     pub fn missing_from_readme(&self) -> &[String] {
         &self.missing_from_readme
-    }
-
-    /// Binary names with no row in `TLDR.md`, sorted.
-    #[must_use]
-    pub fn missing_from_tldr(&self) -> &[String] {
-        &self.missing_from_tldr
     }
 
     /// How many binary targets the audit enumerated.
@@ -242,53 +213,42 @@ impl fmt::Display for Report {
         if self.is_compliant() {
             return write!(
                 f,
-                "Checked {} binaries; all appear in {README} and {TLDR}.",
+                "Checked {} binaries; all appear in {README}.",
                 self.binaries_examined
             );
         }
 
         writeln!(
             f,
-            "Of {} binaries the workspace builds, some are absent from a tool index.",
+            "Of {} binaries the workspace builds, some are absent from the tool index.",
             self.binaries_examined
         )?;
-
-        for (index, missing) in [
-            (README, &self.missing_from_readme),
-            (TLDR, &self.missing_from_tldr),
-        ] {
-            if missing.is_empty() {
-                continue;
-            }
-            writeln!(f)?;
-            writeln!(f, "Absent from {index}: {}", missing.join(", "))?;
-        }
-
         writeln!(f)?;
         writeln!(
             f,
-            "Add an entry to {README} — a top-level item under `## {TOOLS_SECTION}`, or a `## <tool>` section —"
+            "Absent from {README}: {}",
+            self.missing_from_readme.join(", ")
         )?;
+        writeln!(f)?;
         write!(
             f,
-            "and a row to the table in {TLDR}, whose first cell is the tool name."
+            "Add an entry to {README} — a top-level item under `## {TOOLS_SECTION}`, or a `## <tool>` section."
         )
     }
 }
 
-/// Audit the tool indexes of the workspace rooted at `repo_root`.
+/// Audit the tool index of the workspace rooted at `repo_root`.
 ///
-/// Binaries come from [`binaries`]. Each index is parsed as Markdown, and a
+/// Binaries come from [`binaries`]. The index is parsed as Markdown, and a
 /// binary is documented when its name is an entry as the module header defines
 /// one.
 ///
 /// # Errors
 ///
 /// Returns [`ToolIndexError`] — never a clean [`Report`] — when the workspace
-/// or its indexes cannot be read with confidence: the members cannot be
-/// enumerated ([`Members`](ToolIndexError::Members)), an index is unreadable
-/// ([`ReadIndex`](ToolIndexError::ReadIndex)), `TLDR.md` holds no table
-/// ([`NoTableRows`](ToolIndexError::NoTableRows)), `README.md` has no tools
+/// or its index cannot be read with confidence: the members cannot be
+/// enumerated ([`Members`](ToolIndexError::Members)), the index is unreadable
+/// ([`ReadIndex`](ToolIndexError::ReadIndex)), `README.md` has no tools
 /// section ([`NoToolsSection`](ToolIndexError::NoToolsSection)), or the
 /// workspace builds no binaries ([`NoBinaries`](ToolIndexError::NoBinaries)).
 pub fn audit(repo_root: &Path) -> Result<Report, ToolIndexError> {
@@ -300,16 +260,9 @@ pub fn audit(repo_root: &Path) -> Result<Report, ToolIndexError> {
             path: readme_path.clone(),
         })?;
 
-    let tldr_path = repo_root.join(TLDR);
-    let tldr_names = tldr_entries(&read_index(&tldr_path)?);
-    if tldr_names.is_empty() {
-        return Err(ToolIndexError::NoTableRows { path: tldr_path });
-    }
-
     Ok(Report {
         binaries_examined: names.len(),
         missing_from_readme: absent(&names, &readme_names),
-        missing_from_tldr: absent(&names, &tldr_names),
     })
 }
 
@@ -462,40 +415,6 @@ fn file_name(path: &Path) -> Result<&str, ToolIndexError> {
         })
 }
 
-/// The tool names in the first cell of every body row of `markdown`'s tables.
-///
-/// The head row is skipped, and so is every cell after the first, so a
-/// description that names another tool does not document it.
-fn tldr_entries(markdown: &str) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let mut in_head = false;
-    let mut cell = 0_usize;
-    let mut capturing = false;
-    let mut buffer = String::new();
-
-    for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
-        match event {
-            Event::Start(Tag::TableHead) => in_head = true,
-            Event::End(TagEnd::TableHead) => in_head = false,
-            Event::Start(Tag::TableRow) => cell = 0,
-            Event::Start(Tag::TableCell) => {
-                capturing = !in_head && cell == 0;
-                buffer.clear();
-            }
-            Event::End(TagEnd::TableCell) => {
-                if capturing {
-                    insert_trimmed(&mut names, &buffer);
-                    capturing = false;
-                }
-                cell += 1;
-            }
-            Event::Text(text) | Event::Code(text) if capturing => buffer.push_str(&text),
-            _ => {}
-        }
-    }
-    names
-}
-
 /// The tool names `markdown` documents: the first word of every top-level list
 /// item under `## The tools`, and the first word of every other level-2
 /// heading.
@@ -557,13 +476,5 @@ fn readme_entries(markdown: &str) -> Option<BTreeSet<String>> {
 fn insert_first_word(names: &mut BTreeSet<String>, text: &str) {
     if let Some(word) = text.split_whitespace().next() {
         names.insert(word.to_owned());
-    }
-}
-
-/// Insert `text` without its surrounding whitespace, when anything remains.
-fn insert_trimmed(names: &mut BTreeSet<String>, text: &str) {
-    let trimmed = text.trim();
-    if !trimmed.is_empty() {
-        names.insert(trimmed.to_owned());
     }
 }

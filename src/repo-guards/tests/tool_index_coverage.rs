@@ -35,35 +35,14 @@ const README_WITH_BOTH: &str = "\
 Does the other thing.
 ";
 
-/// A `TLDR.md` whose table holds a row for `aa` and none for `bb`.
-const TLDR_WITH_AA_ONLY: &str = "\
-# TL;DR
-
-| Tool | What it does |
-| --- | --- |
-| `aa` | Prints the caller identity. |
-";
-
-/// A `TLDR.md` whose table holds a row for both tools, used as the fixed half
-/// of a fixture that varies `README.md`.
-const TLDR_WITH_BOTH: &str = "\
-# TL;DR
-
-| Tool | What it does |
-| --- | --- |
-| `aa` | Prints the caller identity. |
-| `bb` | Does the other thing. |
-";
-
 /// Build a workspace on disk: one member crate per name in `bins`, each with a
-/// `src/main.rs`, plus the two index files at the root.
-fn workspace(bins: &[&str], readme: &str, tldr: &str) -> TempDir {
+/// `src/main.rs`, plus the index at the root.
+fn workspace(bins: &[&str], readme: &str) -> TempDir {
     let dir = TempDir::new().expect("a temp dir");
     let root = dir.path();
 
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
     write(root, "README.md", readme);
-    write(root, "TLDR.md", tldr);
 
     for name in bins {
         let member = root.join("src").join(name);
@@ -85,22 +64,6 @@ fn write(dir: &Path, relative: &str, contents: &str) {
     fs::create_dir_all(parent)
         .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
     fs::write(&path, contents).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
-}
-
-#[test]
-fn a_binary_with_no_tldr_row_is_reported() {
-    let ws = workspace(&["aa", "bb"], README_WITH_BOTH, TLDR_WITH_AA_ONLY);
-
-    let report = tool_index::audit(ws.path()).expect("the audit reaches a verdict");
-
-    assert_eq!(report.missing_from_tldr(), ["bb".to_owned()]);
-    assert!(
-        report.missing_from_readme().is_empty(),
-        "both tools are in the README, so nothing is missing from it: {:?}",
-        report.missing_from_readme()
-    );
-    assert!(!report.is_compliant(), "a missing row is not compliant");
-    assert_eq!(report.binaries_examined(), 2);
 }
 
 /// The index of `README.md` replaces `TLDR.md`, so a workspace with no
@@ -135,7 +98,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn every_binary_of_this_repository_appears_in_both_indexes() {
+fn every_binary_of_this_repository_appears_in_the_index() {
     let report = tool_index::audit(&repo_root()).expect("the audit reaches a verdict");
 
     assert!(
@@ -158,8 +121,7 @@ fn every_binary_of_this_repository_appears_in_both_indexes() {
 // the guard from silently accepting the next shape somebody writes.
 // ---------------------------------------------------------------------------
 
-/// A `README.md` that documents `aa` and nothing else, used as the fixed half
-/// of a fixture that varies `TLDR.md`.
+/// A `README.md` that documents `aa` and nothing else.
 const README_AA_ONLY: &str = "\
 # Tools
 
@@ -169,83 +131,10 @@ const README_AA_ONLY: &str = "\
   - Prints the caller identity.
 ";
 
-/// A `TLDR.md` that lists `aa` and nothing else, used as the fixed half of a
-/// fixture that varies `README.md`.
-const TLDR_AA_ONLY: &str = "\
-# TL;DR
-
-| Tool | What it does |
-| --- | --- |
-| `aa` | Prints the caller identity. |
-";
-
 /// The verdict for a workspace of `aa` and `bb`, where only `bb` is in doubt.
-fn verdict(readme: &str, tldr: &str) -> tool_index::Report {
-    let ws = workspace(&["aa", "bb"], readme, tldr);
+fn verdict(readme: &str) -> tool_index::Report {
+    let ws = workspace(&["aa", "bb"], readme);
     tool_index::audit(ws.path()).expect("the audit reaches a verdict")
-}
-
-#[test]
-fn a_name_only_in_a_tldr_description_is_not_an_entry() {
-    // The second row's description is *exactly* a tool name, not a sentence
-    // that merely contains one. A guard that read every cell would take the
-    // whole cell as one name, so a fixture whose description is prose cannot
-    // tell the two apart: "Pairs with `bb`." is not the string "bb" either way.
-    // This shape is the one that fails when the guard stops reading only the
-    // first cell.
-    let report = verdict(
-        README_WITH_BOTH,
-        "\
-# TL;DR
-
-| Tool | What it does |
-| --- | --- |
-| `aa` | Prints the caller identity. Pairs with `bb`. |
-| `zz` | bb |
-",
-    );
-
-    assert_eq!(
-        report.missing_from_tldr(),
-        ["bb".to_owned()],
-        "a name in another row's description is not a row of its own"
-    );
-}
-
-#[test]
-fn a_name_only_in_the_tldr_head_row_is_not_an_entry() {
-    let report = verdict(
-        README_WITH_BOTH,
-        "\
-# TL;DR
-
-| bb | What it does |
-| --- | --- |
-| `aa` | Prints the caller identity. |
-",
-    );
-
-    assert_eq!(report.missing_from_tldr(), ["bb".to_owned()]);
-}
-
-#[test]
-fn a_tldr_row_without_backticks_is_an_entry() {
-    let report = verdict(
-        README_WITH_BOTH,
-        "\
-# TL;DR
-
-| Tool | What it does |
-| --- | --- |
-| aa | Prints the caller identity. |
-| bb | Does the other thing. |
-",
-    );
-
-    assert!(
-        report.missing_from_tldr().is_empty(),
-        "the guard reads the cell, not its decoration: {report}"
-    );
 }
 
 #[test]
@@ -265,7 +154,6 @@ fn a_name_only_in_a_readme_code_block_is_not_an_entry() {
 bb --help
 ```
 ",
-        TLDR_WITH_BOTH,
     );
 
     assert_eq!(
@@ -287,7 +175,6 @@ fn a_name_only_in_a_nested_readme_item_is_not_an_entry() {
   - Prints the caller identity.
   - bb
 ",
-        TLDR_WITH_BOTH,
     );
 
     assert_eq!(
@@ -312,7 +199,6 @@ fn a_name_only_in_readme_prose_is_not_an_entry() {
 
 Run bb when you need the other thing.
 ",
-        TLDR_WITH_BOTH,
     );
 
     assert_eq!(report.missing_from_readme(), ["bb".to_owned()]);
@@ -333,7 +219,6 @@ fn a_readme_item_or_heading_with_a_parenthetical_is_an_entry() {
 
 Does the other thing.
 ",
-        TLDR_WITH_BOTH,
     );
 
     assert!(
@@ -348,7 +233,6 @@ fn a_binary_declared_by_an_explicit_bin_table_is_examined() {
     let root = dir.path();
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
     write(root, "README.md", README_AA_ONLY);
-    write(root, "TLDR.md", TLDR_AA_ONLY);
     // The package is named `renamed`, and the binary it builds is named `aa`.
     // Counting the package name here would report a tool that does not exist.
     let member = root.join("src").join("renamed");
@@ -371,7 +255,6 @@ fn a_binary_under_src_bin_is_examined() {
     let root = dir.path();
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
     write(root, "README.md", README_AA_ONLY);
-    write(root, "TLDR.md", TLDR_AA_ONLY);
     let member = root.join("src").join("host");
     write(
         &member,
@@ -397,7 +280,7 @@ fn a_binary_under_src_bin_is_examined() {
 
 #[test]
 fn a_readme_with_no_tools_section_refuses() {
-    let ws = workspace(&["aa"], "# Tools\n\nNothing here.\n", TLDR_AA_ONLY);
+    let ws = workspace(&["aa"], "# Tools\n\nNothing here.\n");
 
     let error = tool_index::audit(ws.path()).expect_err("a README with no tool list is a refusal");
 
@@ -408,24 +291,11 @@ fn a_readme_with_no_tools_section_refuses() {
 }
 
 #[test]
-fn a_tldr_with_no_table_refuses() {
-    let ws = workspace(&["aa"], README_AA_ONLY, "# TL;DR\n\nNothing here.\n");
-
-    let error = tool_index::audit(ws.path()).expect_err("a TLDR with no table is a refusal");
-
-    assert!(
-        matches!(error, tool_index::ToolIndexError::NoTableRows { .. }),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
 fn a_workspace_with_no_binaries_refuses() {
     let dir = TempDir::new().expect("a temp dir");
     let root = dir.path();
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
     write(root, "README.md", README_AA_ONLY);
-    write(root, "TLDR.md", TLDR_AA_ONLY);
     let member = root.join("src").join("libonly");
     write(
         &member,
@@ -447,7 +317,6 @@ fn a_missing_index_refuses() {
     let dir = TempDir::new().expect("a temp dir");
     let root = dir.path();
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
-    write(root, "TLDR.md", TLDR_AA_ONLY);
     let member = root.join("src").join("aa");
     write(
         &member,
@@ -470,7 +339,6 @@ fn a_manifest_that_moves_binary_discovery_refuses() {
     let root = dir.path();
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
     write(root, "README.md", README_AA_ONLY);
-    write(root, "TLDR.md", TLDR_AA_ONLY);
     let member = root.join("src").join("aa");
     write(
         &member,
