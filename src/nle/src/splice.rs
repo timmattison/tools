@@ -103,7 +103,8 @@ pub(crate) struct Spliced<'a> {
 ///    output event at its start that leaves the alternate screen, resets
 ///    origin mode, selects the ASCII character set, shows the cursor, resets
 ///    the attributes, sets the scroll region, clears the screen, and moves the
-///    cursor home. Thus the next clip gets no mode of the earlier clip.
+///    cursor home. Thus the next clip gets none of these modes of the earlier
+///    clip. The cut resets no other mode, for example autowrap (DECAWM).
 /// 7. The scroll region of a clip with fewer rows than the terminal holds the
 ///    rows of the clip, so the clip scrolls in its own rows. The first clip
 ///    that plays gets that scroll region in one output event at its start.
