@@ -25,6 +25,7 @@ use super::clips::MOVE_FAILED_PREFIX;
 use super::preview::{RenderedState, Transport};
 use super::{edit_document, Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
+use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
@@ -210,7 +211,19 @@ pub(super) fn TimelineView(
 
     rsx! {
         div { class: "timeline-tools",
-            button { onclick: move |_| {}, {ADD_TRACK_LABEL} }
+            button {
+                // One edit adds the track after the last track, with the next
+                // free id.
+                onclick: move |_| {
+                    let outcome = edit_document(loaded, |project| {
+                        Ok(Edit::AddTrack {
+                            id: project.next_track_id(),
+                        })
+                    });
+                    show_outcome(banner, ADD_TRACK_FAILED_PREFIX, outcome);
+                },
+                {ADD_TRACK_LABEL}
+            }
             button {
                 aria_label: ZOOM_OUT_LABEL,
                 title: "{ZOOM_OUT_LABEL} (-)",
