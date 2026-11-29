@@ -470,12 +470,14 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
         .ok_or_else(|| missing_track(id))
 }
 
-/// What the editor keeps of the render of its project: the recording and the
-/// marks. The recording is shared, so the preview holds it with no copy.
+/// What the editor keeps of the render of its project: the recording, the
+/// marks, and the time map. The recording and the time map are shared, so the
+/// preview holds them with no copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
+    time_map: Arc<TimeMap>,
 }
 
 impl From<Rendered> for Kept {
@@ -483,6 +485,7 @@ impl From<Rendered> for Kept {
         Self {
             recording: Arc::new(rendered.recording),
             marks: rendered.marks,
+            time_map: Arc::new(rendered.time_map),
         }
     }
 }
@@ -758,7 +761,7 @@ impl Editor {
     /// # Errors
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_time_map(&self) -> Result<Arc<TimeMap>, NleError> {
-        self.kept().map(|_| Arc::new(TimeMap::identity()))
+        self.kept().map(|kept| Arc::clone(&kept.time_map))
     }
 
     /// Write the rendered recording of this state to `path`.
