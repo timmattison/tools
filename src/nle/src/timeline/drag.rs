@@ -58,8 +58,16 @@ impl Grip {
     /// `HANDLE_WIDTH` pixels, and the body between them. A block with no
     /// handles is all body. A value that is not a number gives the body.
     #[must_use]
-    pub fn at(_x: f64, _width: f64) -> Self {
-        Self::Body
+    pub fn at(x: f64, width: f64) -> Self {
+        if !has_handles(width) || x.is_nan() {
+            Self::Body
+        } else if x < HANDLE_WIDTH {
+            Self::Start
+        } else if x >= width - HANDLE_WIDTH {
+            Self::End
+        } else {
+            Self::Body
+        }
     }
 }
 
@@ -200,7 +208,14 @@ impl ClipDrag {
         pointer: Point,
         frame: Frame,
     ) -> Option<Self> {
-        Self::press(project, clip, Grip::Body, pointer, frame)
+        let found = project.clips.iter().find(|known| known.id == clip)?;
+        let start = found.timeline_offset.get();
+        let length = found.out_point.get() - found.in_point.get();
+        let grip = Grip::at(
+            pointer.x - frame.x_of(start),
+            length * frame.pixels_per_second(),
+        );
+        Self::press(project, clip, grip, pointer, frame)
     }
 
     /// The clip that the press is on.
