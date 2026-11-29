@@ -3709,15 +3709,18 @@ async fn scrubbing_the_timeline_moves_the_preview() {
 }
 
 #[tokio::test]
-async fn an_edit_updates_the_preview_at_the_same_playhead() {
+async fn an_edit_that_changes_time_keeps_the_project_time_of_the_playhead() {
     let mut window = open_recording().await;
     let control = window.playhead_control();
     window.type_into(control, "1.0");
     assert!(window.html().contains(&x_run(11)));
     window.apply_speed("0", "10", "2");
+    // Decision D-820-2: the playhead stays at 1 s of the timeline, which the
+    // speed of 2 renders at 0.5 s, so the preview shows the same events.
     let page = window.html();
-    assert!(page.contains(&x_run(21)), "{page}");
-    assert!(!page.contains(&x_run(22)), "{page}");
+    assert!(page.contains(&x_run(11)), "{page}");
+    assert!(!page.contains(&x_run(12)), "{page}");
+    assert_eq!(window.readout(), "0m 0.5s / 1m 0.3s");
 }
 
 #[tokio::test]
@@ -4811,7 +4814,8 @@ fn first_ten_seconds_row() -> String {
 }
 
 /// Opens the fixture with the playhead at one second, and doubles the speed of
-/// the first ten seconds. The preview then shows 21 events, not 11.
+/// the first ten seconds. The playhead keeps its project time (decision
+/// D-820-2), thus the preview shows the same 11 events at 0.5 s of the render.
 async fn open_with_a_speed_change() -> Window {
     let mut window = open_recording().await;
     window.type_into(window.playhead_control(), "1.0");
@@ -4825,10 +4829,10 @@ async fn open_with_a_speed_change() -> Window {
 fn assert_sped_up(window: &Window) {
     let page = window.html();
     assert!(page.contains(&first_ten_seconds_row()), "{page}");
-    assert!(page.contains(&x_run(21)), "{page}");
-    assert!(!page.contains(&x_run(22)), "{page}");
+    assert!(page.contains(&x_run(11)), "{page}");
+    assert!(!page.contains(&x_run(12)), "{page}");
     assert!(page.contains(&edited_row("1m 0.3s")), "{page}");
-    assert!(!page.contains("max=\"65.3\""), "{page}");
+    assert_eq!(window.readout(), "0m 0.5s / 1m 0.3s");
 }
 
 /// Asserts that the window shows the project with no speed change.
@@ -4838,7 +4842,7 @@ fn assert_original_speed(window: &Window) {
     assert!(page.contains(&x_run(11)), "{page}");
     assert!(!page.contains(&x_run(12)), "{page}");
     assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
-    assert!(page.contains("max=\"65.3\""), "{page}");
+    assert_eq!(window.readout(), "0m 1.0s / 1m 5.3s");
 }
 
 #[test]
