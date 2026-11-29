@@ -75,8 +75,9 @@ const OPEN_FAILED_PREFIX: &str = "Failed to open recording";
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
 /// The hint under the heading of the speed panel and the fast-forward panel.
-/// A new filter goes to the end of the list of the project, and the pipeline
-/// runs the list in order, so this rule holds for both panels.
+/// A new speed change or fast-forward goes to the end of the list of the
+/// project (`new_filter_index`), and the pipeline runs the list in order, so
+/// this rule holds for both panels.
 const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.";
 /// The hint of a panel whose region can be the whole timeline: the color
 /// scheme panel and the keystroke HUD panel.
