@@ -226,13 +226,12 @@ impl ClipDrag {
     ///
     /// The middle of a clip is its start plus half its length. The front
     /// edge of the dragged clip is its end when its start is at or right of
-    /// its start at the press, else its start. The index changes only for the
-    /// middles that the front edge passes between the press and now. To the
-    /// right, the clip goes after the last other clip whose middle the end
-    /// passes. To the left, it goes before the first other clip whose middle
-    /// the start passes. If the edge passes no middle, the clip keeps its
-    /// place. Thus a track with no overlap gives the same index as a count
-    /// of the middles before the edge.
+    /// its start at the press, else its start. The index is the count of the
+    /// other clips whose middle is before the front edge. To the right, the
+    /// index is never less than the place now, and to the left, never more.
+    /// Thus a drag never moves the clip against its direction, and each order
+    /// is reachable, also a swap of a clip that lies inside another. On a
+    /// track with overlap, the index can change at the threshold of the drag.
     /// The mark is at the start of the clip that the dragged clip goes
     /// before, or at the end of the last other clip when it goes last.
     fn new_place(&self, project: &EditProject, start: f64) -> Option<Insertion> {
@@ -240,18 +239,11 @@ impl ClipDrag {
         let played = project.track_order(track);
         let from = played.iter().position(|clip| clip.id == self.clip)?;
         let others: Vec<_> = played.iter().filter(|clip| clip.id != self.clip).collect();
+        let before = |edge: f64| others.iter().filter(|clip| middle_of(clip) < edge).count();
         let index = if start >= self.origin.start {
-            let was = self.origin.start + self.length;
-            let now = start + self.length;
-            others
-                .iter()
-                .rposition(|clip| (was..now).contains(&middle_of(clip)))
-                .map_or(from, |last| from.max(last.saturating_add(1)))
+            from.max(before(start + self.length))
         } else {
-            others
-                .iter()
-                .position(|clip| (start..self.origin.start).contains(&middle_of(clip)))
-                .map_or(from, |first| from.min(first))
+            from.min(before(start))
         };
         if index == from {
             return None;

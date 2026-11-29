@@ -98,6 +98,11 @@ put the clip at a new place in the play order of its track:
   when you drag it to the right, and its start when you drag it to the left.
   The mark is at the start of the clip that the dragged clip goes before, or
   at the end of the last clip.
+- If clips of the track overlap, the front edge can be past the middle of a
+  neighbor clip already at the press. Then the mark can show as soon as the
+  drag starts, at 4 px. A drag back past the place of the press removes that
+  mark. Thus each order is possible, also a swap of a clip that lies inside
+  another clip.
 - At the release, the clip goes to the place of the mark, with one edit. The
   clips of the track then play back to back, from the start of the first clip
   of the track, as with **Move Earlier** and **Move Later**. One **Undo** puts
