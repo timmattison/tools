@@ -210,7 +210,8 @@ impl Transport {
     /// playback back at the end of `rendered` starts at the start.
     fn play_forward(mut self, rendered: &RenderedState, rate: Rate) {
         let (map, end) = map_and_end(rendered);
-        if *self.rate.peek() == Rate::PAUSED || self.rate.peek().factor() < 0.0 {
+        // A pause has the factor zero, and playback back a factor below zero.
+        if self.rate.peek().factor() <= 0.0 {
             let at = self.playhead.peek().rendered_on(&map);
             let from = play_from(at, end);
             if from != at {
