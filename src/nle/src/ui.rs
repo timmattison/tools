@@ -603,8 +603,9 @@ fn pick_and_load(
 ///
 /// The playhead control and the strip of the marks are in the time of the
 /// render, after the filters. The view of the tracks shows project time,
-/// before the filters. A playhead on the view waits for a map between the two
-/// times.
+/// before the filters. The render gives the map between the two times
+/// (`Rendered::time_map`, issue #819), and a playhead on the view waits for
+/// issue #820.
 #[component]
 fn Timeline(
     loaded: Signal<Option<Document>>,
