@@ -867,9 +867,10 @@ fn report(on_result: EventHandler<Result<(), String>>, prefix: &str, outcome: Re
     on_result.call(outcome.map_err(|reason| format!("{prefix}: {reason}")));
 }
 
-/// Adds the filter of `change` at the end of the filter list of the open
-/// document, and sends the outcome to `on_result` with `prefix`. A `change`
-/// that is an error adds nothing, and its text goes to the banner.
+/// Adds the filter of `change` to the filter list of the open document, at
+/// the index of `new_filter_index`, and sends the outcome to `on_result` with
+/// `prefix`. A `change` that is an error adds nothing, and its text goes to
+/// the banner.
 fn add_filter(
     loaded: Signal<Option<Document>>,
     on_result: EventHandler<Result<(), String>>,
@@ -878,11 +879,28 @@ fn add_filter(
 ) {
     let outcome = change.and_then(|filter| {
         edit_document(loaded, |project| Edit::AddFilter {
-            index: project.filters.len(),
+            index: new_filter_index(&project.filters, &filter),
             filter,
         })
     });
     report(on_result, prefix, outcome);
+}
+
+/// The index in `filters` where the panels put a new `filter`. A redaction
+/// goes before the first keystroke HUD, because a box shows each key that a
+/// redaction after it does not hide. Each other filter goes to the end of the
+/// list, after each redaction. Thus each keystroke HUD stays after each
+/// redaction.
+fn new_filter_index(filters: &[AppliedFilter], filter: &AppliedFilter) -> usize {
+    let first_hud = || {
+        filters
+            .iter()
+            .position(|other| other.kind == crate::filters::keystroke_hud::kind())
+    };
+    match first_hud() {
+        Some(index) if filter.kind == redaction::kind() => index,
+        _ => filters.len(),
+    }
 }
 
 /// The rows of the filters of one panel. Each row shows its text and a
