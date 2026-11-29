@@ -2180,6 +2180,71 @@ fn the_size_warning_reads_the_clips_that_the_render_reads() {
     assert_eq!(crate::splice::mixed_padded_size(&project), None);
 }
 
+/// One track: clip "a" of 80x24 plays from 0 s to 10 s, then clip "z" of
+/// 200x60 starts at 10 s with no length. "z" is a recording whose duration is
+/// 0, as Add Recording makes it. It plays nothing (rule 3 of `splice`).
+fn a_clip_then_a_wider_clip_that_plays_nothing() -> EditProject {
+    EditProject {
+        clips: vec![
+            clip_of(1, sized(texts("a", &[0.0], 10.0), 80, 24), 0.0),
+            no_length_clip_of(2, sized(texts("z", &[], 0.0), 200, 60), 10.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+#[test]
+fn render_does_not_pad_the_terminal_to_a_clip_that_plays_nothing() {
+    let rendered = FilterRegistry::new()
+        .render(&a_clip_then_a_wider_clip_that_plays_nothing())
+        .unwrap();
+
+    // No part of "z" plays, so the terminal has the size of "a", and "a"
+    // scrolls in the whole terminal, with no scroll region of 24 rows.
+    assert_eq!((rendered.width, rendered.height), (80, 24));
+    assert_eq!(timed_data(&rendered), vec![(0.0, "a0")]);
+}
+
+#[test]
+fn the_size_warning_skips_a_clip_that_plays_nothing() {
+    // The timeline gives "z" no size mark, and the render does not pad the
+    // terminal to it, so the warning names no padded size.
+    let project = a_clip_then_a_wider_clip_that_plays_nothing();
+
+    assert_eq!(crate::splice::mixed_padded_size(&project), None);
+}
+
+#[test]
+fn render_takes_the_size_from_the_header_clip_when_no_clip_plays() {
+    // No clip has a length. The header is the first clip in the play order
+    // (rule 10 of `splice`), and the size comes from the same clip.
+    let project = EditProject {
+        clips: vec![
+            no_length_clip_of(1, sized(texts("a", &[], 0.0), 80, 24), 0.0),
+            no_length_clip_of(2, sized(texts("z", &[], 0.0), 200, 60), 0.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered.title, "a");
+    assert_eq!((rendered.width, rendered.height), (80, 24));
+    assert_eq!(crate::splice::mixed_padded_size(&project), None);
+}
+
 #[test]
 fn a_span_filter_after_a_screen_filter_gets_the_size_that_the_screen_filter_gave() {
     let (mut registry, seen) = context_spy_registry();
