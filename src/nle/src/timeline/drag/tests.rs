@@ -507,38 +507,92 @@ fn a_reorder_drag_counts_the_play_order_of_the_track() {
     );
 }
 
-#[test]
-fn a_reorder_drag_to_the_right_past_the_middle_of_a_clip_before_it_marks_no_place() {
-    // Clip 1 is from 0 s to 40 s (middle 20 s). Clip 2 is from 10 s to 14 s
-    // (middle 12 s). The play order is 1, 2, and the two clips overlap.
-    let project = arranged(vec![
+/// Two tracks. The first holds clip 1 from 0 s to 40 s (its middle is at
+/// 20 s) and clip 2 from 10 s to 14 s (its middle is at 12 s), which lies
+/// inside clip 1. The play order is 1, 2. The second track is empty.
+fn a_clip_inside_another() -> EditProject {
+    arranged(vec![
         vec![clip(1, 0.0, 40.0), clip(2, 10.0, 4.0)],
         Vec::new(),
-    ]);
-    // The end of clip 2 moves to 14.5 s and passes no middle.
+    ])
+}
+
+#[test]
+fn a_reorder_drag_to_the_right_past_the_middle_of_a_clip_before_it_marks_no_place() {
+    let project = a_clip_inside_another();
+    // The end of clip 2 moves to 14.5 s. No other middle is before it.
     let drag = moved_to(reorder_press(&project, 2, 12.0), &project, 12.5);
     assert!(drag.insertion().is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
-    // The end moves to 25 s. It passes the middle of clip 1, which is
-    // already before clip 2.
+    // The end moves to 25 s. The middle of clip 1 is before it, but clip 1
+    // is already before clip 2.
     let drag = moved_to(drag, &project, 23.0);
     assert!(drag.insertion().is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
 }
 
 #[test]
-fn a_reorder_drag_to_the_right_counts_only_the_middles_that_the_end_passes() {
+fn a_reorder_drag_to_the_left_puts_a_clip_before_the_clip_that_holds_it() {
+    let project = a_clip_inside_another();
+    // The start of clip 2 moves to 9.5 s. No other middle is before it, so
+    // clip 2 goes before clip 1.
+    let drag = moved_to(reorder_press(&project, 2, 12.0), &project, 11.5);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 0));
+    assert_close(place.time, 0.0);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(2),
+            index: 0
+        })
+    );
+}
+
+#[test]
+fn a_reorder_drag_to_the_right_puts_a_clip_after_the_clip_that_lies_inside_it() {
+    let project = a_clip_inside_another();
+    // The end of clip 1 moves to 40.5 s. The middle of clip 2 is before it,
+    // so clip 1 goes after clip 2, and the mark is at the end of clip 2.
+    let drag = moved_to(reorder_press(&project, 1, 20.0), &project, 20.5);
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 1));
+    assert_close(place.time, 14.0);
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 1
+        })
+    );
+}
+
+#[test]
+fn a_reorder_drag_to_the_right_counts_the_other_middles_before_the_end() {
     // Clip 1 is from 10 s to 20 s (middle 15 s). Clip 2 is from 12 s to 14 s
-    // (middle 13 s). Clip 3 is from 25 s to 35 s (middle 30 s).
+    // (middle 13 s), inside clip 1. Clip 3 is from 25 s to 35 s (middle 30 s).
     let project = arranged(vec![
         vec![clip(1, 10.0, 10.0), clip(2, 12.0, 2.0), clip(3, 25.0, 10.0)],
         Vec::new(),
     ]);
-    // The end of clip 1 moves to 20.5 s and passes no middle.
-    let drag = moved_to(reorder_press(&project, 1, 15.0), &project, 15.5);
+    // A move of the threshold puts the end of clip 1 at 20.2 s. The middle
+    // of clip 2 is before it, so the mark shows at once, before clip 3.
+    let press = reorder_press(&project, 1, 15.0);
+    let drag = moved(
+        press,
+        &project,
+        frame().x_of(15.0) + DRAG_THRESHOLD,
+        PRESS_Y,
+    );
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 1));
+    assert_close(place.time, 25.0);
+    // A drag back past the press puts the start at 9.5 s. No other middle is
+    // before the start, so the clip keeps its place.
+    let drag = moved_to(drag, &project, 14.5);
     assert!(drag.insertion().is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
-    // The end moves to 31.5 s and passes the middle of clip 3.
+    // The end moves to 31.5 s. The middles of clip 2 and clip 3 are before it.
     let drag = moved_to(drag, &project, 26.5);
     let place = drag.insertion().expect("an insertion");
     assert_eq!((place.track, place.index), (0, 2));
@@ -553,18 +607,32 @@ fn a_reorder_drag_to_the_right_counts_only_the_middles_that_the_end_passes() {
 }
 
 #[test]
-fn a_reorder_drag_to_the_left_counts_only_the_middles_that_the_start_passes() {
+fn a_reorder_drag_to_the_left_counts_the_other_middles_before_the_start() {
     // Clip 1 is from 0 s to 6 s (middle 3 s). Clip 2 is from 10 s to 20 s
-    // (middle 15 s). Clip 3 is from 12 s to 14 s (middle 13 s).
+    // (middle 15 s). Clip 3 is from 12 s to 14 s (middle 13 s), inside clip 2.
     let project = arranged(vec![
         vec![clip(1, 0.0, 6.0), clip(2, 10.0, 10.0), clip(3, 12.0, 2.0)],
         Vec::new(),
     ]);
-    // The start of clip 3 moves to 11.5 s and passes no middle.
-    let drag = moved_to(reorder_press(&project, 3, 13.0), &project, 12.5);
+    // A move of the threshold puts the start of clip 3 at 11.8 s. Only the
+    // middle of clip 1 is before it, so the mark shows at once, before
+    // clip 2.
+    let press = reorder_press(&project, 3, 13.0);
+    let drag = moved(
+        press,
+        &project,
+        frame().x_of(13.0) - DRAG_THRESHOLD,
+        PRESS_Y,
+    );
+    let place = drag.insertion().expect("an insertion");
+    assert_eq!((place.track, place.index), (0, 1));
+    assert_close(place.time, 10.0);
+    // A drag back past the press puts the end at 14.5 s. The middle of clip 2
+    // is not before the end, so the clip keeps its place.
+    let drag = moved_to(drag, &project, 13.5);
     assert!(drag.insertion().is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
-    // The start moves to 2.5 s and passes the middle of clip 1.
+    // The start moves to 2.5 s. No other middle is before it.
     let drag = moved_to(drag, &project, 3.5);
     let place = drag.insertion().expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
