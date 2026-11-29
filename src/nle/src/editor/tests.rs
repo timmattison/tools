@@ -404,6 +404,38 @@ fn reorder_clip_moves_a_clip_later() {
 }
 
 #[test]
+fn move_clip_puts_the_clip_at_the_place_of_its_start_on_its_track() {
+    let mut editor = three_clip_editor();
+
+    // Clip 3 moves to the start of its own track and goes first.
+    editor
+        .apply(Edit::MoveClip {
+            id: ClipId(3),
+            track: TrackId(1),
+            timeline_offset: secs(0.0),
+        })
+        .unwrap();
+    assert_eq!(
+        clip_ids_of(editor.project(), 1),
+        vec![ClipId(3), ClipId(1), ClipId(2)]
+    );
+
+    // Clip 4 comes from track 2 and starts between clip 3 and clip 1.
+    editor
+        .apply(Edit::MoveClip {
+            id: ClipId(4),
+            track: TrackId(1),
+            timeline_offset: secs(0.5),
+        })
+        .unwrap();
+    assert_eq!(
+        clip_ids_of(editor.project(), 1),
+        vec![ClipId(3), ClipId(4), ClipId(1), ClipId(2)]
+    );
+    assert!(clip_ids_of(editor.project(), 2).is_empty());
+}
+
+#[test]
 fn reorder_clip_counts_the_place_in_the_play_order_of_the_track() {
     let mut editor = three_clip_editor();
     // A move puts clip 1 at the end of the list of the track, but it still
