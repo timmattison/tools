@@ -113,25 +113,26 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// click that moves nothing (see `crate::timeline::ClipDrag`). During the
 /// drag, only the style of the block changes, and the release gives one
 /// `Edit::MoveClip` to the engine. A press with Alt held (Option on macOS)
-/// starts a reorder drag instead, and a change of Alt during the drag changes
-/// nothing. Past the middle of a neighbor clip on its own track, an insertion
-/// mark shows the new place of the clip, and the release gives one
-/// `Edit::ReorderClip`. On another track, and at the old place, the release
-/// applies nothing. During a drag of either kind, only the style of the block
-/// and the insertion mark change. Escape, a cancel of the pointer, and a move
-/// with no held button stop the drag with no edit. Add Track gives one
-/// `Edit::AddTrack` to the engine.
+/// anywhere on the block, also on a trim handle, starts a reorder drag
+/// instead, and a change of Alt during the drag changes nothing. Past the
+/// middle of a neighbor clip on its own track, an insertion mark shows the new
+/// place of the clip, and the release gives one `Edit::ReorderClip`. On
+/// another track, and at the old place, the release applies nothing. During a
+/// drag of either kind, only the style of the block and the insertion mark
+/// change. Escape, a cancel of the pointer, and a move with no held button
+/// stop the drag with no edit. Add Track gives one `Edit::AddTrack` to the
+/// engine.
 ///
 /// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
 /// no listener of its own: the press bubbles to the block, and
 /// `crate::timeline::ClipDrag::press_at` picks the grip from the place of the
-/// pointer. A drag of the end handle gives `Edit::TrimClip` at the release,
-/// and a drag of the start handle gives `Edit::TrimClipStart`, so one undo
-/// puts the clip back. During a trim, only the style of the block changes: it
-/// takes its trimmed place and width, and `--trim-shift` keeps the tiles at
-/// their time. The trim ends in the same ways as a move, and a refusal of the
-/// engine shows `TRIM_FAILED_PREFIX` in the banner.
+/// pointer. With no Alt held, a drag of the end handle gives `Edit::TrimClip`
+/// at the release, and a drag of the start handle gives `Edit::TrimClipStart`,
+/// so one undo puts the clip back. During a trim, only the style of the block
+/// changes: it takes its trimmed place and width, and `--trim-shift` keeps the
+/// tiles at their time. The trim ends in the same ways as a move, and a
+/// refusal of the engine shows `TRIM_FAILED_PREFIX` in the banner.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,

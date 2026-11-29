@@ -140,7 +140,8 @@ pub enum DragKind {
     /// (`Grip`).
     Move,
     /// The drag puts the clip at a new place in the play order of its track.
-    /// The drop gives one `Edit::ReorderClip`.
+    /// The drop gives one `Edit::ReorderClip`. The whole block is its body,
+    /// so a press on a trim handle reorders too.
     Reorder,
 }
 
@@ -200,10 +201,12 @@ enum Change {
 impl ClipDrag {
     /// The press of the pointer at `pointer` on the part `grip` of the block of
     /// the clip `clip` of `project`, in the window of `frame`. `kind` tells
-    /// what a drag of the body does with the clip. The clip keeps the time of
-    /// the press under the pointer: its start for the body and the start
-    /// handle, and its end for the end handle. The answer is `None` when no
-    /// track of the project holds the clip.
+    /// what a drag of the body does with the clip. A reorder drag takes the
+    /// whole block as its body, so an Alt press on a handle reorders the clip
+    /// and trims nothing. The clip keeps the time of the press under the
+    /// pointer: its start for the body and the start handle, and its end for
+    /// the end handle. The answer is `None` when no track of the project holds
+    /// the clip.
     #[must_use]
     pub fn press(
         project: &EditProject,
@@ -220,6 +223,10 @@ impl ClipDrag {
         let found = project.clips.iter().find(|known| known.id == clip)?;
         let start = found.timeline_offset.get();
         let length = found.out_point.get() - found.in_point.get();
+        let grip = match kind {
+            DragKind::Move => grip,
+            DragKind::Reorder => Grip::Body,
+        };
         let gripped = gripped_edge(grip, start, length);
         Some(Self {
             clip,

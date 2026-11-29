@@ -111,9 +111,10 @@ put the clip at a new place in the play order of its track:
 - A release on another track, or when no mark shows, changes nothing. Escape
   stops the drag with no change.
 - The press decides the kind of the drag. A press with no Alt held is a move,
-  also when you press Alt later in the drag.
+  also when you press Alt later in the drag. A press with Alt held on a trim
+  handle also reorders, and it trims nothing.
 
-Drag an edge of the block of a clip to trim the clip:
+Drag an edge of the block of a clip, with no Alt held, to trim the clip:
 
 - Each block has a handle of 8 px at each edge. A block narrower than 24 px
   has no handles, and a press on it moves the clip. Zoom in to trim a short
