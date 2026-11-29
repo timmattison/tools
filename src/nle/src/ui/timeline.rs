@@ -363,6 +363,15 @@ pub(super) fn TimelineView(
                     }
                     return;
                 }
+                let held = *region.peek();
+                if let Some(press) = held {
+                    // The release of another button leaves the drag.
+                    if event.trigger_button() == Some(MouseButton::Primary) {
+                        follow_region(press, event.client_coordinates());
+                        region.set(None);
+                    }
+                    return;
+                }
                 if *scrubbing.peek() {
                     scrubbing.set(false);
                     seek_at(event.client_coordinates().x);
