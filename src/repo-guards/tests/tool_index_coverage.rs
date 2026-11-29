@@ -170,6 +170,17 @@ fn an_entry_of_exactly_the_limit_in_multibyte_characters_is_compliant() {
     assert_eq!(violations(&section(&[&entry, BB_ENTRY])), []);
 }
 
+/// A file with CRLF line endings ends each line with a carriage return before
+/// the newline. The carriage return is not a character of the entry, so a guard
+/// that counts it refuses this line.
+#[test]
+fn an_entry_of_exactly_the_limit_with_crlf_line_endings_is_compliant() {
+    let entry = entry_of_chars(MAX_ENTRY_CHARS);
+    let crlf = readme(&section(&[&entry, BB_ENTRY])).replace('\n', "\r\n");
+
+    assert_eq!(violations_of(&workspace(&TOOLS, &crlf)), []);
+}
+
 /// The entry of `aa`, padded with `é` to exactly `chars` characters.
 fn entry_of_chars(chars: usize) -> String {
     let head = "- [aa](src/aa/README.md) — ";
