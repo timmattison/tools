@@ -2005,6 +2005,75 @@ fn a_chain_of_cuts_keeps_the_render() {
 }
 
 #[test]
+fn a_second_cut_inside_the_earlier_piece_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 0.0, 25.0, 0.0)])]);
+
+    // In doubles, the middle piece ends at 2.9749999999999996, before the
+    // start of the later piece at 2.975.
+    assert_cuts_keep_the_render(&mut editor, &[2.975, 0.829]);
+    assert_eq!(editor.project().clips.len(), 3);
+}
+
+#[test]
+fn a_second_cut_inside_the_earlier_piece_of_a_trimmed_clip_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 1.0, 25.0, 1.0)])]);
+
+    // In doubles, the middle piece ends at 3.2940000000000005, after the
+    // start of the later piece at 3.294.
+    assert_cuts_keep_the_render(&mut editor, &[3.294, 1.285]);
+    assert_eq!(editor.project().clips.len(), 3);
+}
+
+/// The last time, in milliseconds after the start of the clip, of the grid of
+/// `each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays`.
+const GRID_END_MS: u32 = 200;
+
+#[test]
+fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
+    let source = busy_source();
+    let mut broken = Vec::new();
+    for start in [0.0, 1.0] {
+        let whole = EditProject {
+            clips: vec![clip(1, &source, start, 25.0, start)],
+            timeline: vec![TimelineTrack {
+                id: TrackId(1),
+                clips: vec![ClipId(1)],
+            }],
+            filters: vec![],
+            chapters: Vec::new(),
+            annotations: Vec::new(),
+        };
+        let times: Vec<f64> = (1..=GRID_END_MS)
+            .map(|ms| start + f64::from(ms) / 1000.0)
+            .collect();
+        // Each order of two different times: the second cut is in the earlier
+        // piece or in the later piece.
+        for &first in &times {
+            for &second in times.iter().filter(|&&time| time != first) {
+                let mut project = whole.clone();
+                for at in [first, second] {
+                    Edit::SplitClip { at: secs(at) }
+                        .apply_to(&mut project)
+                        .unwrap();
+                }
+                if crate::splice::play_order(&project).len() != 1 {
+                    broken.push((start, first, second));
+                }
+            }
+        }
+    }
+
+    assert!(
+        broken.is_empty(),
+        "{} pairs of cuts (start, first cut, second cut) leave more than one clip that plays, for example {:?}",
+        broken.len(),
+        broken.iter().take(5).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn a_cut_inside_the_fade_window_of_a_clip_keeps_the_render() {
     let source = busy_source();
     let first = clip(1, &source, 3.0, 23.0, 0.0);
