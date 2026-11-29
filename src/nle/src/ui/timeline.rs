@@ -1,17 +1,18 @@
 //! The view of the timeline: the Add Track button, the Cut button, and the
-//! zoom buttons, the ruler, the tracks with a block for each clip, the event density of each
-//! clip, the marks where the terminal size changes, the chapter markers, a bar
-//! for each annotation, the band of the selection, and the playhead.
+//! zoom buttons, the ruler, the tracks with a block for each clip, the event
+//! density of each clip, the marks where the terminal size changes, the
+//! chapter markers, a bar for each annotation, the band of the selection, and
+//! the playhead.
 //!
-//! The view shows project time, before the filters. `App` holds the zoom and
-//! the scroll, so a new recording opens with the whole project in the window.
-//! The playhead shows at its project time, and a press or a drag on the ruler
-//! seeks the time under the pointer through the time map of the render. A drag
-//! on an empty area of a track selects the region between the press and the
-//! pointer, and `App` holds the selection. A drag
-//! of the block of a clip moves the clip, with one edit at the release. A drag
-//! of a trim handle at an edge of the block trims the clip, also with one edit
-//! at the release. The layout math and the rules of the drag are in
+//! The view shows project time, before the filters. `App` holds the zoom, the
+//! scroll, and the selection, so a new recording opens with the whole project
+//! in the window and with no selection. The playhead shows at its project
+//! time, and a press or a drag on the ruler seeks the time under the pointer
+//! through the time map of the render. A drag on an empty area of a track
+//! selects the region between the press and the pointer. A drag of the block
+//! of a clip moves the clip, with one edit at the release. A drag of a trim
+//! handle at an edge of the block trims the clip, also with one edit at the
+//! release. Cut cuts each clip under the playhead, with one edit. The layout math and the rules of the drag are in
 //! `crate::timeline`, and this module only draws them and turns the events of
 //! the webview into changes of the view, of the transport, and of the project.
 
@@ -110,10 +111,10 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 ///
 /// A press of the primary button on the ruler pauses playback and seeks the
 /// time under the pointer, and a drag scrubs until the release. The scrub
-/// holds the playhead in the window. A
-/// press on the label of a chapter seeks the chapter, but a press on a chapter
-/// after the end of the render changes nothing (see `Transport::seek_chapter`).
-/// During playback, the window moves one width when the playhead leaves it.
+/// holds the playhead in the window. A press on the label of a chapter seeks
+/// the chapter, but a press on a chapter after the end of the render changes
+/// nothing (see `Transport::seek_chapter`). During playback, the window moves
+/// one width when the playhead leaves it.
 ///
 /// A press of the primary button on an empty area of a track, but not on a
 /// clip, pauses playback and seeks the time under the pointer, like a press
@@ -499,8 +500,9 @@ pub(super) fn TimelineView(
             onkeydown: move |event| {
                 let key = event.key();
                 if key == Key::Escape {
-                    // Escape cancels a drag, and the project does not change. A region
-                    // drag puts back the selection of before the press.
+                    // Escape cancels a drag, and the project does not
+                    // change. A region drag puts back the selection of before
+                    // the press.
                     if drag.peek().is_some() {
                         drag.set(None);
                         event.prevent_default();
@@ -1028,8 +1030,23 @@ impl ChapterRow {
     }
 }
 
-/// The least width of an annotation bar, in pixels.
-const MIN_ANNOTATION_WIDTH: f64 = 2.0;
+/// The least width of a bar of a time span, in pixels: an annotation bar or
+/// the band of the selection. A shorter span gets this width, so it stays
+/// visible.
+const MIN_SPAN_WIDTH: f64 = 2.0;
+
+/// The left edge and the width in pixels of the bar of the time span from
+/// `start` to `end` in `frame`, or `None` for a span outside the window. The
+/// bar is clamped to the window, and it is at least `MIN_SPAN_WIDTH` pixels
+/// wide.
+fn span_in_window(start: f64, end: f64, frame: Frame) -> Option<(f64, f64)> {
+    let (left, right) = (frame.x_of(start), frame.x_of(end));
+    if right < 0.0 || left > frame.width() {
+        return None;
+    }
+    let x = left.max(0.0);
+    Some((x, (right.min(frame.width()) - x).max(MIN_SPAN_WIDTH)))
+}
 
 /// An annotation marker as the view draws it.
 struct AnnotationRow {
@@ -1050,16 +1067,12 @@ struct AnnotationRow {
 impl AnnotationRow {
     /// The row of `marker` in `frame`, or `None` for an annotation outside the
     /// window. The bar is clamped to the window, and it is at least
-    /// `MIN_ANNOTATION_WIDTH` pixels wide, so a short annotation stays visible.
+    /// `MIN_SPAN_WIDTH` pixels wide, so a short annotation stays visible (see
+    /// `span_in_window`).
     fn of(marker: &AnnotationMarker, frame: Frame) -> Option<Self> {
         let start = marker.start.get();
         let end = start + marker.duration.get();
-        let (left, right) = (frame.x_of(start), frame.x_of(end));
-        if right < 0.0 || left > frame.width() {
-            return None;
-        }
-        let x = left.max(0.0);
-        let width = (right.min(frame.width()) - x).max(MIN_ANNOTATION_WIDTH);
+        let (x, width) = span_in_window(start, end, frame)?;
         let label = label_of(&marker.content.text);
         Some(Self {
             key: marker.id.0,
@@ -1075,9 +1088,6 @@ impl AnnotationRow {
     }
 }
 
-/// The least width of the band of a selection, in pixels.
-const MIN_SELECTION_WIDTH: f64 = 2.0;
-
 /// The selection as the view draws it.
 struct SelectionRow {
     /// The left edge of the band in the window, in pixels.
@@ -1092,16 +1102,11 @@ struct SelectionRow {
 impl SelectionRow {
     /// The row of `selection` in `frame`, or `None` for a selection outside
     /// the window. The band is clamped to the window, and it is at least
-    /// `MIN_SELECTION_WIDTH` pixels wide, so a region with no length stays
-    /// visible.
+    /// `MIN_SPAN_WIDTH` pixels wide, so a region with no length stays visible
+    /// (see `span_in_window`).
     fn of(selection: Selection, frame: Frame) -> Option<Self> {
         let (start, end) = (selection.start().get(), selection.end().get());
-        let (left, right) = (frame.x_of(start), frame.x_of(end));
-        if right < 0.0 || left > frame.width() {
-            return None;
-        }
-        let x = left.max(0.0);
-        let width = (right.min(frame.width()) - x).max(MIN_SELECTION_WIDTH);
+        let (x, width) = span_in_window(start, end, frame)?;
         Some(Self {
             x,
             width,
