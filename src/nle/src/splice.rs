@@ -131,6 +131,24 @@ pub(crate) struct Spliced<'a> {
 ///     shows after its output events before the in point
 ///     (`repaint::restore`). An event of the source at the in point is the
 ///     first event of the clip, thus it is not in the repaint.
+/// 12. A clip that plays, and whose next clip that plays has a fade as its
+///     transition, ends with that fade (the private `fade` module). The
+///     events of the clip go through the fade, and no clip moves.
+///     - The window starts `Fade::duration` before the end of the part of the
+///       clip, or at the start of the clip when the part is shorter.
+///     - An event before the window, and each input event, stay as they are.
+///       An output event in the window goes to the emulator and not to the
+///       stream.
+///     - The window has 30 frames for each second, from 2 to 300. Each frame
+///       is one output event. Its progress goes from 0 at the first frame to 1
+///       at the last frame.
+///     - A frame paints the live screen with 24-bit colors that go toward the
+///       target color. The emulator runs in the theme of the fade, thus its
+///       default colors and base colors come from that theme.
+///     - A cell with equal colors is a space with no attribute, because the
+///       draw of `termstate` forces a text color on such a cell.
+///     - The first frame resets origin mode and insert mode. Each frame hides
+///       the cursor. The hard cut of the next clip follows the last frame.
 ///
 /// # Errors
 /// Returns `NleError::RenderError` when the emulator of a source fails on an
