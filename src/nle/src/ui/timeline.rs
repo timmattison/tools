@@ -72,8 +72,8 @@ const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 pub(super) const TRACK_PREFIX: &str = "Track";
 /// The accessible label of the playhead.
 const PLAYHEAD_LABEL: &str = "Playhead";
-/// The id of the area of the ruler and the tracks. A scrub and a drag of a
-/// clip capture the pointer on it.
+/// The id of the area of the ruler and the tracks. A scrub, a drag of a clip,
+/// and a region drag capture the pointer on it.
 const VIEW_ID: &str = "nle-timeline-view";
 /// The accessible label of the band of the selection.
 const SELECTION_LABEL: &str = "Selection";
@@ -790,8 +790,9 @@ fn follow_playhead(mut view: Signal<View>, transport: Transport, duration: f64, 
 /// Sends each later event of the pointer `pointer_id` to the area of the
 /// ruler and the tracks until its release, also when the pointer leaves the
 /// area. Dioxus 0.7 gives no method for pointer capture, so a script asks for
-/// it. A capture that fails changes nothing: the scrub then ends, and the drag
-/// of a clip stops with no edit, at the next move with no held button.
+/// it. A capture that fails changes nothing: at the next move with no held
+/// button, the scrub ends, the drag of a clip stops with no edit, and the
+/// region drag ends and keeps the selection that shows.
 fn capture_pointer(pointer_id: i32) {
     let script = format!(
         "try {{ document.getElementById(\"{VIEW_ID}\").setPointerCapture({pointer_id}); }} catch (error) {{}}"
