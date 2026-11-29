@@ -21,7 +21,7 @@ use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::timeline::{Extent, TRACK_HEIGHT, ZOOM_STEP};
+use crate::timeline::{Extent, HANDLE_WIDTH, MIN_TRIM_WIDTH, TRACK_HEIGHT, ZOOM_STEP};
 use crate::types::{
     ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
     TrackId, Transition,
@@ -1764,4 +1764,66 @@ fn an_add_track_that_the_engine_refuses_shows_why() {
     let message = page.banner().expect("a banner");
     let prefix = format!("{ADD_TRACK_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
+}
+
+/// The class that marks the trim handle at the start of a block.
+const START_HANDLE_CLASS: &str = "timeline-trim-handle-start";
+/// The class that marks the trim handle at the end of a block.
+const END_HANDLE_CLASS: &str = "timeline-trim-handle-end";
+
+#[test]
+fn each_clip_block_has_a_trim_handle_of_the_handle_width_at_each_edge() {
+    let page = Page::open(Vec::new());
+
+    let html = page.html();
+
+    assert_eq!(html.matches(START_HANDLE_CLASS).count(), 1, "{html}");
+    assert_eq!(html.matches(END_HANDLE_CLASS).count(), 1, "{html}");
+    let width = format!("width: {HANDLE_WIDTH}px;");
+    assert_eq!(html.matches(&width).count(), 2, "{html}");
+}
+
+#[test]
+fn a_block_narrower_than_the_trim_width_has_no_trim_handle() {
+    // Clip 1 is 1 s long, thus 20 px wide at 20 px each second, which is
+    // under `MIN_TRIM_WIDTH`. Clip 2 fills the rest of the 60 s project, thus
+    // the zoom stays the same.
+    const NARROW_SECONDS: f64 = 1.0;
+    const PIXELS_PER_SECOND: f64 = 20.0;
+    const _: () = assert!(NARROW_SECONDS * PIXELS_PER_SECOND < MIN_TRIM_WIDTH);
+    let narrow = Edit::TrimClip {
+        id: ClipId(1),
+        in_point: Seconds::ZERO,
+        out_point: seconds(NARROW_SECONDS),
+    };
+    let wide = Edit::AddClip {
+        clip: crate::types::Clip {
+            id: ClipId(2),
+            source: Arc::new(recording(80, 24)),
+            in_point: Seconds::ZERO,
+            out_point: seconds(59.0),
+            timeline_offset: seconds(1.0),
+            transition: Transition::Cut,
+        },
+        track: TrackId(1),
+    };
+
+    let html = Page::open(vec![narrow, wide]).html();
+
+    assert_eq!(html.matches(START_HANDLE_CLASS).count(), 1, "{html}");
+    assert_eq!(html.matches(END_HANDLE_CLASS).count(), 1, "{html}");
+}
+
+#[test]
+fn a_press_on_the_end_of_a_block_and_a_move_of_less_than_4_px_is_a_click() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+
+    page.press_clip(clip, 1196.0, 20.0);
+    page.drag_clip_to(1193.0, 20.0);
+    page.drop_at(1193.0, 20.0);
+
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
 }
