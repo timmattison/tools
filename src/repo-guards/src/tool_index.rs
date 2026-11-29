@@ -172,8 +172,217 @@ pub enum ToolIndexError {
     },
 }
 
-/// The verdict of one audit: how many binaries were examined, and which of them
-/// are absent from the index.
+/// The most characters that the one line of an entry can hold, the marker
+/// included.
+///
+/// The guard counts characters, not bytes, so an em dash or an accented letter
+/// counts as one.
+pub const MAX_ENTRY_CHARS: usize = 200;
+
+/// A kind of Markdown block, as a [`Violation`] names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Block {
+    /// A paragraph.
+    Paragraph,
+    /// A list, ordered or not.
+    List,
+    /// A heading of any level.
+    Heading,
+    /// A fenced or an indented code block.
+    CodeBlock,
+    /// A block quote.
+    BlockQuote,
+    /// A block of raw HTML.
+    HtmlBlock,
+    /// A thematic break (`---`).
+    ThematicBreak,
+    /// A block of a kind that this list does not name.
+    Other,
+}
+
+impl fmt::Display for Block {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Paragraph => "a paragraph",
+            Self::List => "a list",
+            Self::Heading => "a heading",
+            Self::CodeBlock => "a code block",
+            Self::BlockQuote => "a block quote",
+            Self::HtmlBlock => "an HTML block",
+            Self::ThematicBreak => "a thematic break",
+            Self::Other => "a block",
+        })
+    }
+}
+
+/// One way that `README.md` breaks the rule of the tool index.
+///
+/// Each `line` is the 1-based line of `README.md` where the fault starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Violation {
+    /// A binary that cargo builds has no entry under `## The tools`.
+    Missing {
+        /// The binary with no entry.
+        binary: String,
+    },
+    /// A binary has more than one entry.
+    Duplicate {
+        /// The binary with more than one entry.
+        binary: String,
+        /// The line of each entry, in source order.
+        lines: Vec<usize>,
+    },
+    /// An entry does not start with a link.
+    NoLink {
+        /// The line of the entry.
+        line: usize,
+    },
+    /// The text of the link is not the name of a binary, and the link points to
+    /// the README of a crate that builds binaries.
+    LinkTextNotTool {
+        /// The line of the entry.
+        line: usize,
+        /// The text of the link.
+        text: String,
+        /// The binaries that the crate of the target builds, sorted.
+        binaries: Vec<String>,
+    },
+    /// The link names a binary, and it points to a file that is not the README
+    /// of the crate that builds that binary.
+    WrongTarget {
+        /// The line of the entry.
+        line: usize,
+        /// The binary that the link names.
+        binary: String,
+        /// The target of the link.
+        target: String,
+        /// The target that the rule asks for.
+        expected: String,
+    },
+    /// The link points to the README of the crate, and that file does not exist.
+    MissingReadme {
+        /// The line of the entry.
+        line: usize,
+        /// The binary that the link names.
+        binary: String,
+        /// The missing file, relative to the repository root.
+        path: String,
+    },
+    /// The entry names a binary that cargo does not build.
+    UnknownTool {
+        /// The line of the entry.
+        line: usize,
+        /// The text of the link.
+        name: String,
+    },
+    /// The entry continues on a second source line: a lazy continuation line,
+    /// a hard line break, or a nested block.
+    MultiLine {
+        /// The line of the entry.
+        line: usize,
+    },
+    /// The line of the entry holds more than [`MAX_ENTRY_CHARS`] characters.
+    TooLong {
+        /// The line of the entry.
+        line: usize,
+        /// The number of characters on that line.
+        chars: usize,
+    },
+    /// The entry holds a block other than its one paragraph, for example a
+    /// nested list.
+    ExtraBlock {
+        /// The line of the entry.
+        line: usize,
+        /// The kind of the first such block.
+        block: Block,
+    },
+    /// `## The tools` holds a block other than its one list of entries.
+    StrayBlock {
+        /// The line of the block.
+        line: usize,
+        /// The kind of the block.
+        block: Block,
+    },
+    /// A level-2 heading other than `## The tools` starts with the name of a
+    /// tool, as an old long entry did.
+    ToolHeading {
+        /// The line of the heading.
+        line: usize,
+        /// The binary that the heading names.
+        binary: String,
+    },
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { binary } => {
+                write!(f, "`{binary}` has no entry under `## {TOOLS_SECTION}`.")
+            }
+            Self::Duplicate { binary, lines } => {
+                let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "`{binary}` has an entry on each of the lines {}. Keep one.",
+                    lines.join(", ")
+                )
+            }
+            Self::NoLink { line } => write!(
+                f,
+                "line {line}: the entry does not start with a link `[<tool>](src/<crate>/README.md)`."
+            ),
+            Self::LinkTextNotTool {
+                line,
+                text,
+                binaries,
+            } => write!(
+                f,
+                "line {line}: the link text `{text}` is not the name of a binary. Its target is the README of the crate that builds {}.",
+                binaries.join(", ")
+            ),
+            Self::WrongTarget {
+                line,
+                binary,
+                target,
+                expected,
+            } => write!(
+                f,
+                "line {line}: the link of `{binary}` points to `{target}`. It must point to `{expected}`."
+            ),
+            Self::MissingReadme { line, binary, path } => write!(
+                f,
+                "line {line}: the link of `{binary}` points to `{path}`, and that file does not exist."
+            ),
+            Self::UnknownTool { line, name } => write!(
+                f,
+                "line {line}: the entry names `{name}`, and cargo builds no binary of that name."
+            ),
+            Self::MultiLine { line } => write!(
+                f,
+                "line {line}: the entry continues on the next line. An entry is one line."
+            ),
+            Self::TooLong { line, chars } => write!(
+                f,
+                "line {line}: the entry has {chars} characters. The limit is {MAX_ENTRY_CHARS}."
+            ),
+            Self::ExtraBlock { line, block } => write!(
+                f,
+                "line {line}: the entry holds more than one block ({block}). An entry is one paragraph on one line."
+            ),
+            Self::StrayBlock { line, block } => write!(
+                f,
+                "line {line}: `## {TOOLS_SECTION}` holds {block} that is not the list of entries. The section holds only that list."
+            ),
+            Self::ToolHeading { line, binary } => write!(
+                f,
+                "line {line}: a level-2 heading starts with the tool name `{binary}`. Move the long entry into the README of its crate."
+            ),
+        }
+    }
+}
+
+/// The verdict of one audit: how many binaries were examined, and each way
+/// that `README.md` breaks the rule of the tool index.
 ///
 /// The remediation text lives here rather than at the call site, so every
 /// caller — test, CI job, or CLI — reports the same thing.
@@ -181,21 +390,21 @@ pub enum ToolIndexError {
 pub struct Report {
     /// Number of binary targets the audit enumerated.
     binaries_examined: usize,
-    /// Binary names with no entry in `README.md`. Sorted.
-    missing_from_readme: Vec<String>,
+    /// Each fault, in the order of [`audit`].
+    violations: Vec<Violation>,
 }
 
 impl Report {
-    /// True when every examined binary appears in the index.
+    /// True when `README.md` obeys the rule of the tool index.
     #[must_use]
     pub fn is_compliant(&self) -> bool {
-        self.missing_from_readme.is_empty()
+        self.violations.is_empty()
     }
 
-    /// Binary names with no entry in `README.md`, sorted.
+    /// Each fault that the audit found, in the order of [`audit`].
     #[must_use]
-    pub fn missing_from_readme(&self) -> &[String] {
-        &self.missing_from_readme
+    pub fn violations(&self) -> &[Violation] {
+        &self.violations
     }
 
     /// How many binary targets the audit enumerated.
@@ -213,26 +422,25 @@ impl fmt::Display for Report {
         if self.is_compliant() {
             return write!(
                 f,
-                "Checked {} binaries; all appear in {README}.",
+                "Checked {} binaries; each has one entry in {README}.",
                 self.binaries_examined
             );
         }
 
         writeln!(
             f,
-            "Of {} binaries the workspace builds, some are absent from the tool index.",
-            self.binaries_examined
+            "Of {} binaries the workspace builds, {README} breaks the rule of the tool index in {} places:",
+            self.binaries_examined,
+            self.violations.len()
         )?;
         writeln!(f)?;
-        writeln!(
-            f,
-            "Absent from {README}: {}",
-            self.missing_from_readme.join(", ")
-        )?;
+        for violation in &self.violations {
+            writeln!(f, "- {violation}")?;
+        }
         writeln!(f)?;
         write!(
             f,
-            "Add an entry to {README} — a top-level item under `## {TOOLS_SECTION}`, or a `## <tool>` section."
+            "Give each tool one line under `## {TOOLS_SECTION}`: `- [<tool>](src/<crate>/README.md) — <one sentence>`, with at most {MAX_ENTRY_CHARS} characters."
         )
     }
 }
@@ -262,7 +470,10 @@ pub fn audit(repo_root: &Path) -> Result<Report, ToolIndexError> {
 
     Ok(Report {
         binaries_examined: names.len(),
-        missing_from_readme: absent(&names, &readme_names),
+        violations: absent(&names, &readme_names)
+            .into_iter()
+            .map(|binary| Violation::Missing { binary })
+            .collect(),
     })
 }
 
