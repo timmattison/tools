@@ -892,12 +892,10 @@ fn add_filter(
 /// list, after each redaction. Thus each keystroke HUD stays after each
 /// redaction.
 fn new_filter_index(filters: &[AppliedFilter], filter: &AppliedFilter) -> usize {
-    let first_hud = || {
-        filters
-            .iter()
-            .position(|other| other.kind == crate::filters::keystroke_hud::kind())
-    };
-    match first_hud() {
+    let first_hud = filters
+        .iter()
+        .position(|other| other.kind == crate::filters::keystroke_hud::kind());
+    match first_hud {
         Some(index) if filter.kind == redaction::kind() => index,
         _ => filters.len(),
     }
