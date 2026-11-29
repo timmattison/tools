@@ -282,10 +282,11 @@ impl ClipDrag {
     /// A press on a handle trims an edge instead. The edge keeps the time of
     /// the press under the pointer, and it snaps to the same targets as a
     /// moved edge. An edge that snaps to no target goes to the same grid, with
-    /// its time at the press. A vertical move changes nothing. The trim stops at the source: the out point at its duration,
-    /// and the in point at zero. A trim of the start stops at time zero of the
-    /// timeline too. It leaves the clip at least `MIN_TRIM_WIDTH` pixels long,
-    /// or its own width when that is shorter.
+    /// its time at the press. A vertical move changes nothing. The trim stops
+    /// at the source: the out point at its duration, and the in point at zero.
+    /// A trim of the start stops at time zero of the timeline too. It leaves
+    /// the clip at least `MIN_TRIM_WIDTH` pixels long, or its own width when
+    /// that is shorter.
     #[must_use]
     pub fn follow(
         self,
