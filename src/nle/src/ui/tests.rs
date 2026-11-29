@@ -3835,7 +3835,11 @@ fn a_new_redaction_goes_before_the_first_keystroke_hud_and_each_other_filter_to_
     let hud = || filter_of(crate::filters::keystroke_hud::kind());
     let speed = || filter_of(time_dilation::kind());
     let redaction = filter_of(redaction::kind());
-    let others = [speed(), filter_of(crate::filters::color_scheme::kind())];
+    let others = [
+        speed(),
+        hud(),
+        filter_of(crate::filters::color_scheme::kind()),
+    ];
     for (filters, redaction_at) in [
         (vec![], 0),
         (vec![speed()], 1),
