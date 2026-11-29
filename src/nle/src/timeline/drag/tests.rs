@@ -11,6 +11,8 @@ use crate::types::{Clip, Recording, Seconds, TimelineTrack, TrackId, Transition}
 const TOLERANCE: f64 = 1e-9;
 /// The place of the press of most tests, from the top.
 const PRESS_Y: f64 = 20.0;
+/// The `expect` text of a press on a clip that a track of the project holds.
+const ON_A_TRACK: &str = "a press on a clip of a track";
 
 /// Fails the test when `actual` is not within `TOLERANCE` of `expected`.
 fn assert_close(actual: f64, expected: f64) {
@@ -98,8 +100,7 @@ fn press(project: &EditProject, id: u64, x: f64, y: f64) -> ClipDrag {
 /// The press at `x` and `y` on the part `grip` of the block of the clip `id`
 /// of `project`.
 fn press_grip(project: &EditProject, id: u64, grip: Grip, x: f64, y: f64) -> ClipDrag {
-    ClipDrag::press(project, ClipId(id), grip, Point { x, y }, frame())
-        .expect("a press on a clip of a track")
+    ClipDrag::press(project, ClipId(id), grip, Point { x, y }, frame()).expect(ON_A_TRACK)
 }
 
 /// `drag` after a move of the pointer to `x` and `y` on `project`, with the
@@ -223,7 +224,7 @@ fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_win
         },
         zoomed,
     )
-    .expect("a press on a clip of a track");
+    .expect(ON_A_TRACK);
     let pointer = Point {
         x: zoomed.x_of(32.5),
         y: PRESS_Y + TRACK_HEIGHT,
@@ -319,8 +320,7 @@ fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) ->
         x: frame.x_of(time),
         y: PRESS_Y,
     };
-    let drag = ClipDrag::press(project, ClipId(3), Grip::Body, at(15.0), frame)
-        .expect("a press on a clip of a track");
+    let drag = ClipDrag::press(project, ClipId(3), Grip::Body, at(15.0), frame).expect(ON_A_TRACK);
     placement(drag.follow(at(start), frame, project, playhead)).start
 }
 
@@ -562,7 +562,7 @@ fn press_at_edge(project: &EditProject, grip: Grip, frame: Frame) -> ClipDrag {
         },
         frame,
     )
-    .expect("a press on a clip of a track")
+    .expect(ON_A_TRACK)
 }
 
 #[test]
@@ -885,7 +885,7 @@ fn a_press_at_the_pointer_takes_its_grip_from_the_place_on_the_block() {
     let project = one_clip();
     let at = |x: f64| {
         ClipDrag::press_at(&project, ClipId(1), Point { x, y: PRESS_Y }, frame())
-            .expect("a press on a clip of a track")
+            .expect(ON_A_TRACK)
             .grip()
     };
     assert_eq!(at(403.0), Grip::Start);
