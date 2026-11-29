@@ -329,6 +329,29 @@ fn a_trim_of_the_start_with_a_missing_id_fails() {
 }
 
 #[test]
+fn a_trim_of_the_start_keeps_the_clips_of_the_track_in_the_order_of_their_starts() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddClip {
+            clip: clip(2, &source(), 3.0, 5.0, 3.0),
+            track: TrackId(1),
+        })
+        .unwrap();
+    assert_eq!(clip_ids_of(editor.project(), 1), vec![ClipId(1), ClipId(2)]);
+
+    // Clip 1 then starts at 4 s, after the start of clip 2 at 3 s.
+    editor
+        .apply(Edit::TrimClipStart {
+            id: ClipId(1),
+            in_point: secs(4.0),
+            timeline_offset: secs(4.0),
+        })
+        .unwrap();
+
+    assert_eq!(clip_ids_of(editor.project(), 1), vec![ClipId(2), ClipId(1)]);
+}
+
+#[test]
 fn move_clip_sets_the_offset_and_moves_it_to_the_place_of_its_start() {
     let mut editor = editor();
     editor
