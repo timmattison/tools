@@ -1,12 +1,14 @@
 //! The drag of a clip on the timeline: the move that tells a drag from a
-//! click, the place that the pointer gives the clip, the snap of its edges to
-//! the targets near them, and the edit of the drop. The functions are pure,
-//! so a test needs no webview.
+//! click, the place that the pointer gives the clip, and the edit of the
+//! drop. The functions are pure, so a test needs no webview.
 //!
-//! During a drag, the view changes only the style of the clip:
-//! `ClipDrag::offset` gives the move of its block. The drop gives one
-//! `Edit::MoveClip` to the engine (`ClipDrag::drop_edit`), so one undo puts
-//! the clip back. The rules come from
+//! A drag has one of two kinds (`DragKind`). A move drag snaps the edges of
+//! the clip to the targets near them, and its drop gives one `Edit::MoveClip`.
+//! A reorder drag does not snap. It marks the new place of the clip in the
+//! play order of its track (`Insertion`), and its drop gives one
+//! `Edit::ReorderClip`. During a drag, the view changes only the style of the
+//! clip: `ClipDrag::offset` gives the move of its block. One edit at the drop
+//! means that one undo puts the clip back. The rules come from
 //! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
 //! distance of Remotion Studio, and the snap targets that a clip needs to join
 //! the end of another clip.
@@ -151,13 +153,19 @@ impl ClipDrag {
     ///
     /// The drag starts when the pointer is `DRAG_THRESHOLD` pixels or more
     /// from the press, and then it stays a drag. The clip keeps the time of
-    /// the press under the pointer, and its start stops at zero. Then an edge
-    /// of the clip snaps to the nearest target within `SNAP_DISTANCE` pixels:
-    /// time zero, the playhead, or the start or the end of each other clip on
-    /// each track. A start that snaps to no target is on a whole millisecond.
-    /// A vertical move of half a track or more moves the clip to the next
-    /// track, and the first and the last track hold it. A place that is not
-    /// finite changes nothing.
+    /// the press under the pointer, and its start stops at zero. A vertical
+    /// move of half a track or more moves the clip to the next track, and the
+    /// first and the last track hold it. A place that is not finite changes
+    /// nothing.
+    ///
+    /// A move drag snaps an edge of the clip to the nearest target within
+    /// `SNAP_DISTANCE` pixels: time zero, the playhead, or the start or the
+    /// end of each other clip on each track. A start that snaps to no target
+    /// is on a whole millisecond.
+    ///
+    /// A reorder drag does not snap. Its start is on a whole millisecond. It
+    /// marks an insertion when the clip is on its own track and its new place
+    /// in the play order differs from its place now (see `new_place`).
     #[must_use]
     pub fn follow(
         self,
@@ -176,19 +184,85 @@ impl ClipDrag {
         if !start.is_finite() {
             return self;
         }
-        let targets = snap_targets(project, self.clip, playhead);
-        Self {
-            placement: Some(Placement {
-                track: self.track_at(pointer, project.timeline.len()),
-                start: snap(
-                    start.max(0.0),
-                    self.length,
-                    &targets,
-                    frame.pixels_per_second(),
-                ),
-            }),
-            ..self
+        let track = self.track_at(pointer, project.timeline.len());
+        match self.kind {
+            DragKind::Move => {
+                let targets = snap_targets(project, self.clip, playhead);
+                Self {
+                    placement: Some(Placement {
+                        track,
+                        start: snap(
+                            start.max(0.0),
+                            self.length,
+                            &targets,
+                            frame.pixels_per_second(),
+                        ),
+                    }),
+                    ..self
+                }
+            }
+            DragKind::Reorder => {
+                let placement = Placement {
+                    track,
+                    start: whole_millisecond(start.max(0.0)),
+                };
+                let insertion = if track == self.origin.track {
+                    self.new_place(project, placement.start)
+                } else {
+                    None
+                };
+                Self {
+                    placement: Some(placement),
+                    insertion,
+                    ..self
+                }
+            }
         }
+    }
+
+    /// The new place of the clip in the play order of its track when the drag
+    /// puts its start at `start`, or `None` when that is the place of the
+    /// clip now.
+    ///
+    /// The middle of a clip is its start plus half its length. The leading
+    /// edge of the dragged clip is its end when its start is at or right of
+    /// its start at the press, else its start. The new place is the number of
+    /// the other clips of the track whose middle is before the leading edge.
+    /// The mark is at the start of the clip that the dragged clip goes
+    /// before, or at the end of the last other clip when it goes last.
+    fn new_place(&self, project: &EditProject, start: f64) -> Option<Insertion> {
+        let track = project.timeline.get(self.origin.track)?;
+        let played = project.track_order(track);
+        let from = played.iter().position(|clip| clip.id == self.clip)?;
+        let others: Vec<_> = played.iter().filter(|clip| clip.id != self.clip).collect();
+        let edge = if start >= self.origin.start {
+            start + self.length
+        } else {
+            start
+        };
+        let index = others
+            .iter()
+            .filter(|clip| {
+                let length = clip.out_point.get() - clip.in_point.get();
+                clip.timeline_offset.get() + length / 2.0 < edge
+            })
+            .count();
+        if index == from {
+            return None;
+        }
+        let time = others.get(index).map_or_else(
+            || {
+                others.last().map_or(0.0, |clip| {
+                    clip.timeline_offset.get() + (clip.out_point.get() - clip.in_point.get())
+                })
+            },
+            |clip| clip.timeline_offset.get(),
+        );
+        Some(Insertion {
+            track: self.origin.track,
+            index,
+            time,
+        })
     }
 
     /// The index of the track that a move of the pointer to `pointer` puts
@@ -216,15 +290,24 @@ impl ClipDrag {
         ))
     }
 
-    /// The edit of a drop of the clip on `project`: one `Edit::MoveClip` to
-    /// the placement. The answer is `None` while the press is a click, and
-    /// for a placement at the track and the start of the press.
+    /// The edit of a drop of the clip on `project`. For a move drag, it is
+    /// one `Edit::MoveClip` to the placement. The answer is `None` while the
+    /// press is a click, and for a placement at the track and the start of
+    /// the press. For a reorder drag, it is one `Edit::ReorderClip` to the
+    /// index of the insertion. The answer is `None` while the press is a
+    /// click, and when the drag marks no insertion.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the
     /// index of the placement, and `NleError::InvalidTime` when the start is
     /// not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
+        if self.kind == DragKind::Reorder {
+            return Ok(self.insertion.map(|place| Edit::ReorderClip {
+                id: self.clip,
+                index: place.index,
+            }));
+        }
         let Some(placement) = self.placement else {
             return Ok(None);
         };
