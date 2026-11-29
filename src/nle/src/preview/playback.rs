@@ -165,9 +165,10 @@ impl Playhead {
     /// `map`. Its project time is the time that `map` gives back for it.
     #[must_use]
     pub fn at_rendered(rendered: Seconds, map: Arc<TimeMap>) -> Self {
+        let project = time_or_zero(map.rendered_to_project(rendered.get()));
         Self {
             rendered,
-            project: rendered,
+            project,
             map,
         }
     }
@@ -179,9 +180,9 @@ impl Playhead {
     /// that a filter cuts, so the playhead stays where the pointer put it.
     #[must_use]
     pub fn at_project(project: Seconds, map: Arc<TimeMap>, end: Seconds) -> Self {
-        let _ = end;
+        let rendered = time_or_zero(map.project_to_rendered(project.get()));
         Self {
-            rendered: project,
+            rendered: if rendered > end { end } else { rendered },
             project,
             map,
         }
@@ -193,8 +194,13 @@ impl Playhead {
     /// that `map` gives for the project time of the playhead.
     #[must_use]
     pub fn rendered_on(&self, map: &Arc<TimeMap>) -> Seconds {
-        let _ = map;
-        self.rendered
+        // A map through the project time and back is not the identity: a
+        // time inside an inserted pause comes back at the end of the pause.
+        // Thus the same map keeps the time as it is.
+        if Arc::ptr_eq(&self.map, map) || self.map == *map {
+            return self.rendered;
+        }
+        time_or_zero(map.project_to_rendered(self.project.get()))
     }
 
     /// The time of the project timeline that the playhead shows.
@@ -202,6 +208,13 @@ impl Playhead {
     pub fn project(&self) -> Seconds {
         self.project
     }
+}
+
+/// `time` as a time, or zero when it is below zero or not finite. A time map
+/// keeps the distance of a time before its first knot, so it can give a time
+/// below zero.
+fn time_or_zero(time: f64) -> Seconds {
+    Seconds::new(time).unwrap_or(Seconds::ZERO)
 }
 
 /// Where playback starts when Play is pressed at `at`: the start of the
