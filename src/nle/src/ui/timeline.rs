@@ -1,15 +1,16 @@
-//! The view of the timeline: the zoom buttons, the ruler, the tracks with a
-//! block for each clip, the event density of each clip, the marks where the
-//! terminal size changes, the chapter markers, a bar for each annotation, and
-//! the playhead.
+//! The view of the timeline: the Add Track button and the zoom buttons, the
+//! ruler, the tracks with a block for each clip, the event density of each
+//! clip, the marks where the terminal size changes, the chapter markers, a bar
+//! for each annotation, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom and
 //! the scroll, so a new recording opens with the whole project in the window.
 //! The playhead shows at its project time, and a press or a drag on the view
-//! seeks the time under the pointer through the time map of the render. The
-//! layout math is in `crate::timeline`, and this module only draws it and
-//! turns the events of the webview into changes of the view and of the
-//! transport.
+//! seeks the time under the pointer through the time map of the render. A drag
+//! of the block of a clip moves the clip, with one edit at the release. The
+//! layout math and the rules of the drag are in `crate::timeline`, and this
+//! module only draws them and turns the events of the webview into changes of
+//! the view, of the transport, and of the project.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -70,6 +71,8 @@ const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll, and `transport` holds the playhead and the rate of playback.
+/// `banner` holds the message of the error banner: an edit of the view that
+/// applies clears it, and a refused edit writes its reason.
 ///
 /// The area of the ruler and the tracks takes the focus, so its keys work on
 /// it (see `crate::timeline::key_action`): `+`, `-`, and `0` zoom, and the
@@ -85,6 +88,14 @@ const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 /// press on the label of a chapter seeks the chapter, but a press on a chapter
 /// after the end of the render changes nothing (see `Transport::seek_chapter`).
 /// During playback, the window moves one width when the playhead leaves it.
+///
+/// A press of the primary button on the block of a clip starts a drag after
+/// `crate::timeline::DRAG_THRESHOLD` pixels of move, and a shorter press is a
+/// click that moves nothing (see `crate::timeline::ClipDrag`). During the
+/// drag, only the style of the block changes, and the release gives one
+/// `Edit::MoveClip` to the engine. Escape, a cancel of the pointer, and a move
+/// with no held button stop the drag with no edit. Add Track gives one
+/// `Edit::AddTrack` to the engine.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,

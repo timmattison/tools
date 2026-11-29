@@ -70,6 +70,26 @@ they do nothing with Cmd, Ctrl, or Alt.
 A held arrow key moves frame after frame. A held `j`, `l`, or space does the
 action one time. A key that moves the playhead also scrolls the timeline to it.
 
+Drag the block of a clip to move the clip in time, or to another track:
+
+- The drag starts after the pointer moves 4 px. A shorter press is a click,
+  and it moves nothing.
+- During the drag, only the block moves. The project changes at the release,
+  with one edit, thus one **Undo** puts the clip back.
+- An edge of the clip snaps to the nearest target within 10 px: time 0, the
+  playhead, and the start and the end of each other clip on each track. A
+  start that snaps to no target is on a whole millisecond.
+- Move the pointer half a track or more up or down to put the clip on the
+  track above or below.
+- Press Escape during the drag to stop it. The project does not change. If
+  the window does not get the release, the next move of the pointer also
+  stops the drag with no change.
+- A moved clip can overlap a clip on another track. Then the later start
+  wins, as the list below says.
+
+**Add Track**, beside the zoom buttons, adds an empty track under the last
+track. One **Undo** removes it.
+
 **Add Recording** in the menu bar puts one more recording into the open
 project, for example a second take, a step of a tutorial that you recorded
 alone, or an intro. The whole recording becomes one clip, after the end of the
