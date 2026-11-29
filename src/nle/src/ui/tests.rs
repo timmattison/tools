@@ -2263,7 +2263,7 @@ fn clip_row_html(page: &str, index: usize) -> String {
         .filter_map(|marker| from_row.find(marker))
         .min()
         .unwrap_or(from_row.len());
-    from_row[..end].to_owned()
+    from_row.get(..end).unwrap_or(from_row).to_owned()
 }
 
 /// The value of each option that shows as selected in `row`, in page order.
