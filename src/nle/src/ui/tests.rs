@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use crate::format::format_recorded;
+use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
 use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
@@ -133,6 +134,19 @@ struct PreviewInput {
     recording: Rc<RefCell<Option<Arc<Recording>>>>,
     /// The signal of the root. The root puts it here, so the test can write it.
     signal: Rc<Cell<Option<Signal<RenderedState>>>>,
+    /// The transport of the root. The root puts it here, so the test can play.
+    transport: Rc<Cell<Option<preview::Transport>>>,
+}
+
+impl PreviewInput {
+    /// The input of a root whose first render is `recording`.
+    fn of(recording: Arc<Recording>) -> Self {
+        Self {
+            recording: Rc::new(RefCell::new(Some(recording))),
+            signal: Rc::new(Cell::new(None)),
+            transport: Rc::new(Cell::new(None)),
+        }
+    }
 }
 
 /// A test root that shows the preview pane of the recording in the context.
@@ -148,6 +162,7 @@ fn preview_root() -> Element {
     });
     input.signal.set(Some(rendered));
     let transport = preview::use_transport();
+    input.transport.set(Some(transport));
     let theme = use_signal(PreviewTheme::default);
     rsx! {
         PreviewPane { rendered, transport, theme }
@@ -240,10 +255,7 @@ fn the_preview_renders_the_hud_in_the_theme_of_its_menu() {
 fn a_failed_render_frees_the_old_preview() {
     let recording = Arc::new(fixture().recording);
     let weak = Arc::downgrade(&recording);
-    let input = PreviewInput {
-        recording: Rc::new(RefCell::new(Some(recording))),
-        signal: Rc::new(Cell::new(None)),
-    };
+    let input = PreviewInput::of(recording);
     let mut dom = VirtualDom::new(preview_root).with_root_context(input.clone());
     dom.rebuild_in_place();
     assert!(weak.upgrade().is_some(), "the engine holds the recording");
@@ -256,6 +268,55 @@ fn a_failed_render_frees_the_old_preview() {
         "the pane cannot show the old preview, so it must drop it"
     );
     assert!(dioxus_ssr::render(&dom).contains(preview::PREVIEW_FAILED_PREFIX));
+}
+
+/// The rounds that the ticker gets to move the playhead before the render
+/// goes away. Each round waits for one frame.
+const FRAMES_BEFORE_THE_RENDER_GOES: usize = 3;
+
+/// Runs the tasks of `dom` for at most `rounds` rounds, and renders after
+/// each round. It stops at the first round that gets no work.
+async fn run_rounds(dom: &mut VirtualDom, rounds: usize) {
+    for _ in 0..rounds {
+        if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, dom.wait_for_work())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        dom.render_immediate_to_vec();
+    }
+}
+
+#[tokio::test]
+async fn a_render_that_goes_away_during_playback_pauses_the_ticker() {
+    for (name, gone) in [("missing", None), ("failed", Some(Err("boom".to_owned())))] {
+        let input = PreviewInput::of(Arc::new(fixture().recording));
+        let mut dom = VirtualDom::new(preview_root).with_root_context(input.clone());
+        dom.rebuild_in_place();
+        let mut signal = input.signal.take().expect("the root stored its signal");
+        let mut transport = input
+            .transport
+            .take()
+            .expect("the root stored its transport");
+        dom.in_runtime(|| transport.rate.set(Rate::FORWARD));
+        dom.render_immediate_to_vec();
+        run_rounds(&mut dom, FRAMES_BEFORE_THE_RENDER_GOES).await;
+        let moved = dom.in_runtime(|| transport.playhead.peek().project());
+        assert!(
+            moved > Seconds::ZERO,
+            "the ticker must move the playhead, or the test proves nothing"
+        );
+
+        dom.in_runtime(|| signal.set(gone));
+        dom.render_immediate_to_vec();
+        run_rounds(&mut dom, MAX_SETTLE_ROUNDS).await;
+
+        let (rate, held) =
+            dom.in_runtime(|| (*transport.rate.peek(), transport.playhead.peek().project()));
+        assert_eq!(rate, Rate::PAUSED, "a {name} render");
+        assert_eq!(held, moved, "a {name} render");
+    }
 }
 
 /// Renders the `App` with no recording. The fakes are never called.
