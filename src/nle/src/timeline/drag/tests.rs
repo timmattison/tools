@@ -629,3 +629,101 @@ fn a_block_has_trim_handles_from_the_minimum_trim_width() {
     assert!(!has_handles(0.0));
     assert!(!has_handles(f64::NAN));
 }
+
+/// The trim of clip 3 of `four_clips` after a drag of its handle `grip` to
+/// `time` seconds, with the playhead at `playhead` seconds, in the window of
+/// `frame`. The press is exactly at the edge, so the edge follows the pointer.
+fn trimmed_edge(grip: Grip, time: f64, playhead: f64, frame: Frame) -> Trim {
+    let project = four_clips();
+    let found = project
+        .clips
+        .iter()
+        .find(|known| known.id == ClipId(3))
+        .expect("clip 3");
+    let edge = match grip {
+        Grip::End => 20.0,
+        Grip::Start | Grip::Body => found.timeline_offset.get(),
+    };
+    let press = Point {
+        x: frame.x_of(edge),
+        y: PRESS_Y,
+    };
+    let drag = ClipDrag::press(&project, ClipId(3), grip, press, frame).expect("a press");
+    let pointer = Point {
+        x: frame.x_of(time),
+        y: PRESS_Y,
+    };
+    drag.follow(pointer, frame, &project, playhead)
+        .trim()
+        .expect("a trim")
+}
+
+#[test]
+fn the_end_edge_snaps_to_the_start_of_a_clip_on_another_track() {
+    // 29.8 s is 4 px from the start of clip 2, at 30 s.
+    let trim = trimmed_edge(Grip::End, 29.8, 0.0, frame());
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn the_start_edge_snaps_to_the_playhead() {
+    // The start of clip 3 cannot go before 15 s, thus the target is the end
+    // of a clip of the other track that is near 15 s: the playhead stands in.
+    // 15.3 s is 4 px from the playhead at 15.5 s.
+    let trim = trimmed_edge(Grip::Start, 15.3, 15.5, frame());
+    assert_close(trim.start, 15.5);
+    assert_close(trim.in_point, 0.5);
+}
+
+#[test]
+fn a_trimmed_edge_snaps_to_an_edge_of_a_clip_on_its_own_track() {
+    // 53.8 s is 4 px from the start of clip 4, at 54 s.
+    let trim = trimmed_edge(Grip::End, 53.8, 0.0, frame());
+    assert_close(trim.out_point, 39.0);
+}
+
+#[test]
+fn the_end_edge_snaps_to_the_playhead() {
+    let trim = trimmed_edge(Grip::End, 25.0, 25.3, frame());
+    assert_close(trim.out_point, 10.3);
+}
+
+#[test]
+fn a_trimmed_edge_snaps_within_the_snap_distance_and_not_past_it() {
+    // 9.8 px and 10.2 px from the playhead, at 20 px each second.
+    let near = trimmed_edge(Grip::End, 25.0 + 9.8 / 20.0, 25.0, frame());
+    assert_close(near.out_point, 10.0);
+    let far = trimmed_edge(Grip::End, 25.0 + 10.2 / 20.0, 25.0, frame());
+    assert_close(far.out_point, 10.51);
+}
+
+#[test]
+fn the_snap_distance_of_a_trim_is_in_pixels_at_the_zoom_of_the_window() {
+    let zoomed = zoomed_frame();
+    // 9 px and 11 px from the playhead, at 100 px each second.
+    let near = trimmed_edge(Grip::End, 25.09, 25.0, zoomed);
+    assert_close(near.out_point, 10.0);
+    let far = trimmed_edge(Grip::End, 25.11, 25.0, zoomed);
+    assert_close(far.out_point, 10.11);
+}
+
+#[test]
+fn the_nearest_target_wins_for_a_trim() {
+    // The playhead is 5 px away, and the start of clip 2 is 4 px away.
+    let trim = trimmed_edge(Grip::End, 29.8, 29.55, frame());
+    assert_close(trim.out_point, 15.0);
+}
+
+#[test]
+fn a_trimmed_edge_that_snaps_to_no_target_is_on_a_whole_millisecond() {
+    // 25.0006 s is 5.0006 s into the clip.
+    let trim = trimmed_edge(Grip::End, 25.0006, 0.0, frame());
+    assert_close(trim.out_point, 10.001);
+}
+
+#[test]
+fn a_trimmed_clip_does_not_snap_to_its_own_edges() {
+    // The end of the clip is at 20 s, 4 px from 20.2 s.
+    let trim = trimmed_edge(Grip::End, 20.2, 0.0, frame());
+    assert_close(trim.out_point, 5.2);
+}
