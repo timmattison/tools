@@ -48,8 +48,8 @@ pub enum Grip {
 /// Whether a block of `width` pixels has a trim handle at each edge: the
 /// width is `MIN_TRIM_WIDTH` or more. A width that is not a number has none.
 #[must_use]
-pub fn has_handles(_width: f64) -> bool {
-    false
+pub fn has_handles(width: f64) -> bool {
+    width >= MIN_TRIM_WIDTH
 }
 
 /// The range of the source that a trim gives its clip, and the start of the
@@ -237,7 +237,9 @@ impl ClipDrag {
         }
         if self.grip != Grip::Body {
             return Self {
-                change: Some(Change::Trim(self.trim_to(whole_millisecond(start)))),
+                change: Some(Change::Trim(
+                    self.trim_to(whole_millisecond(start), frame.pixels_per_second()),
+                )),
                 ..self
             };
         }
@@ -257,20 +259,34 @@ impl ClipDrag {
     }
 
     /// The trim that puts the gripped edge of the clip at `edge` seconds on
-    /// the timeline.
-    fn trim_to(&self, edge: f64) -> Trim {
+    /// the timeline, at a zoom of `pixels_per_second`. The bounds are in the
+    /// space of the source, so a trim that reaches the end or the start of
+    /// the source gives its duration or zero exactly. The clip keeps at least
+    /// `MIN_TRIM_WIDTH` pixels, or its own width when that is shorter, and a
+    /// trim of the start stops at time zero of the timeline.
+    fn trim_to(&self, edge: f64, pixels_per_second: f64) -> Trim {
+        let min_length = MIN_TRIM_WIDTH / pixels_per_second;
         let moved = self.in_point + (edge - self.origin.start);
         match self.grip {
-            Grip::Start => Trim {
-                in_point: moved,
-                out_point: self.out_point,
-                start: self.origin.start + (moved - self.in_point),
-            },
-            Grip::End | Grip::Body => Trim {
-                in_point: self.in_point,
-                out_point: moved,
-                start: self.origin.start,
-            },
+            Grip::Start => {
+                let low = (self.in_point - self.origin.start).max(0.0);
+                let high = (self.out_point - min_length).max(self.in_point);
+                let in_point = moved.max(low).min(high);
+                Trim {
+                    in_point,
+                    out_point: self.out_point,
+                    start: (self.origin.start + (in_point - self.in_point)).max(0.0),
+                }
+            }
+            Grip::End | Grip::Body => {
+                let low = (self.in_point + min_length).min(self.out_point);
+                let high = self.source_duration.max(self.out_point);
+                Trim {
+                    in_point: self.in_point,
+                    out_point: moved.max(low).min(high),
+                    start: self.origin.start,
+                }
+            }
         }
     }
 

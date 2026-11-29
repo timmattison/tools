@@ -600,7 +600,9 @@ fn a_trim_leaves_the_clip_at_least_the_minimum_width_at_the_zoom_of_the_window()
         let minimum = MIN_TRIM_WIDTH / window.pixels_per_second();
         for grip in [Grip::Start, Grip::End] {
             let drag = press_at_edge(&project, grip, window);
-            let trim = trimmed_in(drag, &project, window.x_of(25.0), window);
+            // Past the other edge of the clip.
+            let target = if grip == Grip::End { 15.0 } else { 35.0 };
+            let trim = trimmed_in(drag, &project, window.x_of(target), window);
             assert_close(trim.out_point - trim.in_point, minimum);
         }
     }
@@ -612,7 +614,7 @@ fn a_clip_shorter_than_the_minimum_gets_no_shorter_but_can_get_longer() {
     let project = arranged(vec![vec![clip(1, 20.0, 0.5)]]);
     let end = press_at_edge(&project, Grip::End, frame());
     assert_close(trimmed_in(end, &project, 0.0, frame()).out_point, 0.5);
-    assert_close(trimmed_in(end, &project, 450.0, frame()).out_point, 3.0);
+    assert_close(trimmed_in(end, &project, 450.0, frame()).out_point, 2.5);
     let start = press_at_edge(&project, Grip::Start, frame());
     let shorter = trimmed_in(start, &project, 800.0, frame());
     assert_close(shorter.in_point, 0.0);
