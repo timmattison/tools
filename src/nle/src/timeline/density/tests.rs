@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::types::{ClipId, Event, EventType};
+use crate::types::{ClipId, Event, EventType, Transition};
 
 /// The height of a tile in the tests, in pixels.
 const HEIGHT: f64 = 40.0;
@@ -46,6 +46,7 @@ fn clip(source: &Arc<Recording>, in_point: f64, out_point: f64, offset: f64) -> 
         in_point: seconds(in_point),
         out_point: seconds(out_point),
         timeline_offset: seconds(offset),
+        transition: Transition::Cut,
     }
 }
 

@@ -1,7 +1,9 @@
 //! Tests for the filter pipeline and the render.
 
 use super::*;
-use crate::types::{Clip, ClipId, EventType, FilterRegion, Seconds, TimelineTrack, TrackId};
+use crate::types::{
+    Clip, ClipId, EventType, FilterRegion, Seconds, TimelineTrack, TrackId, Transition,
+};
 
 fn ev(time: f64) -> Event {
     Event {
@@ -438,6 +440,7 @@ fn clip_of(id: u64, source: Recording, offset: f64) -> Clip {
         in_point: Seconds::ZERO,
         out_point: Seconds::new(duration).unwrap(),
         timeline_offset: Seconds::new(offset).unwrap(),
+        transition: Transition::Cut,
     }
 }
 

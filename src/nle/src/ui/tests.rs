@@ -2246,6 +2246,369 @@ fn the_clip_list_shows_untitled_for_a_clip_with_no_title() {
     );
 }
 
+// Tests of the transition controls of the clip list.
+
+/// The markup of the transition controls of a row.
+const TRANSITION_CLASS: &str = "class=\"clip-transition\"";
+
+/// The markup of the row of the clip list at `index`, from 0. It ends at the
+/// next row, or at the first panel after the list.
+fn clip_row_html(page: &str, index: usize) -> String {
+    let from_row = page
+        .split("class=\"clip-row\"")
+        .nth(index + 1)
+        .unwrap_or_else(|| panic!("no clip row {index} in {page}"));
+    let end = ["class=\"clip-row\"", "class=\"edit-panel\""]
+        .iter()
+        .filter_map(|marker| from_row.find(marker))
+        .min()
+        .unwrap_or(from_row.len());
+    from_row.get(..end).unwrap_or(from_row).to_owned()
+}
+
+/// The value of each option that shows as selected in `row`, in page order.
+fn selected_values(row: &str) -> Vec<String> {
+    row.split("<option value=\"")
+        .skip(1)
+        .filter(|option| {
+            let (start, _) = option.split_once('>').expect("an option start tag");
+            start.contains(" selected=true")
+        })
+        .map(|option| text_between(option, "", "\""))
+        .collect()
+}
+
+/// The value of the number field of `row`, or `None` when it has none.
+fn length_value(row: &str) -> Option<String> {
+    let (_, after) = row.split_once("<input")?;
+    let (tag, _) = after.split_once('>')?;
+    let (_, value) = tag.split_once(" value=\"")?;
+    Some(text_between(value, "", "\""))
+}
+
+/// The window with two clips, and the Transition select of the second row.
+/// The add render makes this select as its one `change` listener.
+async fn transition_window() -> (Window, ElementId) {
+    let (window, _, _) = two_clip_window().await;
+    let changes = window
+        .newest_listeners
+        .get("change")
+        .cloned()
+        .unwrap_or_default();
+    let [select] = changes[..] else {
+        panic!("the add render made the change listeners {changes:?}")
+    };
+    (window, select)
+}
+
+#[tokio::test]
+async fn the_second_row_shows_a_hard_cut_and_the_first_row_shows_no_transition() {
+    let (window, _, _) = two_clip_window().await;
+
+    let page = window.html();
+    let first = clip_row_html(&page, 0);
+    let second = clip_row_html(&page, 1);
+    assert!(!first.contains(TRANSITION_CLASS), "{first}");
+    assert!(second.contains(TRANSITION_CLASS), "{second}");
+    assert!(second.contains("Transition"), "{second}");
+    assert!(second.contains(">Hard cut</option>"), "{second}");
+    assert!(second.contains(">Fade</option>"), "{second}");
+    assert_eq!(selected_values(&second), vec!["cut"], "{second}");
+    assert_eq!(length_value(&second), None, "{second}");
+}
+
+#[tokio::test]
+async fn a_project_with_one_clip_shows_no_transition_control() {
+    let window = open_recording().await;
+
+    assert!(
+        !window.html().contains(TRANSITION_CLASS),
+        "{}",
+        window.html()
+    );
+}
+
+/// The edit that puts the second take on the timeline at `offset`, on `track`.
+fn second_take_at(offset: Seconds, track: crate::types::TrackId) -> Edit {
+    let project = EditProject::from_recording(Arc::new(fixture().recording)).unwrap();
+    let Edit::AddClip { mut clip, .. } =
+        Edit::append_recording(&project, Arc::new(second_take().recording)).unwrap()
+    else {
+        panic!("append_recording gives an AddClip");
+    };
+    clip.timeline_offset = offset;
+    Edit::AddClip { clip, track }
+}
+
+#[test]
+fn a_clip_that_is_first_on_its_own_track_and_starts_with_a_cut_shows_the_transition() {
+    // The second take is the only clip of track 2, and it starts after the end
+    // of the first clip. Thus it is second in the play order of the project,
+    // and it starts with a cut.
+    let after_the_first = Seconds::new(fixture().recording.duration).unwrap();
+    let page = render_edited_panels(
+        fixture(),
+        vec![
+            Edit::AddTrack {
+                id: crate::types::TrackId(2),
+            },
+            second_take_at(after_the_first, crate::types::TrackId(2)),
+        ],
+    );
+
+    let first = clip_row_html(&page, 0);
+    let second = clip_row_html(&page, 1);
+    assert!(!first.contains(TRANSITION_CLASS), "{first}");
+    assert!(second.contains(TRANSITION_CLASS), "{second}");
+}
+
+#[test]
+fn the_first_clip_that_plays_shows_no_transition_after_a_clip_that_plays_nothing() {
+    // The first clip has no length, thus it plays nothing. The second take
+    // starts at the same time, and it is the first clip that plays. It starts
+    // with no cut, although it is second on its track.
+    let page = render_edited_panels(
+        fixture(),
+        vec![
+            Edit::TrimClip {
+                id: ClipId(1),
+                in_point: Seconds::ZERO,
+                out_point: Seconds::ZERO,
+            },
+            second_take_at(Seconds::ZERO, crate::types::TrackId(1)),
+        ],
+    );
+
+    let second = clip_row_html(&page, 1);
+    assert!(second.contains("Second Take"), "{second}");
+    assert!(!second.contains(TRANSITION_CLASS), "{second}");
+}
+
+/// What the second row shows for a fade: the length, then the selected
+/// options of its selects in page order.
+fn fade_row(length: &str, target: &str, theme: &str) -> (Option<String>, Vec<String>) {
+    (
+        Some(length.to_owned()),
+        vec!["fade".to_owned(), target.to_owned(), theme.to_owned()],
+    )
+}
+
+/// The length field and the selected options of the second row of `window`.
+fn second_row_state(window: &Window) -> (Option<String>, Vec<String>) {
+    let row = clip_row_html(&window.html(), 1);
+    (length_value(&row), selected_values(&row))
+}
+
+/// The window with a fade at the cut of the second clip, and the `change`
+/// listeners that the fade made: the length, the target, and the theme
+/// controls of its row, in this order.
+async fn fade_window() -> (Window, Vec<ElementId>) {
+    let (mut window, select) = transition_window().await;
+    window.choose(select, "fade");
+    let changes = window.newest_listeners_of("change");
+    (window, changes)
+}
+
+#[tokio::test]
+async fn choosing_a_fade_sets_the_default_fade_as_one_undo_step() {
+    let (mut window, select) = transition_window().await;
+
+    window.choose(select, "fade");
+
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+    assert_eq!(
+        second_row_state(&window),
+        fade_row("1", "black", "auto"),
+        "{page}"
+    );
+
+    window.click(window.undo_button());
+    window.settle().await;
+    let row = clip_row_html(&window.html(), 1);
+    assert_eq!(selected_values(&row), vec!["cut"], "{row}");
+    assert_eq!(length_value(&row), None, "{row}");
+}
+
+#[tokio::test]
+async fn choosing_a_fade_changes_the_render_and_choosing_a_cut_changes_it_back() {
+    let fakes = open_then_add(Answer::Ready(Ok(second_take())));
+    let fakes = (0..3).fold(fakes, |fakes, _| {
+        fakes
+            .dialog(Answer::Ready(Some(PathBuf::from(EXPORT_PICKED))))
+            .export(
+                Vec::new(),
+                Answer::Ready(Ok(PathBuf::from("/tmp/out.html"))),
+            )
+    });
+    let mut window = window_with_recording(&fakes).await;
+    window.click(window.add_button());
+    window.settle().await;
+    let changes = window.newest_listeners_of("change");
+    let [select] = changes[..] else {
+        panic!("the add render made the change listeners {changes:?}")
+    };
+
+    window.click(window.export_button());
+    window.settle().await;
+    window.choose(select, "fade");
+    window.click(window.export_button());
+    window.settle().await;
+    window.choose(select, "cut");
+    window.click(window.export_button());
+    window.settle().await;
+
+    let renders: [Recording; 3] = fakes
+        .export_renders()
+        .try_into()
+        .expect("three exports made three renders");
+    let [cut, fade, cut_again] = renders;
+    assert_ne!(cut.events, fade.events);
+    assert_eq!(cut.events, cut_again.events);
+}
+
+/// The text of the banner of `page`, or `None` when no banner shows.
+fn banner_text(page: &str) -> Option<String> {
+    let (_, after) = page.split_once("role=\"alert\"")?;
+    let (_, after) = after.split_once('>')?;
+    Some(text_between(after, "", "<"))
+}
+
+#[tokio::test]
+async fn a_new_fade_length_shows_and_one_undo_puts_the_old_length_back() {
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
+
+    window.choose(length, "2.5");
+
+    let page = window.html();
+    assert_eq!(banner_text(&page), None, "{page}");
+    assert_eq!(second_row_state(&window), fade_row("2.5", "black", "auto"));
+
+    window.click(window.undo_button());
+    window.settle().await;
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_fade_length_that_is_not_a_number_shows_the_banner_and_changes_nothing() {
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
+
+    window.choose(length, "abc");
+
+    assert_eq!(
+        banner_text(&window.html()).as_deref(),
+        Some("Failed to set the transition: The length abc is not a number"),
+    );
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_fade_length_of_zero_shows_the_banner_and_changes_nothing() {
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
+
+    window.choose(length, "0");
+
+    let banner = banner_text(&window.html()).expect("a banner");
+    assert!(
+        banner.starts_with("Failed to set the transition: "),
+        "{banner}"
+    );
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_negative_fade_length_shows_the_banner_and_changes_nothing() {
+    let (mut window, changes) = fade_window().await;
+    let length = changes[0];
+
+    window.choose(length, "-1");
+
+    let banner = banner_text(&window.html()).expect("a banner");
+    assert!(
+        banner.starts_with("Failed to set the transition: "),
+        "{banner}"
+    );
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_new_fade_target_shows_and_one_undo_puts_the_old_target_back() {
+    let (mut window, changes) = fade_window().await;
+    let [_, target, _] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+
+    window.choose(target, "background");
+
+    let page = window.html();
+    assert_eq!(banner_text(&page), None, "{page}");
+    assert_eq!(
+        second_row_state(&window),
+        fade_row("1", "background", "auto")
+    );
+
+    window.click(window.undo_button());
+    window.settle().await;
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_new_fade_theme_shows_and_one_undo_puts_the_old_theme_back() {
+    let (mut window, changes) = fade_window().await;
+    let [_, _, theme] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+
+    window.choose(theme, "dracula");
+
+    let page = window.html();
+    assert_eq!(banner_text(&page), None, "{page}");
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "dracula"));
+
+    window.click(window.undo_button());
+    window.settle().await;
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_change_of_the_target_keeps_the_length_and_the_theme() {
+    let (mut window, changes) = fade_window().await;
+    let [length, target, theme] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+    window.choose(length, "2.5");
+    window.choose(theme, "monokai");
+
+    window.choose(target, "background");
+
+    assert_eq!(
+        second_row_state(&window),
+        fade_row("2.5", "background", "monokai")
+    );
+}
+
+#[tokio::test]
+async fn a_choice_that_gives_the_same_transition_adds_no_undo_step() {
+    let (mut window, select) = transition_window().await;
+    window.choose(select, "fade");
+    let changes = window.newest_listeners_of("change");
+    let [_, target, _] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+
+    window.choose(target, "black");
+    window.choose(select, "fade");
+    window.click(window.undo_button());
+    window.settle().await;
+
+    // The one undo takes the fade back. Each same choice added no step.
+    let row = clip_row_html(&window.html(), 1);
+    assert_eq!(selected_values(&row), vec!["cut"], "{row}");
+}
+
 // Tests of the size warning of the timeline.
 
 /// The markup of the size warning of the timeline.
@@ -3755,6 +4118,18 @@ fn the_style_sheet_fits_the_grid_to_the_pane() {
              calc(100cqh / (var(--rows) * {line_height})))"
         )
     );
+}
+
+/// The transition controls of a clip row take a line of their own, under the
+/// title and the move buttons. On one line with the two buttons, the controls
+/// are wider than the properties panel, and the title, the one item that
+/// shrinks, gets no width.
+#[test]
+fn the_transition_controls_of_a_clip_row_take_a_line_of_their_own() {
+    let row = rule_body(".clip-row");
+    assert!(row.contains("flex-wrap: wrap;"), "{row}");
+    let transition = rule_body(".clip-transition");
+    assert!(transition.contains("flex-basis: 100%;"), "{transition}");
 }
 
 #[tokio::test]

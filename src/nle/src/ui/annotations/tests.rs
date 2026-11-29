@@ -15,7 +15,7 @@ use crate::annotation::{
 };
 use crate::editor::Edit;
 use crate::pipeline::FilterRegistry;
-use crate::types::{Clip, Seconds};
+use crate::types::{Clip, Seconds, Transition};
 use crate::ui::tests::fixture;
 
 /// The start of the message of an annotation action that failed.
@@ -513,6 +513,7 @@ fn the_note_after_the_end_uses_the_end_of_the_splice_that_the_render_uses() {
         in_point: Seconds::ZERO,
         out_point: seconds(10.0),
         timeline_offset: seconds(2.0),
+        transition: Transition::Cut,
     };
     document
         .editor

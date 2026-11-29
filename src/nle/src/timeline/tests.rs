@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
-use crate::types::{ClipId, Recording, Seconds, TimelineTrack, TrackId};
+use crate::types::{ClipId, Recording, Seconds, TimelineTrack, TrackId, Transition};
 
 /// The largest difference between two floats that the tests accept.
 const TOLERANCE: f64 = 1e-9;
@@ -495,6 +495,7 @@ fn placed(id: u64, source: &Arc<Recording>, offset: f64) -> Clip {
         in_point: Seconds::ZERO,
         out_point: Seconds::new(10.0).expect("a time"),
         timeline_offset: Seconds::new(offset).expect("a time"),
+        transition: Transition::Cut,
     }
 }
 

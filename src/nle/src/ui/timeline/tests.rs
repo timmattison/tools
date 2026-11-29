@@ -21,7 +21,7 @@ use crate::editor::Edit;
 use crate::timeline::{Extent, ZOOM_STEP};
 use crate::types::{
     ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
-    TrackId,
+    TrackId, Transition,
 };
 
 /// The length of the fixture recording, in seconds.
@@ -431,6 +431,7 @@ fn second_clip(width: u16, height: u16) -> Edit {
             in_point: Seconds::ZERO,
             out_point: seconds(LENGTH),
             timeline_offset: seconds(LENGTH),
+            transition: Transition::Cut,
         },
         track: TrackId(1),
     }
@@ -595,6 +596,7 @@ fn clip_on_new_track(track: u64, width: u16, height: u16, offset: f64) -> [Edit;
                 in_point: Seconds::ZERO,
                 out_point: seconds(LENGTH),
                 timeline_offset: seconds(offset),
+                transition: Transition::Cut,
             },
             track: TrackId(track),
         },
@@ -637,6 +639,7 @@ fn the_ruler_of_a_very_long_project_renders_again_with_no_panic() {
                 in_point: Seconds::ZERO,
                 out_point: seconds(length),
                 timeline_offset: Seconds::ZERO,
+                transition: Transition::Cut,
             },
             track: TrackId(2),
         },
@@ -665,6 +668,7 @@ fn a_second_track_shows_its_own_row_and_clip() {
         in_point: seconds(10.0),
         out_point: seconds(40.0),
         timeline_offset: seconds(15.0),
+        transition: Transition::Cut,
     };
     let page = Page::open(vec![
         Edit::AddTrack { id: TrackId(2) },
