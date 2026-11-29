@@ -187,6 +187,23 @@ fn add_clip_appends_to_the_clips_and_to_the_end_of_the_track() {
 }
 
 #[test]
+fn add_clip_puts_the_clip_at_the_place_of_its_start_on_its_track() {
+    let mut editor = three_clip_editor();
+
+    editor
+        .apply(Edit::AddClip {
+            clip: clip(5, &source(), 0.0, 1.0, 0.0),
+            track: TrackId(1),
+        })
+        .unwrap();
+
+    assert_eq!(
+        clip_ids_of(editor.project(), 1),
+        vec![ClipId(5), ClipId(1), ClipId(2), ClipId(3)]
+    );
+}
+
+#[test]
 fn add_clip_with_an_id_in_use_fails() {
     let mut editor = editor();
 
