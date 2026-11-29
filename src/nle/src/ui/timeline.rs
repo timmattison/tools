@@ -7,7 +7,9 @@
 //! the scroll, so a new recording opens with the whole project in the window.
 //! The playhead shows at its project time, and a press or a drag on the view
 //! seeks the time under the pointer through the time map of the render. A drag
-//! of the block of a clip moves the clip, with one edit at the release. The
+//! of the block of a clip moves the clip, with one edit at the release. A drag
+//! of a trim handle at an edge of the block trims the clip, also with one edit
+//! at the release. The
 //! layout math and the rules of the drag are in `crate::timeline`, and this
 //! module only draws them and turns the events of the webview into changes of
 //! the view, of the transport, and of the project.
@@ -109,6 +111,17 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// `Edit::MoveClip` to the engine. Escape, a cancel of the pointer, and a move
 /// with no held button stop the drag with no edit. Add Track gives one
 /// `Edit::AddTrack` to the engine.
+///
+/// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
+/// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
+/// no listener of its own: the press bubbles to the block, and
+/// `crate::timeline::ClipDrag::press_at` picks the grip from the place of the
+/// pointer. A drag of the end handle gives `Edit::TrimClip` at the release,
+/// and a drag of the start handle gives `Edit::TrimClipStart`, so one undo
+/// puts the clip back. During a trim, only the style of the block changes: it
+/// takes its trimmed place and width, and `--trim-shift` keeps the tiles at
+/// their time. The trim ends in the same ways as a move, and a refusal of the
+/// engine shows `TRIM_FAILED_PREFIX` in the banner.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
