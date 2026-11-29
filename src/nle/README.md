@@ -68,15 +68,62 @@ timeline:
   because a terminal cannot hold a scroll region of 1 row. A narrower clip
   does not wrap at its own width. The timeline then shows a warning that names
   the padded size.
-- A clip that starts after the beginning of its recording shows only the
-  changes after its start. Issue #840 repaints the screen of such a clip at a
-  cut, and adds a fade transition.
+- A clip whose in point is above 0 starts with the whole screen of its source
+  at the in point, not only with the changes after the in point. This also
+  applies to the first clip. The repaint brings a clear terminal to that
+  screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
+  the line-drawing set, the cursor, and an escape sequence that the source left
+  open. An event at the in point is the first event of the clip. In a padded
+  terminal, the repaint covers only the rows and the columns of the clip.
+- The transition of a clip is the transition at the cut that starts it. The
+  default is a hard cut. A fade is the other choice, and the first clip that
+  plays has no cut. See [Fade transitions](#fade-transitions).
+
+### Fade transitions
+
+A fade takes the last seconds of the clip before the cut. That clip keeps
+playing under the fade, and each frame paints its live screen. No clip moves,
+and the timeline does not get longer. A fade that is longer than the clip
+before it takes that whole clip. The next clip starts after a hard cut.
+
+- The colors of each cell go from the screen of the earlier clip to the target
+  color. The target is black, or the background of the theme of the fade. The
+  fade has 30 frames for each second, at least 2 frames and at most 300.
+- A fade names a theme of `beta export --theme`: `auto`, `dracula`, `monokai`,
+  `solarized-dark`, or `solarized-light`. A new fade is 1 s long, goes to
+  black, and names `auto`.
+- The render does not know the theme of the preview or of the export, because
+  they choose it later. Thus a fade writes 24-bit colors. It takes the default
+  colors of a cell (SGR 39 and 49) and the 16 base colors from the theme that
+  it names.
+- **Limit:** an export or a preview with a different theme shows a jump of
+  color at the start of the fade, because the first frame paints the screen in
+  the colors of the theme of the fade. To prevent the jump, give the fade the
+  theme of the export.
+- In a padded terminal, the fade covers only the rows and the columns of the
+  earlier clip. The rest of the terminal keeps its colors until the hard cut.
+- The cursor is hidden during the fade. The hard cut shows it again.
+- A cell whose two colors are equal in a frame shows a space with no
+  attribute. The draw of `beta` and of the preview forces a contrasting text
+  color onto such a cell. Without this rule, the text shows again at the end of
+  a fade to the background of a theme.
+- The project file saves the transition of each clip that has a fade. A project
+  file from an older version loads each clip with a hard cut.
+- The first frame turns origin mode and insert mode off and selects the ASCII
+  character set, because the emulator does not model these modes.
 
 The clip list under the metadata shows the clips of each track in their play
 order, with the title and the length of each one. **Move Earlier** and
 **Move Later** move a clip one place. The clips of the track then play back to
 back, from the start of the first clip of the track, and one **Undo** puts the
 order back. Issue #841 adds a drag on the timeline that reorders the clips.
+
+The row of each clip that starts with a cut also has a **Transition** select
+with **Hard cut** and **Fade**. For a fade, the row has three more controls:
+**Fade length (s)**, **Fade to** (**Black** or **Background**), and **Theme**
+(**Auto**, **Dracula**, **Monokai**, **Solarized Dark**, or **Solarized
+Light**). Each change is one undo step. A length that is not a number above 0
+shows a banner and changes nothing.
 
 The speed panel under the clip list changes the speed of a region. Type the
 start and the end of the region in seconds and a speed, then click
@@ -232,8 +279,8 @@ Dioxus state, thus no IPC layer and no frontend package exist.
 The editing engine of the crate has five parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
-  tracks of the timeline, the filters that apply to the result, the chapter
-  markers, and the annotations. An edit
+  tracks of the timeline, the transition of each clip, the filters that apply
+  to the result, the chapter markers, and the annotations. An edit
   never changes a source recording. A project saves to JSON, plain or gzip, and
   loads back. A save writes each source recording once, also when several clips
   cut it.
@@ -325,8 +372,9 @@ The editing engine of the crate has five parts:
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
   event where it ends.
 - **Render**: the registry flattens a project into one `beta` recording. It
-  splices the clips by the rules above: the play order, the hard cut, the
-  later start that wins, and the padded size. The chapter markers go into the
+  splices the clips by the rules above: the play order, the hard cut or the
+  fade, the repaint of a trimmed clip, the later start that wins, and the
+  padded size. The chapter markers go into the
   `chapters` list of the recording, and the annotations go into its
   `annotations` list.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
