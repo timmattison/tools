@@ -627,6 +627,7 @@ pub(super) fn TimelineView(
                     }
                 }
             }
+            SelectionBand { selection, frame }
             // Two marks can share one place, so the key is the position in
             // the list.
             for (index, mark) in marks.into_iter().enumerate() {
@@ -701,6 +702,27 @@ fn PlayheadLine(transport: Transport, frame: Frame) -> Element {
             style: "transform: translateX({x}px);",
             aria_label: PLAYHEAD_LABEL,
             title,
+        }
+    }
+}
+
+/// The band of the selection: a box over the tracks from its start to its
+/// end in `frame`, or nothing when there is no selection or it is outside the
+/// window.
+///
+/// The band reads the selection, so a change of the selection renders only
+/// this component, and no tile renders again.
+#[component]
+fn SelectionBand(selection: Signal<Option<Selection>>, frame: Frame) -> Element {
+    let Some(row) = (*selection.read()).and_then(|chosen| SelectionRow::of(chosen, frame)) else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: SELECTION_CLASS,
+            style: "left: {row.x}px; width: {row.width}px;",
+            aria_label: SELECTION_LABEL,
+            title: "{row.description}",
         }
     }
 }
