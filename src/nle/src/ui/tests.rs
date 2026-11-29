@@ -3744,6 +3744,81 @@ async fn a_keystroke_hud_shows_the_typed_keys_in_the_preview() {
     );
 }
 
+/// The times of the playhead at which the box of the HUD shows a key of
+/// `PASSWORD`: after the first key, during the typing, after the last key,
+/// and late in the time that the box stays.
+const KEYS_SHOWN_AT: [&str; 4] = ["1.05", "1.35", "1.65", "2.9"];
+
+/// Adds a redaction of `PASSWORD` in the output and the input events.
+fn redact_password(window: &mut Window) {
+    window.apply_redaction("text", PASSWORD, "asterisks", "", "output-and-input");
+}
+
+/// Asserts that the box of the HUD shows the masked password, and that the
+/// preview shows no key of `PASSWORD` at each time of `KEYS_SHOWN_AT`. The
+/// playhead stays at `PASSWORD_SHOWN_AT`.
+fn assert_password_hidden(window: &mut Window) {
+    let masked = format!("\u{2502} {} \u{2502}", "*".repeat(PASSWORD.len()));
+    for at in KEYS_SHOWN_AT {
+        window.type_into(window.playhead_control(), at);
+        let shown = screen_text(&window.html());
+        assert!(
+            !shown.contains(|key| PASSWORD.contains(key)),
+            "the preview at {at} s shows a key of the password: {shown}"
+        );
+    }
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    let shown = screen_text(&window.html());
+    assert!(shown.contains(&masked), "{masked} missing in {shown}");
+}
+
+#[tokio::test]
+async fn a_redaction_after_a_keystroke_hud_also_hides_the_keys_in_the_box() {
+    let mut window = open_loaded(password_recording()).await;
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.click(window.add_hud_button());
+    assert!(
+        screen_text(&window.html()).contains(PASSWORD),
+        "the box shows the password before the redaction"
+    );
+
+    redact_password(&mut window);
+
+    assert_password_hidden(&mut window);
+    let page = window.html();
+    assert!(page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_keystroke_hud_after_a_redaction_also_hides_the_keys_in_the_box() {
+    let mut window = open_loaded(password_recording()).await;
+    redact_password(&mut window);
+
+    window.click(window.add_hud_button());
+
+    assert_password_hidden(&mut window);
+}
+
+#[tokio::test]
+async fn a_redaction_after_a_keystroke_hud_is_one_undo_step() {
+    let mut window = open_loaded(password_recording()).await;
+    window.type_into(window.playhead_control(), PASSWORD_SHOWN_AT);
+    window.click(window.add_hud_button());
+    redact_password(&mut window);
+
+    window.click(window.undo_button());
+
+    let page = window.html();
+    assert!(screen_text(&page).contains(PASSWORD), "{page}");
+    assert!(page.contains(&hud_row(DEFAULT_HUD_ROW)), "{page}");
+    assert!(!page.contains("\u{2192} asterisks"), "{page}");
+
+    window.click(window.redo_button());
+
+    assert_password_hidden(&mut window);
+}
+
 // The Undo and Redo buttons of the menu bar.
 
 /// The page markup of a run of `count` asterisks: the run ends at the cursor.
