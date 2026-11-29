@@ -244,6 +244,16 @@ pub(super) fn TimelineView(
             }
         }
     };
+    // A cancel of the region drag: the selection of before the press comes
+    // back, and the drag ends.
+    let cancel_region = move || {
+        let held = *region.peek();
+        if let Some(press) = held {
+            let (mut region, mut selection) = (region, selection);
+            selection.set(press.before());
+            region.set(None);
+        }
+    };
     // The drop of `done`: its one edit goes to the engine, and the banner
     // shows the reason of a refusal. A click and a drop at the place of the
     // press apply nothing.
@@ -439,9 +449,14 @@ pub(super) fn TimelineView(
             onkeydown: move |event| {
                 let key = event.key();
                 if key == Key::Escape {
-                    // Escape cancels a drag, and the project does not change.
+                    // Escape cancels a drag, and the project does not change. A region
+                    // drag puts back the selection of before the press.
                     if drag.peek().is_some() {
                         drag.set(None);
+                        event.prevent_default();
+                    }
+                    if region.peek().is_some() {
+                        cancel_region();
                         event.prevent_default();
                     }
                     return;
