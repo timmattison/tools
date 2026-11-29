@@ -241,3 +241,72 @@ fn a_press_on_a_clip_on_no_track_is_no_drag() {
     let drag = ClipDrag::press(&project, ClipId(2), Point { x: 50.0, y: 0.0 }, frame());
     assert_eq!(drag, None);
 }
+
+/// Two tracks. The first holds clip 1 from 0 s to 10 s and clip 2 from 30 s
+/// to 40 s. The second holds clip 3 from 15 s to 20 s, the clip that the snap
+/// tests move, and clip 4 from 54 s to 58 s.
+fn four_clips() -> EditProject {
+    arranged(vec![
+        vec![clip(1, 0.0, 10.0), clip(2, 30.0, 10.0)],
+        vec![clip(3, 15.0, 5.0), clip(4, 54.0, 4.0)],
+    ])
+}
+
+/// The start of clip 3 of `project` after a drag that puts its start at
+/// `start` seconds before the snap, with the playhead at `playhead` seconds.
+fn snapped(project: &EditProject, start: f64, playhead: f64) -> f64 {
+    // The press is at the start of the clip, so the start follows the pointer.
+    let drag = press(project, 3, 300.0, PRESS_Y);
+    let pointer = Point {
+        x: start * 20.0,
+        y: PRESS_Y,
+    };
+    placement(drag.follow(pointer, frame(), project, playhead)).start
+}
+
+#[test]
+fn the_start_snaps_to_the_end_of_a_clip_on_another_track() {
+    assert_close(snapped(&four_clips(), 10.3, 0.0), 10.0);
+}
+
+#[test]
+fn the_end_snaps_to_the_start_of_a_clip_on_another_track() {
+    // The clip is 5 s long, so its end is at 29.8 s, 4 px from clip 2.
+    assert_close(snapped(&four_clips(), 24.8, 0.0), 25.0);
+}
+
+#[test]
+fn an_edge_snaps_to_an_edge_of_a_clip_on_its_own_track() {
+    assert_close(snapped(&four_clips(), 57.8, 0.0), 58.0);
+}
+
+#[test]
+fn the_clip_snaps_to_the_playhead() {
+    assert_close(snapped(&four_clips(), 45.0, 45.3), 45.3);
+}
+
+#[test]
+fn the_clip_snaps_to_time_zero() {
+    let project = arranged(vec![vec![clip(3, 15.0, 5.0)]]);
+    assert_close(snapped(&project, 0.4, 30.0), 0.0);
+}
+
+#[test]
+fn an_edge_snaps_within_the_snap_distance_and_not_past_it() {
+    let project = four_clips();
+    // 9.8 px and 10.2 px from the end of clip 1, at 20 px each second.
+    assert_close(snapped(&project, 10.49, 0.0), 10.0);
+    assert_close(snapped(&project, 10.51, 0.0), 10.51);
+}
+
+#[test]
+fn the_nearest_target_wins() {
+    // The end of clip 1 is 5 px away, and the playhead is 3 px away.
+    assert_close(snapped(&four_clips(), 10.25, 10.4), 10.4);
+}
+
+#[test]
+fn a_clip_does_not_snap_to_its_own_edges() {
+    // The clip was at 15 s, 4 px away.
+    assert_close(snapped(&four_clips(), 15.2, 0.0), 15.2);
+}
