@@ -72,7 +72,8 @@ const VIEW_ID: &str = "nle-timeline-view";
 /// A press of the primary button on the ruler or on a track, but not on a
 /// clip, pauses playback and seeks the time under the pointer, and a drag
 /// scrubs until the release. The scrub holds the playhead in the window. A
-/// press on the label of a chapter seeks the chapter.
+/// press on the label of a chapter seeks the chapter. During playback, the
+/// window moves one width when the playhead leaves it.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -89,6 +90,24 @@ pub(super) fn TimelineView(
     // True from a press that starts a scrub until its release. Only the
     // handlers read it, so a change renders nothing.
     let mut scrubbing = use_signal(|| false);
+    // During playback, the window follows the playhead. The effect reads the
+    // rate and the playhead before it returns, so it runs again at each
+    // change of either one.
+    use_effect(move || {
+        let playing = transport.rate.read().is_playing();
+        let _ = transport.playhead.read();
+        if !playing {
+            return;
+        }
+        let Some(duration) = loaded
+            .peek()
+            .as_ref()
+            .map(|open| open.editor.project().duration())
+        else {
+            return;
+        };
+        follow_playhead(view, transport, duration, *width.peek());
+    });
 
     let document = loaded.read();
     let Some(open) = document.as_ref() else {
@@ -136,15 +155,7 @@ pub(super) fn TimelineView(
         transport.seek_project(time, &rendered.peek());
     };
     // A key that moves the playhead also moves the window to it.
-    let reveal_playhead = move || {
-        let mut view = view;
-        let project = transport.playhead.peek().project().get();
-        let current = *view.peek();
-        let next = current.follow(Extent::new(duration, *width.peek()), project);
-        if next != current {
-            view.set(next);
-        }
-    };
+    let reveal_playhead = move || follow_playhead(view, transport, duration, *width.peek());
     let zoom_at_center = move |factor: f64| {
         let mut view = view;
         let extent = Extent::new(duration, width());
@@ -424,6 +435,19 @@ fn PlayheadLine(transport: Transport, frame: Frame) -> Element {
             aria_label: PLAYHEAD_LABEL,
             title,
         }
+    }
+}
+
+/// Moves the window of `view` to the playhead of `transport` when the
+/// playhead is outside it, on a project of `duration` seconds in a window of
+/// `width` pixels (see `View::follow`). A view that does not change gets no
+/// write, so nothing renders again.
+fn follow_playhead(mut view: Signal<View>, transport: Transport, duration: f64, width: f64) {
+    let project = transport.playhead.peek().project().get();
+    let current = *view.peek();
+    let next = current.follow(Extent::new(duration, width), project);
+    if next != current {
+        view.set(next);
     }
 }
 
