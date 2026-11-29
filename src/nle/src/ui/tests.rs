@@ -34,11 +34,11 @@ const FIXTURE_TIMESTAMP: f64 = 1_700_000_000.0;
 /// differs from `FIXTURE_TIMESTAMP`, so the recording cannot stand in for it.
 const METADATA_TIMESTAMP: f64 = 1_600_000_000.0;
 
-/// A recording with the metadata of the React tests: 65.3 seconds, 42 events,
-/// 120x40 cells.
 /// The length of the recording of `fixture`, in seconds.
 const FIXTURE_DURATION: f64 = 65.3;
 
+/// A recording with the metadata of the React tests: 65.3 seconds, 42 events,
+/// 120x40 cells.
 pub(super) fn fixture() -> LoadedRecording {
     LoadedRecording {
         recording: Recording {
