@@ -257,7 +257,10 @@ pub enum FadeTarget {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineTrack {
     pub id: TrackId,
-    /// The clips on this track, by id, in the order they were put on it.
+    /// The clips on this track, by id. The edits keep them in the order of
+    /// their starts, and a tie keeps the order they were put on the track. A
+    /// project file can hold another order, which is why
+    /// `EditProject::track_order` sorts.
     pub clips: Vec<ClipId>,
 }
 

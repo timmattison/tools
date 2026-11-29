@@ -263,7 +263,7 @@ fn trim_clip_with_a_missing_id_fails() {
 }
 
 #[test]
-fn move_clip_sets_the_offset_and_moves_it_to_the_end_of_the_track() {
+fn move_clip_sets_the_offset_and_moves_it_to_the_place_of_its_start() {
     let mut editor = editor();
     editor
         .apply(Edit::AddClip {
@@ -286,7 +286,7 @@ fn move_clip_sets_the_offset_and_moves_it_to_the_end_of_the_track() {
 }
 
 #[test]
-fn move_clip_to_its_own_track_puts_it_at_the_end() {
+fn move_clip_to_its_own_track_keeps_the_order_of_the_starts() {
     let mut editor = editor();
     editor
         .apply(Edit::AddClip {
@@ -436,17 +436,32 @@ fn move_clip_puts_the_clip_at_the_place_of_its_start_on_its_track() {
 }
 
 #[test]
-fn reorder_clip_counts_the_place_in_the_play_order_of_the_track() {
+fn move_clip_to_the_start_of_another_clip_puts_it_after_that_clip() {
     let mut editor = three_clip_editor();
-    // A move puts clip 1 at the end of the list of the track, but it still
-    // starts first. The play order of the track is 1, 2, 3.
+
+    // Clip 4 starts at 3, as clip 2 does. Overlap is legal.
     editor
         .apply(Edit::MoveClip {
-            id: ClipId(1),
+            id: ClipId(4),
             track: TrackId(1),
-            timeline_offset: secs(1.0),
+            timeline_offset: secs(3.0),
         })
         .unwrap();
+
+    assert_eq!(
+        clip_ids_of(editor.project(), 1),
+        vec![ClipId(1), ClipId(2), ClipId(4), ClipId(3)]
+    );
+}
+
+#[test]
+fn reorder_clip_counts_the_place_in_the_play_order_of_the_track() {
+    // A project file can list the clips of a track in another order than the
+    // order of their starts. Here the list of track 1 holds clip 1 at the end,
+    // but it still starts first. The play order of the track is 1, 2, 3.
+    let mut project = three_clip_editor().project().clone();
+    project.timeline[0].clips = vec![ClipId(2), ClipId(3), ClipId(1)];
+    let mut editor = Editor::new(project, registry()).unwrap();
     assert_eq!(
         clip_ids_of(editor.project(), 1),
         vec![ClipId(2), ClipId(3), ClipId(1)]
