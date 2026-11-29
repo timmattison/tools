@@ -1829,14 +1829,7 @@ fn three_blocks(page: &Page) -> [ElementId; 3] {
 
 /// The ids of the clips of the first track, in the play order.
 fn track_order(project: &EditProject) -> Vec<ClipId> {
-    project
-        .timeline
-        .first()
-        .expect("a track")
-        .clips
-        .iter()
-        .copied()
-        .collect()
+    project.timeline.first().expect("a track").clips.to_vec()
 }
 
 /// The start of the clip `id` of `project`, in seconds.
