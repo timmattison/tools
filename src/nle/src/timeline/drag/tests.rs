@@ -1,0 +1,382 @@
+//! Tests of the drag of a clip.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::*;
+use crate::timeline::{Extent, View};
+use crate::types::{Clip, Recording, Seconds, TimelineTrack, TrackId, Transition};
+
+/// The largest difference between two floats that the tests accept.
+const TOLERANCE: f64 = 1e-9;
+/// The place of the press of most tests, from the top.
+const PRESS_Y: f64 = 20.0;
+
+/// Fails the test when `actual` is not within `TOLERANCE` of `expected`.
+fn assert_close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= TOLERANCE,
+        "{actual} is not {expected}"
+    );
+}
+
+/// The window of a project of 60 seconds in 1,200 pixels: 20 pixels for each
+/// second, from time zero.
+fn frame() -> Frame {
+    View::default().frame(Extent::new(60.0, 1200.0))
+}
+
+/// The window of a project of 60 seconds in 6,000 pixels: 100 pixels for each
+/// second, from time zero. A distance in pixels is thus a different time than
+/// in `frame`.
+fn zoomed_frame() -> Frame {
+    let zoomed = View::default().frame(Extent::new(60.0, 6000.0));
+    assert_close(zoomed.pixels_per_second(), 100.0);
+    zoomed
+}
+
+/// A time in seconds.
+fn seconds(value: f64) -> Seconds {
+    Seconds::new(value).expect("a valid time")
+}
+
+/// A recording of 60 seconds with no event.
+fn source() -> Arc<Recording> {
+    Arc::new(Recording {
+        version: 2,
+        width: 80,
+        height: 24,
+        timestamp: 0.0,
+        duration: 60.0,
+        command: String::new(),
+        title: String::new(),
+        env: BTreeMap::new(),
+        events: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    })
+}
+
+/// The clip `id` of `length` seconds from the start of the source, at
+/// `start` seconds on the timeline.
+fn clip(id: u64, start: f64, length: f64) -> Clip {
+    Clip {
+        id: ClipId(id),
+        source: source(),
+        in_point: Seconds::ZERO,
+        out_point: seconds(length),
+        timeline_offset: seconds(start),
+        transition: Transition::Cut,
+    }
+}
+
+/// A project with one track for each list of clips, in order. The ids of the
+/// tracks count from 1.
+fn arranged(tracks: Vec<Vec<Clip>>) -> EditProject {
+    let mut project = EditProject::default();
+    for (index, clips) in (1..).zip(tracks) {
+        project.timeline.push(TimelineTrack {
+            id: TrackId(index),
+            clips: clips.iter().map(|clip| clip.id).collect(),
+        });
+        project.clips.extend(clips);
+    }
+    project
+}
+
+/// Three tracks. The first holds clip 1, 10 s long at 20 s, and the other two
+/// are empty.
+fn one_clip() -> EditProject {
+    arranged(vec![vec![clip(1, 20.0, 10.0)], Vec::new(), Vec::new()])
+}
+
+/// The press at `x` and `y` on the clip `id` of `project`.
+fn press(project: &EditProject, id: u64, x: f64, y: f64) -> ClipDrag {
+    ClipDrag::press(project, ClipId(id), Point { x, y }, frame())
+        .expect("a press on a clip of a track")
+}
+
+/// `drag` after a move of the pointer to `x` and `y` on `project`, with the
+/// playhead at zero.
+fn moved(drag: ClipDrag, project: &EditProject, x: f64, y: f64) -> ClipDrag {
+    drag.follow(Point { x, y }, frame(), project, 0.0)
+}
+
+/// Where `drag` puts its clip.
+fn placement(drag: ClipDrag) -> Placement {
+    drag.placement().expect("a drag that started")
+}
+
+/// The press on clip 1 of `one_clip` at 22.5 s, which is 2.5 s into the clip.
+fn grab_one_clip(project: &EditProject) -> ClipDrag {
+    press(project, 1, 450.0, PRESS_Y)
+}
+
+#[test]
+fn a_move_shorter_than_the_threshold_is_a_click() {
+    let project = one_clip();
+    let drag = grab_one_clip(&project);
+    for (x, y) in [
+        (453.0, PRESS_Y),
+        (452.5, PRESS_Y + 2.5),
+        (450.0, PRESS_Y - 3.9),
+    ] {
+        let after = moved(drag, &project, x, y);
+        assert_eq!(after.placement(), None, "a move to {x}, {y}");
+        assert_eq!(after.offset(20.0), None, "a move to {x}, {y}");
+        assert_eq!(after.drop_edit(&project).expect("an edit"), None);
+    }
+}
+
+#[test]
+fn a_move_of_the_threshold_starts_the_drag() {
+    let project = one_clip();
+    let drag = moved(grab_one_clip(&project), &project, 454.0, PRESS_Y);
+    let place = placement(drag);
+    assert_eq!(place.track, 0);
+    assert_close(place.start, 20.2);
+}
+
+#[test]
+fn a_drag_stays_a_drag_when_the_pointer_comes_back_near_the_press() {
+    let project = one_clip();
+    let drag = moved(grab_one_clip(&project), &project, 460.0, PRESS_Y);
+    let back = moved(drag, &project, 451.0, PRESS_Y);
+    assert_close(placement(back).start, 20.05);
+}
+
+#[test]
+fn the_clip_keeps_the_time_of_the_press_under_the_pointer() {
+    let project = one_clip();
+    // 650 px is 32.5 s, and the press was 2.5 s into the clip.
+    let drag = moved(grab_one_clip(&project), &project, 650.0, PRESS_Y);
+    assert_close(placement(drag).start, 30.0);
+}
+
+#[test]
+fn the_start_of_the_clip_stops_at_zero() {
+    let project = one_clip();
+    let drag = moved(grab_one_clip(&project), &project, -500.0, PRESS_Y);
+    assert_close(placement(drag).start, 0.0);
+}
+
+#[test]
+fn the_start_of_the_clip_is_on_a_whole_millisecond() {
+    let project = one_clip();
+    // 650.012 px is 32.5006 s, thus the start is 30.0006 s.
+    let drag = moved(grab_one_clip(&project), &project, 650.012, PRESS_Y);
+    assert_close(placement(drag).start, 30.001);
+}
+
+#[test]
+fn a_vertical_move_of_half_a_track_or_more_moves_the_clip_to_the_next_track() {
+    let project = one_clip();
+    let drag = grab_one_clip(&project);
+    let half = TRACK_HEIGHT / 2.0;
+    for (down, track) in [
+        (half - 1.0, 0),
+        (half, 1),
+        (TRACK_HEIGHT + half + 5.0, 2),
+        (10.0 * TRACK_HEIGHT, 2),
+        (-TRACK_HEIGHT, 0),
+    ] {
+        let after = moved(drag, &project, 450.0, PRESS_Y + down);
+        let place = placement(after);
+        assert_eq!(place.track, track, "a move of {down} px down");
+        assert_close(place.start, 20.0);
+    }
+}
+
+#[test]
+fn the_block_of_the_clip_moves_by_the_change_of_its_place() {
+    let project = one_clip();
+    let drag = moved(
+        grab_one_clip(&project),
+        &project,
+        650.0,
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    let (right, down) = drag.offset(20.0).expect("an offset");
+    // 10 s later at 20 px each second, and one track down.
+    assert_close(right, 200.0);
+    assert_close(down, TRACK_HEIGHT);
+}
+
+#[test]
+fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_window() {
+    let project = one_clip();
+    let zoomed = zoomed_frame();
+    // The press is at 22.5 s, which is 2.5 s into the clip.
+    let drag = ClipDrag::press(
+        &project,
+        ClipId(1),
+        Point {
+            x: zoomed.x_of(22.5),
+            y: PRESS_Y,
+        },
+        zoomed,
+    )
+    .expect("a press on a clip of a track");
+    let pointer = Point {
+        x: zoomed.x_of(32.5),
+        y: PRESS_Y + TRACK_HEIGHT,
+    };
+    let drag = drag.follow(pointer, zoomed, &project, 0.0);
+    let (right, down) = drag.offset(zoomed.pixels_per_second()).expect("an offset");
+    // 10 s later at 100 px each second, and one track down.
+    assert_close(right, 1000.0);
+    assert_close(down, TRACK_HEIGHT);
+}
+
+#[test]
+fn a_drop_gives_one_move_of_the_clip_to_its_new_place() {
+    let project = one_clip();
+    let drag = moved(
+        grab_one_clip(&project),
+        &project,
+        650.0,
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::MoveClip {
+            id: ClipId(1),
+            track: TrackId(2),
+            timeline_offset: seconds(30.0),
+        })
+    );
+}
+
+#[test]
+fn a_drop_at_the_place_of_the_press_gives_no_edit() {
+    let project = one_clip();
+    let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
+    let back = moved(drag, &project, 450.0, PRESS_Y);
+    assert!(back.placement().is_some(), "the drag started");
+    assert_eq!(back.drop_edit(&project).expect("an edit"), None);
+}
+
+#[test]
+fn a_drop_on_a_track_that_the_project_lost_is_refused() {
+    let project = one_clip();
+    let drag = moved(
+        grab_one_clip(&project),
+        &project,
+        650.0,
+        PRESS_Y + 2.0 * TRACK_HEIGHT,
+    );
+    let smaller = arranged(vec![vec![clip(1, 20.0, 10.0)]]);
+    let refused = drag.drop_edit(&smaller);
+    assert!(
+        matches!(refused, Err(NleError::EditError(_))),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_press_on_a_clip_on_no_track_is_no_drag() {
+    let mut project = one_clip();
+    project.clips.push(clip(2, 0.0, 5.0));
+    let drag = ClipDrag::press(&project, ClipId(2), Point { x: 50.0, y: 0.0 }, frame());
+    assert_eq!(drag, None);
+}
+
+/// Two tracks. The first holds clip 1 from 0 s to 10 s and clip 2 from 30 s
+/// to 40 s. The second holds clip 3 from 15 s to 20 s, the clip that the snap
+/// tests move, and clip 4 from 54 s to 58 s.
+fn four_clips() -> EditProject {
+    arranged(vec![
+        vec![clip(1, 0.0, 10.0), clip(2, 30.0, 10.0)],
+        vec![clip(3, 15.0, 5.0), clip(4, 54.0, 4.0)],
+    ])
+}
+
+/// The start of clip 3 of `project` after a drag that puts its start at
+/// `start` seconds before the snap, with the playhead at `playhead` seconds.
+fn snapped(project: &EditProject, start: f64, playhead: f64) -> f64 {
+    snapped_in(project, start, playhead, frame())
+}
+
+/// The start of clip 3 of `project` after a drag in the window of `frame`
+/// that puts its start at `start` seconds before the snap, with the playhead
+/// at `playhead` seconds.
+fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) -> f64 {
+    // The press is at the start of the clip, so the start follows the pointer.
+    let at = |time: f64| Point {
+        x: frame.x_of(time),
+        y: PRESS_Y,
+    };
+    let drag =
+        ClipDrag::press(project, ClipId(3), at(15.0), frame).expect("a press on a clip of a track");
+    placement(drag.follow(at(start), frame, project, playhead)).start
+}
+
+#[test]
+fn the_start_snaps_to_the_end_of_a_clip_on_another_track() {
+    assert_close(snapped(&four_clips(), 10.3, 0.0), 10.0);
+}
+
+#[test]
+fn the_end_snaps_to_the_start_of_a_clip_on_another_track() {
+    // The clip is 5 s long, so its end is at 29.8 s, 4 px from clip 2.
+    assert_close(snapped(&four_clips(), 24.8, 0.0), 25.0);
+}
+
+#[test]
+fn an_edge_snaps_to_an_edge_of_a_clip_on_its_own_track() {
+    assert_close(snapped(&four_clips(), 57.8, 0.0), 58.0);
+}
+
+#[test]
+fn the_clip_snaps_to_the_playhead() {
+    assert_close(snapped(&four_clips(), 45.0, 45.3), 45.3);
+}
+
+#[test]
+fn the_clip_snaps_to_time_zero() {
+    let project = arranged(vec![vec![clip(3, 15.0, 5.0)]]);
+    assert_close(snapped(&project, 0.4, 30.0), 0.0);
+}
+
+#[test]
+fn an_edge_snaps_within_the_snap_distance_and_not_past_it() {
+    let project = four_clips();
+    // 9.8 px and 10.2 px from the end of clip 1, at 20 px each second.
+    assert_close(snapped(&project, 10.49, 0.0), 10.0);
+    assert_close(snapped(&project, 10.51, 0.0), 10.51);
+}
+
+#[test]
+fn the_snap_distance_is_in_pixels_at_the_zoom_of_the_window() {
+    let project = four_clips();
+    let zoomed = zoomed_frame();
+    // 9 px and 11 px from the end of clip 1, at 100 px each second.
+    assert_close(snapped_in(&project, 10.09, 0.0, zoomed), 10.0);
+    assert_close(snapped_in(&project, 10.11, 0.0, zoomed), 10.11);
+}
+
+#[test]
+fn the_nearest_target_wins() {
+    // The end of clip 1 is 5 px away, and the playhead is 3 px away.
+    assert_close(snapped(&four_clips(), 10.25, 10.4), 10.4);
+}
+
+#[test]
+fn a_nearer_end_edge_wins_over_a_start_edge() {
+    // The end of the clip is at 29.8 s, 4 px from clip 2, and its start is
+    // 6 px from the playhead.
+    assert_close(snapped(&four_clips(), 24.8, 24.5), 25.0);
+}
+
+#[test]
+fn a_nearer_start_edge_wins_over_an_end_edge() {
+    // The start of the clip is 2 px from the playhead, and its end is at
+    // 29.8 s, 4 px from clip 2.
+    assert_close(snapped(&four_clips(), 24.8, 24.9), 24.9);
+}
+
+#[test]
+fn a_clip_does_not_snap_to_its_own_edges() {
+    // The clip was at 15 s, 4 px away.
+    assert_close(snapped(&four_clips(), 15.2, 0.0), 15.2);
+}

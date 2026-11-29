@@ -10,9 +10,11 @@ use crate::format::format_clock;
 use crate::types::{Clip, EditProject};
 
 mod density;
+mod drag;
 pub use density::{
     density_path, tile_width, visible_tiles, ClipEvents, EventCache, OVERSCAN, TILE_WIDTH,
 };
+pub use drag::{ClipDrag, Placement, Point, DRAG_THRESHOLD, SNAP_DISTANCE, TRACK_HEIGHT};
 
 /// The largest zoom, in pixels per second: one pixel for each millisecond.
 pub const MAX_PIXELS_PER_SECOND: f64 = 1000.0;
@@ -288,10 +290,15 @@ impl Frame {
         if !time.is_finite() {
             return 0.0;
         }
-        let whole = (time.clamp(0.0, duration) * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND;
         // The rounding can move a time a little past the end.
-        whole.min(duration)
+        whole_millisecond(time.clamp(0.0, duration)).min(duration)
     }
+}
+
+/// `time` in seconds on the nearest whole millisecond. The largest zoom gives
+/// one pixel for each millisecond, so a pointer cannot choose a time closer.
+fn whole_millisecond(time: f64) -> f64 {
+    (time * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND
 }
 
 /// A tick of the ruler.

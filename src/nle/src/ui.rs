@@ -499,7 +499,7 @@ pub(crate) fn App() -> Element {
                 }
             }
             PreviewPane { rendered, transport, theme }
-            Timeline { loaded, rendered, transport, view }
+            Timeline { loaded, rendered, transport, view, banner: error }
             PropertiesPanel {
                 loaded,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
@@ -595,7 +595,10 @@ fn pick_and_load(
 /// when the clips have different terminal sizes, the view of the tracks with
 /// the playhead, and the strip of the marks of the filters. `view` holds the
 /// zoom and the scroll of the view, and `transport` holds the playhead and the
-/// rate of playback.
+/// rate of playback. `banner` holds the message of the error banner: an edit
+/// of the view that applies clears it, and a refused edit writes its reason.
+/// It is a signal and not an `EventHandler`, so a render of `App` does not
+/// render the timeline again.
 ///
 /// The view of the tracks shows project time, before the filters. The strip
 /// of the marks is in the time of the render, after the filters. The playhead
@@ -607,6 +610,7 @@ fn Timeline(
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     view: Signal<View>,
+    banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
     rsx! {
@@ -621,7 +625,7 @@ fn Timeline(
                         "{SIZE_WARNING_PREFIX} {size.width}x{size.height}, {SIZE_WARNING_SUFFIX}"
                     }
                 }
-                TimelineView { loaded, view, rendered, transport }
+                TimelineView { loaded, view, rendered, transport, banner }
                 {mark_strip(open)}
             } else {
                 div { class: "placeholder", "No recording loaded" }

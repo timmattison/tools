@@ -21,7 +21,7 @@ use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::timeline::{Extent, ZOOM_STEP};
+use crate::timeline::{Extent, TRACK_HEIGHT, ZOOM_STEP};
 use crate::types::{
     ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
     TrackId, Transition,
@@ -79,11 +79,21 @@ type Window = (Transport, Memo<RenderedState>);
 #[derive(Clone, Default)]
 struct Probe(Rc<Cell<Option<Window>>>);
 
+/// What the test root gives back to the test: the signal of its document.
+#[derive(Clone, Default)]
+struct DocumentProbe(Rc<Cell<Option<Signal<Option<Document>>>>>);
+
+/// What the test root gives back to the test: the signal of its banner.
+#[derive(Clone, Default)]
+struct BannerProbe(Rc<Cell<Option<Signal<Option<String>>>>>);
+
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
 fn root() -> Element {
     let Edits(edits) = use_context::<Edits>();
     let Probe(probe) = use_context::<Probe>();
+    let DocumentProbe(document_probe) = use_context::<DocumentProbe>();
+    let BannerProbe(banner_probe) = use_context::<BannerProbe>();
     let loaded = use_signal(|| {
         let mut document =
             Document::open(loaded(), Arc::new(crate::filters::registry())).expect("a document");
@@ -97,8 +107,11 @@ fn root() -> Element {
     let rendered = use_rendered(loaded, theme);
     let transport = use_transport();
     probe.set(Some((transport, rendered)));
+    let banner = use_signal(|| None::<String>);
+    document_probe.set(Some(loaded));
+    banner_probe.set(Some(banner));
     rsx! {
-        TimelineView { loaded, view, rendered, transport }
+        TimelineView { loaded, view, rendered, transport, banner }
     }
 }
 
@@ -109,6 +122,12 @@ struct Page {
     listeners: Vec<(String, ElementId)>,
     /// The transport and the render of the root.
     probe: Probe,
+    /// The signal of the document of the root.
+    document: DocumentProbe,
+    /// The signal of the banner of the root.
+    banner: BannerProbe,
+    /// The mutations of the render after the last event.
+    last: Vec<Mutation>,
 }
 
 impl Page {
@@ -119,14 +138,21 @@ impl Page {
             dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
         });
         let probe = Probe::default();
+        let document = DocumentProbe::default();
+        let banner = BannerProbe::default();
         let mut dom = VirtualDom::new(root)
             .with_root_context(Edits(edits))
-            .with_root_context(probe.clone());
+            .with_root_context(probe.clone())
+            .with_root_context(document.clone())
+            .with_root_context(banner.clone());
         let edits = dom.rebuild_to_vec().edits;
         let mut page = Self {
             dom,
             listeners: Vec::new(),
             probe,
+            document,
+            banner,
+            last: Vec::new(),
         };
         page.note(&edits);
         page
@@ -159,11 +185,23 @@ impl Page {
         id
     }
 
-    /// The Zoom out, Zoom in, and Fit buttons, in this order.
-    fn buttons(&self) -> [ElementId; 3] {
+    /// The Add Track, Zoom out, Zoom in, and Fit buttons, in this order.
+    fn tools(&self) -> [ElementId; 4] {
         self.with("click")
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the buttons {ids:?}"))
+    }
+
+    /// The Zoom out, Zoom in, and Fit buttons, in this order.
+    fn buttons(&self) -> [ElementId; 3] {
+        let [_, zoom_out, zoom_in, fit] = self.tools();
+        [zoom_out, zoom_in, fit]
+    }
+
+    /// The Add Track button.
+    fn add_track_button(&self) -> ElementId {
+        let [add_track, ..] = self.tools();
+        add_track
     }
 
     /// Sends the event `name` with `data` to `id`, renders, and gives back
@@ -179,6 +217,7 @@ impl Page {
         self.dom.runtime().handle_event(name, event.clone(), id);
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note(&edits);
+        self.last = edits;
         event
     }
 
@@ -353,6 +392,115 @@ impl Page {
             Box::new(SerializedResizeData::new(size, size)),
             view,
         );
+    }
+
+    /// The project of the document of the root.
+    fn project(&self) -> EditProject {
+        let loaded = self.document.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| {
+            loaded
+                .peek()
+                .as_ref()
+                .expect("an open document")
+                .editor
+                .project()
+                .clone()
+        })
+    }
+
+    /// Whether the editor of the document has an edit to undo.
+    fn can_undo(&self) -> bool {
+        let loaded = self.document.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| {
+            loaded
+                .peek()
+                .as_ref()
+                .is_some_and(|open| open.editor.can_undo())
+        })
+    }
+
+    /// Undoes the last edit of the document with `Editor::undo`, and renders.
+    /// The answer is `false` when there was nothing to undo.
+    fn undo(&mut self) -> bool {
+        let mut loaded = self.document.0.get().expect("a root that ran");
+        let undone = self.dom.in_runtime(|| {
+            loaded
+                .write()
+                .as_mut()
+                .is_some_and(|open| open.editor.undo())
+        });
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
+        undone
+    }
+
+    /// The message of the banner of the root, or `None` for no banner.
+    fn banner(&self) -> Option<String> {
+        let banner = self.banner.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| banner.peek().clone())
+    }
+
+    /// Shows `message` in the banner of the root, as a failed edit of another
+    /// panel would, and renders.
+    fn show_banner(&mut self, message: &str) {
+        let mut banner = self.banner.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| banner.set(Some(message.to_owned())));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
+    }
+
+    /// The block of the one clip of a page with no chapter.
+    fn clip(&self) -> ElementId {
+        let [clip] = self.pointer_targets()[..] else {
+            panic!("one clip expected: {:?}", self.pointer_targets());
+        };
+        clip
+    }
+
+    /// Sends the pointer event `name` at `client_x` and `client_y` to `id`,
+    /// with `buttons` held and `button` as the button that changed, and gives
+    /// back the event.
+    fn pointer_at(
+        &mut self,
+        name: &str,
+        id: ElementId,
+        (client_x, client_y): (f64, f64),
+        buttons: u16,
+        button: i16,
+    ) -> dioxus::prelude::Event<dyn Any> {
+        let data = crate::ui::tests::pointer_data_at(client_x, client_y, buttons, button);
+        self.send(name, Box::new(data), id)
+    }
+
+    /// Presses the primary button on the block `clip` at `x` and `y`.
+    fn press_clip(&mut self, clip: ElementId, x: f64, y: f64) {
+        self.pointer_at("pointerdown", clip, (x, y), 1, 0);
+    }
+
+    /// Moves the pointer to `x` and `y` on the view with the primary button
+    /// held.
+    fn drag_clip_to(&mut self, x: f64, y: f64) {
+        let view = self.view();
+        self.pointer_at("pointermove", view, (x, y), 1, 0);
+    }
+
+    /// Releases the primary button at `x` and `y` on the view.
+    fn drop_at(&mut self, x: f64, y: f64) {
+        let view = self.view();
+        self.pointer_at("pointerup", view, (x, y), 0, 0);
+    }
+
+    /// The element and the name of each attribute that the render after the
+    /// last event set. A mutation that is not a change of an attribute fails
+    /// the test.
+    fn changed_attributes(&self) -> Vec<(ElementId, &'static str)> {
+        self.last
+            .iter()
+            .map(|mutation| match mutation {
+                Mutation::SetAttribute { name, id, .. } => (*id, *name),
+                other => panic!("the render changed more than attributes: {other:?}"),
+            })
+            .collect()
     }
 
     /// The page as text.
@@ -1381,4 +1529,239 @@ fn the_play_keys_with_command_do_nothing() {
 
     assert_eq!(page.rate(), Rate::PAUSED);
     assert_time(page.rendered_time(), 10.0);
+}
+
+/// The start of the first clip of `project` on the timeline, in seconds.
+fn first_clip_start(project: &EditProject) -> f64 {
+    project.clips.first().expect("a clip").timeline_offset.get()
+}
+
+/// The place of the press on the clip in the drag tests: 15 s into the clip,
+/// on the first track.
+const GRAB: (f64, f64) = (300.0, 20.0);
+
+#[test]
+fn a_press_on_a_clip_and_a_move_of_less_than_4_px_is_a_click_that_moves_nothing() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0 + 3.0, GRAB.1);
+    page.drop_at(GRAB.0 + 3.0, GRAB.1);
+
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+#[test]
+fn a_drag_of_a_clip_changes_only_the_style_of_its_block() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    let tiles = TILE_RENDERS.with(Cell::get);
+
+    page.drag_clip_to(GRAB.0 + 100.0, GRAB.1);
+
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(clip, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id == clip), "{changed:?}");
+    assert_eq!(TILE_RENDERS.with(Cell::get), tiles);
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+    let html = page.html();
+    assert!(html.contains("transform: translate(100px, 0px);"), "{html}");
+}
+
+#[test]
+fn a_drop_moves_the_clip_with_one_edit_and_one_undo_puts_it_back() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.show_banner("An earlier edit failed");
+
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0 + 100.0, GRAB.1);
+    page.drop_at(GRAB.0 + 100.0, GRAB.1);
+
+    // 100 px at 20 px each second.
+    assert_time(first_clip_start(&page.project()), 5.0);
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
+    let html = page.html();
+    assert!(!html.contains("translate("), "{html}");
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo(), "the drop was more than one edit");
+}
+
+#[test]
+fn escape_during_a_drag_cancels_it_and_the_project_does_not_change() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0 + 100.0, GRAB.1);
+
+    let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+
+    assert_prevented(&event);
+    let html = page.html();
+    assert!(!html.contains("translate("), "{html}");
+    page.drag_clip_to(GRAB.0 + 200.0, GRAB.1);
+    page.drop_at(GRAB.0 + 200.0, GRAB.1);
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+#[test]
+fn a_drag_onto_another_track_moves_the_clip_to_that_track() {
+    let mut page = Page::open(vec![Edit::AddTrack { id: TrackId(2) }]);
+    let clip = page.clip();
+    let below = GRAB.1 + TRACK_HEIGHT;
+
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0, below);
+    let html = page.html();
+    assert!(
+        html.contains(&format!("transform: translate(0px, {TRACK_HEIGHT}px);")),
+        "{html}"
+    );
+    page.drop_at(GRAB.0, below);
+
+    let project = page.project();
+    let tracks: Vec<Vec<ClipId>> = project
+        .timeline
+        .iter()
+        .map(|track| track.clips.clone())
+        .collect();
+    assert_eq!(tracks, vec![Vec::new(), vec![ClipId(1)]]);
+    assert_time(first_clip_start(&project), 0.0);
+}
+
+#[test]
+fn a_dropped_clip_snaps_to_the_playhead() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(20.0);
+    let clip = page.clip();
+
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    // A move of 395 px puts the start at 19.75 s, 5 px before the playhead.
+    page.drag_clip_to(GRAB.0 + 395.0, GRAB.1);
+    page.drop_at(GRAB.0 + 395.0, GRAB.1);
+
+    assert_time(first_clip_start(&page.project()), 20.0);
+}
+
+#[test]
+fn a_move_with_no_held_button_cancels_the_drag() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    let view = page.view();
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0 + 100.0, GRAB.1);
+
+    page.pointer_at("pointermove", view, (GRAB.0 + 150.0, GRAB.1), 0, 0);
+    page.drop_at(GRAB.0 + 150.0, GRAB.1);
+
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+#[test]
+fn a_cancel_of_the_pointer_cancels_the_drag() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    let view = page.view();
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0 + 100.0, GRAB.1);
+
+    page.pointer_at("pointercancel", view, (GRAB.0 + 100.0, GRAB.1), 0, 0);
+    page.drop_at(GRAB.0 + 100.0, GRAB.1);
+
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+#[test]
+fn a_press_of_another_button_on_a_clip_starts_no_drag() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    let clip = page.clip();
+    let view = page.view();
+
+    page.pointer_at("pointerdown", clip, GRAB, 2, 2);
+    page.pointer_at("pointermove", view, (GRAB.0 + 100.0, GRAB.1), 2, 0);
+    page.pointer_at("pointerup", view, (GRAB.0 + 100.0, GRAB.1), 0, 2);
+
+    assert_eq!(page.project(), before);
+    assert!(!page.can_undo());
+}
+
+#[test]
+fn a_drop_that_the_engine_refuses_shows_why_and_changes_nothing() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render, and the engine refuses each edit.
+    let mut page = Page::open(vec![first_ten_seconds_at(1e-320)]);
+    let before = page.project();
+    let clip = page.clip();
+
+    page.press_clip(clip, GRAB.0, GRAB.1);
+    page.drag_clip_to(GRAB.0 + 100.0, GRAB.1);
+    page.drop_at(GRAB.0 + 100.0, GRAB.1);
+
+    assert_eq!(page.project(), before);
+    let message = page.banner().expect("a banner");
+    let prefix = format!("{}: ", crate::ui::clips::MOVE_FAILED_PREFIX);
+    assert!(message.starts_with(&prefix), "{message}");
+}
+
+#[test]
+fn the_add_track_button_adds_an_empty_track_as_one_edit() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    page.show_banner("An earlier edit failed");
+
+    page.click(page.add_track_button());
+
+    let project = page.project();
+    let tracks: Vec<(TrackId, Vec<ClipId>)> = project
+        .timeline
+        .iter()
+        .map(|track| (track.id, track.clips.clone()))
+        .collect();
+    assert_eq!(
+        tracks,
+        vec![(TrackId(1), vec![ClipId(1)]), (TrackId(2), Vec::new())]
+    );
+    let html = page.html();
+    assert!(html.contains(">Track 2<"), "{html}");
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn an_add_track_that_the_engine_refuses_shows_why() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render, and the engine refuses each edit.
+    let mut page = Page::open(vec![first_ten_seconds_at(1e-320)]);
+    let before = page.project();
+
+    page.click(page.add_track_button());
+
+    assert_eq!(page.project(), before);
+    let message = page.banner().expect("a banner");
+    let prefix = format!("{ADD_TRACK_FAILED_PREFIX}: ");
+    assert!(message.starts_with(&prefix), "{message}");
 }
