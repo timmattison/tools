@@ -281,3 +281,36 @@ fn a_fade_goes_from_the_screen_of_the_earlier_clip_to_black_and_then_the_next_cl
     assert_eq!(after[0].data, cut_text(None));
     assert_eq!(after[1].data, "b0");
 }
+
+/// Assert, for `theme`, that a fade to the background of the theme starts with
+/// the default colors and a base color of that theme, and ends on its
+/// background.
+fn assert_theme_colors(theme: PreviewTheme) {
+    let palette = theme.palette();
+    let rgb = |(r, g, b): (u8, u8, u8)| ColorSource::Rgb(r, g, b);
+    let a = recording(4, 2, vec![output(0.0, "ab\x1b[31mc")], 2.0);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let project = faded_project(a, fade_of(0.5, FadeTarget::Background, theme), b);
+
+    let (_, frames) = frames_in(&project, 1.5, 2.0);
+
+    let first = &frames[0].1;
+    assert_eq!(
+        sources(first, 0, 0),
+        (rgb(palette.foreground), rgb(palette.background))
+    );
+    assert_eq!(sources(first, 2, 0).0, rgb(palette.red));
+    assert_eq!(sources(first, 3, 1).1, rgb(palette.background));
+    let last = &frames.last().unwrap().1;
+    for row in 0..2 {
+        for column in 0..4 {
+            assert_eq!(sources(last, column, row).1, rgb(palette.background));
+        }
+    }
+}
+
+#[test]
+fn the_default_colors_of_a_fade_come_from_the_theme_of_the_fade() {
+    assert_theme_colors(PreviewTheme::Dracula);
+    assert_theme_colors(PreviewTheme::SolarizedLight);
+}
