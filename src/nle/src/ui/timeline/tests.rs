@@ -2133,3 +2133,18 @@ fn escape_during_a_region_drag_with_no_selection_before_clears_it() {
 
     assert_eq!(page.selection(), None);
 }
+
+#[test]
+fn a_cancel_of_the_pointer_during_a_region_drag_puts_back_the_selection() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    let view = page.view();
+    page.select(Some(region(40.0, 50.0)));
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.pointer_with("pointercancel", view, 300.0, 0, 0);
+    page.drag_to(500.0);
+
+    assert_eq!(page.selection(), Some(region(40.0, 50.0)));
+}
