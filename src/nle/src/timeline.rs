@@ -16,8 +16,8 @@ pub use density::{
     density_path, tile_width, visible_tiles, ClipEvents, EventCache, OVERSCAN, TILE_WIDTH,
 };
 pub use drag::{
-    has_handles, ClipDrag, Grip, Placement, Point, Trim, TrimmedBlock, DRAG_THRESHOLD,
-    HANDLE_WIDTH, MIN_TRIM_WIDTH, SNAP_DISTANCE, TRACK_HEIGHT,
+    has_handles, ClipDrag, DragKind, Grip, Insertion, Placement, Point, Trim, TrimmedBlock,
+    DRAG_THRESHOLD, HANDLE_WIDTH, MIN_TRIM_WIDTH, SNAP_DISTANCE, TRACK_HEIGHT,
 };
 pub use selection::{RegionDrag, Selection};
 

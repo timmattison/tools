@@ -105,7 +105,33 @@ Drag the block of a clip to move the clip in time, or to another track:
 - A moved clip can overlap a clip on another track. Then the later start
   wins, as the list below says.
 
-Drag an edge of the block of a clip to trim the clip:
+Hold Alt (Option on macOS) when you press on the block of a clip, and drag, to
+put the clip at a new place in the play order of its track:
+
+- The drag starts after the pointer moves 4 px, as a move does. During the
+  drag, only the block and a yellow insertion mark move. The block does not
+  snap.
+- The mark shows when the front edge of the block passes the middle of a
+  neighbor clip on the same track. The front edge is the end of the block
+  when you drag it to the right, and its start when you drag it to the left.
+  The mark is at the start of the clip that the dragged clip goes before, or
+  at the end of the last clip.
+- If clips of the track overlap, the front edge can be past the middle of a
+  neighbor clip already at the press. Then the mark can show as soon as the
+  drag starts, at 4 px. A drag back past the place of the press removes that
+  mark. Thus each order is possible, also a swap of a clip that lies inside
+  another clip.
+- At the release, the clip goes to the place of the mark, with one edit. The
+  clips of the track then play back to back, from the start of the first clip
+  of the track, as with **Move Earlier** and **Move Later**. One **Undo** puts
+  the old order back.
+- A release on another track, or when no mark shows, changes nothing. Escape
+  stops the drag with no change.
+- The press decides the kind of the drag. A press with no Alt held is a move,
+  also when you press Alt later in the drag. A press with Alt held on a trim
+  handle also reorders, and it trims nothing.
+
+Drag an edge of the block of a clip, with no Alt held, to trim the clip:
 
 - Each block has a handle of 8 px at each edge. A block narrower than 24 px
   has no handles, and a press on it moves the clip. Zoom in to trim a short
@@ -185,7 +211,8 @@ The clip list under the metadata shows the clips of each track in their play
 order, with the title and the length of each one. **Move Earlier** and
 **Move Later** move a clip one place. The clips of the track then play back to
 back, from the start of the first clip of the track, and one **Undo** puts the
-order back. Issue #841 adds a drag on the timeline that reorders the clips.
+order back. A drag with Alt held on the timeline also reorders the clips of a
+track, as the text about the drag above says.
 
 The row of each clip that starts with a cut also has a second line, under the
 title and the buttons, with a **Transition** select with **Hard cut** and

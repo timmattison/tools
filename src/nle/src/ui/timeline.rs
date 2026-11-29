@@ -10,9 +10,12 @@
 //! time, and a press or a drag on the ruler seeks the time under the pointer
 //! through the time map of the render. A drag on an empty area of a track
 //! selects the region between the press and the pointer. A drag of the block
-//! of a clip moves the clip, with one edit at the release. A drag of a trim
-//! handle at an edge of the block trims the clip, also with one edit at the
-//! release. Cut cuts each clip under the playhead, with one edit. The layout math and the rules of the drag are in
+//! of a clip moves the clip, with one edit at the release. A drag with Alt
+//! held (Option on macOS) reorders the clips of the track instead: an
+//! insertion mark shows the new place, and the release gives one edit. A drag
+//! of a trim handle at an edge of the block trims the clip, also with one edit
+//! at the release. Cut cuts each clip under the playhead, with one edit. The
+//! layout math and the rules of the drag are in
 //! `crate::timeline`, and this module only draws them and turns the events of
 //! the webview into changes of the view, of the transport, and of the project.
 
@@ -34,8 +37,8 @@ use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
-    wheel_action, ClipDrag, ClipEvents, EventCache, Extent, Frame, Grip, KeyAction, Point,
-    RegionDrag, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit,
+    wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip, KeyAction,
+    Point, RegionDrag, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit,
     HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
@@ -95,6 +98,8 @@ const END_HANDLE_TITLE: &str = "Drag to trim the end of the clip";
 const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 /// The class of the block of a clip during its trim.
 const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
+/// The class of the insertion mark of a reorder drag.
+const INSERTION_CLASS: &str = "timeline-insertion-mark";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll, and `transport` holds the playhead and the rate of playback.
@@ -134,9 +139,16 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// `crate::timeline::DRAG_THRESHOLD` pixels of move, and a shorter press is a
 /// click that moves nothing (see `crate::timeline::ClipDrag`). During the
 /// drag, only the style of the block changes, and the release gives one
-/// `Edit::MoveClip` to the engine. Escape, a cancel of the pointer, and a move
-/// with no held button stop the drag with no edit. Add Track gives one
-/// `Edit::AddTrack` to the engine.
+/// `Edit::MoveClip` to the engine. A press with Alt held (Option on macOS)
+/// anywhere on the block, also on a trim handle, starts a reorder drag
+/// instead, and a change of Alt during the drag changes nothing. Past the
+/// middle of a neighbor clip on its own track, an insertion mark shows the new
+/// place of the clip, and the release gives one `Edit::ReorderClip`. On
+/// another track, and at the old place, the release applies nothing. During a
+/// drag of either kind, only the style of the block and the insertion mark
+/// change. Escape, a cancel of the pointer, and a move with no held button
+/// stop the drag with no edit. Add Track gives one `Edit::AddTrack` to the
+/// engine.
 ///
 /// Cut gives one `Edit::SplitClip` at the playhead to the engine, thus each
 /// clip under the playhead, on each track, becomes two clips, and one undo
@@ -148,12 +160,12 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
 /// no listener of its own: the press bubbles to the block, and
 /// `crate::timeline::ClipDrag::press_at` picks the grip from the place of the
-/// pointer. A drag of the end handle gives `Edit::TrimClip` at the release,
-/// and a drag of the start handle gives `Edit::TrimClipStart`, so one undo
-/// puts the clip back. During a trim, only the style of the block changes: it
-/// takes its trimmed place and width, and `--trim-shift` keeps the tiles at
-/// their time. The trim ends in the same ways as a move, and a refusal of the
-/// engine shows `TRIM_FAILED_PREFIX` in the banner.
+/// pointer. With no Alt held, a drag of the end handle gives `Edit::TrimClip`
+/// at the release, and a drag of the start handle gives `Edit::TrimClipStart`,
+/// so one undo puts the clip back. During a trim, only the style of the block
+/// changes: it takes its trimmed place and width, and `--trim-shift` keeps the
+/// tiles at their time. The trim ends in the same ways as a move, and a
+/// refusal of the engine shows `TRIM_FAILED_PREFIX` in the banner.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -630,12 +642,21 @@ pub(super) fn TimelineView(
                                             return;
                                         }
                                         let pointer = pointer_at(event.client_coordinates());
+                                        // Alt, or Option on macOS, picks the
+                                        // kind of the drag for its whole
+                                        // length.
+                                        let kind = if event.modifiers().contains(Modifiers::ALT) {
+                                            DragKind::Reorder
+                                        } else {
+                                            DragKind::Move
+                                        };
                                         let press = loaded.peek().as_ref().and_then(|open| {
                                             ClipDrag::press_at(
                                                 open.editor.project(),
                                                 block.id,
                                                 pointer,
                                                 current_frame(),
+                                                kind,
                                             )
                                         });
                                         if press.is_some() {
@@ -669,6 +690,9 @@ pub(super) fn TimelineView(
                                         }
                                     }
                                 }
+                            }
+                            if let Some(left) = row.insertion {
+                                div { class: INSERTION_CLASS, style: "left: {left}px;" }
                             }
                         }
                     }
@@ -852,6 +876,9 @@ struct TrackRow {
     label: String,
     /// The blocks of the clips of the track.
     clips: Vec<ClipBlock>,
+    /// The left of the insertion mark of a reorder drag on this track, in the
+    /// coordinates of the content of the track, or `None` for no mark.
+    insertion: Option<f64>,
 }
 
 /// A clip as the view draws it.
@@ -885,7 +912,8 @@ struct ClipBlock {
 
 /// The rows of the tracks of `project` in `frame`. `events` holds the events
 /// of each clip of the project, in the order of its clips. The block of the
-/// clip of `drag` moves to the place of the drag, or takes its trimmed shape.
+/// clip of `drag` moves to the place of the drag, or takes its trimmed shape,
+/// and the track of its insertion gets the place of the mark.
 fn track_rows(
     project: &EditProject,
     events: &[ClipEvents],
@@ -893,11 +921,14 @@ fn track_rows(
     drag: Option<ClipDrag>,
 ) -> Vec<TrackRow> {
     let clips = &project.clips;
+    let insertion = drag.and_then(|drag| drag.insertion());
+    let pixels_per_second = frame.pixels_per_second();
     project
         .timeline
         .iter()
+        .enumerate()
         .zip(1_u32..)
-        .map(|(track, number)| TrackRow {
+        .map(|((index, track), number)| TrackRow {
             key: track.id.0,
             label: format!("{TRACK_PREFIX} {number}"),
             clips: track
@@ -906,6 +937,9 @@ fn track_rows(
                 .filter_map(|id| clips.iter().zip(events).find(|(clip, _)| clip.id == *id))
                 .map(|(clip, events)| ClipBlock::of(clip, events.clone(), frame, drag))
                 .collect(),
+            insertion: insertion
+                .filter(|place| place.track == index)
+                .map(|place| place.time * pixels_per_second),
         })
         .collect()
 }
