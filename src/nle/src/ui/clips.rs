@@ -3,6 +3,11 @@
 //!
 //! A move applies `Edit::ReorderClip`, so it puts the clips of the track back
 //! to back in the new order, as one undo step.
+//!
+//! The list also sets the transition of each cut. A clip that starts with a
+//! cut has the transition controls in its row: a clip that plays and is not
+//! the first clip of its track. A change applies `Edit::SetTransition`, so it
+//! is one undo step.
 
 use dioxus::prelude::*;
 
@@ -10,7 +15,8 @@ use super::timeline::TRACK_PREFIX;
 use super::{edit_document, report, Document, UNTITLED};
 use crate::editor::Edit;
 use crate::format::format_duration;
-use crate::types::ClipId;
+use crate::splice::played_clips;
+use crate::types::{ClipId, Transition};
 
 /// The heading of the clip list.
 const CLIPS_HEADING: &str = "Clips";
@@ -22,6 +28,16 @@ const MOVE_EARLIER_LABEL: &str = "Move Earlier";
 const MOVE_LATER_LABEL: &str = "Move Later";
 /// The start of the message for a move that does not apply.
 const MOVE_FAILED_PREFIX: &str = "Failed to move the clip";
+/// The label of the select of the transition of a cut.
+const TRANSITION_LABEL: &str = "Transition";
+/// The text of the option for a hard cut.
+const HARD_CUT_LABEL: &str = "Hard cut";
+/// The text of the option for a fade.
+const FADE_OPTION_LABEL: &str = "Fade";
+/// The value of the option for a hard cut.
+const VALUE_CUT: &str = "cut";
+/// The value of the option for a fade.
+const VALUE_FADE: &str = "fade";
 
 /// The clips of one track as the list shows them.
 struct TrackClips {
@@ -43,6 +59,9 @@ struct ClipRow {
     earlier: Option<usize>,
     /// The place of a Move Later, or `None` for the last clip.
     later: Option<usize>,
+    /// The transition at the cut that starts the clip, or `None` when the
+    /// clip does not start with a cut: it does not play, or it is first.
+    transition: Option<Transition>,
 }
 
 /// The clip list of the open document. `on_result` gets the outcome of each
@@ -72,6 +91,25 @@ pub(super) fn ClipsPanel(
                                 disabled: row.later.is_none(),
                                 onclick: move |_| move_clip(loaded, on_result, row.id, row.later),
                                 {MOVE_LATER_LABEL}
+                            }
+                            if let Some(transition) = row.transition {
+                                div { class: "clip-transition",
+                                    label {
+                                        {TRANSITION_LABEL}
+                                        select {
+                                            option {
+                                                value: VALUE_CUT,
+                                                selected: transition == Transition::Cut,
+                                                {HARD_CUT_LABEL}
+                                            }
+                                            option {
+                                                value: VALUE_FADE,
+                                                selected: matches!(transition, Transition::Fade(_)),
+                                                {FADE_OPTION_LABEL}
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -104,6 +142,7 @@ fn track_clips(document: &Option<Document>) -> Vec<TrackClips> {
         return Vec::new();
     };
     let project = open.editor.project();
+    let played: Vec<ClipId> = played_clips(project).iter().map(|clip| clip.id).collect();
     project
         .timeline
         .iter()
@@ -127,6 +166,8 @@ fn track_clips(document: &Option<Document>) -> Vec<TrackClips> {
                         text: format!("{}. {title}, {}", index + 1, format_duration(length)),
                         earlier: index.checked_sub(1),
                         later: (index < last).then_some(index + 1),
+                        transition: (index > 0 && played.contains(&clip.id))
+                            .then_some(clip.transition),
                     }
                 })
                 .collect();
