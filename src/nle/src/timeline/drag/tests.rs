@@ -90,10 +90,22 @@ fn one_clip() -> EditProject {
     arranged(vec![vec![clip(1, 20.0, 10.0)], Vec::new(), Vec::new()])
 }
 
+/// The press at `pointer` on the clip `id` of `project`, in the window of
+/// `frame`, for a drag of `kind`.
+fn press_in(
+    project: &EditProject,
+    id: u64,
+    pointer: Point,
+    frame: Frame,
+    kind: DragKind,
+) -> ClipDrag {
+    ClipDrag::press(project, ClipId(id), pointer, frame, kind)
+        .expect("a press on a clip of a track")
+}
+
 /// The press at `x` and `y` on the clip `id` of `project`.
 fn press(project: &EditProject, id: u64, x: f64, y: f64) -> ClipDrag {
-    ClipDrag::press(project, ClipId(id), Point { x, y }, frame(), DragKind::Move)
-        .expect("a press on a clip of a track")
+    press_in(project, id, Point { x, y }, frame(), DragKind::Move)
 }
 
 /// `drag` after a move of the pointer to `x` and `y` on `project`, with the
@@ -207,17 +219,16 @@ fn the_block_of_the_clip_moves_by_the_change_of_its_place_at_the_zoom_of_the_win
     let project = one_clip();
     let zoomed = zoomed_frame();
     // The press is at 22.5 s, which is 2.5 s into the clip.
-    let drag = ClipDrag::press(
+    let drag = press_in(
         &project,
-        ClipId(1),
+        1,
         Point {
             x: zoomed.x_of(22.5),
             y: PRESS_Y,
         },
         zoomed,
         DragKind::Move,
-    )
-    .expect("a press on a clip of a track");
+    );
     let pointer = Point {
         x: zoomed.x_of(32.5),
         y: PRESS_Y + TRACK_HEIGHT,
@@ -313,8 +324,7 @@ fn snapped_in(project: &EditProject, start: f64, playhead: f64, frame: Frame) ->
         x: frame.x_of(time),
         y: PRESS_Y,
     };
-    let drag = ClipDrag::press(project, ClipId(3), at(15.0), frame, DragKind::Move)
-        .expect("a press on a clip of a track");
+    let drag = press_in(project, 3, at(15.0), frame, DragKind::Move);
     placement(drag.follow(at(start), frame, project, playhead)).start
 }
 
@@ -401,9 +411,9 @@ fn three_in_a_row() -> EditProject {
 /// The press at `time` seconds on the clip `id` of `project`, for a drag that
 /// reorders.
 fn reorder_press(project: &EditProject, id: u64, time: f64) -> ClipDrag {
-    ClipDrag::press(
+    press_in(
         project,
-        ClipId(id),
+        id,
         Point {
             x: frame().x_of(time),
             y: PRESS_Y,
@@ -411,7 +421,6 @@ fn reorder_press(project: &EditProject, id: u64, time: f64) -> ClipDrag {
         frame(),
         DragKind::Reorder,
     )
-    .expect("a press on a clip of a track")
 }
 
 /// `drag` after a move of the pointer to `time` seconds, at the height of the
@@ -608,17 +617,7 @@ fn a_reorder_drag_shorter_than_the_threshold_is_a_click() {
 #[test]
 fn a_reorder_drag_does_not_snap() {
     let project = four_clips();
-    let drag = ClipDrag::press(
-        &project,
-        ClipId(3),
-        Point {
-            x: frame().x_of(15.0),
-            y: PRESS_Y,
-        },
-        frame(),
-        DragKind::Reorder,
-    )
-    .expect("a press on a clip of a track");
+    let drag = reorder_press(&project, 3, 15.0);
     // A move drag snaps this start to 10 s, the end of clip 1.
     let drag = moved_to(drag, &project, 10.3);
     assert_close(placement(drag).start, 10.3);
