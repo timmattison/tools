@@ -15,22 +15,23 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use dioxus::html::geometry::WheelDelta;
+use dioxus::html::geometry::{ClientPoint, WheelDelta};
 use dioxus::html::input_data::MouseButton;
 use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
 use super::annotations::label_of;
+use super::clips::MOVE_FAILED_PREFIX;
 use super::preview::{RenderedState, Transport};
-use super::{Document, UNTITLED};
+use super::{edit_document, Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
-    ClipEvents, EventCache, Extent, Frame, KeyAction, SizeMark, TimelineKey, View, Wheel,
-    WheelAction, WheelUnit, TILE_WIDTH, ZOOM_STEP,
+    ClipDrag, ClipEvents, EventCache, Extent, Frame, KeyAction, Point, SizeMark, TimelineKey, View,
+    Wheel, WheelAction, WheelUnit, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
-use crate::types::{ChapterMarker, Clip, EditProject, Seconds};
+use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
 /// The width of the view in pixels until the first resize event gives the
 /// real width. The window opens a little wider than this width.
@@ -54,9 +55,13 @@ const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 pub(super) const TRACK_PREFIX: &str = "Track";
 /// The accessible label of the playhead.
 const PLAYHEAD_LABEL: &str = "Playhead";
-/// The id of the area of the ruler and the tracks. A scrub captures the
-/// pointer on it.
+/// The id of the area of the ruler and the tracks. A scrub and a drag of a
+/// clip capture the pointer on it.
 const VIEW_ID: &str = "nle-timeline-view";
+/// The class of the block of a clip.
+const CLIP_CLASS: &str = "timeline-clip";
+/// The class of the block of a clip during its drag.
+const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll, and `transport` holds the playhead and the rate of playback.
@@ -92,6 +97,9 @@ pub(super) fn TimelineView(
     // True from a press that starts a scrub until its release. Only the
     // handlers read it, so a change renders nothing.
     let mut scrubbing = use_signal(|| false);
+    // The press on a clip, and the drag that it starts, from the press until
+    // the release. The blocks of the clips read it for their style.
+    let mut drag = use_signal(|| None::<ClipDrag>);
     // During playback, the window follows the playhead. The effect reads the
     // rate and the playhead before it returns, so it runs again at each
     // change of either one.
@@ -132,7 +140,7 @@ pub(super) fn TimelineView(
         })
         .collect();
     let events = cache.borrow_mut().events(&project.clips);
-    let rows = track_rows(project, &events, frame);
+    let rows = track_rows(project, &events, frame, drag());
     let marks: Vec<MarkRow> = size_marks(project)
         .iter()
         .filter_map(|mark| MarkRow::of(mark, frame))
@@ -150,11 +158,43 @@ pub(super) fn TimelineView(
 
     // Each handler reads the width when the event comes, so a resize that
     // has not rendered yet still counts.
+    let current_frame = move || view.peek().frame(Extent::new(duration, *width.peek()));
     let seek_at = move |client_x: f64| {
-        let frame = view.peek().frame(Extent::new(duration, *width.peek()));
+        let frame = current_frame();
         let x = (client_x - *left.peek()).clamp(0.0, frame.width());
         let time = Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO);
         transport.seek_project(time, &rendered.peek());
+    };
+    // The place of the pointer at `client` for a drag: from the left edge of
+    // the area, and from the top of the window.
+    let pointer_at = move |client: ClientPoint| Point {
+        x: client.x - *left.peek(),
+        y: client.y,
+    };
+    // The drag `press` after a move of the pointer to `client`.
+    let follow_drag = move |press: ClipDrag, client: ClientPoint| {
+        let playhead = transport.playhead.peek().project().get();
+        loaded.peek().as_ref().map_or(press, |open| {
+            press.follow(
+                pointer_at(client),
+                current_frame(),
+                open.editor.project(),
+                playhead,
+            )
+        })
+    };
+    // The drop of `done`: its one edit goes to the engine, and the banner
+    // shows the reason of a refusal. A click and a drop at the place of the
+    // press apply nothing.
+    let drop_clip = move |done: ClipDrag| {
+        let outcome = loaded
+            .peek()
+            .as_ref()
+            .map_or(Ok(None), |open| done.drop_edit(open.editor.project()));
+        let Some(edit) = outcome.transpose() else {
+            return;
+        };
+        show_outcome(banner, MOVE_FAILED_PREFIX, edit_document(loaded, |_| edit));
     };
     // A key that moves the playhead also moves the window to it.
     let reveal_playhead = move || follow_playhead(view, transport, duration, *width.peek());
@@ -204,6 +244,21 @@ pub(super) fn TimelineView(
                 seek_at(event.client_coordinates().x);
             },
             onpointermove: move |event| {
+                let current = *drag.peek();
+                if let Some(press) = current {
+                    // A release outside the window can reach no handler, so
+                    // a move with no held button cancels the drag: the place
+                    // of the release is not known.
+                    if event.held_buttons().is_empty() {
+                        drag.set(None);
+                        return;
+                    }
+                    let next = follow_drag(press, event.client_coordinates());
+                    if next != press {
+                        drag.set(Some(next));
+                    }
+                    return;
+                }
                 if !*scrubbing.peek() {
                     return;
                 }
@@ -216,12 +271,26 @@ pub(super) fn TimelineView(
                 seek_at(event.client_coordinates().x);
             },
             onpointerup: move |event| {
+                let current = *drag.peek();
+                if let Some(press) = current {
+                    // The release of another button leaves the drag.
+                    if event.trigger_button() == Some(MouseButton::Primary) {
+                        drag.set(None);
+                        drop_clip(follow_drag(press, event.client_coordinates()));
+                    }
+                    return;
+                }
                 if *scrubbing.peek() {
                     scrubbing.set(false);
                     seek_at(event.client_coordinates().x);
                 }
             },
-            onpointercancel: move |_| scrubbing.set(false),
+            onpointercancel: move |_| {
+                scrubbing.set(false);
+                if drag.peek().is_some() {
+                    drag.set(None);
+                }
+            },
             onmounted: move |event| {
                 let data = event.data();
                 area.set(Some(Rc::clone(&data)));
@@ -270,6 +339,14 @@ pub(super) fn TimelineView(
             },
             onkeydown: move |event| {
                 let key = event.key();
+                if key == Key::Escape {
+                    // Escape cancels a drag, and the project does not change.
+                    if drag.peek().is_some() {
+                        drag.set(None);
+                        event.prevent_default();
+                    }
+                    return;
+                }
                 let key = match &key {
                     Key::Character(text) => TimelineKey::Text(text),
                     Key::ArrowLeft => TimelineKey::ArrowLeft,
@@ -328,7 +405,10 @@ pub(super) fn TimelineView(
             }
             div { class: "timeline-tracks",
                 for row in rows {
-                    div { key: "{row.key}", class: "timeline-track",
+                    div {
+                        key: "{row.key}",
+                        class: "timeline-track",
+                        style: "height: {TRACK_HEIGHT}px;",
                         span { class: "timeline-track-label", "{row.label}" }
                         div {
                             class: "timeline-content",
@@ -336,12 +416,31 @@ pub(super) fn TimelineView(
                             for block in row.clips {
                                 div {
                                     key: "{block.key}",
-                                    class: "timeline-clip",
-                                    style: "left: {block.left}px; width: {block.width}px;",
+                                    class: block.class,
+                                    style: "{block.style}",
                                     title: "{block.title}",
                                     // A press on a clip is for the clip, not
-                                    // for the playhead.
-                                    onpointerdown: move |event| event.stop_propagation(),
+                                    // for the playhead. A press of the
+                                    // primary button can start a drag.
+                                    onpointerdown: move |event| {
+                                        event.stop_propagation();
+                                        if event.trigger_button() != Some(MouseButton::Primary) {
+                                            return;
+                                        }
+                                        let pointer = pointer_at(event.client_coordinates());
+                                        let press = loaded.peek().as_ref().and_then(|open| {
+                                            ClipDrag::press(
+                                                open.editor.project(),
+                                                block.id,
+                                                pointer,
+                                                current_frame(),
+                                            )
+                                        });
+                                        if press.is_some() {
+                                            drag.set(press);
+                                            capture_pointer(event.pointer_id());
+                                        }
+                                    },
                                     span {
                                         class: "timeline-clip-label",
                                         style: "left: {block.label_left}px;",
@@ -455,14 +554,21 @@ fn follow_playhead(mut view: Signal<View>, transport: Transport, duration: f64, 
 /// Sends each later event of the pointer `pointer_id` to the area of the
 /// ruler and the tracks until its release, also when the pointer leaves the
 /// area. Dioxus 0.7 gives no method for pointer capture, so a script asks for
-/// it. A capture that fails changes nothing: the scrub then ends at the next
-/// move with no held button.
+/// it. A capture that fails changes nothing: the scrub then ends, and the drag
+/// of a clip stops with no edit, at the next move with no held button.
 fn capture_pointer(pointer_id: i32) {
     let script = format!(
         "try {{ document.getElementById(\"{VIEW_ID}\").setPointerCapture({pointer_id}); }} catch (error) {{}}"
     );
     // The script gives back no value, so nothing waits for it.
     let _ = document::eval(&script);
+}
+
+/// Writes the outcome of an edit of the view to `banner`: an edit that applied
+/// clears the banner, and a refused edit shows `prefix`, a colon, and the
+/// reason.
+fn show_outcome(mut banner: Signal<Option<String>>, prefix: &str, outcome: Result<(), String>) {
+    banner.set(outcome.err().map(|reason| format!("{prefix}: {reason}")));
 }
 
 /// Reads the left edge of the area of `data` into `left`. A read that fails
@@ -515,10 +621,14 @@ struct TrackRow {
 struct ClipBlock {
     /// The id of the clip, as the key of its block.
     key: u64,
-    /// The start of the block from time zero, in pixels.
-    left: f64,
-    /// The width of the block, in pixels.
-    width: f64,
+    /// The clip.
+    id: ClipId,
+    /// The class of the block: `DRAGGED_CLIP_CLASS` during its drag, else
+    /// `CLIP_CLASS`.
+    class: &'static str,
+    /// The place and the width of the block, and during its drag the move
+    /// from that place.
+    style: String,
     /// The title of the source recording.
     label: String,
     /// The text that shows when the pointer is on the block.
@@ -533,8 +643,14 @@ struct ClipBlock {
 }
 
 /// The rows of the tracks of `project` in `frame`. `events` holds the events
-/// of each clip of the project, in the order of its clips.
-fn track_rows(project: &EditProject, events: &[ClipEvents], frame: Frame) -> Vec<TrackRow> {
+/// of each clip of the project, in the order of its clips. The block of the
+/// clip of `drag` moves to the place of the drag.
+fn track_rows(
+    project: &EditProject,
+    events: &[ClipEvents],
+    frame: Frame,
+    drag: Option<ClipDrag>,
+) -> Vec<TrackRow> {
     let clips = &project.clips;
     project
         .timeline
@@ -547,19 +663,32 @@ fn track_rows(project: &EditProject, events: &[ClipEvents], frame: Frame) -> Vec
                 .clips
                 .iter()
                 .filter_map(|id| clips.iter().zip(events).find(|(clip, _)| clip.id == *id))
-                .map(|(clip, events)| ClipBlock::of(clip, events.clone(), frame))
+                .map(|(clip, events)| ClipBlock::of(clip, events.clone(), frame, drag))
                 .collect(),
         })
         .collect()
 }
 
 impl ClipBlock {
-    /// The block of `clip` with `events` in `frame`.
-    fn of(clip: &Clip, events: ClipEvents, frame: Frame) -> Self {
+    /// The block of `clip` with `events` in `frame`. When `drag` moves the
+    /// clip, the block moves by a transform, so the move changes only its
+    /// style and no tile renders again.
+    fn of(clip: &Clip, events: ClipEvents, frame: Frame, drag: Option<ClipDrag>) -> Self {
         let pixels_per_second = frame.pixels_per_second();
         let start = clip.timeline_offset.get();
         let width = events.length() * pixels_per_second;
         let x = frame.x_of(start);
+        let place = format!("left: {}px; width: {width}px;", start * pixels_per_second);
+        let moved = drag
+            .filter(|drag| drag.clip() == clip.id)
+            .and_then(|drag| drag.offset(pixels_per_second));
+        let (class, style) = match moved {
+            Some((right, down)) => (
+                DRAGGED_CLIP_CLASS,
+                format!("{place} transform: translate({right}px, {down}px);"),
+            ),
+            None => (CLIP_CLASS, place),
+        };
         let label = if clip.source.title.is_empty() {
             UNTITLED.to_owned()
         } else {
@@ -572,8 +701,9 @@ impl ClipBlock {
         );
         Self {
             key: clip.id.0,
-            left: start * pixels_per_second,
-            width,
+            id: clip.id,
+            class,
+            style,
             title,
             label,
             label_left: (-x).max(0.0),

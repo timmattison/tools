@@ -206,11 +206,20 @@ body,
   overflow-y: auto;
 }
 
+/* The view sets the height of each track (TRACK_HEIGHT in
+   src/timeline/drag.rs), because a drag of a clip counts its vertical move
+   in tracks. */
 .timeline-track {
   position: relative;
-  height: 40px;
   border-bottom: 1px solid #313244;
   overflow: hidden;
+}
+
+/* A dragged clip can move onto another track, so its track shows it outside
+   the row, above the other tracks. */
+.timeline-track:has(.timeline-clip-dragged) {
+  z-index: 3;
+  overflow: visible;
 }
 
 .timeline-track-label {
@@ -241,6 +250,13 @@ body,
   box-shadow: inset 0 0 0 1px #89b4fa;
   border-radius: 3px;
   overflow: hidden;
+  cursor: grab;
+}
+
+.timeline-clip-dragged {
+  opacity: 0.85;
+  box-shadow: inset 0 0 0 2px #f9e2af;
+  cursor: grabbing;
 }
 
 .timeline-clip-label {

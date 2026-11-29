@@ -1521,12 +1521,7 @@ fn the_play_keys_with_command_do_nothing() {
 
 /// The start of the first clip of `project` on the timeline, in seconds.
 fn first_clip_start(project: &EditProject) -> f64 {
-    project
-        .clips
-        .first()
-        .expect("a clip")
-        .timeline_offset
-        .get()
+    project.clips.first().expect("a clip").timeline_offset.get()
 }
 
 /// The place of the press on the clip in the drag tests: 15 s into the clip,
@@ -1580,7 +1575,11 @@ fn a_drop_moves_the_clip_with_one_edit_and_one_undo_puts_it_back() {
 
     // 100 px at 20 px each second.
     assert_time(first_clip_start(&page.project()), 5.0);
-    assert_eq!(page.banner(), None, "an edit that applies clears the banner");
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
     let html = page.html();
     assert!(!html.contains("translate("), "{html}");
     assert!(page.undo());

@@ -107,7 +107,11 @@ fn grab_one_clip(project: &EditProject) -> ClipDrag {
 fn a_move_shorter_than_the_threshold_is_a_click() {
     let project = one_clip();
     let drag = grab_one_clip(&project);
-    for (x, y) in [(453.0, PRESS_Y), (452.5, PRESS_Y + 2.5), (450.0, PRESS_Y - 3.9)] {
+    for (x, y) in [
+        (453.0, PRESS_Y),
+        (452.5, PRESS_Y + 2.5),
+        (450.0, PRESS_Y - 3.9),
+    ] {
         let after = moved(drag, &project, x, y);
         assert_eq!(after.placement(), None, "a move to {x}, {y}");
         assert_eq!(after.offset(20.0), None, "a move to {x}, {y}");
