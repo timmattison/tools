@@ -626,6 +626,7 @@ h3 {
 
 .clip-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 6px 0;
@@ -643,6 +644,7 @@ h3 {
 .clip-transition {
   display: flex;
   flex-wrap: wrap;
+  flex-basis: 100%;
   align-items: center;
   gap: 6px;
 }

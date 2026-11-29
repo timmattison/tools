@@ -85,8 +85,9 @@ order, with the title and the length of each one. **Move Earlier** and
 back, from the start of the first clip of the track, and one **Undo** puts the
 order back. Issue #841 adds a drag on the timeline that reorders the clips.
 
-The row of each clip that starts with a cut also has a **Transition** select
-with **Hard cut** and **Fade**. For a fade, the row has three more controls:
+The row of each clip that starts with a cut also has a second line, under the
+title and the buttons, with a **Transition** select with **Hard cut** and
+**Fade**. For a fade, that line has three more controls:
 **Fade length (s)**, **Fade to** (**Black** or **Background**), and **Theme**
 (**Auto**, **Dracula**, **Monokai**, **Solarized Dark**, or **Solarized
 Light**). Each change is one undo step. A length that is not a number above 0
