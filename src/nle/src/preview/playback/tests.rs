@@ -1,4 +1,5 @@
 use super::*;
+use crate::pipeline::Knot;
 
 /// A time that the test states as a number.
 fn secs(value: f64) -> Seconds {
@@ -207,4 +208,90 @@ fn play_from_the_end_starts_at_the_beginning() {
 #[test]
 fn play_from_past_the_end_starts_at_the_beginning() {
     assert_eq!(play_from(secs(12.0), secs(10.0)), Seconds::ZERO);
+}
+
+/// A time map through the knots `(before, after)`.
+fn map(knots: &[(f64, f64)]) -> Arc<TimeMap> {
+    let knots = knots
+        .iter()
+        .map(|&(before, after)| Knot::new(before, after))
+        .collect();
+    Arc::new(TimeMap::from_knots(knots).expect("valid knots"))
+}
+
+/// The map of a speed of 2 on the first ten seconds.
+fn twice_as_fast() -> Arc<TimeMap> {
+    map(&[(0.0, 0.0), (10.0, 5.0)])
+}
+
+/// The map of a pause of 3 s that the render inserts at 2 s.
+fn pause_at_two() -> Arc<TimeMap> {
+    map(&[(2.0, 2.0), (2.0, 5.0)])
+}
+
+/// The map of a cut of the project time from 5 s to 10 s.
+fn cut_five_to_ten() -> Arc<TimeMap> {
+    map(&[(5.0, 5.0), (10.0, 5.0)])
+}
+
+/// Asserts that two times are the same within the rounding of the maps.
+fn assert_time(got: Seconds, expected: f64) {
+    assert!((got.get() - expected).abs() < 1e-9, "expected {expected}, got {got:?}");
+}
+
+#[test]
+fn a_playhead_at_a_rendered_time_shows_the_project_time_of_its_map() {
+    let playhead = Playhead::at_rendered(secs(2.0), twice_as_fast());
+    assert_time(playhead.project(), 4.0);
+    assert_time(playhead.rendered_on(&twice_as_fast()), 2.0);
+}
+
+#[test]
+fn a_playhead_at_a_project_time_seeks_the_rendered_time_of_its_map() {
+    let playhead = Playhead::at_project(secs(4.0), twice_as_fast(), secs(55.0));
+    assert_time(playhead.project(), 4.0);
+    assert_time(playhead.rendered_on(&twice_as_fast()), 2.0);
+}
+
+#[test]
+fn a_playhead_at_a_project_time_past_the_end_seeks_the_end() {
+    let playhead = Playhead::at_project(secs(70.0), Arc::new(TimeMap::identity()), secs(60.0));
+    assert_time(playhead.project(), 70.0);
+    assert_time(playhead.rendered_on(&Arc::new(TimeMap::identity())), 60.0);
+}
+
+#[test]
+fn a_new_map_keeps_the_project_time_of_the_playhead() {
+    let playhead = Playhead::at_rendered(secs(1.0), Arc::new(TimeMap::identity()));
+    assert_time(playhead.rendered_on(&twice_as_fast()), 0.5);
+    let back = Playhead::at_rendered(secs(0.5), twice_as_fast());
+    assert_time(back.rendered_on(&Arc::new(TimeMap::identity())), 1.0);
+}
+
+#[test]
+fn the_same_map_and_an_equal_map_keep_the_rendered_time() {
+    // A time inside an inserted pause maps back to the time of the jump, and
+    // forward again to the end of the pause. The same map must not move it.
+    let pause = pause_at_two();
+    let playhead = Playhead::at_rendered(secs(3.0), Arc::clone(&pause));
+    assert_time(playhead.rendered_on(&pause), 3.0);
+    assert_time(playhead.rendered_on(&pause_at_two()), 3.0);
+}
+
+#[test]
+fn a_project_time_inside_a_cut_keeps_its_place_on_the_timeline() {
+    let playhead = Playhead::at_project(secs(7.0), cut_five_to_ten(), secs(55.0));
+    assert_time(playhead.rendered_on(&cut_five_to_ten()), 5.0);
+    assert_time(playhead.project(), 7.0);
+    assert_time(playhead.rendered_on(&Arc::new(TimeMap::identity())), 7.0);
+}
+
+#[test]
+fn the_default_playhead_is_at_zero_of_a_map_with_no_knot() {
+    let playhead = Playhead::default();
+    assert_eq!(playhead.project(), Seconds::ZERO);
+    assert_eq!(
+        playhead.rendered_on(&Arc::new(TimeMap::identity())),
+        Seconds::ZERO
+    );
 }

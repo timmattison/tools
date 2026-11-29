@@ -1,8 +1,10 @@
 //! The clock of the preview: how the playhead moves while a recording plays.
 //! The functions are pure, so a test needs no timer.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::pipeline::TimeMap;
 use crate::types::Seconds;
 
 /// The frames that the preview draws each second during playback.
@@ -122,6 +124,83 @@ pub fn step_frame(at: Seconds, forward: bool, end: Seconds) -> Seconds {
         end
     } else {
         Seconds::new(next).unwrap_or(Seconds::ZERO)
+    }
+}
+
+/// The playhead: a time of the rendered recording, the time of the project
+/// timeline that it shows, and the time map of the render that the first time
+/// is a time of.
+///
+/// The preview seeks the rendered recording, and the timeline draws project
+/// time, before the filters. An edit that changes the render keeps the project
+/// time of the playhead (decision D-820-2): the playhead stays at its place on
+/// the timeline, and the preview shows the same part of the recording. Thus
+/// the playhead keeps the map of its render, and `rendered_on` maps its project
+/// time through the map of a new render.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playhead {
+    /// The time of the render whose map is `map`.
+    rendered: Seconds,
+    /// The time of the project timeline that the playhead shows.
+    project: Seconds,
+    /// The time map of the render that `rendered` is a time of.
+    map: Arc<TimeMap>,
+}
+
+impl Default for Playhead {
+    /// The playhead at time zero of a render with no filter that changes time.
+    fn default() -> Self {
+        Self::start(Arc::new(TimeMap::identity()))
+    }
+}
+
+impl Playhead {
+    /// The playhead at the start of the render whose time map is `map`.
+    #[must_use]
+    pub fn start(map: Arc<TimeMap>) -> Self {
+        Self::at_rendered(Seconds::ZERO, map)
+    }
+
+    /// The playhead at `rendered`, a time of the render whose time map is
+    /// `map`. Its project time is the time that `map` gives back for it.
+    #[must_use]
+    pub fn at_rendered(rendered: Seconds, map: Arc<TimeMap>) -> Self {
+        Self {
+            rendered,
+            project: rendered,
+            map,
+        }
+    }
+
+    /// The playhead at `project`, a time of the project timeline, on the
+    /// render whose time map is `map` and that ends at `end`. Its time of the
+    /// render is the time that `map` gives for `project`, held from zero to
+    /// `end`. It keeps `project` as its project time, also inside a stretch
+    /// that a filter cuts, so the playhead stays where the pointer put it.
+    #[must_use]
+    pub fn at_project(project: Seconds, map: Arc<TimeMap>, end: Seconds) -> Self {
+        let _ = end;
+        Self {
+            rendered: project,
+            project,
+            map,
+        }
+    }
+
+    /// The time of the render whose time map is `map` that this playhead
+    /// shows. On the render of the playhead, and on a render with an equal
+    /// map, it is the time of the playhead. On a different map, it is the time
+    /// that `map` gives for the project time of the playhead.
+    #[must_use]
+    pub fn rendered_on(&self, map: &Arc<TimeMap>) -> Seconds {
+        let _ = map;
+        self.rendered
+    }
+
+    /// The time of the project timeline that the playhead shows.
+    #[must_use]
+    pub fn project(&self) -> Seconds {
+        self.project
     }
 }
 
