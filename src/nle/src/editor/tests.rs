@@ -864,6 +864,121 @@ async fn export_writes_the_render_with_the_filters_of_the_project() {
     assert_ne!(written.duration, unfiltered.duration);
 }
 
+/// The project with one keystroke HUD filter. `theme` is the value of the
+/// theme option, or `None` for a filter with no theme option.
+fn hud_editor(theme: Option<&str>) -> Editor {
+    use crate::filters::keystroke_hud::{kind, THEME_OPTION};
+    let mut options = FilterOptions::new();
+    if let Some(name) = theme {
+        options = options.with(THEME_OPTION, name);
+    }
+    let mut project = project();
+    project.filters.push(AppliedFilter {
+        kind: kind(),
+        region: FilterRegion::All,
+        options,
+    });
+    Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
+}
+
+#[test]
+fn render_in_fades_the_hud_from_the_background_of_its_theme() {
+    assert_ne!(
+        hud_editor(None).render().unwrap(),
+        hud_editor(Some("dracula")).render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    for theme in crate::export::Theme::ALL {
+        for option in [None, Some("monokai")] {
+            assert_eq!(
+                hud_editor(option).render_in(theme).unwrap(),
+                hud_editor(Some(theme.as_str())).render().unwrap(),
+                "{option:?} in {theme:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_web_page_or_a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+    use crate::commands::tests::{finder_vars, home_with_beta_script};
+    use crate::export::Theme;
+
+    let web = ExportTarget::Web {
+        theme: Theme::Dracula,
+        compress: false,
+    };
+    let video = |theme| ExportTarget::Video {
+        theme,
+        fps: None,
+        resolution: None,
+        optimize_web: false,
+    };
+    let cases = [
+        (
+            "a missing option, a web page",
+            None,
+            web.clone(),
+            "page.html",
+            "dracula",
+        ),
+        (
+            "a missing option, a video",
+            None,
+            video(Theme::Dracula),
+            "out.mp4",
+            "dracula",
+        ),
+        (
+            "a named option, a web page",
+            Some("monokai"),
+            web,
+            "page.html",
+            "dracula",
+        ),
+        (
+            "a named option, an auto video",
+            Some("dracula"),
+            video(Theme::Auto),
+            "out.mp4",
+            "auto",
+        ),
+    ];
+    assert_ne!(
+        hud_editor(None).render().unwrap(),
+        hud_editor(Some("dracula")).render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
+    for (name, option, target, file_name, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(file_name);
+        let request = ExportRequest {
+            output_path: file.clone(),
+            target,
+        };
+
+        hud_editor(option)
+            .export_with(request, |_| {}, finder_vars(&home))
+            .await
+            .unwrap();
+
+        // The expected render takes the same round trip through a file, which
+        // rounds the event times.
+        let expected_file = dir.path().join("expected.json");
+        hud_editor(Some(expected))
+            .export(recording_request(&expected_file), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            Recording::load(&file).unwrap(),
+            Recording::load(&expected_file).unwrap(),
+            "{name}"
+        );
+    }
+}
+
 // Tests of `Editor::apply_renderable`.
 
 fn dilation(end: f64, speed: f64) -> Edit {

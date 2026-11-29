@@ -24,7 +24,7 @@ fn recording() -> Recording {
 /// A `beta` that copies its input to its output, writes its arguments one per
 /// line to the output name plus `.args`, and reports one frame line.
 #[cfg(unix)]
-const COPYING_BETA: &str = "#!/bin/sh\n\
+pub(crate) const COPYING_BETA: &str = "#!/bin/sh\n\
     cp \"$3\" \"$5\"\n\
     printf '%s\\n' \"$@\" > \"$5.args\"\n\
     echo 'Processed frame 30 / 60'\n";

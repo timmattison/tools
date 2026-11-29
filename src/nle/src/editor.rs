@@ -534,10 +534,39 @@ impl Editor {
         Ok(self.kept.get_or_init(|| Kept::from(rendered)))
     }
 
+    /// The recording of the render of the project as a web page or a video
+    /// export in `theme` renders it. The preview uses it. When `theme`
+    /// changes no keystroke HUD filter, it is the recording of `render`, so
+    /// a kept render gives it with no second render. Else it renders a copy
+    /// of the project, and the editor does not keep that render.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn render_in(&self, theme: crate::export::Theme) -> Result<Arc<Recording>, NleError> {
+        match self.project_in(Some(theme)) {
+            None => self.render(),
+            Some(project) => self.filters.render(&project).map(Arc::new),
+        }
+    }
+
+    /// A copy of the project in which each keystroke HUD filter takes
+    /// `theme`. The answer is `None` when `theme` is `None`, or when the copy
+    /// has the same filters as the project. Then the render of the project is
+    /// also its render in `theme`.
+    fn project_in(&self, theme: Option<crate::export::Theme>) -> Option<EditProject> {
+        let theme = theme?;
+        let mut project = self.project.clone();
+        crate::filters::keystroke_hud::follow_export_theme(&mut project, theme);
+        (project.filters != self.project.filters).then_some(project)
+    }
+
     /// Export the render of the project in its present state as `request`
-    /// asks. When the editor keeps that render, the export writes it with no
-    /// copy. Else the export renders a copy of the state on a blocking thread.
-    /// The future borrows nothing from the editor. It reports
+    /// asks. An export to a web page or a video renders each keystroke HUD
+    /// filter with the theme of the export, and `render_in` does the same for
+    /// the preview. When that theme changes no keystroke HUD filter and the
+    /// editor keeps the render of the state, the export writes the kept render
+    /// with no copy. Else the export renders a copy of the state on a blocking
+    /// thread. The future borrows nothing from the editor. It reports
     /// `ExportProgress::Rendering` first, then the stages of
     /// `export::export_recording`.
     ///
@@ -548,10 +577,26 @@ impl Editor {
     pub fn export(
         &self,
         request: ExportRequest,
-        mut progress: impl FnMut(ExportProgress) + Send + 'static,
+        progress: impl FnMut(ExportProgress) + Send + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
-        let kept = self.kept.get().map(|kept| Arc::clone(&kept.recording));
-        let project = self.project.clone();
+        self.export_with(request, progress, std::env::var_os)
+    }
+
+    /// `export` with the variables of the environment from `var`, so that a
+    /// test finds a `beta` of its own.
+    pub(crate) fn export_with(
+        &self,
+        request: ExportRequest,
+        mut progress: impl FnMut(ExportProgress) + Send + 'static,
+        var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+    ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
+        let (kept, project) = match self.project_in(request.target.theme()) {
+            Some(themed) => (None, themed),
+            None => (
+                self.kept.get().map(|kept| Arc::clone(&kept.recording)),
+                self.project.clone(),
+            ),
+        };
         let filters = Arc::clone(&self.filters);
         async move {
             progress(ExportProgress::Rendering);
@@ -562,7 +607,7 @@ impl Editor {
                         .await?
                 }
             };
-            crate::export::export_recording(recording, request, progress).await
+            crate::export::export_recording_with(recording, request, progress, var).await
         }
     }
 

@@ -49,13 +49,22 @@ pub(super) type RenderedState = Option<Result<Rendered, String>>;
 
 /// The render of the project of `document`. The answer is `None` for no
 /// document, and the text of the error for a project that does not render.
-pub(super) fn render_of(document: &Option<Document>) -> RenderedState {
+pub(super) fn render_of(document: &Option<Document>, theme: PreviewTheme) -> RenderedState {
     document.as_ref().map(|open| {
         open.editor
-            .render()
+            .render_in(theme.export_theme())
             .map(Rendered)
             .map_err(|error| error.to_string())
     })
+}
+
+/// The render of the document in the theme of the preview. It renders again
+/// when the document or the theme changes.
+pub(super) fn use_rendered(
+    loaded: Signal<Option<Document>>,
+    theme: Signal<PreviewTheme>,
+) -> Memo<RenderedState> {
+    use_memo(move || render_of(&loaded.read(), theme()))
 }
 
 /// The end of the timeline of the render: its duration, or zero for no
@@ -110,16 +119,16 @@ fn use_ticker(
 /// The preview of the open recording: the terminal at the playhead, and the
 /// transport toolbar with its theme menu. The pane keeps one `Preview` engine
 /// between renders. It replaces the engine when the rendered recording or the
-/// theme changes. The theme is a choice of the viewer, so it stays when a new
-/// recording opens.
+/// theme changes. The caller holds the theme, so the render and the pane read
+/// one theme, and the theme stays when a new recording opens.
 #[component]
 pub(super) fn PreviewPane(
     rendered: ReadSignal<RenderedState>,
     mut playhead: Signal<Seconds>,
     mut playing: Signal<bool>,
+    mut theme: Signal<PreviewTheme>,
 ) -> Element {
     use_ticker(rendered, playhead, playing);
-    let mut theme = use_signal(PreviewTheme::default);
     let end = end_of(&rendered.read());
     // The engine is not reactive. A write to it never starts a render.
     let engine = use_hook(|| Rc::new(RefCell::new(None::<Preview>)));
