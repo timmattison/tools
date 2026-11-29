@@ -3,9 +3,10 @@
 # only run when a staged change touches a Rust file (see the trigger regex
 # below), so a commit that touches no Rust never pays for the Rust toolchain.
 # Two blocks below are the deliberate exceptions. A commit that stages
-# README.md or TLDR.md, or a file of plugins/ic-inline, and no Rust file runs
-# one Rust test target. The guard that protects the two Markdown indexes, and
-# the test that holds the plugin to the output of ic, live in the Rust suite.
+# README.md, the README.md of a crate, or a file of plugins/ic-inline, and no
+# Rust file runs one Rust test target. The guard that protects the tool index,
+# and the test that holds the plugin to the output of ic, live in the Rust
+# suite.
 #
 # The four Rust gates live in scripts/rust-checks.sh, and the checks of the
 # Claude Code plugins live in scripts/plugin-checks.sh. CI runs both scripts.
@@ -79,28 +80,33 @@ if staged_path_matches '\.rs$|(^|/)Cargo\.(toml|lock)$|^(rustfmt|rust-toolchain)
     rust_gate_ran=yes
 fi
 
-# Both tool indexes are Markdown, and the Rust gate above triggers on Rust files
-# only, so a commit that edits README.md or TLDR.md and nothing else would run
-# no gate at all. The guard that holds every binary in both indexes
+# The tool index is Markdown, and the Rust gate above triggers on Rust files
+# only, so a commit that edits README.md and nothing else would run no gate at
+# all. The guard that holds one line for each binary in the index
 # (repo_guards::tool_index) lives in the Rust suite, so such a commit has to
 # name it directly.
 #
+# The guard also refuses an entry whose link points to a src/<crate>/README.md
+# that does not exist. So the block runs for each change of such a file too: an
+# edit, a deletion, or a rename. A README.md deeper in a crate is not one that
+# the index links to.
+#
 # This is what closes the direction the guard cannot otherwise reach. Adding a
 # crate touches a Cargo.toml and so pays the Rust gate above, which runs the
-# guard; REMOVING a tool's entry from an index touches Markdown alone. Issue
-# #311, which clears the ~563-violation markdownlint backlog, is a bulk rewrite
-# of exactly that shape.
+# guard; REMOVING a tool's entry from the index, or the README of its crate,
+# touches Markdown alone. Issue #311, which clears the ~563-violation
+# markdownlint backlog, is a bulk rewrite of exactly that shape.
 #
 # It runs the one test target rather than the workspace suite, so it costs a
 # fraction of the Rust block. The rust_gate_ran guard keeps a commit that
 # touches Rust and an index from running the same test twice.
 #
-# The block reads staged_paths_with_deletions: deleting or moving an index is
-# the fault this catches, not only editing one. The same
+# The block reads staged_paths_with_deletions: deleting or moving the index or
+# the README of a crate is the fault this catches, not only editing one. The same
 # `without_git_environment` as each cargo command of scripts/rust-checks.sh
 # keeps the two symmetric.
 if [ "${rust_gate_ran:-}" != yes ] &&
-    staged_path_matches '^(README|TLDR)\.md$'; then
+    staged_path_matches '^(src/[^/]+/)?README\.md$'; then
     echo "pre-commit: running cargo test -p repo-guards --test tool_index_coverage"
     without_git_environment cargo test -p repo-guards --test tool_index_coverage
 fi

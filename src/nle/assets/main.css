@@ -606,6 +606,11 @@ h3 {
   font-size: 13px;
 }
 
+.edit-field input[type="color"] {
+  padding: 0 2px;
+  height: 28px;
+}
+
 .size-warning {
   color: #f9e2af;
   font-size: 12px;

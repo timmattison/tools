@@ -601,10 +601,31 @@ impl Editor {
         self.filters.render(&self.project)
     }
 
+    /// Render the project as a web page or a video export in `theme` renders
+    /// it. The preview uses it.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn render_in(&self, theme: crate::export::Theme) -> Result<Recording, NleError> {
+        self.filters.render(&self.project_in(Some(theme)))
+    }
+
+    /// A copy of the project. When `theme` is `Some`, each keystroke HUD
+    /// filter of the copy takes that theme.
+    fn project_in(&self, theme: Option<crate::export::Theme>) -> EditProject {
+        let mut project = self.project.clone();
+        if let Some(theme) = theme {
+            crate::filters::keystroke_hud::follow_export_theme(&mut project, theme);
+        }
+        project
+    }
+
     /// Render the project in its present state, and export it as `request`
     /// asks. The future holds a copy of the state, so it borrows nothing from
     /// the editor. It reports `ExportProgress::Rendering` first, then the
-    /// stages of `export::export_recording`.
+    /// stages of `export::export_recording`. An export to a web page or a video
+    /// renders each keystroke HUD filter with the theme of the export.
+    /// `render_in` does the same for the preview.
     ///
     /// # Errors
     /// The future gives the errors of `FilterRegistry::render` and of
@@ -613,14 +634,25 @@ impl Editor {
     pub fn export(
         &self,
         request: ExportRequest,
-        mut progress: impl FnMut(ExportProgress) + Send + 'static,
+        progress: impl FnMut(ExportProgress) + Send + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
-        let project = self.project.clone();
+        self.export_with(request, progress, std::env::var_os)
+    }
+
+    /// `export` with the variables of the environment from `var`, so that a
+    /// test finds a `beta` of its own.
+    pub(crate) fn export_with(
+        &self,
+        request: ExportRequest,
+        mut progress: impl FnMut(ExportProgress) + Send + 'static,
+        var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+    ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
+        let project = self.project_in(request.target.theme());
         let filters = Arc::clone(&self.filters);
         async move {
             progress(ExportProgress::Rendering);
             let recording = crate::commands::run_blocking(move || filters.render(&project)).await?;
-            crate::export::export_recording(recording, request, progress).await
+            crate::export::export_recording_with(recording, request, progress, var).await
         }
     }
 

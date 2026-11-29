@@ -7,8 +7,8 @@
 use dioxus::prelude::*;
 
 use super::{
-    add_filter, filter_rows, keep_keys_in_field, range_from, region_text, Document, END_LABEL,
-    START_LABEL,
+    add_filter, filter_rows, keep_keys_in_field, region_from_fields, region_text, Document,
+    END_LABEL, REGION_HINT, START_LABEL,
 };
 use crate::filters::color_scheme::{self, ColorScheme, CubeRule, GrayscaleRule, TruecolorRule};
 use crate::preview::PreviewTheme;
@@ -16,8 +16,6 @@ use crate::types::FilterRegion;
 
 /// The heading of the color scheme panel.
 const COLOR_SCHEME_HEADING: &str = "Color Scheme";
-/// The hint of the color scheme panel.
-const COLOR_SCHEME_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
 /// The label of the menu for the target theme.
 const THEME_LABEL: &str = "Target theme";
 /// The label of the menu for the default colors.
@@ -121,16 +119,6 @@ fn scheme_rows(document: &Option<Document>) -> Vec<(usize, String)> {
         .collect()
 }
 
-/// The region of the two fields: the whole timeline when both are empty, else
-/// the range that the fields state.
-fn region_from_fields(start: &str, end: &str) -> Result<FilterRegion, String> {
-    if start.trim().is_empty() && end.trim().is_empty() {
-        Ok(FilterRegion::All)
-    } else {
-        range_from(start, end)
-    }
-}
-
 /// The color scheme panel: two fields for a region, five menus for the scheme,
 /// the button that applies them, and the color scheme filters of the project.
 /// `on_result` gets the outcome of each Apply Color Scheme and each Remove.
@@ -147,7 +135,7 @@ pub(super) fn ColorSchemePanel(
     rsx! {
         div { class: "edit-panel",
             h3 { {COLOR_SCHEME_HEADING} }
-            p { class: "edit-hint", {COLOR_SCHEME_HINT} }
+            p { class: "edit-hint", {REGION_HINT} }
             label { class: "edit-field",
                 {START_LABEL}
                 input {
