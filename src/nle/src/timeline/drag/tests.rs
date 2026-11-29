@@ -804,3 +804,52 @@ fn a_drop_of_a_trim_that_is_not_a_valid_time_is_refused() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn the_block_of_an_end_trim_keeps_its_left_edge_and_changes_its_width() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let block = drag.trimmed_block(20.0).expect("a block");
+    // The clip starts at 20 s, 400 px, and is 13 s, 260 px, long.
+    assert_close(block.left, 400.0);
+    assert_close(block.width, 260.0);
+    assert_close(block.shift, 0.0);
+}
+
+#[test]
+fn the_block_of_a_start_trim_moves_its_left_edge_and_shifts_its_content_back() {
+    let project = cut_clip();
+    // The start moves 2 s right: from 400 px to 440 px, and the clip is 8 s,
+    // 160 px, long.
+    let drag = moved(grab_start(&project), &project, 442.0, PRESS_Y);
+    let block = drag.trimmed_block(20.0).expect("a block");
+    assert_close(block.left, 440.0);
+    assert_close(block.width, 160.0);
+    assert_close(block.shift, -40.0);
+    // The other way: 4 s left, 320 px.
+    let drag = moved(grab_start(&project), &project, 322.0, PRESS_Y);
+    let block = drag.trimmed_block(20.0).expect("a block");
+    assert_close(block.left, 320.0);
+    assert_close(block.width, 280.0);
+    assert_close(block.shift, 80.0);
+}
+
+#[test]
+fn the_block_of_a_trim_follows_the_zoom() {
+    let project = one_clip();
+    let drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let block = drag.trimmed_block(100.0).expect("a block");
+    assert_close(block.left, 2000.0);
+    assert_close(block.width, 1300.0);
+}
+
+#[test]
+fn a_move_and_a_click_have_no_trimmed_block() {
+    let project = one_clip();
+    let body = moved(grab_one_clip(&project), &project, 650.0, PRESS_Y);
+    assert_eq!(body.trim(), None);
+    assert_eq!(body.trimmed_block(20.0), None);
+    let click = moved(grab_end(&project), &project, 600.0, PRESS_Y);
+    assert_eq!(click.trimmed_block(20.0), None);
+    assert_eq!(grab_end(&project).trimmed_block(20.0), None);
+}
