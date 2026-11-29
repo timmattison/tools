@@ -408,3 +408,20 @@ fn a_fade_longer_than_the_earlier_clip_takes_the_whole_part_of_that_clip() {
     );
     assert!(frames[29].0 < 1.0);
 }
+
+#[test]
+fn a_wide_character_of_a_fade_keeps_its_pair_and_ends_as_two_spaces() {
+    let a = recording(4, 2, vec![output(0.0, "日x")], 2.0);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let transition = fade_of(0.5, FadeTarget::Background, PreviewTheme::Dracula);
+    let project = faded_project(a, transition, b);
+
+    let (_, frames) = frames_in(&project, 1.5, 2.0);
+
+    let middle = &frames[7].1.get_grid()[0];
+    assert_eq!(middle[0].ch, '日');
+    assert_eq!(middle[1].ch, termstate::WIDE_CONTINUATION);
+    assert_eq!(middle[2].ch, 'x');
+    let last = &frames.last().unwrap().1.get_grid()[0];
+    assert!(last.iter().all(|cell| cell.ch == ' '));
+}
