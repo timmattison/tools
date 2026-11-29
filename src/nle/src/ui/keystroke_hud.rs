@@ -27,6 +27,10 @@ use crate::types::{AppliedFilter, FilterOptions, FilterRegion};
 const KEYSTROKE_HUD_HEADING: &str = "Keystroke HUD";
 /// The hint about the order of the redactions and the HUDs.
 const KEYSTROKE_HUD_HINT: &str = "A redaction always runs before each keystroke HUD. Thus a redaction of the input events also hides the keys in the box.";
+/// The hint about the order of the color schemes and the HUDs. A new color
+/// scheme goes to the end of the list of filters (`new_filter_index`), and a
+/// color scheme after a HUD writes its OSC 11 after the HUD ran.
+const COLOR_SCHEME_ORDER_HINT: &str = "A new color scheme goes after each keystroke HUD. Add a color scheme before you add a HUD, so that a fade starts from the background of the color scheme.";
 /// The label of the menu for the position of the box.
 const POSITION_LABEL: &str = "Position";
 /// The label of the field for the time that a box stays.
@@ -223,6 +227,7 @@ pub(super) fn KeystrokeHudPanel(
             h3 { {KEYSTROKE_HUD_HEADING} }
             p { class: "edit-hint", {REGION_HINT} }
             p { class: "edit-hint", {KEYSTROKE_HUD_HINT} }
+            p { class: "edit-hint", {COLOR_SCHEME_ORDER_HINT} }
             label { class: "edit-field",
                 {START_LABEL}
                 input {

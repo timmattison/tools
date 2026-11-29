@@ -141,6 +141,11 @@ of the list of filters, and a new redaction goes before the first HUD, also
 when you add the redaction after the HUD. Thus a redaction of the input events
 also hides the keys in the box, for example the keys of a password.
 
+A new color scheme also goes to the end of the list, after each HUD. Thus add
+a color scheme before you add a HUD. Then a fade of the box starts from the
+background of the color scheme, as the paragraphs on the keystroke HUD filter
+below say.
+
 **Undo** and **Redo** in the menu bar take back the last edit of the project
 and apply it again, for example a speed change, a redaction, or the removal of
 a row. The keys are Cmd+Z and Cmd+Shift+Z on macOS, and Ctrl+Z and
@@ -317,7 +322,9 @@ A color scheme filter (issue #166) must come before the HUD in the list of
 filters of the project. Then the fade starts from the background of the color
 scheme. A color scheme filter after the HUD writes its OSC 11 after the HUD
 ran. Thus the fade starts from the background of the `theme` option, and a box
-can fade from a dark color on a light screen.
+can fade from a dark color on a light screen. The window does not keep this
+order: it puts a new color scheme at the end of the list. Thus add the color
+scheme before you add the HUD.
 
 The limits of the HUD:
 
