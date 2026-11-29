@@ -1047,6 +1047,24 @@ fn a_press_on_the_label_of_a_chapter_seeks_the_chapter() {
     assert_time(page.project_time(), 12.0);
 }
 
+#[test]
+fn a_press_on_the_label_of_a_chapter_seeks_its_time_through_the_time_map() {
+    let mut page = Page::open(vec![twice_as_fast(), chapter(1, 12.0, "Setup")]);
+    let [label, _] = page.pointer_targets()[..] else {
+        panic!(
+            "a clip and a chapter label expected: {:?}",
+            page.pointer_targets()
+        );
+    };
+
+    page.press_at(label, 260.0);
+
+    // A speed of 2 renders the first 10 s of the timeline in 5 s, so 12 s of
+    // the timeline is at 7 s of the render.
+    assert_time(page.project_time(), 12.0);
+    assert_time(page.rendered_time(), 7.0);
+}
+
 /// The time of one frame of the preview, in seconds.
 fn frame_time() -> f64 {
     1.0 / f64::from(crate::preview::playback::FRAMES_PER_SECOND)
