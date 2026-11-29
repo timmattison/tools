@@ -59,8 +59,10 @@ timeline:
   clip does not play. A clip with no length plays nothing, and it ends no clip.
 - The edited recording has the largest width and the largest height of its
   clips. A smaller clip draws at the top left, and a clip with fewer rows
-  scrolls in its own rows. A narrower clip does not wrap at its own width. The
-  timeline then shows a warning that names the padded size.
+  scrolls in its own rows. A clip of 1 row scrolls in the whole terminal,
+  because a terminal cannot hold a scroll region of 1 row. A narrower clip
+  does not wrap at its own width. The timeline then shows a warning that names
+  the padded size.
 - A clip that starts after the beginning of its recording shows only the
   changes after its start. Issue #840 repaints the screen of such a clip at a
   cut, and adds a fade transition.

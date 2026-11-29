@@ -94,9 +94,12 @@ pub(crate) struct Spliced<'a> {
 /// 7. The scroll region of a clip with fewer rows than the terminal holds the
 ///    rows of the clip, so the clip scrolls in its own rows. The first clip
 ///    that plays gets that scroll region in one output event at its start.
-///    The cut into a clip with all the rows resets the scroll region. A
-///    narrower clip keeps the whole width, because the terminal has no left
-///    and right margins.
+///    The cut into a clip with all the rows resets the scroll region. A clip
+///    of 1 row scrolls in the whole terminal, because a terminal ignores a
+///    scroll region whose top is not above its bottom. Thus the cut into a
+///    clip of 1 row resets the scroll region, and a first clip of 1 row gets
+///    no scroll region. A narrower clip keeps the whole width, because the
+///    terminal has no left and right margins.
 /// 8. The events of each clip come after the events of the clips before it in
 ///    the play order. Then a stable sort puts them in time order. Thus an
 ///    event of a clip at the start of the next clip plays before the cut.
@@ -118,12 +121,11 @@ pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
         if !plays(clip, part_end) {
             continue;
         }
-        let rows = clip.source.height;
-        let shorter = rows < size.height;
+        let region = own_region(clip.source.height, size.height);
         let opening = if header.is_some() {
-            Some(cut_text(shorter.then_some(rows)))
+            Some(cut_text(region))
         } else {
-            shorter.then(|| scroll_region(rows))
+            region.map(scroll_region)
         };
         if let Some(data) = opening {
             events.push(Event {
@@ -198,9 +200,15 @@ fn has_length(clip: &Clip) -> bool {
     clip.out_point.get() > clip.in_point.get()
 }
 
+/// The height of the scroll region of a clip of `rows` rows in a terminal of
+/// `terminal_rows` rows, by rule 7 of `splice`, or `None` when the clip scrolls
+/// in the whole terminal: a clip with all the rows, or a clip of 1 row.
+fn own_region(rows: u16, terminal_rows: u16) -> Option<u16> {
+    (rows > 1 && rows < terminal_rows).then_some(rows)
+}
+
 /// The text of the output event of a hard cut. `rows` is the height of the
-/// scroll region for a clip with fewer rows than the terminal, or `None` for
-/// the whole screen.
+/// scroll region of the clip (`own_region`), or `None` for the whole screen.
 fn cut_text(rows: Option<u16>) -> String {
     let region = rows.map_or_else(|| RESET_SCROLL_REGION.to_owned(), scroll_region);
     format!("{RESET_ATTRIBUTES}{region}{CLEAR_SCREEN}{CURSOR_HOME}")
