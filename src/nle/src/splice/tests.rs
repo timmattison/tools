@@ -6,7 +6,7 @@ use std::sync::Arc;
 use termstate::{TerminalState, TerminalTheme};
 
 use crate::pipeline::FilterRegistry;
-use crate::repaint::{glyph_of, pen_of};
+use crate::repaint::{glyph_of, pen_of, Glyph};
 use crate::types::{
     Clip, ClipId, EditProject, Event, EventType, Recording, Seconds, TimelineTrack, TrackId,
     Transition,
@@ -150,4 +150,36 @@ fn a_trimmed_first_clip_starts_with_the_whole_screen_of_its_source_at_the_in_poi
     let actual = rendered_screen(&project, 0.0);
 
     assert_same_screen(&actual, &expected, 20, 5);
+}
+
+#[test]
+fn a_padded_terminal_keeps_the_repaint_in_the_rows_and_the_columns_of_the_clip() {
+    let first = recording(20, 6, vec![output(0.0, "a0")], 1.0);
+    let second = recording(
+        10,
+        3,
+        vec![
+            // The first line is wider than the clip, so it wraps at column 10.
+            output(0.5, "\x1b[2J\x1b[Hxxxxxxxxxxxxxxx\r\nzzzzzzzzz"),
+            output(2.0, "after"),
+        ],
+        3.0,
+    );
+    let expected = screen_of(10, 3, &second.events, |time| time < 1.0);
+    let project = project_of(vec![clip(1, first, 0.0, 0.0), clip(2, second, 1.0, 1.0)]);
+
+    let actual = rendered_screen(&project, 1.0);
+
+    assert_same_screen(&actual, &expected, 10, 3);
+    for (row, cells) in actual.get_grid().iter().enumerate() {
+        for (column, cell) in cells.iter().enumerate() {
+            if row >= 3 || column >= 10 {
+                assert_eq!(
+                    glyph_of(cell),
+                    Glyph::BLANK,
+                    "outside the clip: row {row}, column {column}"
+                );
+            }
+        }
+    }
 }
