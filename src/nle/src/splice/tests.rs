@@ -345,6 +345,28 @@ fn the_earlier_clip_keeps_playing_under_the_fade() {
 }
 
 #[test]
+fn a_fade_resolves_the_colors_of_its_screen_again_only_after_a_feed() {
+    let a = recording(4, 2, vec![output(0.0, "ab"), output(1.75, "Z")], 2.0);
+    let clip = clip(1, a, 0.0, 0.0);
+    let fade = Fade {
+        duration: Seconds::new(0.5).unwrap(),
+        target: FadeTarget::Black,
+        theme: PreviewTheme::Auto,
+    };
+    let mut resolutions = 0;
+
+    super::fade::faded_with(&clip, 2.0, fade, clip.source.events.clone(), |terminal| {
+        resolutions += 1;
+        super::fade::resolve(terminal)
+    })
+    .unwrap();
+
+    // One resolution before the first frame, and one for frame 8, the first
+    // frame after the event at 1.75. The other 13 frames feed nothing.
+    assert_eq!(resolutions, 2);
+}
+
+#[test]
 fn a_fade_to_a_theme_background_leaves_no_text_and_no_attribute() {
     let a = recording(4, 2, vec![output(0.0, "\x1b[1;4mab")], 2.0);
     let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
