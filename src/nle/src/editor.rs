@@ -261,10 +261,16 @@ impl Edit {
             }
             Self::TrimClipStart {
                 id,
-                in_point: _,
-                timeline_offset: _,
+                in_point,
+                timeline_offset,
             } => {
-                clip_position(project, *id)?;
+                let position = clip_position(project, *id)?;
+                let clip = project
+                    .clips
+                    .get_mut(position)
+                    .ok_or_else(|| missing_clip(*id))?;
+                clip.in_point = *in_point;
+                clip.timeline_offset = *timeline_offset;
                 Ok(())
             }
             Self::MoveClip {
