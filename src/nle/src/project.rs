@@ -313,11 +313,11 @@ impl EditProject {
     /// Check the rules of a project.
     ///
     /// The rules, in order: each clip id and each track id is unique; each clip
-    /// has `in_point <= out_point <= source duration`; each clip id on a track
-    /// names a clip, and each clip is on exactly one track, exactly once; each
-    /// filter range has `start <= end`; each chapter id is unique; each chapter
-    /// label holds a character that is not white space; each annotation id is
-    /// unique; each annotation lasts more than 0 s, ends at a finite time, and
+    /// has `in_point <= out_point <= source duration`; each fade lasts more than
+    /// 0 s; each clip id on a track names a clip, and each clip is on exactly
+    /// one track, exactly once; each filter range has `start <= end`; each
+    /// chapter id is unique; each chapter label holds a character that is not
+    /// white space; each annotation id is unique; each annotation lasts more than 0 s, ends at a finite time, and
     /// passes `AnnotationContent::check`.
     ///
     /// # Errors
@@ -356,6 +356,14 @@ impl EditProject {
                     "clip {} ends at {out_point} s, after the end of its source at {duration} s",
                     clip.id.0
                 ));
+            }
+        }
+
+        for clip in &self.clips {
+            if let Transition::Fade(fade) = clip.transition {
+                if fade.duration.get() <= 0.0 {
+                    return invalid(format!("clip {} has a fade of no duration", clip.id.0));
+                }
             }
         }
 
