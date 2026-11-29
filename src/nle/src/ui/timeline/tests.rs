@@ -434,6 +434,17 @@ impl Page {
         undone
     }
 
+    /// Undoes each edit of the document and renders. The answer is the number
+    /// of edits that it undid, thus a test that ends with it reads the whole
+    /// history of the editor.
+    fn undo_all(&mut self) -> usize {
+        let mut undone = 0;
+        while self.undo() {
+            undone += 1;
+        }
+        undone
+    }
+
     /// The message of the banner of the root, or `None` for no banner.
     fn banner(&self) -> Option<String> {
         let banner = self.banner.0.get().expect("a root that ran");
@@ -475,6 +486,13 @@ impl Page {
     /// Presses the primary button on the block `clip` at `x` and `y`.
     fn press_clip(&mut self, clip: ElementId, x: f64, y: f64) {
         self.pointer_at("pointerdown", clip, (x, y), 1, 0);
+    }
+
+    /// Presses the primary button on the block `clip` at `x` and `y` with Alt
+    /// held (Option on macOS), as the press of a reorder drag.
+    fn alt_press_clip(&mut self, clip: ElementId, x: f64, y: f64) {
+        let data = crate::ui::tests::pointer_data_with(x, y, 1, 0, Modifiers::ALT);
+        self.send("pointerdown", Box::new(data), clip);
     }
 
     /// Moves the pointer to `x` and `y` on the view with the primary button
@@ -1764,4 +1782,279 @@ fn an_add_track_that_the_engine_refuses_shows_why() {
     let message = page.banner().expect("a banner");
     let prefix = format!("{ADD_TRACK_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
+}
+
+/// The class of the insertion mark of a reorder drag, as the style sheet
+/// names it.
+const INSERTION_CLASS: &str = "timeline-insertion-mark";
+
+/// The edits that add a clip of `length` seconds at `offset` seconds, with
+/// the id 3, on track 1.
+fn third_clip(offset: f64, length: f64) -> Edit {
+    Edit::AddClip {
+        clip: crate::types::Clip {
+            id: ClipId(3),
+            source: Arc::new(recording(80, 24)),
+            in_point: Seconds::ZERO,
+            out_point: seconds(length),
+            timeline_offset: seconds(offset),
+            transition: Transition::Cut,
+        },
+        track: TrackId(1),
+    }
+}
+
+/// The edits of the reorder tests: three clips on track 1. Clip 1 is 0 s to
+/// 60 s, clip 2 is 60 s to 120 s, and clip 3 is 120 s to 150 s. The project
+/// lasts 150 s, thus the view shows 1200 / 150 = 8 px each second: clip 1 is
+/// 0 px to 480 px, clip 2 is 480 px to 960 px, and clip 3 is 960 px to
+/// 1200 px. The middles are at 30 s, 90 s, and 135 s.
+fn three_clips() -> Vec<Edit> {
+    vec![second_clip(80, 24), third_clip(120.0, 30.0)]
+}
+
+/// The number of edits that `three_clips` applies before a test starts.
+const THREE_CLIPS_EDITS: usize = 2;
+
+/// The pixels of each second of the view of `three_clips`.
+const THREE_CLIPS_SCALE: f64 = 8.0;
+
+/// The blocks of the three clips of `three_clips`, in the order of their ids.
+fn three_blocks(page: &Page) -> [ElementId; 3] {
+    let [first, second, third] = page.pointer_targets()[..] else {
+        panic!("three clips expected: {:?}", page.pointer_targets());
+    };
+    [first, second, third]
+}
+
+/// The ids of the clips of the first track, in the play order.
+fn track_order(project: &EditProject) -> Vec<ClipId> {
+    project
+        .timeline
+        .first()
+        .expect("a track")
+        .clips
+        .iter()
+        .copied()
+        .collect()
+}
+
+/// The start of the clip `id` of `project`, in seconds.
+fn start_of(project: &EditProject, id: u64) -> f64 {
+    project
+        .clips
+        .iter()
+        .find(|clip| clip.id == ClipId(id))
+        .expect("a clip")
+        .timeline_offset
+        .get()
+}
+
+/// The tag of the insertion mark at `left` pixels of the content of a track.
+fn insertion_tag(left: f64) -> String {
+    format!("class=\"{INSERTION_CLASS}\" style=\"left: {left}px;\"")
+}
+
+/// The place of the press on clip 1 in the reorder tests: 12.5 s into the
+/// clip, on the first track.
+const REORDER_GRAB: (f64, f64) = (100.0, 20.0);
+
+#[test]
+fn an_alt_drag_past_the_middle_of_a_neighbor_shows_an_insertion_mark_at_the_new_place() {
+    let mut page = Page::open(three_clips());
+    let before = page.project();
+    let [clip, _, _] = three_blocks(&page);
+    page.alt_press_clip(clip, REORDER_GRAB.0, REORDER_GRAB.1);
+    let tiles = TILE_RENDERS.with(Cell::get);
+
+    // A move of 300 px is 37.5 s, so clip 1 ends at 97.5 s. That is past the
+    // middle of clip 2 (90 s) and before the middle of clip 3 (135 s). Clip 1
+    // goes before clip 3, and the mark is at its start: 120 s, 960 px.
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, REORDER_GRAB.1);
+    let html = page.html();
+    assert!(
+        html.contains(&insertion_tag(120.0 * THREE_CLIPS_SCALE)),
+        "{html}"
+    );
+    assert!(html.contains("transform: translate(300px, 0px);"), "{html}");
+    assert_eq!(page.project(), before);
+
+    // A move of 700 px is 87.5 s, so clip 1 ends at 147.5 s, past the middle
+    // of clip 3. The mark is at the end of clip 3: 150 s, 1200 px. Only the
+    // style of the block and the style of the mark change.
+    page.drag_clip_to(REORDER_GRAB.0 + 700.0, REORDER_GRAB.1);
+    let html = page.html();
+    assert!(
+        html.contains(&insertion_tag(150.0 * THREE_CLIPS_SCALE)),
+        "{html}"
+    );
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(clip, "style")), "{changed:?}");
+    let others: Vec<_> = changed.iter().filter(|(id, _)| *id != clip).collect();
+    assert!(
+        matches!(others[..], [(_, "style")]),
+        "only the mark changes besides the block: {changed:?}"
+    );
+    assert_eq!(TILE_RENDERS.with(Cell::get), tiles);
+    assert_eq!(page.project(), before);
+    assert_eq!(
+        page.undo_all(),
+        THREE_CLIPS_EDITS,
+        "the drag applied an edit"
+    );
+}
+
+#[test]
+fn an_alt_drop_reorders_the_track_back_to_back_with_one_edit_and_one_undo_puts_it_back() {
+    let mut page = Page::open(three_clips());
+    let before = page.project();
+    let [clip, _, _] = three_blocks(&page);
+    page.show_banner("An earlier edit failed");
+
+    page.alt_press_clip(clip, REORDER_GRAB.0, REORDER_GRAB.1);
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, REORDER_GRAB.1);
+    page.drop_at(REORDER_GRAB.0 + 300.0, REORDER_GRAB.1);
+
+    // Clip 1 goes before clip 3: the order is 2, 1, 3, back to back from 0 s.
+    let project = page.project();
+    assert_eq!(track_order(&project), [ClipId(2), ClipId(1), ClipId(3)]);
+    assert_time(start_of(&project, 2), 0.0);
+    assert_time(start_of(&project, 1), 60.0);
+    assert_time(start_of(&project, 3), 120.0);
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
+    let html = page.html();
+    assert!(!html.contains("translate("), "{html}");
+    assert!(!html.contains(INSERTION_CLASS), "{html}");
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert_eq!(
+        page.undo_all(),
+        THREE_CLIPS_EDITS,
+        "the drop was more than one edit"
+    );
+}
+
+#[test]
+fn a_plain_drag_and_an_alt_drag_of_the_same_clip_move_it_and_reorder_it() {
+    let mut page = Page::open(three_clips());
+    let before = page.project();
+    let [_, _, clip] = three_blocks(&page);
+
+    // A plain drag of clip 3 by 100 px is 12.5 s. The start 132.5 s is near
+    // no snap target, and it is not back to back: one `Edit::MoveClip`.
+    let grab = (1000.0, 20.0);
+    page.press_clip(clip, grab.0, grab.1);
+    page.drag_clip_to(grab.0 + 100.0, grab.1);
+    page.drop_at(grab.0 + 100.0, grab.1);
+    let moved = page.project();
+    assert_eq!(track_order(&moved), [ClipId(1), ClipId(2), ClipId(3)]);
+    assert_time(start_of(&moved, 3), 132.5);
+
+    // The project now lasts 162.5 s, thus the view shows 1200 / 162.5 px each
+    // second. An Alt drag of clip 3 to the left by 60 s puts its start at
+    // 72.5 s, past the middle of clip 1 (30 s) and before the middle of clip 2
+    // (90 s): the order is 1, 3, 2, back to back.
+    let scale = 1200.0 / 162.5;
+    let start = 132.5 * scale + 20.0;
+    let [_, _, clip] = three_blocks(&page);
+    page.alt_press_clip(clip, start, 20.0);
+    page.drag_clip_to(start - 60.0 * scale, 20.0);
+    page.drop_at(start - 60.0 * scale, 20.0);
+    let reordered = page.project();
+    assert_eq!(track_order(&reordered), [ClipId(1), ClipId(3), ClipId(2)]);
+    assert_time(start_of(&reordered, 1), 0.0);
+    assert_time(start_of(&reordered, 3), 60.0);
+    assert_time(start_of(&reordered, 2), 90.0);
+
+    assert!(page.undo());
+    assert_eq!(page.project(), moved);
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert_eq!(page.undo_all(), THREE_CLIPS_EDITS);
+}
+
+#[test]
+fn an_alt_drag_onto_another_track_shows_no_mark_and_applies_no_edit() {
+    let mut edits = three_clips();
+    edits.push(Edit::AddTrack { id: TrackId(2) });
+    let mut page = Page::open(edits);
+    let before = page.project();
+    let [clip, _, _] = three_blocks(&page);
+    let below = REORDER_GRAB.1 + TRACK_HEIGHT;
+
+    page.alt_press_clip(clip, REORDER_GRAB.0, REORDER_GRAB.1);
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, below);
+    let html = page.html();
+    assert!(!html.contains(INSERTION_CLASS), "{html}");
+    page.drop_at(REORDER_GRAB.0 + 300.0, below);
+
+    assert_eq!(page.project(), before);
+    assert_eq!(
+        page.undo_all(),
+        THREE_CLIPS_EDITS + 1,
+        "the drag applied an edit"
+    );
+}
+
+#[test]
+fn escape_during_an_alt_drag_cancels_it_and_the_project_does_not_change() {
+    let mut page = Page::open(three_clips());
+    let before = page.project();
+    let [clip, _, _] = three_blocks(&page);
+    page.alt_press_clip(clip, REORDER_GRAB.0, REORDER_GRAB.1);
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, REORDER_GRAB.1);
+    let html = page.html();
+    assert!(html.contains(INSERTION_CLASS), "{html}");
+
+    let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+
+    assert_prevented(&event);
+    let html = page.html();
+    assert!(!html.contains(INSERTION_CLASS), "{html}");
+    assert!(!html.contains("translate("), "{html}");
+    page.drag_clip_to(REORDER_GRAB.0 + 400.0, REORDER_GRAB.1);
+    page.drop_at(REORDER_GRAB.0 + 400.0, REORDER_GRAB.1);
+    assert_eq!(page.project(), before);
+    assert_eq!(
+        page.undo_all(),
+        THREE_CLIPS_EDITS,
+        "the drag applied an edit"
+    );
+}
+
+#[test]
+fn an_alt_drag_of_less_than_4_px_applies_no_edit() {
+    let mut page = Page::open(three_clips());
+    let before = page.project();
+    let [clip, _, _] = three_blocks(&page);
+
+    page.alt_press_clip(clip, REORDER_GRAB.0, REORDER_GRAB.1);
+    page.drag_clip_to(REORDER_GRAB.0 + 3.0, REORDER_GRAB.1);
+    let html = page.html();
+    assert!(!html.contains(INSERTION_CLASS), "{html}");
+    page.drop_at(REORDER_GRAB.0 + 3.0, REORDER_GRAB.1);
+
+    assert_eq!(page.project(), before);
+    assert_eq!(
+        page.undo_all(),
+        THREE_CLIPS_EDITS,
+        "the drag applied an edit"
+    );
+}
+
+#[test]
+fn a_plain_drag_shows_no_insertion_mark() {
+    let mut page = Page::open(three_clips());
+    let [clip, _, _] = three_blocks(&page);
+
+    page.press_clip(clip, REORDER_GRAB.0, REORDER_GRAB.1);
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, REORDER_GRAB.1);
+
+    let html = page.html();
+    assert!(html.contains("translate(300px"), "{html}");
+    assert!(!html.contains(INSERTION_CLASS), "{html}");
 }
