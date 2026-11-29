@@ -117,8 +117,17 @@ pub struct ClipDrag {
     /// The time from the start of the clip to the pointer at the press, in
     /// seconds. The clip keeps this time under the pointer.
     grab: f64,
-    /// Where the drag puts the clip, or `None` while the press is a click.
-    placement: Option<Placement>,
+    /// What the drag does to the clip, or `None` while the press is a click.
+    change: Option<Change>,
+}
+
+/// What a started drag does to its clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Change {
+    /// The drag puts the clip at a place.
+    Move(Placement),
+    /// The drag trims the clip.
+    Trim(Trim),
 }
 
 impl ClipDrag {
@@ -139,17 +148,22 @@ impl ClipDrag {
             .position(|track| track.clips.contains(&clip))?;
         let found = project.clips.iter().find(|known| known.id == clip)?;
         let start = found.timeline_offset.get();
+        let length = found.out_point.get() - found.in_point.get();
+        let gripped = match grip {
+            Grip::Body | Grip::Start => start,
+            Grip::End => start + length,
+        };
         Some(Self {
             clip,
             origin: Placement { track, start },
             grip,
-            length: found.out_point.get() - found.in_point.get(),
+            length,
             in_point: found.in_point.get(),
             out_point: found.out_point.get(),
             source_duration: found.source.duration,
             press: pointer,
-            grab: frame.time_at(pointer.x) - start,
-            placement: None,
+            grab: frame.time_at(pointer.x) - gripped,
+            change: None,
         })
     }
 
@@ -169,7 +183,10 @@ impl ClipDrag {
     /// body and while the press is a click.
     #[must_use]
     pub fn trim(&self) -> Option<Trim> {
-        None
+        match self.change? {
+            Change::Trim(trim) => Some(trim),
+            Change::Move(_) => None,
+        }
     }
 
     /// The block of the clip during a trim, at `pixels_per_second`, or `None`
@@ -182,7 +199,10 @@ impl ClipDrag {
     /// Where the drag puts the clip, or `None` while the press is a click.
     #[must_use]
     pub fn placement(&self) -> Option<Placement> {
-        self.placement
+        match self.change? {
+            Change::Move(placement) => Some(placement),
+            Change::Trim(_) => None,
+        }
     }
 
     /// The drag after a move of the pointer to `pointer`, in the window of
@@ -207,7 +227,7 @@ impl ClipDrag {
     ) -> Self {
         let distance = (pointer.x - self.press.x).hypot(pointer.y - self.press.y);
         // A distance that is not a number is no move.
-        let started = self.placement.is_some() || distance >= DRAG_THRESHOLD;
+        let started = self.change.is_some() || distance >= DRAG_THRESHOLD;
         if !started {
             return self;
         }
@@ -215,9 +235,19 @@ impl ClipDrag {
         if !start.is_finite() {
             return self;
         }
+        if self.grip == Grip::End {
+            return Self {
+                change: Some(Change::Trim(Trim {
+                    in_point: self.in_point,
+                    out_point: self.in_point + (whole_millisecond(start) - self.origin.start),
+                    start: self.origin.start,
+                })),
+                ..self
+            };
+        }
         let targets = snap_targets(project, self.clip, playhead);
         Self {
-            placement: Some(Placement {
+            change: Some(Change::Move(Placement {
                 track: self.track_at(pointer, project.timeline.len()),
                 start: snap(
                     start.max(0.0),
@@ -225,7 +255,7 @@ impl ClipDrag {
                     &targets,
                     frame.pixels_per_second(),
                 ),
-            }),
+            })),
             ..self
         }
     }
@@ -247,7 +277,7 @@ impl ClipDrag {
     /// while the press is a click.
     #[must_use]
     pub fn offset(&self, pixels_per_second: f64) -> Option<(f64, f64)> {
-        let placement = self.placement?;
+        let placement = self.placement()?;
         let tracks = placement.track as f64 - self.origin.track as f64;
         Some((
             (placement.start - self.origin.start) * pixels_per_second,
@@ -264,7 +294,7 @@ impl ClipDrag {
     /// index of the placement, and `NleError::InvalidTime` when the start is
     /// not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
-        let Some(placement) = self.placement else {
+        let Some(placement) = self.placement() else {
             return Ok(None);
         };
         if placement == self.origin {
