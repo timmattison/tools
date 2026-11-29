@@ -159,6 +159,15 @@ pub(super) fn ClipsPanel(
                                         label {
                                             {FADE_TARGET_LABEL}
                                             select {
+                                                onchange: move |event| {
+                                                    let value = event.value();
+                                                    change_transition(
+                                                        loaded,
+                                                        on_result,
+                                                        row.id,
+                                                        |present| Ok(with_target(present, &value)),
+                                                    );
+                                                },
                                                 option {
                                                     value: VALUE_BLACK,
                                                     selected: fade.target == FadeTarget::Black,
@@ -174,6 +183,15 @@ pub(super) fn ClipsPanel(
                                         label {
                                             {FADE_THEME_LABEL}
                                             select {
+                                                onchange: move |event| {
+                                                    let value = event.value();
+                                                    change_transition(
+                                                        loaded,
+                                                        on_result,
+                                                        row.id,
+                                                        |present| Ok(with_theme(present, &value)),
+                                                    );
+                                                },
                                                 for theme in PreviewTheme::ALL {
                                                     option {
                                                         key: "{theme.name()}",
@@ -236,6 +254,29 @@ fn with_length(present: Transition, text: &str) -> Result<Transition, String> {
         .map_err(|_| format!("The length {text} is not a number"))?;
     let duration = Seconds::new(number).map_err(|failure| failure.to_string())?;
     Ok(Transition::Fade(Fade { duration, ..fade }))
+}
+
+/// The fade `present` with the target that `value` names. A `present` that is
+/// a hard cut, and a `value` that names no target, change nothing.
+fn with_target(present: Transition, value: &str) -> Transition {
+    let target = match value {
+        VALUE_BLACK => FadeTarget::Black,
+        VALUE_BACKGROUND => FadeTarget::Background,
+        _ => return present,
+    };
+    match present {
+        Transition::Fade(fade) => Transition::Fade(Fade { target, ..fade }),
+        Transition::Cut => present,
+    }
+}
+
+/// The fade `present` with the theme that `value` names. A `present` that is
+/// a hard cut, and a `value` that names no theme, change nothing.
+fn with_theme(present: Transition, value: &str) -> Transition {
+    match (present, PreviewTheme::from_name(value)) {
+        (Transition::Fade(fade), Some(theme)) => Transition::Fade(Fade { theme, ..fade }),
+        _ => present,
+    }
 }
 
 /// Sets the transition of clip `id` to what `change` makes of its present

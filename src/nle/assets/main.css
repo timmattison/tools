@@ -640,6 +640,25 @@ h3 {
   white-space: nowrap;
 }
 
+.clip-transition {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.clip-transition label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #a6adc8;
+  font-size: 12px;
+}
+
+.clip-transition input {
+  width: 64px;
+}
+
 .edit-row {
   display: flex;
   justify-content: space-between;
