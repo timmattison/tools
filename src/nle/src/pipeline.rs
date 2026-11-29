@@ -1313,6 +1313,7 @@ impl FilterRegistry {
     ///    project timeline to the time of the recording, and back. Each
     ///    filter step that changes time adds its part, in the order of the
     ///    filters, and an in-place filter and a screen filter add nothing.
+    ///
     /// A project from `EditProject::from_recording` with no filter renders a
     /// recording equal to its source, when the chapters and the annotations of
     /// the source are in time order and none is after its duration.
