@@ -652,9 +652,10 @@ The limits:
 
 ## Export
 
-The export bar in the menu bar writes the edited recording. The editor first
-renders the project into one `beta` recording, with each filter, clip, and time
-change applied. Then it writes that recording in the format that you pick:
+The export bar in the menu bar writes the edited recording. The edited
+recording is the render of the project into one `beta` recording, with each
+filter, clip, and time change applied. The export writes that recording in the
+format that you pick:
 
 | Format | File | How |
 | ------ | ---- | --- |
@@ -686,10 +687,10 @@ that `beta` reports (`Processed frame N / M`). When the export ends, the bar
 shows the path of the file. If the export fails, the error banner shows the
 reason.
 
-In code, `Editor::export` writes the render that the editor keeps, or renders
-the project when it keeps none, and reports each stage through an
-`ExportProgress` callback. `Editor::save_recording` writes the
-rendered recording only.
+In code, `Editor::export` writes the render of the present state of the
+project, and reports each stage through an `ExportProgress` callback. Its doc
+comment states when the export uses the render that the editor keeps.
+`Editor::save_recording` writes the rendered recording only.
 
 The crate also has functions that list the recordings in a directory, and
 export a recording file through the `beta` CLI as a video or a web player.

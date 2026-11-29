@@ -17,7 +17,9 @@ use crate::types::{ExportFormat, ExportOptions, Recording};
 /// A stage of an export, for a progress display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportProgress {
-    /// The editor renders the project into one recording.
+    /// The editor gets the render of the project as one recording. The doc of
+    /// `Editor::export` states when it uses the render that the editor keeps,
+    /// and when it renders a copy of the project.
     Rendering,
     /// The rendered recording goes to its file. For a web page or a video,
     /// `beta` runs, and it reported no frame yet.
