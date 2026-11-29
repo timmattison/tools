@@ -1,5 +1,5 @@
-//! The view of the timeline: the Add Track button and the zoom buttons, the
-//! ruler, the tracks with a block for each clip, the event density of each
+//! The view of the timeline: the Add Track button, the Cut button, and the
+//! zoom buttons, the ruler, the tracks with a block for each clip, the event density of each
 //! clip, the marks where the terminal size changes, the chapter markers, a bar
 //! for each annotation, the band of the selection, and the playhead.
 //!
@@ -53,6 +53,8 @@ const ADD_TRACK_FAILED_PREFIX: &str = "Failed to add a track";
 const CUT_LABEL: &str = "Cut";
 /// The text that shows when the pointer is on the Cut button.
 const CUT_TITLE: &str = "Cut each clip under the playhead into two clips at the playhead";
+/// The start of the message for a cut that the engine does not apply.
+pub(super) const CUT_FAILED_PREFIX: &str = "Failed to cut the clip";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -134,6 +136,12 @@ const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
 /// `Edit::MoveClip` to the engine. Escape, a cancel of the pointer, and a move
 /// with no held button stop the drag with no edit. Add Track gives one
 /// `Edit::AddTrack` to the engine.
+///
+/// Cut gives one `Edit::SplitClip` at the playhead to the engine, thus each
+/// clip under the playhead, on each track, becomes two clips, and one undo
+/// puts them back. With no clip under the playhead
+/// (`EditProject::clips_under`), Cut changes nothing and the banner does not
+/// change. A refusal of the engine shows `CUT_FAILED_PREFIX` in the banner.
 ///
 /// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
@@ -317,7 +325,24 @@ pub(super) fn TimelineView(
                 },
                 {ADD_TRACK_LABEL}
             }
-            button { title: CUT_TITLE, onclick: move |_| {}, {CUT_LABEL} }
+            button {
+                title: CUT_TITLE,
+                // One edit cuts each clip under the playhead, on each track.
+                // With no clip under the playhead, the click changes nothing
+                // and shows no error.
+                onclick: move |_| {
+                    let at = transport.playhead.peek().project();
+                    let under = loaded.peek().as_ref().is_some_and(|open| {
+                        !open.editor.project().clips_under(at.get()).is_empty()
+                    });
+                    if !under {
+                        return;
+                    }
+                    let outcome = edit_document(loaded, |_| Ok(Edit::SplitClip { at }));
+                    show_outcome(banner, CUT_FAILED_PREFIX, outcome);
+                },
+                {CUT_LABEL}
+            }
             button {
                 aria_label: ZOOM_OUT_LABEL,
                 title: "{ZOOM_OUT_LABEL} (-)",
