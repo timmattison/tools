@@ -2261,3 +2261,48 @@ fn a_key_of_the_selection_with_cmd_does_nothing() {
 
     assert_eq!(page.selection(), None);
 }
+
+#[test]
+fn a_selection_row_has_the_place_and_the_width_of_its_time_span() {
+    let row = SelectionRow::of(region(10.0, 15.0), fit_frame()).expect("a region in the window");
+    assert_eq!((row.x, row.width), (200.0, 100.0));
+    assert_eq!(
+        row.description,
+        "Selection from 0:10.0 to 0:15.0 of the timeline"
+    );
+}
+
+#[test]
+fn a_selection_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
+    let frame = fit_frame();
+    // It ends after the right edge: 1,100 px to 1,200 px.
+    let row = SelectionRow::of(region(55.0, 70.0), frame).expect("a row");
+    assert_eq!((row.x, row.width), (1100.0, 100.0));
+    // A region with no length.
+    let row = SelectionRow::of(region(10.0, 10.0), frame).expect("a row");
+    assert_eq!((row.x, row.width), (200.0, 2.0));
+    // A zoomed window that starts after 4 s crosses the left edge.
+    let zoomed = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    let left = zoomed.time_at(0.0);
+    assert!(left > 4.0, "{left}");
+    let row = SelectionRow::of(region(left - 4.0, left + 1.0), zoomed).expect("a row");
+    assert_eq!(row.x, 0.0);
+    assert!(
+        (row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6,
+        "{}",
+        row.width
+    );
+}
+
+#[test]
+fn a_selection_row_is_none_for_a_region_outside_the_window() {
+    let zoomed = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    let (left, right) = (zoomed.time_at(0.0), zoomed.time_at(START_WIDTH));
+    assert!(left > 4.0 && right < 56.0, "{left} {right}");
+    assert!(SelectionRow::of(region(left - 4.0, left - 1.0), zoomed).is_none());
+    assert!(SelectionRow::of(region(right + 1.0, right + 4.0), zoomed).is_none());
+}

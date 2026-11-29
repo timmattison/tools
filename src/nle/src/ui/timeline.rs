@@ -1004,5 +1004,30 @@ impl AnnotationRow {
     }
 }
 
+/// The least width of the band of a selection, in pixels.
+const MIN_SELECTION_WIDTH: f64 = 2.0;
+
+/// The selection as the view draws it.
+struct SelectionRow {
+    /// The left edge of the band in the window, in pixels.
+    x: f64,
+    /// The width of the band in pixels.
+    width: f64,
+    /// The selection in one sentence, for the pointer and for a screen
+    /// reader.
+    description: String,
+}
+
+impl SelectionRow {
+    /// The row of `selection` in `frame`, or `None` for a selection outside
+    /// the window. The band is clamped to the window, and it is at least
+    /// `MIN_SELECTION_WIDTH` pixels wide, so a region with no length stays
+    /// visible.
+    fn of(selection: Selection, frame: Frame) -> Option<Self> {
+        let _ = (selection, frame);
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests;
