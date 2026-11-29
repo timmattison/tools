@@ -507,3 +507,72 @@ fn a_mark_at_the_time_of_a_key_moves_with_that_key() {
     assert_eq!(times(&rendered.recording.events), vec![0.0, 0.25]);
     assert_eq!(mark_times(&rendered.marks), vec![0.25]);
 }
+
+// Tests of the time map.
+
+/// The render of a recording of `events`, of `duration` seconds, through the
+/// filters that ship and `filters_list`.
+fn rendered(
+    events: Vec<Event>,
+    duration: f64,
+    filters_list: Vec<AppliedFilter>,
+) -> crate::pipeline::Rendered {
+    let recording = Recording {
+        duration,
+        events,
+        ..Recording::test_fixture()
+    };
+    let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
+    project.filters = filters_list;
+    filters::registry().render_with_marks(&project).unwrap()
+}
+
+#[test]
+fn the_time_map_moves_a_time_before_inside_and_after_the_region() {
+    // At 4 characters per second, the keys of the region from 1 s to 5 s go
+    // 0.25 s apart. The gap from `a` to `b` and the gap from `c` to `d` grow,
+    // and the gap from `b` to `c` shrinks.
+    let events = vec![
+        out(0.5, "$ "),
+        key(1.0, "a"),
+        out(1.05, "a"),
+        key(1.1, "b"),
+        out(1.15, "b"),
+        key(1.7, "c"),
+        key(1.8, "d"),
+        out(6.0, "done"),
+    ];
+    let source: Vec<(String, f64)> = events.iter().map(|e| (e.data.clone(), e.time)).collect();
+
+    let rendered = rendered(events, 7.0, vec![applied(range(1.0, 5.0), typing(4.0))]);
+    let map = &rendered.time_map;
+
+    map.assert_to_rendered(&[
+        // Before the region.
+        (0.5, 0.5),
+        // A time keeps its delay after `a`, because the gap to `b` grows.
+        (1.05, 1.05),
+        // `b` moves to 1.25 s, so a time at `b` goes there too.
+        (1.1, 1.25),
+        // A time between `b` and `c` shrinks with their gap.
+        (1.4, 1.375),
+        (1.7, 1.5),
+        (1.75, 1.55),
+        (1.8, 1.75),
+        // After the last key, and after the region, 0.05 s earlier.
+        (3.0, 2.95),
+        (6.0, 5.95),
+    ]);
+    // Each event goes where the map puts its time.
+    for (data, time) in source {
+        let event = rendered
+            .recording
+            .events
+            .iter()
+            .find(|e| e.data == data)
+            .unwrap();
+        map.assert_to_rendered(&[(time, event.time)]);
+    }
+    // A time inside the stretch that the slower `b` inserts gives back `b`.
+    map.assert_to_project(&[(1.2, 1.1), (1.25, 1.1), (1.375, 1.4), (5.95, 6.0)]);
+}
