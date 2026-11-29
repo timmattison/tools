@@ -2246,6 +2246,88 @@ fn the_clip_list_shows_untitled_for_a_clip_with_no_title() {
     );
 }
 
+// Tests of the transition controls of the clip list.
+
+/// The markup of the transition controls of a row.
+const TRANSITION_CLASS: &str = "class=\"clip-transition\"";
+
+/// The markup of the row of the clip list at `index`, from 0. It ends at the
+/// next row, or at the first panel after the list.
+fn clip_row_html(page: &str, index: usize) -> String {
+    let from_row = page
+        .split("class=\"clip-row\"")
+        .nth(index + 1)
+        .unwrap_or_else(|| panic!("no clip row {index} in {page}"));
+    let end = ["class=\"clip-row\"", "class=\"edit-panel\""]
+        .iter()
+        .filter_map(|marker| from_row.find(marker))
+        .min()
+        .unwrap_or(from_row.len());
+    from_row[..end].to_owned()
+}
+
+/// The value of each option that shows as selected in `row`, in page order.
+fn selected_values(row: &str) -> Vec<String> {
+    row.split("<option value=\"")
+        .skip(1)
+        .filter(|option| {
+            let (start, _) = option.split_once('>').expect("an option start tag");
+            start.contains(" selected=true")
+        })
+        .map(|option| text_between(option, "", "\""))
+        .collect()
+}
+
+/// The value of the number field of `row`, or `None` when it has none.
+fn length_value(row: &str) -> Option<String> {
+    let (_, after) = row.split_once("<input")?;
+    let (tag, _) = after.split_once('>')?;
+    let (_, value) = tag.split_once(" value=\"")?;
+    Some(text_between(value, "", "\""))
+}
+
+/// The window with two clips, and the Transition select of the second row.
+/// The add render makes this select as its one `change` listener.
+async fn transition_window() -> (Window, ElementId) {
+    let (window, _, _) = two_clip_window().await;
+    let changes = window
+        .newest_listeners
+        .get("change")
+        .cloned()
+        .unwrap_or_default();
+    let [select] = changes[..] else {
+        panic!("the add render made the change listeners {changes:?}")
+    };
+    (window, select)
+}
+
+#[tokio::test]
+async fn the_second_row_shows_a_hard_cut_and_the_first_row_shows_no_transition() {
+    let (window, _, _) = two_clip_window().await;
+
+    let page = window.html();
+    let first = clip_row_html(&page, 0);
+    let second = clip_row_html(&page, 1);
+    assert!(!first.contains(TRANSITION_CLASS), "{first}");
+    assert!(second.contains(TRANSITION_CLASS), "{second}");
+    assert!(second.contains("Transition"), "{second}");
+    assert!(second.contains(">Hard cut</option>"), "{second}");
+    assert!(second.contains(">Fade</option>"), "{second}");
+    assert_eq!(selected_values(&second), vec!["cut"], "{second}");
+    assert_eq!(length_value(&second), None, "{second}");
+}
+
+#[tokio::test]
+async fn a_project_with_one_clip_shows_no_transition_control() {
+    let window = open_recording().await;
+
+    assert!(
+        !window.html().contains(TRANSITION_CLASS),
+        "{}",
+        window.html()
+    );
+}
+
 // Tests of the size warning of the timeline.
 
 /// The markup of the size warning of the timeline.
