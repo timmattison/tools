@@ -129,6 +129,17 @@ Drag an edge of the block of a clip to trim the clip:
 **Add Track**, beside the zoom buttons, adds an empty track under the last
 track. One **Undo** removes it.
 
+**Cut**, beside **Add Track**, cuts each clip under the playhead into two
+clips at the playhead, on each track:
+
+- The edited recording is the same before and after the cut. The two clips
+  play as one clip while they stay together, as the list below says.
+- Move one of the two clips, or trim the edge between them, and the second
+  clip starts with a hard cut, as each other clip does.
+- At the start or at the end of a clip, or in a gap, no clip is under the
+  playhead. Then **Cut** does nothing and shows no error.
+- The cut is one edit, thus one **Undo** puts back each clip that it cut.
+
 **Add Recording** in the menu bar puts one more recording into the open
 project, for example a second take, a step of a tutorial that you recorded
 alone, or an intro. The whole recording becomes one clip, after the end of the
@@ -147,6 +158,11 @@ timeline:
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
+- The two clips of a cut play as one clip while they stay together: on one
+  track, from one recording, with the second clip after the first in time and
+  in the recording, and with a hard cut as the transition of the second clip.
+  The second clip then gets no hard cut and no repaint, and its start ends no
+  clip.
 - The edited recording has the largest width and the largest height of the
   clips that play. A clip that plays nothing does not change the size. A
   smaller clip draws at the top left, and a clip with fewer rows
