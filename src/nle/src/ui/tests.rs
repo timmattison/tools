@@ -2413,6 +2413,69 @@ async fn choosing_a_fade_changes_the_render_and_choosing_a_cut_changes_it_back()
     assert_eq!(cut.events, cut_again.events);
 }
 
+/// The text of the banner of `page`, or `None` when no banner shows.
+fn banner_text(page: &str) -> Option<String> {
+    let (_, after) = page.split_once("role=\"alert\"")?;
+    let (_, after) = after.split_once('>')?;
+    Some(text_between(after, "", "<"))
+}
+
+#[tokio::test]
+async fn a_new_fade_length_shows_and_one_undo_puts_the_old_length_back() {
+    let (mut window, [length, _, _]) = fade_window().await;
+
+    window.choose(length, "2.5");
+
+    let page = window.html();
+    assert_eq!(banner_text(&page), None, "{page}");
+    assert_eq!(second_row_state(&window), fade_row("2.5", "black", "auto"));
+
+    window.click(window.undo_button());
+    window.settle().await;
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_fade_length_that_is_not_a_number_shows_the_banner_and_changes_nothing() {
+    let (mut window, [length, _, _]) = fade_window().await;
+
+    window.choose(length, "abc");
+
+    assert_eq!(
+        banner_text(&window.html()).as_deref(),
+        Some("Failed to set the transition: The length abc is not a number"),
+    );
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_fade_length_of_zero_shows_the_banner_and_changes_nothing() {
+    let (mut window, [length, _, _]) = fade_window().await;
+
+    window.choose(length, "0");
+
+    let banner = banner_text(&window.html()).expect("a banner");
+    assert!(
+        banner.starts_with("Failed to set the transition: "),
+        "{banner}"
+    );
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_negative_fade_length_shows_the_banner_and_changes_nothing() {
+    let (mut window, [length, _, _]) = fade_window().await;
+
+    window.choose(length, "-1");
+
+    let banner = banner_text(&window.html()).expect("a banner");
+    assert!(
+        banner.starts_with("Failed to set the transition: "),
+        "{banner}"
+    );
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
 // Tests of the size warning of the timeline.
 
 /// The markup of the size warning of the timeline.
