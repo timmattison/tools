@@ -1077,7 +1077,10 @@ fn frame_time() -> f64 {
 
 /// Asserts that a press of the key took its default action away.
 fn assert_prevented(event: &dioxus::prelude::Event<dyn Any>) {
-    assert!(!event.default_action_enabled(), "the key kept its default action");
+    assert!(
+        !event.default_action_enabled(),
+        "the key kept its default action"
+    );
 }
 
 #[test]
@@ -1185,7 +1188,9 @@ fn a_jump_in_a_zoomed_view_moves_the_window_to_the_playhead() {
     for _ in 0..10 {
         page.key("+", Modifiers::empty());
     }
-    assert!(!page.html().contains("timeline-playhead\" style=\"transform: translateX(1"));
+    assert!(!page
+        .html()
+        .contains("timeline-playhead\" style=\"transform: translateX(1"));
 
     page.key("e", Modifiers::empty());
 

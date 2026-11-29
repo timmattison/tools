@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use super::Document;
 use crate::format::format_duration;
 use crate::pipeline::TimeMap;
-use crate::preview::playback::{advance, play_from, Playhead, Rate, FRAME_INTERVAL};
+use crate::preview::playback::{advance, play_from, step_frame, Playhead, Rate, FRAME_INTERVAL};
 use crate::preview::screen::{hex, Screen};
 use crate::preview::{Preview, PreviewTheme};
 use crate::types::{Recording, Seconds};
@@ -165,30 +165,38 @@ impl Transport {
     /// playback back, and two times faster during forward playback. A
     /// playback that starts at the end starts at the start, as Play does.
     pub(super) fn shuttle_forward(self, rendered: &RenderedState) {
-        let _ = rendered;
+        let rate = self.rate.peek().forward();
+        self.play_forward(rendered, rate);
     }
 
     /// The key `j`: plays back at the normal speed from a pause or from
     /// forward playback, and two times faster during playback back.
-    pub(super) fn shuttle_back(self) {}
+    pub(super) fn shuttle_back(mut self) {
+        let rate = self.rate.peek().reverse();
+        self.rate.set(rate);
+    }
 
     /// The arrow keys: pauses, and moves the playhead one frame of the
     /// preview later when `forward` is true, else one frame earlier, held
     /// from zero to the end of `rendered`.
     pub(super) fn step(self, forward: bool, rendered: &RenderedState) {
-        let _ = (forward, rendered);
+        self.pause();
+        let (_, end) = map_and_end(rendered);
+        let at = self.rendered_at(rendered);
+        self.seek_rendered(step_frame(at, forward, end), rendered);
     }
 
     /// The key `a`: puts the playhead at the start of `rendered`. The rate
     /// stays.
     pub(super) fn to_start(self, rendered: &RenderedState) {
-        let _ = rendered;
+        self.seek_rendered(Seconds::ZERO, rendered);
     }
 
     /// The key `e`: puts the playhead at the end of `rendered`. The rate
     /// stays, so forward playback stops there.
     pub(super) fn to_end(self, rendered: &RenderedState) {
-        let _ = rendered;
+        let (_, end) = map_and_end(rendered);
+        self.seek_rendered(end, rendered);
     }
 
     /// Puts the playhead at `at`, a time of `rendered`.

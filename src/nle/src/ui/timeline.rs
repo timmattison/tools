@@ -61,9 +61,13 @@ const VIEW_ID: &str = "nle-timeline-view";
 /// The view of the timeline of the open document. `view` holds the zoom and
 /// the scroll, and `transport` holds the playhead and the rate of playback.
 ///
-/// The area of the ruler and the tracks takes the focus, so the keys `+`,
-/// `-`, and `0` work on it. Cmd or Ctrl with the wheel zooms at the pointer,
-/// and a horizontal wheel scrolls (see `crate::timeline::wheel_action`).
+/// The area of the ruler and the tracks takes the focus, so its keys work on
+/// it (see `crate::timeline::key_action`): `+`, `-`, and `0` zoom, and the
+/// keys of playback move the playhead. A key that moves the playhead to a new
+/// place also moves the window to it. A text field of a panel is outside the
+/// area, so its keys never reach these handlers. Cmd or Ctrl with the wheel
+/// zooms at the pointer, and a horizontal wheel scrolls (see
+/// `crate::timeline::wheel_action`).
 ///
 /// A press of the primary button on the ruler or on a track, but not on a
 /// clip, pauses playback and seeks the time under the pointer, and a drag
@@ -130,6 +134,16 @@ pub(super) fn TimelineView(
         let x = (client_x - *left.peek()).clamp(0.0, frame.width());
         let time = Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO);
         transport.seek_project(time, &rendered.peek());
+    };
+    // A key that moves the playhead also moves the window to it.
+    let reveal_playhead = move || {
+        let mut view = view;
+        let project = transport.playhead.peek().project().get();
+        let current = *view.peek();
+        let next = current.follow(Extent::new(duration, *width.peek()), project);
+        if next != current {
+            view.set(next);
+        }
     };
     let zoom_at_center = move |factor: f64| {
         let mut view = view;
@@ -242,17 +256,27 @@ pub(super) fn TimelineView(
                 }
             },
             onkeydown: move |event| {
-                let Key::Character(text) = event.key() else {
-                    return;
+                let key = event.key();
+                let key = match &key {
+                    Key::Character(text) => TimelineKey::Text(text),
+                    Key::ArrowLeft => TimelineKey::ArrowLeft,
+                    Key::ArrowRight => TimelineKey::ArrowRight,
+                    _ => return,
                 };
                 let modifiers = event.modifiers();
                 let command = modifiers.contains(Modifiers::CONTROL)
                     || modifiers.contains(Modifiers::META)
                     || modifiers.contains(Modifiers::ALT);
-                let Some(action) = key_action(TimelineKey::Text(&text), command) else {
+                let Some(action) = key_action(key, command) else {
                     return;
                 };
+                // Space and the arrows also scroll the page, so a repeat that
+                // does nothing still takes the default action away.
                 event.prevent_default();
+                if event.is_auto_repeating() && !action.repeats() {
+                    return;
+                }
+                let state = rendered.peek().clone();
                 match action {
                     KeyAction::ZoomIn => zoom_at_center(ZOOM_STEP),
                     KeyAction::ZoomOut => zoom_at_center(1.0 / ZOOM_STEP),
@@ -260,7 +284,22 @@ pub(super) fn TimelineView(
                         let mut view = view;
                         view.set(View::default());
                     }
-                    _ => {}
+                    KeyAction::PlayPause => transport.toggle(&state),
+                    KeyAction::ShuttleBack => transport.shuttle_back(),
+                    KeyAction::ShuttleStop => transport.pause(),
+                    KeyAction::ShuttleForward => transport.shuttle_forward(&state),
+                    KeyAction::StepBack | KeyAction::StepForward => {
+                        transport.step(action == KeyAction::StepForward, &state);
+                        reveal_playhead();
+                    }
+                    KeyAction::ToStart => {
+                        transport.to_start(&state);
+                        reveal_playhead();
+                    }
+                    KeyAction::ToEnd => {
+                        transport.to_end(&state);
+                        reveal_playhead();
+                    }
                 }
             },
             div { class: "timeline-ruler",

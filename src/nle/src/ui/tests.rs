@@ -5408,7 +5408,10 @@ async fn the_play_keys_do_nothing_while_a_text_field_has_the_focus() {
     let mut window = open_recording().await;
     for field in window.text_fields() {
         for key in play_keys() {
-            assert!(!window.press_named(field, key.clone()), "{key:?} in {field:?}");
+            assert!(
+                !window.press_named(field, key.clone()),
+                "{key:?} in {field:?}"
+            );
             assert_eq!(window.play_label(), "Play", "{key:?} in {field:?}");
             assert_eq!(window.readout(), READOUT_AT_ZERO, "{key:?} in {field:?}");
         }
