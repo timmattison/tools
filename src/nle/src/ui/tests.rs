@@ -111,14 +111,13 @@ fn panels_root() -> Element {
         }
         Some(document)
     });
-    let playhead = use_signal(|| Seconds::ZERO);
-    let playing = use_signal(|| false);
+    let transport = preview::use_transport();
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
     rsx! {
-        PreviewPane { rendered, playhead, playing, theme }
-        Timeline { loaded, rendered, playhead, view }
+        PreviewPane { rendered, transport, theme }
+        Timeline { loaded, rendered, transport, view }
         PropertiesPanel { loaded, on_result: |_| {} }
     }
 }
@@ -137,18 +136,18 @@ struct PreviewInput {
 fn preview_root() -> Element {
     let input = use_context::<PreviewInput>();
     let rendered = use_signal(|| {
-        input
-            .recording
-            .borrow_mut()
-            .take()
-            .map(|recording| Ok(preview::Rendered(recording)))
+        input.recording.borrow_mut().take().map(|recording| {
+            Ok(preview::Rendered {
+                recording,
+                time_map: Arc::new(crate::pipeline::TimeMap::identity()),
+            })
+        })
     });
     input.signal.set(Some(rendered));
-    let playhead = use_signal(|| Seconds::ZERO);
-    let playing = use_signal(|| false);
+    let transport = preview::use_transport();
     let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, playhead, playing, theme }
+        PreviewPane { rendered, transport, theme }
     }
 }
 
@@ -173,7 +172,7 @@ fn theme_root() -> Element {
     input.theme.set(Some(theme));
     input.rendered.set(Some(rendered));
     rsx! {
-        PreviewPane { rendered, playhead: use_signal(|| Seconds::ZERO), playing: use_signal(|| false), theme }
+        PreviewPane { rendered, transport: preview::use_transport(), theme }
     }
 }
 
@@ -228,7 +227,7 @@ fn the_preview_renders_the_hud_in_the_theme_of_its_menu() {
     dom.in_runtime(|| theme.set(PreviewTheme::Dracula));
     dom.render_immediate_to_vec();
     let state = dom.in_runtime(|| rendered.peek().clone());
-    let Some(Ok(preview::Rendered(recording))) = state else {
+    let Some(Ok(preview::Rendered { recording, .. })) = state else {
         panic!("the render must succeed");
     };
     assert_eq!(recording, expected);

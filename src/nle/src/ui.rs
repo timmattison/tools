@@ -55,7 +55,7 @@ mod preview;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
-use preview::{end_of, use_rendered, PreviewPane, RenderedState};
+use preview::{end_of, use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod timeline;
 use timeline::TimelineView;
 
@@ -442,8 +442,7 @@ pub(crate) fn App() -> Element {
     // True from a click on Open Recording, Add Recording or Export until its
     // dialog and its work end.
     let busy = use_signal(|| false);
-    let mut playhead = use_signal(|| Seconds::ZERO);
-    let mut playing = use_signal(|| false);
+    let transport = use_transport();
     let mut view = use_signal(View::default);
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
@@ -475,8 +474,7 @@ pub(crate) fn App() -> Element {
                         loaded.set(Some(document));
                         // A new recording starts at time zero, with the
                         // whole project in the timeline.
-                        playhead.set(Seconds::ZERO);
-                        playing.set(false);
+                        transport.reset();
                         view.set(View::default());
                         error.set(None);
                     }
@@ -503,8 +501,8 @@ pub(crate) fn App() -> Element {
                     button { class: "error-dismiss", onclick: move |_| error.set(None), "Dismiss" }
                 }
             }
-            PreviewPane { rendered, playhead, playing, theme }
-            Timeline { loaded, rendered, playhead, view }
+            PreviewPane { rendered, transport, theme }
+            Timeline { loaded, rendered, transport, view }
             PropertiesPanel {
                 loaded,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
@@ -610,11 +608,17 @@ fn pick_and_load(
 fn Timeline(
     loaded: Signal<Option<Document>>,
     rendered: ReadSignal<RenderedState>,
-    mut playhead: Signal<Seconds>,
+    transport: Transport,
     view: Signal<View>,
 ) -> Element {
     let document = loaded.read();
     let end = end_of(&rendered.read());
+    let at = {
+        // A read that subscribes, so each move of the playhead renders the
+        // control.
+        let _ = transport.playhead.read();
+        transport.rendered_at(&rendered.read())
+    };
     rsx! {
         div { class: "timeline",
             if let Some(open) = document.as_ref() {
@@ -634,10 +638,10 @@ fn Timeline(
                     min: "0",
                     max: "{end.get()}",
                     step: "any",
-                    value: "{playhead().get()}",
+                    value: "{at.get()}",
                     oninput: move |event| {
                         if let Some(at) = playhead_from(&event.value(), end) {
-                            playhead.set(at);
+                            transport.seek_rendered(at, &rendered.peek());
                         }
                     },
                 }
