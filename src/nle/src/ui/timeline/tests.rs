@@ -1104,7 +1104,7 @@ fn a_press_on_the_label_of_a_chapter_after_the_end_of_the_render_leaves_the_play
     let mut page = Page::open(edits);
     assert_eq!(page.rendered_end(), Some(30.0));
     page.seek_rendered(5.0);
-    let [label, ..] = page.pointer_targets()[..] else {
+    let [label, _, _] = page.pointer_targets()[..] else {
         panic!(
             "a chapter label and two clips expected: {:?}",
             page.pointer_targets()
