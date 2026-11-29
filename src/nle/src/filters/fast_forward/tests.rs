@@ -1341,6 +1341,46 @@ fn summary_over_a_hard_cut_in_a_terminal_of_one_row_keeps_no_reset_and_no_clear(
 }
 
 #[test]
+fn summary_over_a_hard_cut_drops_the_mode_resets_of_the_cut() {
+    // The mode resets of the hard cut: leave the alternate screen, reset
+    // origin mode, select the ASCII set, and show the cursor.
+    const MODE_RESETS: [&str; 4] = ["\x1b[?1049l", "\x1b[?6l", "\x1b(B", "\x1b[?25h"];
+    // Clip "a" hides the cursor and selects the line-drawing set before the
+    // span of the summary.
+    let mut earlier = numbered_clip(1, "a", 24, 0.0);
+    if let Some(first) = Arc::make_mut(&mut earlier.source).events.first_mut() {
+        "\x1b[?25l\x1b(0a0\r\n".clone_into(&mut first.data);
+    }
+    let project = one_track_project(vec![earlier, numbered_clip(2, "b", 24, 10.0)]);
+    let mut summarized = project.clone();
+    summarized.filters.push(applied(
+        range(5.0, 15.0),
+        Mode::Summary { head: 1, tail: 1 },
+    ));
+    let full = filters::registry().render(&project).unwrap();
+    let short = filters::registry().render(&summarized).unwrap();
+
+    let full_stream = output_stream(&full);
+    for reset in MODE_RESETS {
+        assert!(full_stream.contains(reset), "full: {reset:?}");
+    }
+    // The summary clears the screen before the marker, but it drops the mode
+    // resets.
+    let short_stream = output_stream(&short);
+    assert!(short_stream.contains(CLEAR_SCREEN), "{short_stream:?}");
+    for reset in MODE_RESETS {
+        assert!(!short_stream.contains(reset), "summary: {reset:?}");
+    }
+    // Thus the tail keeps the hidden cursor and the line-drawing set of the
+    // earlier clip, but the full render resets both at the cut.
+    for (name, recording, reset) in [("full", &full, true), ("summary", &short, false)] {
+        let state = replayed(24, recording.events.iter().map(|e| e.data.as_str()));
+        assert_eq!(state.is_cursor_visible(), reset, "{name}: cursor");
+        assert_eq!(state.uses_line_drawing(), !reset, "{name}: line drawing");
+    }
+}
+
+#[test]
 fn summary_clears_the_screen_before_the_marker_when_the_dropped_lines_clear_it_and_leave_the_cursor_at_home(
 ) {
     for (last, kept) in [

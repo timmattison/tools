@@ -413,6 +413,12 @@ enum Kept {
 /// colors that the earlier clip left, but the full render shows it in the
 /// default colors.
 ///
+/// A summary over a hard cut keeps none of the mode resets of the cut: it
+/// does not leave the alternate screen, reset origin mode, select the ASCII
+/// character set, or show the cursor. Thus the tail gets each of these modes
+/// as the output before the dropped lines left it, for example a hidden cursor
+/// or the line-drawing set, but the full render resets each one at the cut.
+///
 /// This function follows the cursor and the saved cursor through each
 /// `Effect`. Each one is at home, or at the start of the dropped lines, which
 /// is the line below the marker. Both start at the start of the dropped
