@@ -1,7 +1,8 @@
 //! Tests for the rules of the edit project.
 
 use crate::error::NleError;
-use crate::types::Seconds;
+use crate::preview::PreviewTheme;
+use crate::types::{Fade, FadeTarget, Seconds, Transition};
 
 #[test]
 fn seconds_refuses_a_time_that_is_not_finite_or_is_below_zero() {
@@ -159,6 +160,7 @@ fn clip(id: u64, in_point: f64, out_point: f64, offset: f64) -> Clip {
         in_point: Seconds::new(in_point).unwrap(),
         out_point: Seconds::new(out_point).unwrap(),
         timeline_offset: Seconds::new(offset).unwrap(),
+        transition: Transition::Cut,
     }
 }
 
@@ -768,4 +770,76 @@ fn next_annotation_id_and_annotations_in_order() {
 
     project.annotations = vec![annotation(u64::MAX, 0.0, 1.0, "a")];
     assert_eq!(project.next_annotation_id(), AnnotationId(u64::MAX));
+}
+
+fn a_fade() -> Fade {
+    Fade {
+        duration: Seconds::new(1.5).unwrap(),
+        target: FadeTarget::Background,
+        theme: PreviewTheme::SolarizedDark,
+    }
+}
+
+#[test]
+fn a_fade_survives_a_save_and_a_load_plain_and_gzip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut project = two_clip_project();
+    project.clips[1].transition = Transition::Fade(a_fade());
+    for compress in [false, true] {
+        let path = dir.path().join(format!("fade-{compress}.json"));
+
+        project.save(&path, compress).unwrap();
+
+        let loaded = EditProject::load(&path).unwrap();
+        assert_eq!(loaded.clips[0].transition, Transition::Cut);
+        assert_eq!(loaded.clips[1].transition, Transition::Fade(a_fade()));
+    }
+}
+
+#[test]
+fn a_fade_is_written_with_its_kind_target_and_theme_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fade-form.json");
+    let mut project = two_clip_project();
+    project.clips[1].transition = Transition::Fade(a_fade());
+
+    project.save(&path, false).unwrap();
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        value["clips"][1]["transition"],
+        serde_json::json!({
+            "kind": "fade",
+            "duration": 1.5,
+            "target": "background",
+            "theme": "solarized-dark",
+        })
+    );
+}
+
+#[test]
+fn a_project_with_only_cuts_saves_no_transition_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cuts.json");
+
+    two_clip_project().save(&path, false).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"transition\""), "{text}");
+}
+
+#[test]
+fn a_file_with_no_transition_key_loads_each_clip_with_a_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.json");
+    let mut value = serde_json::to_value(two_clip_project()).unwrap();
+    for clip in value["clips"].as_array_mut().unwrap() {
+        assert!(clip.get("transition").is_none());
+    }
+    std::fs::write(&path, value.to_string()).unwrap();
+
+    let loaded = EditProject::load(&path).unwrap();
+
+    assert!(loaded.clips.iter().all(|clip| clip.transition.is_cut()));
 }

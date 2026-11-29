@@ -11,7 +11,7 @@ use dioxus_core::{ElementId, Mutation};
 
 use super::{ChaptersPanel, Document};
 use crate::pipeline::FilterRegistry;
-use crate::types::{ChapterId, ChapterMarker, Clip, Seconds};
+use crate::types::{ChapterId, ChapterMarker, Clip, Seconds, Transition};
 use crate::ui::tests::fixture;
 
 /// The start of the message of a chapter action that failed.
@@ -61,6 +61,7 @@ fn root() -> Element {
                 in_point: Seconds::ZERO,
                 out_point: Seconds::new(*length).expect("a length"),
                 timeline_offset: Seconds::new(*start).expect("a start"),
+                transition: Transition::Cut,
             };
             document
                 .editor

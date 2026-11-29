@@ -4,6 +4,7 @@ use super::*;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::types::{
     ChapterId, ChapterMarker, EventType, FilterKind, FilterOptions, FilterRegion, TimelineTrack,
+    Transition,
 };
 
 fn secs(value: f64) -> Seconds {
@@ -21,6 +22,7 @@ fn clip(id: u64, source: &Arc<Recording>, in_point: f64, out_point: f64, offset:
         in_point: secs(in_point),
         out_point: secs(out_point),
         timeline_offset: secs(offset),
+        transition: Transition::Cut,
     }
 }
 

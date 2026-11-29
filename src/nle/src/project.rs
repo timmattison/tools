@@ -13,7 +13,7 @@ use crate::error::NleError;
 use crate::json_file;
 use crate::types::{
     AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Event, FilterRegion,
-    Recording, Seconds, TimelineTrack, TrackId,
+    Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
 
 /// The form of a project in its file. Each source is written once, and each
@@ -38,6 +38,9 @@ struct ClipFile {
     in_point: Seconds,
     out_point: Seconds,
     timeline_offset: Seconds,
+    /// A clip with a hard cut writes no key, and a file with no key reads as a cut.
+    #[serde(default, skip_serializing_if = "Transition::is_cut")]
+    transition: Transition,
 }
 
 impl From<EditProject> for ProjectFile {
@@ -60,6 +63,7 @@ impl From<EditProject> for ProjectFile {
                 in_point: clip.in_point,
                 out_point: clip.out_point,
                 timeline_offset: clip.timeline_offset,
+                transition: Transition::Cut,
             });
         }
         Self {
@@ -95,6 +99,7 @@ impl TryFrom<ProjectFile> for EditProject {
                 in_point: clip.in_point,
                 out_point: clip.out_point,
                 timeline_offset: clip.timeline_offset,
+                transition: Transition::Cut,
             });
         }
         Ok(Self {
@@ -149,6 +154,7 @@ impl EditProject {
             in_point: Seconds::ZERO,
             out_point,
             timeline_offset: Seconds::ZERO,
+            transition: Transition::Cut,
         };
         let project = Self {
             clips: vec![clip],

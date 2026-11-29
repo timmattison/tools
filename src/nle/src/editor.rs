@@ -11,7 +11,7 @@ use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered};
 use crate::types::{
     AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
-    TimelineTrack, TrackId,
+    TimelineTrack, TrackId, Transition,
 };
 
 /// One edit of a project.
@@ -162,6 +162,7 @@ impl Edit {
                 in_point: Seconds::ZERO,
                 out_point,
                 timeline_offset,
+                transition: Transition::Cut,
             },
             track,
         })

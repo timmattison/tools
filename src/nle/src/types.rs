@@ -7,6 +7,7 @@ use crate::annotation::{Annotation, AnnotationMarker};
 use crate::error::NleError;
 use crate::json_file;
 use crate::pipeline::TerminalSize;
+use crate::preview::PreviewTheme;
 
 /// A terminal recording, compatible with the beta recorder format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +188,69 @@ pub struct Clip {
     pub out_point: Seconds,
     /// Where the clip starts on the timeline.
     pub timeline_offset: Seconds,
+    /// The transition at the cut that starts this clip.
+    pub transition: Transition,
+}
+
+/// The transition at the cut that starts a clip. A clip that plays after an
+/// earlier clip starts with a cut (the rules of the private `splice` module).
+/// The first clip that plays has no cut, thus its transition has no effect.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Transition {
+    /// A hard cut: the next clip starts on a clear screen.
+    #[default]
+    Cut,
+    /// A fade of the last seconds of the earlier clip, then a hard cut.
+    Fade(Fade),
+}
+
+impl Transition {
+    /// True for a hard cut.
+    #[must_use]
+    pub fn is_cut(&self) -> bool {
+        matches!(self, Self::Cut)
+    }
+}
+
+/// A fade: the colors of the earlier clip go to a target color over the last
+/// `duration` of that clip, then a hard cut starts the next clip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Fade {
+    /// The length of the fade. It is above 0 s.
+    pub duration: Seconds,
+    /// The color at the end of the fade.
+    pub target: FadeTarget,
+    /// The theme that gives the default colors (SGR 39 and 49), the base
+    /// colors, and the background of the target.
+    pub theme: PreviewTheme,
+}
+
+impl Fade {
+    /// The length of a new fade.
+    pub const DEFAULT_DURATION: Seconds = Seconds::from_whole_seconds(1);
+}
+
+impl Default for Fade {
+    /// A fade of `DEFAULT_DURATION` to black, with the `Auto` theme.
+    fn default() -> Self {
+        Self {
+            duration: Self::DEFAULT_DURATION,
+            target: FadeTarget::Black,
+            theme: PreviewTheme::Auto,
+        }
+    }
+}
+
+/// The color at the end of a fade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FadeTarget {
+    /// Black: RGB 0, 0, 0.
+    #[default]
+    Black,
+    /// The background color of the theme of the fade.
+    Background,
 }
 
 /// A track of the timeline.
