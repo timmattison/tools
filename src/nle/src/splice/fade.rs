@@ -65,6 +65,22 @@ pub(super) fn faded(
     fade: Fade,
     held: impl IntoIterator<Item = Event>,
 ) -> Result<Vec<Event>, NleError> {
+    faded_with(clip, part_end, fade, held, resolve)
+}
+
+/// `faded` with the resolver of the screen as a parameter. `faded` passes
+/// `resolve`, and a test passes a resolver that counts its calls.
+///
+/// # Errors
+/// Returns `NleError::RenderError` with the id of `clip` when the emulator
+/// fails on an event.
+pub(super) fn faded_with(
+    clip: &Clip,
+    part_end: f64,
+    fade: Fade,
+    held: impl IntoIterator<Item = Event>,
+    mut resolve: impl FnMut(&TerminalState) -> Vec<Resolved>,
+) -> Result<Vec<Event>, NleError> {
     let theme = fade.theme.palette();
     let target = match fade.target {
         FadeTarget::Black => BLACK,
@@ -99,7 +115,8 @@ pub(super) fn faded(
             feed(&mut terminal, clip, &event)?;
         }
         let progress = f64::from(k) / f64::from(frames - 1);
-        let glyphs = target_of(&terminal, target, progress);
+        let screen = resolve(&terminal);
+        let glyphs = target_of(&screen, target, progress);
         let mut data = String::new();
         if k == 0 {
             data.push_str(RESET_ORIGIN_MODE);
@@ -141,37 +158,72 @@ fn frame_count(length: f64) -> u16 {
         .unwrap_or(MAX_FADE_FRAMES)
 }
 
-/// The glyphs of the screen of `terminal`, in row order, with the colors moved
-/// toward `target` by `progress` (0 keeps the colors, 1 gives `target`).
-fn target_of(terminal: &TerminalState, target: (u8, u8, u8), progress: f64) -> Vec<Glyph> {
-    let mut glyphs = Vec::new();
+/// A cell of the screen of the emulator of a fade, with the colors that the
+/// emulator draws it with.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Resolved {
+    /// The glyph of the cell, with its color sources.
+    glyph: Glyph,
+    /// The foreground color that the emulator draws the cell with.
+    fg: (u8, u8, u8),
+    /// The background color that the emulator draws the cell with.
+    bg: (u8, u8, u8),
+    /// True for the continuation cell of a wide character.
+    continuation: bool,
+    /// True for a wide character whose continuation cell comes next.
+    starts_pair: bool,
+}
+
+/// The cells of the screen of `terminal`, in row order, each with the colors
+/// that the emulator draws it with.
+pub(super) fn resolve(terminal: &TerminalState) -> Vec<Resolved> {
+    let mut screen = Vec::new();
     for row in terminal.get_grid() {
-        let mut blanked_pair = None;
         for (index, cell) in row.iter().enumerate() {
-            if let Some(glyph) = blanked_pair.take() {
-                glyphs.push(glyph);
-                continue;
-            }
             let (fg, bg) = terminal.resolve_cell_colors(cell);
-            let (fg, bg) = (mix(fg, target, progress), mix(bg, target, progress));
-            let mut glyph = repaint::glyph_of(cell);
-            glyph.look.fg = ColorSource::Rgb(fg.0, fg.1, fg.2);
-            glyph.look.bg = ColorSource::Rgb(bg.0, bg.1, bg.2);
-            if fg == bg && cell.ch != termstate::WIDE_CONTINUATION {
-                glyph = Glyph {
-                    ch: ' ',
-                    look: Look {
-                        fg: glyph.look.fg,
-                        bg: glyph.look.bg,
-                        ..Look::default()
-                    },
-                };
-                if starts_pair(cell, row.get(index + 1)) {
-                    blanked_pair = Some(glyph);
-                }
-            }
-            glyphs.push(glyph);
+            screen.push(Resolved {
+                glyph: repaint::glyph_of(cell),
+                fg,
+                bg,
+                continuation: cell.ch == termstate::WIDE_CONTINUATION,
+                starts_pair: starts_pair(cell, row.get(index + 1)),
+            });
         }
+    }
+    screen
+}
+
+/// The glyphs of `screen`, in row order, with the colors moved toward `target`
+/// by `progress` (0 keeps the colors, 1 gives `target`).
+fn target_of(screen: &[Resolved], target: (u8, u8, u8), progress: f64) -> Vec<Glyph> {
+    let mut glyphs = Vec::new();
+    let mut blanked_pair = None;
+    for cell in screen {
+        if let Some(glyph) = blanked_pair.take() {
+            glyphs.push(glyph);
+            continue;
+        }
+        let (fg, bg) = (
+            mix(cell.fg, target, progress),
+            mix(cell.bg, target, progress),
+        );
+        let mut glyph = cell.glyph;
+        glyph.look.fg = ColorSource::Rgb(fg.0, fg.1, fg.2);
+        glyph.look.bg = ColorSource::Rgb(bg.0, bg.1, bg.2);
+        if fg == bg && !cell.continuation {
+            glyph = Glyph {
+                ch: ' ',
+                look: Look {
+                    fg: glyph.look.fg,
+                    bg: glyph.look.bg,
+                    ..Look::default()
+                },
+            };
+            if cell.starts_pair {
+                blanked_pair = Some(glyph);
+            }
+        }
+        glyphs.push(glyph);
     }
     glyphs
 }
