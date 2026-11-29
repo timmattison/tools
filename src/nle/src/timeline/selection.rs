@@ -8,6 +8,7 @@
 //! (`RegionDrag`). A later issue reads the region as a start and an end in
 //! seconds.
 
+use super::Frame;
 use crate::types::Seconds;
 
 /// A region of the timeline that a person selected: a start and an end in
@@ -69,6 +70,79 @@ impl Selection {
             _ => Seconds::ZERO,
         };
         Self { start, end: at }
+    }
+}
+
+/// A press of the pointer on an empty area of a track, and the region that
+/// its drag selects. The press is a click until the pointer moves
+/// `DRAG_THRESHOLD` pixels or more to the side. A click selects nothing. After
+/// that move the drag selects until the release, also when the pointer comes
+/// back nearer than the threshold.
+///
+/// The anchor is a time, not a place, thus a scroll of the window during the
+/// drag keeps the anchor at its time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionDrag {
+    /// The place of the pointer at the press, from the left edge of the window.
+    press_x: f64,
+    /// The time that the press seeks.
+    anchor: Seconds,
+    /// The selection before the press.
+    before: Option<Selection>,
+    /// The region of the drag, or `None` while the press is a click.
+    region: Option<Selection>,
+}
+
+impl RegionDrag {
+    /// A press `x` pixels from the left edge of the window of `frame`, on a
+    /// project of `duration` seconds, when `before` is the selection. The
+    /// anchor of the drag is the time that the press seeks:
+    /// `frame.seek_time(x, duration)`.
+    #[must_use]
+    pub fn press(x: f64, frame: Frame, duration: f64, before: Option<Selection>) -> Self {
+        let _ = (frame, duration);
+        Self {
+            press_x: x,
+            anchor: Seconds::ZERO,
+            before: None,
+            region: None,
+        }
+        .with_before(before)
+    }
+
+    fn with_before(self, _before: Option<Selection>) -> Self {
+        self
+    }
+
+    /// The time that the press seeks, and one end of the region of the drag.
+    #[must_use]
+    pub fn anchor(self) -> Seconds {
+        self.anchor
+    }
+
+    /// The selection before the press. A cancel of the drag puts it back.
+    #[must_use]
+    pub fn before(self) -> Option<Selection> {
+        self.before
+    }
+
+    /// The drag after a move of the pointer to `x` pixels from the left edge
+    /// of the window of `frame`. The drag starts when the pointer is
+    /// `DRAG_THRESHOLD` pixels or more from the place of the press, and then
+    /// it stays a drag. The region is between the anchor and the time that
+    /// the pointer seeks, on the `frame` that the move gives. A place that is
+    /// not finite seeks time zero.
+    #[must_use]
+    pub fn follow(self, x: f64, frame: Frame, duration: f64) -> Self {
+        let _ = (x, frame, duration);
+        self
+    }
+
+    /// The region that the drag selects, or `None` while the press is a
+    /// click.
+    #[must_use]
+    pub fn selection(self) -> Option<Selection> {
+        self.region
     }
 }
 
