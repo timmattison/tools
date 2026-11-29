@@ -88,7 +88,10 @@ pub enum Edit {
     ///   transition is a hard cut. It starts where the first clip ends on the
     ///   timeline.
     /// - The second clip comes right after the first clip in the clips of the
-    ///   project and in the clips of its track.
+    ///   project. On its track, it goes to the place of its start, so the
+    ///   clips of the track stay in the order of their starts, as with
+    ///   `Edit::MoveClip`. A clip of the track that starts at the same time and
+    ///   came after the first clip goes after the second clip.
     ///
     /// The first new clip gets `EditProject::next_clip_id`, and each next new
     /// clip gets the id after the one before it. The edit is refused with
@@ -449,6 +452,8 @@ fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
     if project.clips.iter().any(|clip| clip.id == next) {
         return Err(no_free_id());
     }
+    // The index of each track that gets a second clip.
+    let mut cut_tracks: Vec<usize> = Vec::new();
     for (index, id) in targets.into_iter().enumerate() {
         if index > 0 {
             next = ClipId(next.0.checked_add(1).ok_or_else(no_free_id)?);
@@ -476,11 +481,17 @@ fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
         };
         first.out_point = cut;
         project.clips.insert(position + 1, second);
-        for track in &mut project.timeline {
+        for (track_index, track) in project.timeline.iter_mut().enumerate() {
             if let Some(place) = track.clips.iter().position(|clip| *clip == id) {
                 track.clips.insert(place + 1, next);
+                if !cut_tracks.contains(&track_index) {
+                    cut_tracks.push(track_index);
+                }
             }
         }
+    }
+    for track_index in cut_tracks {
+        order_by_start(project, track_index);
     }
     Ok(())
 }

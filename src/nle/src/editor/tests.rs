@@ -1878,6 +1878,22 @@ fn editor_with_clips(clips: Vec<Clip>) -> Editor {
     Editor::new(project, registry()).unwrap()
 }
 
+/// An editor with the given clips, all on track 1, in the given order.
+fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
+    let timeline = vec![TimelineTrack {
+        id: TrackId(1),
+        clips: clips.iter().map(|clip| clip.id).collect(),
+    }];
+    let project = EditProject {
+        clips,
+        timeline,
+        filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+    Editor::new(project, registry()).unwrap()
+}
+
 fn range_and_start(project: &EditProject, id: u64) -> (f64, f64, f64) {
     let clip = project.clips.iter().find(|c| c.id == ClipId(id)).unwrap();
     (
@@ -1967,20 +1983,10 @@ fn split_clip_keeps_the_clips_of_the_track_in_the_order_of_their_starts() {
     let source = long_source();
     // Clip 1 plays from 0 s to 30 s, and clip 2 plays from 5 s to 25 s on the
     // same track. Overlap is legal, so a cut at 10 s cuts both clips.
-    let project = EditProject {
-        clips: vec![
-            clip(1, &source, 0.0, 30.0, 0.0),
-            clip(2, &source, 0.0, 20.0, 5.0),
-        ],
-        timeline: vec![TimelineTrack {
-            id: TrackId(1),
-            clips: vec![ClipId(1), ClipId(2)],
-        }],
-        filters: vec![],
-        chapters: Vec::new(),
-        annotations: Vec::new(),
-    };
-    let mut editor = Editor::new(project, registry()).unwrap();
+    let mut editor = editor_on_one_track(vec![
+        clip(1, &source, 0.0, 30.0, 0.0),
+        clip(2, &source, 0.0, 20.0, 5.0),
+    ]);
 
     editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
 
@@ -1992,6 +1998,25 @@ fn split_clip_keeps_the_clips_of_the_track_in_the_order_of_their_starts() {
     assert_eq!(
         clip_ids_of(project, 1),
         vec![ClipId(1), ClipId(2), ClipId(3), ClipId(4)]
+    );
+}
+
+#[test]
+fn split_clip_puts_the_second_clip_before_a_clip_of_the_track_that_starts_at_the_cut() {
+    let source = long_source();
+    // Clip 2 starts at 10 s, inside clip 1, so only clip 1 is under 10 s.
+    let mut editor = editor_on_one_track(vec![
+        clip(1, &source, 0.0, 30.0, 0.0),
+        clip(2, &source, 0.0, 5.0, 10.0),
+    ]);
+
+    editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(range_and_start(project, 3), (10.0, 30.0, 10.0));
+    assert_eq!(
+        clip_ids_of(project, 1),
+        vec![ClipId(1), ClipId(3), ClipId(2)]
     );
 }
 
