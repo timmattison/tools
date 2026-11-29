@@ -406,6 +406,13 @@ enum Kept {
 /// the cursor away from home keeps no clear, because the tail then writes
 /// below the marker.
 ///
+/// In a terminal of 1 row, a summary over a hard cut keeps no reset of the
+/// colors and no clear. The terminal ignores the reset of the scroll region in
+/// the cut there, thus the stream changes no scroll region, and the result is
+/// `None`, also when the stream clears the screen. The tail then shows in the
+/// colors that the earlier clip left, but the full render shows it in the
+/// default colors.
+///
 /// This function follows the cursor and the saved cursor through each
 /// `Effect`. Each one is at home, or at the start of the dropped lines, which
 /// is the line below the marker. Both start at the start of the dropped

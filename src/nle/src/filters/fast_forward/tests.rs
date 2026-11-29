@@ -1290,6 +1290,56 @@ fn summary_over_a_hard_cut_writes_the_marker_and_the_tail_on_a_clear_screen() {
     }
 }
 
+/// The text of the output events of `recording`, joined in order.
+fn output_stream(recording: &Recording) -> String {
+    recording
+        .events
+        .iter()
+        .filter(|e| e.event_type == EventType::Output)
+        .map(|e| e.data.as_str())
+        .collect()
+}
+
+#[test]
+fn summary_over_a_hard_cut_in_a_terminal_of_one_row_keeps_no_reset_and_no_clear() {
+    // Each clip has 1 row, thus the terminal has 1 row, and the terminal
+    // ignores the reset of the scroll region in the cut. The last event of
+    // "b" has no line feed, thus its text stays on the row.
+    let mut later = numbered_clip(2, "b", 1, 10.0);
+    if let Some(last) = Arc::make_mut(&mut later.source).events.last_mut() {
+        "b9".clone_into(&mut last.data);
+    }
+    let project = one_track_project(vec![numbered_clip(1, "\x1b[31ma", 1, 0.0), later]);
+    let mut summarized = project.clone();
+    summarized.filters.push(applied(
+        range(5.0, 20.0),
+        Mode::Summary { head: 1, tail: 1 },
+    ));
+    let full = filters::registry().render(&project).unwrap();
+    let short = filters::registry().render(&summarized).unwrap();
+
+    let full_stream = output_stream(&full);
+    assert!(full_stream.contains(RESET_ATTRIBUTES), "{full_stream:?}");
+    assert!(full_stream.contains(CLEAR_SCREEN), "{full_stream:?}");
+    // The summary drops the cut, and it keeps no reset of the colors and no
+    // clear.
+    let short_stream = output_stream(&short);
+    assert!(!short_stream.contains(RESET_ATTRIBUTES), "{short_stream:?}");
+    assert!(!short_stream.contains(CLEAR_SCREEN), "{short_stream:?}");
+    // Thus the tail shows in the color that the earlier clip left, but the
+    // full render shows it in the default color.
+    for (name, recording, color) in [
+        ("full", &full, termstate::ColorSource::Default),
+        ("summary", &short, termstate::ColorSource::Base(1)),
+    ] {
+        let state = replayed(1, recording.events.iter().map(|e| e.data.as_str()));
+        assert_eq!(text_rows(&state), vec!["b9".to_owned()], "{name}");
+        for cell in state.get_grid().iter().flatten().filter(|c| c.ch != ' ') {
+            assert_eq!(cell.fg_source, color, "{name}: color of {:?}", cell.ch);
+        }
+    }
+}
+
 #[test]
 fn summary_clears_the_screen_before_the_marker_when_the_dropped_lines_clear_it_and_leave_the_cursor_at_home(
 ) {

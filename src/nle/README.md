@@ -112,7 +112,9 @@ buttons:
   moves the cursor home and the dropped lines clear the whole screen, as a hard
   cut does, the summary also resets the colors and clears the screen before the
   `...` line. Then the `...` line and the last lines start at the top of a
-  clear screen, as the next clip does in the full render. A summary suits
+  clear screen, as the next clip does in the full render. In a terminal of 1
+  row, a summary over a hard cut keeps no reset of the colors and no clear, so
+  the last lines show in the colors that the earlier clip left. A summary suits
   line-oriented output, such as a build log, and not a full-screen
   application. A summary after a screen filter, for example `viewport`, on the
   same part of the timeline fails, because the screen filter writes no line
