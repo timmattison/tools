@@ -2478,6 +2478,81 @@ async fn a_negative_fade_length_shows_the_banner_and_changes_nothing() {
     assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
 }
 
+#[tokio::test]
+async fn a_new_fade_target_shows_and_one_undo_puts_the_old_target_back() {
+    let (mut window, changes) = fade_window().await;
+    let [_, target, _] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+
+    window.choose(target, "background");
+
+    let page = window.html();
+    assert_eq!(banner_text(&page), None, "{page}");
+    assert_eq!(
+        second_row_state(&window),
+        fade_row("1", "background", "auto")
+    );
+
+    window.click(window.undo_button());
+    window.settle().await;
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_new_fade_theme_shows_and_one_undo_puts_the_old_theme_back() {
+    let (mut window, changes) = fade_window().await;
+    let [_, _, theme] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+
+    window.choose(theme, "dracula");
+
+    let page = window.html();
+    assert_eq!(banner_text(&page), None, "{page}");
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "dracula"));
+
+    window.click(window.undo_button());
+    window.settle().await;
+    assert_eq!(second_row_state(&window), fade_row("1", "black", "auto"));
+}
+
+#[tokio::test]
+async fn a_change_of_the_target_keeps_the_length_and_the_theme() {
+    let (mut window, changes) = fade_window().await;
+    let [length, target, theme] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+    window.choose(length, "2.5");
+    window.choose(theme, "monokai");
+
+    window.choose(target, "background");
+
+    assert_eq!(
+        second_row_state(&window),
+        fade_row("2.5", "background", "monokai")
+    );
+}
+
+#[tokio::test]
+async fn a_choice_that_gives_the_same_transition_adds_no_undo_step() {
+    let (mut window, select) = transition_window().await;
+    window.choose(select, "fade");
+    let changes = window.newest_listeners_of("change");
+    let [_, target, _] = changes[..] else {
+        panic!("the fade made the change listeners {changes:?}")
+    };
+
+    window.choose(target, "black");
+    window.choose(select, "fade");
+    window.click(window.undo_button());
+    window.settle().await;
+
+    // The one undo takes the fade back. Each same choice added no step.
+    let row = clip_row_html(&window.html(), 1);
+    assert_eq!(selected_values(&row), vec!["cut"], "{row}");
+}
+
 // Tests of the size warning of the timeline.
 
 /// The markup of the size warning of the timeline.
