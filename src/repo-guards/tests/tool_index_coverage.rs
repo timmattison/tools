@@ -17,24 +17,6 @@ use std::path::{Path, PathBuf};
 use repo_guards::tool_index;
 use tempfile::TempDir;
 
-/// A `README.md` that documents `aa` as a list entry and `bb` as a section.
-///
-/// Both forms are in use in the real README, so a fixture that carried only one
-/// of them would leave the other untested.
-const README_WITH_BOTH: &str = "\
-# Tools
-
-## The tools
-
-- aa
-  - Prints the caller identity.
-  - To install: `cargo install aa`
-
-## bb (the other one)
-
-Does the other thing.
-";
-
 /// Build a workspace on disk: one member crate per name in `bins`, each with a
 /// `src/main.rs`, plus the index at the root.
 fn workspace(bins: &[&str], readme: &str) -> TempDir {
