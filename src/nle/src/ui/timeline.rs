@@ -32,8 +32,8 @@ use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
     wheel_action, ClipDrag, ClipEvents, EventCache, Extent, Frame, Grip, KeyAction, Point,
-    Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH,
-    TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    RegionDrag, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit,
+    HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -143,7 +143,9 @@ pub(super) fn TimelineView(
     // The press on a clip, and the drag that it starts, from the press until
     // the release. The blocks of the clips read it for their style.
     let mut drag = use_signal(|| None::<ClipDrag>);
-    let _ = selection;
+    // The press on an empty area of a track, and the region that its drag
+    // selects, from the press until the release.
+    let mut region = use_signal(|| None::<RegionDrag>);
     // During playback, the window follows the playhead. The effect reads the
     // rate and the playhead before it returns, so it runs again at each
     // change of either one.
@@ -226,6 +228,21 @@ pub(super) fn TimelineView(
                 playhead,
             )
         })
+    };
+    // The region drag `press` after a move of the pointer to `client`. A
+    // change of the region writes the selection.
+    let follow_region = move |press: RegionDrag, client: ClientPoint| {
+        let next = press.follow(pointer_at(client).x, current_frame(), duration);
+        if next != press {
+            let mut region = region;
+            region.set(Some(next));
+        }
+        if let Some(chosen) = next.selection() {
+            if *selection.peek() != Some(chosen) {
+                let mut selection = selection;
+                selection.set(Some(chosen));
+            }
+        }
     };
     // The drop of `done`: its one edit goes to the engine, and the banner
     // shows the reason of a refusal. A click and a drop at the place of the
@@ -318,6 +335,11 @@ pub(super) fn TimelineView(
                     if next != press {
                         drag.set(Some(next));
                     }
+                    return;
+                }
+                let held = *region.peek();
+                if let Some(press) = held {
+                    follow_region(press, event.client_coordinates());
                     return;
                 }
                 if !*scrubbing.peek() {
@@ -464,7 +486,26 @@ pub(super) fn TimelineView(
                     }
                 }
             }
-            div { class: "timeline-tracks", onpointerdown: move |_| {},
+            div {
+                class: "timeline-tracks",
+                // A press on an empty area of a track starts a region. A
+                // press on a clip stops before it gets here.
+                onpointerdown: move |event| {
+                    event.stop_propagation();
+                    if event.trigger_button() != Some(MouseButton::Primary) {
+                        return;
+                    }
+                    transport.pause();
+                    seek_at(event.client_coordinates().x);
+                    let x = pointer_at(event.client_coordinates()).x;
+                    region.set(Some(RegionDrag::press(
+                        x,
+                        current_frame(),
+                        duration,
+                        *selection.peek(),
+                    )));
+                    capture_pointer(event.pointer_id());
+                },
                 for row in rows {
                     div {
                         key: "{row.key}",
