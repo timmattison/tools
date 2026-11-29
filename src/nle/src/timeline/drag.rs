@@ -392,8 +392,8 @@ impl ClipDrag {
     /// gives one `Edit::TrimClip`, and a press on the start handle gives one
     /// `Edit::TrimClipStart`. Each is one edit, so one undo puts the clip
     /// back. The answer is `None` while the press is a click, and for a
-    /// placement or a trim that changes no time of the clip by more than half
-    /// a millisecond.
+    /// placement on the track of the press, or a trim, that changes no time
+    /// of the clip by more than half a millisecond.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the

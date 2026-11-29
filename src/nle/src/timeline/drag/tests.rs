@@ -256,6 +256,25 @@ fn a_drop_gives_one_move_of_the_clip_to_its_new_place() {
 }
 
 #[test]
+fn a_drop_on_another_track_at_the_start_of_the_press_gives_a_move() {
+    let project = one_clip();
+    let drag = moved(
+        grab_one_clip(&project),
+        &project,
+        450.0,
+        PRESS_Y + TRACK_HEIGHT,
+    );
+    assert_eq!(
+        drag.drop_edit(&project).expect("an edit"),
+        Some(Edit::MoveClip {
+            id: ClipId(1),
+            track: TrackId(2),
+            timeline_offset: seconds(20.0),
+        })
+    );
+}
+
+#[test]
 fn a_drop_at_the_place_of_the_press_gives_no_edit() {
     let project = one_clip();
     let drag = moved(grab_one_clip(&project), &project, 550.0, PRESS_Y);
