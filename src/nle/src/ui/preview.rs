@@ -3,13 +3,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use dioxus::prelude::*;
 
 use super::Document;
 use crate::format::format_duration;
-use crate::preview::playback::{advance, play_from};
+use crate::preview::playback::{advance, play_from, Rate, FRAME_INTERVAL};
 use crate::preview::screen::{hex, Screen};
 use crate::preview::{Preview, PreviewTheme};
 use crate::types::{Recording, Seconds};
@@ -24,9 +23,6 @@ const PAUSE_LABEL: &str = "Pause";
 const STOP_LABEL: &str = "Stop";
 /// The label of the menu that picks the theme of the preview.
 const THEME_LABEL: &str = "Theme";
-/// The time between two moves of the playhead during playback. It gives about
-/// 30 frames each second.
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// The start of the message for a project that does not render.
 pub(super) const PREVIEW_FAILED_PREFIX: &str = "The project does not render";
 
@@ -106,7 +102,7 @@ fn use_ticker(
             let elapsed = now.saturating_duration_since(last);
             last = now;
             let end = end_of(&rendered.peek());
-            let (next, reached_end) = advance(*playhead.peek(), elapsed, end);
+            let (next, reached_end) = advance(*playhead.peek(), elapsed, Rate::FORWARD, end);
             playhead.set(next);
             if reached_end {
                 playing.set(false);
