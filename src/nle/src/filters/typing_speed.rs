@@ -21,7 +21,8 @@
 //! 5. An event that is not a key keeps its delay after the key before it, so
 //!    the echo of a key follows the key. When the gap to the next key becomes
 //!    shorter, the delay becomes shorter by the same ratio, so the event stays
-//!    between the two keys.
+//!    between the two keys. An event at the time of the next key plays with
+//!    that key, and keeps its place in the list.
 //! 6. An event before the first key of the region keeps its time. The events
 //!    after the last key of the region, and the end of the region, move by
 //!    the change of that key. The pipeline then moves each event after the
@@ -316,10 +317,11 @@ fn new_keys(events: &[Event], settings: &Normalization) -> Vec<Key> {
 /// The new time of an event at `time` that is not a key. `before` is the last
 /// key before it, and `after` is the first key after it.
 ///
-/// An event before the first key keeps its time. Each other event keeps its
-/// delay after the key before it. When the gap between `before` and `after`
-/// becomes shorter, the delay becomes shorter by the same ratio, so the event
-/// stays between the two keys.
+/// An event before the first key keeps its time. An event at the time of
+/// `after` plays with `after`, where the time map puts that time. Each other
+/// event keeps its delay after the key before it. When the gap between
+/// `before` and `after` becomes shorter, the delay becomes shorter by the same
+/// ratio, so the event stays between the two keys.
 fn new_time(time: f64, before: Option<Key>, after: Option<Key>) -> f64 {
     let Some(before) = before else {
         return time;
@@ -328,6 +330,9 @@ fn new_time(time: f64, before: Option<Key>, after: Option<Key>) -> f64 {
     let Some(after) = after else {
         return before.new + delay;
     };
+    if time >= after.old {
+        return after.new;
+    }
     let old_gap = after.old - before.old;
     let new_gap = after.new - before.new;
     let ratio = if old_gap > 0.0 && new_gap < old_gap {
