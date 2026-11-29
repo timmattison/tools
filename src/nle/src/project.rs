@@ -63,7 +63,7 @@ impl From<EditProject> for ProjectFile {
                 in_point: clip.in_point,
                 out_point: clip.out_point,
                 timeline_offset: clip.timeline_offset,
-                transition: Transition::Cut,
+                transition: clip.transition,
             });
         }
         Self {
@@ -99,7 +99,7 @@ impl TryFrom<ProjectFile> for EditProject {
                 in_point: clip.in_point,
                 out_point: clip.out_point,
                 timeline_offset: clip.timeline_offset,
-                transition: Transition::Cut,
+                transition: clip.transition,
             });
         }
         Ok(Self {
