@@ -473,9 +473,9 @@ fn staged_trigger_file_alone_triggers_the_gate() {
 /// (unstaged). This proves the trigger, not the formatter, is what runs: if the
 /// gate fired anyway it would catch the file and fail.
 ///
-/// The staged file is `NOTES.md` and not `README.md`. `README.md` is one of the
-/// two tool indexes, and a third block names those directly, so a fixture
-/// staging one of them no longer skips everything. See
+/// The staged file is `NOTES.md` and not `README.md`. `README.md` is the tool
+/// index, and a third block names it directly, so a fixture staging it no
+/// longer skips everything. See
 /// [`staged_tool_index_alone_triggers_the_index_guard`].
 #[test]
 fn staged_unnamed_file_skips_every_gate() {
@@ -499,24 +499,36 @@ fn staged_unnamed_file_skips_every_gate() {
     );
 }
 
-/// Staging either tool index alone must run the tool-index guard.
+/// The README of a crate that the tool index links to. The guard refuses a link
+/// to a README that does not exist.
+const CRATE_README: &str = "src/aa/README.md";
+
+/// Each file that the tool-index guard reads as Markdown or needs to exist:
+/// the index itself, and the README of a crate.
+const INDEX_GUARD_FILES: [&str; 2] = ["README.md", CRATE_README];
+
+/// Staging the tool index alone, or the README of a crate alone, must run the
+/// tool-index guard.
 ///
 /// This is the one direction the guard cannot otherwise reach. Adding a crate
 /// touches a `Cargo.toml`, which fires the Rust gate and runs the whole suite;
-/// REMOVING a tool's entry from an index touches Markdown alone, and before the
-/// third block existed such a commit ran no gate at all.
+/// REMOVING a tool's entry from the index, or the README that the entry links
+/// to, touches Markdown alone, and before the third block existed such a commit
+/// ran no gate at all.
 ///
 /// The assertion reads the announcement rather than the exit status. A fixture
 /// repo holds no `repo-guards` package, so `cargo test -p repo-guards` fails
 /// there whatever the trigger did, and a status assertion would pass for that
 /// reason instead of for the trigger. Proven able to fail by mutation: against
-/// the hook as it stood before the third block, both index files produce no
+/// the hook as it stood before the third block, both files produce no
 /// announcement and this test fails.
 #[test]
 fn staged_tool_index_alone_triggers_the_index_guard() {
-    for index in ["README.md", "TLDR.md"] {
+    for index in INDEX_GUARD_FILES {
         let dir = unique_fixture_dir();
         write_fixture_package(&dir);
+        fs::create_dir_all(dir.join(index).parent().expect("the index has a parent"))
+            .expect("create the directory of the index");
         fs::write(dir.join(index), "# fixture\n").expect("write the index");
 
         // Only the index is staged; the misformatted main.rs stays unstaged, so
@@ -1241,31 +1253,60 @@ fn removed_ic_inline_file_runs_the_emit_rgba_tests() {
 /// The cargo call of the tool-index block.
 const INDEX_GUARD_CARGO_CALL: &str = "test -p repo-guards --test tool_index_coverage";
 
-/// A move of a tool index to a different path, a deletion of it, and a
-/// symbolic link in its place must each run the tool-index guard. Each one
-/// takes the index away from the root, which is the fault that the guard
-/// catches.
+/// Run the real hook in `dir` with a fake `cargo` and the planted `GIT_`
+/// variables, remove `dir`, and assert that the hook passed and ran the
+/// tool-index guard and nothing else. `case` names the staged change in each
+/// failure message.
+fn assert_index_guard_ran(dir: &Path, case: &str) {
+    let cargo = install_fake_cargo(dir);
+
+    let HookRun { passed, output } = run_hook_with_planted_git_variables(dir, &cargo);
+    let calls = read_recording(&cargo);
+    cleanup(dir);
+
+    assert!(
+        passed,
+        "the hook must pass with a fake cargo ({case}): {output}"
+    );
+    assert_eq!(
+        calls.arguments,
+        [INDEX_GUARD_CARGO_CALL],
+        "{case} must run the tool-index guard: {output}"
+    );
+}
+
+/// A move of the tool index or of the README of a crate to a different path, a
+/// deletion of it, and a symbolic link in its place must each run the
+/// tool-index guard. Each one takes the file away from the path that the guard
+/// reads, which is the fault that the guard catches. The move of the README of
+/// a crate keeps it in the crate, so only the old path can match the trigger.
 #[test]
 fn removed_tool_index_runs_the_index_guard() {
-    for removal in each_removal("docs/README.md") {
+    for (committed, destination) in [
+        ("README.md", "docs/README.md"),
+        (CRATE_README, "src/aa/GUIDE.md"),
+    ] {
+        for removal in each_removal(destination) {
+            let dir = unique_fixture_dir();
+            write_files(&dir, &[committed]);
+            commit_then_stage_removal(&dir, committed, removal);
+
+            assert_index_guard_ran(&dir, &format!("{removal:?} of {committed}"));
+        }
+    }
+}
+
+/// An edit of the tool index or of the README of a crate must run the
+/// tool-index guard. An edit of the index is the usual trigger. The guard reads
+/// only that the README of a crate exists, but the hook cannot tell an edit
+/// from a change that the guard reads, so it runs the guard for each change.
+#[test]
+fn edited_tool_index_runs_the_index_guard() {
+    for index in INDEX_GUARD_FILES {
         let dir = unique_fixture_dir();
-        fs::write(dir.join("README.md"), "# fixture\n").expect("write README.md");
-        commit_then_stage_removal(&dir, "README.md", removal);
-        let cargo = install_fake_cargo(&dir);
+        stage_in_place(&dir, index, InPlace::Edit);
 
-        let HookRun { passed, output } = run_hook_with_planted_git_variables(&dir, &cargo);
-        let calls = read_recording(&cargo);
-        cleanup(&dir);
-
-        assert!(
-            passed,
-            "the hook must pass with a fake cargo ({removal:?}): {output}"
-        );
-        assert_eq!(
-            calls.arguments,
-            [INDEX_GUARD_CARGO_CALL],
-            "{removal:?} of README.md must run the tool-index guard: {output}"
-        );
+        assert_index_guard_ran(&dir, &format!("an edit of {index}"));
     }
 }
 
