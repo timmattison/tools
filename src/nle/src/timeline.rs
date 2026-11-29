@@ -583,6 +583,10 @@ pub enum TimelineKey<'a> {
 /// end. A capital letter does the same as its small letter, so Caps Lock
 /// changes nothing.
 ///
+/// The keys of the selection are the keys of Remotion Studio: `i` sets the
+/// start of the selection at the playhead, `o` sets its end, and `x` removes
+/// it (see `Selection::with_start` and `Selection::with_end`).
+///
 /// A key with Cmd, Ctrl, or Alt does nothing, so the shortcuts of the system
 /// stay.
 #[must_use]
@@ -605,6 +609,9 @@ pub fn key_action(key: TimelineKey<'_>, command: bool) -> Option<KeyAction> {
         "l" | "L" => Some(KeyAction::ShuttleForward),
         "a" | "A" => Some(KeyAction::ToStart),
         "e" | "E" => Some(KeyAction::ToEnd),
+        "i" | "I" => Some(KeyAction::SelectFrom),
+        "o" | "O" => Some(KeyAction::SelectTo),
+        "x" | "X" => Some(KeyAction::ClearSelection),
         _ => None,
     }
 }
