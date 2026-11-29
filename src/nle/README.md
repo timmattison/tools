@@ -92,7 +92,8 @@ Drag an edge of the block of a clip to trim the clip:
 
 - Each block has a handle of 8 px at each edge. A block narrower than 24 px
   has no handles, and a press on it moves the clip. Zoom in to trim a short
-  clip.
+  clip. The largest zoom is 1000 px each second, thus a clip shorter than
+  24 ms has no handles at any zoom.
 - The trim starts after the pointer moves 4 px. A shorter press is a click,
   and it changes nothing.
 - The right edge changes where the clip ends in its recording. The left edge
