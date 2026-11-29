@@ -5,11 +5,11 @@
 //! the properties panel. The menu bar holds the Open Recording button, the
 //! Undo button and the Redo button of the `history` module, and the export bar
 //! of the `export` module. The properties panel holds the metadata of the
-//! recording, the speed panel, the fast-forward panel, the redaction panel, the
-//! color scheme panel, the keystroke HUD panel, the chapter panel, and the
-//! annotation panel. The open
-//! document lives in the state of `App`: the `Editor` of its project, and the
-//! metadata of the recording file that it came from.
+//! recording, the speed panel, the fast-forward panel, the idle panel, the
+//! redaction panel, the color scheme panel, the keystroke HUD panel, the
+//! chapter panel, and the annotation panel. The open document lives in the
+//! state of `App`: the `Editor` of its project, and the metadata of the
+//! recording file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open Recording
 //! or Export until its dialog and its work end, and it disables both buttons.
@@ -27,9 +27,10 @@ use crate::editor::{Edit, Editor};
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest};
 use crate::filters::fast_forward::{self, Acceleration, Mode};
+use crate::filters::idle_compression::{self, IdleCompression};
 use crate::filters::redaction::{self, Find, Preset, Redaction, Replacement};
 use crate::filters::time_dilation::{self, Speed};
-use crate::pipeline::FilterRegistry;
+use crate::pipeline::{FilterRegistry, Mark};
 use crate::timeline::View;
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
@@ -75,10 +76,10 @@ const OPEN_FAILED_PREFIX: &str = "Failed to open recording";
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
 /// The hint under the heading of the speed panel and the fast-forward panel.
-/// A new speed change or fast-forward goes to the end of the list of the
-/// project (`new_filter_index`), and the pipeline runs the list in order, so
-/// this rule holds for both panels.
-const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.";
+/// A new speed change, idle compression, or fast-forward goes to the end of the
+/// list of the project (`new_filter_index`), and the pipeline runs the list in
+/// order, so this rule holds for both panels.
+const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
 /// The hint of a panel whose region can be the whole timeline: the color
 /// scheme panel and the keystroke HUD panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
@@ -134,6 +135,44 @@ const FIRST_LINES_NOT_A_COUNT: &str = "the first lines are not a whole number of
 const LAST_LINES_NOT_A_COUNT: &str = "the last lines are not a whole number of 0 or more";
 /// The row text of a fast-forward that skips to the end of its region.
 const SKIP_TO_END_TEXT: &str = "skip to end";
+
+/// The heading of the idle panel.
+const IDLE_HEADING: &str = "Idle Time";
+/// The hint of the idle panel.
+const IDLE_HINT: &str = "Compresses each stretch of the whole timeline with no key and no change on the screen. A length of 0 removes it. Ignore the rows of a status bar that shows a clock.";
+/// The label of the field for the shortest idle stretch to compress.
+const THRESHOLD_LABEL: &str = "Idle after (s)";
+/// The label of the field for the length of a compressed stretch.
+const COMPRESS_TO_LABEL: &str = "Compress to (s)";
+/// The label of the field for the rows to ignore at the top of the screen.
+const IGNORE_TOP_LABEL: &str = "Ignore top rows";
+/// The label of the field for the rows to ignore at the bottom of the screen.
+const IGNORE_BOTTOM_LABEL: &str = "Ignore bottom rows";
+/// The text of the button that compresses the idle time.
+const APPLY_IDLE_LABEL: &str = "Compress Idle Time";
+/// The first value of the field for the shortest idle stretch.
+const DEFAULT_THRESHOLD: &str = "3";
+/// The first value of the field for the length of a compressed stretch.
+const DEFAULT_COMPRESS_TO: &str = "1";
+/// The first value of the two fields for the rows to ignore.
+const DEFAULT_IGNORED_ROWS: &str = "0";
+/// The start of the message for an idle compression that does not apply.
+const IDLE_FAILED_PREFIX: &str = "Failed to compress idle time";
+/// The reason for a threshold that is not a number.
+const THRESHOLD_NOT_A_NUMBER: &str = "the idle threshold is not a number";
+/// The reason for a compressed length that is not a number.
+const COMPRESS_TO_NOT_A_NUMBER: &str = "the compressed length is not a number";
+/// The reason for a count of top rows that is not a count.
+const TOP_ROWS_NOT_A_COUNT: &str = "the top rows are not a whole number from 0 to 65535";
+/// The reason for a count of bottom rows that is not a count.
+const BOTTOM_ROWS_NOT_A_COUNT: &str = "the bottom rows are not a whole number from 0 to 65535";
+
+/// The name of the strip of the marks, for a screen reader.
+const MARK_STRIP_LABEL: &str = "Marks on the edited recording";
+/// The count of the marks when there is one mark.
+const ONE_MARK: &str = "1 mark on the edited recording";
+/// The text after the count of the marks when there is more than one mark.
+const MARKS_SUFFIX: &str = "marks on the edited recording";
 
 /// The heading of the redaction panel.
 const REDACTION_HEADING: &str = "Redaction";
@@ -492,12 +531,13 @@ fn MenuBar(
 }
 
 /// The timeline of the open recording: its heading and summary, the playhead
-/// control, and the view of the tracks. `view` holds the zoom and the scroll
-/// of the view.
+/// control, the view of the tracks, and the strip of the marks of the
+/// filters. `view` holds the zoom and the scroll of the view.
 ///
-/// The playhead control is a plain range input in the time of the render,
-/// after the filters. The view of the tracks shows project time, before the
-/// filters. A playhead on the view waits for a map between the two times.
+/// The playhead control and the strip of the marks are in the time of the
+/// render, after the filters. The view of the tracks shows project time,
+/// before the filters. A playhead on the view waits for a map between the two
+/// times.
 #[component]
 fn Timeline(
     loaded: ReadSignal<Option<Document>>,
@@ -529,6 +569,7 @@ fn Timeline(
                     },
                 }
                 TimelineView { loaded, view }
+                {mark_strip(open)}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
@@ -554,11 +595,66 @@ fn summary(open: &Document) -> String {
     )
 }
 
+/// The strip of the marks of the render of the document: a bar for the edited
+/// recording, with a mark at the place of each mark of the filters, and the
+/// count of the marks. The text of a mark shows when the pointer is on it.
+/// There is no strip when the render has no mark or fails. The properties
+/// panel shows the error of a render that fails.
+fn mark_strip(open: &Document) -> Element {
+    let (Ok(duration), Ok(marks)) = (
+        open.editor.rendered_duration(),
+        open.editor.rendered_marks(),
+    ) else {
+        return rsx! {};
+    };
+    if marks.is_empty() {
+        return rsx! {};
+    }
+    let count = match marks.len() {
+        1 => ONE_MARK.to_owned(),
+        count => format!("{count} {MARKS_SUFFIX}"),
+    };
+    let rows: Vec<(String, String)> = marks
+        .iter()
+        .map(|mark| (mark_place(mark, duration), mark_text(mark)))
+        .collect();
+    rsx! {
+        div { class: "mark-strip", aria_label: MARK_STRIP_LABEL,
+            for (index, (place, text)) in rows.into_iter().enumerate() {
+                span {
+                    key: "{index}",
+                    class: "timeline-mark",
+                    style: "{place}",
+                    title: "{text}",
+                    aria_label: "{text}",
+                }
+            }
+        }
+        p { class: "mark-count", "{count}" }
+    }
+}
+
+/// The style that puts `mark` on a strip for a recording of `duration`
+/// seconds: its time as a percentage of the duration, from 0 to 100.
+fn mark_place(mark: &Mark, duration: f64) -> String {
+    let percent = if duration > 0.0 {
+        (mark.time / duration * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    format!("left: {percent:.2}%")
+}
+
+/// The text of `mark`: its label and its time.
+fn mark_text(mark: &Mark) -> String {
+    format!("{} at {}", mark.label, format_duration(mark.time))
+}
+
 /// The metadata of the open recording, the speed panel, the fast-forward panel,
-/// the duration after all edits, the redaction panel, the color scheme panel,
-/// the keystroke HUD panel, the chapter panel, and the annotation panel.
-/// `on_result` gets the outcome of each edit: `Ok`, or the message of the
-/// banner.
+/// the idle panel, the duration after all edits, the redaction panel, the color
+/// scheme panel, the keystroke HUD panel, the chapter panel, and the annotation
+/// panel. `on_result` gets the outcome of each edit: `Ok`, or the message of
+/// the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
@@ -577,6 +673,7 @@ fn PropertiesPanel(
                 {metadata_rows(&metadata)}
                 SpeedPanel { loaded, on_result }
                 FastForwardPanel { loaded, on_result }
+                IdlePanel { loaded, on_result }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
                     span { class: "metadata-value", "{edited}" }
@@ -755,6 +852,86 @@ fn FastForwardPanel(
     }
 }
 
+/// The idle panel: four fields for the settings of an idle compression of the
+/// whole timeline, the button that applies them, and the idle compressions of
+/// the project. The filter replays on the size of the screen after the
+/// filters before it.
+/// `on_result` gets the outcome of each Compress Idle Time and each Remove.
+#[component]
+fn IdlePanel(
+    loaded: Signal<Option<Document>>,
+    on_result: EventHandler<Result<(), String>>,
+) -> Element {
+    let mut threshold = use_signal(|| DEFAULT_THRESHOLD.to_owned());
+    let mut compress_to = use_signal(|| DEFAULT_COMPRESS_TO.to_owned());
+    let mut top = use_signal(|| DEFAULT_IGNORED_ROWS.to_owned());
+    let mut bottom = use_signal(|| DEFAULT_IGNORED_ROWS.to_owned());
+    let rows = idle_rows(&loaded.read());
+    rsx! {
+        div { class: "edit-panel",
+            h3 { {IDLE_HEADING} }
+            p { class: "edit-hint", {IDLE_HINT} }
+            label { class: "edit-field",
+                {THRESHOLD_LABEL}
+                input {
+                    r#type: "number",
+                    step: "any",
+                    min: "0",
+                    value: "{threshold}",
+                    oninput: move |event| threshold.set(event.value()),
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+            label { class: "edit-field",
+                {COMPRESS_TO_LABEL}
+                input {
+                    r#type: "number",
+                    step: "any",
+                    min: "0",
+                    value: "{compress_to}",
+                    oninput: move |event| compress_to.set(event.value()),
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+            label { class: "edit-field",
+                {IGNORE_TOP_LABEL}
+                input {
+                    r#type: "number",
+                    step: "1",
+                    min: "0",
+                    value: "{top}",
+                    oninput: move |event| top.set(event.value()),
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+            label { class: "edit-field",
+                {IGNORE_BOTTOM_LABEL}
+                input {
+                    r#type: "number",
+                    step: "1",
+                    min: "0",
+                    value: "{bottom}",
+                    oninput: move |event| bottom.set(event.value()),
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+            button {
+                onclick: move |_| {
+                    let change = idle_change([
+                        &threshold.read(),
+                        &compress_to.read(),
+                        &top.read(),
+                        &bottom.read(),
+                    ]);
+                    add_filter(loaded, on_result, IDLE_FAILED_PREFIX, change);
+                },
+                {APPLY_IDLE_LABEL}
+            }
+            {filter_rows(loaded, on_result, IDLE_FAILED_PREFIX, rows)}
+        }
+    }
+}
+
 /// The redaction panel: the fields for what to find and what to put in its
 /// place, and the button that applies them. `on_result` gets the outcome of
 /// each Apply Redaction and each Remove.
@@ -868,6 +1045,15 @@ fn report(on_result: EventHandler<Result<(), String>>, prefix: &str, outcome: Re
     on_result.call(outcome.map_err(|reason| format!("{prefix}: {reason}")));
 }
 
+/// The text of the region of a filter in its row.
+fn region_text(region: &FilterRegion) -> String {
+    match region {
+        FilterRegion::All => WHOLE_TIMELINE.to_owned(),
+        // The seconds as the fields take them, so no two regions share a row text.
+        FilterRegion::Range { start, end } => format!("{} s to {} s", start.get(), end.get()),
+    }
+}
+
 /// Adds the filter of `change` to the filter list of the open document, at
 /// the index of `new_filter_index`, and sends the outcome to `on_result` with
 /// `prefix`. A `change` that is an error adds nothing, and its text goes to
@@ -947,14 +1133,56 @@ fn speed_rows(document: &Option<Document>) -> Vec<(usize, String)> {
         .collect()
 }
 
-/// The text of a region in a row of a panel: the whole timeline, or the start
-/// and the end in seconds as the fields take them. Thus no two regions share a
-/// row text.
-fn region_text(region: &FilterRegion) -> String {
-    match region {
-        FilterRegion::All => WHOLE_TIMELINE.to_owned(),
-        FilterRegion::Range { start, end } => format!("{} s to {} s", start.get(), end.get()),
-    }
+/// One row for each idle compression of the project: the index of the filter
+/// in the project, and the text of its row. Filters of other kinds have no
+/// row, but they keep their place in the index.
+fn idle_rows(document: &Option<Document>) -> Vec<(usize, String)> {
+    let Some(open) = document else {
+        return Vec::new();
+    };
+    open.editor
+        .project()
+        .filters
+        .iter()
+        .enumerate()
+        .filter_map(|(index, filter)| {
+            let settings = idle_compression::settings_of(filter)?;
+            let mut text = format!(
+                "{}, idle of {} s or more to {} s",
+                region_text(&filter.region),
+                settings.threshold(),
+                settings.compress_to()
+            );
+            let (top, bottom) = (settings.ignore_top_rows(), settings.ignore_bottom_rows());
+            if top > 0 || bottom > 0 {
+                text.push_str(&format!(", ignores {top} top and {bottom} bottom rows"));
+            }
+            Some((index, text))
+        })
+        .collect()
+}
+
+/// Reads the four fields of the idle panel: the threshold and the compressed
+/// length in seconds, and the rows to ignore at the top and at the bottom.
+/// The answer is the idle compression of the whole timeline to add, or the
+/// reason why the fields do not make one. The render of the project refuses
+/// more rows to ignore than the screen has after the filters before it.
+fn idle_change(fields: [&str; 4]) -> Result<AppliedFilter, String> {
+    let [threshold, compress_to, top, bottom] = fields;
+    let threshold: f64 = threshold
+        .trim()
+        .parse()
+        .map_err(|_| THRESHOLD_NOT_A_NUMBER)?;
+    let compress_to: f64 = compress_to
+        .trim()
+        .parse()
+        .map_err(|_| COMPRESS_TO_NOT_A_NUMBER)?;
+    let top: u16 = top.trim().parse().map_err(|_| TOP_ROWS_NOT_A_COUNT)?;
+    let bottom: u16 = bottom.trim().parse().map_err(|_| BOTTOM_ROWS_NOT_A_COUNT)?;
+    let settings = IdleCompression::new(threshold, compress_to)
+        .map_err(|error| error.to_string())?
+        .ignoring_rows(top, bottom);
+    Ok(idle_compression::applied(FilterRegion::All, settings))
 }
 
 /// Reads the start and the end fields of a panel as a range of the timeline in

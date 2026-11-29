@@ -231,7 +231,7 @@ fn the_preview_renders_the_hud_in_the_theme_of_its_menu() {
     let Some(Ok(preview::Rendered(recording))) = state else {
         panic!("the render must succeed");
     };
-    assert_eq!(*recording, expected);
+    assert_eq!(recording, expected);
 }
 
 #[test]
@@ -441,7 +441,7 @@ impl Fakes {
                 Box::pin(answer.resolve())
             },
             move |editor, request, sender| {
-                let render = editor.render().expect("a render");
+                let render = Recording::clone(&editor.render().expect("a render"));
                 let mut script = export_script.lock().expect("the script lock");
                 script.exports.push(ExportCall { request, render });
                 let fake = script
@@ -473,16 +473,18 @@ fn text_between(page: &str, start: &str, end: &str) -> String {
 const SPEED_INPUTS: usize = 0;
 /// The place of the first field of the fast-forward panel.
 const FAST_FORWARD_INPUTS: usize = 3;
+/// The place of the first field of the idle panel.
+const IDLE_INPUTS: usize = 8;
 /// The place of the first field of the redaction panel.
-const REDACTION_INPUTS: usize = 8;
+const REDACTION_INPUTS: usize = 12;
 /// The place of the first field of the color scheme panel.
-const COLOR_SCHEME_INPUTS: usize = 13;
+const COLOR_SCHEME_INPUTS: usize = 17;
 /// The place of the first field of the keystroke HUD panel.
-const HUD_INPUTS: usize = 15;
+const HUD_INPUTS: usize = 19;
 /// The place of the first field of the chapter panel.
-const CHAPTER_INPUTS: usize = 25;
+const CHAPTER_INPUTS: usize = 29;
 /// The place of the first field of the annotation panel.
-const ANNOTATION_INPUTS: usize = 28;
+const ANNOTATION_INPUTS: usize = 32;
 
 /// A window of the app that a test drives: it renders, it clicks, and it
 /// reads the page as text.
@@ -503,6 +505,8 @@ struct Window {
     apply: Option<ElementId>,
     /// The Skip to End, Accelerate, and Summarize buttons, when a test noted them.
     fast_forward_buttons: Option<[ElementId; 3]>,
+    /// The Compress Idle Time button, when a test noted it.
+    compress: Option<ElementId>,
     /// The Apply Redaction button, when a test noted it.
     redact: Option<ElementId>,
     /// The Apply Color Scheme button, when a test noted it.
@@ -535,6 +539,7 @@ impl Window {
             newest_listeners: BTreeMap::new(),
             apply: None,
             fast_forward_buttons: None,
+            compress: None,
             redact: None,
             apply_color: None,
             add_hud: None,
@@ -756,17 +761,18 @@ impl Window {
 
     /// The input listeners that the open render of one recording created, in
     /// creation order: the Start, End, and Speed fields of the speed panel,
-    /// then the five fields of the fast-forward panel, then the Find, Pattern,
-    /// Replace with, Replacement text, and Events fields of the redaction
-    /// panel, then the Start and End fields of the color scheme panel, then the
-    /// ten fields of the keystroke HUD panel, then the time, the label, and the
-    /// search fields of the chapter panel, then the Start, Duration, Text,
-    /// Position, Background, Text color, Font scale, Corner radius, and
-    /// Transition fields of the annotation panel, and its Fade time, Row, and
-    /// Column fields, then the playhead control of the timeline. The properties
-    /// panel mounts before the timeline, so the playhead is the last one. An
-    /// export bar that shows no video settings has no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 41] {
+    /// then the five fields of the fast-forward panel, then the four fields of
+    /// the idle panel, then the Find, Pattern, Replace with, Replacement text,
+    /// and Events fields of the redaction panel, then the Start and End fields
+    /// of the color scheme panel, then the ten fields of the keystroke HUD
+    /// panel, then the time, the label, and the search fields of the chapter
+    /// panel, then the Start, Duration, Text, Position, Background, Text color,
+    /// Font scale, Corner radius, and Transition fields of the annotation
+    /// panel, and its Fade time, Row, and Column fields, then the playhead
+    /// control of the timeline. The properties panel mounts before the
+    /// timeline, so the playhead is the last one. An export bar that shows no
+    /// video settings has no `input` listener.
+    fn open_inputs(&self) -> [ElementId; 45] {
         self.listeners
             .get("input")
             .cloned()
@@ -795,13 +801,20 @@ impl Window {
         self.open_inputs_at(FAST_FORWARD_INPUTS)
     }
 
+    /// The four fields of the idle panel, in the order of the page. They come
+    /// after the five fields of the fast-forward panel.
+    fn idle_fields(&self) -> [ElementId; 4] {
+        self.open_inputs_at(IDLE_INPUTS)
+    }
+
     /// The Find, Pattern, Replace with, Replacement text, and Events fields,
-    /// in this order.
+    /// in this order. They come after the four fields of the idle panel.
     fn redaction_fields(&self) -> [ElementId; 5] {
         self.open_inputs_at(REDACTION_INPUTS)
     }
 
-    /// The Start and End fields of the color scheme panel, in this order.
+    /// The Start and End fields of the color scheme panel, in this order. They
+    /// come after the five fields of the redaction panel.
     fn color_fields(&self) -> [ElementId; 2] {
         self.open_inputs_at(COLOR_SCHEME_INPUTS)
     }
@@ -851,19 +864,36 @@ impl Window {
         playhead
     }
 
+    /// The Compress Idle Time button. `open_recording` noted it.
+    fn compress_button(&self) -> ElementId {
+        self.compress.expect("a window with an idle panel")
+    }
+
+    /// Fills the four fields of the idle panel and clicks Compress Idle Time.
+    fn compress_idle(&mut self, threshold: &str, compress_to: &str, top: &str, bottom: &str) {
+        let fields = self.idle_fields();
+        for (field, text) in fields
+            .into_iter()
+            .zip([threshold, compress_to, top, bottom])
+        {
+            self.type_into(field, text);
+        }
+        self.click(self.compress_button());
+    }
+
     /// The click listeners that the render of a load creates beside the Export
     /// button of the export bar, in creation order: Apply Speed of the speed
     /// panel, Skip to End, Accelerate, and Summarize of the fast-forward panel,
-    /// Apply Redaction of the redaction panel, Apply Color Scheme of the color
-    /// scheme panel, Add Keystroke HUD of the keystroke HUD panel, Add Chapter
-    /// of the chapter panel, Add Annotation and the
-    /// two presets of the annotation panel, the Zoom out, Zoom in, and Fit
-    /// buttons of the timeline, then Play and Stop of the preview toolbar. The
-    /// properties panel mounts before the timeline, and the timeline before the
-    /// preview toolbar, as for the input listeners. A recording with chapters
-    /// adds the buttons of its rows, thus this list is for a recording with no
-    /// chapter.
-    fn load_buttons(&self) -> [ElementId; 16] {
+    /// Compress Idle Time of the idle panel, Apply Redaction of the redaction
+    /// panel, Apply Color Scheme of the color scheme panel, Add Keystroke HUD of
+    /// the keystroke HUD panel, Add Chapter of the chapter panel, Add
+    /// Annotation and the two presets of the annotation panel, the Zoom out,
+    /// Zoom in, and Fit buttons of the timeline, then Play and Stop of the
+    /// preview toolbar. The properties panel mounts before the timeline, and
+    /// the timeline before the preview toolbar, as for the input listeners. A
+    /// recording with chapters adds the buttons of its rows, thus this list is
+    /// for a recording with no chapter.
+    fn load_buttons(&self) -> [ElementId; 17] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -900,15 +930,34 @@ impl Window {
         self.click(self.redact_button());
     }
 
-    /// Notes the Apply Speed, Skip to End, Accelerate, Summarize, Apply
-    /// Redaction, Apply Color Scheme, Add Keystroke HUD, Zoom in, Play, and
-    /// Stop buttons of the render of an open recording. `Window::load_buttons`
-    /// gives their order, thus the recording must hold no chapter.
+    /// Notes the Apply Speed, Skip to End, Accelerate, Summarize, Compress
+    /// Idle Time, Apply Redaction, Apply Color Scheme, Add Keystroke HUD, Zoom
+    /// in, Play, and Stop buttons of the render of an open recording.
+    /// `Window::load_buttons` gives their order, thus the recording must hold
+    /// no chapter. The speed panel, the fast-forward panel, the idle panel, and
+    /// the redaction panel come in the order of the page.
     fn note_open_buttons(&mut self) {
-        let [apply, skip, accelerate, summarize, redact, apply_color, add_hud, _, _, _, _, _, zoom_in, _, play, stop] =
+        let page = self.html();
+        let labels = [
+            APPLY_SPEED_LABEL,
+            SKIP_TO_END_LABEL,
+            APPLY_IDLE_LABEL,
+            APPLY_REDACTION_LABEL,
+        ]
+        .map(|label| page.find(label));
+        assert!(
+            matches!(
+                labels,
+                [Some(speed), Some(skip), Some(idle), Some(redact)]
+                    if speed < skip && skip < idle && idle < redact
+            ),
+            "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
+        );
+        let [apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
+        self.compress = Some(compress);
         self.redact = Some(redact);
         self.apply_color = Some(apply_color);
         self.add_hud = Some(add_hud);
@@ -946,7 +995,7 @@ impl Window {
 
     /// The Add Chapter button of the render of a recording with no chapter.
     fn add_chapter_button(&self) -> ElementId {
-        let [_, _, _, _, _, _, _, add, ..] = self.load_buttons();
+        let [_, _, _, _, _, _, _, _, add, ..] = self.load_buttons();
         add
     }
 
@@ -1912,7 +1961,7 @@ async fn the_speed_panel_shows_its_fields_and_the_edited_duration() {
     let page = window.html();
     for text in [
         "Speed",
-        "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.",
+        "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.",
         "Start (s)",
         "End (s)",
         "Apply Speed",
@@ -2176,6 +2225,151 @@ fn an_edit_after_a_speed_change_shows_the_duration_after_it() {
     );
 }
 
+// The idle panel and the marks of the timeline.
+
+/// The start tag of the strip of the marks. The style sheet of the page names
+/// the class too, so a test looks for the attribute.
+const MARK_STRIP: &str = "class=\"mark-strip\"";
+
+/// The row text of an idle compression of the whole timeline.
+fn idle_row(text: &str) -> String {
+    format!("<span>the whole timeline, {text}</span>")
+}
+
+#[tokio::test]
+async fn the_idle_panel_shows_its_fields_with_their_defaults() {
+    let window = open_recording().await;
+    let page = window.html();
+    for text in [
+        "Idle Time",
+        "Compresses each stretch of the whole timeline with no key and no change on the screen.",
+        "Idle after (s)",
+        "Compress to (s)",
+        "Ignore top rows",
+        "Ignore bottom rows",
+        "Compress Idle Time",
+    ] {
+        assert!(page.contains(text), "{text} missing in {page}");
+    }
+    // The fields of the idle panel end at its button. The redaction panel
+    // after it has values of its own.
+    let idle = text_between(&page, "Idle after (s)", APPLY_IDLE_LABEL);
+    let values: Vec<&str> = idle
+        .split("value=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(values, vec!["3", "1", "0", "0"], "{page}");
+    assert!(!page.contains(MARK_STRIP), "{page}");
+}
+
+#[tokio::test]
+async fn compressing_idle_time_adds_a_row_shortens_the_recording_and_marks_the_timeline() {
+    let mut window = open_recording().await;
+
+    window.compress_idle("3", "1", "0", "0");
+
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+    assert!(
+        page.contains(&idle_row("idle of 3 s or more to 1 s")),
+        "{page}"
+    );
+    // The 42 events end at 4.1 s, and the idle time to 65.3 s becomes 1 s.
+    assert!(page.contains(&edited_row("0m 5.1s")), "{page}");
+    assert!(page.contains("1 mark on the edited recording"), "{page}");
+    let mark = "title=\"Idle time: 1m 1.2s compressed to 0m 1.0s at 0m 4.1s\"";
+    assert!(page.contains(mark), "{mark} missing in {page}");
+    // 4.1 s of 5.1 s.
+    assert!(page.contains("left: 80.39%"), "{page}");
+}
+
+#[tokio::test]
+async fn removing_an_idle_row_restores_the_duration_and_removes_the_marks() {
+    let mut window = open_recording().await;
+    window.compress_idle("3", "1", "0", "0");
+    assert!(window.html().contains(MARK_STRIP), "{}", window.html());
+
+    window.click(window.remove_button());
+
+    let page = window.html();
+    assert!(!page.contains("idle of 3 s"), "{page}");
+    assert!(!page.contains(MARK_STRIP), "{page}");
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+}
+
+#[tokio::test]
+async fn an_idle_row_shows_the_ignored_rows() {
+    let mut window = open_recording().await;
+
+    window.compress_idle("2.5", "0", "1", "2");
+
+    let page = window.html();
+    let row = idle_row("idle of 2.5 s or more to 0 s, ignores 1 top and 2 bottom rows");
+    assert!(page.contains(&row), "{row} missing in {page}");
+    // Each event of the fixture writes on the top row, which is ignored, so
+    // the whole recording is one idle period.
+    let mark = "title=\"Idle time: 1m 5.3s removed at 0m 0.0s\"";
+    assert!(page.contains(mark), "{mark} missing in {page}");
+    assert!(page.contains(&edited_row("0m 0.0s")), "{page}");
+    assert!(page.contains("left: 0.00%"), "{page}");
+}
+
+#[tokio::test]
+async fn a_bad_idle_change_shows_the_reason_and_adds_no_row() {
+    let cases = [
+        (("abc", "1", "0", "0"), "the idle threshold is not a number"),
+        (("3", "", "0", "0"), "the compressed length is not a number"),
+        (
+            ("3", "1", "1.5", "0"),
+            "the top rows are not a whole number from 0 to 65535",
+        ),
+        (
+            ("3", "1", "0", "-1"),
+            "the bottom rows are not a whole number from 0 to 65535",
+        ),
+        (
+            ("0", "0", "0", "0"),
+            "Invalid idle compression: the threshold 0 s must be finite and above zero",
+        ),
+        (
+            ("3", "5", "0", "0"),
+            "Invalid idle compression: the compressed length 5 s",
+        ),
+        // No filter before the idle filter changes the screen, so the screen
+        // has the 40 rows of the recording, and the render refuses the rows
+        // to ignore.
+        (
+            ("3", "1", "30", "20"),
+            "Render failed: filter &#34;idle-compression&#34; failed: the 30 top and 20 bottom rows to ignore are more than the 40 rows of the screen",
+        ),
+    ];
+    for ((threshold, compress_to, top, bottom), reason) in cases {
+        let mut window = open_recording().await;
+        window.compress_idle(threshold, compress_to, top, bottom);
+        let page = window.html();
+        let banner = format!("Failed to compress idle time: {reason}");
+        assert!(page.contains(&banner), "{banner} missing in {page}");
+        assert!(!page.contains("idle of "), "{page}");
+        assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn a_speed_change_after_an_idle_compression_moves_the_mark() {
+    let mut window = open_recording().await;
+    window.compress_idle("3", "1", "0", "0");
+
+    // The region from 0 s to 4 s plays twice as fast, so the edited recording
+    // is 3.1 s, and the mark moves from 4.1 s to 2.1 s.
+    window.apply_speed("0", "4", "2");
+
+    let page = window.html();
+    assert!(page.contains(&edited_row("0m 3.1s")), "{page}");
+    assert!(page.contains("at 0m 2.1s\""), "{page}");
+    assert!(page.contains("left: 67.74%"), "{page}");
+}
+
 // The pure parts of the fast-forward panel.
 
 /// The text of the fields of a fresh fast-forward panel, with a region.
@@ -2359,14 +2553,14 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
     ] {
         assert!(page.contains(text), "{text} missing in {page}");
     }
-    // The First lines and Last lines fields of the fast-forward panel, and the
-    // Duration field of the annotation panel.
-    assert_eq!(page.matches("value=\"3\"").count(), 3, "{page}");
+    // The two line counts of the fast-forward panel, the idle threshold of the
+    // idle panel, and the Duration field of the annotation panel.
+    assert_eq!(page.matches("value=\"3\"").count(), 4, "{page}");
     // The speed panel, the fast-forward panel, the color scheme panel, and the
     // keystroke HUD panel.
     assert_eq!(page.matches("Start (s)").count(), 4, "{page}");
     assert_eq!(page.matches("End (s)").count(), 4, "{page}");
-    let hint = "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.";
+    let hint = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
     assert_eq!(page.matches("Edited duration").count(), 1, "{page}");
     assert_eq!(window.fast_forward_fields().len(), 5);
@@ -2374,13 +2568,17 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
 }
 
 #[tokio::test]
-async fn the_edited_duration_follows_both_panels() {
+async fn the_edited_duration_follows_the_panels_that_change_times() {
     let page = open_recording().await.html();
     let edited = page.find("Edited duration").expect("the row");
-    assert!(
-        edited > page.find("Fast-Forward").expect("the panel"),
-        "{page}"
-    );
+    // The speed panel comes before the fast-forward panel, which
+    // `note_open_buttons` holds.
+    for heading in [FAST_FORWARD_HEADING, IDLE_HEADING] {
+        assert!(
+            edited > page.find(heading).expect("the panel"),
+            "{heading} comes after the edited duration in {page}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4221,14 +4419,16 @@ const REDO_KEYS: Press = Press {
 impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
-    /// Pattern and Replacement text fields of the redaction panel, the Start
-    /// and End fields of the color scheme panel, the Start, End, Duration, and
-    /// Fade fields of the keystroke HUD panel, and the text fields and the text
-    /// area of the annotation panel. The two text fields of the export bar
-    /// show only for a video kind, thus `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 24] {
+    /// four fields of the idle panel, the Pattern and Replacement text fields
+    /// of the redaction panel, the Start and End fields of the color scheme
+    /// panel, the Start, End, Duration, and Fade fields of the keystroke HUD
+    /// panel, and the text fields and the text area of the annotation panel.
+    /// The two text fields of the export bar show only for a video kind, thus
+    /// `video_fields` gives them.
+    fn text_fields(&self) -> [ElementId; 28] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
+        let [threshold, compress_to, top, bottom] = self.idle_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
         let [hud_start, hud_end, _, hud_duration, hud_fade, ..] = self.hud_fields();
@@ -4243,6 +4443,10 @@ impl Window {
             ff_speed,
             first,
             last,
+            threshold,
+            compress_to,
+            top,
+            bottom,
             pattern,
             replacement,
             color_start,
