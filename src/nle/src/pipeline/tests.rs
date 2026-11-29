@@ -2124,6 +2124,50 @@ fn a_span_filter_that_drops_an_event_scales_a_chapter_by_the_length_of_its_regio
     assert_close(&chapter_times(&rendered), &[13.0]);
 }
 
+#[test]
+fn a_span_filter_moves_a_chapter_through_the_knots_that_it_answers() {
+    // The filter inserts a pause of 2 s at 3 s into its region, as pause
+    // insertion does, and answers the knots of the pause. The range 2..8
+    // holds the events 4 and 6, and the event 6 moves to 8. The chapter 4.5
+    // is before the pause, thus it keeps its time, and not its fraction of
+    // the gap from 4 to 8. The chapter 5 is at the pause, thus it plays
+    // after the pause. The chapter 6 is on the event 6.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("pause"), |span, _, _| {
+        let (at, pause) = (3.0, 2.0);
+        Ok(Span {
+            knots: vec![Knot::new(at, at), Knot::new(at, at + pause)],
+            events: span
+                .events
+                .into_iter()
+                .map(|e| Event {
+                    time: if e.time >= at { e.time + pause } else { e.time },
+                    ..e
+                })
+                .collect(),
+            length: span.length + pause,
+            marks: span.marks,
+        })
+    });
+    let project = chapter_project(
+        &[1.0, 4.0, 6.0, 10.0],
+        12.0,
+        vec![
+            marker(1, 4.5, "before the pause"),
+            marker(2, 5.0, "at the pause"),
+            marker(3, 6.0, "on the event"),
+        ],
+        vec![range("pause", 2.0, 8.0)],
+    );
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+
+    assert_close(&chapter_times(&rendered.recording), &[4.5, 7.0, 8.0]);
+    rendered
+        .time_map
+        .assert_to_rendered(&[(4.5, 4.5), (5.0, 7.0), (6.0, 8.0)]);
+}
+
 // Tests of the screen form.
 
 /// What a screen spy saw: the region view, the size, and the events before the

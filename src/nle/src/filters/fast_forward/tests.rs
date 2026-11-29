@@ -1681,6 +1681,45 @@ fn the_time_map_of_a_summary_maps_the_dropped_time_to_the_marker() {
 }
 
 #[test]
+fn a_chapter_in_a_summary_gets_the_rendered_time_of_the_time_map() {
+    // The lines `l3` to `l8`, from 13 s to 18 s, go away, as in the test of
+    // the time map above. A chapter before them keeps its time. A chapter
+    // inside them goes to the marker at 13 s. A chapter after them moves
+    // linearly to the end of the region, which moves 5 s earlier, and a
+    // chapter after the region moves 5 s earlier. Thus the exported chapters
+    // agree with the time map and with the marks.
+    let items = ten_lines_then_late();
+    let mut project = project_of(&borrowed(&items), 40.0);
+    let project_times = [12.0, 15.0, 18.5, 25.0, 35.0];
+    project.chapters = project_times
+        .iter()
+        .zip(1_u64..)
+        .map(|(&time, id)| crate::types::ChapterMarker {
+            id: crate::types::ChapterId(id),
+            time: Seconds::new(time).unwrap(),
+            label: format!("c{id}"),
+        })
+        .collect();
+    project.filters.push(summary(10.0, 30.0, 2, 2));
+
+    let rendered = filters::registry().render_with_marks(&project).unwrap();
+
+    let got: Vec<f64> = rendered
+        .recording
+        .chapters
+        .iter()
+        .map(|chapter| chapter.time)
+        .collect();
+    let expected = [12.0, 13.0, 13.5, 20.0, 30.0];
+    assert_eq!(got.len(), expected.len(), "{got:?} vs {expected:?}");
+    for (time, want) in got.iter().zip(expected) {
+        assert!((time - want).abs() <= 1e-9, "{got:?} vs {expected:?}");
+    }
+    let pairs: Vec<(f64, f64)> = project_times.into_iter().zip(got).collect();
+    rendered.time_map.assert_to_rendered(&pairs);
+}
+
+#[test]
 fn the_time_map_of_a_summary_that_drops_nothing_has_no_knot() {
     let rendered = rendered_lines(summary(10.0, 30.0, 6, 6));
 
