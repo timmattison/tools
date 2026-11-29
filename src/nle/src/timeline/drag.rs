@@ -3,10 +3,16 @@
 //! the targets near them, and the edit of the drop. The functions are pure,
 //! so a test needs no webview.
 //!
-//! During a drag, the view changes only the style of the clip:
-//! `ClipDrag::offset` gives the move of its block. The drop gives one
-//! `Edit::MoveClip` to the engine (`ClipDrag::drop_edit`), so one undo puts
-//! the clip back. The rules come from
+//! A press is on a part of the block of the clip (`Grip`). A drag of the body
+//! moves the clip, and a drag of the handle at an edge trims that edge. Both
+//! use the same threshold and the same snap targets.
+//!
+//! During a move, the view changes only the style of the clip:
+//! `ClipDrag::offset` gives the move of its block. During a trim,
+//! `ClipDrag::trimmed_block` gives the block. The drop gives one edit to the
+//! engine (`ClipDrag::drop_edit`): `Edit::MoveClip` for a move,
+//! `Edit::TrimClip` for the end, and `Edit::TrimClipStart` for the start. Thus
+//! one undo puts the clip back. The rules come from
 //! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
 //! distance of Remotion Studio, and the snap targets that a clip needs to join
 //! the end of another clip.
@@ -131,9 +137,11 @@ enum Change {
 }
 
 impl ClipDrag {
-    /// The press of the pointer at `pointer` on the clip `clip` of `project`,
-    /// in the window of `frame`. The answer is `None` when no track of the
-    /// project holds the clip.
+    /// The press of the pointer at `pointer` on the part `grip` of the block of
+    /// the clip `clip` of `project`, in the window of `frame`. The clip keeps
+    /// the time of the press under the pointer: its start for the body and the
+    /// start handle, and its end for the end handle. The answer is `None` when
+    /// no track of the project holds the clip.
     #[must_use]
     pub fn press(
         project: &EditProject,
@@ -192,11 +200,17 @@ impl ClipDrag {
     /// The block of the clip during a trim, at `pixels_per_second`, or `None`
     /// for a press on the body and while the press is a click.
     #[must_use]
-    pub fn trimmed_block(&self, _pixels_per_second: f64) -> Option<TrimmedBlock> {
-        None
+    pub fn trimmed_block(&self, pixels_per_second: f64) -> Option<TrimmedBlock> {
+        let trim = self.trim()?;
+        Some(TrimmedBlock {
+            left: trim.start * pixels_per_second,
+            width: (trim.out_point - trim.in_point) * pixels_per_second,
+            shift: (self.origin.start - trim.start) * pixels_per_second,
+        })
     }
 
-    /// Where the drag puts the clip, or `None` while the press is a click.
+    /// Where the drag puts the clip, or `None` while the press is a click, and
+    /// for a trim.
     #[must_use]
     pub fn placement(&self) -> Option<Placement> {
         match self.change? {
@@ -217,6 +231,14 @@ impl ClipDrag {
     /// A vertical move of half a track or more moves the clip to the next
     /// track, and the first and the last track hold it. A place that is not
     /// finite changes nothing.
+    ///
+    /// A press on a handle trims an edge instead. The edge keeps the time of
+    /// the press under the pointer, and it snaps to the same targets as a
+    /// moved edge, or else to a whole millisecond. A vertical move changes
+    /// nothing. The trim stops at the source: the out point at its duration,
+    /// and the in point at zero. A trim of the start stops at time zero of the
+    /// timeline too. It leaves the clip at least `MIN_TRIM_WIDTH` pixels long,
+    /// or its own width when that is shorter.
     #[must_use]
     pub fn follow(
         self,
@@ -304,7 +326,7 @@ impl ClipDrag {
 
     /// The move of the block of the clip from its place, in pixels at
     /// `pixels_per_second`: to the right, then down. The answer is `None`
-    /// while the press is a click.
+    /// while the press is a click, and for a trim.
     #[must_use]
     pub fn offset(&self, pixels_per_second: f64) -> Option<(f64, f64)> {
         let placement = self.placement()?;
