@@ -269,7 +269,15 @@ impl Edit {
                 Ok(())
             }
             Self::ReorderClip { id, index } => reorder_clip(project, *id, *index),
-            Self::SetTransition { .. } => Ok(()),
+            Self::SetTransition { id, transition } => {
+                let position = clip_position(project, *id)?;
+                project
+                    .clips
+                    .get_mut(position)
+                    .ok_or_else(|| missing_clip(*id))?
+                    .transition = *transition;
+                Ok(())
+            }
             Self::AddFilter { index, filter } => {
                 if *index > project.filters.len() {
                     return Err(missing_filter(*index));

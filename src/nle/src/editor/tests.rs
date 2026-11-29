@@ -1624,6 +1624,12 @@ fn annotation_edits_are_refused_in_their_error_cases_and_change_nothing() {
 fn set_transition_sets_the_transition_of_the_named_clip_only() {
     let mut editor = editor();
     let fade = Transition::Fade(Fade::default());
+    editor
+        .apply(Edit::AddClip {
+            clip: clip(2, &source(), 0.0, 1.0, 5.0),
+            track: TrackId(1),
+        })
+        .unwrap();
 
     editor
         .apply(Edit::SetTransition {
