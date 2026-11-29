@@ -258,6 +258,15 @@ impl Page {
             .in_runtime(|| transport.rendered_at(&rendered.peek()).get())
     }
 
+    /// The end of the render, or `None` for a render that failed.
+    fn rendered_end(&self) -> Option<f64> {
+        let (_, rendered) = self.transport();
+        self.dom.in_runtime(|| match &*rendered.peek() {
+            Some(Ok(current)) => Some(current.recording.duration),
+            _ => None,
+        })
+    }
+
     /// The rate of playback.
     fn rate(&self) -> Rate {
         let (transport, _) = self.transport();
@@ -1063,6 +1072,50 @@ fn a_press_on_the_label_of_a_chapter_seeks_its_time_through_the_time_map() {
     // the timeline is at 7 s of the render.
     assert_time(page.project_time(), 12.0);
     assert_time(page.rendered_time(), 7.0);
+}
+
+/// The edits that put a clip of 20 s at 10 s on a second track. Its start
+/// ends the clip of the first track, so the render ends at 30 s, but the
+/// timeline still ends at `LENGTH`.
+fn a_short_clip_at_10_s() -> [Edit; 2] {
+    [
+        Edit::AddTrack { id: TrackId(2) },
+        Edit::AddClip {
+            clip: crate::types::Clip {
+                id: ClipId(2),
+                source: Arc::new(recording(80, 24)),
+                in_point: Seconds::ZERO,
+                out_point: seconds(20.0),
+                timeline_offset: seconds(10.0),
+                transition: Transition::Cut,
+            },
+            track: TrackId(2),
+        },
+    ]
+}
+
+#[test]
+fn a_press_on_the_label_of_a_chapter_after_the_end_of_the_render_leaves_the_playhead() {
+    let edits = [
+        a_short_clip_at_10_s().as_slice(),
+        &[chapter(1, 45.0, "Late")],
+    ]
+    .concat();
+    let mut page = Page::open(edits);
+    assert_eq!(page.rendered_end(), Some(30.0));
+    page.seek_rendered(5.0);
+    let [label, ..] = page.pointer_targets()[..] else {
+        panic!(
+            "a chapter label and two clips expected: {:?}",
+            page.pointer_targets()
+        );
+    };
+
+    // The marker at 45 s shows on the timeline of 60 s, at 900 px.
+    page.press_at(label, 910.0);
+
+    assert_time(page.project_time(), 5.0);
+    assert_time(page.rendered_time(), 5.0);
 }
 
 /// The time of one frame of the preview, in seconds.
