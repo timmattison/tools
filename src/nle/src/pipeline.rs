@@ -352,8 +352,8 @@ pub struct Screen {
 ///    `All`, thus a filter reads `whole_timeline` and not `RegionView::open`
 ///    to know if it can change the size. The size of the first step
 ///    is the padded size that `FilterRegistry::render` gives: the largest
-///    width and the largest height of the clips. A later step gets the size
-///    that the step before it gave.
+///    width and the largest height of the clips that play. A later step gets
+///    the size that the step before it gave.
 /// 2. The filter answers `Ok` with a `Screen`, or `Err` with a message. An
 ///    `Err` fails the pipeline with a render error. Its text names the kind
 ///    and holds the message, as for an in-place filter.
@@ -1057,7 +1057,8 @@ impl FilterRegistry {
     ///    with the end of the timeline starting at the end of the splice: the
     ///    latest end of the part of a clip that plays. With no overlap, it is
     ///    `EditProject::duration`. The size of the screen starts at the padded
-    ///    size: the largest width and the largest height of the clips. A span
+    ///    size: the largest width and the largest height of the clips that
+    ///    play, or the size of the header clip when no clip plays. A span
     ///    filter and a cut filter get the size at their step, which a screen
     ///    filter before them can change.
     /// 4. `width` and `height` are the size of the screen after the filters,

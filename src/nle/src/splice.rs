@@ -1,7 +1,7 @@
 //! The splice of the clips of a project into one stream of events, before the
 //! filters: the order in which the clips play, the part of each clip that
 //! plays, the hard cut at the start of each clip after the first, and the
-//! size of the terminal that holds every clip.
+//! size of the terminal that holds every clip that plays.
 
 use crate::pipeline::TerminalSize;
 use crate::types::{Clip, EditProject, Event, EventType};
@@ -30,14 +30,14 @@ pub(crate) fn play_order(project: &EditProject) -> Vec<&Clip> {
     ordered
 }
 
-/// The padded size of the terminal of `project`, when the clips of its play
-/// order do not all have one terminal size: the largest width and the largest
-/// height of the sources of those clips, as in rule 5 of `splice`. The answer
-/// is `None` when every such clip has one size, or when no clip is on a track.
+/// The padded size of the terminal of `project`, when the clips that give the
+/// size by rule 5 of `splice` do not all have one terminal size: the largest
+/// width and the largest height of the sources of those clips. The answer is
+/// `None` when every such clip has one size, or when no clip is on a track.
 pub(crate) fn mixed_padded_size(project: &EditProject) -> Option<TerminalSize> {
-    let order = play_order(project);
-    let size = largest_size(order.iter().copied())?;
-    order
+    let clips = sizing_clips(&play_order(project));
+    let size = largest_size(clips.iter().copied())?;
+    clips
         .iter()
         .any(|clip| (clip.source.width, clip.source.height) != (size.width, size.height))
         .then_some(size)
@@ -64,7 +64,7 @@ pub(crate) struct Spliced<'a> {
     pub(crate) events: Vec<Event>,
     /// The end of the timeline.
     pub(crate) end: f64,
-    /// The size of the terminal that holds every clip.
+    /// The size of the terminal that holds every clip that plays (rule 5).
     pub(crate) size: TerminalSize,
     /// The clip whose source gives the header of the recording.
     pub(crate) header: &'a Clip,
@@ -87,7 +87,8 @@ pub(crate) struct Spliced<'a> {
 /// 4. A clip that plays holds the events of `Clip::timeline_events`. A clip
 ///    that a later start cuts holds only the events before that start.
 /// 5. The terminal has the largest width and the largest height of the
-///    clips.
+///    clips that play. A clip that plays nothing does not change the size.
+///    When no clip plays, the terminal has the size of the header (rule 10).
 /// 6. Each clip that plays, after the first one, starts with a hard cut: one
 ///    output event at its start that resets the attributes, sets the scroll
 ///    region, clears the screen, and moves the cursor home.
@@ -111,7 +112,7 @@ pub(crate) struct Spliced<'a> {
 pub(crate) fn splice(project: &EditProject) -> Option<Spliced<'_>> {
     let order = play_order(project);
     let first = *order.first()?;
-    let size = largest_size(order.iter().copied())?;
+    let size = largest_size(sizing_clips(&order))?;
     let mut header = None;
     let mut events = Vec::new();
     let mut end = 0.0_f64;
@@ -182,10 +183,28 @@ fn parts<'order, 'project>(
 /// The clips of `project` that play, in the play order: each clip that rule 3
 /// of `splice` does not skip.
 pub(crate) fn played_clips(project: &EditProject) -> Vec<&Clip> {
-    parts(&play_order(project))
+    played(&play_order(project))
+}
+
+/// The clips of `order`, a play order, that play: each clip that rule 3 of
+/// `splice` does not skip.
+fn played<'project>(order: &[&'project Clip]) -> Vec<&'project Clip> {
+    parts(order)
         .filter(|&(clip, _, part_end)| plays(clip, part_end))
         .map(|(clip, _, _)| clip)
         .collect()
+}
+
+/// The clips of `order`, a play order, whose sources give the size of the
+/// terminal by rule 5 of `splice`: the clips that play, or the first clip of
+/// `order` when no clip plays. That first clip gives the header by rule 10.
+fn sizing_clips<'project>(order: &[&'project Clip]) -> Vec<&'project Clip> {
+    let clips = played(order);
+    if clips.is_empty() {
+        order.first().copied().into_iter().collect()
+    } else {
+        clips
+    }
 }
 
 /// True when the part of `clip` that plays, which ends at `part_end`, ends

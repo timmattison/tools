@@ -57,8 +57,9 @@ timeline:
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
-- The edited recording has the largest width and the largest height of its
-  clips. A smaller clip draws at the top left, and a clip with fewer rows
+- The edited recording has the largest width and the largest height of the
+  clips that play. A clip that plays nothing does not change the size. A
+  smaller clip draws at the top left, and a clip with fewer rows
   scrolls in its own rows. A clip of 1 row scrolls in the whole terminal,
   because a terminal cannot hold a scroll region of 1 row. A narrower clip
   does not wrap at its own width. The timeline then shows a warning that names
@@ -198,11 +199,11 @@ The editing engine of the crate has five parts:
   a new length, and the later events move by the change in the length. A span
   filter also gets the events before and after its region, whether a screen
   filter at an earlier step rewrote part of its region, and the size of the
-  terminal: the largest width and the largest height of the clips, or 80 by 24
-  in `FilterRegistry::run`. A cut filter (`register_cut`) gets the events of its
-  region and the same events and size as a span filter. It marks each event
-  to keep or to remove. The pipeline removes the marked events and their time,
-  and the later events move earlier by that time. A screen filter
+  terminal: the largest width and the largest height of the clips that play,
+  or 80 by 24 in `FilterRegistry::run`. A cut filter (`register_cut`) gets the
+  events of its region and the same events and size as a span filter. It marks
+  each event to keep or to remove. The pipeline removes the marked events and
+  their time, and the later events move earlier by that time. A screen filter
   (`register_screen`) gets the same view as an in-place filter, the size of
   the screen, and the events before its region. It rewrites its region, moves
   nothing, and on the region `All` it can change the size of the screen. A
