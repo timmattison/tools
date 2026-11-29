@@ -17,7 +17,7 @@
 
 use crate::error::NleError;
 use crate::filters::time_dilation::{self, Speed};
-use crate::pipeline::{FilterRegistry, Mark, Span, SpanContext};
+use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
 use crate::types::{AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the fast-forward filter.
@@ -283,7 +283,8 @@ fn count_lines(events: &[Event]) -> usize {
 /// Each mark of an earlier filter moves as an event at its time does. A mark
 /// before the first such event keeps its time. A mark from the first to the
 /// last such event moves to the time of the marker. A later mark moves back
-/// by the time between them.
+/// by the time between them. The knots of the time map say the same: the time
+/// from the first to the last such event is a cut at the time of the marker.
 fn summarize(span: Span, head: usize, tail: usize) -> Span {
     let lines = count_lines(&span.events);
     if lines <= head.saturating_add(tail) {
@@ -377,7 +378,7 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
         .chain(marks.iter().map(|mark| mark.time))
         .fold(0.0_f64, f64::max);
     Span {
-        knots: Vec::new(),
+        knots: vec![Knot::new(start, start), Knot::new(end, start)],
         events,
         length: (span.length - shift).max(latest),
         marks,
@@ -386,10 +387,11 @@ fn summarize(span: Span, head: usize, tail: usize) -> Span {
 
 /// Move each event and each mark of a span to the start of the span, and
 /// remove the length. Each event keeps its data, its type, and its place in
-/// the list, and each mark keeps its text.
+/// the list, and each mark keeps its text. The knots of the time map cut the
+/// whole span to its start.
 fn skip_to_end(span: Span) -> Span {
     Span {
-        knots: Vec::new(),
+        knots: vec![Knot::new(0.0, 0.0), Knot::new(span.length, 0.0)],
         events: span
             .events
             .into_iter()
