@@ -2745,7 +2745,10 @@ fn a_chapter_and_an_annotation_in_one_render_each_get_their_own_moved_time() {
             label: "chapter".to_string()
         }]
     );
-    assert_eq!(annotation_spans(&rendered), [("note".to_string(), 3.0, 1.0)]);
+    assert_eq!(
+        annotation_spans(&rendered),
+        [("note".to_string(), 3.0, 1.0)]
+    );
 }
 
 /// Registers a cut filter under "drop-inputs" that removes each input event of
