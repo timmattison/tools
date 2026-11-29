@@ -3479,6 +3479,7 @@ async fn the_keystroke_hud_panel_starts_at_the_default_options() {
     for text in [
         "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.",
         "A redaction always runs before each keystroke HUD. Thus a redaction of the input events also hides the keys in the box.",
+        "A new color scheme goes after each keystroke HUD. Add a color scheme before you add a HUD, so that a fade starts from the background of the color scheme.",
         "Start (s)",
         "End (s)",
         "Position",
