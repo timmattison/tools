@@ -25,7 +25,11 @@ impl Selection {
     /// The region between `a` and `b`, in either order.
     #[must_use]
     pub fn between(a: Seconds, b: Seconds) -> Self {
-        Self { start: a, end: a }
+        if a <= b {
+            Self { start: a, end: b }
+        } else {
+            Self { start: b, end: a }
+        }
     }
 
     /// The start of the region.
@@ -46,8 +50,12 @@ impl Selection {
     /// `timeline_end`, or at `at` when `at` is after `timeline_end`.
     #[must_use]
     pub fn with_start(current: Option<Self>, at: Seconds, timeline_end: Seconds) -> Self {
-        let _ = (current, timeline_end);
-        Self { start: at, end: at }
+        let end = match current {
+            Some(selection) if selection.end >= at => selection.end,
+            _ if at > timeline_end => at,
+            _ => timeline_end,
+        };
+        Self { start: at, end }
     }
 
     /// The selection after the key `o` with the playhead at `at`. The region
@@ -56,8 +64,11 @@ impl Selection {
     /// zero.
     #[must_use]
     pub fn with_end(current: Option<Self>, at: Seconds) -> Self {
-        let _ = current;
-        Self { start: at, end: at }
+        let start = match current {
+            Some(selection) if selection.start <= at => selection.start,
+            _ => Seconds::ZERO,
+        };
+        Self { start, end: at }
     }
 }
 
