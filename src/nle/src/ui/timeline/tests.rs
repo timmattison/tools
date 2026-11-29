@@ -465,6 +465,15 @@ impl Page {
         self.dom.in_runtime(|| *selection.peek())
     }
 
+    /// Sets the selection of the root, as a key or an earlier drag would, and
+    /// renders.
+    fn select(&mut self, chosen: Option<Selection>) {
+        let mut selection = self.selection.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| selection.set(chosen));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
+    }
+
     /// The message of the banner of the root, or `None` for no banner.
     fn banner(&self) -> Option<String> {
         let banner = self.banner.0.get().expect("a root that ran");
@@ -2095,4 +2104,32 @@ fn a_move_with_no_held_button_ends_the_region_drag() {
     page.drag_to(500.0);
 
     assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
+
+#[test]
+fn escape_during_a_region_drag_puts_back_the_selection_before_the_press() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    page.select(Some(region(40.0, 50.0)));
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+    let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+    page.drag_to(500.0);
+
+    assert_prevented(&event);
+    assert_eq!(page.selection(), Some(region(40.0, 50.0)));
+}
+
+#[test]
+fn escape_during_a_region_drag_with_no_selection_before_clears_it() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.press_key(Key::Escape, Modifiers::empty(), false);
+
+    assert_eq!(page.selection(), None);
 }
