@@ -1062,6 +1062,25 @@ fn a_press_on_the_label_of_a_chapter_seeks_the_chapter() {
 }
 
 #[test]
+fn a_press_on_the_label_of_a_chapter_pauses_playback() {
+    let mut page = Page::open(vec![chapter(1, 12.0, "Setup")]);
+    page.set_rate(Rate::FORWARD);
+    let [label, _] = page.pointer_targets()[..] else {
+        panic!(
+            "a clip and a chapter label expected: {:?}",
+            page.pointer_targets()
+        );
+    };
+
+    page.press_at(label, 260.0);
+
+    // The label stops the press before the view gets it, so the pause of the
+    // view does not run.
+    assert_eq!(page.rate(), Rate::PAUSED);
+    assert_time(page.project_time(), 12.0);
+}
+
+#[test]
 fn a_press_on_the_label_of_a_chapter_seeks_its_time_through_the_time_map() {
     let mut page = Page::open(vec![twice_as_fast(), chapter(1, 12.0, "Setup")]);
     let [label, _] = page.pointer_targets()[..] else {
@@ -1109,6 +1128,7 @@ fn a_press_on_the_label_of_a_chapter_after_the_end_of_the_render_leaves_the_play
     let mut page = Page::open(edits);
     assert_eq!(page.rendered_end(), Some(30.0));
     page.seek_rendered(5.0);
+    page.set_rate(Rate::FORWARD);
     let [label, _, _] = page.pointer_targets()[..] else {
         panic!(
             "a chapter label and two clips expected: {:?}",
@@ -1121,6 +1141,7 @@ fn a_press_on_the_label_of_a_chapter_after_the_end_of_the_render_leaves_the_play
 
     assert_time(page.project_time(), 5.0);
     assert_time(page.rendered_time(), 5.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
 }
 
 #[test]
