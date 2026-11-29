@@ -2221,3 +2221,43 @@ fn a_drag_on_the_ruler_scrubs_and_selects_nothing() {
     assert_time(page.project_time(), 15.0);
     assert_eq!(page.selection(), None);
 }
+
+#[test]
+fn i_and_o_set_the_ends_of_the_selection_at_the_playhead_and_x_clears_it() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+
+    assert_prevented(&page.key("i", Modifiers::empty()));
+    assert_eq!(page.selection(), Some(region(10.0, 60.0)));
+    page.seek_rendered(30.0);
+    page.key("o", Modifiers::empty());
+    assert_eq!(page.selection(), Some(region(10.0, 30.0)));
+    page.key("x", Modifiers::empty());
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn the_capital_keys_of_the_selection_do_the_same() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+
+    page.key("I", Modifiers::empty());
+    assert_eq!(page.selection(), Some(region(10.0, 60.0)));
+    page.seek_rendered(30.0);
+    page.key("O", Modifiers::empty());
+    assert_eq!(page.selection(), Some(region(10.0, 30.0)));
+    page.key("X", Modifiers::empty());
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_key_of_the_selection_with_cmd_does_nothing() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+
+    for key in ["i", "o"] {
+        page.key(key, Modifiers::META);
+    }
+
+    assert_eq!(page.selection(), None);
+}
