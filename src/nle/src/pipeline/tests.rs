@@ -558,6 +558,83 @@ fn render_puts_a_hard_cut_at_the_start_of_each_clip_after_the_first() {
     assert_eq!(rendered.duration, 7.0);
 }
 
+/// The last setting of the DEC private mode `mode` in `stream`: `'h'` when the
+/// last DECSET or DECRST that names the mode sets it, `'l'` when that sequence
+/// resets it, or `None` when no such sequence names the mode. A terminal keeps
+/// the last setting of a mode, thus the answer is the mode after the stream.
+fn last_private_mode(stream: &str, mode: u16) -> Option<char> {
+    let mut scanner = crate::ansi::Scanner::new();
+    let mut last = None;
+    for c in stream.chars() {
+        if let crate::ansi::Step::Done(crate::ansi::Sequence::Csi {
+            params,
+            intermediates,
+            final_char: final_char @ ('h' | 'l'),
+            ..
+        }) = scanner.feed(c)
+        {
+            let names_mode = params
+                .strip_prefix('?')
+                .is_some_and(|list| list.split(';').any(|number| number.parse() == Ok(mode)));
+            if intermediates.is_empty() && names_mode {
+                last = Some(final_char);
+            }
+        }
+    }
+    last
+}
+
+#[test]
+fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
+    // Clip "a" writes text, then hides the cursor, enters the alternate
+    // screen, which saves the cursor after the text, sets origin mode, and
+    // selects the line-drawing set.
+    let mut earlier = source("a", &[], 1.0);
+    earlier.events = vec![data_event(0.0, "abc\x1b[?25l\x1b[?1049h\x1b[?6h\x1b(0")];
+    let project = EditProject {
+        clips: vec![
+            clip_of(1, earlier, 0.0),
+            clip_of(2, texts("b", &[0.0], 1.0), 1.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+    let stream: String = rendered.events.iter().map(|e| e.data.as_str()).collect();
+    let mut terminal = termstate::TerminalState::new(
+        usize::from(rendered.width),
+        usize::from(rendered.height),
+        termstate::TerminalTheme::auto(),
+    );
+    terminal.process_output(&stream).unwrap();
+
+    assert!(terminal.is_cursor_visible(), "the cursor stays hidden");
+    assert_eq!(
+        last_private_mode(&stream, 1049),
+        Some('l'),
+        "the alternate screen stays"
+    );
+    assert_eq!(last_private_mode(&stream, 6), Some('l'), "origin mode stays");
+    assert!(
+        !terminal.uses_line_drawing(),
+        "the line-drawing set stays"
+    );
+    // The exit from the alternate screen restores the cursor that its entry
+    // saved. The next clip still starts at home, on a clear screen.
+    let first_row: String = terminal
+        .get_grid()
+        .first()
+        .map(|row| row.iter().map(|cell| cell.ch).collect())
+        .unwrap_or_default();
+    assert_eq!(first_row.trim_end(), "b0");
+}
+
 /// A project with one clip on each track, in the order of `clips`.
 fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
     let timeline = clips
