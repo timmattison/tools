@@ -32,7 +32,10 @@ pub enum Edit {
         /// The track to remove.
         id: TrackId,
     },
-    /// Append a clip to the clips of the project and to the end of a track.
+    /// Append a clip to the clips of the project and put it on a track, at the
+    /// place of its start. The clips of the track stay in the order of their
+    /// starts. A tie puts the new clip after the clips that start at the same
+    /// time.
     AddClip {
         /// The new clip.
         clip: Clip,
@@ -223,6 +226,7 @@ impl Edit {
                     .ok_or_else(|| missing_track(track_id))?;
                 track.clips.push(clip.id);
                 project.clips.push(clip.clone());
+                order_by_start(project, position);
                 Ok(())
             }
             Self::RemoveClip { id } => {
