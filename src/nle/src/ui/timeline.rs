@@ -66,6 +66,10 @@ const PLAYHEAD_LABEL: &str = "Playhead";
 /// The id of the area of the ruler and the tracks. A scrub and a drag of a
 /// clip capture the pointer on it.
 const VIEW_ID: &str = "nle-timeline-view";
+/// The accessible label of the band of the selection.
+const SELECTION_LABEL: &str = "Selection";
+/// The class of the band of the selection.
+const SELECTION_CLASS: &str = "timeline-selection";
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
 /// The start of the message for a trim of a clip edge that does not apply.
@@ -1024,8 +1028,22 @@ impl SelectionRow {
     /// `MIN_SELECTION_WIDTH` pixels wide, so a region with no length stays
     /// visible.
     fn of(selection: Selection, frame: Frame) -> Option<Self> {
-        let _ = (selection, frame);
-        None
+        let (start, end) = (selection.start().get(), selection.end().get());
+        let (left, right) = (frame.x_of(start), frame.x_of(end));
+        if right < 0.0 || left > frame.width() {
+            return None;
+        }
+        let x = left.max(0.0);
+        let width = (right.min(frame.width()) - x).max(MIN_SELECTION_WIDTH);
+        Some(Self {
+            x,
+            width,
+            description: format!(
+                "{SELECTION_LABEL} from {} to {} of the timeline",
+                format_clock(start, true),
+                format_clock(end, true)
+            ),
+        })
     }
 }
 
