@@ -235,15 +235,15 @@ impl ClipDrag {
         if !start.is_finite() {
             return self;
         }
+        let targets = snap_targets(project, self.clip, playhead);
         if self.grip != Grip::Body {
+            let pixels_per_second = frame.pixels_per_second();
+            let edge = nearest(targets.iter().copied(), start, pixels_per_second);
             return Self {
-                change: Some(Change::Trim(
-                    self.trim_to(whole_millisecond(start), frame.pixels_per_second()),
-                )),
+                change: Some(Change::Trim(self.trim_to(edge, pixels_per_second))),
                 ..self
             };
         }
-        let targets = snap_targets(project, self.clip, playhead);
         Self {
             change: Some(Change::Move(Placement {
                 track: self.track_at(pointer, project.timeline.len()),
@@ -372,13 +372,23 @@ fn snap_targets(project: &EditProject, moved: ClipId, playhead: f64) -> Vec<f64>
 /// `start` is at least zero, and zero is a target. Thus a start below zero
 /// is never the nearest start.
 fn snap(start: f64, length: f64, targets: &[f64], pixels_per_second: f64) -> f64 {
-    targets
-        .iter()
-        .flat_map(|&target| [target, target - length])
-        .map(|candidate| (candidate, (candidate - start).abs() * pixels_per_second))
+    nearest(
+        targets.iter().flat_map(|&target| [target, target - length]),
+        start,
+        pixels_per_second,
+    )
+}
+
+/// The candidate nearest to `time` that is within `SNAP_DISTANCE` pixels at a
+/// zoom of `pixels_per_second`, else `time` on a whole millisecond. On a tie,
+/// the first candidate wins. The move of a clip and the trim of an edge both
+/// snap through this function.
+fn nearest(candidates: impl Iterator<Item = f64>, time: f64, pixels_per_second: f64) -> f64 {
+    candidates
+        .map(|candidate| (candidate, (candidate - time).abs() * pixels_per_second))
         .filter(|(_, pixels)| *pixels <= SNAP_DISTANCE)
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map_or_else(|| whole_millisecond(start), |(candidate, _)| candidate)
+        .map_or_else(|| whole_millisecond(time), |(candidate, _)| candidate)
 }
 
 #[cfg(test)]
