@@ -2041,6 +2041,24 @@ fn split_clip_puts_the_second_clip_before_a_clip_that_starts_at_the_cut_when_the
 }
 
 #[test]
+fn split_clip_a_second_time_at_the_same_time_fails_and_changes_nothing() {
+    let source = long_source();
+    let mut editor = editor_on_one_track(vec![clip(1, &source, 0.1, 30.0, 0.0)]);
+    let original = editor.project().clone();
+    editor.apply(Edit::SplitClip { at: secs(0.3) }).unwrap();
+    let after_first_cut = editor.project().clone();
+
+    // In doubles, the first piece ends at 0.0 + (0.4 - 0.1) =
+    // 0.30000000000000004, after 0.3 s. But a cut at 0.3 s gives it no length.
+    assert_edit_error(editor.apply(Edit::SplitClip { at: secs(0.3) }));
+
+    assert_eq!(editor.project(), &after_first_cut);
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &original);
+    assert!(!editor.can_undo());
+}
+
+#[test]
 fn split_clip_with_no_clip_under_the_time_fails_and_changes_nothing() {
     let source = long_source();
     let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 10.0, 5.0)]);

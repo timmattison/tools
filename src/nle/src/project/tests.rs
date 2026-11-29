@@ -914,6 +914,31 @@ fn clips_under_gives_no_clip_that_starts_or_ends_at_the_time() {
     assert_eq!(ids_under(&project, 10.0), Vec::<u64>::new());
 }
 
+/// A project with one track that holds `clip`.
+fn one_clip_project(clip: Clip) -> EditProject {
+    EditProject {
+        timeline: vec![track(1, &[clip.id.0])],
+        clips: vec![clip],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+#[test]
+fn clips_under_gives_no_clip_that_a_cut_at_the_time_leaves_with_no_length() {
+    // In doubles, this clip ends at 0.0 + (0.4 - 0.1) = 0.30000000000000004,
+    // but a cut at 0.3 s has the source time 0.1 + 0.3 = 0.4, the out point.
+    let ends_late = one_clip_project(clip(1, 0.1, 0.4, 0.0));
+    // In doubles, 16.0 + 1e-16 is 16.0, the in point of this clip.
+    let starts_late = one_clip_project(clip(1, 16.0, 30.0, 0.0));
+
+    assert_eq!(ids_under(&ends_late, 0.3), Vec::<u64>::new());
+    assert_eq!(ids_under(&starts_late, 1e-16), Vec::<u64>::new());
+    assert_eq!(ids_under(&ends_late, 0.2), vec![1]);
+    assert_eq!(ids_under(&starts_late, 1.0), vec![1]);
+}
+
 #[test]
 fn clips_under_gives_no_clip_in_a_gap_after_the_end_or_for_a_time_that_is_not_finite() {
     let mut project = under_project();
