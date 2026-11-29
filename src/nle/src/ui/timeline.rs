@@ -29,9 +29,10 @@ use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, key_action, ruler_ticks, size_marks, tile_width, visible_tiles, wheel_action,
-    ClipDrag, ClipEvents, EventCache, Extent, Frame, Grip, KeyAction, Point, SizeMark, TimelineKey,
-    View, Wheel, WheelAction, WheelUnit, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
+    wheel_action, ClipDrag, ClipEvents, EventCache, Extent, Frame, KeyAction, Point, SizeMark,
+    TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT,
+    ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -66,6 +67,14 @@ const PLAYHEAD_LABEL: &str = "Playhead";
 const VIEW_ID: &str = "nle-timeline-view";
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
+/// The class of the trim handle at the start of a block.
+const START_HANDLE_CLASS: &str = "timeline-trim-handle timeline-trim-handle-start";
+/// The class of the trim handle at the end of a block.
+const END_HANDLE_CLASS: &str = "timeline-trim-handle timeline-trim-handle-end";
+/// The text that shows when the pointer is on the start handle.
+const START_HANDLE_TITLE: &str = "Drag to trim the start of the clip";
+/// The text that shows when the pointer is on the end handle.
+const END_HANDLE_TITLE: &str = "Drag to trim the end of the clip";
 /// The class of the block of a clip during its drag.
 const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 
@@ -458,10 +467,9 @@ pub(super) fn TimelineView(
                                         }
                                         let pointer = pointer_at(event.client_coordinates());
                                         let press = loaded.peek().as_ref().and_then(|open| {
-                                            ClipDrag::press(
+                                            ClipDrag::press_at(
                                                 open.editor.project(),
                                                 block.id,
-                                                Grip::Body,
                                                 pointer,
                                                 current_frame(),
                                             )
@@ -471,6 +479,18 @@ pub(super) fn TimelineView(
                                             capture_pointer(event.pointer_id());
                                         }
                                     },
+                                    if block.handles {
+                                        div {
+                                            class: START_HANDLE_CLASS,
+                                            style: "width: {HANDLE_WIDTH}px;",
+                                            title: START_HANDLE_TITLE,
+                                        }
+                                        div {
+                                            class: END_HANDLE_CLASS,
+                                            style: "width: {HANDLE_WIDTH}px;",
+                                            title: END_HANDLE_TITLE,
+                                        }
+                                    }
                                     span {
                                         class: "timeline-clip-label",
                                         style: "left: {block.label_left}px;",
@@ -666,6 +686,9 @@ struct ClipBlock {
     /// The place of the label in the block. It keeps the label in the window
     /// when the start of the block is to the left of the window.
     label_left: f64,
+    /// Whether the block shows a trim handle at each edge. It follows the width
+    /// of the block before a trim, so the handles stay during the trim.
+    handles: bool,
     /// The tiles of the block that render.
     tiles: Range<usize>,
     /// The events of the clip.
@@ -737,6 +760,7 @@ impl ClipBlock {
             title,
             label,
             label_left: (-x).max(0.0),
+            handles: has_handles(width),
             tiles: visible_tiles(x, width, frame.width()),
             events,
         }

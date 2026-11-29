@@ -259,6 +259,26 @@ body,
   cursor: grabbing;
 }
 
+.timeline-trim-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  cursor: ew-resize;
+}
+
+.timeline-trim-handle:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.timeline-trim-handle-start {
+  left: 0;
+}
+
+.timeline-trim-handle-end {
+  right: 0;
+}
+
 .timeline-clip-label {
   position: absolute;
   top: 1px;
