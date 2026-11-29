@@ -3819,6 +3819,44 @@ async fn a_redaction_after_a_keystroke_hud_is_one_undo_step() {
     assert_password_hidden(&mut window);
 }
 
+/// A filter of `kind` on the whole timeline. `new_filter_index` reads only the
+/// kind of a filter.
+fn filter_of(kind: crate::types::FilterKind) -> AppliedFilter {
+    AppliedFilter {
+        kind,
+        region: FilterRegion::All,
+        options: crate::types::FilterOptions::default(),
+    }
+}
+
+#[test]
+fn a_new_redaction_goes_before_the_first_keystroke_hud_and_each_other_filter_to_the_end() {
+    let hud = || filter_of(crate::filters::keystroke_hud::kind());
+    let speed = || filter_of(time_dilation::kind());
+    let redaction = filter_of(redaction::kind());
+    let others = [speed(), filter_of(crate::filters::color_scheme::kind())];
+    for (filters, redaction_at) in [
+        (vec![], 0),
+        (vec![speed()], 1),
+        (vec![hud(), hud()], 0),
+        (vec![speed(), hud(), hud()], 1),
+        (vec![hud(), speed(), hud()], 0),
+    ] {
+        assert_eq!(
+            new_filter_index(&filters, &redaction),
+            redaction_at,
+            "{filters:?}"
+        );
+        for other in &others {
+            assert_eq!(
+                new_filter_index(&filters, other),
+                filters.len(),
+                "{other:?} in {filters:?}"
+            );
+        }
+    }
+}
+
 // The Undo and Redo buttons of the menu bar.
 
 /// The page markup of a run of `count` asterisks: the run ends at the cursor.
