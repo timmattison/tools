@@ -2021,6 +2021,26 @@ fn split_clip_puts_the_second_clip_before_a_clip_of_the_track_that_starts_at_the
 }
 
 #[test]
+fn split_clip_puts_the_second_clip_before_a_clip_that_starts_at_the_cut_when_the_sum_rounds() {
+    let source = long_source();
+    // In doubles, 0.0 + ((0.1 + 0.3) - 0.1) is 0.30000000000000004, not 0.3.
+    // Clip 2 starts at 0.3 s, so only clip 1 is under 0.3 s.
+    let mut editor = editor_on_one_track(vec![
+        clip(1, &source, 0.1, 30.0, 0.0),
+        clip(2, &source, 0.0, 5.0, 0.3),
+    ]);
+
+    editor.apply(Edit::SplitClip { at: secs(0.3) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(
+        clip_ids_of(project, 1),
+        vec![ClipId(1), ClipId(3), ClipId(2)]
+    );
+    assert_eq!(range_and_start(project, 3), (0.4, 30.0, 0.3));
+}
+
+#[test]
 fn split_clip_with_no_clip_under_the_time_fails_and_changes_nothing() {
     let source = long_source();
     let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 10.0, 5.0)]);
