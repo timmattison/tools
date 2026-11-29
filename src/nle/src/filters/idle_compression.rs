@@ -17,7 +17,9 @@
 //! removes it. The events inside a period keep their order, and their times
 //! shrink in proportion. Each later event moves back by the time that the
 //! periods before it lost. The filter marks the start of each period that it
-//! compressed.
+//! compressed. The knots of its time map are the start and the end of each
+//! such period, so a time inside a period shrinks with it, and a time inside
+//! a removed period maps to the start of the cut.
 //!
 //! The size of the screen comes from the `SpanContext` of the region. It is
 //! the size of the recording, unless a screen filter before this filter
@@ -31,7 +33,7 @@ use termstate::{Cell, TerminalState, TerminalTheme};
 
 use crate::error::NleError;
 use crate::format::format_duration;
-use crate::pipeline::{FilterRegistry, Mark, Span, SpanContext, TerminalSize};
+use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext, TerminalSize};
 use crate::types::{AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the idle compression filter.
@@ -224,15 +226,17 @@ fn compress(span: Span, context: SpanContext<'_>, options: &FilterOptions) -> Re
         })
         .collect();
     marks.extend(map.marks());
+    let knots = map.knots();
     // The map never decreases, so the end stays the largest time. The max
     // keeps it so when the rounding of two times differs.
     let length = events
         .iter()
         .map(|e| e.time)
         .chain(marks.iter().map(|mark| mark.time))
+        .chain(knots.iter().map(|knot| knot.after))
         .fold(map.apply(end), f64::max);
     Ok(Span {
-        knots: Vec::new(),
+        knots,
         events,
         length,
         marks,
@@ -402,6 +406,21 @@ impl TimeMap {
             _ => time - lost,
         };
         moved.max(0.0)
+    }
+
+    /// The knots of the map: the start and the end of each period, each with
+    /// its time after the filter. Between two periods, a time moves back by
+    /// the time that the periods before it lose, so it needs no knot.
+    fn knots(&self) -> Vec<Knot> {
+        self.periods
+            .iter()
+            .flat_map(|period| {
+                [
+                    Knot::new(period.start, self.apply(period.start)),
+                    Knot::new(period.end, self.apply(period.end)),
+                ]
+            })
+            .collect()
     }
 
     /// A mark at the start of each period, after the filter.
