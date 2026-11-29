@@ -1,4 +1,4 @@
-//! The writer of the viewport filter: a model of the output terminal and the
+//! The writer of the repaint module: a model of the output terminal and the
 //! escape sequences that bring it to a target screen.
 
 use termstate::ColorSource;
@@ -6,41 +6,41 @@ use unicode_width::UnicodeWidthChar;
 
 /// How a cell looks: its two color sources and its attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct Look {
+pub(crate) struct Look {
     /// The source of the foreground color.
-    pub(super) fg: ColorSource,
+    pub(crate) fg: ColorSource,
     /// The source of the background color.
-    pub(super) bg: ColorSource,
+    pub(crate) bg: ColorSource,
     /// Whether the character is bold.
-    pub(super) bold: bool,
+    pub(crate) bold: bool,
     /// Whether the character is italic.
-    pub(super) italic: bool,
+    pub(crate) italic: bool,
     /// Whether the character is underlined.
-    pub(super) underline: bool,
+    pub(crate) underline: bool,
     /// Whether the character is dim.
-    pub(super) dim: bool,
+    pub(crate) dim: bool,
     /// Whether the character is blinking.
-    pub(super) blink: bool,
+    pub(crate) blink: bool,
     /// Whether the character is in reverse video.
-    pub(super) reverse: bool,
+    pub(crate) reverse: bool,
     /// Whether the character is hidden.
-    pub(super) hidden: bool,
+    pub(crate) hidden: bool,
     /// Whether the character is struck through.
-    pub(super) strikethrough: bool,
+    pub(crate) strikethrough: bool,
 }
 
 /// One cell of a screen: a character and its look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Glyph {
+pub(crate) struct Glyph {
     /// The character of the cell.
-    pub(super) ch: char,
+    pub(crate) ch: char,
     /// How the cell looks.
-    pub(super) look: Look,
+    pub(crate) look: Look,
 }
 
 impl Glyph {
     /// The blank glyph: a space with the default colors and no attribute.
-    pub(super) const BLANK: Glyph = Glyph {
+    pub(crate) const BLANK: Glyph = Glyph {
         ch: ' ',
         look: Look {
             fg: ColorSource::Default,
@@ -59,7 +59,7 @@ impl Glyph {
 
 /// The model of the output terminal.
 #[derive(Debug)]
-pub(super) struct Writer {
+pub(crate) struct Writer {
     width: usize,
     grid: Vec<Glyph>,
     /// The pen of the output terminal, or `None` when it is not known.
@@ -71,7 +71,7 @@ pub(super) struct Writer {
 impl Writer {
     /// A new terminal of `width` by `height` cells: blank, with the default
     /// pen, and the cursor at the top left and shown.
-    pub(super) fn blank(width: usize, height: usize) -> Self {
+    pub(crate) fn blank(width: usize, height: usize) -> Self {
         Self {
             width,
             grid: vec![Glyph::BLANK; width.saturating_mul(height)],
@@ -87,7 +87,7 @@ impl Writer {
     /// place of the cursor are unknown, thus the first write gets a full SGR
     /// and a CUP. The output terminal can hold an attribute that the emulator
     /// does not model. The full SGR starts with `CSI 0`, which removes it.
-    pub(super) fn from_screen(width: usize, cells: Vec<Glyph>, cursor_shown: bool) -> Self {
+    pub(crate) fn from_screen(width: usize, cells: Vec<Glyph>, cursor_shown: bool) -> Self {
         Self {
             width,
             grid: cells,
@@ -105,7 +105,7 @@ impl Writer {
     /// the cursor is not on gets a CUP, and a cell with a new look gets one
     /// SGR. The paint then updates the model. It is `paint_cells`, then the
     /// cursor step.
-    pub(super) fn paint(&mut self, target: &[Glyph], cursor: Option<(usize, usize)>) -> String {
+    pub(crate) fn paint(&mut self, target: &[Glyph], cursor: Option<(usize, usize)>) -> String {
         let mut bytes = String::new();
         self.paint_cells(target, &mut bytes);
         self.paint_cursor(cursor, &mut bytes);
@@ -116,7 +116,7 @@ impl Writer {
     /// and update the model. `target` holds the cells in row order.
     ///
     /// It calls `paint_row` for each row of `target`.
-    pub(super) fn paint_cells(&mut self, target: &[Glyph], bytes: &mut String) {
+    pub(crate) fn paint_cells(&mut self, target: &[Glyph], bytes: &mut String) {
         let width = self.width.max(1);
         for (y, row) in target.chunks(width).enumerate() {
             self.paint_row(y, row, bytes);
@@ -131,7 +131,7 @@ impl Writer {
     /// no other half into a space, because a real terminal shows no such half.
     /// It writes a wide character with its two cells together, and it writes
     /// nothing for the continuation glyph.
-    pub(super) fn paint_row(&mut self, y: usize, row: &[Glyph], bytes: &mut String) {
+    pub(crate) fn paint_row(&mut self, y: usize, row: &[Glyph], bytes: &mut String) {
         let width = self.width.max(1);
         let base = y.saturating_mul(width);
         let want = normalized(row, width);
@@ -177,7 +177,7 @@ impl Writer {
     /// The write gives the real terminal a pending wrap when the cell is in
     /// the last column. The pen goes back to the pen before the write. The
     /// model does not know the place of the cursor after it.
-    pub(super) fn rewrite(&mut self, x: usize, y: usize, glyph: Glyph, bytes: &mut String) {
+    pub(crate) fn rewrite(&mut self, x: usize, y: usize, glyph: Glyph, bytes: &mut String) {
         push_cup(bytes, x, y);
         let pen = self.pen;
         if pen != Some(glyph.look) {
@@ -195,7 +195,7 @@ impl Writer {
     /// Write to `bytes` the sequences that bring the cursor to `cursor`, a
     /// `(column, row)` place or `None` for a hidden cursor, and update the
     /// model.
-    pub(super) fn paint_cursor(&mut self, cursor: Option<(usize, usize)>, bytes: &mut String) {
+    pub(crate) fn paint_cursor(&mut self, cursor: Option<(usize, usize)>, bytes: &mut String) {
         match cursor {
             Some((x, y)) => {
                 if self.cursor != Some((x, y)) {
@@ -217,15 +217,15 @@ impl Writer {
     }
 
     /// Set the pen of the model to `look`, for a caller that wrote its SGR.
-    pub(super) fn set_pen(&mut self, look: Look) {
+    pub(crate) fn set_pen(&mut self, look: Look) {
         self.pen = Some(look);
     }
 }
 
 /// The sequence that shows the cursor.
-pub(super) const SHOW_CURSOR: &str = "\x1b[?25h";
+pub(crate) const SHOW_CURSOR: &str = "\x1b[?25h";
 /// The sequence that hides the cursor.
-pub(super) const HIDE_CURSOR: &str = "\x1b[?25l";
+pub(crate) const HIDE_CURSOR: &str = "\x1b[?25l";
 
 /// Write the CUP to the cell at column `x` and row `y`, counted from 0.
 fn push_cup(bytes: &mut String, x: usize, y: usize) {
@@ -233,12 +233,12 @@ fn push_cup(bytes: &mut String, x: usize, y: usize) {
 }
 
 /// The CUP to the cell at column `x` and row `y`, counted from 0.
-pub(super) fn cup(x: usize, y: usize) -> String {
+pub(crate) fn cup(x: usize, y: usize) -> String {
     format!("\x1b[{};{}H", y.saturating_add(1), x.saturating_add(1))
 }
 
 /// The SGR that sets exactly `look`: it resets the pen first.
-pub(super) fn sgr(look: &Look) -> String {
+pub(crate) fn sgr(look: &Look) -> String {
     let mut bytes = String::from("\x1b[0");
     if look.bold {
         bytes.push_str(";1");
