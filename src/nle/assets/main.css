@@ -606,6 +606,11 @@ h3 {
   font-size: 13px;
 }
 
+.edit-field input[type="color"] {
+  padding: 0 2px;
+  height: 28px;
+}
+
 .edit-row {
   display: flex;
   justify-content: space-between;

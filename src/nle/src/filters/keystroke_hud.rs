@@ -73,6 +73,9 @@ mod options;
 mod paint;
 mod timeline;
 
+/// The theme names that the `theme` option accepts. The menu of the
+/// keystroke HUD panel lists them.
+pub(crate) use options::THEMES;
 pub use options::{
     HudOptions, Position, Rgb, ACCENT_OPTION, BACKGROUND_OPTION, BORDER_OPTION, DURATION_OPTION,
     FADE_OPTION, POSITION_OPTION, TEXT_OPTION, THEME_OPTION,

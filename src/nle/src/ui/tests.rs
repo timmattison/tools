@@ -2362,9 +2362,10 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
     // The First lines and Last lines fields of the fast-forward panel, and the
     // Duration field of the annotation panel.
     assert_eq!(page.matches("value=\"3\"").count(), 3, "{page}");
-    // The speed panel, the fast-forward panel, and the color scheme panel.
-    assert_eq!(page.matches("Start (s)").count(), 3, "{page}");
-    assert_eq!(page.matches("End (s)").count(), 3, "{page}");
+    // The speed panel, the fast-forward panel, the color scheme panel, and the
+    // keystroke HUD panel.
+    assert_eq!(page.matches("Start (s)").count(), 4, "{page}");
+    assert_eq!(page.matches("End (s)").count(), 4, "{page}");
     let hint = "Times are in seconds, on the timeline after the speed changes and fast-forwards that you applied before.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
     assert_eq!(page.matches("Edited duration").count(), 1, "{page}");
@@ -3600,7 +3601,7 @@ async fn a_bad_keystroke_hud_shows_the_reason_and_adds_no_row() {
                 duration: "0".into(),
                 ..base()
             },
-            "the option &quot;duration&quot; must be a number of seconds above zero",
+            "the option \"duration\" must be a number of seconds above zero",
         ),
         (
             HudText {
@@ -3614,14 +3615,14 @@ async fn a_bad_keystroke_hud_shows_the_reason_and_adds_no_row() {
                 fade: "-0.5".into(),
                 ..base()
             },
-            "the option &quot;fade&quot; must be a number of seconds, zero or more",
+            "the option \"fade\" must be a number of seconds, zero or more",
         ),
         (
             HudText {
                 position: "middle".into(),
                 ..base()
             },
-            "the option &quot;position&quot; must be one of top-left, top-center, \
+            "the option \"position\" must be one of top-left, top-center, \
              top-right, bottom-left, bottom-center, bottom-right",
         ),
         (
@@ -3629,7 +3630,7 @@ async fn a_bad_keystroke_hud_shows_the_reason_and_adds_no_row() {
                 theme: "nord".into(),
                 ..base()
             },
-            "the option &quot;theme&quot; must be one of auto, black, dracula, monokai, \
+            "the option \"theme\" must be one of auto, black, dracula, monokai, \
              solarized-dark, solarized-light",
         ),
         (
@@ -3637,35 +3638,36 @@ async fn a_bad_keystroke_hud_shows_the_reason_and_adds_no_row() {
                 text: "red".into(),
                 ..base()
             },
-            "the option &quot;text&quot; must be a color in the form &quot;#rrggbb&quot;",
+            "the option \"text\" must be a color in the form \"#rrggbb\"",
         ),
         (
             HudText {
                 accent: "#12345".into(),
                 ..base()
             },
-            "the option &quot;accent&quot; must be a color in the form &quot;#rrggbb&quot;",
+            "the option \"accent\" must be a color in the form \"#rrggbb\"",
         ),
         (
             HudText {
                 background: "#gggggg".into(),
                 ..base()
             },
-            "the option &quot;background&quot; must be a color in the form &quot;#rrggbb&quot;",
+            "the option \"background\" must be a color in the form \"#rrggbb\"",
         ),
         (
             HudText {
                 border: "".into(),
                 ..base()
             },
-            "the option &quot;border&quot; must be a color in the form &quot;#rrggbb&quot;",
+            "the option \"border\" must be a color in the form \"#rrggbb\"",
         ),
     ];
     for (text, reason) in cases {
         let mut window = open_recording().await;
         window.add_keystroke_hud(&text);
         let page = window.html();
-        let banner = format!("{HUD_FAILED}: {reason}");
+        // The page writes each quote of the reason as a character reference.
+        let banner = format!("{HUD_FAILED}: {}", reason.replace('"', "&#34;"));
         assert!(page.contains(&banner), "{banner} missing in {page}");
         assert!(!page.contains("class=\"edit-row\""), "{text:?}: {page}");
         assert_eq!(window.history_disabled(), [true, true], "{text:?}");
@@ -3736,7 +3738,10 @@ async fn a_keystroke_hud_shows_the_typed_keys_in_the_preview() {
     window.click(window.add_hud_button());
 
     let shown = screen_text(&window.html());
-    assert!(shown.contains(&format!("\u{2502} {PASSWORD} \u{2502}")), "{shown}");
+    assert!(
+        shown.contains(&format!("\u{2502} {PASSWORD} \u{2502}")),
+        "{shown}"
+    );
 }
 
 // The Undo and Redo buttons of the menu bar.

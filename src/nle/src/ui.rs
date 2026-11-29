@@ -6,7 +6,8 @@
 //! Undo button and the Redo button of the `history` module, and the export bar
 //! of the `export` module. The properties panel holds the metadata of the
 //! recording, the speed panel, the fast-forward panel, the redaction panel, the
-//! color scheme panel, the chapter panel, and the annotation panel. The open
+//! color scheme panel, the keystroke HUD panel, the chapter panel, and the
+//! annotation panel. The open
 //! document lives in the state of `App`: the `Editor` of its project, and the
 //! metadata of the recording file that it came from.
 //!
@@ -41,6 +42,7 @@ use export::SaveDialog;
 
 mod color_scheme;
 mod history;
+mod keystroke_hud;
 use history::{
     keep_keys_in_field, key_forwarder, step_history, window_shortcut, HistoryButtons, HistoryStep,
 };
@@ -48,6 +50,7 @@ use history::{
 mod preview;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
+use keystroke_hud::KeystrokeHudPanel;
 use preview::{end_of, use_rendered, PreviewPane, RenderedState};
 mod timeline;
 use timeline::TimelineView;
@@ -552,8 +555,9 @@ fn summary(open: &Document) -> String {
 
 /// The metadata of the open recording, the speed panel, the fast-forward panel,
 /// the duration after all edits, the redaction panel, the color scheme panel,
-/// the chapter panel, and the annotation panel. `on_result` gets the outcome of
-/// each edit: `Ok`, or the message of the banner.
+/// the keystroke HUD panel, the chapter panel, and the annotation panel.
+/// `on_result` gets the outcome of each edit: `Ok`, or the message of the
+/// banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
@@ -578,6 +582,7 @@ fn PropertiesPanel(
                 }
                 RedactionPanel { loaded, on_result }
                 ColorSchemePanel { loaded, on_result }
+                KeystrokeHudPanel { loaded, on_result }
                 // A key counts only on the first node of a block. A keyed node
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
