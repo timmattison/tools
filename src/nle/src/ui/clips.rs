@@ -28,8 +28,9 @@ const CLIPS_HINT: &str = "The clips of a track play in this order. A move puts t
 const MOVE_EARLIER_LABEL: &str = "Move Earlier";
 /// The text of the button that moves a clip one place later.
 const MOVE_LATER_LABEL: &str = "Move Later";
-/// The start of the message for a move that does not apply.
-const MOVE_FAILED_PREFIX: &str = "Failed to move the clip";
+/// The start of the message for a move that does not apply: a move of the
+/// clip list, or a drop of a clip on the timeline.
+pub(super) const MOVE_FAILED_PREFIX: &str = "Failed to move the clip";
 /// The label of the select of the transition of a cut.
 const TRANSITION_LABEL: &str = "Transition";
 /// The text of the option for a hard cut.

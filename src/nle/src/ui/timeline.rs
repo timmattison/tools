@@ -81,6 +81,7 @@ pub(super) fn TimelineView(
     view: Signal<View>,
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
+    banner: Signal<Option<String>>,
 ) -> Element {
     let mut width = use_signal(|| START_WIDTH);
     // The left edge of the area in the coordinates of the window. A wheel

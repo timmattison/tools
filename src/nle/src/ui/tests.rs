@@ -119,9 +119,10 @@ fn panels_root() -> Element {
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
+    let banner = use_signal(|| None::<String>);
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view }
+        Timeline { loaded, rendered, transport, view, banner }
         PropertiesPanel { loaded, on_result: |_| {} }
     }
 }
@@ -5467,16 +5468,28 @@ fn the_tooltip_of_each_button_names_its_keys() {
     }
 }
 
-/// The data of a pointer event of a mouse at `client_x`, with `buttons` held
-/// and `button` as the button that changed. Dioxus gives the serialized form
-/// no constructor, so the data comes from its JSON form.
+/// The data of a pointer event of a mouse at `client_x`, at the top of the
+/// window, with `buttons` held and `button` as the button that changed.
 pub(super) fn pointer_data(
     client_x: f64,
     buttons: u16,
     button: i16,
 ) -> dioxus::html::SerializedPointerData {
+    pointer_data_at(client_x, 0.0, buttons, button)
+}
+
+/// The data of a pointer event of a mouse at `client_x` and `client_y`, with
+/// `buttons` held and `button` as the button that changed. Dioxus gives the
+/// serialized form no constructor, so the data comes from its JSON form.
+pub(super) fn pointer_data_at(
+    client_x: f64,
+    client_y: f64,
+    buttons: u16,
+    button: i16,
+) -> dioxus::html::SerializedPointerData {
     let point = dioxus::html::point_interaction::SerializedPointInteraction {
         client_x,
+        client_y,
         buttons,
         button,
         ..Default::default()
