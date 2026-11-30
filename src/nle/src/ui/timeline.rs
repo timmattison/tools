@@ -1,17 +1,21 @@
-//! The view of the timeline: the Add Track button and the zoom buttons, the
-//! ruler, the tracks with a block for each clip, the event density of each
-//! clip, the marks where the terminal size changes, the chapter markers, a bar
-//! for each annotation, and the playhead.
+//! The view of the timeline: the Add Track button, the Cut button, and the
+//! zoom buttons, the ruler, the tracks with a block for each clip, the event
+//! density of each clip, the marks where the terminal size changes, the
+//! chapter markers, a bar for each annotation, the band of the selection, and
+//! the playhead.
 //!
-//! The view shows project time, before the filters. `App` holds the zoom and
-//! the scroll, so a new recording opens with the whole project in the window.
-//! The playhead shows at its project time, and a press or a drag on the view
-//! seeks the time under the pointer through the time map of the render. A drag
-//! of the block of a clip moves the clip, with one edit at the release. A drag
-//! with Alt held (Option on macOS) reorders the clips of the track instead: an
+//! The view shows project time, before the filters. `App` holds the zoom, the
+//! scroll, and the selection, so a new recording opens with the whole project
+//! in the window and with no selection. The playhead shows at its project
+//! time, and a press or a drag on the ruler seeks the time under the pointer
+//! through the time map of the render. A drag on an empty area of a track
+//! selects the region between the press and the pointer. A drag of the block
+//! of a clip moves the clip, with one edit at the release. A drag with Alt
+//! held (Option on macOS) reorders the clips of the track instead: an
 //! insertion mark shows the new place, and the release gives one edit. A drag
 //! of a trim handle at an edge of the block trims the clip, also with one edit
-//! at the release. The layout math and the rules of the drag are in
+//! at the release. Cut cuts each clip under the playhead, with one edit. The
+//! layout math and the rules of the drag are in
 //! `crate::timeline`, and this module only draws them and turns the events of
 //! the webview into changes of the view, of the transport, and of the project.
 
@@ -34,8 +38,8 @@ use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
     wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip, KeyAction,
-    Point, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH,
-    TRACK_HEIGHT, ZOOM_STEP,
+    Point, RegionDrag, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit,
+    HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -49,6 +53,12 @@ const DENSITY_HEIGHT: f64 = 32.0;
 const ADD_TRACK_LABEL: &str = "Add Track";
 /// The start of the message for a track that the engine does not add.
 const ADD_TRACK_FAILED_PREFIX: &str = "Failed to add a track";
+/// The text of the button that cuts the clips under the playhead.
+const CUT_LABEL: &str = "Cut";
+/// The text that shows when the pointer is on the Cut button.
+const CUT_TITLE: &str = "Cut each clip under the playhead into two clips at the playhead";
+/// The start of the message for a cut that the engine does not apply.
+pub(super) const CUT_FAILED_PREFIX: &str = "Failed to cut the clip";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -65,9 +75,13 @@ const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 pub(super) const TRACK_PREFIX: &str = "Track";
 /// The accessible label of the playhead.
 const PLAYHEAD_LABEL: &str = "Playhead";
-/// The id of the area of the ruler and the tracks. A scrub and a drag of a
-/// clip capture the pointer on it.
+/// The id of the area of the ruler and the tracks. A scrub, a drag of a clip,
+/// and a region drag capture the pointer on it.
 const VIEW_ID: &str = "nle-timeline-view";
+/// The accessible label of the band of the selection.
+const SELECTION_LABEL: &str = "Selection";
+/// The class of the band of the selection.
+const SELECTION_CLASS: &str = "timeline-selection";
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
 /// The start of the message for a trim of a clip edge that does not apply.
@@ -100,12 +114,25 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// zooms at the pointer, and a horizontal wheel scrolls (see
 /// `crate::timeline::wheel_action`).
 ///
-/// A press of the primary button on the ruler or on a track, but not on a
-/// clip, pauses playback and seeks the time under the pointer, and a drag
-/// scrubs until the release. The scrub holds the playhead in the window. A
-/// press on the label of a chapter seeks the chapter, but a press on a chapter
-/// after the end of the render changes nothing (see `Transport::seek_chapter`).
-/// During playback, the window moves one width when the playhead leaves it.
+/// A press of the primary button on the ruler pauses playback and seeks the
+/// time under the pointer, and a drag scrubs until the release. The scrub
+/// holds the playhead in the window. A press on the label of a chapter seeks
+/// the chapter, but a press on a chapter after the end of the render changes
+/// nothing (see `Transport::seek_chapter`). During playback, the window moves
+/// one width when the playhead leaves it.
+///
+/// A press of the primary button on an empty area of a track, but not on a
+/// clip, pauses playback and seeks the time under the pointer, like a press
+/// on the ruler. A drag from there selects the region between the time of the
+/// press and the time under the pointer (see `crate::timeline::RegionDrag`),
+/// and the playhead stays at the time of the press. A press and a release
+/// with no move of `crate::timeline::DRAG_THRESHOLD` pixels is a click that
+/// changes no selection. The release ends the drag and keeps the selection.
+/// Escape and a cancel of the pointer put back the selection of before the
+/// press. A move with no held button ends the drag and keeps the selection
+/// that shows. `selection` holds the region (see `crate::timeline::Selection`),
+/// and `SelectionBand` draws it. The key `i` sets its start at the playhead,
+/// `o` sets its end, and `x` removes it.
 ///
 /// A press of the primary button on the body of the block of a clip
 /// (`crate::timeline::Grip::Body`) starts a drag after
@@ -123,6 +150,12 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// stop the drag with no edit. Add Track gives one `Edit::AddTrack` to the
 /// engine.
 ///
+/// Cut gives one `Edit::SplitClip` at the playhead to the engine, thus each
+/// clip under the playhead, on each track, becomes two clips, and one undo
+/// puts them back. With no clip under the playhead
+/// (`EditProject::clips_under`), Cut changes nothing and the banner does not
+/// change. A refusal of the engine shows `CUT_FAILED_PREFIX` in the banner.
+///
 /// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
 /// no listener of its own: the press bubbles to the block, and
@@ -137,6 +170,7 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
     view: Signal<View>,
+    selection: Signal<Option<Selection>>,
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     banner: Signal<Option<String>>,
@@ -153,6 +187,9 @@ pub(super) fn TimelineView(
     // The press on a clip, and the drag that it starts, from the press until
     // the release. The blocks of the clips read it for their style.
     let mut drag = use_signal(|| None::<ClipDrag>);
+    // The press on an empty area of a track, and the region that its drag
+    // selects, from the press until the release.
+    let mut region = use_signal(|| None::<RegionDrag>);
     // During playback, the window follows the playhead. The effect reads the
     // rate and the playhead before it returns, so it runs again at each
     // change of either one.
@@ -236,6 +273,31 @@ pub(super) fn TimelineView(
             )
         })
     };
+    // The region drag `press` after a move of the pointer to `client`. A
+    // change of the region writes the selection.
+    let follow_region = move |press: RegionDrag, client: ClientPoint| {
+        let next = press.follow(pointer_at(client).x, current_frame(), duration);
+        if next != press {
+            let mut region = region;
+            region.set(Some(next));
+        }
+        if let Some(chosen) = next.selection() {
+            if *selection.peek() != Some(chosen) {
+                let mut selection = selection;
+                selection.set(Some(chosen));
+            }
+        }
+    };
+    // A cancel of the region drag: the selection of before the press comes
+    // back, and the drag ends.
+    let cancel_region = move || {
+        let held = *region.peek();
+        if let Some(press) = held {
+            let (mut region, mut selection) = (region, selection);
+            selection.set(press.before());
+            region.set(None);
+        }
+    };
     // The drop of `done`: its one edit goes to the engine, and the banner
     // shows the reason of a refusal. A click and a drop at the place of the
     // press apply nothing.
@@ -275,6 +337,24 @@ pub(super) fn TimelineView(
                     show_outcome(banner, ADD_TRACK_FAILED_PREFIX, outcome);
                 },
                 {ADD_TRACK_LABEL}
+            }
+            button {
+                title: CUT_TITLE,
+                // One edit cuts each clip under the playhead, on each track.
+                // With no clip under the playhead, the click changes nothing
+                // and shows no error.
+                onclick: move |_| {
+                    let at = transport.playhead.peek().project();
+                    let under = loaded.peek().as_ref().is_some_and(|open| {
+                        !open.editor.project().clips_under(at.get()).is_empty()
+                    });
+                    if !under {
+                        return;
+                    }
+                    let outcome = edit_document(loaded, |_| Ok(Edit::SplitClip { at }));
+                    show_outcome(banner, CUT_FAILED_PREFIX, outcome);
+                },
+                {CUT_LABEL}
             }
             button {
                 aria_label: ZOOM_OUT_LABEL,
@@ -329,6 +409,18 @@ pub(super) fn TimelineView(
                     }
                     return;
                 }
+                let held = *region.peek();
+                if let Some(press) = held {
+                    // A release outside the window can reach no handler, so
+                    // a move with no held button ends the drag. The
+                    // selection that shows stays.
+                    if event.held_buttons().is_empty() {
+                        region.set(None);
+                        return;
+                    }
+                    follow_region(press, event.client_coordinates());
+                    return;
+                }
                 if !*scrubbing.peek() {
                     return;
                 }
@@ -350,6 +442,15 @@ pub(super) fn TimelineView(
                     }
                     return;
                 }
+                let held = *region.peek();
+                if let Some(press) = held {
+                    // The release of another button leaves the drag.
+                    if event.trigger_button() == Some(MouseButton::Primary) {
+                        follow_region(press, event.client_coordinates());
+                        region.set(None);
+                    }
+                    return;
+                }
                 if *scrubbing.peek() {
                     scrubbing.set(false);
                     seek_at(event.client_coordinates().x);
@@ -357,6 +458,7 @@ pub(super) fn TimelineView(
             },
             onpointercancel: move |_| {
                 scrubbing.set(false);
+                cancel_region();
                 if drag.peek().is_some() {
                     drag.set(None);
                 }
@@ -410,9 +512,15 @@ pub(super) fn TimelineView(
             onkeydown: move |event| {
                 let key = event.key();
                 if key == Key::Escape {
-                    // Escape cancels a drag, and the project does not change.
+                    // Escape cancels a drag, and the project does not
+                    // change. A region drag puts back the selection of before
+                    // the press.
                     if drag.peek().is_some() {
                         drag.set(None);
+                        event.prevent_default();
+                    }
+                    if region.peek().is_some() {
+                        cancel_region();
                         event.prevent_default();
                     }
                     return;
@@ -460,6 +568,23 @@ pub(super) fn TimelineView(
                         transport.to_end(&state);
                         reveal_playhead();
                     }
+                    KeyAction::SelectFrom => {
+                        let playhead = transport.playhead.peek().project();
+                        let end = Seconds::new(duration).unwrap_or(playhead);
+                        let current = *selection.peek();
+                        let mut selection = selection;
+                        selection.set(Some(Selection::with_start(current, playhead, end)));
+                    }
+                    KeyAction::SelectTo => {
+                        let playhead = transport.playhead.peek().project();
+                        let current = *selection.peek();
+                        let mut selection = selection;
+                        selection.set(Some(Selection::with_end(current, playhead)));
+                    }
+                    KeyAction::ClearSelection => {
+                        let mut selection = selection;
+                        selection.set(None);
+                    }
                 }
             },
             div { class: "timeline-ruler",
@@ -473,7 +598,26 @@ pub(super) fn TimelineView(
                     }
                 }
             }
-            div { class: "timeline-tracks",
+            div {
+                class: "timeline-tracks",
+                // A press on an empty area of a track starts a region. A
+                // press on a clip stops before it gets here.
+                onpointerdown: move |event| {
+                    event.stop_propagation();
+                    if event.trigger_button() != Some(MouseButton::Primary) {
+                        return;
+                    }
+                    transport.pause();
+                    seek_at(event.client_coordinates().x);
+                    let x = pointer_at(event.client_coordinates()).x;
+                    region.set(Some(RegionDrag::press(
+                        x,
+                        current_frame(),
+                        duration,
+                        *selection.peek(),
+                    )));
+                    capture_pointer(event.pointer_id());
+                },
                 for row in rows {
                     div {
                         key: "{row.key}",
@@ -554,6 +698,7 @@ pub(super) fn TimelineView(
                     }
                 }
             }
+            SelectionBand { selection, frame }
             // Two marks can share one place, so the key is the position in
             // the list.
             for (index, mark) in marks.into_iter().enumerate() {
@@ -632,6 +777,27 @@ fn PlayheadLine(transport: Transport, frame: Frame) -> Element {
     }
 }
 
+/// The band of the selection: a box over the tracks from its start to its
+/// end in `frame`, or nothing when there is no selection or it is outside the
+/// window.
+///
+/// The band reads the selection, so a change of the selection renders only
+/// this component, and no tile renders again.
+#[component]
+fn SelectionBand(selection: Signal<Option<Selection>>, frame: Frame) -> Element {
+    let Some(row) = (*selection.read()).and_then(|chosen| SelectionRow::of(chosen, frame)) else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: SELECTION_CLASS,
+            style: "left: {row.x}px; width: {row.width}px;",
+            aria_label: SELECTION_LABEL,
+            title: "{row.description}",
+        }
+    }
+}
+
 /// Moves the window of `view` to the playhead of `transport` when the
 /// playhead is outside it, on a project of `duration` seconds in a window of
 /// `width` pixels (see `View::follow`). A view that does not change gets no
@@ -648,8 +814,9 @@ fn follow_playhead(mut view: Signal<View>, transport: Transport, duration: f64, 
 /// Sends each later event of the pointer `pointer_id` to the area of the
 /// ruler and the tracks until its release, also when the pointer leaves the
 /// area. Dioxus 0.7 gives no method for pointer capture, so a script asks for
-/// it. A capture that fails changes nothing: the scrub then ends, and the drag
-/// of a clip stops with no edit, at the next move with no held button.
+/// it. A capture that fails changes nothing: at the next move with no held
+/// button, the scrub ends, the drag of a clip stops with no edit, and the
+/// region drag ends and keeps the selection that shows.
 fn capture_pointer(pointer_id: i32) {
     let script = format!(
         "try {{ document.getElementById(\"{VIEW_ID}\").setPointerCapture({pointer_id}); }} catch (error) {{}}"
@@ -898,8 +1065,23 @@ impl ChapterRow {
     }
 }
 
-/// The least width of an annotation bar, in pixels.
-const MIN_ANNOTATION_WIDTH: f64 = 2.0;
+/// The least width of a bar of a time span, in pixels: an annotation bar or
+/// the band of the selection. A shorter span gets this width, so it stays
+/// visible.
+const MIN_SPAN_WIDTH: f64 = 2.0;
+
+/// The left edge and the width in pixels of the bar of the time span from
+/// `start` to `end` in `frame`, or `None` for a span outside the window. The
+/// bar is clamped to the window, and it is at least `MIN_SPAN_WIDTH` pixels
+/// wide.
+fn span_in_window(start: f64, end: f64, frame: Frame) -> Option<(f64, f64)> {
+    let (left, right) = (frame.x_of(start), frame.x_of(end));
+    if right < 0.0 || left > frame.width() {
+        return None;
+    }
+    let x = left.max(0.0);
+    Some((x, (right.min(frame.width()) - x).max(MIN_SPAN_WIDTH)))
+}
 
 /// An annotation marker as the view draws it.
 struct AnnotationRow {
@@ -920,16 +1102,12 @@ struct AnnotationRow {
 impl AnnotationRow {
     /// The row of `marker` in `frame`, or `None` for an annotation outside the
     /// window. The bar is clamped to the window, and it is at least
-    /// `MIN_ANNOTATION_WIDTH` pixels wide, so a short annotation stays visible.
+    /// `MIN_SPAN_WIDTH` pixels wide, so a short annotation stays visible (see
+    /// `span_in_window`).
     fn of(marker: &AnnotationMarker, frame: Frame) -> Option<Self> {
         let start = marker.start.get();
         let end = start + marker.duration.get();
-        let (left, right) = (frame.x_of(start), frame.x_of(end));
-        if right < 0.0 || left > frame.width() {
-            return None;
-        }
-        let x = left.max(0.0);
-        let width = (right.min(frame.width()) - x).max(MIN_ANNOTATION_WIDTH);
+        let (x, width) = span_in_window(start, end, frame)?;
         let label = label_of(&marker.content.text);
         Some(Self {
             key: marker.id.0,
@@ -938,6 +1116,37 @@ impl AnnotationRow {
             label: label.to_owned(),
             description: format!(
                 "Annotation {label} from {} to {}",
+                format_clock(start, true),
+                format_clock(end, true)
+            ),
+        })
+    }
+}
+
+/// The selection as the view draws it.
+struct SelectionRow {
+    /// The left edge of the band in the window, in pixels.
+    x: f64,
+    /// The width of the band in pixels.
+    width: f64,
+    /// The selection in one sentence, for the pointer and for a screen
+    /// reader.
+    description: String,
+}
+
+impl SelectionRow {
+    /// The row of `selection` in `frame`, or `None` for a selection outside
+    /// the window. The band is clamped to the window, and it is at least
+    /// `MIN_SPAN_WIDTH` pixels wide, so a region with no length stays visible
+    /// (see `span_in_window`).
+    fn of(selection: Selection, frame: Frame) -> Option<Self> {
+        let (start, end) = (selection.start().get(), selection.end().get());
+        let (x, width) = span_in_window(start, end, frame)?;
+        Some(Self {
+            x,
+            width,
+            description: format!(
+                "{SELECTION_LABEL} from {} to {} of the timeline",
                 format_clock(start, true),
                 format_clock(end, true)
             ),

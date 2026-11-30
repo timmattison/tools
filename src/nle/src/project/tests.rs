@@ -870,3 +870,141 @@ fn validate_accepts_a_fade_longer_than_its_clip() {
 
     project.validate().unwrap();
 }
+
+/// Track 1 holds clip 1 (0 s to 4 s) and clip 2 (6 s to 10 s). Track 2 holds
+/// clip 3 (2 s to 7 s). The clips are listed in an order that is not the order
+/// of the timeline.
+fn under_project() -> EditProject {
+    EditProject {
+        clips: vec![
+            clip(3, 0.0, 5.0, 2.0),
+            clip(2, 0.0, 4.0, 6.0),
+            clip(1, 0.0, 4.0, 0.0),
+        ],
+        timeline: vec![track(1, &[1, 2]), track(2, &[3])],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+fn ids_under(project: &EditProject, time: f64) -> Vec<u64> {
+    project
+        .clips_under(time)
+        .iter()
+        .map(|clip| clip.id.0)
+        .collect()
+}
+
+#[test]
+fn clips_under_gives_each_clip_that_holds_the_time_in_the_order_of_the_timeline() {
+    let project = under_project();
+
+    assert_eq!(ids_under(&project, 3.0), vec![1, 3]);
+    assert_eq!(ids_under(&project, 6.5), vec![2, 3]);
+}
+
+#[test]
+fn clips_under_gives_no_clip_that_starts_or_ends_at_the_time() {
+    let project = under_project();
+
+    assert_eq!(ids_under(&project, 2.0), vec![1]);
+    assert_eq!(ids_under(&project, 4.0), vec![3]);
+    assert_eq!(ids_under(&project, 0.0), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, 10.0), Vec::<u64>::new());
+}
+
+/// A project with one track that holds `clip`.
+fn one_clip_project(clip: Clip) -> EditProject {
+    EditProject {
+        timeline: vec![track(1, &[clip.id.0])],
+        clips: vec![clip],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+#[test]
+fn clips_under_gives_no_clip_that_a_cut_at_the_time_leaves_with_no_length() {
+    // In doubles, this clip ends at 0.0 + (0.4 - 0.1) = 0.30000000000000004,
+    // but a cut at 0.3 s has the source time 0.1 + 0.3 = 0.4, the out point.
+    let ends_late = one_clip_project(clip(1, 0.1, 0.4, 0.0));
+    // In doubles, 16.0 + 1e-16 is 16.0, the in point of this clip.
+    let starts_late = one_clip_project(clip(1, 16.0, 30.0, 0.0));
+
+    assert_eq!(ids_under(&ends_late, 0.3), Vec::<u64>::new());
+    assert_eq!(ids_under(&starts_late, 1e-16), Vec::<u64>::new());
+    assert_eq!(ids_under(&ends_late, 0.2), vec![1]);
+    assert_eq!(ids_under(&starts_late, 1.0), vec![1]);
+}
+
+#[test]
+fn clips_under_gives_no_clip_that_ends_at_the_time_when_the_source_time_rounds_down() {
+    // In doubles, this clip ends at 4.2 + (5.0 - 0.0) = 9.2, but a cut at
+    // 9.2 s has the source time 0.0 + (9.2 - 4.2) = 4.999999999999999, before
+    // the out point.
+    let project = one_clip_project(clip(1, 0.0, 5.0, 4.2));
+
+    assert_eq!(ids_under(&project, 9.2), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, 9.0), vec![1]);
+}
+
+/// The last value, in milliseconds, of the in point, of the length, and of the
+/// start of `no_clip_is_under_the_time_of_its_start_or_its_end_on_a_grid`.
+const UNDER_GRID_END_MS: u32 = 40;
+
+#[test]
+fn no_clip_is_under_the_time_of_its_start_or_its_end_on_a_grid() {
+    let mut project = one_clip_project(clip(1, 0.0, 1.0, 0.0));
+    let mut under = Vec::new();
+    for in_ms in 0..=UNDER_GRID_END_MS {
+        for length_ms in 1..=UNDER_GRID_END_MS {
+            for start_ms in 0..=UNDER_GRID_END_MS {
+                let clip = &mut project.clips[0];
+                clip.in_point = Seconds::new(f64::from(in_ms) / 1000.0).unwrap();
+                clip.out_point = Seconds::new(f64::from(in_ms + length_ms) / 1000.0).unwrap();
+                clip.timeline_offset = Seconds::new(f64::from(start_ms) / 1000.0).unwrap();
+                let start = clip.timeline_offset.get();
+                // The key e and the end of playback put the playhead here.
+                let end = project.duration();
+                for time in [start, end] {
+                    if !project.clips_under(time).is_empty() {
+                        under.push((in_ms, in_ms + length_ms, start_ms, time));
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        under.is_empty(),
+        "{} times (in point ms, out point ms, start ms, time) at the start or the end of a clip have the clip under them, for example {:?}",
+        under.len(),
+        under.iter().take(5).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn clips_under_gives_no_clip_in_a_gap_after_the_end_or_for_a_time_that_is_not_finite() {
+    let mut project = under_project();
+    project.clips.retain(|clip| clip.id != ClipId(3));
+    project.timeline[1].clips.clear();
+
+    assert_eq!(ids_under(&project, 5.0), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, 11.0), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, f64::NAN), Vec::<u64>::new());
+    assert_eq!(ids_under(&project, f64::INFINITY), Vec::<u64>::new());
+}
+
+#[test]
+fn clips_under_follows_the_play_order_of_a_track_and_skips_an_unknown_id() {
+    let mut project = under_project();
+    // Clip 4 overlaps clip 1 on track 1, and track 1 lists it before clip 1.
+    project.clips.push(clip(4, 0.0, 4.0, 1.0));
+    project.timeline[0].clips = vec![ClipId(99), ClipId(1), ClipId(4)];
+    project.timeline[0].clips.swap(1, 2);
+
+    // The play order of the track is by start: clip 1 (0 s), then clip 4 (1 s).
+    assert_eq!(ids_under(&project, 3.0), vec![1, 4, 3]);
+}

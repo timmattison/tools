@@ -87,6 +87,10 @@ struct DocumentProbe(Rc<Cell<Option<Signal<Option<Document>>>>>);
 #[derive(Clone, Default)]
 struct BannerProbe(Rc<Cell<Option<Signal<Option<String>>>>>);
 
+/// What the test root gives back to the test: the signal of its selection.
+#[derive(Clone, Default)]
+struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selection>>>>>);
+
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
 fn root() -> Element {
@@ -94,6 +98,7 @@ fn root() -> Element {
     let Probe(probe) = use_context::<Probe>();
     let DocumentProbe(document_probe) = use_context::<DocumentProbe>();
     let BannerProbe(banner_probe) = use_context::<BannerProbe>();
+    let SelectionProbe(selection_probe) = use_context::<SelectionProbe>();
     let loaded = use_signal(|| {
         let mut document =
             Document::open(loaded(), Arc::new(crate::filters::registry())).expect("a document");
@@ -110,8 +115,10 @@ fn root() -> Element {
     let banner = use_signal(|| None::<String>);
     document_probe.set(Some(loaded));
     banner_probe.set(Some(banner));
+    let selection = use_signal(|| None::<Selection>);
+    selection_probe.set(Some(selection));
     rsx! {
-        TimelineView { loaded, view, rendered, transport, banner }
+        TimelineView { loaded, view, selection, rendered, transport, banner }
     }
 }
 
@@ -126,6 +133,8 @@ struct Page {
     document: DocumentProbe,
     /// The signal of the banner of the root.
     banner: BannerProbe,
+    /// The signal of the selection of the root.
+    selection: SelectionProbe,
     /// The mutations of the render after the last event.
     last: Vec<Mutation>,
 }
@@ -140,11 +149,13 @@ impl Page {
         let probe = Probe::default();
         let document = DocumentProbe::default();
         let banner = BannerProbe::default();
+        let selection = SelectionProbe::default();
         let mut dom = VirtualDom::new(root)
             .with_root_context(Edits(edits))
             .with_root_context(probe.clone())
             .with_root_context(document.clone())
-            .with_root_context(banner.clone());
+            .with_root_context(banner.clone())
+            .with_root_context(selection.clone());
         let edits = dom.rebuild_to_vec().edits;
         let mut page = Self {
             dom,
@@ -152,6 +163,7 @@ impl Page {
             probe,
             document,
             banner,
+            selection,
             last: Vec::new(),
         };
         page.note(&edits);
@@ -185,8 +197,8 @@ impl Page {
         id
     }
 
-    /// The Add Track, Zoom out, Zoom in, and Fit buttons, in this order.
-    fn tools(&self) -> [ElementId; 4] {
+    /// The Add Track, Cut, Zoom out, Zoom in, and Fit buttons, in this order.
+    fn tools(&self) -> [ElementId; 5] {
         self.with("click")
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the buttons {ids:?}"))
@@ -194,8 +206,14 @@ impl Page {
 
     /// The Zoom out, Zoom in, and Fit buttons, in this order.
     fn buttons(&self) -> [ElementId; 3] {
-        let [_, zoom_out, zoom_in, fit] = self.tools();
+        let [_, _, zoom_out, zoom_in, fit] = self.tools();
         [zoom_out, zoom_in, fit]
+    }
+
+    /// The Cut button.
+    fn cut_button(&self) -> ElementId {
+        let [_, cut, ..] = self.tools();
+        cut
     }
 
     /// The Add Track button.
@@ -334,15 +352,28 @@ impl Page {
         self.one("keydown")
     }
 
-    /// The elements other than the view with a pointer down listener, in
-    /// creation order: the labels of the chapters, then the blocks of the
-    /// clips. Dioxus creates the dynamic nodes of the view from the last to
-    /// the first, and the chapters come after the tracks in the view.
-    fn pointer_targets(&self) -> Vec<ElementId> {
+    /// The area of the tracks: the element with a pointer down listener that
+    /// Dioxus creates right after the view, with the template of the view. A
+    /// press on it that no clip takes starts a selection.
+    fn tracks_area(&self) -> ElementId {
         let view = self.view();
         self.with("pointerdown")
             .into_iter()
-            .filter(|id| *id != view)
+            .find(|id| *id != view)
+            .expect("an area of the tracks")
+    }
+
+    /// The elements other than the view and the area of the tracks with a
+    /// pointer down listener, in creation order: the labels of the chapters,
+    /// then the blocks of the clips. Dioxus creates the dynamic nodes of the
+    /// view from the last to the first, and the chapters come after the
+    /// tracks in the view.
+    fn pointer_targets(&self) -> Vec<ElementId> {
+        let view = self.view();
+        let tracks = self.tracks_area();
+        self.with("pointerdown")
+            .into_iter()
+            .filter(|id| *id != view && *id != tracks)
             .collect()
     }
 
@@ -432,6 +463,21 @@ impl Page {
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note(&edits);
         undone
+    }
+
+    /// The selection of the root, or `None` for no selection.
+    fn selection(&self) -> Option<Selection> {
+        let selection = self.selection.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| *selection.peek())
+    }
+
+    /// Sets the selection of the root, as a key or an earlier drag would, and
+    /// renders.
+    fn select(&mut self, chosen: Option<Selection>) {
+        let mut selection = self.selection.0.get().expect("a root that ran");
+        self.dom.in_runtime(|| selection.set(chosen));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
     }
 
     /// Undoes each edit of the document and renders. The answer is the number
@@ -1784,6 +1830,139 @@ fn an_add_track_that_the_engine_refuses_shows_why() {
     assert!(message.starts_with(&prefix), "{message}");
 }
 
+/// The message of an earlier failed edit, which a click that does nothing
+/// leaves in the banner.
+const EARLIER_FAILURE: &str = "An earlier edit failed";
+
+/// The source range and the start on the timeline of each clip of `project`,
+/// in the order of its clips.
+fn clip_ranges(project: &EditProject) -> Vec<(ClipId, f64, f64, f64)> {
+    project
+        .clips
+        .iter()
+        .map(|clip| {
+            (
+                clip.id,
+                clip.in_point.get(),
+                clip.out_point.get(),
+                clip.timeline_offset.get(),
+            )
+        })
+        .collect()
+}
+
+/// The id and the clips of each track of `project`, in the order of the
+/// timeline.
+fn track_clips(project: &EditProject) -> Vec<(TrackId, Vec<ClipId>)> {
+    project
+        .timeline
+        .iter()
+        .map(|track| (track.id, track.clips.clone()))
+        .collect()
+}
+
+#[test]
+fn the_cut_button_cuts_the_clip_under_the_playhead_as_one_edit() {
+    let mut page = Page::open(Vec::new());
+    let before = page.project();
+    page.seek_rendered(20.0);
+    page.show_banner(EARLIER_FAILURE);
+
+    page.click(page.cut_button());
+
+    let project = page.project();
+    assert_eq!(
+        clip_ranges(&project),
+        vec![(ClipId(1), 0.0, 20.0, 0.0), (ClipId(2), 20.0, LENGTH, 20.0)]
+    );
+    assert_eq!(
+        track_clips(&project),
+        vec![(TrackId(1), vec![ClipId(1), ClipId(2)])]
+    );
+    let html = page.html();
+    assert_eq!(
+        html.matches(&format!("class=\"{CLIP_CLASS}\"")).count(),
+        2,
+        "{html}"
+    );
+    assert_eq!(page.banner(), None, "a cut that applies clears the banner");
+    assert!(page.undo());
+    assert_eq!(page.project(), before, "one undo puts the clip back");
+}
+
+#[test]
+fn the_cut_button_cuts_each_clip_under_the_playhead_on_each_track() {
+    // Clip 2 on track 2 plays from 10 s to 70 s, so both clips are under 30 s.
+    let mut page = Page::open(clip_on_new_track(2, 80, 24, 10.0).to_vec());
+    let before = page.project();
+    page.seek_rendered(30.0);
+
+    page.click(page.cut_button());
+
+    let project = page.project();
+    assert_eq!(
+        track_clips(&project),
+        vec![
+            (TrackId(1), vec![ClipId(1), ClipId(3)]),
+            (TrackId(2), vec![ClipId(2), ClipId(4)]),
+        ]
+    );
+    assert_eq!(
+        clip_ranges(&project),
+        vec![
+            (ClipId(1), 0.0, 30.0, 0.0),
+            (ClipId(3), 30.0, LENGTH, 30.0),
+            (ClipId(2), 0.0, 20.0, 10.0),
+            (ClipId(4), 20.0, LENGTH, 30.0),
+        ]
+    );
+    assert!(page.undo());
+    assert_eq!(page.project(), before, "one undo puts both clips back");
+}
+
+/// A page of the document whose editor applied `edits`, after a click of the
+/// Cut button with the playhead at `at`, where no clip is under the playhead.
+/// It asserts that the click changed no project, and that the banner still
+/// shows the message of an earlier failed edit.
+fn cut_with_no_clip_under(edits: Vec<Edit>, at: f64) -> Page {
+    let mut page = Page::open(edits);
+    let before = page.project();
+    page.seek_rendered(at);
+    assert_time(page.project_time(), at);
+    page.show_banner(EARLIER_FAILURE);
+
+    page.click(page.cut_button());
+
+    assert_eq!(page.project(), before, "a cut at {at} s");
+    assert_eq!(
+        page.banner().as_deref(),
+        Some(EARLIER_FAILURE),
+        "a cut at {at} s shows no error"
+    );
+    page
+}
+
+#[test]
+fn the_cut_button_at_an_edge_of_the_clip_does_nothing() {
+    for at in [0.0, LENGTH] {
+        let page = cut_with_no_clip_under(Vec::new(), at);
+        assert!(!page.can_undo(), "a cut at {at} s adds no undo step");
+    }
+}
+
+#[test]
+fn the_cut_button_in_a_gap_between_clips_does_nothing() {
+    // The clip of track 1 ends at 60 s, and the clip of track 2 starts at 70 s.
+    let mut page = cut_with_no_clip_under(clip_on_new_track(2, 80, 24, 70.0).to_vec(), 65.0);
+
+    // The last undo step is still the edit that added the clip of track 2.
+    assert!(page.undo());
+    assert_eq!(
+        track_clips(&page.project()),
+        vec![(TrackId(1), vec![ClipId(1)]), (TrackId(2), Vec::new())]
+    );
+}
+
 /// The class of the insertion mark of a reorder drag, as the style sheet
 /// names it.
 const INSERTION_CLASS: &str = "timeline-insertion-mark";
@@ -2307,4 +2486,291 @@ fn a_trim_that_the_engine_refuses_shows_why_and_changes_nothing() {
     let message = page.banner().expect("a banner");
     let prefix = format!("{TRIM_FAILED_PREFIX}: ");
     assert!(message.starts_with(&prefix), "{message}");
+}
+
+/// The selection from `start` to `end` seconds.
+fn region(start: f64, end: f64) -> Selection {
+    Selection::between(seconds(start), seconds(end))
+}
+
+#[test]
+fn a_drag_on_the_tracks_selects_the_region_and_leaves_the_playhead() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    assert_eq!(page.selection(), None);
+    page.drag_to(300.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+    assert_time(page.project_time(), 5.0);
+}
+
+#[test]
+fn a_release_ends_the_region_drag_and_keeps_the_selection() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.release_at(300.0);
+    page.drag_to(500.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
+
+#[test]
+fn a_move_with_no_held_button_ends_the_region_drag() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.hover_at(400.0);
+    page.drag_to(500.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
+
+#[test]
+fn escape_during_a_region_drag_puts_back_the_selection_before_the_press() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    page.select(Some(region(40.0, 50.0)));
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+    let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+    page.drag_to(500.0);
+
+    assert_prevented(&event);
+    assert_eq!(page.selection(), Some(region(40.0, 50.0)));
+}
+
+#[test]
+fn escape_during_a_region_drag_with_no_selection_before_clears_it() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.press_key(Key::Escape, Modifiers::empty(), false);
+
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_cancel_of_the_pointer_during_a_region_drag_puts_back_the_selection() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    let view = page.view();
+    page.select(Some(region(40.0, 50.0)));
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.pointer_with("pointercancel", view, 300.0, 0, 0);
+    page.drag_to(500.0);
+
+    assert_eq!(page.selection(), Some(region(40.0, 50.0)));
+}
+
+#[test]
+fn a_drag_to_the_left_selects_from_the_pointer_to_the_press() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 300.0);
+    page.drag_to(100.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+    assert_time(page.project_time(), 15.0);
+}
+
+#[test]
+fn the_release_follows_the_pointer_to_the_place_of_the_release() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(200.0);
+    page.release_at(300.0);
+
+    assert_eq!(page.selection(), Some(region(5.0, 15.0)));
+}
+
+#[test]
+fn a_click_on_the_tracks_seeks_and_keeps_the_selection() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    page.select(Some(region(40.0, 50.0)));
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(102.0);
+    page.release_at(102.0);
+
+    assert_time(page.project_time(), 5.0);
+    assert_eq!(page.selection(), Some(region(40.0, 50.0)));
+}
+
+#[test]
+fn a_press_on_the_tracks_pauses_playback() {
+    let mut page = Page::open(Vec::new());
+    page.set_rate(Rate::FORWARD);
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+
+    assert_eq!(page.rate(), Rate::PAUSED);
+}
+
+#[test]
+fn a_press_of_another_button_on_the_tracks_starts_no_region() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+
+    page.pointer_with("pointerdown", tracks, 100.0, 2, 2);
+    page.drag_to(300.0);
+
+    assert_eq!(page.selection(), None);
+    assert_time(page.project_time(), 0.0);
+}
+
+#[test]
+fn a_drag_on_the_ruler_scrubs_and_selects_nothing() {
+    let mut page = Page::open(Vec::new());
+    let view = page.view();
+
+    page.press_at(view, 100.0);
+    page.drag_to(300.0);
+
+    assert_time(page.project_time(), 15.0);
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn i_and_o_set_the_ends_of_the_selection_at_the_playhead_and_x_clears_it() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+
+    assert_prevented(&page.key("i", Modifiers::empty()));
+    assert_eq!(page.selection(), Some(region(10.0, 60.0)));
+    page.seek_rendered(30.0);
+    page.key("o", Modifiers::empty());
+    assert_eq!(page.selection(), Some(region(10.0, 30.0)));
+    page.key("x", Modifiers::empty());
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn the_capital_keys_of_the_selection_do_the_same() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+
+    page.key("I", Modifiers::empty());
+    assert_eq!(page.selection(), Some(region(10.0, 60.0)));
+    page.seek_rendered(30.0);
+    page.key("O", Modifiers::empty());
+    assert_eq!(page.selection(), Some(region(10.0, 30.0)));
+    page.key("X", Modifiers::empty());
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_key_of_the_selection_with_cmd_does_nothing() {
+    let mut page = Page::open(Vec::new());
+    page.seek_rendered(10.0);
+
+    for key in ["i", "o"] {
+        page.key(key, Modifiers::META);
+    }
+
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_selection_row_has_the_place_and_the_width_of_its_time_span() {
+    let row = SelectionRow::of(region(10.0, 15.0), fit_frame()).expect("a region in the window");
+    assert_eq!((row.x, row.width), (200.0, 100.0));
+    assert_eq!(
+        row.description,
+        "Selection from 0:10.0 to 0:15.0 of the timeline"
+    );
+}
+
+#[test]
+fn a_selection_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
+    let frame = fit_frame();
+    // It ends after the right edge: 1,100 px to 1,200 px.
+    let row = SelectionRow::of(region(55.0, 70.0), frame).expect("a row");
+    assert_eq!((row.x, row.width), (1100.0, 100.0));
+    // A region with no length.
+    let row = SelectionRow::of(region(10.0, 10.0), frame).expect("a row");
+    assert_eq!((row.x, row.width), (200.0, 2.0));
+    // A zoomed window that starts after 4 s crosses the left edge.
+    let zoomed = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    let left = zoomed.time_at(0.0);
+    assert!(left > 4.0, "{left}");
+    let row = SelectionRow::of(region(left - 4.0, left + 1.0), zoomed).expect("a row");
+    assert_eq!(row.x, 0.0);
+    assert!(
+        (row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6,
+        "{}",
+        row.width
+    );
+}
+
+#[test]
+fn a_selection_row_is_none_for_a_region_outside_the_window() {
+    let zoomed = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    let (left, right) = (zoomed.time_at(0.0), zoomed.time_at(START_WIDTH));
+    assert!(left > 4.0 && right < 56.0, "{left} {right}");
+    assert!(SelectionRow::of(region(left - 4.0, left - 1.0), zoomed).is_none());
+    assert!(SelectionRow::of(region(right + 1.0, right + 4.0), zoomed).is_none());
+}
+
+/// The tag of the band of a selection at `x` pixels in the window, `width`
+/// pixels wide, with `title`.
+fn band_tag(x: f64, width: f64, title: &str) -> String {
+    format!(
+        "class=\"timeline-selection\" style=\"left: {x}px; width: {width}px;\" aria-label=\"Selection\" title=\"{title}\""
+    )
+}
+
+#[test]
+fn the_page_shows_the_band_of_the_selection_until_x_clears_it() {
+    let mut page = Page::open(Vec::new());
+    assert!(!page.html().contains("timeline-selection"));
+    let tracks = page.tracks_area();
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+
+    let title = "Selection from 0:05.0 to 0:15.0 of the timeline";
+    let html = page.html();
+    assert!(html.contains(&band_tag(100.0, 200.0, title)), "{html}");
+    page.key("x", Modifiers::empty());
+    assert!(!page.html().contains("timeline-selection"));
+}
+
+#[test]
+fn a_selection_drag_and_the_keys_of_the_selection_render_no_tile_again() {
+    let mut page = Page::open(Vec::new());
+    let tracks = page.tracks_area();
+    let before = TILE_RENDERS.with(std::cell::Cell::get);
+    assert!(before > 0, "the tiles rendered");
+
+    page.press_at(tracks, 100.0);
+    page.drag_to(300.0);
+    page.drag_to(500.0);
+    page.release_at(500.0);
+    page.key("i", Modifiers::empty());
+    page.key("o", Modifiers::empty());
+    page.key("x", Modifiers::empty());
+
+    assert_eq!(TILE_RENDERS.with(std::cell::Cell::get), before);
 }

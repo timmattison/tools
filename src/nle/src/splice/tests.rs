@@ -471,3 +471,171 @@ fn a_wide_character_of_a_fade_keeps_its_pair_and_ends_as_two_spaces() {
     let last = &frames.last().unwrap().1.get_grid()[0];
     assert!(last.iter().all(|cell| cell.ch == ' '));
 }
+
+// Tests of the join of the clips of a cut (rule 13).
+
+/// A clip of `source` from `in_point` to `out_point`, at `offset`.
+fn piece(id: u64, source: &Arc<Recording>, in_point: f64, out_point: f64, offset: f64) -> Clip {
+    Clip {
+        id: ClipId(id),
+        source: Arc::clone(source),
+        in_point: Seconds::new(in_point).unwrap(),
+        out_point: Seconds::new(out_point).unwrap(),
+        timeline_offset: Seconds::new(offset).unwrap(),
+        transition: Transition::Cut,
+    }
+}
+
+/// A source of 8 s with an output event every 2 s.
+fn four_events() -> Arc<Recording> {
+    Arc::new(recording(
+        20,
+        5,
+        vec![
+            output(0.0, "a\r\n"),
+            output(2.0, "b\r\n"),
+            output(4.0, "c\r\n"),
+            output(6.0, "d\r\n"),
+        ],
+        8.0,
+    ))
+}
+
+/// The events that the splice of `project` gives.
+fn spliced_events(project: &EditProject) -> Vec<Event> {
+    super::splice(project).unwrap().unwrap().events
+}
+
+/// The number of hard cuts in `events`. A cut into a clip with an in point
+/// above 0 holds the repaint after the cut text.
+fn count_cuts(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|event| event.data.starts_with(&cut_text(None)))
+        .count()
+}
+
+#[test]
+fn two_pieces_of_one_cut_splice_as_the_clip_before_the_cut() {
+    let source = four_events();
+    let whole = project_of(vec![piece(1, &source, 0.0, 8.0, 0.0)]);
+    let cut = project_of(vec![
+        piece(1, &source, 0.0, 4.0, 0.0),
+        piece(2, &source, 4.0, 8.0, 4.0),
+    ]);
+
+    assert_eq!(spliced_events(&cut), spliced_events(&whole));
+    assert_eq!(count_cuts(&spliced_events(&cut)), 0);
+}
+
+#[test]
+fn a_move_of_the_second_piece_ends_the_join_and_gives_it_a_hard_cut() {
+    let source = four_events();
+    let project = project_of(vec![
+        piece(1, &source, 0.0, 4.0, 0.0),
+        piece(2, &source, 4.0, 8.0, 5.0),
+    ]);
+
+    let events = spliced_events(&project);
+
+    assert_eq!(count_cuts(&events), 1);
+    let cut = events
+        .iter()
+        .find(|event| event.data.starts_with(&cut_text(None)))
+        .unwrap();
+    assert_eq!(cut.time, 5.0);
+}
+
+#[test]
+fn a_move_of_the_second_piece_by_1_ms_ends_the_join() {
+    let source = four_events();
+    // A drag moves a clip on a grid of 1 ms, so 1 ms is the smallest move.
+    for offset in [3.999, 4.001] {
+        let project = project_of(vec![
+            piece(1, &source, 0.0, 4.0, 0.0),
+            piece(2, &source, 4.0, 8.0, offset),
+        ]);
+
+        assert_eq!(
+            count_cuts(&spliced_events(&project)),
+            1,
+            "a start at {offset} s"
+        );
+    }
+}
+
+#[test]
+fn a_trim_of_the_start_of_the_second_piece_ends_the_join() {
+    let source = four_events();
+    let project = project_of(vec![
+        piece(1, &source, 0.0, 4.0, 0.0),
+        piece(2, &source, 5.0, 8.0, 5.0),
+    ]);
+
+    assert_eq!(count_cuts(&spliced_events(&project)), 1);
+}
+
+#[test]
+fn a_second_piece_that_skips_part_of_the_source_is_not_joined() {
+    let source = four_events();
+    // It starts where the first piece ends on the timeline, but its in point
+    // is 1 s after the out point of the first piece.
+    let project = project_of(vec![
+        piece(1, &source, 0.0, 4.0, 0.0),
+        piece(2, &source, 5.0, 8.0, 4.0),
+    ]);
+
+    assert_eq!(count_cuts(&spliced_events(&project)), 1);
+}
+
+#[test]
+fn a_second_piece_with_a_fade_is_not_joined() {
+    let source = four_events();
+    let mut second = piece(2, &source, 4.0, 8.0, 4.0);
+    second.transition = fade_of(1.0, FadeTarget::Black, PreviewTheme::Auto);
+    let project = project_of(vec![piece(1, &source, 0.0, 4.0, 0.0), second]);
+
+    assert_eq!(count_cuts(&spliced_events(&project)), 1);
+}
+
+#[test]
+fn two_clips_of_equal_sources_that_are_not_one_source_are_not_joined() {
+    let first_source = four_events();
+    let second_source = four_events();
+    let project = project_of(vec![
+        piece(1, &first_source, 0.0, 4.0, 0.0),
+        piece(2, &second_source, 4.0, 8.0, 4.0),
+    ]);
+
+    assert_eq!(count_cuts(&spliced_events(&project)), 1);
+}
+
+#[test]
+fn a_clip_of_another_track_between_the_pieces_does_not_end_the_join() {
+    let source = four_events();
+    let other = Arc::new(recording(20, 5, vec![output(0.0, "z")], 1.0));
+    let mut project = project_of(vec![
+        piece(1, &source, 0.0, 4.0, 0.0),
+        piece(2, &source, 4.0, 8.0, 4.0),
+    ]);
+    project.clips.push(piece(3, &other, 0.0, 1.0, 4.0));
+    project.timeline.push(TimelineTrack {
+        id: TrackId(2),
+        clips: vec![ClipId(3)],
+    });
+    let mut other_first = project.clone();
+    other_first.timeline.swap(0, 1);
+
+    // In both orders, the clip of the other track cuts the joined clip at 4 s.
+    // It has no in point, so its cut has no repaint. A piece with an in point
+    // above 0 would have a cut with a repaint.
+    for order in [&project, &other_first] {
+        let events = spliced_events(order);
+        let cuts: Vec<&Event> = events
+            .iter()
+            .filter(|event| event.data.starts_with(&cut_text(None)))
+            .collect();
+        assert_eq!(cuts.len(), 1);
+        assert_eq!(cuts[0].data, cut_text(None));
+    }
+}

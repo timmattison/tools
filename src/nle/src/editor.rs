@@ -72,6 +72,36 @@ pub enum Edit {
         /// The new start of the clip on the timeline.
         timeline_offset: Seconds,
     },
+    /// Cut each clip under a time into two clips at that time, as one edit
+    /// (`EditProject::clips_under`). The cut goes through each track, thus one
+    /// undo puts all the clips back.
+    ///
+    /// For each clip under `at`, in the order of `EditProject::clips_under`:
+    /// - The source time of the cut is `Clip::cut_point`: the in point plus the
+    ///   distance of `at` from the start of the clip. It is after the in point
+    ///   and before the out point, thus each piece has a length.
+    /// - The first clip keeps the id, the source, the in point, the start, and
+    ///   the transition of the clip. Its out point is the source time of the
+    ///   cut.
+    /// - The second clip gets a new id and the same source. Its in point is the
+    ///   source time of the cut, and its out point is the old out point. Its
+    ///   transition is a hard cut. It starts at `at`. The end of the first clip
+    ///   on the timeline is a sum of doubles, which can differ from `at` in the
+    ///   last place.
+    /// - The second clip comes right after the first clip in the clips of the
+    ///   project. On its track, it goes to the place of its start, so the
+    ///   clips of the track stay in the order of their starts, as with
+    ///   `Edit::MoveClip`. A clip of the track that starts at `at` and came
+    ///   after the first clip goes after the second clip.
+    ///
+    /// The first new clip gets `EditProject::next_clip_id`, and each next new
+    /// clip gets the id after the one before it. The edit is refused with
+    /// `NleError::EditError` when no clip is under `at`, and when no id is
+    /// free.
+    SplitClip {
+        /// The time on the timeline of the cut.
+        at: Seconds,
+    },
     /// Place a clip on a track, at a time on the timeline. The track may be
     /// the one that holds the clip now. The clip goes to the place of its
     /// start, so the clips of the track stay in the order of their starts. A
@@ -312,6 +342,7 @@ impl Edit {
                 order_by_start(project, track_index);
                 Ok(())
             }
+            Self::SplitClip { at } => split_clips(project, *at),
             Self::ReorderClip { id, index } => reorder_clip(project, *id, *index),
             Self::SetTransition { id, transition } => {
                 let position = clip_position(project, *id)?;
@@ -399,6 +430,66 @@ impl Edit {
             }
         }
     }
+}
+
+/// The edit `Edit::SplitClip`: cut each clip under `at` into two clips.
+///
+/// The rules are in the doc comment of `Edit::SplitClip`.
+fn split_clips(project: &mut EditProject, at: Seconds) -> Result<(), NleError> {
+    let targets: Vec<ClipId> = project
+        .clips_under(at.get())
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    if targets.is_empty() {
+        return Err(NleError::EditError(format!(
+            "no clip is under {} s",
+            at.get()
+        )));
+    }
+    let no_free_id = || NleError::EditError("no clip id is free".to_string());
+    // `next_clip_id` saturates, so the first id can be in use.
+    let mut next = project.next_clip_id();
+    if project.clips.iter().any(|clip| clip.id == next) {
+        return Err(no_free_id());
+    }
+    // The index of each track that gets a second clip.
+    let mut cut_tracks: Vec<usize> = Vec::new();
+    for (index, id) in targets.into_iter().enumerate() {
+        if index > 0 {
+            next = ClipId(next.0.checked_add(1).ok_or_else(no_free_id)?);
+        }
+        let position = clip_position(project, id)?;
+        let first = project
+            .clips
+            .get_mut(position)
+            .ok_or_else(|| missing_clip(id))?;
+        let cut = first.cut_point(at.get()).ok_or_else(|| {
+            NleError::EditError(format!("clip {} is not under {} s", id.0, at.get()))
+        })?;
+        let second = Clip {
+            id: next,
+            source: Arc::clone(&first.source),
+            in_point: cut,
+            out_point: first.out_point,
+            timeline_offset: at,
+            transition: Transition::Cut,
+        };
+        first.out_point = cut;
+        project.clips.insert(position + 1, second);
+        for (track_index, track) in project.timeline.iter_mut().enumerate() {
+            if let Some(place) = track.clips.iter().position(|clip| *clip == id) {
+                track.clips.insert(place + 1, next);
+                if !cut_tracks.contains(&track_index) {
+                    cut_tracks.push(track_index);
+                }
+            }
+        }
+    }
+    for track_index in cut_tracks {
+        order_by_start(project, track_index);
+    }
+    Ok(())
 }
 
 /// Put the clips of a track in their play order, `EditProject::track_order`.

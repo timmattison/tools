@@ -1848,3 +1848,451 @@ fn set_transition_to_a_fade_of_no_duration_fails_as_an_invalid_project() {
 
     assert_eq!(editor.project(), &before);
 }
+
+// Tests of `Edit::SplitClip`.
+
+/// A recording of 60 s, with the events of the fixture.
+fn long_source() -> Arc<Recording> {
+    let mut recording = Recording::test_fixture();
+    recording.duration = 60.0;
+    Arc::new(recording)
+}
+
+/// An editor with the given clips, each on its own track. The id of the track
+/// is the id of the clip.
+fn editor_with_clips(clips: Vec<Clip>) -> Editor {
+    let timeline = clips
+        .iter()
+        .map(|clip| TimelineTrack {
+            id: TrackId(clip.id.0),
+            clips: vec![clip.id],
+        })
+        .collect();
+    let project = EditProject {
+        clips,
+        timeline,
+        filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+    Editor::new(project, registry()).unwrap()
+}
+
+/// An editor with the given clips, all on track 1, in the given order.
+fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
+    let timeline = vec![TimelineTrack {
+        id: TrackId(1),
+        clips: clips.iter().map(|clip| clip.id).collect(),
+    }];
+    let project = EditProject {
+        clips,
+        timeline,
+        filters: vec![],
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+    Editor::new(project, registry()).unwrap()
+}
+
+fn range_and_start(project: &EditProject, id: u64) -> (f64, f64, f64) {
+    let clip = project.clips.iter().find(|c| c.id == ClipId(id)).unwrap();
+    (
+        clip.in_point.get(),
+        clip.out_point.get(),
+        clip.timeline_offset.get(),
+    )
+}
+
+#[test]
+fn split_clip_cuts_a_clip_into_two_at_the_time() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 60.0, 0.0)]);
+
+    editor.apply(Edit::SplitClip { at: secs(20.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(
+        project.clips.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![ClipId(1), ClipId(2)]
+    );
+    assert_eq!(range_and_start(project, 1), (0.0, 20.0, 0.0));
+    assert_eq!(range_and_start(project, 2), (20.0, 60.0, 20.0));
+    assert_eq!(clip_ids_of(project, 1), vec![ClipId(1), ClipId(2)]);
+    assert!(Arc::ptr_eq(
+        &project.clips[0].source,
+        &project.clips[1].source
+    ));
+}
+
+#[test]
+fn split_clip_gives_the_second_clip_a_hard_cut_and_keeps_the_fade_of_the_first() {
+    let source = long_source();
+    let mut first = clip(1, &source, 0.0, 60.0, 0.0);
+    let fade = Transition::Fade(Fade {
+        duration: secs(2.0),
+        ..Fade::default()
+    });
+    first.transition = fade;
+    let mut editor = editor_with_clips(vec![first]);
+
+    editor.apply(Edit::SplitClip { at: secs(20.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(project.clips[0].transition, fade);
+    assert_eq!(project.clips[1].transition, Transition::Cut);
+}
+
+#[test]
+fn split_clip_maps_the_time_through_the_in_point_and_the_start_of_the_clip() {
+    let source = long_source();
+    // The clip shows 10 s to 40 s of the source, from 5 s on the timeline.
+    let mut editor = editor_with_clips(vec![clip(1, &source, 10.0, 40.0, 5.0)]);
+
+    editor.apply(Edit::SplitClip { at: secs(12.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(range_and_start(project, 1), (10.0, 17.0, 5.0));
+    assert_eq!(range_and_start(project, 2), (17.0, 40.0, 12.0));
+}
+
+#[test]
+fn split_clip_cuts_each_clip_under_the_time_and_one_undo_puts_them_back() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![
+        clip(1, &source, 0.0, 30.0, 0.0),
+        clip(2, &source, 10.0, 30.0, 5.0),
+    ]);
+    let before = editor.project().clone();
+
+    editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(project.clips.len(), 4);
+    // The new ids follow the order of the timeline: track 1, then track 2.
+    assert_eq!(clip_ids_of(project, 1), vec![ClipId(1), ClipId(3)]);
+    assert_eq!(clip_ids_of(project, 2), vec![ClipId(2), ClipId(4)]);
+    assert_eq!(range_and_start(project, 3), (10.0, 30.0, 10.0));
+    assert_eq!(range_and_start(project, 4), (15.0, 30.0, 10.0));
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn split_clip_keeps_the_clips_of_the_track_in_the_order_of_their_starts() {
+    let source = long_source();
+    // Clip 1 plays from 0 s to 30 s, and clip 2 plays from 5 s to 25 s on the
+    // same track. Overlap is legal, so a cut at 10 s cuts both clips.
+    let mut editor = editor_on_one_track(vec![
+        clip(1, &source, 0.0, 30.0, 0.0),
+        clip(2, &source, 0.0, 20.0, 5.0),
+    ]);
+
+    editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
+
+    // Clip 3 is the later piece of clip 1, and clip 4 is the later piece of
+    // clip 2. Both start at 10 s, after the start of clip 2 at 5 s.
+    let project = editor.project();
+    assert_eq!(range_and_start(project, 3), (10.0, 30.0, 10.0));
+    assert_eq!(range_and_start(project, 4), (5.0, 20.0, 10.0));
+    assert_eq!(
+        clip_ids_of(project, 1),
+        vec![ClipId(1), ClipId(2), ClipId(3), ClipId(4)]
+    );
+}
+
+#[test]
+fn split_clip_puts_the_second_clip_before_a_clip_of_the_track_that_starts_at_the_cut() {
+    let source = long_source();
+    // Clip 2 starts at 10 s, inside clip 1, so only clip 1 is under 10 s.
+    let mut editor = editor_on_one_track(vec![
+        clip(1, &source, 0.0, 30.0, 0.0),
+        clip(2, &source, 0.0, 5.0, 10.0),
+    ]);
+
+    editor.apply(Edit::SplitClip { at: secs(10.0) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(range_and_start(project, 3), (10.0, 30.0, 10.0));
+    assert_eq!(
+        clip_ids_of(project, 1),
+        vec![ClipId(1), ClipId(3), ClipId(2)]
+    );
+}
+
+#[test]
+fn split_clip_puts_the_second_clip_before_a_clip_that_starts_at_the_cut_when_the_sum_rounds() {
+    let source = long_source();
+    // In doubles, 0.0 + ((0.1 + 0.3) - 0.1) is 0.30000000000000004, not 0.3.
+    // Clip 2 starts at 0.3 s, so only clip 1 is under 0.3 s.
+    let mut editor = editor_on_one_track(vec![
+        clip(1, &source, 0.1, 30.0, 0.0),
+        clip(2, &source, 0.0, 5.0, 0.3),
+    ]);
+
+    editor.apply(Edit::SplitClip { at: secs(0.3) }).unwrap();
+
+    let project = editor.project();
+    assert_eq!(
+        clip_ids_of(project, 1),
+        vec![ClipId(1), ClipId(3), ClipId(2)]
+    );
+    assert_eq!(range_and_start(project, 3), (0.4, 30.0, 0.3));
+}
+
+#[test]
+fn split_clip_a_second_time_at_the_same_time_fails_and_changes_nothing() {
+    let source = long_source();
+    let mut editor = editor_on_one_track(vec![clip(1, &source, 0.1, 30.0, 0.0)]);
+    let original = editor.project().clone();
+    editor.apply(Edit::SplitClip { at: secs(0.3) }).unwrap();
+    let after_first_cut = editor.project().clone();
+
+    // In doubles, the first piece ends at 0.0 + (0.4 - 0.1) =
+    // 0.30000000000000004, after 0.3 s. But a cut at 0.3 s gives it no length.
+    assert_edit_error(editor.apply(Edit::SplitClip { at: secs(0.3) }));
+
+    assert_eq!(editor.project(), &after_first_cut);
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &original);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn split_clip_with_no_clip_under_the_time_fails_and_changes_nothing() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 10.0, 5.0)]);
+    let before = editor.project().clone();
+
+    // A gap before the clip, each edge of the clip, and a time after its end.
+    for at in [2.0, 5.0, 15.0, 99.0] {
+        assert_edit_error(editor.apply(Edit::SplitClip { at: secs(at) }));
+    }
+
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn split_clip_at_the_end_of_a_clip_fails_when_the_source_time_rounds_down() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(1, &source, 0.0, 5.0, 4.2)]);
+    let before = editor.project().clone();
+
+    // In doubles, the clip ends at 4.2 + 5.0 = 9.2, but a cut at 9.2 s has the
+    // source time 9.2 - 4.2 = 4.999999999999999, before the out point.
+    assert_edit_error(editor.apply(Edit::SplitClip { at: secs(9.2) }));
+
+    assert_eq!(editor.project(), &before);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn split_clip_refuses_when_no_clip_id_is_free() {
+    let source = long_source();
+    let mut editor = editor_with_clips(vec![clip(u64::MAX, &source, 0.0, 10.0, 0.0)]);
+    let before = editor.project().clone();
+
+    assert_edit_error(editor.apply(Edit::SplitClip { at: secs(5.0) }));
+
+    assert_eq!(editor.project(), &before);
+}
+
+// Tests that a cut changes no part of the render (rule 13 of `splice`).
+
+/// A recording of 20 columns by 5 rows and 30 s. Its output events change the
+/// screen with text and new lines. They include an event just before 10 s and
+/// an event at exactly 10 s.
+fn busy_source() -> Arc<Recording> {
+    let mut recording = Recording::test_fixture();
+    recording.width = 20;
+    recording.height = 5;
+    recording.duration = 30.0;
+    let output = |time: f64, data: &str| crate::types::Event {
+        time,
+        event_type: EventType::Output,
+        data: data.to_string(),
+    };
+    recording.events = vec![
+        output(0.0, "first\r\nsecond"),
+        output(2.0, "\x1b[31mred\r\n"),
+        output(4.0, "four\r\nfour b"),
+        output(5.0, "five\r\n"),
+        output(9.99, "\x1b[1mbold"),
+        output(10.0, "ten\r\n"),
+        output(12.0, "twelve\r\n"),
+        output(20.0, "twenty\r\n"),
+        output(29.5, "end"),
+    ];
+    Arc::new(recording)
+}
+
+/// An editor with the real filters, a chapter marker, and the given tracks. A
+/// track is its id and its clips.
+fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
+    let timeline = tracks
+        .iter()
+        .map(|(id, clips)| TimelineTrack {
+            id: TrackId(*id),
+            clips: clips.iter().map(|clip| clip.id).collect(),
+        })
+        .collect();
+    let project = EditProject {
+        clips: tracks.into_iter().flat_map(|(_, clips)| clips).collect(),
+        timeline,
+        filters: vec![],
+        chapters: vec![ChapterMarker {
+            id: ChapterId(1),
+            time: secs(10.0),
+            label: "Ten".to_string(),
+        }],
+        annotations: Vec::new(),
+    };
+    Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
+}
+
+/// What a render gives, by value: the recording, the marks, and the time map.
+fn render_state(editor: &Editor) -> (Recording, Vec<Mark>, TimeMap) {
+    (
+        (*editor.render().unwrap()).clone(),
+        editor.rendered_marks().unwrap(),
+        (*editor.rendered_time_map().unwrap()).clone(),
+    )
+}
+
+/// Apply one cut for each time of `times`, in order, and check that the
+/// render is the same after each cut as before the first one.
+fn assert_cuts_keep_the_render(editor: &mut Editor, times: &[f64]) {
+    let before = render_state(editor);
+    assert!(!before.0.events.is_empty(), "the fixture renders no event");
+    for at in times {
+        editor.apply(Edit::SplitClip { at: secs(*at) }).unwrap();
+        let after = render_state(editor);
+        assert_eq!(after.0, before.0, "the recording changed at {at} s");
+        assert_eq!(after.1, before.1, "the marks changed at {at} s");
+        assert_eq!(after.2, before.2, "the time map changed at {at} s");
+    }
+}
+
+#[test]
+fn a_cut_in_the_middle_of_a_trimmed_clip_keeps_the_render() {
+    let source = busy_source();
+    // The clip shows 3 s to 25 s of the source, from 2 s on the timeline.
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 3.0, 25.0, 2.0)])]);
+
+    assert_cuts_keep_the_render(&mut editor, &[12.5]);
+}
+
+#[test]
+fn a_cut_at_the_time_of_an_event_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 3.0, 25.0, 2.0)])]);
+
+    // The event at 10 s of the source is at 9 s on the timeline.
+    assert_cuts_keep_the_render(&mut editor, &[9.0]);
+}
+
+#[test]
+fn a_chain_of_cuts_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 3.0, 25.0, 2.0)])]);
+
+    assert_cuts_keep_the_render(&mut editor, &[10.0, 20.0]);
+    assert_eq!(editor.project().clips.len(), 3);
+}
+
+#[test]
+fn a_second_cut_inside_the_earlier_piece_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 0.0, 25.0, 0.0)])]);
+
+    // In doubles, the middle piece ends at 2.9749999999999996, before the
+    // start of the later piece at 2.975.
+    assert_cuts_keep_the_render(&mut editor, &[2.975, 0.829]);
+    assert_eq!(editor.project().clips.len(), 3);
+}
+
+#[test]
+fn a_second_cut_inside_the_earlier_piece_of_a_trimmed_clip_keeps_the_render() {
+    let source = busy_source();
+    let mut editor = render_editor(vec![(1, vec![clip(1, &source, 1.0, 25.0, 1.0)])]);
+
+    // In doubles, the middle piece ends at 3.2940000000000005, after the
+    // start of the later piece at 3.294.
+    assert_cuts_keep_the_render(&mut editor, &[3.294, 1.285]);
+    assert_eq!(editor.project().clips.len(), 3);
+}
+
+/// The last time, in milliseconds after the start of the clip, of the grid of
+/// `each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays`.
+const GRID_END_MS: u32 = 200;
+
+#[test]
+fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
+    let source = busy_source();
+    let mut broken = Vec::new();
+    for start in [0.0, 1.0] {
+        let whole = EditProject {
+            clips: vec![clip(1, &source, start, 25.0, start)],
+            timeline: vec![TimelineTrack {
+                id: TrackId(1),
+                clips: vec![ClipId(1)],
+            }],
+            filters: vec![],
+            chapters: Vec::new(),
+            annotations: Vec::new(),
+        };
+        let times: Vec<f64> = (1..=GRID_END_MS)
+            .map(|ms| start + f64::from(ms) / 1000.0)
+            .collect();
+        // Each order of two different times: the second cut is in the earlier
+        // piece or in the later piece.
+        for &first in &times {
+            for &second in times.iter().filter(|&&time| time != first) {
+                let mut project = whole.clone();
+                for at in [first, second] {
+                    Edit::SplitClip { at: secs(at) }
+                        .apply_to(&mut project)
+                        .unwrap();
+                }
+                if crate::splice::play_order(&project).len() != 1 {
+                    broken.push((start, first, second));
+                }
+            }
+        }
+    }
+
+    assert!(
+        broken.is_empty(),
+        "{} pairs of cuts (start, first cut, second cut) leave more than one clip that plays, for example {:?}",
+        broken.len(),
+        broken.iter().take(5).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_cut_inside_the_fade_window_of_a_clip_keeps_the_render() {
+    let source = busy_source();
+    let first = clip(1, &source, 3.0, 23.0, 0.0);
+    let mut second = clip(2, &busy_source(), 5.0, 25.0, 20.0);
+    second.transition = Transition::Fade(Fade {
+        duration: secs(4.0),
+        ..Fade::default()
+    });
+    let mut editor = render_editor(vec![(1, vec![first, second])]);
+
+    // The first clip ends at 20 s, so its fade window is 16 s to 20 s.
+    assert_cuts_keep_the_render(&mut editor, &[18.5]);
+}
+
+#[test]
+fn a_cut_of_two_clips_on_two_tracks_keeps_the_render() {
+    let source = busy_source();
+    // Clip 2 on track 2 is cut at 5 s by the start of clip 1 on track 1.
+    let covered = clip(2, &source, 0.0, 10.0, 0.0);
+    let covering = clip(1, &source, 3.0, 13.0, 5.0);
+    let mut editor = render_editor(vec![(1, vec![covering]), (2, vec![covered])]);
+
+    assert_cuts_keep_the_render(&mut editor, &[7.0]);
+    assert_eq!(editor.project().clips.len(), 4);
+}

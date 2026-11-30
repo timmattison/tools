@@ -32,7 +32,7 @@ use crate::filters::idle_compression::{self, IdleCompression};
 use crate::filters::redaction::{self, Find, Preset, Redaction, Replacement};
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{FilterRegistry, Mark};
-use crate::timeline::View;
+use crate::timeline::{Selection, View};
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
 use annotations::AnnotationsPanel;
@@ -441,6 +441,8 @@ pub(crate) fn App() -> Element {
     let busy = use_signal(|| false);
     let transport = use_transport();
     let mut view = use_signal(View::default);
+    // The region that a person selected on the timeline, or `None`.
+    let mut selection = use_signal(|| None::<Selection>);
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
     // A step that changed the project clears the banner, as an edit does.
@@ -473,6 +475,7 @@ pub(crate) fn App() -> Element {
                         // whole project in the timeline.
                         transport.reset();
                         view.set(View::default());
+                        selection.set(None);
                         error.set(None);
                     }
                     Err(failure) => error.set(Some(format!("{OPEN_FAILED_PREFIX}: {failure}"))),
@@ -499,7 +502,7 @@ pub(crate) fn App() -> Element {
                 }
             }
             PreviewPane { rendered, transport, theme }
-            Timeline { loaded, rendered, transport, view, banner: error }
+            Timeline { loaded, rendered, transport, view, selection, banner: error }
             PropertiesPanel {
                 loaded,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
@@ -595,7 +598,8 @@ fn pick_and_load(
 /// when the clips have different terminal sizes, the view of the tracks with
 /// the playhead, and the strip of the marks of the filters. `view` holds the
 /// zoom and the scroll of the view, and `transport` holds the playhead and the
-/// rate of playback. `banner` holds the message of the error banner: an edit
+/// rate of playback. `selection` holds the region that a person selected on
+/// the tracks, and `banner` holds the message of the error banner: an edit
 /// of the view that applies clears it, and a refused edit writes its reason.
 /// It is a signal and not an `EventHandler`, so a render of `App` does not
 /// render the timeline again.
@@ -610,6 +614,7 @@ fn Timeline(
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     view: Signal<View>,
+    selection: Signal<Option<Selection>>,
     banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
@@ -625,7 +630,7 @@ fn Timeline(
                         "{SIZE_WARNING_PREFIX} {size.width}x{size.height}, {SIZE_WARNING_SUFFIX}"
                     }
                 }
-                TimelineView { loaded, view, rendered, transport, banner }
+                TimelineView { loaded, view, selection, rendered, transport, banner }
                 {mark_strip(open)}
             } else {
                 div { class: "placeholder", "No recording loaded" }

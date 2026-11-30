@@ -360,6 +360,29 @@ fn the_keys_of_playback_are_the_keys_of_an_editor() {
 }
 
 #[test]
+fn the_keys_of_the_selection_are_i_o_and_x() {
+    for (key, action) in [
+        ("i", KeyAction::SelectFrom),
+        ("o", KeyAction::SelectTo),
+        ("x", KeyAction::ClearSelection),
+    ] {
+        assert_eq!(
+            key_action(TimelineKey::Text(key), false),
+            Some(action),
+            "{key}"
+        );
+        assert_eq!(key_action(TimelineKey::Text(key), true), None, "{key}");
+        let capital = key.to_uppercase();
+        assert_eq!(
+            key_action(TimelineKey::Text(&capital), false),
+            Some(action),
+            "{capital}"
+        );
+        assert!(action.repeats(), "{action:?}");
+    }
+}
+
+#[test]
 fn a_capital_letter_does_the_same_as_its_small_letter() {
     for letter in ["j", "k", "l", "a", "e"] {
         let capital = letter.to_uppercase();

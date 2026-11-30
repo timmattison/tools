@@ -11,6 +11,7 @@ use crate::types::{Clip, EditProject};
 
 mod density;
 mod drag;
+mod selection;
 pub use density::{
     density_path, tile_width, visible_tiles, ClipEvents, EventCache, OVERSCAN, TILE_WIDTH,
 };
@@ -18,6 +19,7 @@ pub use drag::{
     has_handles, ClipDrag, DragKind, Grip, Insertion, Placement, Point, Trim, TrimmedBlock,
     DRAG_THRESHOLD, HANDLE_WIDTH, MIN_TRIM_WIDTH, SNAP_DISTANCE, TRACK_HEIGHT,
 };
+pub use selection::{RegionDrag, Selection};
 
 /// The largest zoom, in pixels per second: one pixel for each millisecond.
 pub const MAX_PIXELS_PER_SECOND: f64 = 1000.0;
@@ -536,6 +538,12 @@ pub enum KeyAction {
     ToStart,
     /// Move the playhead to the end of the timeline.
     ToEnd,
+    /// Set the start of the selection at the playhead.
+    SelectFrom,
+    /// Set the end of the selection at the playhead.
+    SelectTo,
+    /// Remove the selection.
+    ClearSelection,
 }
 
 impl KeyAction {
@@ -575,6 +583,10 @@ pub enum TimelineKey<'a> {
 /// end. A capital letter does the same as its small letter, so Caps Lock
 /// changes nothing.
 ///
+/// The keys of the selection are the keys of Remotion Studio: `i` sets the
+/// start of the selection at the playhead, `o` sets its end, and `x` removes
+/// it (see `Selection::with_start` and `Selection::with_end`).
+///
 /// A key with Cmd, Ctrl, or Alt does nothing, so the shortcuts of the system
 /// stay.
 #[must_use]
@@ -597,6 +609,9 @@ pub fn key_action(key: TimelineKey<'_>, command: bool) -> Option<KeyAction> {
         "l" | "L" => Some(KeyAction::ShuttleForward),
         "a" | "A" => Some(KeyAction::ToStart),
         "e" | "E" => Some(KeyAction::ToEnd),
+        "i" | "I" => Some(KeyAction::SelectFrom),
+        "o" | "O" => Some(KeyAction::SelectTo),
+        "x" | "X" => Some(KeyAction::ClearSelection),
         _ => None,
     }
 }

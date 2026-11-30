@@ -119,10 +119,11 @@ fn panels_root() -> Element {
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
+    let selection = use_signal(|| None::<Selection>);
     let banner = use_signal(|| None::<String>);
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, banner }
+        Timeline { loaded, rendered, transport, view, selection, banner }
         PropertiesPanel { loaded, on_result: |_| {} }
     }
 }
@@ -1013,14 +1014,13 @@ impl Window {
     /// Time of the idle panel, Apply Redaction of the redaction panel, Apply
     /// Color Scheme of the color scheme panel, Add Keystroke HUD of the
     /// keystroke HUD panel, Add Chapter of the chapter panel, Add Annotation and
-    /// the two presets of the annotation panel, the Add Track, Zoom out, Zoom
-    /// in, and Fit buttons of the timeline, then Play and Stop of the preview
-    /// toolbar. The
-    /// properties panel mounts before the timeline, and the timeline before the
-    /// preview toolbar, as for the input listeners. Each more clip adds the two
+    /// the two presets of the annotation panel, the Add Track, Cut, Zoom out,
+    /// Zoom in, and Fit buttons of the timeline, then Play and Stop of the
+    /// preview toolbar. The properties panel mounts before the timeline, and
+    /// the timeline before the preview toolbar, as for the input listeners. Each more clip adds the two
     /// buttons of its row, and a recording with chapters adds the buttons of its
     /// rows, thus this list is for a recording with one clip and no chapter.
-    fn load_buttons(&self) -> [ElementId; 20] {
+    fn load_buttons(&self) -> [ElementId; 21] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -1080,7 +1080,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, zoom_in, _, play, stop] =
+        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
@@ -2769,6 +2769,10 @@ fn the_timeline_has_no_size_warning_when_the_clips_have_one_size() {
     }
 }
 
+/// The end of the text of a row of the speed panel and of the accelerate
+/// row of the fast-forward panel: the times sign after the speed.
+const FILTER_ROW_END: &str = "\u{d7}</span>";
+
 /// The row text of a speed change as the page shows it.
 fn speed_row(region: &str, speed: &str) -> String {
     format!("<span>{region} at {speed}\u{d7}</span>")
@@ -2903,7 +2907,7 @@ async fn a_bad_speed_change_shows_the_reason_and_adds_no_row() {
         let page = window.html();
         let banner = format!("Failed to change the speed: {reason}");
         assert!(page.contains(&banner), "{banner} missing in {page}");
-        assert!(!page.contains(" at "), "{page}");
+        assert!(!page.contains(FILTER_ROW_END), "no filter row in {page}");
         assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
     }
 }
@@ -2945,7 +2949,7 @@ async fn a_speed_change_after_which_the_render_fails_is_refused() {
     let page = window.html();
     assert!(page.contains("Failed to change the speed: "), "{page}");
     assert!(page.contains("answered the length inf s"), "{page}");
-    assert!(!page.contains(" at "), "{page}");
+    assert!(!page.contains(FILTER_ROW_END), "no filter row in {page}");
     assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
 }
 
@@ -3889,6 +3893,36 @@ async fn a_new_recording_opens_with_the_whole_timeline() {
     window.settle().await;
     assert_eq!(window.clip_style(), whole);
 }
+
+/// The key `i` of the selection, with no modifier.
+const SELECT_FROM_KEY: Press = Press {
+    text: "i",
+    code: Code::KeyI,
+    modifiers: Modifiers::empty(),
+};
+
+#[tokio::test]
+async fn a_new_recording_opens_with_no_selection() {
+    let fakes = Fakes::new()
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())))
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())));
+    let mut window = Window::open(&fakes);
+    window.click(window.open_button());
+    window.settle().await;
+    window.note_open_buttons();
+    assert!(!window.html().contains(SELECTION_CLASS));
+    window.press(window.timeline_view(), &SELECT_FROM_KEY);
+    assert!(window.html().contains(SELECTION_CLASS), "{}", window.html());
+
+    window.click(window.open_button());
+    window.settle().await;
+    assert!(!window.html().contains(SELECTION_CLASS));
+}
+
+/// The class of the band of the selection.
+const SELECTION_CLASS: &str = "class=\"timeline-selection\"";
 
 #[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {

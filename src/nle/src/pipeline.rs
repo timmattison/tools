@@ -1304,9 +1304,14 @@ impl FilterRegistry {
     /// 0. A project that breaks a rule of `EditProject::validate` is refused.
     /// 1. A project with no clip fails with `NleError::RenderError`.
     /// 2. The events are the clips spliced by the rules of the private
-    ///    `splice` module. The clips play in the order of their start (a tie
-    ///    keeps track order, then clip order). The start of a clip with a
-    ///    length cuts each clip that still plays at that time, and each clip
+    ///    `splice` module. First, the pieces of a cut that stay together join
+    ///    into one clip: they are on one track, they have one source, each
+    ///    piece comes after the piece before it in time and in the source, and
+    ///    each piece after the first has a hard cut as its transition. Thus a
+    ///    cut changes no part of the render. The rest of this rule applies to
+    ///    the clips after the join. The clips play in the order of their start
+    ///    (a tie keeps track order, then clip order). The start of a clip with
+    ///    a length cuts each clip that still plays at that time, and each clip
     ///    that plays after the first starts with a hard cut that clears the
     ///    screen. A clip whose in point is above 0 starts with the whole
     ///    screen of its source at the in point. A clip with a fade as its
