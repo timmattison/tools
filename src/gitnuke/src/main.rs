@@ -1106,21 +1106,33 @@ fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError>
         ));
     }
 
+    // Without the function, nothing moves the shell out of the deleted
+    // directory. A dry run owes the verdict of the real run, so it refuses too.
+    let cd_file = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty());
+    let Some(cd_file) = cd_file else {
+        return Err(NukeError::new(
+            ExitCode::InsideTarget,
+            format!(
+                "--this cannot move your shell out of {}: {CD_FILE_ENV} is not set, \
+                 so the gitnuke shell function is not loaded.\n  \
+                 Run gitnuke --shell-setup, then start a new shell. \
+                 gitnuke removed nothing.",
+                worktrees[idx].path
+            ),
+        ));
+    };
+
     nuke(main.path.as_path(), main, &worktrees[idx], options)?;
 
     if options.dry_run {
         return Ok(());
     }
-    if let Some(cd_file) = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty()) {
-        std::fs::write(&cd_file, main.path.as_path().to_string_lossy().as_bytes()).map_err(
-            |e| {
-                NukeError::new(
-                    ExitCode::GitCommandError,
-                    format!("cannot write {}: {e}", Path::new(&cd_file).display()),
-                )
-            },
-        )?;
-    }
+    std::fs::write(&cd_file, main.path.as_path().to_string_lossy().as_bytes()).map_err(|e| {
+        NukeError::new(
+            ExitCode::GitCommandError,
+            format!("cannot write {}: {e}", Path::new(&cd_file).display()),
+        )
+    })?;
     Ok(())
 }
 
