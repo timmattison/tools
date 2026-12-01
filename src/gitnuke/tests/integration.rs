@@ -2083,3 +2083,43 @@ fn this_refuses_a_cd_file_it_cannot_open() {
         "{context}: no {CD_FILE_ENV} in: {text}"
     );
 }
+
+/// `--this` moves the shell when the worktree goes but the branch stays.
+///
+/// `--safe` keeps a branch that is not merged, and gitnuke then exits 7 after
+/// it removed the worktree. The shell is in a deleted directory at that point.
+/// gitnuke must write the main path into the cd file in this case too.
+#[test]
+fn this_moves_the_shell_when_the_worktree_goes_but_the_branch_stays() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    git(
+        &worktree,
+        &["commit", "--allow-empty", "-q", "-m", "work in progress"],
+    );
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this", "--safe"], &cd_file);
+
+    let context = "--this --safe with an unmerged branch";
+    assert_exit_code(&output, exit_codes::BRANCH_NOT_DELETED, context);
+    assert!(
+        !worktree_registered(&main, &worktree),
+        "{context}: the worktree is still registered"
+    );
+    assert!(
+        !worktree.exists(),
+        "{context}: the directory is still there"
+    );
+    assert!(
+        branch_exists(&main, "feature"),
+        "{context}: the branch is gone"
+    );
+    assert_eq!(
+        read_cd_file(&cd_file),
+        main.to_str().expect("utf-8 path"),
+        "{context}: the cd file must name the main worktree"
+    );
+}
