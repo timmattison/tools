@@ -132,6 +132,7 @@ fn setup_shell_integration() -> Result<(), shellsetup::ShellSetupError> {
 ///     gitnuke ../feature-wt        # by path
 ///     gitnuke feature-wt           # by directory name
 ///     gitnuke issue-42             # by branch name
+///     gitnuke --this               # the worktree you are in (see --shell-setup)
 ///
 /// Exit codes:
 ///

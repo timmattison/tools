@@ -1671,7 +1671,10 @@ const HELP_USAGE_EXAMPLES: [(&str, &str); 4] = [
     ("gitnuke ../feature-wt", "# by path"),
     ("gitnuke feature-wt", "# by directory name"),
     ("gitnuke issue-42", "# by branch name"),
-    ("gitnuke --this", "# the worktree you are in (see --shell-setup)"),
+    (
+        "gitnuke --this",
+        "# the worktree you are in (see --shell-setup)",
+    ),
 ];
 
 /// `--help` has to render its long description with the newlines intact.
