@@ -8,7 +8,9 @@
   `--safe` keeps the branch unless it is fully merged. Before it deletes a branch that no
   message of the last 10 commits of the main branch or its upstream names, it asks. Thus a
   mistyped issue number does not delete unmerged work. `--yes` skips the question. Without
-  a terminal, gitnuke cannot ask, and it refuses with exit code `10`.
+  a terminal, gitnuke cannot ask, and it refuses with exit code `10`. `--this` nukes the
+  worktree you are in and moves your shell to the main worktree, through the shell function
+  that `gitnuke --shell-setup` installs.
 - To install: `cargo install --git https://github.com/timmattison/tools gitnuke`
 
 Removes a git worktree and deletes the branch it had checked out. The two halves are one
@@ -27,7 +29,77 @@ gitnuke --dry-run issue-42    # report the plan, change nothing
 gitnuke --safe issue-42       # keep the branch unless it is fully merged
 gitnuke --yes issue-42        # do not ask about a branch that no recent commit names
 gitnuke wt-a wt-b wt-c        # nuke several; each is reported independently
+gitnuke --this                # the worktree you are in; needs gitnuke --shell-setup
 ```
+
+## The worktree you are in: `--this`
+
+When the PR of an issue merges, your shell is usually still in the worktree of that issue.
+`gitnuke --this` nukes that worktree and moves your shell to the main worktree:
+
+```bash
+cd ~/code/repo-worktrees/issue-42/src   # anywhere in the worktree
+gitnuke --this
+pwd                                     # ~/code/repo
+```
+
+A child process cannot change the directory of the shell that started it. Thus `--this`
+needs a shell function. Install it one time, then start a new shell:
+
+```bash
+gitnuke --shell-setup
+```
+
+`--shell-setup` adds the function to `~/.zshrc` or `~/.bashrc` through the shared
+`shellsetup` crate. If yadm renders your shell config from one template, the function goes
+into the template. Run `--shell-setup` again after an upgrade: it replaces the block in
+place.
+
+`gitnuke --this` does these steps:
+
+1. It finds the top level of the worktree that holds the current directory. This step also
+   works from a subdirectory of the worktree.
+2. It nukes that worktree by its path, with each gate of a normal run: a lock, submodules,
+   uncommitted changes, and the question about a branch that no recent commit names. Thus
+   `--this` in a worktree whose PR did not merge asks before it deletes unmerged work.
+3. If the worktree directory is gone, it writes the path of the main worktree into the file
+   that `GITNUKE_CD_FILE` names. After gitnuke stops, the shell function moves the shell
+   there.
+
+If a gate refuses, gitnuke writes nothing, and your shell stays in the worktree, which still
+exists. Fix the cause there, and run `gitnuke --this` again.
+
+Rules:
+
+- `--this` takes no target. `gitnuke --this issue-42` is a usage error.
+- In the main worktree, `--this` refuses with exit `2`, because no linked worktree is there
+  to nuke.
+- Without the shell function, `GITNUKE_CD_FILE` is not set. Then `--this` refuses with exit
+  `6` and removes nothing, because nothing can move your shell out of a deleted directory.
+  It also refuses with exit `6` when it cannot open the file.
+- Outside a git repository, `--this` exits `1`.
+- `--this` operates with `--force`, `--safe`, `--yes` and `--dry-run`. A dry run removes
+  nothing, so it writes nothing, and the shell does not move. It still exits `6` without
+  the shell function, because a dry run gives the verdict of the real run.
+- Under `--safe`, gitnuke can remove the worktree and keep an unmerged branch (exit `7`).
+  The shell moves all the same, because the worktree directory is gone.
+- A detached-HEAD worktree has no branch, so gitnuke asks no question about a branch.
+
+### `GITNUKE_CD_FILE`
+
+The shell function and the binary use a file to send the directory, not standard output:
+
+- The function makes a temporary file with `mktemp`, and runs the binary with
+  `GITNUKE_CD_FILE` set to that file. Standard input, standard output and standard error
+  stay on the terminal, so the question about the branch operates as usual.
+- gitnuke opens the file before it removes anything. Only `--this` writes to the file, and
+  only when the worktree directory is gone. It writes the path with no trailing newline.
+- After the binary stops, the function reads the file. If the file holds a directory, the
+  function moves the shell to it with `builtin cd`. Then the function removes the file and
+  returns the exit code of the binary.
+
+Each other run (`gitnuke <target>`, `--help`, `--version`, `--shell-setup`) also goes through
+the function. Those runs write nothing to the file, so the shell does not move.
 
 ## A branch that no recent commit names
 
@@ -135,6 +207,9 @@ out when the lock has none. This is exit code `8`, and `--dry-run` reports it to
 - **Never your own directory.** gitnuke refuses to remove the worktree your shell is
   standing in (or any parent of it) and names somewhere else to `cd` to first. It is a
   binary, not a shell function, so it cannot move your shell out of a directory it deletes.
+  The one exception is `--this` through the shell function: the function moves the shell to
+  the main worktree after the removal. Without the function, `--this` refuses too (exit
+  `6`). Thus no run of gitnuke leaves a shell in a deleted directory.
 - **Never the main worktree.** It is the worktree the repository itself lives in, and git
   declines to remove it with or without `--force`. gitnuke refuses it up front and says what
   to do instead, rather than letting git's `fatal: '…' is a main working tree` be the answer —
@@ -169,7 +244,13 @@ out when the lock has none. This is exit code `8`, and `--dry-run` reports it to
 - `-n, --dry-run`: Report what would happen without removing or deleting anything
 - `-y, --yes`: Do not ask about a branch that no recent commit names. Without a terminal,
   gitnuke needs this flag to delete such a branch
-- `[TARGETS]...`: One or more worktrees, each given as a path, directory name, or branch name
+- `--this`: Nuke the worktree that holds the current directory, then move the shell to the
+  main worktree. It needs the shell function of `--shell-setup`, and it takes no target. See
+  [The worktree you are in](#the-worktree-you-are-in---this)
+- `--shell-setup`: Install the `gitnuke` shell function that `--this` needs into
+  `~/.zshrc` or `~/.bashrc`. It needs no git repository, and it takes no other option
+- `[TARGETS]...`: One or more worktrees, each given as a path, directory name, or branch
+  name. Not with `--this` or `--shell-setup`
 
 ## Exit Codes
 
@@ -179,11 +260,14 @@ out when the lock has none. This is exit code `8`, and `--dry-run` reports it to
 - `3`: No worktree matched the target
 - `4`: The target matched more than one worktree
 - `5`: The worktree contains submodules and `--force` was not given
-- `6`: The shell is standing inside the target worktree
+- `6`: The shell is standing inside the target worktree. For `--this`: the shell function
+  is not loaded, or gitnuke cannot open or write `GITNUKE_CD_FILE`
 - `7`: The worktree was removed but its branch could not be deleted
 - `8`: The worktree is locked, which `--force` does not override
 - `9`: The worktree contains modified or untracked files and `--force` was not given
 - `10`: No recent commit names the branch, and nobody answered yes
+- `11`: `--shell-setup` could not install the shell function, for example for a shell
+  other than zsh or bash. The message holds the block to add by hand
 
 ## Replacing the shell functions
 
@@ -195,6 +279,9 @@ starts as:
 # works when the worktree's directory name happens to equal its branch name.
 gitnuke() { git worktree remove "$@"; git branch -D "$@"; }
 ```
+
+`gitnuke --shell-setup` installs a function with the name `gitnuke`. Remove a hand-rolled
+`gitnuke` function from your shell config first, or the one that loads last wins.
 
 If you keep a `gitclean` alias for the safe variant, point it at the binary so it inherits
 the same submodule handling and ordering guarantees:

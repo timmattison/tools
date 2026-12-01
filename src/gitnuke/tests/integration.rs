@@ -53,12 +53,40 @@ fn git_allow_fail(dir: &Path, args: &[&str]) -> Output {
         .expect("failed to run git")
 }
 
+/// The `HOME` that each run through [`gitnuke_command`] gets.
+///
+/// `--shell-setup` writes into an rc file under `$HOME`. A mutant of a test once
+/// reached it with the real `HOME`, and it wrote the gitnuke block into the
+/// shell config of the developer. Nothing can make a file under this path,
+/// because its parent directory does not exist. So even a run that knows the
+/// shell fails before it writes.
+const STRAY_HOME: &str = "/nonexistent/gitnuke-test-home";
+
+/// The `SHELL` that each run through [`gitnuke_command`] gets.
+///
+/// `shellsetup` refuses a shell that it does not know before it opens a file.
+/// This value is the first of two layers. [`STRAY_HOME`] is the second, so each
+/// layer alone stops the write.
+const STRAY_SHELL: &str = "/nonexistent/gitnuke-test-shell";
+
 /// Build the real `gitnuke` binary's command, ready to run in `dir`.
 ///
 /// The pty tests take this command and give it a terminal for standard input.
 /// [`gitnuke`] takes it and runs it with standard input on null.
+///
+/// The command starts without [`CD_FILE_ENV`]. A value from the shell of the
+/// developer must not reach the binary. A test that needs the variable sets it
+/// after this call.
+///
+/// The command also gets [`STRAY_HOME`] and [`STRAY_SHELL`], so a run that
+/// reaches `--shell-setup` cannot write the rc file of the developer. A test
+/// that installs the function on purpose sets its own `HOME` and `SHELL` after
+/// this call.
 fn gitnuke_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = childenv::fixture_command(env!("CARGO_BIN_EXE_gitnuke"));
+    cmd.env_remove(CD_FILE_ENV)
+        .env("HOME", STRAY_HOME)
+        .env("SHELL", STRAY_SHELL);
     cmd.args(args).current_dir(dir);
     pin_git_config(&mut cmd);
     cmd
@@ -82,6 +110,38 @@ fn combined(output: &Output) -> String {
     )
 }
 
+/// The variable that names the file where gitnuke writes the path for the shell
+/// function to move to.
+///
+/// Stated here and not imported, like the exit codes: it is a published
+/// contract. The shell function sets it, and a change of its name breaks the
+/// function.
+const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
+
+/// Make an empty file for the destination path, as `mktemp` does in the shell
+/// function.
+///
+/// The fixture root is a unique temporary directory, so the name is safe for
+/// parallel runs.
+fn empty_cd_file(fixture: &Fixture) -> PathBuf {
+    let path = fixture.root.join("cd-file");
+    std::fs::write(&path, "").expect("create the cd file");
+    path
+}
+
+/// Run the real `gitnuke` binary in `dir` with [`CD_FILE_ENV`] set to `cd_file`.
+fn gitnuke_with_cd_file(dir: &Path, args: &[&str], cd_file: &Path) -> Output {
+    gitnuke_command(dir, args)
+        .env(CD_FILE_ENV, cd_file)
+        .output()
+        .expect("failed to run gitnuke")
+}
+
+/// Read the cd file back, so a test can check the path gitnuke wrote.
+fn read_cd_file(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("read the cd file")
+}
+
 /// The exit codes `gitnuke --help` and the README publish.
 ///
 /// Spelled out here rather than imported from the binary on purpose: these are a
@@ -99,6 +159,7 @@ mod exit_codes {
     pub const LOCKED_WORKTREE: i32 = 8;
     pub const DIRTY_WORKTREE: i32 = 9;
     pub const BRANCH_NOT_NAMED: i32 = 10;
+    pub const SHELL_SETUP_FAILED: i32 = 11;
 }
 
 /// How many recent commits gitnuke reads to find a branch name.
@@ -150,7 +211,29 @@ struct Fixture {
 impl Fixture {
     /// Create a temp root containing a `main` repo with one commit on `main`.
     fn new() -> Self {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        Self::from_tempdir(tempfile::tempdir().expect("tempdir"))
+    }
+
+    /// Like `new`, but the temp root has a space in its name.
+    ///
+    /// The quotes of `SHELL_CODE` exist for such a path.
+    #[cfg(unix)]
+    fn with_space_in_root() -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("gitnuke space ")
+            .tempdir()
+            .expect("tempdir");
+        let fixture = Self::from_tempdir(tmp);
+        assert!(
+            fixture.root.to_str().expect("utf-8 path").contains(' '),
+            "the fixture root holds no space: {}",
+            fixture.root.display()
+        );
+        fixture
+    }
+
+    /// Build the fixture on an existing temp directory.
+    fn from_tempdir(tmp: TempDir) -> Self {
         let root = tmp.path().canonicalize().expect("canonicalize tempdir");
         let fixture = Fixture { _tmp: tmp, root };
         fixture.init_repo("main");
@@ -1587,28 +1670,33 @@ fn refuses_to_run_outside_a_git_repository() {
 /// Stated here rather than derived from the binary for the same reason as
 /// `mod exit_codes` above: this is the contract users read, so the test has to
 /// spell it out independently.
-const HELP_EXIT_CODE_LINES: [&str; 11] = [
+const HELP_EXIT_CODE_LINES: [&str; 12] = [
     "- 0: Success",
     "- 1: Not in a git repository",
     "- 2: A git command failed",
     "- 3: No worktree matched the target",
     "- 4: The target matched more than one worktree",
     "- 5: The worktree contains submodules and `--force` was not given",
-    "- 6: The shell is standing inside the target worktree",
+    "- 6: The shell is standing inside the target worktree. For `--this`: the shell function is not loaded, or gitnuke cannot open or write `GITNUKE_CD_FILE`",
     "- 7: The worktree was removed but its branch could not be deleted",
     "- 8: The worktree is locked, which `--force` does not override",
     "- 9: The worktree contains modified or untracked files and `--force` was not given",
     "- 10: No recent commit names the branch, and nobody answered yes",
+    "- 11: --shell-setup could not install the shell function",
 ];
 
 /// The usage examples `gitnuke --help` publishes, as (command, trailing note).
 ///
 /// Each pair has to land on a single rendered line of its own: the command at
 /// the start, its explanatory comment at the end.
-const HELP_USAGE_EXAMPLES: [(&str, &str); 3] = [
+const HELP_USAGE_EXAMPLES: [(&str, &str); 4] = [
     ("gitnuke ../feature-wt", "# by path"),
     ("gitnuke feature-wt", "# by directory name"),
     ("gitnuke issue-42", "# by branch name"),
+    (
+        "gitnuke --this",
+        "# the worktree you are in (see --shell-setup)",
+    ),
 ];
 
 /// `--help` has to render its long description with the newlines intact.
@@ -1918,4 +2006,757 @@ fn keeps_everything_when_the_person_types_n() {
     assert!(stderr.contains(&question), "no question in: {stderr}");
     assert_exit_code(&output, exit_codes::BRANCH_NOT_NAMED, "answer n");
     assert_kept(&main, &worktree, "no-branch", "answer n");
+}
+
+/// `--this` nukes the worktree that holds the current directory.
+///
+/// It starts from the root of the worktree and from a directory deep inside it.
+/// Both must name the same worktree. gitnuke then writes the path of the main
+/// worktree into the cd file, so the shell function knows where to move the
+/// shell.
+#[test]
+fn this_nukes_the_current_worktree_and_names_the_main_worktree() {
+    for nested in [false, true] {
+        let fixture = Fixture::new();
+        let main = fixture.main_repo();
+        fixture.commit_on_main("Squash (#1)", "Branch: feature");
+        let worktree = fixture.add_worktree("feature-wt", "feature");
+        let start = if nested {
+            let deeper = worktree.join("nested").join("deeper");
+            std::fs::create_dir_all(&deeper).expect("create nested directory");
+            deeper
+        } else {
+            worktree.clone()
+        };
+        let cd_file = empty_cd_file(&fixture);
+        let context = format!("--this from {}", start.display());
+
+        let output = gitnuke_with_cd_file(&start, &["--this"], &cd_file);
+
+        assert_exit_code(&output, exit_codes::SUCCESS, &context);
+        assert_nuked(&main, &worktree, "feature", &context);
+        assert_eq!(
+            read_cd_file(&cd_file),
+            main.to_str().expect("utf-8 path"),
+            "{context}: the cd file must name the main worktree"
+        );
+    }
+}
+
+/// `--this` in the main worktree refuses with gitnuke's own words.
+///
+/// The main worktree is not a linked worktree, and `--this` must not pick
+/// another one. With `--yes`, a run without the gate reaches
+/// `git worktree remove` and gets the fatal of git. The run must not do this.
+/// The refusal leaves the cd file empty and removes nothing.
+#[test]
+fn this_refuses_the_main_worktree() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let other = fixture.add_worktree("other-wt", "other");
+    let cd_file = empty_cd_file(&fixture);
+
+    for args in [&["--this"][..], &["--this", "--yes"][..]] {
+        let context = format!("gitnuke {args:?} in the main worktree");
+        let output = gitnuke_with_cd_file(&main, args, &cd_file);
+
+        assert_exit_code(&output, exit_codes::GIT_COMMAND_ERROR, &context);
+        let text = combined(&output);
+        assert!(text.contains("--this"), "{context}: no --this in: {text}");
+        assert!(
+            text.contains("no linked worktree"),
+            "{context}: no explanation in: {text}"
+        );
+        assert!(
+            !text.contains(GIT_FATAL_PREFIX),
+            "{context}: the gate did not fire, git refused: {text}"
+        );
+        assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+        assert!(main.exists(), "{context}: the main worktree is gone");
+        assert_kept(&main, &other, "other", &context);
+    }
+}
+
+/// `--this` refuses when the shell function is not loaded.
+///
+/// Without the function, nothing moves the shell out of the deleted directory.
+/// The function sets [`CD_FILE_ENV`]. A missing variable and an empty one both
+/// mean that the function is absent. The refusal removes nothing and points the
+/// user to `--shell-setup`.
+#[test]
+fn this_refuses_without_the_shell_function() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+
+    // Each run starts after the checks of the run before it. A run without the
+    // gate removes the worktree, and the next run then has no directory to
+    // start in.
+    for (context, set_empty) in [("variable unset", false), ("variable empty", true)] {
+        let mut command = gitnuke_command(&worktree, &["--this"]);
+        if set_empty {
+            command.env(CD_FILE_ENV, "");
+        }
+        let output = command.output().expect("failed to run gitnuke");
+
+        assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+        assert_kept(&main, &worktree, "feature", context);
+        let text = combined(&output);
+        assert!(
+            text.contains("--shell-setup"),
+            "{context}: no --shell-setup advice in: {text}"
+        );
+    }
+}
+
+/// `--this` refuses a cd file that gitnuke cannot open.
+///
+/// gitnuke writes the destination after it removes the worktree. A bad path
+/// found at that point leaves the shell in a deleted directory. gitnuke must
+/// open the file first. The refusal removes nothing and names the variable.
+///
+/// The shell function makes the file with `mktemp`, so gitnuke does not make a
+/// missing file. A missing file in a directory that exists gets the same
+/// refusal, and the run leaves no new file.
+#[test]
+fn this_refuses_a_cd_file_it_cannot_open() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let missing_directory = fixture.root.join("no-such-dir").join("cd-file");
+    let missing_file = fixture.root.join("no-such-cd-file");
+
+    for (context, cd_file) in [
+        (
+            "--this with a cd file in a missing directory",
+            missing_directory,
+        ),
+        ("--this with a missing cd file", missing_file),
+    ] {
+        let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+
+        assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+        assert_kept(&main, &worktree, "feature", context);
+        let text = combined(&output);
+        assert!(
+            text.contains(CD_FILE_ENV),
+            "{context}: no {CD_FILE_ENV} in: {text}"
+        );
+        assert!(!cd_file.exists(), "{context}: gitnuke made the cd file");
+    }
+}
+
+/// `--this` moves the shell when the worktree goes but the branch stays.
+///
+/// `--safe` keeps a branch that is not merged, and gitnuke then exits 7 after
+/// it removed the worktree. The shell is in a deleted directory at that point.
+/// gitnuke must write the main path into the cd file in this case too.
+#[test]
+fn this_moves_the_shell_when_the_worktree_goes_but_the_branch_stays() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    git(
+        &worktree,
+        &["commit", "--allow-empty", "-q", "-m", "work in progress"],
+    );
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this", "--safe"], &cd_file);
+
+    let context = "--this --safe with an unmerged branch";
+    assert_exit_code(&output, exit_codes::BRANCH_NOT_DELETED, context);
+    assert!(
+        !worktree_registered(&main, &worktree),
+        "{context}: the worktree is still registered"
+    );
+    assert!(
+        !worktree.exists(),
+        "{context}: the directory is still there"
+    );
+    assert!(
+        branch_exists(&main, "feature"),
+        "{context}: the branch is gone"
+    );
+    assert_eq!(
+        read_cd_file(&cd_file),
+        main.to_str().expect("utf-8 path"),
+        "{context}: the cd file must name the main worktree"
+    );
+}
+
+/// `--this` on a detached worktree asks nothing and still moves the shell.
+///
+/// Issue #875: a detached-HEAD worktree has no branch, so no question is due.
+/// Standard input is null, so a question would give exit 10, not 0. The cd file
+/// still names the main worktree.
+#[test]
+fn this_removes_a_detached_worktree_without_a_question() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let detached = fixture.root.join("detached-wt");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            detached.to_str().expect("utf-8 path"),
+        ],
+    );
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&detached, &["--this"], &cd_file);
+
+    let context = "--this on a detached worktree";
+    assert_exit_code(&output, exit_codes::SUCCESS, context);
+    assert!(
+        !worktree_registered(&main, &detached),
+        "{context}: the worktree is still registered"
+    );
+    assert!(
+        !detached.exists(),
+        "{context}: the directory is still there"
+    );
+    assert!(
+        !combined(&output).contains("[y/N]"),
+        "{context}: gitnuke asked a question"
+    );
+    assert_eq!(
+        read_cd_file(&cd_file),
+        main.to_str().expect("utf-8 path"),
+        "{context}: the cd file must name the main worktree"
+    );
+    assert!(
+        branch_exists(&main, "main"),
+        "{context}: the main branch is gone"
+    );
+}
+
+/// `--this` asks about a branch that no recent commit names.
+///
+/// The question is a gate of a normal run. Standard input is null, so gitnuke
+/// cannot ask, and it exits 10. The worktree stays and the cd file stays empty.
+#[test]
+fn this_asks_about_a_branch_that_no_recent_commit_names() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+
+    let context = "--this with an unnamed branch";
+    assert_exit_code(&output, exit_codes::BRANCH_NOT_NAMED, context);
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// `--this` refuses a worktree with uncommitted changes.
+///
+/// The dirty-tree gate of a normal run applies to `--this`. The refusal removes
+/// nothing and leaves the cd file empty.
+#[test]
+fn this_refuses_uncommitted_changes() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    std::fs::write(worktree.join("untracked.txt"), "work").expect("write untracked file");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+
+    let context = "--this with an untracked file";
+    assert_exit_code(&output, exit_codes::DIRTY_WORKTREE, context);
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// `--this --dry-run` removes nothing and writes nothing.
+///
+/// A dry run owes the verdict of the real run. With a cd file, it succeeds and
+/// leaves the cd file empty. Without a cd file, it exits 6, as the real run
+/// does.
+#[test]
+fn this_dry_run_removes_nothing_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this", "--dry-run"], &cd_file);
+
+    let context = "--this --dry-run with a cd file";
+    assert_exit_code(&output, exit_codes::SUCCESS, context);
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+
+    let output = gitnuke(&worktree, &["--this", "--dry-run"]);
+
+    let context = "--this --dry-run without a cd file";
+    assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+    assert_kept(&main, &worktree, "feature", context);
+}
+
+/// `--this` takes no target.
+///
+/// A target and `--this` name the worktree twice. clap refuses the pair as a
+/// usage error. The refusal removes nothing and leaves the cd file empty.
+#[test]
+fn this_takes_no_target() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&main, &["--this", "feature"], &cd_file);
+
+    let context = "--this with a target";
+    assert_exit_code(&output, exit_codes::GIT_COMMAND_ERROR, context);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot be used with"),
+        "{context}: no clap conflict in: {stderr}"
+    );
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// `--this` refuses to run outside a git repository.
+///
+/// The exit code is the one of every run outside a repository. The cd file
+/// stays empty.
+#[test]
+fn this_refuses_to_run_outside_a_git_repository() {
+    let dir = tempfile::tempdir().expect("create temporary directory");
+    let cd_file = dir.path().join("cd-file");
+    std::fs::write(&cd_file, "").expect("create the cd file");
+
+    let output = gitnuke_with_cd_file(dir.path(), &["--this"], &cd_file);
+
+    let context = "--this outside a repository";
+    assert_exit_code(&output, exit_codes::NOT_IN_REPO, context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// A shell that runs the installed gitnuke function.
+///
+/// The function is zsh and bash code. A test that runs it in one shell proves
+/// nothing about the other, so each test body runs in both.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+enum TestShell {
+    Zsh,
+    Bash,
+}
+
+#[cfg(unix)]
+impl TestShell {
+    /// Build the command that starts this shell with no startup file.
+    ///
+    /// zsh starts with `-f` and bash with `--noprofile --norc`. Neither shell
+    /// then reads a startup file of the developer. Each shell has its own
+    /// `fixture_command` call, so the spawn ban sees a literal program name.
+    fn command(self) -> Command {
+        match self {
+            TestShell::Zsh => {
+                let mut command = childenv::fixture_command("zsh");
+                command.arg("-f");
+                command
+            }
+            TestShell::Bash => {
+                let mut command = childenv::fixture_command("bash");
+                command.args(["--noprofile", "--norc"]);
+                command
+            }
+        }
+    }
+
+    /// The value for `SHELL`. `shellsetup` reads only its base name.
+    fn shell_variable(self) -> &'static str {
+        match self {
+            TestShell::Zsh => "/bin/zsh",
+            TestShell::Bash => "/bin/bash",
+        }
+    }
+
+    /// The rc file that `--shell-setup` writes in an empty home.
+    fn rc_file(self) -> &'static str {
+        match self {
+            TestShell::Zsh => ".zshrc",
+            TestShell::Bash => ".bashrc",
+        }
+    }
+
+    /// The name that the shell reports as `$0` in the test script.
+    fn script_name(self) -> &'static str {
+        match self {
+            TestShell::Zsh => "zsh-test",
+            TestShell::Bash => "bash-test",
+        }
+    }
+}
+
+/// Both shells, for a test that must hold in each of them.
+#[cfg(unix)]
+const TEST_SHELLS: [TestShell; 2] = [TestShell::Zsh, TestShell::Bash];
+
+/// The directories that one run of the installed function needs.
+///
+/// All three live under the fixture root, which is unique for each test.
+#[cfg(unix)]
+struct ShellHome {
+    /// An empty `HOME`, so `--shell-setup` writes the rc file there.
+    home: PathBuf,
+    /// Holds a symlink named `gitnuke` to the real binary. The function calls
+    /// `command gitnuke`, so this directory must come first on `PATH`.
+    bin: PathBuf,
+    /// The `TMPDIR` of the function. It must be empty after each run.
+    tmp: PathBuf,
+}
+
+#[cfg(unix)]
+impl ShellHome {
+    /// Make the three directories and the symlink under the fixture root.
+    fn new(fixture: &Fixture) -> Self {
+        let home = fixture.root.join("shell-home");
+        let bin = fixture.root.join("shell-bin");
+        let tmp = fixture.root.join("shell-tmp");
+        for directory in [&home, &bin, &tmp] {
+            std::fs::create_dir_all(directory).expect("create shell directory");
+        }
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_gitnuke"), bin.join("gitnuke"))
+            .expect("link the gitnuke binary");
+        ShellHome { home, bin, tmp }
+    }
+}
+
+/// Run `gitnuke --shell-setup` from `home.home`, which is not a repository.
+///
+/// The environment holds only `HOME`, `SHELL` and `PATH`. The directory is not
+/// a git repository, so the run proves that `--shell-setup` needs none.
+#[cfg(unix)]
+fn install_shell_function(shell: TestShell, home: &ShellHome) -> Output {
+    install_with_shell_variable(shell.shell_variable(), home)
+}
+
+/// Run `gitnuke --shell-setup` with a chosen value for `SHELL`.
+#[cfg(unix)]
+fn install_with_shell_variable(shell_variable: &str, home: &ShellHome) -> Output {
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_gitnuke"));
+    command
+        .env_clear()
+        .env("HOME", &home.home)
+        .env("SHELL", shell_variable)
+        .env("PATH", "/usr/bin:/bin")
+        .arg("--shell-setup")
+        .current_dir(&home.home)
+        .stdin(std::process::Stdio::null());
+    command
+        .output()
+        .expect("failed to run gitnuke --shell-setup")
+}
+
+/// Run the installed function in a shell, and report where the shell ends.
+///
+/// The shell sources the rc file, moves to `start`, and runs `gitnuke <args>`.
+/// It prints its final directory on a line that starts with `PWD=`. Each path
+/// and each argument is a positional parameter. The script text holds no
+/// runtime value. Standard input is null, so there is no terminal.
+///
+/// Returns the output and the final directory. The function must remove its
+/// temporary file, so the helper asserts that `home.tmp` is empty.
+#[cfg(unix)]
+fn run_installed_function(
+    shell: TestShell,
+    home: &ShellHome,
+    start: &Path,
+    args: &[&str],
+) -> (Output, PathBuf) {
+    let script = match shell {
+        TestShell::Zsh => ZSH_SCRIPT,
+        TestShell::Bash => BASH_SCRIPT,
+    };
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(home.bin.clone()).chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
+    let mut command = shell.command();
+    command
+        .env_clear()
+        .env("HOME", &home.home)
+        .env("PATH", path)
+        .env("TMPDIR", &home.tmp)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["-c", script, shell.script_name()])
+        .arg(start)
+        .args(args)
+        .stdin(std::process::Stdio::null());
+    let output = command.output().expect("failed to run the shell");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let final_dir = stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("PWD="))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("the shell printed no PWD line:\n{}", combined(&output)));
+    let leftovers: Vec<_> = std::fs::read_dir(&home.tmp)
+        .expect("read TMPDIR")
+        .map(|entry| entry.expect("read entry").file_name())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "the function left temporary files behind: {leftovers:?}"
+    );
+    (output, final_dir)
+}
+
+/// The script that the zsh test shell runs. `$1` is the start directory.
+#[cfg(unix)]
+const ZSH_SCRIPT: &str = r#"source "$HOME/.zshrc" || exit 98; cd -- "$1" || exit 99; shift; gitnuke "$@"; __rc=$?; printf "PWD=%s\n" "$PWD"; exit "$__rc""#;
+
+/// The script that the bash test shell runs. `$1` is the start directory.
+#[cfg(unix)]
+const BASH_SCRIPT: &str = r#"source "$HOME/.bashrc" || exit 98; cd -- "$1" || exit 99; shift; gitnuke "$@"; __rc=$?; printf "PWD=%s\n" "$PWD"; exit "$__rc""#;
+
+/// The shared body: `--this` through the installed function moves the shell.
+///
+/// The caller gives the fixture, so a caller can choose a root whose path holds
+/// a space.
+#[cfg(unix)]
+fn assert_function_moves_shell_after_this(shell: TestShell, fixture: Fixture) {
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let nested = worktree.join("nested");
+    std::fs::create_dir_all(&nested).expect("create nested directory");
+    let home = ShellHome::new(&fixture);
+    let context = format!("{shell:?}: --this through the installed function");
+
+    let install = install_shell_function(shell, &home);
+    assert_exit_code(&install, exit_codes::SUCCESS, &context);
+    let rc = std::fs::read_to_string(home.home.join(shell.rc_file())).expect("read the rc file");
+    assert!(
+        rc.contains("function gitnuke()"),
+        "{context}: rc file:\n{rc}"
+    );
+
+    let (output, final_dir) = run_installed_function(shell, &home, &nested, &["--this"]);
+
+    assert_exit_code(&output, exit_codes::SUCCESS, &context);
+    assert_eq!(
+        final_dir, main,
+        "{context}: the shell must end in the main worktree"
+    );
+    assert_nuked(&main, &worktree, "feature", &context);
+}
+
+/// The function moves a zsh shell to the main worktree after `--this`.
+#[cfg(unix)]
+#[test]
+fn installed_function_moves_the_zsh_shell_to_the_main_worktree_after_this() {
+    assert_function_moves_shell_after_this(TestShell::Zsh, Fixture::new());
+}
+
+/// The function moves a bash shell to the main worktree after `--this`.
+#[cfg(unix)]
+#[test]
+fn installed_function_moves_the_bash_shell_to_the_main_worktree_after_this() {
+    assert_function_moves_shell_after_this(TestShell::Bash, Fixture::new());
+}
+
+/// The function quotes each path, so it moves the shell when every path holds
+/// a space: the main worktree, `HOME`, `TMPDIR` and the `PATH` entry.
+#[cfg(unix)]
+#[test]
+fn installed_function_moves_the_shell_when_the_paths_hold_a_space() {
+    for shell in TEST_SHELLS {
+        assert_function_moves_shell_after_this(shell, Fixture::with_space_in_root());
+    }
+}
+
+/// After a refusal, the function leaves the shell where it was.
+///
+/// No commit names the branch, and the shell has no terminal. `--this` exits
+/// with code 10 and writes nothing to the cd file. The worktree still exists,
+/// so the shell must stay inside it.
+#[cfg(unix)]
+#[test]
+fn installed_function_keeps_the_shell_in_place_after_a_refusal() {
+    for shell in TEST_SHELLS {
+        let fixture = Fixture::new();
+        let main = fixture.main_repo();
+        let worktree = fixture.add_worktree("feature-wt", "feature");
+        let nested = worktree.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested directory");
+        let home = ShellHome::new(&fixture);
+        let context = format!("{shell:?}: a refused --this");
+        assert_exit_code(
+            &install_shell_function(shell, &home),
+            exit_codes::SUCCESS,
+            &context,
+        );
+
+        let (output, final_dir) = run_installed_function(shell, &home, &nested, &["--this"]);
+
+        assert_exit_code(&output, exit_codes::BRANCH_NOT_NAMED, &context);
+        assert_eq!(final_dir, nested, "{context}: the shell must not move");
+        assert_kept(&main, &worktree, "feature", &context);
+    }
+}
+
+/// A run with a target never moves the shell.
+///
+/// The shell stands in `b-wt` and nukes `a`. The function must leave the shell
+/// in `b-wt`, because only `--this` asks for a move.
+#[cfg(unix)]
+#[test]
+fn installed_function_does_not_move_the_shell_for_a_target() {
+    for shell in TEST_SHELLS {
+        let fixture = Fixture::new();
+        let main = fixture.main_repo();
+        fixture.commit_on_main("Squash (#1)", "Branch: a");
+        let a_worktree = fixture.add_worktree("a-wt", "a");
+        let b_worktree = fixture.add_worktree("b-wt", "b");
+        let home = ShellHome::new(&fixture);
+        let context = format!("{shell:?}: a run with a target");
+        assert_exit_code(
+            &install_shell_function(shell, &home),
+            exit_codes::SUCCESS,
+            &context,
+        );
+
+        let (output, final_dir) = run_installed_function(shell, &home, &b_worktree, &["a"]);
+
+        assert_exit_code(&output, exit_codes::SUCCESS, &context);
+        assert_eq!(final_dir, b_worktree, "{context}: the shell must not move");
+        assert_nuked(&main, &a_worktree, "a", &context);
+        assert_kept(&main, &b_worktree, "b", &context);
+    }
+}
+
+/// `--shell-setup` refuses a shell that it does not know.
+///
+/// The exit code is 11. The output holds the block to add by hand. The run
+/// writes no rc file.
+#[cfg(unix)]
+#[test]
+fn shell_setup_refuses_an_unsupported_shell() {
+    let fixture = Fixture::new();
+    let home = ShellHome::new(&fixture);
+
+    let output = install_with_shell_variable("/usr/bin/fish", &home);
+
+    assert_exit_code(
+        &output,
+        exit_codes::SHELL_SETUP_FAILED,
+        "an unsupported shell",
+    );
+    assert!(
+        combined(&output).contains("function gitnuke()"),
+        "the output must hold the block to add by hand:\n{}",
+        combined(&output)
+    );
+    for rc in [".zshrc", ".bashrc", ".bash_profile"] {
+        assert!(
+            !home.home.join(rc).exists(),
+            "{rc} must not exist after a refusal"
+        );
+    }
+}
+
+/// A run through [`gitnuke_command`] that reaches `--shell-setup` writes no rc
+/// file.
+///
+/// Each run turns off one of the two layers, [`STRAY_SHELL`] and
+/// [`STRAY_HOME`], so the test proves that each layer alone stops the write.
+/// Without them, such a run writes into the shell config of the developer.
+#[test]
+fn a_stray_shell_setup_writes_no_rc_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = gitnuke(tmp.path(), &["--shell-setup"]);
+    assert_exit_code(
+        &output,
+        exit_codes::SHELL_SETUP_FAILED,
+        "both layers: the stray shell and the stray home",
+    );
+
+    let output = gitnuke_command(tmp.path(), &["--shell-setup"])
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .expect("failed to run gitnuke");
+    assert_exit_code(
+        &output,
+        exit_codes::SHELL_SETUP_FAILED,
+        "the stray home alone, with a shell that shellsetup knows",
+    );
+    assert!(!Path::new(STRAY_HOME).exists(), "the run made {STRAY_HOME}");
+}
+
+/// `--shell-setup` conflicts with a target and with `--this`.
+///
+/// clap refuses the pair with exit code 2 and says that the two flags cannot
+/// be used together. The run gets a home of its own, so a broken refusal
+/// installs the function into a temporary rc file and not into the real one.
+#[cfg(unix)]
+#[test]
+fn shell_setup_takes_no_target() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let home = ShellHome::new(&fixture);
+    for args in [
+        &["--shell-setup", "feature"][..],
+        &["--shell-setup", "--this"][..],
+    ] {
+        let output = gitnuke_command(&main, args)
+            .env("HOME", &home.home)
+            .env("SHELL", TestShell::Zsh.shell_variable())
+            .output()
+            .expect("failed to run gitnuke");
+
+        assert_exit_code(&output, exit_codes::GIT_COMMAND_ERROR, &format!("{args:?}"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("cannot be used with"),
+            "{args:?}: stderr must name the conflict:\n{}",
+            combined(&output)
+        );
+    }
+}
+
+/// A second `--shell-setup` replaces the block and does not add a copy.
+///
+/// This property belongs to `shellsetup`. The test pins it for gitnuke.
+#[cfg(unix)]
+#[test]
+fn shell_setup_twice_keeps_one_copy() {
+    let fixture = Fixture::new();
+    let home = ShellHome::new(&fixture);
+
+    for run in ["first", "second"] {
+        let output = install_shell_function(TestShell::Zsh, &home);
+        assert_exit_code(&output, exit_codes::SUCCESS, run);
+    }
+
+    let rc = std::fs::read_to_string(home.home.join(".zshrc")).expect("read the rc file");
+    let marker = "# gitnuke - Nuke a worktree shell integration";
+    assert_eq!(
+        rc.lines().filter(|line| *line == marker).count(),
+        1,
+        "the marker must appear once:\n{rc}"
+    );
+    assert_eq!(
+        rc.matches("function gitnuke()").count(),
+        1,
+        "the function must appear once:\n{rc}"
+    );
 }
