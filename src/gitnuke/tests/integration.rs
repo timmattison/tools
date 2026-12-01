@@ -211,7 +211,29 @@ struct Fixture {
 impl Fixture {
     /// Create a temp root containing a `main` repo with one commit on `main`.
     fn new() -> Self {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        Self::from_tempdir(tempfile::tempdir().expect("tempdir"))
+    }
+
+    /// Like `new`, but the temp root has a space in its name.
+    ///
+    /// The quotes of `SHELL_CODE` exist for such a path.
+    #[cfg(unix)]
+    fn with_space_in_root() -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("gitnuke space ")
+            .tempdir()
+            .expect("tempdir");
+        let fixture = Self::from_tempdir(tmp);
+        assert!(
+            fixture.root.to_str().expect("utf-8 path").contains(' '),
+            "the fixture root holds no space: {}",
+            fixture.root.display()
+        );
+        fixture
+    }
+
+    /// Build the fixture on an existing temp directory.
+    fn from_tempdir(tmp: TempDir) -> Self {
         let root = tmp.path().canonicalize().expect("canonicalize tempdir");
         let fixture = Fixture { _tmp: tmp, root };
         fixture.init_repo("main");
@@ -2166,6 +2188,55 @@ fn this_moves_the_shell_when_the_worktree_goes_but_the_branch_stays() {
     );
 }
 
+/// `--this` on a detached worktree asks nothing and still moves the shell.
+///
+/// Issue #875: a detached-HEAD worktree has no branch, so no question is due.
+/// Standard input is null, so a question would give exit 10, not 0. The cd file
+/// still names the main worktree.
+#[test]
+fn this_removes_a_detached_worktree_without_a_question() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let detached = fixture.root.join("detached-wt");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            detached.to_str().expect("utf-8 path"),
+        ],
+    );
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&detached, &["--this"], &cd_file);
+
+    let context = "--this on a detached worktree";
+    assert_exit_code(&output, exit_codes::SUCCESS, context);
+    assert!(
+        !worktree_registered(&main, &detached),
+        "{context}: the worktree is still registered"
+    );
+    assert!(
+        !detached.exists(),
+        "{context}: the directory is still there"
+    );
+    assert!(
+        !combined(&output).contains("[y/N]"),
+        "{context}: gitnuke asked a question"
+    );
+    assert_eq!(
+        read_cd_file(&cd_file),
+        main.to_str().expect("utf-8 path"),
+        "{context}: the cd file must name the main worktree"
+    );
+    assert!(
+        branch_exists(&main, "main"),
+        "{context}: the main branch is gone"
+    );
+}
+
 /// `--this` asks about a branch that no recent commit names.
 ///
 /// The question is a gate of a normal run. Standard input is null, so gitnuke
@@ -2458,9 +2529,11 @@ const ZSH_SCRIPT: &str = r#"source "$HOME/.zshrc" || exit 98; cd -- "$1" || exit
 const BASH_SCRIPT: &str = r#"source "$HOME/.bashrc" || exit 98; cd -- "$1" || exit 99; shift; gitnuke "$@"; __rc=$?; printf "PWD=%s\n" "$PWD"; exit "$__rc""#;
 
 /// The shared body: `--this` through the installed function moves the shell.
+///
+/// The caller gives the fixture, so a caller can choose a root whose path holds
+/// a space.
 #[cfg(unix)]
-fn assert_function_moves_shell_after_this(shell: TestShell) {
-    let fixture = Fixture::new();
+fn assert_function_moves_shell_after_this(shell: TestShell, fixture: Fixture) {
     let main = fixture.main_repo();
     fixture.commit_on_main("Squash (#1)", "Branch: feature");
     let worktree = fixture.add_worktree("feature-wt", "feature");
@@ -2491,14 +2564,24 @@ fn assert_function_moves_shell_after_this(shell: TestShell) {
 #[cfg(unix)]
 #[test]
 fn installed_function_moves_the_zsh_shell_to_the_main_worktree_after_this() {
-    assert_function_moves_shell_after_this(TestShell::Zsh);
+    assert_function_moves_shell_after_this(TestShell::Zsh, Fixture::new());
 }
 
 /// The function moves a bash shell to the main worktree after `--this`.
 #[cfg(unix)]
 #[test]
 fn installed_function_moves_the_bash_shell_to_the_main_worktree_after_this() {
-    assert_function_moves_shell_after_this(TestShell::Bash);
+    assert_function_moves_shell_after_this(TestShell::Bash, Fixture::new());
+}
+
+/// The function quotes each path, so it moves the shell when every path holds
+/// a space: the main worktree, `HOME`, `TMPDIR` and the `PATH` entry.
+#[cfg(unix)]
+#[test]
+fn installed_function_moves_the_shell_when_the_paths_hold_a_space() {
+    for shell in TEST_SHELLS {
+        assert_function_moves_shell_after_this(shell, Fixture::with_space_in_root());
+    }
 }
 
 /// After a refusal, the function leaves the shell where it was.
