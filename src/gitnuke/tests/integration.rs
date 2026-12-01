@@ -1991,3 +1991,37 @@ fn this_nukes_the_current_worktree_and_names_the_main_worktree() {
         );
     }
 }
+
+/// `--this` in the main worktree refuses with gitnuke's own words.
+///
+/// The main worktree is not a linked worktree, and `--this` must not pick
+/// another one. With `--yes`, a run without the gate reaches
+/// `git worktree remove` and gets the fatal of git. The run must not do this.
+/// The refusal leaves the cd file empty and removes nothing.
+#[test]
+fn this_refuses_the_main_worktree() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let other = fixture.add_worktree("other-wt", "other");
+    let cd_file = empty_cd_file(&fixture);
+
+    for args in [&["--this"][..], &["--this", "--yes"][..]] {
+        let context = format!("gitnuke {args:?} in the main worktree");
+        let output = gitnuke_with_cd_file(&main, args, &cd_file);
+
+        assert_exit_code(&output, exit_codes::GIT_COMMAND_ERROR, &context);
+        let text = combined(&output);
+        assert!(text.contains("--this"), "{context}: no --this in: {text}");
+        assert!(
+            text.contains("no linked worktree"),
+            "{context}: no explanation in: {text}"
+        );
+        assert!(
+            !text.contains(GIT_FATAL_PREFIX),
+            "{context}: the gate did not fire, git refused: {text}"
+        );
+        assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+        assert!(main.exists(), "{context}: the main worktree is gone");
+        assert_kept(&main, &other, "other", &context);
+    }
+}
