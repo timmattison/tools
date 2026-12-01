@@ -1078,6 +1078,9 @@ fn position_of_path(worktrees: &[Worktree], path: &Path) -> Option<usize> {
 /// cannot open then stops the run while the worktree is still there. If gitnuke
 /// found the bad path after the removal, the shell would stay in a deleted
 /// directory.
+///
+/// [`nuke_this`] sends the destination whenever the worktree directory is gone,
+/// also after a failed run, because the shell must leave that directory.
 struct CdFile {
     path: PathBuf,
     file: std::fs::File,
@@ -1137,9 +1140,14 @@ impl CdFile {
 ///
 /// Every git command runs in the main worktree, because the current worktree
 /// is deleted during the run. This function does not use the cwd guard of
-/// [`nuke_target`]: the caller is inside the target on purpose. On success,
-/// it writes the path of the main worktree into the file that [`CD_FILE_ENV`]
-/// names, so the shell function can move the shell there.
+/// [`nuke_target`]: the caller is inside the target on purpose.
+///
+/// The rule is: if the directory of the current worktree is gone, this function
+/// writes the path of the main worktree into the file that [`CD_FILE_ENV`]
+/// names, whatever `nuke` returned. `nuke` can remove the worktree and then
+/// fail, for example when `--safe` keeps an unmerged branch. The shell is in a
+/// deleted directory then, and the shell function must still move it. A dry
+/// run removes nothing, so it writes nothing.
 fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError> {
     let worktrees =
         get_worktrees(current_root).map_err(|e| NukeError::new(ExitCode::GitCommandError, e))?;
@@ -1171,19 +1179,33 @@ fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError>
 
     let cd_file = CdFile::open_from_env(&worktrees[idx].path)?;
 
-    nuke(main.path.as_path(), main, &worktrees[idx], options)?;
+    let worktree = &worktrees[idx];
+    let result = nuke(main.path.as_path(), main, worktree, options);
 
-    if options.dry_run {
-        return Ok(());
+    // The directory is gone after a real run that removed the worktree, also
+    // when `nuke` then failed, for example on the branch delete. A dry run
+    // removes nothing, so it writes nothing.
+    if !worktree.path.as_path().exists() {
+        let cd_path = cd_file.path.clone();
+        if let Err(error) = cd_file.send(&main.path) {
+            let rest = match &result {
+                Err(nuke_error) => format!("\n{}", nuke_error.message),
+                Ok(()) => String::new(),
+            };
+            return Err(NukeError::new(
+                ExitCode::InsideTarget,
+                format!(
+                    "gitnuke removed worktree {}, but cannot write {CD_FILE_ENV} ({}): \
+                     {error}.\n  Your shell is still in the deleted directory. \
+                     Run: cd {}{rest}",
+                    worktree.path,
+                    cd_path.display(),
+                    main.path
+                ),
+            ));
+        }
     }
-    let cd_path = cd_file.path.clone();
-    cd_file.send(&main.path).map_err(|e| {
-        NukeError::new(
-            ExitCode::GitCommandError,
-            format!("cannot write {CD_FILE_ENV} ({}): {e}", cd_path.display()),
-        )
-    })?;
-    Ok(())
+    result
 }
 
 /// The targets of a run, in the order first given, with repeats collapsed.
