@@ -2093,24 +2093,37 @@ fn this_refuses_without_the_shell_function() {
 /// gitnuke writes the destination after it removes the worktree. A bad path
 /// found at that point leaves the shell in a deleted directory. gitnuke must
 /// open the file first. The refusal removes nothing and names the variable.
+///
+/// The shell function makes the file with `mktemp`, so gitnuke does not make a
+/// missing file. A missing file in a directory that exists gets the same
+/// refusal, and the run leaves no new file.
 #[test]
 fn this_refuses_a_cd_file_it_cannot_open() {
     let fixture = Fixture::new();
     let main = fixture.main_repo();
     fixture.commit_on_main("Squash (#1)", "Branch: feature");
     let worktree = fixture.add_worktree("feature-wt", "feature");
-    let cd_file = fixture.root.join("no-such-dir").join("cd-file");
+    let missing_directory = fixture.root.join("no-such-dir").join("cd-file");
+    let missing_file = fixture.root.join("no-such-cd-file");
 
-    let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+    for (context, cd_file) in [
+        (
+            "--this with a cd file in a missing directory",
+            missing_directory,
+        ),
+        ("--this with a missing cd file", missing_file),
+    ] {
+        let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
 
-    let context = "--this with a cd file in a missing directory";
-    assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
-    assert_kept(&main, &worktree, "feature", context);
-    let text = combined(&output);
-    assert!(
-        text.contains(CD_FILE_ENV),
-        "{context}: no {CD_FILE_ENV} in: {text}"
-    );
+        assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+        assert_kept(&main, &worktree, "feature", context);
+        let text = combined(&output);
+        assert!(
+            text.contains(CD_FILE_ENV),
+            "{context}: no {CD_FILE_ENV} in: {text}"
+        );
+        assert!(!cd_file.exists(), "{context}: gitnuke made the cd file");
+    }
 }
 
 /// `--this` moves the shell when the worktree goes but the branch stays.
