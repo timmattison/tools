@@ -1091,6 +1091,21 @@ fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError>
     };
     let main = &worktrees[MAIN_WORKTREE_INDEX];
 
+    // The main worktree is not a linked worktree, and git refuses to remove it.
+    // This gate says so in the words of `--this`, and it also makes --dry-run
+    // tell the truth.
+    if idx == MAIN_WORKTREE_INDEX {
+        return Err(NukeError::new(
+            ExitCode::GitCommandError,
+            format!(
+                "{} is the main worktree — --this nukes the linked worktree that holds \
+                 the current directory, and no linked worktree is here to nuke.\n  \
+                 cd into a linked worktree first, or name one: gitnuke <worktree>",
+                main.path
+            ),
+        ));
+    }
+
     nuke(main.path.as_path(), main, &worktrees[idx], options)?;
 
     if options.dry_run {
