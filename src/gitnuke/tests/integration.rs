@@ -2058,3 +2058,28 @@ fn this_refuses_without_the_shell_function() {
         );
     }
 }
+
+/// `--this` refuses a cd file that gitnuke cannot open.
+///
+/// gitnuke writes the destination after it removes the worktree. A bad path
+/// found at that point leaves the shell in a deleted directory. gitnuke must
+/// open the file first. The refusal removes nothing and names the variable.
+#[test]
+fn this_refuses_a_cd_file_it_cannot_open() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = fixture.root.join("no-such-dir").join("cd-file");
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+
+    let context = "--this with a cd file in a missing directory";
+    assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+    assert_kept(&main, &worktree, "feature", context);
+    let text = combined(&output);
+    assert!(
+        text.contains(CD_FILE_ENV),
+        "{context}: no {CD_FILE_ENV} in: {text}"
+    );
+}
