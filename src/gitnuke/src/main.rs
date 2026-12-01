@@ -61,6 +61,15 @@ const GITLINK_MODE_PREFIX: &str = "160000 ";
 /// which is this one in every case except the one where this one is the target.
 const MAIN_WORKTREE_INDEX: usize = 0;
 
+/// The variable that names the file where gitnuke writes the path for the shell
+/// function to move to.
+///
+/// A child process cannot change the directory of its parent shell. With
+/// `--this`, gitnuke thus writes the path of the main worktree into this file,
+/// and the shell function reads it after gitnuke exits. The name is a
+/// published contract between the binary and the function.
+const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
+
 /// Remove a git worktree and force-delete its branch.
 ///
 /// The target names a worktree, not a branch to delete in isolation: gitnuke
@@ -102,8 +111,17 @@ const MAIN_WORKTREE_INDEX: usize = 0;
 #[command(version = version_string!())]
 struct Cli {
     /// Worktree to nuke: its path, its directory name, or its branch name.
-    #[arg(required = true)]
+    #[arg(required_unless_present = "this")]
     targets: Vec<String>,
+
+    /// Nuke the worktree that holds the current directory, then move the shell to
+    /// the main worktree.
+    ///
+    /// Only a shell function can move the shell, so --this needs the function that
+    /// `gitnuke --shell-setup` installs. Without it, gitnuke refuses with exit
+    /// code 6 and removes nothing. Each gate of a normal run still applies.
+    #[arg(long, conflicts_with = "targets", verbatim_doc_comment)]
+    this: bool,
 
     /// Nuke the worktree despite submodules or uncommitted changes.
     ///
@@ -1036,6 +1054,61 @@ fn nuke_target(
     }
 }
 
+/// The index of the worktree at `path` in `worktrees`, or `None`.
+///
+/// Both sides are canonicalized, so a symlinked parent cannot hide a match.
+/// A worktree whose path does not canonicalize is skipped, because a worktree
+/// that is gone from the disk cannot hold the current directory.
+fn position_of_path(worktrees: &[Worktree], path: &Path) -> Option<usize> {
+    let path = path.canonicalize().ok()?;
+    worktrees.iter().position(|worktree| {
+        worktree
+            .path
+            .as_path()
+            .canonicalize()
+            .is_ok_and(|candidate| paths_equal(&candidate, &path))
+    })
+}
+
+/// Nukes the worktree that holds `current_root` (`--this`).
+///
+/// Every git command runs in the main worktree, because the current worktree
+/// is deleted during the run. This function does not use the cwd guard of
+/// [`nuke_target`]: the caller is inside the target on purpose. On success,
+/// it writes the path of the main worktree into the file that [`CD_FILE_ENV`]
+/// names, so the shell function can move the shell there.
+fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError> {
+    let worktrees =
+        get_worktrees(current_root).map_err(|e| NukeError::new(ExitCode::GitCommandError, e))?;
+    let Some(idx) = position_of_path(&worktrees, current_root) else {
+        return Err(NukeError::new(
+            ExitCode::WorktreeNotFound,
+            format!(
+                "{} is in no worktree that git lists",
+                current_root.display()
+            ),
+        ));
+    };
+    let main = &worktrees[MAIN_WORKTREE_INDEX];
+
+    nuke(main.path.as_path(), main, &worktrees[idx], options)?;
+
+    if options.dry_run {
+        return Ok(());
+    }
+    if let Some(cd_file) = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty()) {
+        std::fs::write(&cd_file, main.path.as_path().to_string_lossy().as_bytes()).map_err(
+            |e| {
+                NukeError::new(
+                    ExitCode::GitCommandError,
+                    format!("cannot write {}: {e}", Path::new(&cd_file).display()),
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
 /// The targets of a run, in the order first given, with repeats collapsed.
 ///
 /// Naming a target twice is one instruction: without this, `gitnuke dup dup`
@@ -1065,6 +1138,14 @@ fn main() {
 
     let cwd = std::env::current_dir().ok();
     let options = NukeOptions::from(&cli);
+
+    if cli.this {
+        if let Err(error) = nuke_this(&repo_root, options) {
+            eprintln!("{} {}", "gitnuke:".red().bold(), error.message);
+            exit(error.code.as_i32());
+        }
+        return;
+    }
 
     // The worktree list is re-read per target because nuking one invalidates it.
     let mut first_error: Option<ExitCode> = None;
