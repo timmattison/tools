@@ -53,6 +53,22 @@ fn git_allow_fail(dir: &Path, args: &[&str]) -> Output {
         .expect("failed to run git")
 }
 
+/// The `HOME` that each run through [`gitnuke_command`] gets.
+///
+/// `--shell-setup` writes into an rc file under `$HOME`. A mutant of a test once
+/// reached it with the real `HOME`, and it wrote the gitnuke block into the
+/// shell config of the developer. Nothing can make a file under this path,
+/// because its parent directory does not exist. So even a run that knows the
+/// shell fails before it writes.
+const STRAY_HOME: &str = "/nonexistent/gitnuke-test-home";
+
+/// The `SHELL` that each run through [`gitnuke_command`] gets.
+///
+/// `shellsetup` refuses a shell that it does not know before it opens a file.
+/// This value is the first of two layers. [`STRAY_HOME`] is the second, so each
+/// layer alone stops the write.
+const STRAY_SHELL: &str = "/nonexistent/gitnuke-test-shell";
+
 /// Build the real `gitnuke` binary's command, ready to run in `dir`.
 ///
 /// The pty tests take this command and give it a terminal for standard input.
@@ -61,9 +77,16 @@ fn git_allow_fail(dir: &Path, args: &[&str]) -> Output {
 /// The command starts without [`CD_FILE_ENV`]. A value from the shell of the
 /// developer must not reach the binary. A test that needs the variable sets it
 /// after this call.
+///
+/// The command also gets [`STRAY_HOME`] and [`STRAY_SHELL`], so a run that
+/// reaches `--shell-setup` cannot write the rc file of the developer. A test
+/// that installs the function on purpose sets its own `HOME` and `SHELL` after
+/// this call.
 fn gitnuke_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = childenv::fixture_command(env!("CARGO_BIN_EXE_gitnuke"));
-    cmd.env_remove(CD_FILE_ENV);
+    cmd.env_remove(CD_FILE_ENV)
+        .env("HOME", STRAY_HOME)
+        .env("SHELL", STRAY_SHELL);
     cmd.args(args).current_dir(dir);
     pin_git_config(&mut cmd);
     cmd
@@ -2549,6 +2572,35 @@ fn shell_setup_refuses_an_unsupported_shell() {
             "{rc} must not exist after a refusal"
         );
     }
+}
+
+/// A run through [`gitnuke_command`] that reaches `--shell-setup` writes no rc
+/// file.
+///
+/// Each run turns off one of the two layers, [`STRAY_SHELL`] and
+/// [`STRAY_HOME`], so the test proves that each layer alone stops the write.
+/// Without them, such a run writes into the shell config of the developer.
+#[test]
+fn a_stray_shell_setup_writes_no_rc_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let output = gitnuke(tmp.path(), &["--shell-setup"]);
+    assert_exit_code(
+        &output,
+        exit_codes::SHELL_SETUP_FAILED,
+        "both layers: the stray shell and the stray home",
+    );
+
+    let output = gitnuke_command(tmp.path(), &["--shell-setup"])
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .expect("failed to run gitnuke");
+    assert_exit_code(
+        &output,
+        exit_codes::SHELL_SETUP_FAILED,
+        "the stray home alone, with a shell that shellsetup knows",
+    );
+    assert!(!Path::new(STRAY_HOME).exists(), "the run made {STRAY_HOME}");
 }
 
 /// `--shell-setup` conflicts with a target and with `--this`.
