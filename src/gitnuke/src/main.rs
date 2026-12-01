@@ -1159,8 +1159,10 @@ impl CdFile {
     /// Without the variable, nothing moves the shell out of the deleted
     /// directory, so the run stops with exit 6. A dry run owes the verdict of
     /// the real run, so it stops too. The open does not truncate the file, so a
-    /// refusal leaves the file as it was. `stranded` is the worktree that holds
-    /// the shell.
+    /// refusal leaves the file as it was. The open does not make a missing file
+    /// either: the shell function makes the file with `mktemp`, so a missing
+    /// file comes from a variable that a person set, and the run stops with
+    /// exit 6. `stranded` is the worktree that holds the shell.
     fn open_from_env(stranded: &WorktreePath) -> Result<CdFile, NukeError> {
         let value = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty());
         let Some(value) = value else {
@@ -1177,7 +1179,6 @@ impl CdFile {
         let path = PathBuf::from(value);
         match std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
             .truncate(false)
             .open(&path)
         {
