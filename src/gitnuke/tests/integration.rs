@@ -2232,3 +2232,229 @@ fn this_refuses_to_run_outside_a_git_repository() {
     assert_exit_code(&output, exit_codes::NOT_IN_REPO, context);
     assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
 }
+
+/// A shell that runs the installed gitnuke function.
+///
+/// The function is zsh and bash code. A test that runs it in one shell proves
+/// nothing about the other, so each test body runs in both.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+enum TestShell {
+    Zsh,
+    Bash,
+}
+
+#[cfg(unix)]
+impl TestShell {
+    /// Build the command that starts this shell with no startup file.
+    ///
+    /// zsh starts with `-f` and bash with `--noprofile --norc`. Neither shell
+    /// then reads a startup file of the developer. Each shell has its own
+    /// `fixture_command` call, so the spawn ban sees a literal program name.
+    fn command(self) -> Command {
+        match self {
+            TestShell::Zsh => {
+                let mut command = childenv::fixture_command("zsh");
+                command.arg("-f");
+                command
+            }
+            TestShell::Bash => {
+                let mut command = childenv::fixture_command("bash");
+                command.args(["--noprofile", "--norc"]);
+                command
+            }
+        }
+    }
+
+    /// The value for `SHELL`. `shellsetup` reads only its base name.
+    fn shell_variable(self) -> &'static str {
+        match self {
+            TestShell::Zsh => "/bin/zsh",
+            TestShell::Bash => "/bin/bash",
+        }
+    }
+
+    /// The rc file that `--shell-setup` writes in an empty home.
+    fn rc_file(self) -> &'static str {
+        match self {
+            TestShell::Zsh => ".zshrc",
+            TestShell::Bash => ".bashrc",
+        }
+    }
+
+    /// The name that the shell reports as `$0` in the test script.
+    fn script_name(self) -> &'static str {
+        match self {
+            TestShell::Zsh => "zsh-test",
+            TestShell::Bash => "bash-test",
+        }
+    }
+}
+
+/// Both shells, for a test that must hold in each of them.
+#[cfg(unix)]
+const TEST_SHELLS: [TestShell; 2] = [TestShell::Zsh, TestShell::Bash];
+
+/// The directories that one run of the installed function needs.
+///
+/// All three live under the fixture root, which is unique for each test.
+#[cfg(unix)]
+struct ShellHome {
+    /// An empty `HOME`, so `--shell-setup` writes the rc file there.
+    home: PathBuf,
+    /// Holds a symlink named `gitnuke` to the real binary. The function calls
+    /// `command gitnuke`, so this directory must come first on `PATH`.
+    bin: PathBuf,
+    /// The `TMPDIR` of the function. It must be empty after each run.
+    tmp: PathBuf,
+}
+
+#[cfg(unix)]
+impl ShellHome {
+    /// Make the three directories and the symlink under the fixture root.
+    fn new(fixture: &Fixture) -> Self {
+        let home = fixture.root.join("shell-home");
+        let bin = fixture.root.join("shell-bin");
+        let tmp = fixture.root.join("shell-tmp");
+        for directory in [&home, &bin, &tmp] {
+            std::fs::create_dir_all(directory).expect("create shell directory");
+        }
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_gitnuke"), bin.join("gitnuke"))
+            .expect("link the gitnuke binary");
+        ShellHome { home, bin, tmp }
+    }
+}
+
+/// Run `gitnuke --shell-setup` from `home.home`, which is not a repository.
+///
+/// The environment holds only `HOME`, `SHELL` and `PATH`. The directory is not
+/// a git repository, so the run proves that `--shell-setup` needs none.
+#[cfg(unix)]
+fn install_shell_function(shell: TestShell, home: &ShellHome) -> Output {
+    install_with_shell_variable(shell.shell_variable(), home)
+}
+
+/// Run `gitnuke --shell-setup` with a chosen value for `SHELL`.
+#[cfg(unix)]
+fn install_with_shell_variable(shell_variable: &str, home: &ShellHome) -> Output {
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_gitnuke"));
+    command
+        .env_clear()
+        .env("HOME", &home.home)
+        .env("SHELL", shell_variable)
+        .env("PATH", "/usr/bin:/bin")
+        .arg("--shell-setup")
+        .current_dir(&home.home)
+        .stdin(std::process::Stdio::null());
+    command
+        .output()
+        .expect("failed to run gitnuke --shell-setup")
+}
+
+/// Run the installed function in a shell, and report where the shell ends.
+///
+/// The shell sources the rc file, moves to `start`, and runs `gitnuke <args>`.
+/// It prints its final directory on a line that starts with `PWD=`. Each path
+/// and each argument is a positional parameter. The script text holds no
+/// runtime value. Standard input is null, so there is no terminal.
+///
+/// Returns the output and the final directory. The function must remove its
+/// temporary file, so the helper asserts that `home.tmp` is empty.
+#[cfg(unix)]
+fn run_installed_function(
+    shell: TestShell,
+    home: &ShellHome,
+    start: &Path,
+    args: &[&str],
+) -> (Output, PathBuf) {
+    let script = match shell {
+        TestShell::Zsh => ZSH_SCRIPT,
+        TestShell::Bash => BASH_SCRIPT,
+    };
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(home.bin.clone()).chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
+    let mut command = shell.command();
+    command
+        .env_clear()
+        .env("HOME", &home.home)
+        .env("PATH", path)
+        .env("TMPDIR", &home.tmp)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["-c", script, shell.script_name()])
+        .arg(start)
+        .args(args)
+        .stdin(std::process::Stdio::null());
+    let output = command.output().expect("failed to run the shell");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let final_dir = stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("PWD="))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("the shell printed no PWD line:\n{}", combined(&output)));
+    let leftovers: Vec<_> = std::fs::read_dir(&home.tmp)
+        .expect("read TMPDIR")
+        .map(|entry| entry.expect("read entry").file_name())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "the function left temporary files behind: {leftovers:?}"
+    );
+    (output, final_dir)
+}
+
+/// The script that the zsh test shell runs. `$1` is the start directory.
+#[cfg(unix)]
+const ZSH_SCRIPT: &str = r#"source "$HOME/.zshrc" || exit 98; cd -- "$1" || exit 99; shift; gitnuke "$@"; __rc=$?; printf "PWD=%s\n" "$PWD"; exit "$__rc""#;
+
+/// The script that the bash test shell runs. `$1` is the start directory.
+#[cfg(unix)]
+const BASH_SCRIPT: &str = r#"source "$HOME/.bashrc" || exit 98; cd -- "$1" || exit 99; shift; gitnuke "$@"; __rc=$?; printf "PWD=%s\n" "$PWD"; exit "$__rc""#;
+
+/// The shared body: `--this` through the installed function moves the shell.
+#[cfg(unix)]
+fn assert_function_moves_shell_after_this(shell: TestShell) {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let nested = worktree.join("nested");
+    std::fs::create_dir_all(&nested).expect("create nested directory");
+    let home = ShellHome::new(&fixture);
+    let context = format!("{shell:?}: --this through the installed function");
+
+    let install = install_shell_function(shell, &home);
+    assert_exit_code(&install, exit_codes::SUCCESS, &context);
+    let rc = std::fs::read_to_string(home.home.join(shell.rc_file())).expect("read the rc file");
+    assert!(
+        rc.contains("function gitnuke()"),
+        "{context}: rc file:\n{rc}"
+    );
+
+    let (output, final_dir) = run_installed_function(shell, &home, &nested, &["--this"]);
+
+    assert_exit_code(&output, exit_codes::SUCCESS, &context);
+    assert_eq!(
+        final_dir, main,
+        "{context}: the shell must end in the main worktree"
+    );
+    assert_nuked(&main, &worktree, "feature", &context);
+}
+
+/// The function moves a zsh shell to the main worktree after `--this`.
+#[cfg(unix)]
+#[test]
+fn installed_function_moves_the_zsh_shell_to_the_main_worktree_after_this() {
+    assert_function_moves_shell_after_this(TestShell::Zsh);
+}
+
+/// The function moves a bash shell to the main worktree after `--this`.
+#[cfg(unix)]
+#[test]
+fn installed_function_moves_the_bash_shell_to_the_main_worktree_after_this() {
+    assert_function_moves_shell_after_this(TestShell::Bash);
+}
