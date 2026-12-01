@@ -2025,3 +2025,36 @@ fn this_refuses_the_main_worktree() {
         assert_kept(&main, &other, "other", &context);
     }
 }
+
+/// `--this` refuses when the shell function is not loaded.
+///
+/// Without the function, nothing moves the shell out of the deleted directory.
+/// The function sets [`CD_FILE_ENV`]. A missing variable and an empty one both
+/// mean that the function is absent. The refusal removes nothing and points the
+/// user to `--shell-setup`.
+#[test]
+fn this_refuses_without_the_shell_function() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+
+    // Each run starts after the checks of the run before it. A run without the
+    // gate removes the worktree, and the next run then has no directory to
+    // start in.
+    for (context, set_empty) in [("variable unset", false), ("variable empty", true)] {
+        let mut command = gitnuke_command(&worktree, &["--this"]);
+        if set_empty {
+            command.env(CD_FILE_ENV, "");
+        }
+        let output = command.output().expect("failed to run gitnuke");
+
+        assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+        assert_kept(&main, &worktree, "feature", context);
+        let text = combined(&output);
+        assert!(
+            text.contains("--shell-setup"),
+            "{context}: no --shell-setup advice in: {text}"
+        );
+    }
+}
