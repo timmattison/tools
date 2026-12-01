@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
@@ -1070,6 +1071,68 @@ fn position_of_path(worktrees: &[Worktree], path: &Path) -> Option<usize> {
     })
 }
 
+/// The file through which `--this` tells the shell function where to move the
+/// shell.
+///
+/// gitnuke opens the file before it removes anything. A path that gitnuke
+/// cannot open then stops the run while the worktree is still there. If gitnuke
+/// found the bad path after the removal, the shell would stay in a deleted
+/// directory.
+struct CdFile {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl CdFile {
+    /// Opens the file that [`CD_FILE_ENV`] names.
+    ///
+    /// Without the variable, nothing moves the shell out of the deleted
+    /// directory, so the run stops with exit 6. A dry run owes the verdict of
+    /// the real run, so it stops too. The open does not truncate the file, so a
+    /// refusal leaves the file as it was. `stranded` is the worktree that holds
+    /// the shell.
+    fn open_from_env(stranded: &WorktreePath) -> Result<CdFile, NukeError> {
+        let value = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty());
+        let Some(value) = value else {
+            return Err(NukeError::new(
+                ExitCode::InsideTarget,
+                format!(
+                    "--this cannot move your shell out of {stranded}: {CD_FILE_ENV} is not \
+                     set, so the gitnuke shell function is not loaded.\n  \
+                     Run gitnuke --shell-setup, then start a new shell. \
+                     gitnuke removed nothing."
+                ),
+            ));
+        };
+        let path = PathBuf::from(value);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+        {
+            Ok(file) => Ok(CdFile { path, file }),
+            Err(error) => Err(NukeError::new(
+                ExitCode::InsideTarget,
+                format!(
+                    "gitnuke cannot open {CD_FILE_ENV} ({}): {error}, so it cannot move \
+                     your shell out of {stranded}. gitnuke removed nothing.",
+                    path.display()
+                ),
+            )),
+        }
+    }
+
+    /// Replaces the content of the file with the path of `destination`.
+    ///
+    /// The path has no trailing newline.
+    fn send(mut self, destination: &WorktreePath) -> std::io::Result<()> {
+        self.file.set_len(0)?;
+        self.file
+            .write_all(destination.as_path().to_string_lossy().as_bytes())
+    }
+}
+
 /// Nukes the worktree that holds `current_root` (`--this`).
 ///
 /// Every git command runs in the main worktree, because the current worktree
@@ -1106,31 +1169,18 @@ fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError>
         ));
     }
 
-    // Without the function, nothing moves the shell out of the deleted
-    // directory. A dry run owes the verdict of the real run, so it refuses too.
-    let cd_file = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty());
-    let Some(cd_file) = cd_file else {
-        return Err(NukeError::new(
-            ExitCode::InsideTarget,
-            format!(
-                "--this cannot move your shell out of {}: {CD_FILE_ENV} is not set, \
-                 so the gitnuke shell function is not loaded.\n  \
-                 Run gitnuke --shell-setup, then start a new shell. \
-                 gitnuke removed nothing.",
-                worktrees[idx].path
-            ),
-        ));
-    };
+    let cd_file = CdFile::open_from_env(&worktrees[idx].path)?;
 
     nuke(main.path.as_path(), main, &worktrees[idx], options)?;
 
     if options.dry_run {
         return Ok(());
     }
-    std::fs::write(&cd_file, main.path.as_path().to_string_lossy().as_bytes()).map_err(|e| {
+    let cd_path = cd_file.path.clone();
+    cd_file.send(&main.path).map_err(|e| {
         NukeError::new(
             ExitCode::GitCommandError,
-            format!("cannot write {}: {e}", Path::new(&cd_file).display()),
+            format!("cannot write {CD_FILE_ENV} ({}): {e}", cd_path.display()),
         )
     })?;
     Ok(())
