@@ -10,7 +10,7 @@ All tools in this repository that provide shell integration (shell functions, al
 
 A shell function is only **load-bearing** when the tool must affect the *parent shell's* state — something a child process physically cannot do. The legitimate cases:
 
-- **Changing the parent shell's working directory** (`cd`). A child process cannot change its parent's cwd, so a `cd`-ing tool *must* be a shell function. Examples: `crap` (cd-and-resume), `cwt`/`nwt` (switch/create worktree and land you there).
+- **Changing the parent shell's working directory** (`cd`). A child process cannot change its parent's cwd, so a `cd`-ing tool *must* be a shell function. Examples: `crap` (cd-and-resume), `cwt`/`nwt` (switch/create worktree and land you there), `gitnuke --this` (nuke the current worktree and land you in the main one).
 - **Exporting environment variables into the current session**, modifying shell options, or otherwise mutating live shell state.
 
 If the tool does **not** need to mutate the parent shell, **do not add `--shell-setup`.** Before adding it, exhaust the native alternatives:
@@ -76,6 +76,10 @@ This logic is centralized in `resolve_config_target`, so every consumer (`crap`,
 - `cwt` - Change Worktree (provides `wt`, `wtf`, `wtb`, `wtm` commands)
 - `nwt` - New Worktree (provides the worktree-creation cd function)
 - `crap` - Claude, Resume Anywhere Please (provides the `crap` cd-and-resume function)
+- `gitnuke` - Nuke a worktree (provides the `gitnuke` function that `--this` needs:
+  `gitnuke --this` removes the worktree that holds the shell, and only a shell function
+  can then move that shell to the main worktree. The binary writes the destination
+  into the file that `GITNUKE_CD_FILE` names)
 
 ## Progress Bar Display
 

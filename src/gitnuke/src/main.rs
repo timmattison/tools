@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
@@ -7,6 +8,7 @@ use buildinfo::version_string;
 use clap::Parser;
 use colored::Colorize;
 use repowalker::find_git_repo;
+use shellsetup::ShellIntegration;
 
 mod branch_named;
 
@@ -29,7 +31,9 @@ enum ExitCode {
     MultipleMatches = 4,
     /// The worktree contains submodules and `--force` was not given.
     SubmodulesPresent = 5,
-    /// The shell is standing inside the worktree it was asked to nuke.
+    /// The shell is standing inside the worktree it was asked to nuke. Under
+    /// `--this`, also: the shell function is not loaded, or gitnuke cannot open
+    /// or write the file that `GITNUKE_CD_FILE` names.
     InsideTarget = 6,
     /// The worktree was removed but its branch could not be deleted.
     BranchNotDeleted = 7,
@@ -39,6 +43,8 @@ enum ExitCode {
     DirtyWorktree = 9,
     /// No recent commit names the branch, and nobody answered yes.
     BranchNotNamed = 10,
+    /// `--shell-setup` could not install the shell function.
+    ShellSetupFailed = 11,
 }
 
 impl ExitCode {
@@ -61,6 +67,61 @@ const GITLINK_MODE_PREFIX: &str = "160000 ";
 /// which is this one in every case except the one where this one is the target.
 const MAIN_WORKTREE_INDEX: usize = 0;
 
+/// The variable that names the file where gitnuke writes the path for the shell
+/// function to move to.
+///
+/// A child process cannot change the directory of its parent shell. With
+/// `--this`, gitnuke thus writes the path of the main worktree into this file,
+/// and the shell function reads it after gitnuke exits. The name is a
+/// published contract between the binary and the function.
+const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
+
+/// The shell function that `--shell-setup` installs.
+///
+/// A binary cannot change the directory of its parent shell. After `--this`
+/// removes the current worktree, this function moves the shell to the main
+/// worktree. The function makes these choices:
+///
+/// - A file carries the directory, not standard output. Standard input,
+///   standard output, and standard error stay on the terminal. The question
+///   about a branch that no commit names thus still works.
+/// - `command` skips an alias or a function of the user for `mktemp`, `cat`,
+///   `rm`, and `gitnuke`.
+/// - `builtin cd` skips a `cd` function, such as the one that zoxide installs.
+/// - The local names have a prefix, so they cannot collide with a variable of
+///   the user.
+/// - Only `--this` writes the file. Each other run leaves the shell where it
+///   is.
+/// - After a refusal, the binary writes nothing. The shell stays in the
+///   worktree, which still exists.
+const SHELL_CODE: &str = r#"
+function gitnuke() {
+    local __gitnuke_cd_file __gitnuke_rc __gitnuke_dir
+    __gitnuke_cd_file=$(command mktemp "${TMPDIR:-/tmp}/gitnuke-cd.XXXXXX") || return 1
+    GITNUKE_CD_FILE="$__gitnuke_cd_file" command gitnuke "$@"
+    __gitnuke_rc=$?
+    __gitnuke_dir=$(command cat -- "$__gitnuke_cd_file")
+    command rm -f -- "$__gitnuke_cd_file"
+    if [ -n "$__gitnuke_dir" ] && [ -d "$__gitnuke_dir" ]; then
+        builtin cd -- "$__gitnuke_dir" || return 1
+    fi
+    return "$__gitnuke_rc"
+}
+"#;
+
+/// Install the shell function into the rc file of the user.
+///
+/// gitnuke never shipped shell integration before, so there is no old end
+/// marker to give.
+fn setup_shell_integration() -> Result<(), shellsetup::ShellSetupError> {
+    ShellIntegration::new("gitnuke", "Nuke a worktree", SHELL_CODE)
+        .with_command(
+            "gitnuke",
+            "Nuke a worktree; with --this, nuke the current worktree and move the shell to the main worktree",
+        )
+        .setup()
+}
+
 /// Remove a git worktree and force-delete its branch.
 ///
 /// The target names a worktree, not a branch to delete in isolation: gitnuke
@@ -73,6 +134,7 @@ const MAIN_WORKTREE_INDEX: usize = 0;
 ///     gitnuke ../feature-wt        # by path
 ///     gitnuke feature-wt           # by directory name
 ///     gitnuke issue-42             # by branch name
+///     gitnuke --this               # the worktree you are in (see --shell-setup)
 ///
 /// Exit codes:
 ///
@@ -82,11 +144,12 @@ const MAIN_WORKTREE_INDEX: usize = 0;
 /// - 3: No worktree matched the target
 /// - 4: The target matched more than one worktree
 /// - 5: The worktree contains submodules and `--force` was not given
-/// - 6: The shell is standing inside the target worktree
+/// - 6: The shell is standing inside the target worktree. For `--this`: the shell function is not loaded, or gitnuke cannot open or write `GITNUKE_CD_FILE`
 /// - 7: The worktree was removed but its branch could not be deleted
 /// - 8: The worktree is locked, which `--force` does not override
 /// - 9: The worktree contains modified or untracked files and `--force` was not given
 /// - 10: No recent commit names the branch, and nobody answered yes
+/// - 11: --shell-setup could not install the shell function
 ///
 /// gitnuke asks before it deletes a branch that no message of the last 10
 /// commits of the main worktree's branch or its upstream names. A typo in a
@@ -102,8 +165,31 @@ const MAIN_WORKTREE_INDEX: usize = 0;
 #[command(version = version_string!())]
 struct Cli {
     /// Worktree to nuke: its path, its directory name, or its branch name.
-    #[arg(required = true)]
+    #[arg(required_unless_present_any = ["this", "shell_setup"])]
     targets: Vec<String>,
+
+    /// Nuke the worktree that holds the current directory, then move the shell to
+    /// the main worktree.
+    ///
+    /// Only a shell function can move the shell, so --this needs the function that
+    /// `gitnuke --shell-setup` installs. Without it, gitnuke refuses with exit
+    /// code 6 and removes nothing. Each gate of a normal run still applies.
+    #[arg(long, conflicts_with = "targets", verbatim_doc_comment)]
+    this: bool,
+
+    /// Install the gitnuke shell function into ~/.zshrc or ~/.bashrc.
+    ///
+    /// --this needs the function to move the shell to the main worktree after it
+    /// removes the current worktree, because a binary cannot change the directory
+    /// of its parent shell. The function gives the binary a file through
+    /// GITNUKE_CD_FILE and moves the shell to the directory that the binary
+    /// writes there. Each other run writes nothing, so the shell does not move.
+    #[arg(
+        long,
+        conflicts_with_all = ["targets", "this", "force", "safe", "dry_run", "yes"],
+        verbatim_doc_comment
+    )]
+    shell_setup: bool,
 
     /// Nuke the worktree despite submodules or uncommitted changes.
     ///
@@ -1036,6 +1122,160 @@ fn nuke_target(
     }
 }
 
+/// The index of the worktree at `path` in `worktrees`, or `None`.
+///
+/// Both sides are canonicalized, so a symlinked parent cannot hide a match.
+/// A worktree whose path does not canonicalize is skipped, because a worktree
+/// that is gone from the disk cannot hold the current directory.
+fn position_of_path(worktrees: &[Worktree], path: &Path) -> Option<usize> {
+    let path = path.canonicalize().ok()?;
+    worktrees.iter().position(|worktree| {
+        worktree
+            .path
+            .as_path()
+            .canonicalize()
+            .is_ok_and(|candidate| paths_equal(&candidate, &path))
+    })
+}
+
+/// The file through which `--this` tells the shell function where to move the
+/// shell.
+///
+/// gitnuke opens the file before it removes anything. A path that gitnuke
+/// cannot open then stops the run while the worktree is still there. If gitnuke
+/// found the bad path after the removal, the shell would stay in a deleted
+/// directory.
+///
+/// [`nuke_this`] sends the destination whenever the worktree directory is gone,
+/// also after a failed run, because the shell must leave that directory.
+struct CdFile {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl CdFile {
+    /// Opens the file that [`CD_FILE_ENV`] names.
+    ///
+    /// Without the variable, nothing moves the shell out of the deleted
+    /// directory, so the run stops with exit 6. A dry run owes the verdict of
+    /// the real run, so it stops too. The open does not truncate the file, so a
+    /// refusal leaves the file as it was. The open does not make a missing file
+    /// either: the shell function makes the file with `mktemp`, so a missing
+    /// file comes from a variable that a person set, and the run stops with
+    /// exit 6. `stranded` is the worktree that holds the shell.
+    fn open_from_env(stranded: &WorktreePath) -> Result<CdFile, NukeError> {
+        let value = std::env::var_os(CD_FILE_ENV).filter(|value| !value.is_empty());
+        let Some(value) = value else {
+            return Err(NukeError::new(
+                ExitCode::InsideTarget,
+                format!(
+                    "--this cannot move your shell out of {stranded}: {CD_FILE_ENV} is not \
+                     set, so the gitnuke shell function is not loaded.\n  \
+                     Run gitnuke --shell-setup, then start a new shell. \
+                     gitnuke removed nothing."
+                ),
+            ));
+        };
+        let path = PathBuf::from(value);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(false)
+            .open(&path)
+        {
+            Ok(file) => Ok(CdFile { path, file }),
+            Err(error) => Err(NukeError::new(
+                ExitCode::InsideTarget,
+                format!(
+                    "gitnuke cannot open {CD_FILE_ENV} ({}): {error}, so it cannot move \
+                     your shell out of {stranded}. gitnuke removed nothing.",
+                    path.display()
+                ),
+            )),
+        }
+    }
+
+    /// Replaces the content of the file with the path of `destination`.
+    ///
+    /// The path has no trailing newline.
+    fn send(mut self, destination: &WorktreePath) -> std::io::Result<()> {
+        self.file.set_len(0)?;
+        self.file
+            .write_all(destination.as_path().to_string_lossy().as_bytes())
+    }
+}
+
+/// Nukes the worktree that holds `current_root` (`--this`).
+///
+/// Every git command runs in the main worktree, because the current worktree
+/// is deleted during the run. This function does not use the cwd guard of
+/// [`nuke_target`]: the caller is inside the target on purpose.
+///
+/// The rule is: if the directory of the current worktree is gone, this function
+/// writes the path of the main worktree into the file that [`CD_FILE_ENV`]
+/// names, whatever `nuke` returned. `nuke` can remove the worktree and then
+/// fail, for example when `--safe` keeps an unmerged branch. The shell is in a
+/// deleted directory then, and the shell function must still move it. A dry
+/// run removes nothing, so it writes nothing.
+fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError> {
+    let worktrees =
+        get_worktrees(current_root).map_err(|e| NukeError::new(ExitCode::GitCommandError, e))?;
+    let Some(idx) = position_of_path(&worktrees, current_root) else {
+        return Err(NukeError::new(
+            ExitCode::WorktreeNotFound,
+            format!(
+                "{} is in no worktree that git lists",
+                current_root.display()
+            ),
+        ));
+    };
+    let main = &worktrees[MAIN_WORKTREE_INDEX];
+
+    // The main worktree is not a linked worktree, and git refuses to remove it.
+    // This gate says so in the words of `--this`, and it also makes --dry-run
+    // tell the truth.
+    if idx == MAIN_WORKTREE_INDEX {
+        return Err(NukeError::new(
+            ExitCode::GitCommandError,
+            format!(
+                "{} is the main worktree — --this nukes the linked worktree that holds \
+                 the current directory, and no linked worktree is here to nuke.\n  \
+                 cd into a linked worktree first, or name one: gitnuke <worktree>",
+                main.path
+            ),
+        ));
+    }
+
+    let cd_file = CdFile::open_from_env(&worktrees[idx].path)?;
+
+    let worktree = &worktrees[idx];
+    let result = nuke(main.path.as_path(), main, worktree, options);
+
+    // The directory is gone after a real run that removed the worktree, also
+    // when `nuke` then failed, for example on the branch delete. A dry run
+    // removes nothing, so it writes nothing.
+    if !worktree.path.as_path().exists() {
+        let cd_path = cd_file.path.clone();
+        if let Err(error) = cd_file.send(&main.path) {
+            let rest = match &result {
+                Err(nuke_error) => format!("\n{}", nuke_error.message),
+                Ok(()) => String::new(),
+            };
+            return Err(NukeError::new(
+                ExitCode::InsideTarget,
+                format!(
+                    "gitnuke removed worktree {}, but cannot write {CD_FILE_ENV} ({}): \
+                     {error}.\n  Your shell is still in the deleted directory. \
+                     Run: cd {}{rest}",
+                    worktree.path,
+                    cd_path.display(),
+                    main.path
+                ),
+            ));
+        }
+    }
+    result
+}
+
 /// The targets of a run, in the order first given, with repeats collapsed.
 ///
 /// Naming a target twice is one instruction: without this, `gitnuke dup dup`
@@ -1058,6 +1298,15 @@ fn distinct_targets(targets: &[String]) -> Vec<&str> {
 fn main() {
     let cli = Cli::parse();
 
+    // Installing the function needs no repository, so it comes first.
+    if cli.shell_setup {
+        if let Err(error) = setup_shell_integration() {
+            eprintln!("{} {}", "gitnuke:".red().bold(), error);
+            exit(ExitCode::ShellSetupFailed.as_i32());
+        }
+        return;
+    }
+
     let Some(repo_root) = find_git_repo() else {
         eprintln!("{} not in a git repository", "gitnuke:".red().bold());
         exit(ExitCode::NotInRepo.as_i32());
@@ -1065,6 +1314,14 @@ fn main() {
 
     let cwd = std::env::current_dir().ok();
     let options = NukeOptions::from(&cli);
+
+    if cli.this {
+        if let Err(error) = nuke_this(&repo_root, options) {
+            eprintln!("{} {}", "gitnuke:".red().bold(), error.message);
+            exit(error.code.as_i32());
+        }
+        return;
+    }
 
     // The worktree list is re-read per target because nuking one invalidates it.
     let mut first_error: Option<ExitCode> = None;
