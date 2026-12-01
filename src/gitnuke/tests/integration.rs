@@ -57,8 +57,13 @@ fn git_allow_fail(dir: &Path, args: &[&str]) -> Output {
 ///
 /// The pty tests take this command and give it a terminal for standard input.
 /// [`gitnuke`] takes it and runs it with standard input on null.
+///
+/// The command starts without [`CD_FILE_ENV`]. A value from the shell of the
+/// developer must not reach the binary. A test that needs the variable sets it
+/// after this call.
 fn gitnuke_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = childenv::fixture_command(env!("CARGO_BIN_EXE_gitnuke"));
+    cmd.env_remove(CD_FILE_ENV);
     cmd.args(args).current_dir(dir);
     pin_git_config(&mut cmd);
     cmd
@@ -80,6 +85,38 @@ fn combined(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
+}
+
+/// The variable that names the file where gitnuke writes the path for the shell
+/// function to move to.
+///
+/// Stated here and not imported, like the exit codes: it is a published
+/// contract. The shell function sets it, and a change of its name breaks the
+/// function.
+const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
+
+/// Make an empty file for the destination path, as `mktemp` does in the shell
+/// function.
+///
+/// The fixture root is a unique temporary directory, so the name is safe for
+/// parallel runs.
+fn empty_cd_file(fixture: &Fixture) -> PathBuf {
+    let path = fixture.root.join("cd-file");
+    std::fs::write(&path, "").expect("create the cd file");
+    path
+}
+
+/// Run the real `gitnuke` binary in `dir` with [`CD_FILE_ENV`] set to `cd_file`.
+fn gitnuke_with_cd_file(dir: &Path, args: &[&str], cd_file: &Path) -> Output {
+    gitnuke_command(dir, args)
+        .env(CD_FILE_ENV, cd_file)
+        .output()
+        .expect("failed to run gitnuke")
+}
+
+/// Read the cd file back, so a test can check the path gitnuke wrote.
+fn read_cd_file(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("read the cd file")
 }
 
 /// The exit codes `gitnuke --help` and the README publish.
@@ -1918,4 +1955,39 @@ fn keeps_everything_when_the_person_types_n() {
     assert!(stderr.contains(&question), "no question in: {stderr}");
     assert_exit_code(&output, exit_codes::BRANCH_NOT_NAMED, "answer n");
     assert_kept(&main, &worktree, "no-branch", "answer n");
+}
+
+/// `--this` nukes the worktree that holds the current directory.
+///
+/// It starts from the root of the worktree and from a directory deep inside it.
+/// Both must name the same worktree. gitnuke then writes the path of the main
+/// worktree into the cd file, so the shell function knows where to move the
+/// shell.
+#[test]
+fn this_nukes_the_current_worktree_and_names_the_main_worktree() {
+    for nested in [false, true] {
+        let fixture = Fixture::new();
+        let main = fixture.main_repo();
+        fixture.commit_on_main("Squash (#1)", "Branch: feature");
+        let worktree = fixture.add_worktree("feature-wt", "feature");
+        let start = if nested {
+            let deeper = worktree.join("nested").join("deeper");
+            std::fs::create_dir_all(&deeper).expect("create nested directory");
+            deeper
+        } else {
+            worktree.clone()
+        };
+        let cd_file = empty_cd_file(&fixture);
+        let context = format!("--this from {}", start.display());
+
+        let output = gitnuke_with_cd_file(&start, &["--this"], &cd_file);
+
+        assert_exit_code(&output, exit_codes::SUCCESS, &context);
+        assert_nuked(&main, &worktree, "feature", &context);
+        assert_eq!(
+            read_cd_file(&cd_file),
+            main.to_str().expect("utf-8 path"),
+            "{context}: the cd file must name the main worktree"
+        );
+    }
 }
