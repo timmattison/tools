@@ -31,7 +31,9 @@ enum ExitCode {
     MultipleMatches = 4,
     /// The worktree contains submodules and `--force` was not given.
     SubmodulesPresent = 5,
-    /// The shell is standing inside the worktree it was asked to nuke.
+    /// The shell is standing inside the worktree it was asked to nuke. Under
+    /// `--this`, also: the shell function is not loaded, or gitnuke cannot open
+    /// or write the file that `GITNUKE_CD_FILE` names.
     InsideTarget = 6,
     /// The worktree was removed but its branch could not be deleted.
     BranchNotDeleted = 7,
@@ -142,7 +144,7 @@ fn setup_shell_integration() -> Result<(), shellsetup::ShellSetupError> {
 /// - 3: No worktree matched the target
 /// - 4: The target matched more than one worktree
 /// - 5: The worktree contains submodules and `--force` was not given
-/// - 6: The shell is standing inside the target worktree
+/// - 6: The shell is standing inside the target worktree. For `--this`: the shell function is not loaded, or gitnuke cannot open or write `GITNUKE_CD_FILE`
 /// - 7: The worktree was removed but its branch could not be deleted
 /// - 8: The worktree is locked, which `--force` does not override
 /// - 9: The worktree contains modified or untracked files and `--force` was not given
