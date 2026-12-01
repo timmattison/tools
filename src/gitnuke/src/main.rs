@@ -8,6 +8,7 @@ use buildinfo::version_string;
 use clap::Parser;
 use colored::Colorize;
 use repowalker::find_git_repo;
+use shellsetup::ShellIntegration;
 
 mod branch_named;
 
@@ -40,6 +41,8 @@ enum ExitCode {
     DirtyWorktree = 9,
     /// No recent commit names the branch, and nobody answered yes.
     BranchNotNamed = 10,
+    /// `--shell-setup` could not install the shell function.
+    ShellSetupFailed = 11,
 }
 
 impl ExitCode {
@@ -71,6 +74,52 @@ const MAIN_WORKTREE_INDEX: usize = 0;
 /// published contract between the binary and the function.
 const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
 
+/// The shell function that `--shell-setup` installs.
+///
+/// A binary cannot change the directory of its parent shell. After `--this`
+/// removes the current worktree, this function moves the shell to the main
+/// worktree. The function makes these choices:
+///
+/// - A file carries the directory, not standard output. Standard input,
+///   standard output, and standard error stay on the terminal. The question
+///   about a branch that no commit names thus still works.
+/// - `command` skips an alias or a function of the user for `mktemp`, `cat`,
+///   `rm`, and `gitnuke`.
+/// - `builtin cd` skips a `cd` function, such as the one that zoxide installs.
+/// - The local names have a prefix, so they cannot collide with a variable of
+///   the user.
+/// - Only `--this` writes the file. Each other run leaves the shell where it
+///   is.
+/// - After a refusal, the binary writes nothing. The shell stays in the
+///   worktree, which still exists.
+const SHELL_CODE: &str = r#"
+function gitnuke() {
+    local __gitnuke_cd_file __gitnuke_rc __gitnuke_dir
+    __gitnuke_cd_file=$(command mktemp "${TMPDIR:-/tmp}/gitnuke-cd.XXXXXX") || return 1
+    GITNUKE_CD_FILE="$__gitnuke_cd_file" command gitnuke "$@"
+    __gitnuke_rc=$?
+    __gitnuke_dir=$(command cat -- "$__gitnuke_cd_file")
+    command rm -f -- "$__gitnuke_cd_file"
+    if [ -n "$__gitnuke_dir" ] && [ -d "$__gitnuke_dir" ]; then
+        builtin cd -- "$__gitnuke_dir" || return 1
+    fi
+    return "$__gitnuke_rc"
+}
+"#;
+
+/// Install the shell function into the rc file of the user.
+///
+/// gitnuke never shipped shell integration before, so there is no old end
+/// marker to give.
+fn setup_shell_integration() -> Result<(), shellsetup::ShellSetupError> {
+    ShellIntegration::new("gitnuke", "Nuke a worktree", SHELL_CODE)
+        .with_command(
+            "gitnuke",
+            "Nuke a worktree; with --this, nuke the current worktree and move the shell to the main worktree",
+        )
+        .setup()
+}
+
 /// Remove a git worktree and force-delete its branch.
 ///
 /// The target names a worktree, not a branch to delete in isolation: gitnuke
@@ -97,6 +146,7 @@ const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
 /// - 8: The worktree is locked, which `--force` does not override
 /// - 9: The worktree contains modified or untracked files and `--force` was not given
 /// - 10: No recent commit names the branch, and nobody answered yes
+/// - 11: --shell-setup could not install the shell function
 ///
 /// gitnuke asks before it deletes a branch that no message of the last 10
 /// commits of the main worktree's branch or its upstream names. A typo in a
@@ -112,7 +162,7 @@ const CD_FILE_ENV: &str = "GITNUKE_CD_FILE";
 #[command(version = version_string!())]
 struct Cli {
     /// Worktree to nuke: its path, its directory name, or its branch name.
-    #[arg(required_unless_present = "this")]
+    #[arg(required_unless_present_any = ["this", "shell_setup"])]
     targets: Vec<String>,
 
     /// Nuke the worktree that holds the current directory, then move the shell to
@@ -123,6 +173,20 @@ struct Cli {
     /// code 6 and removes nothing. Each gate of a normal run still applies.
     #[arg(long, conflicts_with = "targets", verbatim_doc_comment)]
     this: bool,
+
+    /// Install the gitnuke shell function into ~/.zshrc or ~/.bashrc.
+    ///
+    /// --this needs the function to move the shell to the main worktree after it
+    /// removes the current worktree, because a binary cannot change the directory
+    /// of its parent shell. The function gives the binary a file through
+    /// GITNUKE_CD_FILE and moves the shell to the directory that the binary
+    /// writes there. Each other run writes nothing, so the shell does not move.
+    #[arg(
+        long,
+        conflicts_with_all = ["targets", "this", "force", "safe", "dry_run", "yes"],
+        verbatim_doc_comment
+    )]
+    shell_setup: bool,
 
     /// Nuke the worktree despite submodules or uncommitted changes.
     ///
@@ -1229,6 +1293,15 @@ fn distinct_targets(targets: &[String]) -> Vec<&str> {
 
 fn main() {
     let cli = Cli::parse();
+
+    // Installing the function needs no repository, so it comes first.
+    if cli.shell_setup {
+        if let Err(error) = setup_shell_integration() {
+            eprintln!("{} {}", "gitnuke:".red().bold(), error);
+            exit(ExitCode::ShellSetupFailed.as_i32());
+        }
+        return;
+    }
 
     let Some(repo_root) = find_git_repo() else {
         eprintln!("{} not in a git repository", "gitnuke:".red().bold());

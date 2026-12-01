@@ -1624,7 +1624,7 @@ fn refuses_to_run_outside_a_git_repository() {
 /// Stated here rather than derived from the binary for the same reason as
 /// `mod exit_codes` above: this is the contract users read, so the test has to
 /// spell it out independently.
-const HELP_EXIT_CODE_LINES: [&str; 11] = [
+const HELP_EXIT_CODE_LINES: [&str; 12] = [
     "- 0: Success",
     "- 1: Not in a git repository",
     "- 2: A git command failed",
@@ -1636,6 +1636,7 @@ const HELP_EXIT_CODE_LINES: [&str; 11] = [
     "- 8: The worktree is locked, which `--force` does not override",
     "- 9: The worktree contains modified or untracked files and `--force` was not given",
     "- 10: No recent commit names the branch, and nobody answered yes",
+    "- 11: --shell-setup could not install the shell function",
 ];
 
 /// The usage examples `gitnuke --help` publishes, as (command, trailing note).
@@ -2290,10 +2291,6 @@ impl TestShell {
         }
     }
 }
-
-/// Both shells, for a test that must hold in each of them.
-#[cfg(unix)]
-const TEST_SHELLS: [TestShell; 2] = [TestShell::Zsh, TestShell::Bash];
 
 /// The directories that one run of the installed function needs.
 ///
