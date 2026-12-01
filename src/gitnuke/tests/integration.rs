@@ -2123,3 +2123,112 @@ fn this_moves_the_shell_when_the_worktree_goes_but_the_branch_stays() {
         "{context}: the cd file must name the main worktree"
     );
 }
+
+/// `--this` asks about a branch that no recent commit names.
+///
+/// The question is a gate of a normal run. Standard input is null, so gitnuke
+/// cannot ask, and it exits 10. The worktree stays and the cd file stays empty.
+#[test]
+fn this_asks_about_a_branch_that_no_recent_commit_names() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+
+    let context = "--this with an unnamed branch";
+    assert_exit_code(&output, exit_codes::BRANCH_NOT_NAMED, context);
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// `--this` refuses a worktree with uncommitted changes.
+///
+/// The dirty-tree gate of a normal run applies to `--this`. The refusal removes
+/// nothing and leaves the cd file empty.
+#[test]
+fn this_refuses_uncommitted_changes() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    std::fs::write(worktree.join("untracked.txt"), "work").expect("write untracked file");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this"], &cd_file);
+
+    let context = "--this with an untracked file";
+    assert_exit_code(&output, exit_codes::DIRTY_WORKTREE, context);
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// `--this --dry-run` removes nothing and writes nothing.
+///
+/// A dry run owes the verdict of the real run. With a cd file, it succeeds and
+/// leaves the cd file empty. Without a cd file, it exits 6, as the real run
+/// does.
+#[test]
+fn this_dry_run_removes_nothing_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&worktree, &["--this", "--dry-run"], &cd_file);
+
+    let context = "--this --dry-run with a cd file";
+    assert_exit_code(&output, exit_codes::SUCCESS, context);
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+
+    let output = gitnuke(&worktree, &["--this", "--dry-run"]);
+
+    let context = "--this --dry-run without a cd file";
+    assert_exit_code(&output, exit_codes::INSIDE_TARGET, context);
+    assert_kept(&main, &worktree, "feature", context);
+}
+
+/// `--this` takes no target.
+///
+/// A target and `--this` name the worktree twice. clap refuses the pair as a
+/// usage error. The refusal removes nothing and leaves the cd file empty.
+#[test]
+fn this_takes_no_target() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    fixture.commit_on_main("Squash (#1)", "Branch: feature");
+    let worktree = fixture.add_worktree("feature-wt", "feature");
+    let cd_file = empty_cd_file(&fixture);
+
+    let output = gitnuke_with_cd_file(&main, &["--this", "feature"], &cd_file);
+
+    let context = "--this with a target";
+    assert_exit_code(&output, exit_codes::GIT_COMMAND_ERROR, context);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot be used with"),
+        "{context}: no clap conflict in: {stderr}"
+    );
+    assert_kept(&main, &worktree, "feature", context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
+
+/// `--this` refuses to run outside a git repository.
+///
+/// The exit code is the one of every run outside a repository. The cd file
+/// stays empty.
+#[test]
+fn this_refuses_to_run_outside_a_git_repository() {
+    let dir = tempfile::tempdir().expect("create temporary directory");
+    let cd_file = dir.path().join("cd-file");
+    std::fs::write(&cd_file, "").expect("create the cd file");
+
+    let output = gitnuke_with_cd_file(dir.path(), &["--this"], &cd_file);
+
+    let context = "--this outside a repository";
+    assert_exit_code(&output, exit_codes::NOT_IN_REPO, context);
+    assert_eq!(read_cd_file(&cd_file), "", "{context}: the cd file changed");
+}
