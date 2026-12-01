@@ -136,6 +136,7 @@ mod exit_codes {
     pub const LOCKED_WORKTREE: i32 = 8;
     pub const DIRTY_WORKTREE: i32 = 9;
     pub const BRANCH_NOT_NAMED: i32 = 10;
+    pub const SHELL_SETUP_FAILED: i32 = 11;
 }
 
 /// How many recent commits gitnuke reads to find a branch name.
@@ -2292,6 +2293,10 @@ impl TestShell {
     }
 }
 
+/// Both shells, for a test that must hold in each of them.
+#[cfg(unix)]
+const TEST_SHELLS: [TestShell; 2] = [TestShell::Zsh, TestShell::Bash];
+
 /// The directories that one run of the installed function needs.
 ///
 /// All three live under the fixture root, which is unique for each test.
@@ -2454,4 +2459,152 @@ fn installed_function_moves_the_zsh_shell_to_the_main_worktree_after_this() {
 #[test]
 fn installed_function_moves_the_bash_shell_to_the_main_worktree_after_this() {
     assert_function_moves_shell_after_this(TestShell::Bash);
+}
+
+/// After a refusal, the function leaves the shell where it was.
+///
+/// No commit names the branch, and the shell has no terminal. `--this` exits
+/// with code 10 and writes nothing to the cd file. The worktree still exists,
+/// so the shell must stay inside it.
+#[cfg(unix)]
+#[test]
+fn installed_function_keeps_the_shell_in_place_after_a_refusal() {
+    for shell in TEST_SHELLS {
+        let fixture = Fixture::new();
+        let main = fixture.main_repo();
+        let worktree = fixture.add_worktree("feature-wt", "feature");
+        let nested = worktree.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested directory");
+        let home = ShellHome::new(&fixture);
+        let context = format!("{shell:?}: a refused --this");
+        assert_exit_code(
+            &install_shell_function(shell, &home),
+            exit_codes::SUCCESS,
+            &context,
+        );
+
+        let (output, final_dir) = run_installed_function(shell, &home, &nested, &["--this"]);
+
+        assert_exit_code(&output, exit_codes::BRANCH_NOT_NAMED, &context);
+        assert_eq!(final_dir, nested, "{context}: the shell must not move");
+        assert_kept(&main, &worktree, "feature", &context);
+    }
+}
+
+/// A run with a target never moves the shell.
+///
+/// The shell stands in `b-wt` and nukes `a`. The function must leave the shell
+/// in `b-wt`, because only `--this` asks for a move.
+#[cfg(unix)]
+#[test]
+fn installed_function_does_not_move_the_shell_for_a_target() {
+    for shell in TEST_SHELLS {
+        let fixture = Fixture::new();
+        let main = fixture.main_repo();
+        fixture.commit_on_main("Squash (#1)", "Branch: a");
+        let a_worktree = fixture.add_worktree("a-wt", "a");
+        let b_worktree = fixture.add_worktree("b-wt", "b");
+        let home = ShellHome::new(&fixture);
+        let context = format!("{shell:?}: a run with a target");
+        assert_exit_code(
+            &install_shell_function(shell, &home),
+            exit_codes::SUCCESS,
+            &context,
+        );
+
+        let (output, final_dir) = run_installed_function(shell, &home, &b_worktree, &["a"]);
+
+        assert_exit_code(&output, exit_codes::SUCCESS, &context);
+        assert_eq!(final_dir, b_worktree, "{context}: the shell must not move");
+        assert_nuked(&main, &a_worktree, "a", &context);
+        assert_kept(&main, &b_worktree, "b", &context);
+    }
+}
+
+/// `--shell-setup` refuses a shell that it does not know.
+///
+/// The exit code is 11. The output holds the block to add by hand. The run
+/// writes no rc file.
+#[cfg(unix)]
+#[test]
+fn shell_setup_refuses_an_unsupported_shell() {
+    let fixture = Fixture::new();
+    let home = ShellHome::new(&fixture);
+
+    let output = install_with_shell_variable("/usr/bin/fish", &home);
+
+    assert_exit_code(
+        &output,
+        exit_codes::SHELL_SETUP_FAILED,
+        "an unsupported shell",
+    );
+    assert!(
+        combined(&output).contains("function gitnuke()"),
+        "the output must hold the block to add by hand:\n{}",
+        combined(&output)
+    );
+    for rc in [".zshrc", ".bashrc", ".bash_profile"] {
+        assert!(
+            !home.home.join(rc).exists(),
+            "{rc} must not exist after a refusal"
+        );
+    }
+}
+
+/// `--shell-setup` conflicts with a target and with `--this`.
+///
+/// clap refuses the pair with exit code 2 and says that the two flags cannot
+/// be used together. The run gets a home of its own, so a broken refusal
+/// installs the function into a temporary rc file and not into the real one.
+#[cfg(unix)]
+#[test]
+fn shell_setup_takes_no_target() {
+    let fixture = Fixture::new();
+    let main = fixture.main_repo();
+    let home = ShellHome::new(&fixture);
+    for args in [
+        &["--shell-setup", "feature"][..],
+        &["--shell-setup", "--this"][..],
+    ] {
+        let output = gitnuke_command(&main, args)
+            .env("HOME", &home.home)
+            .env("SHELL", TestShell::Zsh.shell_variable())
+            .output()
+            .expect("failed to run gitnuke");
+
+        assert_exit_code(&output, exit_codes::GIT_COMMAND_ERROR, &format!("{args:?}"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("cannot be used with"),
+            "{args:?}: stderr must name the conflict:\n{}",
+            combined(&output)
+        );
+    }
+}
+
+/// A second `--shell-setup` replaces the block and does not add a copy.
+///
+/// This property belongs to `shellsetup`. The test pins it for gitnuke.
+#[cfg(unix)]
+#[test]
+fn shell_setup_twice_keeps_one_copy() {
+    let fixture = Fixture::new();
+    let home = ShellHome::new(&fixture);
+
+    for run in ["first", "second"] {
+        let output = install_shell_function(TestShell::Zsh, &home);
+        assert_exit_code(&output, exit_codes::SUCCESS, run);
+    }
+
+    let rc = std::fs::read_to_string(home.home.join(".zshrc")).expect("read the rc file");
+    let marker = "# gitnuke - Nuke a worktree shell integration";
+    assert_eq!(
+        rc.lines().filter(|line| *line == marker).count(),
+        1,
+        "the marker must appear once:\n{rc}"
+    );
+    assert_eq!(
+        rc.matches("function gitnuke()").count(),
+        1,
+        "the function must appear once:\n{rc}"
+    );
 }
