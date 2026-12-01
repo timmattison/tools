@@ -1655,7 +1655,7 @@ const HELP_EXIT_CODE_LINES: [&str; 12] = [
     "- 3: No worktree matched the target",
     "- 4: The target matched more than one worktree",
     "- 5: The worktree contains submodules and `--force` was not given",
-    "- 6: The shell is standing inside the target worktree",
+    "- 6: The shell is standing inside the target worktree. For `--this`: the shell function is not loaded, or gitnuke cannot open or write `GITNUKE_CD_FILE`",
     "- 7: The worktree was removed but its branch could not be deleted",
     "- 8: The worktree is locked, which `--force` does not override",
     "- 9: The worktree contains modified or untracked files and `--force` was not given",
