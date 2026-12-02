@@ -170,4 +170,22 @@ mod tests {
         let limit = parse_percent("150").expect("150% is a limit");
         assert_eq!(limit.to_string(), "1.50 cores (150%)");
     }
+
+    #[test]
+    fn a_small_limit_does_not_read_as_zero() {
+        let limit = parse_percent("0.4").expect("0.4% is a limit");
+        assert_eq!(limit.to_string(), "0.004 cores (0.4%)");
+        let limit = parse_cores("0.0001").expect("a ten-thousandth of a core is a limit");
+        assert_eq!(limit.to_string(), "0.0001 cores (0.01%)");
+
+        let smallest = Cores::new(f64::from_bits(1))
+            .expect("the smallest double above zero is a limit")
+            .to_string();
+        for number in smallest.split(" cores (") {
+            assert!(
+                number.bytes().any(|byte| matches!(byte, b'1'..=b'9')),
+                "{number:?} of {smallest:?} reads as zero"
+            );
+        }
+    }
 }
