@@ -647,6 +647,27 @@ mod tests {
     }
 
     #[test]
+    fn a_set_that_fails_ends_the_grace_because_its_client_has_its_answer() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        // A new name with no count: the registry refuses it.
+        let reply = ask(&mut daemon, ALICE, set("nope", None), clock(base, 0));
+        assert!(is_error(&reply), "{reply:?}");
+        assert!(
+            daemon.should_exit(base),
+            "the daemon waits for a request that its client never sends"
+        );
+    }
+
+    #[test]
+    fn a_list_does_not_end_the_grace_of_a_new_daemon() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        list(&mut daemon, BOB, clock(base, 0));
+        assert!(!daemon.should_exit(base));
+    }
+
+    #[test]
     fn a_daemon_that_had_a_request_exits_when_the_last_one_ends() {
         let base = Instant::now();
         let mut daemon = daemon(base);

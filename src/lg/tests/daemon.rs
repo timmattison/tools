@@ -329,6 +329,13 @@ fn a_new_name_with_no_count_exits_1() {
         "{}",
         stderr(&output)
     );
+    // The call started a daemon, and that daemon holds no request. It must
+    // not wait for the full start grace.
+    assert!(
+        wait_until(WAIT_BOUND, || daemons_of(&fixture.dir).is_empty()),
+        "a daemon still runs after a call that it refused: {:?}",
+        daemons_of(&fixture.dir)
+    );
 }
 
 #[test]
