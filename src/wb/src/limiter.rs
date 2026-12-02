@@ -868,6 +868,45 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_of_seconds_between_two_ticks_forgets_the_use_of_the_group() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 1.0);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Run);
+
+        // A debugger on macOS stopped wb for 2 s while the group ran, and
+        // resumed it with no SIGCONT, thus nothing called the restart.
+        fake.pass(Duration::from_secs(2));
+        assert_eq!(
+            limiter.tick(Duration::from_secs(2)).expect("a tick"),
+            Verdict::Run
+        );
+        assert!(fake.take_log().is_empty());
+        // The limit continues from a full budget.
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert_eq!(pids_of(&fake.take_log(), Signal::Stop), vec![400, 401]);
+    }
+
+    #[test]
+    fn a_gap_below_a_second_between_two_ticks_is_a_debt() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 1.0);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Run);
+
+        // A busy machine delayed wb for 500 ms while the group ran. That use
+        // is a debt, thus the limit holds its average.
+        fake.pass(Duration::from_millis(500));
+        assert_eq!(
+            limiter.tick(Duration::from_millis(500)).expect("a tick"),
+            Verdict::Stop
+        );
+        assert_eq!(pids_of(&fake.take_log(), Signal::Stop), vec![400, 401]);
+    }
+
+    #[test]
     fn a_scan_that_fails_sends_no_signal_and_is_an_error() {
         /// A kernel that gives no list, and logs each signal.
         struct NoList(Vec<(u32, Signal)>);
