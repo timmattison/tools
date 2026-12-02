@@ -52,11 +52,12 @@ impl Budget {
     /// Makes a full budget for the limit `limit`.
     #[must_use]
     pub fn new(limit: Cores) -> Self {
-        let _ = limit;
+        let rate = limit.get();
+        let cap = rate * nanos(BURST);
         Self {
-            rate: 0.0,
-            cap: 0.0,
-            balance: 0.0,
+            rate,
+            cap,
+            balance: cap,
         }
     }
 
@@ -67,30 +68,56 @@ impl Budget {
     /// one interval can use the fill of the same interval, and an idle group
     /// keeps a full budget.
     pub fn update(&mut self, elapsed: Duration, used: Duration) -> Verdict {
-        let _ = (elapsed, used);
-        Verdict::Run
+        let filled = self.balance + self.rate * nanos(elapsed);
+        self.balance = filled.min(self.cap) - nanos(used);
+        if self.balance < 0.0 {
+            Verdict::Stop
+        } else {
+            Verdict::Run
+        }
     }
 
     /// Makes the budget full again, and forgets each debt.
     ///
     /// `wb` calls it when it continues after its own stop. The group ran with
     /// no limit while `wb` was stopped, and that CPU time is not a debt.
-    pub fn refill(&mut self) {}
+    pub fn refill(&mut self) {
+        self.balance = self.cap;
+    }
 
     /// Gives the CPU time that the group can still use, or zero when the
     /// budget is below zero.
     #[must_use]
     pub fn balance(&self) -> Duration {
-        let _ = (self.rate, self.cap, self.balance);
-        Duration::ZERO
+        duration(self.balance)
     }
 
     /// Gives the debt of the group: how much CPU time the budget is below
     /// zero, or zero when the budget is not below zero.
     #[must_use]
     pub fn debt(&self) -> Duration {
-        Duration::ZERO
+        duration(-self.balance)
     }
+}
+
+/// The count of nanoseconds in one second.
+const NANOS_PER_SECOND: f64 = 1e9;
+
+/// Gives `duration` in nanoseconds.
+fn nanos(duration: Duration) -> f64 {
+    // A count of seconds up to 2^53 converts exactly. That count is about
+    // 285 million years.
+    let seconds = duration.as_secs() as f64;
+    seconds * NANOS_PER_SECOND + f64::from(duration.subsec_nanos())
+}
+
+/// Gives `nanos` nanoseconds as a duration. A value below zero, or NaN, gives
+/// zero. A value too large for a duration gives the longest duration.
+fn duration(nanos: f64) -> Duration {
+    if nanos.is_nan() || nanos <= 0.0 {
+        return Duration::ZERO;
+    }
+    Duration::try_from_secs_f64(nanos / NANOS_PER_SECOND).unwrap_or(Duration::MAX)
 }
 
 #[cfg(test)]
@@ -128,10 +155,7 @@ mod tests {
     #[test]
     fn each_update_subtracts_the_cpu_that_the_group_used() {
         let mut budget = budget(1.0);
-        assert_eq!(
-            budget.update(SCAN, Duration::from_millis(30)),
-            Verdict::Run
-        );
+        assert_eq!(budget.update(SCAN, Duration::from_millis(30)), Verdict::Run);
         // The fill of 10 ms stops at the cap of 100 ms, then 30 ms goes.
         assert_near(budget.balance(), Duration::from_millis(70));
     }
@@ -193,7 +217,9 @@ mod tests {
             verdicts.push(verdict);
         }
         // The first cycles spend the full budget. Count over the last ones.
-        let steady = verdicts.get(verdicts.len() - 14 * 10..).expect("enough scans");
+        let steady = verdicts
+            .get(verdicts.len() - 14 * 10..)
+            .expect("enough scans");
         let runs = steady
             .iter()
             .filter(|&&verdict| verdict == Verdict::Run)
