@@ -81,15 +81,23 @@ impl ProcessName {
     /// longer name, also of a name of exactly [`COMM_BYTES`] bytes.
     #[must_use]
     pub fn compare_comm(&self, comm: &[u8]) -> CommMatch {
-        let _ = comm;
-        todo!()
+        if comm.len() < COMM_BYTES {
+            if comm == self.as_bytes() {
+                CommMatch::Yes
+            } else {
+                CommMatch::No
+            }
+        } else if self.0.starts_with(comm) {
+            CommMatch::NeedsLongName
+        } else {
+            CommMatch::No
+        }
     }
 
     /// Tells whether the long name `long_name` of a process is this name.
     #[must_use]
     pub fn is_long_name(&self, long_name: &[u8]) -> bool {
-        let _ = long_name;
-        todo!()
+        long_name == self.as_bytes()
     }
 }
 
@@ -99,8 +107,11 @@ impl ProcessName {
 /// short name is then the whole name, as in `proc_name` of `libproc`.
 #[must_use]
 pub fn long_name<'name>(pbi_name: &'name [u8], comm: &'name [u8]) -> &'name [u8] {
-    let _ = (pbi_name, comm);
-    todo!()
+    if pbi_name.is_empty() {
+        comm
+    } else {
+        pbi_name
+    }
 }
 
 /// Gives the long name of a process from the path of its executable file.
@@ -110,8 +121,8 @@ pub fn long_name<'name>(pbi_name: &'name [u8], comm: &'name [u8]) -> &'name [u8]
 /// [`NAME_MAX_BYTES`] bytes as the kernel cuts it.
 #[must_use]
 pub fn long_name_from_path(path: &[u8]) -> &[u8] {
-    let _ = path;
-    todo!()
+    let last = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+    last.get(..NAME_MAX_BYTES).unwrap_or(last)
 }
 
 /// Shows the name. A byte sequence that is not UTF-8 shows as U+FFFD.
@@ -144,7 +155,9 @@ mod tests {
 
     /// Gives the first [`COMM_BYTES`] bytes of `text`, as the kernel cuts it.
     fn cut(text: &str) -> &[u8] {
-        text.as_bytes().get(..COMM_BYTES).expect("the text is long enough")
+        text.as_bytes()
+            .get(..COMM_BYTES)
+            .expect("the text is long enough")
     }
 
     #[test]
@@ -168,7 +181,10 @@ mod tests {
             CommMatch::NeedsLongName,
             "the short names of the two are the same"
         );
-        assert_eq!(long.compare_comm(cut("Xbcdefghijklmnopqrst")), CommMatch::No);
+        assert_eq!(
+            long.compare_comm(cut("Xbcdefghijklmnopqrst")),
+            CommMatch::No
+        );
         assert_eq!(long.compare_comm(b"abcdefghij"), CommMatch::No);
     }
 
