@@ -166,6 +166,14 @@ impl Registry {
         cap: u32,
         probe: &mut Probe<'_>,
     ) -> Result<SetOutcome, SetError> {
+        if let Some(asked) = request.cores {
+            if asked.get() > cap {
+                return Err(SetError::AboveCap {
+                    cores: asked.get(),
+                    cap,
+                });
+            }
+        }
         let cores = request.cores.ok_or_else(|| SetError::NeedsCores {
             name: request.name.clone(),
         })?;
@@ -184,7 +192,6 @@ impl Registry {
             started_at: clock.wall,
             deadline,
         });
-        let _ = cap;
         Ok(SetOutcome {
             cores,
             max: self.max(),
