@@ -350,4 +350,23 @@ mod tests {
         child.0.wait().unwrap();
         assert!(matches!(start_time(pid), Ok(None)));
     }
+
+    #[test]
+    fn the_owner_of_this_process_is_the_current_user() {
+        assert_eq!(uid_of(this_process()).unwrap(), Some(current_uid()));
+    }
+
+    #[test]
+    fn the_owner_of_the_init_process_is_root() {
+        let init = Pid::new(1).unwrap();
+        assert_eq!(uid_of(init).unwrap(), Some(Uid::new(0)));
+    }
+
+    #[test]
+    fn a_process_that_ended_has_no_owner() {
+        let child = Sleeper::start();
+        let pid = child.pid();
+        drop(child);
+        assert_eq!(uid_of(pid).unwrap(), None);
+    }
 }
