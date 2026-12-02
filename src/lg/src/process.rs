@@ -59,8 +59,7 @@ pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
 /// Returns the error of the kernel when the read fails for a cause other
 /// than a missing process.
 pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
-    let _ = pid;
-    Ok(None)
+    platform::uid_of(pid)
 }
 
 #[cfg(target_os = "macos")]
@@ -68,7 +67,7 @@ mod platform {
     use std::io;
     use std::ptr;
 
-    use crate::ids::{Pid, StartTime};
+    use crate::ids::{Pid, StartTime, Uid};
 
     /// The offset of the start time in `kinfo_proc`. It is the `struct timeval`
     /// `kp_proc.p_un.__p_starttime`, the first field of `struct extern_proc`
@@ -147,6 +146,43 @@ mod platform {
         Ok(buffer)
     }
 
+    /// Reads the effective user of a process with the short flavor of
+    /// `proc_pidinfo`. This flavor needs no privilege for a process of
+    /// another user.
+    pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
+        // SAFETY: `proc_bsdshortinfo` is a plain C struct of integers and a
+        // character array, and the all-zero bit pattern is valid for it.
+        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+        let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdshortinfo>())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: `info` has `size` bytes. The kernel writes at most `size`
+        // bytes into it and gives the count of bytes it wrote.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid.get(),
+                libc::PROC_PIDT_SHORTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if written <= 0 {
+            let error = io::Error::last_os_error();
+            return if written == 0 || error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        if written < size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the kernel gave a short process record",
+            ));
+        }
+        Ok(Some(Uid::new(info.pbsi_uid)))
+    }
+
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let record = kinfo_proc(pid)?;
         if record.is_empty() {
@@ -174,10 +210,19 @@ mod platform {
 mod platform {
     use std::fs;
     use std::io;
+    use std::os::unix::fs::MetadataExt;
 
-    use crate::ids::{Pid, StartTime};
+    use crate::ids::{Pid, StartTime, Uid};
 
     use super::parse_proc_stat;
+
+    pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
+        match fs::metadata(format!("/proc/{pid}")) {
+            Ok(metadata) => Ok(Some(Uid::new(metadata.uid()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
@@ -199,9 +244,13 @@ mod platform {
 mod platform {
     use std::io;
 
-    use crate::ids::{Pid, StartTime};
+    use crate::ids::{Pid, StartTime, Uid};
 
     pub fn start_time(_pid: Pid) -> io::Result<Option<StartTime>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn uid_of(_pid: Pid) -> io::Result<Option<Uid>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
