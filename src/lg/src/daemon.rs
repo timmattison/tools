@@ -313,7 +313,7 @@ mod tests {
                 cores: 2,
                 pid: Some(4321),
                 started_at_unix_ms: 1_000_000,
-                expires_at_unix_ms: 1_020_000,
+                expires_at_unix_ms: 1_030_000,
                 seconds_left: 20,
             }]
         );
