@@ -144,12 +144,18 @@ fn link_this_binary(directory: &Path, name: &str) -> PathBuf {
     )
 }
 
+/// Gives the arguments that make a link of this test binary run the helper
+/// test `helper`, and no other test.
+fn helper_arguments(helper: &str) -> [&str; 5] {
+    ["--exact", helper, "--ignored", "--test-threads=1", "-q"]
+}
+
 /// Makes the command that runs the helper test `helper` from `program`, a
 /// link of this test binary.
 fn helper_command(program: &Path, helper: &str) -> Command {
     let mut command = childenv::fixture_command(program);
     command
-        .args(["--exact", helper, "--ignored", "--test-threads=1", "-q"])
+        .args(helper_arguments(helper))
         .env(HELPER_VARIABLE, "1");
     command
 }
@@ -417,15 +423,6 @@ fn start_parent(
     }
     Running::start(command)
 }
-
-/// The arguments of the idle helper, for [`start_parent`].
-const IDLE_ARGUMENTS: [&str; 5] = [
-    "--exact",
-    IDLE_HELPER,
-    "--ignored",
-    "--test-threads=1",
-    "-q",
-];
 
 /// Starts `program`, a link of `wb` or `wb` itself, with a dry run of the
 /// processes of `name`, and gives its reports.
@@ -746,7 +743,13 @@ fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
         let shell = link_this_binary(directory.path(), "zsh");
         let name = unique_name(false);
         let child = link_this_binary(directory.path(), &name);
-        let parent = start_parent(&shell, &child, &IDLE_ARGUMENTS, new_group, Stdio::null());
+        let parent = start_parent(
+            &shell,
+            &child,
+            &helper_arguments(IDLE_HELPER),
+            new_group,
+            Stdio::null(),
+        );
 
         let (_wb, mut reports) = dry_run(&name);
         let report = reports.second();
