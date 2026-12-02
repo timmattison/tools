@@ -70,20 +70,20 @@ mod tests {
         }
     }
 
+    /// The alarm is one timer for the whole process, and the tests of one
+    /// binary run on parallel threads. Thus one test holds every use of the
+    /// timer, and no other test may call `alarm`.
     #[test]
-    fn arming_the_limit_sets_an_alarm_that_the_system_reports() {
+    fn arming_a_limit_sets_the_alarm_and_arming_no_limit_sets_none() {
         arm_life_limit(NonZeroU32::new(1000));
         // SAFETY: `alarm` takes a number and has no other precondition. The
         // call cancels the alarm, so this test binary does not end.
         let left = unsafe { libc::alarm(0) };
         assert!(left > 0 && left <= 1000, "alarm had {left} seconds left");
-    }
 
-    #[test]
-    fn arming_no_limit_sets_no_alarm() {
         arm_life_limit(None);
         // SAFETY: `alarm` takes a number and has no other precondition.
         let left = unsafe { libc::alarm(0) };
-        assert_eq!(left, 0);
+        assert_eq!(left, 0, "no limit armed an alarm");
     }
 }
