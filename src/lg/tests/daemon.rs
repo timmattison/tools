@@ -7,7 +7,40 @@
 
 mod support;
 
-use support::{busy_threads, code, daemons_of, stdout, wait_until, Fixture, WAIT_BOUND};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Stdio;
+use std::time::Duration;
+
+use lg::ids::Uid;
+use lg::place::LgDir;
+use lg::process::current_uid;
+use serde_json::{json, Value};
+use support::{
+    busy_threads, code, daemons_of, process_is_gone, stderr, stdout, wait_until, Fixture,
+    WAIT_BOUND,
+};
+
+/// The bound for a daemon that the life limit must end.
+const LIFE_LIMIT_WAIT: Duration = Duration::from_secs(30);
+
+/// Starts a request that ends with the test, and checks that it worked.
+fn start(fixture: &Fixture, name: &str) {
+    let output = fixture.lg(&["-c", "1", "--name", name, "--timeout", "30"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+}
+
+/// Gives the names in the list of requests.
+fn names(document: &Value) -> Vec<String> {
+    document["requests"]
+        .as_array()
+        .expect("requests is a list")
+        .iter()
+        .filter_map(|request| request["name"].as_str().map(str::to_owned))
+        .collect()
+}
 
 #[test]
 fn a_second_request_that_asks_for_less_keeps_the_load_at_the_max() {
@@ -83,5 +116,303 @@ fn two_first_calls_at_the_same_moment_give_one_daemon() {
         wait_until(WAIT_BOUND, || daemons_of(&fixture.dir).len() == 1),
         "daemons: {:?}",
         daemons_of(&fixture.dir)
+    );
+}
+
+#[test]
+fn a_stop_by_name_removes_that_request() {
+    let fixture = Fixture::new();
+    start(&fixture, "a");
+    start(&fixture, "b");
+
+    let output = fixture.lg(&["--stop", "--name", "a"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output).trim(),
+        "lg: removed request a. The load is now 1 busy thread."
+    );
+    assert_eq!(names(&fixture.json()), ["b"]);
+}
+
+#[test]
+fn a_stop_with_no_name_removes_the_request_of_its_parent() {
+    let fixture = Fixture::new();
+    let output = fixture.lg(&["-c", "1", "--timeout", "30"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let own_pid = std::process::id();
+    assert_eq!(names(&fixture.json()), [own_pid.to_string()]);
+
+    let output = fixture.lg(&["--stop"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output).trim(),
+        format!("lg: removed request {own_pid}. No load runs.")
+    );
+}
+
+#[test]
+fn a_stop_of_all_requests_ends_the_daemon() {
+    let fixture = Fixture::new();
+    start(&fixture, "a");
+    start(&fixture, "b");
+
+    let output = fixture.lg(&["--stop", "--all"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output).trim(),
+        "lg: removed 2 requests. No load runs."
+    );
+    assert!(
+        wait_until(WAIT_BOUND, || fixture.json()["daemon_pid"].is_null()),
+        "a daemon still runs: {}",
+        fixture.json()
+    );
+}
+
+#[test]
+fn a_stop_of_a_request_that_does_not_exist_is_not_an_error() {
+    let fixture = Fixture::new();
+    start(&fixture, "a");
+
+    let output = fixture.lg(&["--stop", "--name", "nothing"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output).trim(),
+        "lg: no request nothing. The load is 1 busy thread."
+    );
+}
+
+#[test]
+fn a_stop_with_no_daemon_says_that_no_load_runs() {
+    let fixture = Fixture::new();
+
+    let output = fixture.lg(&["--stop", "--name", "a"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "lg: no request a. No load runs.");
+
+    let output = fixture.lg(&["--stop", "--all"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "lg: no load runs.");
+    assert!(!fixture.dir.exists(), "a stop made the directory");
+}
+
+#[test]
+fn the_json_with_no_daemon_has_no_requests() {
+    let fixture = Fixture::new();
+
+    let output = fixture.lg(&["--json"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let document: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(
+        document,
+        json!({"load": 0, "daemon_pid": null, "requests": []})
+    );
+}
+
+#[test]
+fn the_json_of_one_request_has_each_field() {
+    let fixture = Fixture::new();
+    start(&fixture, "bench");
+
+    let document = fixture.json();
+
+    assert_eq!(document["load"], 1);
+    assert_eq!(document["daemon_pid"], fixture.daemon_pid());
+    let requests = document["requests"].as_array().expect("a list");
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    let user = support::tool_stdout("id", &["-un"]);
+    assert_eq!(request["user"], user.trim());
+    assert_eq!(request["uid"], current_uid().get());
+    assert_eq!(request["name"], "bench");
+    assert_eq!(request["cores"], 1);
+    assert!(request["pid"].is_null(), "pid: {}", request["pid"]);
+    for field in ["started_at", "expires_at"] {
+        let text = request[field].as_str().expect("a string");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+            "{field} is {text}"
+        );
+    }
+    let left = request["seconds_left"].as_u64().expect("a number");
+    assert!((1..=30).contains(&left), "seconds_left is {left}");
+}
+
+#[test]
+fn the_daemon_exits_when_the_last_request_ends() {
+    let fixture = Fixture::new();
+    start(&fixture, "a");
+    let pid = fixture.daemon_pid();
+
+    let output = fixture.lg(&["--stop", "--name", "a"]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(pid)),
+        "the daemon {pid} still runs"
+    );
+    assert!(
+        !fixture
+            .dir
+            .join(format!("daemon-{}.sock", current_uid()))
+            .exists(),
+        "the socket file stays"
+    );
+}
+
+#[test]
+fn a_live_socket_of_another_user_does_not_stop_a_new_daemon() {
+    let fixture = Fixture::new();
+    fixture.make_dir();
+    let other = LgDir::new(fixture.dir.clone()).socket_path(Uid::new(current_uid().get() + 1));
+    let decoy = UnixListener::bind(&other).expect("the decoy must bind");
+    decoy.set_nonblocking(true).expect("non-blocking mode");
+
+    start(&fixture, "a");
+
+    let error = decoy.accept().expect_err("no client may reach the decoy");
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn a_new_daemon_replaces_the_socket_of_a_daemon_that_was_killed() {
+    let fixture = Fixture::new();
+    start(&fixture, "a");
+    let old = fixture.daemon_pid();
+    // SAFETY: `kill` takes a PID and a signal number and has no other
+    // precondition. The PID is the daemon that this test started.
+    let result = unsafe { libc::kill(old, libc::SIGKILL) };
+    assert_eq!(result, 0, "kill failed");
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(old)),
+        "the daemon {old} still runs"
+    );
+    let socket = fixture.dir.join(format!("daemon-{}.sock", current_uid()));
+    assert!(socket.exists(), "the killed daemon left no socket");
+
+    start(&fixture, "b");
+
+    let document = fixture.json();
+    assert_ne!(document["daemon_pid"], old);
+    assert_eq!(names(&document), ["b"]);
+}
+
+#[test]
+fn a_count_above_the_cap_exits_1_and_makes_no_directory() {
+    let fixture = Fixture::new();
+
+    let output = fixture.lg(&["-c", "4000000000"]);
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("above the cap"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!fixture.dir.exists(), "the call made the directory");
+}
+
+#[test]
+fn a_new_name_with_no_count_exits_1() {
+    let fixture = Fixture::new();
+
+    let output = fixture.lg(&["--name", "nope"]);
+
+    assert_eq!(code(&output), 1, "stdout: {}", stdout(&output));
+    assert!(
+        stderr(&output).contains("must give -c"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_watched_process_that_does_not_run_exits_1() {
+    let fixture = Fixture::new();
+    let mut child = childenv::fixture_command("sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("sleep must start");
+    let pid = child.id();
+    child.kill().expect("kill the child");
+    child.wait().expect("reap the child");
+
+    let output = fixture.lg(&["-c", "1", "--pid", &pid.to_string()]);
+
+    assert_eq!(code(&output), 1, "stdout: {}", stdout(&output));
+    assert!(
+        stderr(&output).contains("does not run"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_directory_with_a_wrong_mode_exits_1_and_names_the_directory() {
+    let fixture = Fixture::new();
+    fs::create_dir(&fixture.dir).expect("make the directory");
+    fs::set_permissions(&fixture.dir, fs::Permissions::from_mode(0o700)).expect("set mode 0700");
+    let dir = fixture.dir.display().to_string();
+
+    for args in [&["-c", "1", "--name", "a"][..], &["--json"][..]] {
+        let output = fixture.lg(args);
+        assert_eq!(code(&output), 1, "{args:?}, stdout: {}", stdout(&output));
+        assert!(
+            stderr(&output).contains(&dir),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn the_life_limit_ends_a_daemon_with_the_alarm_signal() {
+    let fixture = Fixture::new();
+    fixture.make_dir();
+    let dir = fixture.dir.display().to_string();
+    let mut child = fixture
+        .command(&["daemon", "--dir", &dir])
+        .env("LG_LIFE_LIMIT", "2")
+        .spawn()
+        .expect("the daemon must start");
+
+    let mut status = None;
+    let ended = wait_until(LIFE_LIMIT_WAIT, || {
+        status = child.try_wait().expect("try_wait");
+        status.is_some()
+    });
+    if !ended {
+        // The test fails, and the daemon must not stay.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    let status = status.expect("the life limit did not end the daemon");
+    assert_eq!(status.signal(), Some(libc::SIGALRM), "{status:?}");
+}
+
+#[test]
+fn the_life_limit_of_the_caller_ends_the_daemon_that_it_starts() {
+    let fixture = Fixture::new();
+    let output = fixture.lg_with_env(
+        &["-c", "1", "--name", "a", "--timeout", "30"],
+        &[("LG_LIFE_LIMIT", "3")],
+    );
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let pid = fixture.daemon_pid();
+
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(pid)),
+        "the daemon {pid} still runs"
+    );
+    assert!(
+        wait_until(WAIT_BOUND, || fixture.json()["daemon_pid"].is_null()),
+        "a daemon is still listed"
     );
 }

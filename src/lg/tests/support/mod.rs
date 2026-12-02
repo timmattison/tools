@@ -152,7 +152,7 @@ pub fn wait_until(bound: Duration, mut condition: impl FnMut() -> bool) -> bool 
 }
 
 /// Runs a tool of the system and gives its standard output.
-fn tool_output(program: &str, args: &[&str]) -> String {
+pub fn tool_stdout(program: &str, args: &[&str]) -> String {
     let output = childenv::fixture_command(program)
         .args(args)
         .stdin(Stdio::null())
@@ -164,7 +164,7 @@ fn tool_output(program: &str, args: &[&str]) -> String {
 /// Tells if the process is gone: `ps` gives no state, or a zombie, or a
 /// process that exits.
 pub fn process_is_gone(pid: i32) -> bool {
-    let state = tool_output("ps", &["-p", &pid.to_string(), "-o", "stat="]);
+    let state = tool_stdout("ps", &["-p", &pid.to_string(), "-o", "stat="]);
     let state = state.trim();
     state.is_empty() || state.starts_with('Z') || state.starts_with('E')
 }
@@ -173,7 +173,7 @@ pub fn process_is_gone(pid: i32) -> bool {
 /// main thread.
 #[cfg(target_os = "macos")]
 pub fn busy_threads(pid: i32) -> usize {
-    let listing = tool_output("ps", &["-M", "-p", &pid.to_string()]);
+    let listing = tool_stdout("ps", &["-M", "-p", &pid.to_string()]);
     // The first line is the header, and the next lines are the threads.
     listing.lines().count().saturating_sub(2)
 }
@@ -190,7 +190,7 @@ pub fn busy_threads(pid: i32) -> usize {
 /// Gives the PIDs of the processes whose command holds `daemon --dir <dir>`.
 pub fn daemons_of(dir: &std::path::Path) -> Vec<i32> {
     let needle = format!("daemon --dir {}", dir.display());
-    tool_output("ps", &["-A", "-o", "pid=,command="])
+    tool_stdout("ps", &["-A", "-o", "pid=,command="])
         .lines()
         .filter(|line| line.contains(&needle))
         .filter_map(|line| line.split_whitespace().next()?.parse().ok())
