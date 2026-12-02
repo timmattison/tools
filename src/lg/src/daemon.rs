@@ -173,9 +173,11 @@ impl Daemon {
             .map_err(|error| format!("lg cannot start a busy thread: {error}"))
     }
 
-    /// Keeps the busy threads at the max of all requests. A later slice makes
-    /// this call end the requests that expired.
-    pub fn tick(&mut self, _now: Instant, _probe: &mut Probe<'_>) {
+    /// Ends each request whose deadline has come or whose watched process
+    /// has ended. Then it keeps the busy threads at the max of the requests
+    /// that stay.
+    pub fn tick(&mut self, now: Instant, probe: &mut Probe<'_>) {
+        self.registry.expire(now, probe);
         // An error here has no caller to tell. The next tick tries again.
         let _ = self.resize();
     }
