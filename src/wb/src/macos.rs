@@ -223,8 +223,27 @@ impl Kernel for MacKernel {
 
 impl Control for MacKernel {
     fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError> {
-        let _ = (pid, signal, signal_target(pid));
-        Ok(())
+        let target = signal_target(pid).ok_or_else(|| {
+            SignalError::Refused(io::Error::other(format!(
+                "wb never sends a signal to pid {pid}, because kill reads it as launchd, a \
+                 process group, or all processes"
+            )))
+        })?;
+        let number = match signal {
+            Signal::Stop => libc::SIGSTOP,
+            Signal::Continue => libc::SIGCONT,
+        };
+        // SAFETY: kill takes two integers by value, and `target` names one
+        // process above pid 1, never a group.
+        if unsafe { libc::kill(target, number) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Err(SignalError::Gone)
+        } else {
+            Err(SignalError::Refused(error))
+        }
     }
 }
 
@@ -235,8 +254,7 @@ impl Control for MacKernel {
 /// process group or as all processes. A pid above `i32::MAX` is negative as a
 /// `pid_t`. Pid 1 is `launchd`.
 fn signal_target(pid: u32) -> Option<libc::pid_t> {
-    let _ = pid;
-    None
+    libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 1)
 }
 
 /// Puts the calling thread into the user-interactive class of quality of
@@ -250,7 +268,35 @@ fn signal_target(pid: u32) -> Option<libc::pid_t> {
 ///
 /// Returns the error of the system when the class cannot be set.
 pub fn set_interactive_qos() -> io::Result<()> {
-    Ok(())
+    // SAFETY: the call takes its class and its relative priority by value,
+    // and it changes only the thread that calls it.
+    let status = unsafe {
+        libc::pthread_set_qos_class_self_np(
+            libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+            RELATIVE_PRIORITY,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status))
+    }
+}
+
+/// The priority of the control loop inside its class: the top of the class.
+const RELATIVE_PRIORITY: c_int = 0;
+
+/// Stops `wb` itself with `SIGSTOP`, and returns when something continues
+/// it, for example `fg` in the shell.
+///
+/// `SIGSTOP` stops `wb` also in an orphaned process group, where the kernel
+/// discards a `SIGTSTP`.
+///
+/// # Errors
+///
+/// Returns the error of the system when the signal cannot be sent.
+pub fn stop_self() -> io::Result<()> {
+    signal_hook::low_level::raise(libc::SIGSTOP)
 }
 
 /// Gives the process of `wb` itself.

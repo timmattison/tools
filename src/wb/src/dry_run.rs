@@ -13,10 +13,7 @@ use std::time::{Duration, Instant};
 use crate::limit::Cores;
 use crate::macos::{self, MacKernel};
 use crate::name::ProcessName;
-use crate::scan::{Kernel, Scanner};
-
-/// The time between two scans.
-pub const SCAN_PERIOD: Duration = Duration::from_millis(10);
+use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 
 /// The time between two reports.
 pub const REPORT_PERIOD: Duration = Duration::from_secs(1);

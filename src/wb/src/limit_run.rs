@@ -1,0 +1,151 @@
+//! The limit: one tick of the control loop each 10 ms, until a signal or the
+//! time of the hidden `--exit-after` stops it.
+//!
+//! - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` stop the loop. `wb` sends
+//!   `SIGCONT` to each process that it stopped, then exits 0.
+//! - `SIGTSTP` (Ctrl-Z) makes `wb` resume the group, then stop itself. When
+//!   `wb` continues, the limit continues with a full budget.
+//! - A panic unwinds through the drop of the [`Limiter`], which resumes the
+//!   group.
+//!
+//! A `SIGKILL` of `wb` runs none of this code, and each process that `wb`
+//! stopped stays stopped.
+//!
+//! `wb` registers its handlers before its first scan, thus no signal of the
+//! list can end `wb` with its default action while `wb` holds a process.
+
+use std::ffi::c_int;
+use std::io;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+
+use crate::limit::Cores;
+use crate::limiter::{Limiter, ResumeFailure};
+use crate::macos::{self, MacKernel};
+use crate::name::ProcessName;
+use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
+
+/// The signals that stop `wb`. `wb` resumes the group, then exits.
+pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
+
+/// Runs the limit of the processes of `name` to `limit`, and gives the exit
+/// code. `exit_after` is the time after which `wb` stops by itself.
+///
+/// A stop by a signal or by `exit_after` is a normal end. An error prints its
+/// reason, and gives the exit code 1. So does a process that `wb` stopped and
+/// could not resume.
+#[must_use]
+pub fn run(name: ProcessName, limit: Cores, exit_after: Option<Duration>) -> ExitCode {
+    match limit_until_end(name, limit, exit_after) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("wb: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The flags that the handlers of the signals set.
+#[derive(Debug)]
+struct Flags {
+    /// A signal of [`STOP_SIGNALS`] arrived.
+    stop: Arc<AtomicBool>,
+    /// `SIGTSTP` arrived, and the loop did not stop `wb` for it yet.
+    suspend: Arc<AtomicBool>,
+}
+
+impl Flags {
+    /// Registers the handlers of the signals.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when a handler cannot be registered.
+    fn register() -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        for signal in STOP_SIGNALS {
+            signal_hook::flag::register(signal, Arc::clone(&stop))?;
+        }
+        let suspend = Arc::new(AtomicBool::new(false));
+        signal_hook::flag::register(SIGTSTP, Arc::clone(&suspend))?;
+        Ok(Self { stop, suspend })
+    }
+}
+
+/// Ticks until a signal or `exit_after` stops the loop, then resumes the
+/// group.
+fn limit_until_end(
+    name: ProcessName,
+    limit: Cores,
+    exit_after: Option<Duration>,
+) -> io::Result<()> {
+    let flags = Flags::register()?;
+    if let Err(error) = macos::set_interactive_qos() {
+        eprintln!(
+            "wb: warning: the control loop runs in the default class of the scheduler, and a \
+             busy machine can delay it: {error}"
+        );
+    }
+    let mut kernel = MacKernel::new()?;
+    let me = macos::me();
+    let wb_started = kernel
+        .task(me.pid)
+        .map(|task| task.started)
+        .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
+    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit);
+    let started = Instant::now();
+    let mut last_tick = started;
+    let mut next_tick = started;
+    loop {
+        if flags.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        if exit_after.is_some_and(|bound| started.elapsed() >= bound) {
+            break;
+        }
+        if flags.suspend.swap(false, Ordering::SeqCst) {
+            report(&limiter.release());
+            macos::stop_self()?;
+            limiter.restart();
+            last_tick = Instant::now();
+            next_tick = last_tick;
+            continue;
+        }
+        let now = Instant::now();
+        limiter.tick(now.saturating_duration_since(last_tick))?;
+        last_tick = now;
+        next_tick = next_tick.checked_add(SCAN_PERIOD).unwrap_or(now);
+        let now = Instant::now();
+        match next_tick.checked_duration_since(now) {
+            Some(wait) => thread::sleep(wait),
+            // The tick fell behind. The next period starts now.
+            None => next_tick = now,
+        }
+    }
+    let failures = limiter.release();
+    report(&failures);
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} {} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one.",
+            failures.len(),
+            if failures.len() == 1 {
+                "process"
+            } else {
+                "processes"
+            }
+        )))
+    }
+}
+
+/// Prints one line for each process that `wb` could not resume.
+fn report(failures: &[ResumeFailure]) {
+    for failure in failures {
+        eprintln!("wb: cannot resume pid {}: {}", failure.pid, failure.error);
+    }
+}

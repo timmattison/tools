@@ -47,7 +47,6 @@ fn run(cli: &Cli) -> ExitCode {
     if cli.dry_run {
         wb::dry_run::run(cli.name.clone(), limit, cli.exit_after())
     } else {
-        eprintln!("wb: this build has no limit yet");
-        ExitCode::FAILURE
+        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after())
     }
 }

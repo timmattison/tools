@@ -19,6 +19,9 @@ use crate::report::{Report, Skipped};
 use crate::rules::{Guard, Me, Skip};
 use crate::snapshot::Snapshot;
 
+/// The time between two scans, in the dry run and in the limit.
+pub const SCAN_PERIOD: Duration = Duration::from_millis(10);
+
 /// What the kernel gives about one process of the user of `wb`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
