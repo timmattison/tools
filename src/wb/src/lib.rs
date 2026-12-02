@@ -13,6 +13,8 @@
 
 pub mod cli;
 pub mod limit;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod meter;
 pub mod name;
 pub mod report;

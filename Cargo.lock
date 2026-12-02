@@ -13493,6 +13493,7 @@ dependencies = [
  "childenv",
  "clap",
  "libc",
+ "tempfile",
  "testcolor",
  "thiserror 2.0.21",
 ]
