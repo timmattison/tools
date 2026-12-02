@@ -74,9 +74,17 @@ impl ChildGroup {
 
 impl Drop for ChildGroup {
     fn drop(&mut self) {
-        // The group can be gone already, so the result does not matter here.
-        let _ = self.kill_group();
-        let _ = self.child.wait();
+        // Send the signal only while the child is not reaped. Until the reap,
+        // the child or its zombie holds the PID, which is also the ID of the
+        // group, so the signal cannot reach another group. After the reap, the
+        // system can give that ID to a new group of an unrelated process.
+        // `try_wait` keeps the status of a child that was reaped, so it gives
+        // `Ok(None)` only for a child that is not reaped.
+        if let Ok(None) = self.child.try_wait() {
+            // The group can be gone already, so the result does not matter.
+            let _ = self.kill_group();
+            let _ = self.child.wait();
+        }
     }
 }
 
