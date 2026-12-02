@@ -11,7 +11,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::ExitStatusExt;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use lg::ids::Uid;
@@ -434,4 +434,181 @@ fn a_daemon_that_fails_at_its_start_gives_its_exit_status_and_starts_no_more_cop
         "the client must report the failed daemon, not start copies until its bound: {}",
         stderr(&output)
     );
+}
+
+/// A child process that a test starts. The drop kills and reaps it, so no
+/// path of the test leaves it behind.
+struct Guarded(Option<Child>);
+
+impl Guarded {
+    /// Starts `sleep 30`.
+    fn sleeper() -> Self {
+        let child = childenv::fixture_command("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("sleep must start");
+        Self(Some(child))
+    }
+
+    /// Gives the PID of the child.
+    fn pid(&self) -> u32 {
+        self.0.as_ref().expect("the child still exists").id()
+    }
+
+    /// Kills the child and waits until the system has reaped it.
+    fn end(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Gives the request with `name` in the list, if it exists.
+fn request_named(document: &Value, name: &str) -> Option<Value> {
+    document["requests"]
+        .as_array()?
+        .iter()
+        .find(|request| request["name"] == name)
+        .cloned()
+}
+
+#[test]
+fn an_unnamed_request_ends_when_its_parent_ends() {
+    let fixture = Fixture::new();
+    let mut shell = childenv::fixture_command("sh");
+    shell
+        .args(["-c", r#""$0" -c 1 --timeout 30 && read line"#])
+        .arg(env!("CARGO_BIN_EXE_lg"))
+        .env("LG_DIR", &fixture.dir)
+        .env("LG_LIFE_LIMIT", "60")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let mut shell = Guarded(Some(shell.spawn().expect("sh must start")));
+    let shell_pid = shell.pid();
+    let name = shell_pid.to_string();
+
+    assert!(
+        wait_until(WAIT_BOUND, || request_named(&fixture.json(), &name)
+            .is_some()),
+        "no request is named {name}: {}",
+        fixture.json()
+    );
+    let request = request_named(&fixture.json(), &name).expect("the request exists");
+    assert_eq!(request["pid"], shell_pid);
+    let daemon = fixture.daemon_pid();
+
+    // The shell reads end of file, and then it exits.
+    let mut child = shell.0.take().expect("the child still exists");
+    drop(child.stdin.take());
+    let status = child.wait().expect("sh must end");
+    assert!(status.success(), "sh ended with {status}");
+
+    assert!(
+        wait_until(WAIT_BOUND, || request_named(&fixture.json(), &name)
+            .is_none()),
+        "the request {name} stays: {}",
+        fixture.json()
+    );
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(daemon)),
+        "the daemon {daemon} still runs"
+    );
+}
+
+#[test]
+fn a_new_pid_moves_the_watch_and_the_load_does_not_stop() {
+    let fixture = Fixture::new();
+    let mut first = Guarded::sleeper();
+    let mut second = Guarded::sleeper();
+    let (first_pid, second_pid) = (first.pid().to_string(), second.pid().to_string());
+
+    let output = fixture.lg(&[
+        "-c",
+        "1",
+        "--name",
+        "x",
+        "--pid",
+        &first_pid,
+        "--timeout",
+        "30",
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let daemon = fixture.daemon_pid();
+    let output = fixture.lg(&["--name", "x", "--pid", &second_pid]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    let document = fixture.json();
+    let request = request_named(&document, "x").expect("the request x exists");
+    assert_eq!(request["pid"], second.pid());
+    assert_eq!(fixture.daemon_pid(), daemon);
+    assert!(
+        wait_until(WAIT_BOUND, || busy_threads(daemon) == 1),
+        "the daemon has {} busy threads, not 1",
+        busy_threads(daemon)
+    );
+
+    // The old process ends. Three ticks pass, and the request stays.
+    first.end();
+    std::thread::sleep(Duration::from_millis(1500));
+    let document = fixture.json();
+    assert!(
+        request_named(&document, "x").is_some(),
+        "the request x ended with the old process: {document}"
+    );
+    assert_eq!(fixture.daemon_pid(), daemon);
+
+    second.end();
+    assert!(
+        wait_until(WAIT_BOUND, || request_named(&fixture.json(), "x").is_none()),
+        "the request x stays after its process ended"
+    );
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(daemon)),
+        "the daemon {daemon} still runs"
+    );
+}
+
+#[test]
+fn a_timeout_removes_the_request() {
+    let fixture = Fixture::new();
+    let output = fixture.lg(&["-c", "1", "--name", "t", "--timeout", "1"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let daemon = fixture.daemon_pid();
+
+    assert!(
+        wait_until(WAIT_BOUND, || request_named(&fixture.json(), "t").is_none()),
+        "the request t stays after its timeout"
+    );
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(daemon)),
+        "the daemon {daemon} still runs"
+    );
+}
+
+#[test]
+fn an_update_starts_the_timeout_again() {
+    let fixture = Fixture::new();
+    start(&fixture, "u");
+    std::thread::sleep(Duration::from_millis(2500));
+    let before = request_named(&fixture.json(), "u").expect("the request u exists");
+
+    let output = fixture.lg(&["--name", "u"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    let after = request_named(&fixture.json(), "u").expect("the request u exists");
+    let left_before = before["seconds_left"].as_u64().expect("a number");
+    let left_after = after["seconds_left"].as_u64().expect("a number");
+    assert!(
+        left_after > left_before,
+        "seconds_left went from {left_before} to {left_after}"
+    );
+    assert_eq!(after["started_at"], before["started_at"]);
 }

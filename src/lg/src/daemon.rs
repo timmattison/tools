@@ -728,4 +728,68 @@ mod tests {
         daemon.tick(base, ticking);
         assert_eq!(daemon.running(), 1);
     }
+
+    /// Makes a probe that gives the start time 7 to each process except the
+    /// ones in `gone`.
+    fn probe_without(gone: &'static [i32]) -> impl FnMut(Pid) -> io::Result<Option<StartTime>> {
+        move |watched: Pid| {
+            if gone.contains(&watched.get()) {
+                Ok(None)
+            } else {
+                Ok(Some(StartTime::from_raw(7)))
+            }
+        }
+    }
+
+    fn watching(name: &str, pid: i32) -> Message {
+        Message::Set {
+            name: name.to_owned(),
+            cores: Some(1),
+            pid: Some(pid),
+            timeout_secs: Some(30),
+        }
+    }
+
+    #[test]
+    fn a_tick_ends_a_request_whose_deadline_has_come() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, watching("bench", 4321), clock(base, 0));
+        assert_eq!(daemon.running(), 1);
+        let late = clock(base, 30);
+        let mut probe = probe_without(&[]);
+        daemon.tick(late.now, &mut probe);
+        assert!(list(&mut daemon, ALICE, late).is_empty());
+        assert_eq!(daemon.running(), 0);
+        assert!(daemon.should_exit(late.now));
+    }
+
+    #[test]
+    fn a_tick_before_the_deadline_changes_nothing() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, watching("bench", 4321), clock(base, 0));
+        let early = clock(base, 29);
+        let mut probe = probe_without(&[]);
+        daemon.tick(early.now, &mut probe);
+        assert_eq!(list(&mut daemon, ALICE, early).len(), 1);
+        assert_eq!(daemon.running(), 1);
+        assert!(!daemon.should_exit(early.now));
+    }
+
+    #[test]
+    fn a_tick_ends_the_request_whose_watched_process_is_gone_and_keeps_the_rest() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, watching("gone", 4321), clock(base, 0));
+        ask(&mut daemon, BOB, watching("kept", 4322), clock(base, 0));
+        let later = clock(base, 1);
+        let mut probe = probe_without(&[4321]);
+        daemon.tick(later.now, &mut probe);
+        let rows = list(&mut daemon, ALICE, later);
+        let left: Vec<(u32, &str)> = rows.iter().map(|r| (r.uid, r.name.as_str())).collect();
+        assert_eq!(left, [(502, "kept")]);
+        assert_eq!(daemon.running(), 1);
+        assert!(!daemon.should_exit(later.now));
+    }
 }
