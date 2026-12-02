@@ -62,6 +62,9 @@ const HELPER_DEADLINE: Duration = Duration::from_secs(60);
 /// delay one.
 const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The time that a test keeps `wb` stopped from outside while the group runs.
+const OUTSIDE_STOP: Duration = Duration::from_secs(3);
+
 /// A limit so small that a group that ran for one scan stays stopped for
 /// many seconds: 0.01% is 0.0001 cores, thus 1 ms of CPU time is a stop of
 /// 10 s.
@@ -527,6 +530,37 @@ fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
     wb.wait_for(Event::Continued);
     busy.wait_for(Event::Stopped);
     assert!(busy.is_stopped(), "the limit continued");
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+    assert!(!busy.is_stopped());
+}
+
+/// A `SIGSTOP` of `wb` from outside, for example from a debugger, lets the
+/// group run with no limit. When `wb` continues, that CPU time is not a debt:
+/// the limit continues with a full budget, and its stops stay short.
+#[test]
+fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&name, &["-p", "1"]);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    wb.signal(libc::SIGSTOP);
+    wb.wait_for(Event::Stopped);
+    // The group runs with no limit while wb is stopped.
+    busy.signal(libc::SIGCONT);
+    thread::sleep(OUTSIDE_STOP);
+    let _ = busy.pending_events();
+
+    wb.signal(libc::SIGCONT);
+    wb.wait_for(Event::Continued);
+    busy.wait_for(Event::Stopped);
+    // At 0.01 cores, a stop that holds the use of one scan period lasts about
+    // 1 s. A debt of the run while wb was stopped lasts minutes.
+    busy.wait_for(Event::Continued);
 
     wb.signal(libc::SIGTERM);
     assert_eq!(wb.wait_for_end(), Some(0));
