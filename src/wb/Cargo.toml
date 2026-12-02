@@ -1,0 +1,33 @@
+[package]
+name = "wb"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)"
+
+[lib]
+name = "wb"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wb"
+path = "src/main.rs"
+
+[dependencies]
+buildinfo.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+childenv.workspace = true
+testcolor.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
