@@ -436,7 +436,7 @@ mod tests {
 
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -490,6 +490,26 @@ mod tests {
         assert_eq!(mode_of(scratch.path()), DIR_MODE);
         scratch.dir().ensure().unwrap();
         assert_eq!(mode_of(scratch.path()), DIR_MODE);
+    }
+
+    /// A second process can see the directory in the short time between the
+    /// `mkdir` and the `chmod` of the first process. It must wait for the
+    /// mode and not refuse the directory.
+    #[test]
+    fn ensure_waits_for_the_process_that_makes_the_directory_to_set_its_mode() {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.path()).unwrap();
+        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = scratch.path().to_path_buf();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::set_permissions(&path, fs::Permissions::from_mode(DIR_MODE)).unwrap();
+        });
+
+        let result = scratch.dir().ensure();
+
+        setter.join().unwrap();
+        assert!(result.is_ok(), "{result:?}");
     }
 
     /// Runs `ensure` and `check_existing` and gives both errors.
