@@ -24,8 +24,9 @@ pub const CAP_FACTOR: u32 = 8;
 /// times the count of logical cores. The value stops at `u32::MAX`.
 #[must_use]
 pub fn cap_for(logical: NonZeroUsize) -> u32 {
-    let _ = logical;
-    0
+    u32::try_from(logical.get())
+        .unwrap_or(u32::MAX)
+        .saturating_mul(CAP_FACTOR)
 }
 
 /// The time at the moment of a call: one monotonic reading for the deadlines
