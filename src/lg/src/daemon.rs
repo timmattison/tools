@@ -28,7 +28,12 @@ use crate::registry::{cap_for, Clock, Probe, Registry, SetRequest};
 /// The time between two ticks of the daemon.
 pub const TICK: Duration = Duration::from_millis(500);
 
-/// The time that a new daemon waits for its first request before it exits.
+/// The time that a new daemon waits for its first set message before it
+/// exits.
+///
+/// The client that starts a daemon sends a set message. Thus the grace ends
+/// when the daemon answers a set message, also with an error: that client has
+/// its answer, and no request is on its way.
 pub const START_GRACE: Duration = Duration::from_secs(30);
 
 /// The time that the daemon gives to read from or write to one client.
@@ -41,7 +46,7 @@ pub struct Daemon {
     load: BusyThreads,
     daemon_pid: Pid,
     cap: u32,
-    had_request: bool,
+    answered_a_set: bool,
     started: Instant,
 }
 
@@ -55,7 +60,7 @@ impl Daemon {
             load: BusyThreads::new(),
             daemon_pid,
             cap,
-            had_request: false,
+            answered_a_set: false,
             started,
         }
     }
@@ -78,10 +83,13 @@ impl Daemon {
                 cores,
                 pid,
                 timeout_secs,
-            } => match parse_set(name, cores, pid, timeout_secs) {
-                Ok(request) => self.set(peer, request, clock, probe),
-                Err(message) => Reply::Error { message },
-            },
+            } => {
+                self.answered_a_set = true;
+                match parse_set(name, cores, pid, timeout_secs) {
+                    Ok(request) => self.set(peer, request, clock, probe),
+                    Err(message) => Reply::Error { message },
+                }
+            }
             Message::Stop { name } => match RequestName::try_from(name) {
                 Ok(name) => {
                     let removed = self.registry.stop(peer, &name);
@@ -121,17 +129,14 @@ impl Daemon {
             .registry
             .set(peer, request.clone(), clock, self.cap, probe)
         {
-            Ok(outcome) => {
-                self.had_request = true;
-                match self.resize() {
-                    Ok(()) => Reply::Set {
-                        name: request.name.to_string(),
-                        cores: outcome.cores.get(),
-                        load: self.running(),
-                    },
-                    Err(message) => Reply::Error { message },
-                }
-            }
+            Ok(outcome) => match self.resize() {
+                Ok(()) => Reply::Set {
+                    name: request.name.to_string(),
+                    cores: outcome.cores.get(),
+                    load: self.running(),
+                },
+                Err(message) => Reply::Error { message },
+            },
             Err(error) => Reply::Error {
                 message: error.to_string(),
             },
@@ -182,12 +187,12 @@ impl Daemon {
         let _ = self.resize();
     }
 
-    /// Tells if the daemon must exit now: no request runs, and either a
-    /// request came before or the start grace is over.
+    /// Tells if the daemon must exit now: no request runs, and either the
+    /// daemon answered a set message or the start grace is over.
     #[must_use]
     pub fn should_exit(&self, now: Instant) -> bool {
         self.registry.is_empty()
-            && (self.had_request || now.saturating_duration_since(self.started) >= START_GRACE)
+            && (self.answered_a_set || now.saturating_duration_since(self.started) >= START_GRACE)
     }
 
     /// Gives the count of busy threads that run now.
@@ -711,7 +716,8 @@ mod tests {
         }
         assert_eq!(daemon.running(), 0);
         assert!(list(&mut daemon, ALICE, clock(base, 0)).is_empty());
-        assert!(!daemon.should_exit(base));
+        // The daemon answered set messages, so no client waits for it.
+        assert!(daemon.should_exit(base));
     }
 
     #[test]
