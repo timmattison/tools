@@ -52,6 +52,20 @@ pub trait Kernel {
     fn path(&mut self, pid: u32) -> Option<Vec<u8>>;
 }
 
+impl<K: Kernel + ?Sized> Kernel for &mut K {
+    fn snapshot(&mut self) -> io::Result<Snapshot> {
+        (**self).snapshot()
+    }
+
+    fn task(&mut self, pid: u32) -> Option<Task> {
+        (**self).task(pid)
+    }
+
+    fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
+        (**self).path(pid)
+    }
+}
+
 /// One process of the group in one scan: a process of the name that no rule
 /// skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

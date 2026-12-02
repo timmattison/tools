@@ -33,7 +33,7 @@ impl StartTime {
 }
 
 /// One process: its pid and its start time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProcessKey {
     /// The process ID.
     pub pid: u32,

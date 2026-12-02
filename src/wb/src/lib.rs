@@ -16,6 +16,7 @@ pub mod cli;
 #[cfg(target_os = "macos")]
 pub mod dry_run;
 pub mod limit;
+pub mod limiter;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod meter;
