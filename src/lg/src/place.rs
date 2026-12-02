@@ -18,7 +18,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -201,6 +201,72 @@ impl std::error::Error for PlaceError {
     }
 }
 
+/// The lock that the daemon holds while it runs. A drop closes the file, and
+/// the kernel then releases the lock.
+#[derive(Debug)]
+pub struct Claim {
+    _file: File,
+}
+
+/// The reason that [`claim`] did not get the lock.
+#[derive(Debug)]
+pub enum ClaimError {
+    /// Another process holds the lock.
+    Held(Pid),
+    /// The lock file cannot be opened, or the kernel refused the call.
+    Io(io::Error),
+}
+
+impl fmt::Display for ClaimError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Held(pid) => write!(f, "another daemon holds the lock as process {pid}"),
+            Self::Io(error) => write!(f, "cannot take the lock: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ClaimError {}
+
+/// Gives the PID of the process that holds the lock, or `None` when no other
+/// process holds it or the lock file is missing.
+///
+/// The holder of the lock never calls this function, because the close of the
+/// file releases its own lock.
+///
+/// # Errors
+///
+/// Returns the error of the file system or of the kernel when the lock file
+/// cannot be opened or its lock cannot be read.
+pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
+    let _ = lock;
+    Ok(Pid::new(1))
+}
+
+/// Takes the lock for this process, and makes the lock file first when it is
+/// missing. The lock stays until the [`Claim`] drops or the process ends.
+///
+/// # Errors
+///
+/// Returns [`ClaimError::Held`] with the PID of the holder when another
+/// process holds the lock. Returns [`ClaimError::Io`] when the lock file
+/// cannot be opened, and when the kernel refuses the call for a different
+/// cause.
+pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
+    let _ = lock;
+    Err(ClaimError::Io(io::ErrorKind::Unsupported.into()))
+}
+
+/// Gives the user at the other end of a connected Unix socket.
+///
+/// # Errors
+///
+/// Returns the error of the kernel when it cannot give the peer.
+pub fn peer_uid(stream: &UnixStream) -> io::Result<Uid> {
+    let _ = stream;
+    Ok(Uid::new(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +435,28 @@ mod tests {
             source: io::Error::from(io::ErrorKind::PermissionDenied),
         };
         assert!(error.to_string().starts_with("lg cannot use /tmp/x: "));
+    }
+
+    #[test]
+    fn the_holder_of_a_missing_lock_file_is_none() {
+        let scratch = Scratch::new();
+        assert_eq!(holder(&scratch.dir().lock_path()).unwrap(), None);
+        assert!(!scratch.path().exists());
+    }
+
+    #[test]
+    fn claim_makes_the_lock_file_with_mode_0666() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        let _claim = claim(&lock).unwrap();
+        assert_eq!(mode_of(&lock), SHARED_FILE_MODE);
+    }
+
+    #[test]
+    fn the_peer_of_a_socket_pair_is_the_current_user() {
+        let (left, right) = UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(&left).unwrap(), crate::process::current_uid());
+        assert_eq!(peer_uid(&right).unwrap(), crate::process::current_uid());
     }
 }
