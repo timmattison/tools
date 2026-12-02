@@ -13,6 +13,7 @@
 
 pub mod cli;
 pub mod limit;
+pub mod meter;
 pub mod name;
 pub mod rules;
 pub mod snapshot;
