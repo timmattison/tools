@@ -29,6 +29,7 @@ use support::{
     helper_command, link_this_binary, test_directory, time_of, unique_name, BIN, BUSY_HELPER,
     DEADLINE_VARIABLE, HELPER_VARIABLE, IDLE_HELPER,
 };
+use wb::limiter::STOP_GAP;
 
 /// The variable that gives the warm-up time of [`helper_measured`], in
 /// milliseconds: the time before its window starts.
@@ -63,7 +64,10 @@ const HELPER_DEADLINE: Duration = Duration::from_secs(60);
 const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The time that a test keeps `wb` stopped from outside while the group runs.
-const OUTSIDE_STOP: Duration = Duration::from_secs(3);
+/// It is shorter than [`STOP_GAP`], thus only the `SIGCONT` restarts the
+/// limit, and not the gap between two ticks.
+const OUTSIDE_STOP: Duration = Duration::from_millis(500);
+const _: () = assert!(OUTSIDE_STOP.as_millis() < STOP_GAP.as_millis());
 
 /// A limit so small that a group that ran for one scan stays stopped for
 /// many seconds: 0.01% is 0.0001 cores, thus 1 ms of CPU time is a stop of
@@ -560,7 +564,7 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     busy.wait_for(Event::Stopped);
     // At 0.01 cores, a stop that holds the use of one scan period lasts about
     // 1 s, thus a second stop comes soon. A debt of the run while wb was
-    // stopped holds the member stopped for minutes. The run between two stops
+    // stopped holds the member stopped for about 50 s, past EVENT_TIMEOUT. The run between two stops
     // is one scan period, too short for `waitpid` to report each `Continued`,
     // thus the test waits for the second stop.
     busy.wait_for(Event::Stopped);
