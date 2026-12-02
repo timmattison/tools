@@ -135,4 +135,15 @@ mod tests {
         assert_eq!(parse_proc_stat("77 (bash"), None);
         assert_eq!(parse_proc_stat(""), None);
     }
+
+    #[test]
+    fn this_process_has_a_start_time() {
+        assert!(matches!(start_time(this_process()), Ok(Some(_))));
+    }
+
+    #[test]
+    fn a_process_of_another_user_has_a_start_time() {
+        let init = Pid::new(1).unwrap();
+        assert!(matches!(start_time(init), Ok(Some(_))));
+    }
 }
