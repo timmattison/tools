@@ -882,6 +882,29 @@ fn a_limit_with_no_effect_gets_a_warning() {
     );
 }
 
+/// `--exit-after` ends the dry run by itself, with the exit code 0, also when
+/// its standard output has a reader.
+#[test]
+fn the_dry_run_stops_by_itself_after_exit_after() {
+    let name = unique_name(false);
+    let started = Instant::now();
+    let mut command = childenv::fixture_command(BIN);
+    command
+        .args([name.as_str(), "-c", "1", "--dry-run", "--exit-after", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut wb = Running::start(command);
+    let mut reports = Reports::read(wb.take_stdout(), &name);
+    let _ = reports.next();
+    let finished = wb.finish();
+    assert_eq!(finished.exit_code, Some(0), "{finished:?}");
+    assert!(
+        started.elapsed() < REPORT_TIMEOUT,
+        "the dry run ended after {:?}",
+        started.elapsed()
+    );
+}
+
 /// The names that the tests make are unique and have the lengths that the
 /// tests need.
 #[test]

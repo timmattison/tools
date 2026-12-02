@@ -55,6 +55,13 @@ struct LimitArgs {
 }
 
 impl Cli {
+    /// Gives the time after which `wb` stops by itself, from the hidden
+    /// `--exit-after`.
+    #[must_use]
+    pub fn exit_after(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Gives the limit that the command line gave.
     ///
     /// The group of the two flags makes exactly one of them necessary, thus
@@ -145,11 +152,35 @@ mod tests {
     }
 
     #[test]
-    fn the_dry_run_flag_is_necessary_in_this_version() {
-        assert_eq!(
-            error_kind(&["node", "-c", "1"]),
-            ErrorKind::MissingRequiredArgument
-        );
+    fn with_no_dry_run_flag_wb_limits() {
+        let cli = parse(&["node", "-c", "1"]).expect("a valid command line");
+        assert!(!cli.dry_run);
+        assert_eq!(cli.limit().map(|limit| limit.get()), Some(1.0));
+        assert_eq!(cli.exit_after(), None);
+    }
+
+    #[test]
+    fn exit_after_takes_whole_seconds_above_zero() {
+        let cli = parse(&["node", "-c", "1", "--exit-after", "5"]).expect("a valid command line");
+        assert_eq!(cli.exit_after(), Some(std::time::Duration::from_secs(5)));
+        let cli = parse(&["node", "-p", "50", "--dry-run", "--exit-after", "1"])
+            .expect("the dry run takes it too");
+        assert_eq!(cli.exit_after(), Some(std::time::Duration::from_secs(1)));
+        for value in ["0", "-1", "1.5", "soon"] {
+            assert_eq!(
+                error_kind(&["node", "-c", "1", "--exit-after", value]),
+                ErrorKind::ValueValidation,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_does_not_show_exit_after() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("--dry-run"), "{help}");
+        assert!(!help.contains("exit-after"), "{help}");
     }
 
     #[test]

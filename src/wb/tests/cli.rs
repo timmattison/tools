@@ -62,6 +62,10 @@ fn help_names_the_argument_and_each_flag() {
     let stdout = one_line(&output.stdout);
 
     assert!(output.status.success(), "--help exits 0: {stdout}");
+    assert!(
+        !stdout.contains("exit-after"),
+        "the help hides the flag of the tests: {stdout}"
+    );
     for part in [
         "Usage: wb",
         "<NAME>",
@@ -123,9 +127,14 @@ fn both_flags_and_no_flag_are_usage_errors() {
 }
 
 #[test]
-fn the_dry_run_flag_is_necessary() {
-    let stderr = usage_error(&["node", "-c", "1"]);
-    assert!(stderr.contains("--dry-run"), "the error names it: {stderr}");
+fn exit_after_takes_whole_seconds_above_zero() {
+    for value in ["0", "1.5", "soon"] {
+        let stderr = usage_error(&["node", "-c", "1", "--exit-after", value]);
+        assert!(
+            stderr.contains("--exit-after"),
+            "the error names it: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -142,13 +151,16 @@ fn an_empty_name_is_a_usage_error() {
 }
 
 /// On a platform other than macOS, a valid command line gets the message
-/// that `wb` supports only macOS, and the exit code 1.
+/// that `wb` supports only macOS, and the exit code 1: the dry run and the
+/// limit.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn another_platform_gets_the_macos_only_message() {
-    let output = run(&["node", "-c", "1", "--dry-run"]);
-    let stderr = one_line(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "exit 1: {stderr}");
-    assert_eq!(stderr, "wb supports only macOS.");
-    assert!(output.stdout.is_empty());
+    for args in [&["node", "-c", "1", "--dry-run"][..], &["node", "-c", "1"]] {
+        let output = run(args);
+        let stderr = one_line(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?} exits 1: {stderr}");
+        assert_eq!(stderr, "wb supports only macOS.", "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
 }
