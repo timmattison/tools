@@ -23,7 +23,10 @@ const HELP_HEADING: &str = "Exit codes:";
 
 /// Each exit code and its meaning, in the order that `--help` lists them.
 const MEANINGS: [(u8, &str); 4] = [
-    (SUCCESS, "success. For a request: the load is now the count of this request"),
+    (
+        SUCCESS,
+        "success. For a request: the load is now the count of this request",
+    ),
     (ERROR, "an error. lg changed nothing"),
     (USAGE, "a usage error"),
     (

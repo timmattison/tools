@@ -71,7 +71,7 @@ impl Pid {
     /// number.
     #[must_use]
     pub fn new(raw: i32) -> Option<Self> {
-        Some(Self(raw))
+        (raw > 0).then_some(Self(raw))
     }
 
     /// Gives the raw value.
@@ -175,6 +175,16 @@ impl TryFrom<String> for RequestName {
     type Error = NameError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.is_empty() {
+            return Err(NameError::Empty);
+        }
+        let chars = text.chars().count();
+        if chars > MAX_NAME_CHARS {
+            return Err(NameError::TooLong { chars });
+        }
+        if let Some(found) = text.chars().find(|c| c.is_whitespace() || c.is_control()) {
+            return Err(NameError::BadCharacter { found });
+        }
         Ok(Self(text))
     }
 }
@@ -201,7 +211,7 @@ impl Cores {
     /// Makes a count. It gives `None` for 0.
     #[must_use]
     pub fn new(raw: u32) -> Option<Self> {
-        Some(Self(NonZeroU32::MIN))
+        NonZeroU32::new(raw).map(Self)
     }
 
     /// Gives the raw value.
@@ -221,10 +231,9 @@ impl FromStr for Cores {
     type Err = ValueError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        text.parse::<u32>()
-            .ok()
-            .and_then(Self::new)
-            .ok_or_else(|| ValueError::new("the count of cores", text, "a whole number of 1 or more"))
+        text.parse::<u32>().ok().and_then(Self::new).ok_or_else(|| {
+            ValueError::new("the count of cores", text, "a whole number of 1 or more")
+        })
     }
 }
 
@@ -236,7 +245,7 @@ impl Timeout {
     /// Makes a timeout from seconds. It gives `None` for 0.
     #[must_use]
     pub fn new(seconds: u64) -> Option<Self> {
-        Some(Self(NonZeroU64::MIN))
+        NonZeroU64::new(seconds).map(Self)
     }
 
     /// Gives the timeout as a duration.
@@ -250,12 +259,9 @@ impl FromStr for Timeout {
     type Err = ValueError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        text.parse::<u64>()
-            .ok()
-            .and_then(Self::new)
-            .ok_or_else(|| {
-                ValueError::new("the timeout", text, "a whole number of seconds, 1 or more")
-            })
+        text.parse::<u64>().ok().and_then(Self::new).ok_or_else(|| {
+            ValueError::new("the timeout", text, "a whole number of seconds, 1 or more")
+        })
     }
 }
 
@@ -369,10 +375,7 @@ mod tests {
     #[test]
     fn a_name_comes_from_an_owned_string_with_the_same_rules() {
         assert!(RequestName::try_from(String::from("ok")).is_ok());
-        assert_eq!(
-            RequestName::try_from(String::new()),
-            Err(NameError::Empty)
-        );
+        assert_eq!(RequestName::try_from(String::new()), Err(NameError::Empty));
     }
 
     #[test]
