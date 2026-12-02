@@ -505,11 +505,11 @@ fn an_unnamed_request_ends_when_its_parent_ends() {
     assert_eq!(request["pid"], shell_pid);
     let daemon = fixture.daemon_pid();
 
-    // The shell reads end of file, and then it exits.
+    // The shell reads end of file, and then it exits. Its `read` gives the
+    // status 1 at end of file, so the status is not a check.
     let mut child = shell.0.take().expect("the child still exists");
     drop(child.stdin.take());
-    let status = child.wait().expect("sh must end");
-    assert!(status.success(), "sh ended with {status}");
+    child.wait().expect("sh must end");
 
     assert!(
         wait_until(WAIT_BOUND, || request_named(&fixture.json(), &name)
