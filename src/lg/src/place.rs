@@ -211,13 +211,20 @@ const FROM_THE_START: libc::c_short = 0;
 /// refusal of the lock and the look at the holder.
 const CLAIM_ATTEMPTS: u32 = 10;
 
-/// Gives a lock record of `kind` that covers the whole file.
-fn whole_file(kind: libc::c_short) -> libc::flock {
+/// Gives a lock kind such as `F_WRLCK` as the `l_type` of a record. `libc`
+/// gives the constant as a `c_short` on macOS and as a `c_int` on Linux.
+fn kind(raw: impl TryInto<libc::c_short>) -> libc::c_short {
+    // Each lock constant is a small number, so the conversion never fails.
+    raw.try_into().unwrap_or(0)
+}
+
+/// Gives a lock record of the kind `l_type` that covers the whole file.
+fn whole_file(l_type: libc::c_short) -> libc::flock {
     libc::flock {
         l_start: 0,
         l_len: 0,
         l_pid: 0,
-        l_type: kind,
+        l_type,
         l_whence: FROM_THE_START,
     }
 }
@@ -225,7 +232,7 @@ fn whole_file(kind: libc::c_short) -> libc::flock {
 /// Gives the PID of the process that holds the lock of `file`, or `None` when
 /// no other process holds it.
 fn holder_of(file: &File) -> io::Result<Option<Pid>> {
-    let mut record = whole_file(libc::F_WRLCK);
+    let mut record = whole_file(kind(libc::F_WRLCK));
     // SAFETY: The descriptor is open for the life of `file`. `F_GETLK` takes a
     // pointer to one `flock` record, and the kernel writes only into that
     // record.
@@ -234,7 +241,7 @@ fn holder_of(file: &File) -> io::Result<Option<Pid>> {
     if result == -1 {
         return Err(io::Error::last_os_error());
     }
-    if record.l_type == libc::F_UNLCK {
+    if record.l_type == kind(libc::F_UNLCK) {
         return Ok(None);
     }
     Pid::new(record.l_pid).map(Some).ok_or_else(|| {
@@ -318,7 +325,7 @@ pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
             .map_err(ClaimError::Io)?;
     }
     for _ in 0..CLAIM_ATTEMPTS {
-        let record = whole_file(libc::F_WRLCK);
+        let record = whole_file(kind(libc::F_WRLCK));
         // SAFETY: The descriptor is open for the life of `file`. `F_SETLK`
         // takes a pointer to one `flock` record and only reads it.
         let result =
