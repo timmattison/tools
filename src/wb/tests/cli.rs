@@ -82,9 +82,10 @@ fn version_gives_the_name_the_release_and_the_build() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(output.status.success(), "--version exits 0: {stdout}");
+    let opening = format!("wb {} (", env!("CARGO_PKG_VERSION"));
     let rest = stdout
         .trim_end()
-        .strip_prefix("wb 0.1.0 (")
+        .strip_prefix(&opening)
         .unwrap_or_else(|| panic!("the version line names the tool: {stdout:?}"));
     let (hash, state) = rest
         .strip_suffix(')')
