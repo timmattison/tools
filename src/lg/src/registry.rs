@@ -194,3 +194,21 @@ impl Registry {
         &self.requests
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use super::cap_for;
+
+    #[test]
+    fn the_cap_is_eight_busy_threads_for_each_logical_core() {
+        assert_eq!(cap_for(NonZeroUsize::MIN), 8);
+        assert_eq!(cap_for(NonZeroUsize::new(14).unwrap()), 112);
+    }
+
+    #[test]
+    fn a_huge_count_of_cores_stops_the_cap_at_the_largest_value() {
+        assert_eq!(cap_for(NonZeroUsize::MAX), u32::MAX);
+    }
+}
