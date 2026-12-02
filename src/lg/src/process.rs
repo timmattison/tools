@@ -8,6 +8,10 @@ use std::io;
 
 use crate::ids::{Pid, StartTime, Uid};
 
+/// The count of fields between the state (field 3) and the start time
+/// (field 22) in `/proc/<pid>/stat`.
+const START_TICKS_SKIP: usize = 18;
+
 /// The fields of `/proc/<pid>/stat` that lg reads.
 ///
 /// The parser is pure and compiles on each unix platform, so its tests run
@@ -28,8 +32,12 @@ pub struct ProcStat {
 /// `None` when the text is too short or a field is not valid.
 #[must_use]
 pub fn parse_proc_stat(text: &str) -> Option<ProcStat> {
-    let _ = text;
-    None
+    let after_name = text.get(text.rfind(')')?.checked_add(1)?..)?;
+    let mut fields = after_name.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    // Field 3 is the state, so field 22 is the 20th field after it.
+    let start_ticks = fields.nth(START_TICKS_SKIP)?.parse().ok()?;
+    Some(ProcStat { state, start_ticks })
 }
 
 /// Gives the start time of a process, or `None` when the process does not
