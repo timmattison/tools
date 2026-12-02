@@ -132,19 +132,37 @@ fn list_all_pids(buffer: &mut [libc::pid_t]) -> io::Result<c_int> {
     Ok(unsafe { libc::proc_listallpids(buffer.as_mut_ptr().cast::<c_void>(), bytes) })
 }
 
+/// Reads the count that `proc_listallpids` gave. A negative count is an error
+/// of the call. A count of 0 is an error too, because `libproc` gives 0 when
+/// the kernel call fails.
+fn pid_count(count: c_int) -> io::Result<usize> {
+    match usize::try_from(count) {
+        Err(_) => Err(io::Error::last_os_error()),
+        Ok(0) => Err(io::Error::other(format!(
+            "proc_listallpids gave no process ID, thus the kernel call failed: {}",
+            io::Error::last_os_error()
+        ))),
+        Ok(count) => Ok(count),
+    }
+}
+
 /// Fills `pids` with the process IDs that `list` gives. `list` has the
 /// contract of `proc_listallpids`: an empty buffer asks for an estimate of
 /// the count, and a buffer gets the process IDs, and the call gives their
 /// count.
+///
+/// `libproc` gives 0, not -1, when the kernel call fails. Each list holds at
+/// least process 0 and process 1, thus a count of 0 is an error, and the
+/// caller must not read it as an empty list.
 fn fill_pid_list(
     pids: &mut Vec<libc::pid_t>,
     mut list: impl FnMut(&mut [libc::pid_t]) -> io::Result<c_int>,
 ) -> io::Result<()> {
-    let estimate = usize::try_from(list(&mut [])?).map_err(|_| io::Error::last_os_error())?;
+    let estimate = pid_count(list(&mut [])?)?;
     let mut capacity = estimate.saturating_add(LIST_SLACK);
     for _ in 0..LIST_TRIES {
         pids.resize(capacity, 0);
-        let count = usize::try_from(list(pids)?).map_err(|_| io::Error::last_os_error())?;
+        let count = pid_count(list(pids)?)?;
         if count < capacity {
             pids.truncate(count);
             return Ok(());
