@@ -253,6 +253,7 @@ mod tests {
 
     const CAP: u32 = 112;
     const ALICE: Uid = Uid::new(501);
+    const BOB: Uid = Uid::new(502);
 
     /// One reading of the real clock. Each test adds offsets to it.
     fn base() -> Instant {
@@ -473,5 +474,58 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, SetError::TooLong);
         assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_stop_removes_the_request_and_the_max_falls() {
+        let mut registry = Registry::default();
+        set_plain(&mut registry, ALICE, "big", 2);
+        set_plain(&mut registry, ALICE, "small", 1);
+        assert!(registry.stop(ALICE, &name("big")));
+        assert_eq!(registry.max(), 1);
+        assert!(!registry.stop(ALICE, &name("big")));
+        assert!(registry.stop(ALICE, &name("small")));
+        assert_eq!(registry.max(), 0);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn two_users_can_each_have_a_request_with_the_same_name() {
+        let mut registry = Registry::default();
+        let first = set_plain(&mut registry, ALICE, "bench", 2);
+        let second = set_plain(&mut registry, BOB, "bench", 3);
+        assert!(first.created);
+        assert!(second.created);
+        assert_eq!(registry.requests().len(), 2);
+    }
+
+    #[test]
+    fn a_stop_by_one_user_removes_only_the_request_of_that_user() {
+        let mut registry = Registry::default();
+        set_plain(&mut registry, ALICE, "bench", 2);
+        set_plain(&mut registry, BOB, "bench", 3);
+        assert!(registry.stop(BOB, &name("bench")));
+        let left = registry.requests();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left.first().unwrap().uid, ALICE);
+    }
+
+    #[test]
+    fn a_stop_of_a_name_that_only_another_user_has_removes_nothing() {
+        let mut registry = Registry::default();
+        set_plain(&mut registry, ALICE, "mine", 2);
+        assert!(!registry.stop(BOB, &name("mine")));
+        assert_eq!(registry.requests().len(), 1);
+    }
+
+    #[test]
+    fn stop_all_removes_the_requests_of_all_users_and_counts_them() {
+        let mut registry = Registry::default();
+        set_plain(&mut registry, ALICE, "bench", 2);
+        set_plain(&mut registry, BOB, "bench", 3);
+        set_plain(&mut registry, BOB, "other", 1);
+        assert_eq!(registry.stop_all(), 3);
+        assert!(registry.is_empty());
+        assert_eq!(registry.stop_all(), 0);
     }
 }
