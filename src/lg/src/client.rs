@@ -135,8 +135,8 @@ fn find_daemon(dir: &LgDir) -> io::Result<Option<crate::ids::Uid>> {
     process::uid_of(pid)
 }
 
-/// Tells if an error of the exchange means that the daemon is not ready or
-/// is on its way out.
+/// Tells if an error of the exchange means that the daemon does not serve yet
+/// or is on its way out.
 fn is_try_again(error: &io::Error) -> bool {
     matches!(
         error.kind(),
