@@ -42,6 +42,9 @@ pub const DIR_MODE: u32 = 0o1777;
 /// The mode of the lock file: all users read it to find the holder.
 pub const SHARED_FILE_MODE: u32 = 0o666;
 
+/// The permission bits of a mode, with the sticky bit and without the type.
+const MODE_BITS: u32 = 0o7777;
+
 /// The directory of lg.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LgDir(PathBuf);
@@ -96,7 +99,7 @@ impl LgDir {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(io_error(error)),
         }
-        Ok(())
+        self.check_existing().map(drop)
     }
 
     /// Checks the directory and never makes it. It gives `Ok(false)` when
@@ -107,6 +110,28 @@ impl LgDir {
     /// Returns [`PlaceError`] when the path is not a real directory with mode
     /// 1777, and when the file system refuses a call.
     pub fn check_existing(&self) -> Result<bool, PlaceError> {
+        let metadata = match fs::symlink_metadata(&self.0) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => {
+                return Err(PlaceError::Io {
+                    path: self.0.clone(),
+                    source,
+                })
+            }
+        };
+        if !metadata.file_type().is_dir() {
+            return Err(PlaceError::NotADirectory {
+                path: self.0.clone(),
+            });
+        }
+        let mode = metadata.permissions().mode() & MODE_BITS;
+        if mode != DIR_MODE {
+            return Err(PlaceError::WrongMode {
+                path: self.0.clone(),
+                mode,
+            });
+        }
         Ok(true)
     }
 
@@ -149,12 +174,32 @@ pub enum PlaceError {
 
 impl fmt::Display for PlaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        Ok(())
+        match self {
+            Self::NotADirectory { path } => write!(
+                f,
+                "lg refuses {}: it is not a directory with mode 1777",
+                path.display()
+            ),
+            Self::WrongMode { path, mode } => write!(
+                f,
+                "lg refuses {}: it is not a directory with mode 1777 (its mode is {mode:04o})",
+                path.display()
+            ),
+            Self::Io { path, source } => {
+                write!(f, "lg cannot use {}: {source}", path.display())
+            }
+        }
     }
 }
 
-impl std::error::Error for PlaceError {}
+impl std::error::Error for PlaceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
