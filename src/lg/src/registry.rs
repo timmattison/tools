@@ -532,4 +532,127 @@ mod tests {
         assert!(registry.is_empty());
         assert_eq!(registry.stop_all(), 0);
     }
+
+    /// Makes a request that watches pid 100 and has a timeout of 60 seconds.
+    fn registry_with_watched_request() -> Registry {
+        let mut registry = Registry::default();
+        let mut call = ask("bench", Some(2));
+        call.pid = Some(pid(100));
+        call.timeout = Some(Duration::from_secs(60));
+        let running = table(&[(100, 11)]);
+        let mut probe = probe_of(&running);
+        registry
+            .set(ALICE, call, clock(0), CAP, &mut probe)
+            .unwrap();
+        registry
+    }
+
+    #[test]
+    fn an_update_with_only_cores_changes_only_the_cores_and_restarts_the_deadline() {
+        let mut registry = registry_with_watched_request();
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        let outcome = registry
+            .set(ALICE, ask("bench", Some(5)), clock(40), CAP, &mut probe)
+            .unwrap();
+        assert!(!outcome.created);
+        assert_eq!(outcome.cores, cores(5));
+        assert_eq!(outcome.max, 5);
+        assert_eq!(registry.requests().len(), 1);
+        let request = registry.requests().first().unwrap();
+        assert_eq!(request.cores, cores(5));
+        assert_eq!(request.watch.unwrap().pid, pid(100));
+        assert_eq!(request.timeout, Duration::from_secs(60));
+        assert_eq!(request.deadline, clock(100).now);
+        assert_eq!(request.started_at, clock(0).wall);
+    }
+
+    #[test]
+    fn an_update_with_only_a_pid_moves_the_watch_and_keeps_cores_and_timeout() {
+        let mut registry = registry_with_watched_request();
+        let call = SetRequest {
+            name: name("bench"),
+            cores: None,
+            pid: Some(pid(200)),
+            timeout: None,
+        };
+        let running = table(&[(200, 22)]);
+        let mut probe = probe_of(&running);
+        let outcome = registry
+            .set(ALICE, call, clock(10), CAP, &mut probe)
+            .unwrap();
+        assert_eq!(outcome.cores, cores(2));
+        let request = registry.requests().first().unwrap();
+        let watch = request.watch.unwrap();
+        assert_eq!(watch.pid, pid(200));
+        assert_eq!(watch.started, StartTime::from_raw(22));
+        assert_eq!(request.cores, cores(2));
+        assert_eq!(request.timeout, Duration::from_secs(60));
+        assert_eq!(request.deadline, clock(70).now);
+    }
+
+    #[test]
+    fn an_update_with_a_timeout_uses_the_new_length_from_now() {
+        let mut registry = registry_with_watched_request();
+        let call = SetRequest {
+            name: name("bench"),
+            cores: None,
+            pid: None,
+            timeout: Some(Duration::from_secs(10)),
+        };
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        registry
+            .set(ALICE, call, clock(30), CAP, &mut probe)
+            .unwrap();
+        let request = registry.requests().first().unwrap();
+        assert_eq!(request.timeout, Duration::from_secs(10));
+        assert_eq!(request.deadline, clock(40).now);
+        assert_eq!(request.watch.unwrap().pid, pid(100));
+    }
+
+    #[test]
+    fn an_update_that_gives_an_error_changes_nothing() {
+        let none = HashMap::new();
+        let cases = [
+            // Above the cap.
+            SetRequest {
+                cores: Some(cores(113)),
+                ..ask("bench", None)
+            },
+            // A pid that does not run.
+            SetRequest {
+                pid: Some(pid(999)),
+                cores: Some(cores(7)),
+                ..ask("bench", None)
+            },
+            // A timeout that overflows the clock.
+            SetRequest {
+                timeout: Some(Duration::MAX),
+                cores: Some(cores(7)),
+                ..ask("bench", None)
+            },
+        ];
+        for call in cases {
+            let mut registry = registry_with_watched_request();
+            let before = registry.requests().to_vec();
+            let mut probe = probe_of(&none);
+            assert!(registry
+                .set(ALICE, call, clock(30), CAP, &mut probe)
+                .is_err());
+            assert_eq!(registry.requests(), before.as_slice());
+        }
+    }
+
+    #[test]
+    fn an_update_by_another_user_makes_a_new_request() {
+        let mut registry = registry_with_watched_request();
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        let outcome = registry
+            .set(BOB, ask("bench", Some(1)), clock(0), CAP, &mut probe)
+            .unwrap();
+        assert!(outcome.created);
+        assert_eq!(registry.requests().len(), 2);
+    }
 }
