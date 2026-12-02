@@ -18,3 +18,4 @@ pub mod place;
 pub mod process;
 pub mod protocol;
 pub mod registry;
+pub mod user;
