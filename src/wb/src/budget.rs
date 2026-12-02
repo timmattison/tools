@@ -79,9 +79,9 @@ impl Budget {
 
     /// Makes the budget full again, and forgets each debt.
     ///
-    /// `wb` calls it when it continues after a stop: its own stop at Ctrl-Z, or
-    /// a `SIGSTOP` from outside. The group ran with no limit while `wb` was
-    /// stopped, and that CPU time is not a debt.
+    /// `wb` calls it when it continues after a stop: its own stop at Ctrl-Z, a
+    /// `SIGSTOP` from outside, or a stop by a debugger. The group ran with no
+    /// limit while `wb` was stopped, and that CPU time is not a debt.
     pub fn refill(&mut self) {
         self.balance = self.cap;
     }

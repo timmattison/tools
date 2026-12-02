@@ -5,9 +5,11 @@
 //!   `SIGCONT` to each process that it stopped, then exits 0.
 //! - `SIGTSTP` (Ctrl-Z) makes `wb` resume the group, then stop itself. When
 //!   `wb` continues, the limit continues with a full budget.
-//! - A `SIGCONT` after a stop that `wb` cannot catch (a `SIGSTOP` from
-//!   outside, for example from a debugger) also makes the limit continue with
-//!   a full budget. While `wb` is stopped, each process that it stopped stays
+//! - After a stop that `wb` cannot catch, the limit also continues with a
+//!   full budget. `wb` sees the end of such a stop in one of two ways: a
+//!   `SIGCONT` (`kill -STOP`, then `kill -CONT`), or a gap of more than
+//!   [`STOP_GAP`](crate::limiter::STOP_GAP) between two ticks (a debugger
+//!   on macOS resumes `wb` with no `SIGCONT`). While `wb` is stopped, each process that it stopped stays
 //!   stopped, and each other member runs with no limit.
 //! - A panic unwinds through the drop of the [`Limiter`], which resumes the
 //!   group.

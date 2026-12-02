@@ -19,6 +19,9 @@
 //! - A process that `wb` stopped and that leaves the group gets `SIGCONT` at
 //!   once, when it still exists: a rule can skip it now, and `wb` must not
 //!   hold a process that it must not touch.
+//! - A tick that comes more than [`STOP_GAP`] after the last tick forgets the
+//!   use of the group in that gap, and starts from a full budget. `wb` was
+//!   stopped, and the group ran with no limit.
 //!
 //! A drop of the [`Limiter`] sends `SIGCONT` to each process that `wb`
 //! stopped. A panic unwinds through the drop, thus a panic of `wb` leaves no
@@ -33,6 +36,15 @@ use crate::budget::{Budget, Verdict};
 use crate::limit::Cores;
 use crate::meter::ProcessKey;
 use crate::scan::{Kernel, Scanner};
+
+/// The longest gap between two ticks that is a debt. The loop ticks each
+/// [`SCAN_PERIOD`](crate::scan::SCAN_PERIOD), thus a longer gap means that
+/// `wb` did not run: something stopped it.
+///
+/// A debugger on macOS stops a process through a Mach exception and resumes
+/// it with `task_resume`, thus `wb` gets no `SIGCONT` at the end of such a
+/// stop. This gap is the one sign of the stop that `wb` sees.
+pub const STOP_GAP: Duration = Duration::from_secs(1);
 
 /// A signal that `wb` sends to a member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +112,7 @@ pub struct Limiter<K: Control> {
     /// Each process that `wb` stopped, and did not resume yet.
     held: BTreeSet<ProcessKey>,
     /// Whether the next tick forgets the CPU time of the group since the last
-    /// tick, because `wb` itself was stopped.
+    /// tick, because the caller called [`restart`](Self::restart).
     forget_use: bool,
 }
 
@@ -121,6 +133,10 @@ impl<K: Control> Limiter<K> {
     /// Does one tick: one scan, one decision of the budget, and the signals.
     /// `elapsed` is the wall time since the last tick. Gives the decision.
     ///
+    /// After a [`restart`](Self::restart), or when `elapsed` is more than
+    /// [`STOP_GAP`], the tick forgets the CPU time of the group since the last
+    /// tick, and starts from a full budget.
+    ///
     /// A resume that the kernel refuses keeps the process in the set, and the
     /// next tick tries it again.
     ///
@@ -134,7 +150,8 @@ impl<K: Control> Limiter<K> {
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
         self.scanner.discard_window();
-        let verdict = if std::mem::take(&mut self.forget_use) {
+        let restarted = std::mem::take(&mut self.forget_use);
+        let verdict = if restarted || elapsed > STOP_GAP {
             self.budget.refill();
             Verdict::Run
         } else {
@@ -177,9 +194,11 @@ impl<K: Control> Limiter<K> {
     /// Tells the next tick to forget the CPU time of the group since the last
     /// tick, and to start with a full budget.
     ///
-    /// `wb` calls it when it continues after a stop: its own stop at Ctrl-Z, or
-    /// a `SIGSTOP` from outside. The group ran with no limit while `wb` was
-    /// stopped, and that CPU time is not a debt.
+    /// `wb` calls it when it gets `SIGCONT` after a stop: its own stop at
+    /// Ctrl-Z, or a `SIGSTOP` from outside. The group ran with no limit while
+    /// `wb` was stopped, and that CPU time is not a debt. A stop that ends
+    /// with no `SIGCONT` ends with a gap of more than [`STOP_GAP`], and the
+    /// tick forgets that use by itself.
     pub fn restart(&mut self) {
         self.forget_use = true;
     }

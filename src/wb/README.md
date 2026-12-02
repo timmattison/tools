@@ -132,8 +132,10 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
   process is now a job of an interactive shell, `wb` resumes it at once.
 - **The exit.** On `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` sends `SIGCONT` to
   each process that it stopped, then exits. On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
-  stops itself with `SIGSTOP`. When `wb` continues after a stop of any kind, the limit continues
-  with a full budget: the CPU time that the group used while `wb` was stopped is not a debt.
+  stops itself with `SIGSTOP`. When `wb` continues after a stop, the limit continues with a full
+  budget: the CPU time that the group used while `wb` was stopped is not a debt. `wb` sees the end
+  of a stop in one of two ways: a `SIGCONT`, or a gap of more than 1 s between two scans. A
+  debugger on macOS resumes a process with no `SIGCONT`, thus only the gap shows that stop.
 - **The scheduling.** The control loop runs in the `QOS_CLASS_USER_INTERACTIVE` class, so that it
   keeps its rhythm of 10 ms on a busy machine.
 
@@ -174,7 +176,9 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **A `SIGSTOP` of `wb`.** `wb` cannot catch a `SIGSTOP`, for example from a debugger or from
   `kill -STOP`, thus it cannot resume the group first. Until `wb` continues, each process that it
   stopped stays stopped, and each other member runs with no limit. When `wb` continues, the
-  limit continues with a full budget.
+  limit continues with a full budget. A debugger stop of 1 s or less ends with no `SIGCONT` and
+  with no gap that `wb` can tell from a delay, thus the CPU time of the group in that stop is a
+  debt.
 - **A stop while `wb` holds a process.** A process has one stop state. If something else stops a
   process while `wb` holds it stopped, `wb` cannot see that stop, and its `SIGCONT` ends it.
 - **A short-lived process.** `wb` reads the CPU time of each member at each scan. A process that

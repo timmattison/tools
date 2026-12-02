@@ -536,9 +536,9 @@ fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
     assert!(!busy.is_stopped());
 }
 
-/// A `SIGSTOP` of `wb` from outside, for example from a debugger, lets the
-/// group run with no limit. When `wb` continues, that CPU time is not a debt:
-/// the limit continues with a full budget, and its stops stay short.
+/// A `SIGSTOP` of `wb` from outside, for example from `kill -STOP`, lets the
+/// group run with no limit. When `wb` gets `SIGCONT`, that CPU time is not a
+/// debt: the limit continues with a full budget, and its stops stay short.
 #[test]
 fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let directory = test_directory();
