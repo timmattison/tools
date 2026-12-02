@@ -559,8 +559,11 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     wb.wait_for(Event::Continued);
     busy.wait_for(Event::Stopped);
     // At 0.01 cores, a stop that holds the use of one scan period lasts about
-    // 1 s. A debt of the run while wb was stopped lasts minutes.
-    busy.wait_for(Event::Continued);
+    // 1 s, thus a second stop comes soon. A debt of the run while wb was
+    // stopped holds the member stopped for minutes. The run between two stops
+    // is one scan period, too short for `waitpid` to report each `Continued`,
+    // thus the test waits for the second stop.
+    busy.wait_for(Event::Stopped);
 
     wb.signal(libc::SIGTERM);
     assert_eq!(wb.wait_for_end(), Some(0));
