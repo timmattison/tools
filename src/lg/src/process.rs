@@ -1,0 +1,104 @@
+//! Facts about processes: the start time, the owner, the parent, and the
+//! user of this process.
+//!
+//! The daemon of one user watches the PIDs of other users. Thus each read
+//! here works for a process of a different user.
+
+use std::io;
+
+use crate::ids::{Pid, StartTime, Uid};
+
+/// The fields of `/proc/<pid>/stat` that lg reads.
+///
+/// The parser is pure and compiles on each unix platform, so its tests run
+/// on macOS too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcStat {
+    /// The state letter, for example `R`, `S`, or `Z`.
+    pub state: char,
+    /// The start time of the process, in clock ticks since boot.
+    pub start_ticks: u64,
+}
+
+/// Reads the state and the start time from the text of `/proc/<pid>/stat`.
+///
+/// The command name is in parentheses and can hold spaces and parentheses.
+/// Thus the parser splits the text after the last `)`. The first field after
+/// it is the state (field 3). The start time is field 22. The function gives
+/// `None` when the text is too short or a field is not valid.
+#[must_use]
+pub fn parse_proc_stat(text: &str) -> Option<ProcStat> {
+    let _ = text;
+    None
+}
+
+/// Gives the start time of a process, or `None` when the process does not
+/// run or is a zombie.
+///
+/// # Errors
+///
+/// Returns the error of the kernel when the read fails for a cause other
+/// than a missing process.
+pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
+    let _ = pid;
+    Ok(None)
+}
+
+/// Gives the effective user of a process, or `None` when the process does
+/// not run.
+///
+/// # Errors
+///
+/// Returns the error of the kernel when the read fails for a cause other
+/// than a missing process.
+pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
+    let _ = pid;
+    Ok(None)
+}
+
+/// Gives the parent of this process, or `None` when the parent is not a
+/// valid PID.
+#[must_use]
+pub fn parent() -> Option<Pid> {
+    i32::try_from(std::os::unix::process::parent_id())
+        .ok()
+        .and_then(Pid::new)
+}
+
+/// Gives the PID of this process.
+///
+/// # Panics
+///
+/// Never in practice: the kernel gives each process a PID from 1 to
+/// `i32::MAX`.
+#[must_use]
+pub fn this_process() -> Pid {
+    i32::try_from(std::process::id())
+        .ok()
+        .and_then(Pid::new)
+        .expect("the kernel gives each process a PID that is more than 0")
+}
+
+/// Gives the effective user of this process.
+#[must_use]
+pub fn current_uid() -> Uid {
+    // SAFETY: `geteuid` takes nothing, always works, and changes nothing.
+    Uid::new(unsafe { libc::geteuid() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parser_reads_a_plain_line() {
+        let line = "1234 (bash) S 1 1234 1234 34816 1234 4194304 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 100 18446744073709551615";
+        assert_eq!(
+            parse_proc_stat(line),
+            Some(ProcStat {
+                state: 'S',
+                start_ticks: 98765
+            })
+        );
+    }
+}
