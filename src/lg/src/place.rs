@@ -167,4 +167,63 @@ mod tests {
         );
         assert_eq!(LgDir::from_value(None).path(), Path::new(DEFAULT_DIR));
     }
+
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// A unique path under `/tmp`. The drop removes what the test made there.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+            Self(PathBuf::from(format!(
+                "/tmp/lg-t-{}-{nanos}-{count}",
+                std::process::id()
+            )))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn dir(&self) -> LgDir {
+            LgDir::new(self.0.clone())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            match fs::symlink_metadata(&self.0) {
+                Ok(meta) if meta.is_dir() => {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+                Ok(_) => {
+                    let _ = fs::remove_file(&self.0);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn ensure_makes_a_missing_directory_with_mode_1777_and_a_second_call_succeeds() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        assert_eq!(mode_of(scratch.path()), DIR_MODE);
+        scratch.dir().ensure().unwrap();
+        assert_eq!(mode_of(scratch.path()), DIR_MODE);
+    }
 }
