@@ -241,7 +241,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant, SystemTime};
 
-    use super::{cap_for, Clock, Probe, Registry, SetOutcome, SetRequest};
+    use super::{cap_for, Clock, Probe, Registry, SetError, SetOutcome, SetRequest};
     use crate::ids::{Cores, Pid, RequestName, StartTime, Uid, DEFAULT_TIMEOUT};
 
     const CAP: u32 = 112;
@@ -381,5 +381,90 @@ mod tests {
         assert_eq!(registry.max(), 2);
         assert!(!registry.is_empty());
         assert_eq!(registry.requests().len(), 2);
+    }
+
+    #[test]
+    fn a_new_name_with_no_cores_gives_needs_cores_and_changes_nothing() {
+        let mut registry = Registry::default();
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        let error = registry
+            .set(ALICE, ask("bench", None), clock(0), CAP, &mut probe)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SetError::NeedsCores {
+                name: name("bench")
+            }
+        );
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn cores_above_the_cap_give_above_cap_and_change_nothing() {
+        let mut registry = Registry::default();
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        let error = registry
+            .set(ALICE, ask("bench", Some(113)), clock(0), CAP, &mut probe)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SetError::AboveCap {
+                cores: 113,
+                cap: CAP
+            }
+        );
+        assert!(registry.is_empty());
+        let outcome = set_plain(&mut registry, ALICE, "edge", CAP);
+        assert_eq!(outcome.max, CAP);
+    }
+
+    #[test]
+    fn a_pid_that_does_not_run_gives_not_running_and_changes_nothing() {
+        let mut registry = Registry::default();
+        let mut call = ask("bench", Some(1));
+        call.pid = Some(pid(4321));
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        let error = registry
+            .set(ALICE, call, clock(0), CAP, &mut probe)
+            .unwrap_err();
+        assert_eq!(error, SetError::NotRunning { pid: pid(4321) });
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_probe_error_gives_probe_and_changes_nothing() {
+        let mut registry = Registry::default();
+        let mut call = ask("bench", Some(1));
+        call.pid = Some(pid(4321));
+        let mut probe =
+            |_: Pid| -> io::Result<Option<StartTime>> { Err(io::Error::other("no access")) };
+        let error = registry
+            .set(ALICE, call, clock(0), CAP, &mut probe)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SetError::Probe {
+                pid: pid(4321),
+                message: "no access".to_owned()
+            }
+        );
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_timeout_that_overflows_the_clock_gives_too_long_and_changes_nothing() {
+        let mut registry = Registry::default();
+        let mut call = ask("bench", Some(1));
+        call.timeout = Some(Duration::MAX);
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
+        let error = registry
+            .set(ALICE, call, clock(0), CAP, &mut probe)
+            .unwrap_err();
+        assert_eq!(error, SetError::TooLong);
+        assert!(registry.is_empty());
     }
 }
