@@ -8,12 +8,12 @@ description = "The hardened scratch-worktree harness for dry-running git operati
 anyhow.workspace = true
 childenv.workspace = true
 colored.workspace = true
-# The pseudo-terminal of the tests, in `testing::pty`, and nothing else. A test
-# of a tool that lays text out for a terminal opens a terminal of a size it
-# chose, and the standard library has no call for `openpty` or for
-# `TIOCSCTTY`. Optional, so a build without the `testing` feature holds none of
-# it.
-libc = { workspace = true, optional = true }
+# The liveness check of the sweep in `sweep.rs`, which asks `kill(pid, 0)`
+# whether the owner of a leftover scratch worktree is dead. It also serves the
+# pseudo-terminal of the tests, in `testing::pty`, which opens a terminal of a
+# size the test chose. The standard library has no call for `kill`, for
+# `openpty`, or for `TIOCSCTTY`.
+libc.workspace = true
 # The progress display of `Console`, behind the `progress` feature. It draws a
 # spinner and a bar on standard error while a replay runs. Optional, because
 # `grist` prints no breakdown and no display, and must not pay for it.
@@ -49,7 +49,7 @@ testcolor.workspace = true
 # Shared git fixture builders for the test suites of crates built on gitscratch,
 # the pseudo-terminal, the `git` shim that the tests of `grind` and `grime`
 # share, and the writer of the executable stubs that a test runs.
-testing = ["dep:libc", "dep:shellquote"]
+testing = ["dep:shellquote"]
 # The progress display of `Console`. It is off by default, because it needs the
 # size of the terminal, and `grist` must not carry that dependency.
 progress = ["dep:indicatif", "dep:termbar"]

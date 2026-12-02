@@ -749,7 +749,7 @@ fn with_nul_delimiters<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// On unix a path is an arbitrary byte string, so this is a move rather than a
 /// conversion: no encoding is assumed and no byte is replaced.
 #[cfg(unix)]
-fn path_from_git(field: Vec<u8>) -> PathBuf {
+pub(crate) fn path_from_git(field: Vec<u8>) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
 
     PathBuf::from(std::ffi::OsString::from_vec(field))
@@ -762,7 +762,7 @@ fn path_from_git(field: Vec<u8>) -> PathBuf {
 /// A byte sequence this replaces is one no Windows filesystem could have been
 /// holding a name for in the first place.
 #[cfg(not(unix))]
-fn path_from_git(field: Vec<u8>) -> PathBuf {
+pub(crate) fn path_from_git(field: Vec<u8>) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&field).into_owned())
 }
 

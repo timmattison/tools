@@ -85,6 +85,16 @@ not have to re-derive which guard belongs to which test.
 | `output_far_bigger_than_any_buffer_comes_back_whole_on_both_streams` (`tests/pty.rs`), which hangs and does not fail — see the record below | The reader thread of the master end, which reads the terminal while the calling thread reads standard error | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — join the reader before `wait_with_output` reads standard error | move |
 | `the_controlling_terminal_of_the_child_is_the_terminal_at_its_opened_size` (`tests/pty.rs`) | The claim of the controlling terminal in the run, which aims `/dev/tty` of the child at the pseudo-terminal | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — drop the `give_as_controlling_terminal` call | remove |
 | `the_terminal_reaches_the_child_on_its_standard_streams_alone` (`tests/pty-descriptors.rs`) | The close-on-exec flag on both ends, which keeps a copy of the terminal out of every child that a test does not give it to | `src/testing/pty.rs`, `Pty::open` — drop the `fcntl` loop | remove |
+| `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped` (`tests/sweep.rs`) | The call of the sweep before `git worktree add`, which is what removes a leftover | `src/scratch.rs`, `Scratch::create` — drop the `crate::sweep::sweep(...)` call | remove |
+| `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped` (`tests/sweep.rs`) | The marker that each scratch writes, which is how the sweep knows the owner | `src/scratch.rs`, `Scratch::create` — drop the `crate::sweep::write_marker(...)` call | remove |
+| `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped` (`tests/sweep.rs`) | The removal of the root folder after git removed the worktree | `src/sweep.rs`, `sweep` — drop the `remove_dir_all(root)` | remove |
+| Nothing — see the record below | `.skip(1)` in `linked_worktrees`, which keeps the main worktree out of the sweep | `src/sweep.rs`, `linked_worktrees` — drop `.skip(1)` | remove |
+| `a_leftover_whose_owner_is_alive_stays` (`tests/sweep.rs`) | The test on the result of `kill(pid, 0)`, case one: success means alive | `src/sweep.rs`, `is_proven_dead` — answer `true` for each PID | widen |
+| `a_leftover_whose_owner_is_alive_stays` (`tests/sweep.rs`) | The test on the error of `kill(pid, 0)`, case two: only `ESRCH` proves a death, and `EPERM` does not | `src/sweep.rs`, `is_proven_dead` — read `result == -1` alone and drop the `ESRCH` test | widen |
+| `a_linked_worktree_with_no_valid_marker_stays` (`tests/sweep.rs`) | The refusal to remove a worktree that has no marker, cases one and two | `src/sweep.rs`, `sweep` — read a missing marker as the PID `i32::MAX`, which no process holds | widen |
+| `a_linked_worktree_with_no_valid_marker_stays` (`tests/sweep.rs`) | The format line of the marker, case three | `src/sweep.rs`, `parse_marker` — accept any first line | widen |
+| `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict` (`tests/sweep.rs`) | The rule that the sweep never fails a replay | `src/sweep.rs`, `sweep` — return an error when a removal fails, and add `?` at the call in `Scratch::create` | add |
+| `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict` (`tests/sweep.rs`) | The order "git removes the worktree, then the folder goes" | `src/sweep.rs`, `sweep` — remove the root folder when git refused, with no `if removed` | remove |
 
 ## What keeps each test honest
 
@@ -2346,6 +2356,162 @@ The test holds no clock on purpose. A deadline around a child measures the load
 of the machine as well as the code, and it fails a loaded run of a correct
 helper.
 
+### The sweep of a scratch that a signal left behind, issue #887
+
+A signal stops a process with no `Drop`, so its scratch worktree stays
+registered. Each new scratch runs `sweep` before `git worktree add`. The
+sweep removes a leftover only when its `owner` marker is valid and `kill(pid,
+0)` gives `ESRCH`. Five tests in `tests/sweep.rs` pin this. Slices 2, 3 and 4
+passed on their first run, because the code of slice 1 already held the
+behavior. So each of them has its proof from a mutant and not from a red
+commit. The run of each mutant was
+`CLICOLOR_FORCE=1 COLORTERM=truecolor cargo test --locked --no-fail-fast -p
+gitscratch`, on git 2.56.1. Each mutant was undone and the suite went green
+again. The fixtures of slices 2 to 4 are in `tests/sweep.rs`. The helper
+`fabricated_leftover` makes a root folder with a given shape and a linked
+worktree in it. It takes the path of the worktree from the list of git, because
+macOS can spell `/var/...` as `/private/var/...`. Each test lists every case
+that failed, and not only the first.
+
+**Slice 1, `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped`.**
+The test kills a replay with SIGKILL and builds a new scratch. Three mutants
+make it fail, each for its own reason. Dropping the call of `sweep` in
+`Scratch::create` (1a) leaves the leftover registered:
+
+```text
+thread 'a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped' panicked at src/gitscratch/tests/sweep.rs:183:5:
+the leftover is still registered: "/private/var/folders/.../T/.tmpT6qi5W/worktree"
+```
+
+Dropping the call of `write_marker` (1b) gives the same failure. The sweep runs,
+but the dead scratch has no marker, so it stays:
+
+```text
+the leftover is still registered: "/private/var/folders/.../T/.tmpVJw5Qf/worktree"
+```
+
+Dropping `remove_dir_all(root)` in `sweep` (1c) removes the worktree from the
+list and leaves the folder. The test fails at its last assertion:
+
+```text
+the folder of the leftover is still there: "/private/var/folders/.../T/.tmpxALafn"
+```
+
+No other test failed under 1a, 1b or 1c.
+
+**1d, a guard that nothing can redden.** Dropping `.skip(1)` in
+`linked_worktrees` makes the sweep read the main worktree as a leftover. Each
+test of the crate stayed green, 95 unit tests and each integration test. Two
+facts explain this. No fixture holds an `owner` file beside the main worktree,
+so `read_marker` gives `None` and the loop continues. And git refuses
+`git worktree remove` of a main worktree, so a marker there could not cause a
+removal. The skip stays all the same. It costs one call, and it keeps the main
+worktree out of the sweep on the day a marker appears next to it, for example
+in a repository that lives inside a scratch directory. It is recorded here as a
+guard that no test can make fail, as the `--skip` round above is.
+
+**Slice 2, `a_leftover_whose_owner_is_alive_stays`.** Case one names this
+process, and case two names PID 1. For a user who is not root, `kill(1, 0)`
+gives `EPERM`. For root it gives success. Both answers mean "alive". Making
+`is_proven_dead` answer `true` for each PID (2a) fails both cases:
+
+```text
+thread 'a_leftover_whose_owner_is_alive_stays' panicked at src/gitscratch/tests/sweep.rs:286:5:
+[
+    "this process: the leftover is no longer registered",
+    "this process: the worktree folder is gone",
+    "this process: the root folder is gone",
+    "pid 1, EPERM for a user who is not root: the leftover is no longer registered",
+    "pid 1, EPERM for a user who is not root: the worktree folder is gone",
+    "pid 1, EPERM for a user who is not root: the root folder is gone",
+]
+```
+
+Reading `result == -1` alone (2b) treats `EPERM` as a death. Case one stays
+green, because `kill` gives success for this process. Only case two fails:
+
+```text
+[
+    "pid 1, EPERM for a user who is not root: the leftover is no longer registered",
+    "pid 1, EPERM for a user who is not root: the worktree folder is gone",
+    "pid 1, EPERM for a user who is not root: the root folder is gone",
+]
+```
+
+No other test failed under 2a or 2b.
+
+**Slice 3, `a_linked_worktree_with_no_valid_marker_stays`.** Case one is a plain
+`git worktree add`. Case two has a `hooks` folder and no `owner` file, the shape
+of a scratch from before the marker. Case three has a marker of format 2 with a
+dead PID, so only the format line keeps it. Reading a missing marker as the PID
+`i32::MAX` (3a) removes cases one and two:
+
+```text
+thread 'a_linked_worktree_with_no_valid_marker_stays' panicked at src/gitscratch/tests/sweep.rs:286:5:
+[
+    "a plain worktree: the leftover is no longer registered",
+    "a plain worktree: the worktree folder is gone",
+    "a plain worktree: the root folder is gone",
+    "the old shape, hooks and no owner: the leftover is no longer registered",
+    "the old shape, hooks and no owner: the worktree folder is gone",
+    "the old shape, hooks and no owner: the root folder is gone",
+    ...
+]
+```
+
+Case three failed too under 3a, because the format check never ran. Accepting
+any first line (3b) fails case three alone:
+
+```text
+[
+    "a marker of format 2 with a dead PID: the leftover is no longer registered",
+    "a marker of format 2 with a dead PID: the worktree folder is gone",
+    "a marker of format 2 with a dead PID: the root folder is gone",
+]
+```
+
+3a had collateral. It removes each linked worktree of the repository, also the
+live scratch of a test that runs at the same time. Three tests failed with a
+missing folder:
+
+```text
+test replays_under_the_environment_a_git_hook_hands_down ... FAILED  (tests/hook_environment.rs)
+test never_disturbs_other_worktrees_whose_directories_are_temporarily_missing ... FAILED  (tests/safety.rs)
+test works_when_the_branches_are_checked_out_in_other_worktrees ... FAILED  (tests/safety.rs)
+
+create the scratch worktree: failed to run git worktree add -q --detach --end-of-options /var/folders/.../T/.tmpll8uUv/worktree main
+
+Caused by:
+    No such file or directory (os error 2)
+```
+
+3b had no collateral.
+
+**Slice 4, `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict`.**
+The leftover has a valid marker and a dead PID, and `git worktree lock` locks
+it. One `--force` does not remove a locked worktree. The test builds a scratch
+at `left`, replays `right`, and expects `Ok` with a cost that is not clean. It
+also expects the leftover and its folder to stay. Making `sweep` return an error
+when a removal fails, with `?` at the call (4a), fails the scratch:
+
+```text
+thread 'a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict' panicked at src/gitscratch/tests/sweep.rs:369:10:
+a failed removal must not fail the scratch: could not remove /private/var/folders/.../T/.tmpS4EnXU/worktree
+```
+
+Removing the root folder when git refused (4b) leaves a registered worktree with
+no folder. The replay still gives its verdict, and the folder assertion fails:
+
+```text
+thread 'a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict' panicked at src/gitscratch/tests/sweep.rs:286:5:
+[
+    "a locked leftover: the worktree folder is gone",
+    "a locked leftover: the root folder is gone",
+]
+```
+
+No other test failed under 4a or 4b.
+
 ## This is not a one-time ritual
 
 The record above describes the code as it stands, and it decays the moment the
@@ -2496,6 +2662,13 @@ code moves. Every place below is load-bearing for the whole table:
   anywhere in the test process, holds the read of the master end open. A test
   that waits on that read then hangs and does not fail, so a change here needs
   its mutation run under a timeout, as the record above says.
+- **`sweep.rs`** — the marker is `gitscratch-owner 1\npid <digits>\n` in the
+  file `owner` of the scratch directory, and `tests/sweep.rs` spells that
+  format out by hand. Only the error `ESRCH` of `kill(pid, 0)` proves a death.
+  Success and `EPERM` mean "alive". A missing or invalid marker keeps the entry.
+  Git removes the worktree first, and the folder goes only after that removal
+  succeeds. The sweep never fails a replay. Change one of these and run the
+  mutants 1a to 4b above again.
 
 Anyone touching those should re-run the relevant mutation and update this file
 with what they saw. A guard added without ever being watched to fail is back to
