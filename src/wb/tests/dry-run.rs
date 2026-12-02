@@ -458,8 +458,19 @@ struct Report {
     processes: usize,
     /// Their CPU use, in cores.
     cores: f64,
+    /// The length of the window of the report.
+    window: Duration,
     /// The pid and the reason of each skipped process.
     skipped: Vec<(u32, String)>,
+}
+
+impl Report {
+    /// Gives the CPU time of the report, in core seconds: its cores times the
+    /// length of its window. A window that a stall of `wb` makes longer than
+    /// one second thus keeps all of its CPU time.
+    fn core_seconds(&self) -> f64 {
+        self.cores * self.window.as_secs_f64()
+    }
 }
 
 /// The reports of one run of `wb`, from its standard output.
@@ -554,8 +565,8 @@ impl Reports {
     }
 }
 
-/// Reads the first line of a report: `NAME: 2 processes, 1.98 cores (198%),
-/// limit 1.00 cores (100%)`.
+/// Reads the first line of a report: `NAME: 2 processes, 1.98 cores (198%)
+/// over 1.01 s, limit 1.00 cores (100%)`.
 fn parse_header(name: &str, line: &str) -> Report {
     let rest = line
         .strip_prefix(&format!("{name}: "))
@@ -566,11 +577,20 @@ fn parse_header(name: &str, line: &str) -> Report {
         .and_then(|part| part.split(' ').next())
         .and_then(|count| count.parse().ok())
         .unwrap_or_else(|| panic!("a count of processes: {line:?}"));
-    let cores = parts
+    let mut usage = parts
         .next()
-        .and_then(|part| part.split(' ').next())
+        .unwrap_or_else(|| panic!("a use: {line:?}"))
+        .split(' ');
+    let cores = usage
+        .next()
         .and_then(|cores| cores.parse().ok())
         .unwrap_or_else(|| panic!("a count of cores: {line:?}"));
+    let window = usage
+        .skip_while(|word| *word != "over")
+        .nth(1)
+        .and_then(|seconds| seconds.parse().ok())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or_else(|| panic!("the length of the window: {line:?}"));
     assert!(
         parts.next().is_some_and(|part| part.starts_with("limit ")),
         "the line gives the limit: {line:?}"
@@ -579,6 +599,7 @@ fn parse_header(name: &str, line: &str) -> Report {
         header: line.to_owned(),
         processes,
         cores,
+        window,
         skipped: Vec::new(),
     }
 }
@@ -610,6 +631,11 @@ const BUSY_DEADLINE: Duration = Duration::from_millis(3_000);
 /// loaded machine it gets less, thus the test compares the reports with the
 /// CPU time that the processes really used. The processes start after `wb`,
 /// thus `wb` counts all of their CPU time.
+///
+/// A loaded machine can also stall `wb`, and a stall makes the window of a
+/// report longer than one second. Thus the test adds the core seconds of each
+/// report, which are its cores times the length of its window, and not its
+/// cores.
 #[test]
 fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     let directory = test_directory();
@@ -672,7 +698,7 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     assert_eq!(most, Some(BUSY_COUNT), "the reports: {during:#?}");
 
     let used: f64 = finished.iter().map(|result| result.cpu.as_secs_f64()).sum();
-    let reported: f64 = during.iter().map(|report| report.cores).sum();
+    let reported: f64 = during.iter().map(Report::core_seconds).sum();
     let tolerance = 0.2 * used + 0.2;
     assert!(
         (reported - used).abs() <= tolerance,
