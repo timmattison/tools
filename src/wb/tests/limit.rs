@@ -63,8 +63,9 @@ const HELPER_DEADLINE: Duration = Duration::from_secs(60);
 const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A limit so small that a group that ran for one scan stays stopped for
-/// seconds: 0.1% is 0.001 cores.
-const TINY_LIMIT: [&str; 2] = ["-p", "0.1"];
+/// many seconds: 0.01% is 0.0001 cores, thus 1 ms of CPU time is a stop of
+/// 10 s.
+const TINY_LIMIT: [&str; 2] = ["-p", "0.01"];
 
 /// The helper that keeps one core busy, and writes the CPU time that it used
 /// over its window, from its own `getrusage`, with the wall time of the
@@ -421,13 +422,19 @@ fn two_busy_processes_under_50_percent_use_at_most_0_65_cores() {
 
 /// A busy member stops the group under a tiny limit for seconds. A member that
 /// starts in that time is stopped at once: before the group runs again.
+///
+/// The busy member starts before `wb`, thus `wb` counts its CPU time from its
+/// first scan, and the first stop holds the use of one full scan period. A
+/// member that started after `wb` counts all of its CPU time, which is close
+/// to zero when `wb` scans just after the exec, and that stop can end before
+/// the second member starts.
 #[test]
 fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&name, &TINY_LIMIT);
     let first = start_helper(&program, BUSY_HELPER);
+    let wb = start_limit(&name, &TINY_LIMIT);
     first.wait_for(Event::Stopped);
 
     let second = start_helper(&program, IDLE_HELPER);
