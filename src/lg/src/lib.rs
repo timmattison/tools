@@ -13,3 +13,4 @@ pub mod cli;
 pub mod daemon;
 pub mod exit_code;
 pub mod ids;
+pub mod registry;
