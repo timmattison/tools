@@ -8,15 +8,22 @@
 //! daemon that a test leaves behind ends on its own. The first act of [`run`]
 //! sets it, so it holds in every state of the daemon.
 
-use std::num::NonZeroU32;
+use std::fs;
+use std::io::{self, BufReader};
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::exit_code;
 use crate::ids::{Cores, Pid, RequestName, Timeout, Uid};
 use crate::load::BusyThreads;
-use crate::protocol::{ListReply, ListedRequest, Message, Reply};
-use crate::registry::{Clock, Probe, Registry, SetRequest};
+use crate::place::{self, ClaimError, LgDir, SHARED_FILE_MODE};
+use crate::process;
+use crate::protocol::{self, ListReply, ListedRequest, Message, Reply};
+use crate::registry::{cap_for, Clock, Probe, Registry, SetRequest};
 
 /// The time between two ticks of the daemon.
 pub const TICK: Duration = Duration::from_millis(500);
@@ -254,15 +261,137 @@ fn arm_life_limit(limit: Option<NonZeroU32>) {
     }
 }
 
+/// Gives the most busy threads that one request can ask for on this
+/// machine: [`cap_for`] of the count of logical cores, or of 1 when the
+/// count is not known.
+#[must_use]
+pub fn machine_cap() -> u32 {
+    cap_for(std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
+}
+
 /// Runs the daemon in the directory `dir` and gives its exit code.
 ///
-/// The first act is the life limit from [`LIFE_LIMIT_ENV`].
+/// The first act is the life limit from [`LIFE_LIMIT_ENV`]. Then the daemon
+/// leaves the session of its starter, checks the directory, and takes the
+/// lock. If another daemon holds the lock, it exits with 0 at once. Else it
+/// serves its socket until no request is left, and removes the socket.
 #[must_use]
-pub fn run(_dir: &Path) -> u8 {
+pub fn run(dir: &Path) -> u8 {
     arm_life_limit(life_limit_from(
         std::env::var(LIFE_LIMIT_ENV).ok().as_deref(),
     ));
-    exit_code::SUCCESS
+    // SAFETY: `setsid` takes nothing. It fails for a process group leader,
+    // and then the daemon stays in its group, so the error has no use.
+    unsafe {
+        libc::setsid();
+    }
+    let lg_dir = LgDir::new(dir.to_path_buf());
+    if !matches!(lg_dir.check_existing(), Ok(true)) {
+        return exit_code::ERROR;
+    }
+    let _claim = match place::claim(&lg_dir.lock_path()) {
+        Ok(claim) => claim,
+        Err(ClaimError::Held(_)) => return exit_code::SUCCESS,
+        Err(ClaimError::Io(_)) => return exit_code::ERROR,
+    };
+    match serve(&lg_dir) {
+        Ok(()) => exit_code::SUCCESS,
+        Err(_) => exit_code::ERROR,
+    }
+}
+
+/// Binds the socket of this user and answers clients until the daemon must
+/// exit. The socket file goes away when the function returns.
+fn serve(lg_dir: &LgDir) -> io::Result<()> {
+    let socket = lg_dir.socket_path(process::current_uid());
+    match fs::remove_file(&socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(&socket)?;
+    let result = serve_on(&listener, &socket);
+    drop(listener);
+    // The file can be gone already. The daemon exits in either case.
+    let _ = fs::remove_file(&socket);
+    result
+}
+
+/// The loop of the daemon on a bound listener.
+fn serve_on(listener: &UnixListener, socket: &Path) -> io::Result<()> {
+    fs::set_permissions(socket, fs::Permissions::from_mode(SHARED_FILE_MODE))?;
+    listener.set_nonblocking(true)?;
+    let mut daemon = Daemon::new(process::this_process(), machine_cap(), Instant::now());
+    let mut probe = process::start_time;
+    let mut next_tick = Instant::now() + TICK;
+    loop {
+        wait_for_client(
+            listener,
+            next_tick.saturating_duration_since(Instant::now()),
+        )?;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    // A failure with one client drops that client only.
+                    let _ = serve_client(&stream, &mut daemon, &mut probe);
+                    if daemon.should_exit(Instant::now()) {
+                        return Ok(());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let now = Instant::now();
+        if now >= next_tick {
+            daemon.tick(now, &mut probe);
+            next_tick = now + TICK;
+            if daemon.should_exit(now) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Waits until the listener has a client or `wait` ends.
+fn wait_for_client(listener: &UnixListener, wait: Duration) -> io::Result<()> {
+    // Round up, so the wait never ends a little before the tick.
+    let millis =
+        libc::c_int::try_from(wait.as_millis().saturating_add(1)).unwrap_or(libc::c_int::MAX);
+    let mut record = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `record` is valid for reads and writes, and the count is 1.
+    let result = unsafe { libc::poll(&raw mut record, 1, millis) };
+    if result == -1 {
+        let error = io::Error::last_os_error();
+        // A signal ends the wait early. The loop then waits again.
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Reads one message from a client, answers it, and writes the reply.
+fn serve_client(stream: &UnixStream, daemon: &mut Daemon, probe: &mut Probe<'_>) -> io::Result<()> {
+    // On macOS an accepted stream inherits the non-blocking mode.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(CONNECTION_BOUND))?;
+    stream.set_write_timeout(Some(CONNECTION_BOUND))?;
+    let peer = place::peer_uid(stream)?;
+    let Some(message) = protocol::read_line::<Message>(&mut BufReader::new(stream))? else {
+        return Ok(());
+    };
+    let clock = Clock {
+        now: Instant::now(),
+        wall: SystemTime::now(),
+    };
+    let reply = daemon.answer(peer, message, clock, probe);
+    protocol::write_line(&mut &*stream, &reply)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod client;
 pub mod daemon;
 pub mod exit_code;
 pub mod ids;
