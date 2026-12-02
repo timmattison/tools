@@ -1,0 +1,48 @@
+//! `wb` ("Whoa, Buddy!") — holds the combined CPU use of all processes of one
+//! name to a limit, on macOS.
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use wb::cli::Cli;
+
+fn main() -> ExitCode {
+    run(&Cli::parse())
+}
+
+/// Says that `wb` supports only macOS.
+///
+/// The process list, the CPU time of each process, and the job rule come
+/// from calls of the macOS kernel. No other platform has them.
+#[cfg(not(target_os = "macos"))]
+fn run(_cli: &Cli) -> ExitCode {
+    eprintln!("{}", wb::startup::UNSUPPORTED_PLATFORM);
+    ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
+}
+
+/// Refuses root, warns about a limit with no effect, runs the dry run, and
+/// gives the exit code.
+#[cfg(target_os = "macos")]
+fn run(cli: &Cli) -> ExitCode {
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, ROOT_REFUSAL};
+
+    let Some(limit) = cli.limit() else {
+        Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "a limit is necessary: give -c or -p",
+            )
+            .exit()
+    };
+    if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
+        eprintln!("{ROOT_REFUSAL}");
+        return ExitCode::from(EXIT_ROOT);
+    }
+    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get);
+    if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
+        eprintln!("{warning}");
+    }
+    wb::dry_run::run(cli.name.clone(), limit)
+}
