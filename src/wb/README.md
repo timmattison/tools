@@ -44,15 +44,19 @@ it.
 Each second, the dry run prints one report. Ctrl-C stops it.
 
 ```
-node: 2 processes, 1.98 cores (198%), limit 1.00 cores (100%)
+node: 2 processes, 1.98 cores (198%) over 1.01 s, limit 1.00 cores (100%)
   skipped pid 812 (node): a job of the interactive shell zsh (pid 800)
   skipped pid 977 (node): stopped when wb found it, and wb did not stop it
 ```
 
 - The first line gives the count of the processes that `wb` limits, their combined CPU use over
-  the last second in cores and in percent, and the limit.
-- Each line after it gives one process that `wb` skipped in that second: its pid, its name, and
+  the window of the report in cores and in percent, the length of that window, and the limit.
+- Each line after it gives one process that `wb` skipped in that window: its pid, its name, and
   the reason.
+
+A window ends at the first scan after one second, thus it is a little longer than one second. A
+loaded machine can stall `wb` and make a window longer. The cores times the length of the window
+give the CPU time of the window.
 
 The dry run also stops at its next report when its standard output has no reader, for example
 after `wb node -c 1 --dry-run | head -3`.

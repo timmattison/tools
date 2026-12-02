@@ -138,6 +138,7 @@ impl Scanner {
             name: self.name.to_string(),
             processes: window.processes,
             cores: window.cores(elapsed),
+            window: elapsed,
             limit,
             skipped: std::mem::take(&mut self.skipped).into_values().collect(),
         }
@@ -290,6 +291,22 @@ mod tests {
         // Both started after wb, thus each counts from zero.
         assert!((report.cores - 1.3).abs() < 1e-9, "{}", report.cores);
         assert!(report.skipped.is_empty());
+    }
+
+    #[test]
+    fn the_report_gives_the_length_of_its_window() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 1, 400, "node"), "node", 100);
+        let mut scanner = scanner("node");
+
+        scanner.scan(&mut fake).expect("a scan");
+        fake.set_cpu(400, 2_000);
+        scanner.scan(&mut fake).expect("a scan");
+        let report = scanner.report(limit(), Duration::from_secs(2));
+
+        assert_eq!(report.window, Duration::from_secs(2));
+        // A stall made the window 2 s long, thus 2 s of CPU time is one core.
+        assert!((report.cores - 1.0).abs() < 1e-9, "{}", report.cores);
     }
 
     #[test]
