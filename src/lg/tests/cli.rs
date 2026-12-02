@@ -110,7 +110,8 @@ fn help_lists_the_exit_codes() {
     let text = String::from_utf8_lossy(&output.stdout);
     for code in ["0", "1", "2", "3"] {
         assert!(
-            text.lines().any(|l| l.trim_start().starts_with(&format!("{code}  "))),
+            text.lines()
+                .any(|l| l.trim_start().starts_with(&format!("{code}  "))),
             "no line for exit code {code}: {text}"
         );
     }

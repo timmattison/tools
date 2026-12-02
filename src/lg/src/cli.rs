@@ -36,13 +36,13 @@ pub struct Cli {
     timeout: Option<Timeout>,
     /// Remove a request. With no other option, remove the request of the
     /// parent PID.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["cores", "timeout", "json"])]
     stop: bool,
     /// With --stop: remove all requests of all users
-    #[arg(long)]
+    #[arg(long, requires = "stop", conflicts_with_all = ["name", "pid"])]
     all: bool,
     /// Print the list of requests as JSON
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["cores", "name", "pid", "timeout", "stop", "all"])]
     json: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -97,7 +97,7 @@ impl SetArgs {
         let (name, pid) = match self.name {
             Some(name) => (name, self.pid),
             None => {
-                let watched = parent;
+                let watched = self.pid.unwrap_or(parent);
                 (RequestName::of_pid(watched), Some(watched))
             }
         };
@@ -162,9 +162,6 @@ impl Cli {
     /// Returns a clap usage error (exit code 2 after [`clap::Error::exit`])
     /// when `--stop` has both `--name` and `--pid`.
     pub fn action(&self) -> Result<Action, clap::Error> {
-        if self.command.is_none() {
-            return Ok(Action::List { json: false });
-        }
         if let Some(Command::Daemon { dir }) = &self.command {
             return Ok(Action::Daemon { dir: dir.clone() });
         }
@@ -260,7 +257,14 @@ mod tests {
     fn each_option_of_a_set_call_reaches_the_arguments() {
         assert_eq!(
             action(&[
-                "--cores", "2", "--name", "bench", "--pid", "77", "--timeout", "30"
+                "--cores",
+                "2",
+                "--name",
+                "bench",
+                "--pid",
+                "77",
+                "--timeout",
+                "30"
             ]),
             Action::Set(SetArgs {
                 name: Some(name("bench")),
