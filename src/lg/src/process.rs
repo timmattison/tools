@@ -326,4 +326,23 @@ mod tests {
             "{started} is not in {before}..={after}"
         );
     }
+
+    #[test]
+    fn a_process_that_ended_has_no_start_time_also_before_its_parent_reaps_it() {
+        use std::time::{Duration, Instant};
+
+        let mut child = Sleeper::start();
+        let pid = child.pid();
+        assert!(matches!(start_time(pid), Ok(Some(_))));
+        child.0.kill().unwrap();
+        // The child is not reaped yet: it is a zombie until `wait`.
+        let bound = Instant::now() + Duration::from_secs(10);
+        while matches!(start_time(pid), Ok(Some(_))) {
+            assert!(Instant::now() < bound, "the zombie still has a start time");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(start_time(pid), Ok(None)));
+        child.0.wait().unwrap();
+        assert!(matches!(start_time(pid), Ok(None)));
+    }
 }
