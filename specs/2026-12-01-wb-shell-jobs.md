@@ -42,11 +42,15 @@ and its process group.
 
 ### Why the rule holds
 
-- **Clause C** is the result of the spike. Each process that made the shell
-  react was a direct child of the shell, in a process group that differs from
-  the process group of the shell (cases 1, 2, 4, 6a, 7). Each process that did not
-  make the shell react was a grandchild (cases 3, 4-seq, 7), or a child in the
-  process group of the shell (case 6c).
+- **Clause C** is the result of the spike. Each process that made its parent
+  shell react was in a process group that differs from the process group of
+  the shell (cases 1, 2c, 2d, 4, 6a for bash, and `pnpm` in case 7). Case 6b
+  for zsh is the one exception (see
+  [Known false negatives](#known-false-negatives)). No grandchild of the shell
+  made the shell react (cases 3, 4-seq, and `node` in case 7). But three
+  children that clause C skips did not make the shell react (cases 2a, 2b,
+  and 6a for zsh). They are [known false positives](#known-false-positives) 1
+  and 2.
 - A child in the process group of its parent shell is the child of a shell
   without job control: a script, `sh -c 'a; b'`, or a command substitution.
   zsh and bash without job control did not react to a stop of such a child
