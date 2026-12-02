@@ -31,8 +31,7 @@ fn dispatch(action: Action) -> u8 {
         Action::Set(args) => set(args),
         Action::Stop(target) => stop(target),
         Action::StopAll => stop_all(),
-        Action::List { json: true } => list(true),
-        Action::List { json: false } => list(false),
+        Action::List { json } => list(json),
     }
 }
 
@@ -188,7 +187,7 @@ fn list(json: bool) -> u8 {
         Some(if json {
             render::list_json(list.as_ref(), &chrono::Local, &mut name_of)
         } else {
-            // The text ends with a newline, and the print adds none.
+            // The text ends with a newline, and the print adds one more.
             let text = render::list_text(
                 list.as_ref(),
                 &chrono::Local,
