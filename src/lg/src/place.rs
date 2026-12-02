@@ -55,11 +55,7 @@ impl LgDir {
     /// the variable is not set or is empty.
     #[must_use]
     pub fn from_env() -> Self {
-        Self::from_value(
-            std::env::var_os(DIR_ENV)
-                .as_deref()
-                .and_then(|v| v.to_str()),
-        )
+        Self::from_value(std::env::var_os(DIR_ENV).as_deref())
     }
 
     /// Gives the directory for the value of [`DIR_ENV`]. An absent or empty
