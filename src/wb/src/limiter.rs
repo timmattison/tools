@@ -25,7 +25,7 @@
 //! process stopped.
 
 use std::collections::BTreeSet;
-use std::io;
+use std::io::{self, Write};
 use std::time::Duration;
 
 use crate::budget::{Budget, Verdict};
@@ -124,6 +124,7 @@ impl<K: Control> Limiter<K> {
         let scan = self
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
+        self.scanner.discard_window();
         let verdict = if std::mem::take(&mut self.forget_use) {
             self.budget.refill();
             Verdict::Run
@@ -220,9 +221,18 @@ impl<K: Control> Drop for Limiter<K> {
     /// Sends `SIGCONT` to each process that `wb` stopped. A panic unwinds
     /// through this drop. Each process that `wb` cannot resume gets a line on
     /// the standard error.
+    ///
+    /// The lines go out after the last `SIGCONT`, and a failed write is
+    /// ignored: a panic in a drop during an unwind aborts the process.
     fn drop(&mut self) {
-        for failure in self.release() {
-            eprintln!("wb: cannot resume pid {}: {}", failure.pid, failure.error);
+        let failures = self.release();
+        let mut stderr = io::stderr().lock();
+        for failure in failures {
+            let _ = writeln!(
+                stderr,
+                "wb: cannot resume pid {}: {}",
+                failure.pid, failure.error
+            );
         }
     }
 }

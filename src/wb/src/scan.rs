@@ -207,7 +207,10 @@ impl Scanner {
     ///
     /// The limit reads no report. It calls this method at each tick, so that
     /// the window does not grow for the whole run.
-    pub fn discard_window(&mut self) {}
+    pub fn discard_window(&mut self) {
+        let _ = self.meter.take_window();
+        self.skipped.clear();
+    }
 
     /// Gives the report of the window since the last report, and starts a new
     /// window. `elapsed` is the wall time of the window.
