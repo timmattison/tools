@@ -279,8 +279,10 @@ impl Running {
 
     /// Closes the standard input of the child, and waits until it ends.
     ///
-    /// The wait also reports each stop of the child. The test then continues
-    /// the child, and counts the stop.
+    /// The wait reports each stop of the child and each continue. A continue
+    /// shows a stop that a `SIGCONT` ended before the wait saw it. When the
+    /// wait sees a stop, the test continues the child. The count holds the
+    /// stops and the continues.
     fn finish(&mut self) -> Finished {
         drop(self.input.take());
         let mut stops = 0;
@@ -293,7 +295,7 @@ impl Running {
                 libc::wait4(
                     self.raw_pid(),
                     &raw mut status,
-                    libc::WUNTRACED,
+                    libc::WUNTRACED | libc::WCONTINUED,
                     usage.as_mut_ptr(),
                 )
             };
@@ -305,6 +307,10 @@ impl Running {
             if libc::WIFSTOPPED(status) {
                 stops += 1;
                 self.continue_child();
+                continue;
+            }
+            if libc::WIFCONTINUED(status) {
+                stops += 1;
                 continue;
             }
             self.reaped = true;
@@ -362,7 +368,7 @@ impl Drop for Running {
 struct Finished {
     /// The CPU time that the child used, from the kernel.
     cpu: Duration,
-    /// The count of the stops that the wait saw.
+    /// The count of the stops and the continues that the wait saw.
     stops: u32,
     /// The exit code, when the child exited.
     exit_code: Option<i32>,
@@ -616,11 +622,23 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     let mut busy: Vec<Running> = (0..BUSY_COUNT)
         .map(|_| start_busy(&program, BUSY_DEADLINE))
         .collect();
-    // The deadline ends each busy process. The wait sees each stop.
-    let mut finished: Vec<Finished> = Vec::new();
-    for process in &mut busy {
-        finished.push(process.finish_at_deadline());
-    }
+    // The deadline ends each busy process. A thread of its own waits on each
+    // busy process, so that each wait looks at its child while the child
+    // runs. The wait counts each stop that it sees, and each continue, which
+    // shows a stop that a SIGCONT ended before the wait saw it.
+    let finished: Vec<Finished> = thread::scope(|scope| {
+        let waits: Vec<_> = busy
+            .iter_mut()
+            .map(|process| scope.spawn(move || process.finish_at_deadline()))
+            .collect();
+        waits
+            .into_iter()
+            .map(|wait| {
+                wait.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
 
     // A quiet report counts only after a busy one: the report after `first`
     // covers a window that ended before the busy processes started. The busy
