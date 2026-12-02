@@ -190,3 +190,113 @@ fn a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped() {
     );
     drop(scratch);
 }
+
+/// The first line of a valid marker. The test spells the on-disk format out
+/// here and does not take it from the crate, so a change of the format fails
+/// the tests and does not pass unseen.
+const MARKER_FORMAT_LINE: &str = "gitscratch-owner 1";
+
+/// The contents of a valid marker for the process `pid`.
+fn marker_for(pid: u32) -> String {
+    format!("{MARKER_FORMAT_LINE}\npid {pid}\n")
+}
+
+/// What the root folder of a fabricated leftover holds besides its worktree.
+enum Shape {
+    /// An `owner` file with exactly these contents.
+    Marker(String),
+    /// A `hooks` folder and no `owner` file, which is the shape that a scratch
+    /// had before the marker existed.
+    HooksOnly,
+    /// Nothing but the worktree.
+    Bare,
+}
+
+/// The PID of a process that has finished and been reaped. The system does not
+/// give the PID to a new process at once, so `kill(pid, 0)` gives `ESRCH`.
+fn dead_pid() -> u32 {
+    let mut child = childenv::fixture_command("true")
+        .spawn()
+        .expect("start `true`");
+    let pid = child.id();
+    child.wait().expect("reap `true`");
+    pid
+}
+
+/// Fabricate the leftover of a scratch in `repo`: a fresh root folder that
+/// holds what `shape` says, and a linked worktree named `worktree` in it. It
+/// returns the root folder and the path of the worktree as git spells it.
+/// macOS can spell `/var/...` as `/private/var/...`, so the path comes from the
+/// list of git and not from the root folder. The caller keeps the root folder
+/// alive, and its drop removes the files of the test.
+fn fabricated_leftover(repo: &TestRepo, shape: Shape) -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::TempDir::new().expect("make a root folder");
+    let write_owner = |contents: &str| {
+        std::fs::write(root.path().join("owner"), contents).expect("write the owner file");
+    };
+    let make_hooks = || {
+        std::fs::create_dir(root.path().join("hooks")).expect("make the hooks folder");
+    };
+    match shape {
+        Shape::Marker(contents) => write_owner(&contents),
+        Shape::HooksOnly => make_hooks(),
+        Shape::Bare => {}
+    }
+    let before = linked_worktrees(repo);
+    let worktree = root.path().join("worktree");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        worktree.to_str().expect("the path is UTF-8"),
+        "main",
+    ]);
+    let spelled = linked_worktrees(repo)
+        .into_iter()
+        .find(|entry| !before.contains(entry))
+        .expect("git lists the new worktree");
+    (root, spelled)
+}
+
+/// Assert that a leftover is untouched: git still lists it, and its root folder
+/// and its worktree folder still exist.
+fn assert_leftover_stays(repo: &TestRepo, leftover: &Path, case: &str) {
+    assert!(
+        linked_worktrees(repo).iter().any(|entry| entry == leftover),
+        "{case}: the leftover is no longer registered: {leftover:?}"
+    );
+    assert!(leftover.exists(), "{case}: the worktree folder is gone");
+    let root = leftover.parent().expect("the leftover has a parent");
+    assert!(root.exists(), "{case}: the root folder is gone: {root:?}");
+}
+
+/// A leftover whose owner is alive stays. A new scratch must not remove the
+/// worktree of a replay that still runs. Case one names this process, which
+/// is alive, and `kill(pid, 0)` gives success. Case two names PID 1, which is
+/// alive, and `kill` gives `EPERM` for a user who is not root. As root it gives
+/// success. Both answers mean "alive", so the case holds for each user.
+#[test]
+fn a_leftover_whose_owner_is_alive_stays() {
+    let repo = conflicting_repo();
+    let cases = [
+        ("this process", std::process::id()),
+        ("pid 1, EPERM for a user who is not root", 1),
+    ];
+    let leftovers: Vec<_> = cases
+        .iter()
+        .map(|(case, pid)| {
+            let (root, leftover) = fabricated_leftover(&repo, Shape::Marker(marker_for(*pid)));
+            (*case, root, leftover)
+        })
+        .collect();
+
+    let scratch = Repo::open(repo.path())
+        .expect("open the fixture")
+        .scratch("main")
+        .expect("build a later scratch");
+    for (case, _root, leftover) in &leftovers {
+        assert_leftover_stays(&repo, leftover, case);
+    }
+    drop(scratch);
+}
