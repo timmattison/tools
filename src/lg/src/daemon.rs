@@ -55,6 +55,9 @@ impl Daemon {
 
     /// Applies one message of the user `peer` and gives the reply. The reply
     /// holds the count of busy threads that run after the call.
+    ///
+    /// A value on the wire that is not valid gives [`Reply::Error`] and
+    /// changes nothing.
     pub fn answer(
         &mut self,
         peer: Uid,
@@ -62,48 +65,167 @@ impl Daemon {
         clock: Clock,
         probe: &mut Probe<'_>,
     ) -> Reply {
-        let _ = (peer, message, clock, probe, self.cap, self.daemon_pid);
-        let _ = (ListReply {
-            load: 0,
-            daemon_pid: 0,
-            requests: Vec::new(),
-        },);
-        let _: Option<(
-            ListedRequest,
-            Cores,
-            RequestName,
-            Timeout,
-            SetRequest,
-            SystemTime,
-        )> = None;
-        self.had_request = true;
-        Reply::Error {
-            message: "not ready".to_owned(),
+        match message {
+            Message::Set {
+                name,
+                cores,
+                pid,
+                timeout_secs,
+            } => match parse_set(name, cores, pid, timeout_secs) {
+                Ok(request) => self.set(peer, request, clock, probe),
+                Err(message) => Reply::Error { message },
+            },
+            Message::Stop { name } => match RequestName::try_from(name) {
+                Ok(name) => {
+                    let removed = self.registry.stop(peer, &name);
+                    match self.resize() {
+                        Ok(()) => Reply::Stop {
+                            name: name.to_string(),
+                            removed,
+                            load: self.running(),
+                        },
+                        Err(message) => Reply::Error { message },
+                    }
+                }
+                Err(error) => Reply::Error {
+                    message: format!("the name is not valid: {error}"),
+                },
+            },
+            Message::StopAll => {
+                let removed = self.registry.stop_all();
+                match self.resize() {
+                    Ok(()) => Reply::StopAll { removed },
+                    Err(message) => Reply::Error { message },
+                }
+            }
+            Message::List => Reply::List(self.list(clock)),
         }
+    }
+
+    /// Makes or updates a request, and gives the reply.
+    fn set(
+        &mut self,
+        peer: Uid,
+        request: SetRequest,
+        clock: Clock,
+        probe: &mut Probe<'_>,
+    ) -> Reply {
+        match self
+            .registry
+            .set(peer, request.clone(), clock, self.cap, probe)
+        {
+            Ok(outcome) => {
+                self.had_request = true;
+                match self.resize() {
+                    Ok(()) => Reply::Set {
+                        name: request.name.to_string(),
+                        cores: outcome.cores.get(),
+                        load: self.running(),
+                    },
+                    Err(message) => Reply::Error { message },
+                }
+            }
+            Err(error) => Reply::Error {
+                message: error.to_string(),
+            },
+        }
+    }
+
+    /// Gives the list of all requests of all users.
+    fn list(&self, clock: Clock) -> ListReply {
+        let requests = self
+            .registry
+            .requests()
+            .iter()
+            .map(|request| {
+                let left = request.deadline.saturating_duration_since(clock.now);
+                ListedRequest {
+                    uid: request.uid.get(),
+                    name: request.name.to_string(),
+                    cores: request.cores.get(),
+                    pid: request.watch.map(|watch| watch.pid.get()),
+                    started_at_unix_ms: unix_ms(request.started_at),
+                    seconds_left: left.as_secs(),
+                    expires_at_unix_ms: clock.wall.checked_add(left).map_or(i64::MAX, unix_ms),
+                }
+            })
+            .collect();
+        ListReply {
+            load: self.running(),
+            daemon_pid: self.daemon_pid.get(),
+            requests,
+        }
+    }
+
+    /// Changes the busy threads to the max of the registry. On an error it
+    /// gives the text of the error. The registry keeps its requests, so the
+    /// next tick tries again.
+    fn resize(&mut self) -> Result<(), String> {
+        self.load
+            .resize(self.registry.max())
+            .map_err(|error| format!("lg cannot start a busy thread: {error}"))
     }
 
     /// Keeps the busy threads at the max of all requests. A later slice makes
     /// this call end the requests that expired.
-    pub fn tick(&mut self, _now: Instant, _probe: &mut Probe<'_>) {}
+    pub fn tick(&mut self, _now: Instant, _probe: &mut Probe<'_>) {
+        // An error here has no caller to tell. The next tick tries again.
+        let _ = self.resize();
+    }
 
     /// Tells if the daemon must exit now: no request runs, and either a
     /// request came before or the start grace is over.
     #[must_use]
     pub fn should_exit(&self, now: Instant) -> bool {
-        let _ = (
-            now,
-            self.started,
-            self.had_request,
-            self.registry.is_empty(),
-        );
-        false
+        self.registry.is_empty()
+            && (self.had_request || now.saturating_duration_since(self.started) >= START_GRACE)
     }
 
     /// Gives the count of busy threads that run now.
     #[must_use]
     pub fn running(&self) -> u32 {
-        let _ = &self.load;
-        0
+        self.load.running()
+    }
+}
+
+/// Checks the values of a `set` message and turns them into a request.
+fn parse_set(
+    name: String,
+    cores: Option<u32>,
+    pid: Option<i32>,
+    timeout_secs: Option<u64>,
+) -> Result<SetRequest, String> {
+    let name =
+        RequestName::try_from(name).map_err(|error| format!("the name is not valid: {error}"))?;
+    let cores = cores
+        .map(|raw| Cores::new(raw).ok_or_else(|| "-c must be 1 or more".to_owned()))
+        .transpose()?;
+    let pid = pid
+        .map(|raw| Pid::new(raw).ok_or_else(|| format!("the PID {raw} is not valid")))
+        .transpose()?;
+    let timeout = timeout_secs
+        .map(|raw| {
+            Timeout::new(raw)
+                .map(Timeout::duration)
+                .ok_or_else(|| "the timeout must be 1 second or more".to_owned())
+        })
+        .transpose()?;
+    Ok(SetRequest {
+        name,
+        cores,
+        pid,
+        timeout,
+    })
+}
+
+/// Gives a wall time as Unix milliseconds. A time that does not fit gives
+/// the nearest end of the range.
+fn unix_ms(time: SystemTime) -> i64 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => {
+            i64::try_from(before.duration().as_millis()).map_or(i64::MIN, i64::saturating_neg)
+        }
     }
 }
 
