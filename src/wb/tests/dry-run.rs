@@ -68,13 +68,11 @@ const PARENT_HELPER: &str = "helper_parent";
 /// that passes.
 const DEFAULT_HELPER_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The time that a test waits for one report. A report comes each second,
-/// and a loaded machine can delay one.
+/// The time that a test waits for the first line of a report and, because a
+/// report ends at the first line of the next report, also the time that it
+/// waits for that next line. A report comes each second, and a loaded machine
+/// can delay one.
 const REPORT_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// The time that a test waits for the next line of a report after its first
-/// line. `wb` writes each report in one write.
-const REPORT_LINE_WAIT: Duration = Duration::from_millis(300);
 
 /// The prefix of each line of a report that names a skipped process.
 const SKIPPED_PREFIX: &str = "  skipped pid ";
@@ -494,28 +492,27 @@ impl Reports {
 
     /// Gives the next report. Lines that are not part of a report, for example
     /// the lines of a test harness, do not count.
+    ///
+    /// A report ends at the first line of the next report, or at the end of
+    /// the output. Thus `next` returns when `wb` starts the report after it,
+    /// about one second after the report itself. A pause between two lines of
+    /// one report, for example when the machine stalls `wb`, does not end it.
     fn next(&mut self) -> Report {
         let deadline = Instant::now() + REPORT_TIMEOUT;
         let header = loop {
             let line = match self.pending.take() {
                 Some(line) => line,
-                None => match self
-                    .lines
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                {
-                    Ok(line) => line,
-                    Err(RecvTimeoutError::Timeout) => {
-                        panic!("no report within {REPORT_TIMEOUT:?}")
-                    }
-                    Err(RecvTimeoutError::Disconnected) => panic!("wb ended before a report"),
-                },
+                None => self
+                    .receive(deadline)
+                    .unwrap_or_else(|| panic!("wb ended before a report")),
             };
             if self.is_header(&line) {
                 break line;
             }
         };
         let mut report = parse_header(&self.name, &header);
-        while let Ok(line) = self.lines.recv_timeout(REPORT_LINE_WAIT) {
+        let deadline = Instant::now() + REPORT_TIMEOUT;
+        while let Some(line) = self.receive(deadline) {
             if self.is_header(&line) {
                 self.pending = Some(line);
                 break;
@@ -525,6 +522,22 @@ impl Reports {
             }
         }
         report
+    }
+
+    /// Gives the next line of the output, or `None` at the end of the output.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no line comes before `deadline`.
+    fn receive(&self, deadline: Instant) -> Option<String> {
+        match self
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(line) => Some(line),
+            Err(RecvTimeoutError::Timeout) => panic!("no line of wb within {REPORT_TIMEOUT:?}"),
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
     }
 
     /// Gives the report after the next one. The first report of a run can
@@ -609,11 +622,23 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
         finished.push(process.finish_at_deadline());
     }
 
+    // A quiet report counts only after a busy one: the report after `first`
+    // covers a window that ended before the busy processes started. The busy
+    // processes ended before this loop, thus two quiet reports after a busy
+    // one show that the reports covered all of their CPU time. With no busy
+    // report, the loop stops after REPORT_TIMEOUT, and the assertions fail.
+    let give_up = Instant::now() + REPORT_TIMEOUT;
     let mut during = Vec::new();
     let mut quiet = 0;
-    while quiet < 2 {
+    let mut busy_seen = false;
+    while quiet < 2 && (busy_seen || Instant::now() < give_up) {
         let report = reports.next();
-        quiet = if report.processes == 0 { quiet + 1 } else { 0 };
+        busy_seen |= report.processes > 0;
+        quiet = if busy_seen && report.processes == 0 {
+            quiet + 1
+        } else {
+            0
+        };
         during.push(report);
     }
 
