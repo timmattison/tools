@@ -890,7 +890,7 @@ fn the_dry_run_stops_by_itself_after_exit_after() {
     let started = Instant::now();
     let mut command = childenv::fixture_command(BIN);
     command
-        .args([name.as_str(), "-c", "1", "--dry-run", "--exit-after", "1"])
+        .args([name.as_str(), "-c", "1", "--dry-run", "--exit-after", "2"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut wb = Running::start(command);
