@@ -109,4 +109,30 @@ mod tests {
             })
         );
     }
+
+    /// Builds a stat line with the given command name.
+    fn line_for(name: &str) -> String {
+        format!("77 ({name}) Z 1 77 77 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 424242 0 0 18446744073709551615")
+    }
+
+    #[test]
+    fn the_parser_reads_a_name_with_a_space_a_parenthesis_or_multibyte_text() {
+        for name in ["a b", "x) (y", "日本語"] {
+            assert_eq!(
+                parse_proc_stat(&line_for(name)),
+                Some(ProcStat {
+                    state: 'Z',
+                    start_ticks: 424_242
+                }),
+                "name {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_parser_gives_none_for_a_text_that_is_cut_short() {
+        assert_eq!(parse_proc_stat("77 (bash) S 1 77"), None);
+        assert_eq!(parse_proc_stat("77 (bash"), None);
+        assert_eq!(parse_proc_stat(""), None);
+    }
 }
