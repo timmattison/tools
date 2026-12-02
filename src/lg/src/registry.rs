@@ -202,13 +202,17 @@ impl Registry {
     /// Removes the request of this user with this name. It gives `true` when
     /// the request existed.
     pub fn stop(&mut self, uid: Uid, name: &RequestName) -> bool {
-        let _ = (uid, name);
-        false
+        let before = self.requests.len();
+        self.requests
+            .retain(|request| !(request.uid == uid && request.name == *name));
+        self.requests.len() != before
     }
 
     /// Removes the requests of all users. It gives the count removed.
     pub fn stop_all(&mut self) -> usize {
-        0
+        let count = self.requests.len();
+        self.requests.clear();
+        count
     }
 
     /// Removes each request that ended: its deadline came, or its watched
