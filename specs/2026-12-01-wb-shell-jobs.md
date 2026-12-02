@@ -374,15 +374,15 @@ prints the evidence. It sends each signal from outside the shell, as wb does.
 3. Change `SHELL_CMD` in `drive.zsh` if bash 5 is not at
    `/opt/homebrew/bin/bash`.
 4. Run cases 1 to 4 in the plain pseudo-terminal:
-   `./drive.zsh plain zsh`, `./drive.zsh plain bash`, and
-   `./drive.zsh plain bash32`.
-5. Run case 5: `./drive.zsh tmux zsh` and `./drive.zsh tmux bash`. Then, in a
-   shell inside a Zellij session, `./drive.zsh zellij zsh` and
-   `./drive.zsh zellij bash`. The Zellij driver opens a pane with no focus
-   and closes it at the end.
+   `zsh -f drive.zsh plain zsh`, `zsh -f drive.zsh plain bash`, and
+   `zsh -f drive.zsh plain bash32`.
+5. Run case 5: `zsh -f drive.zsh tmux zsh` and `zsh -f drive.zsh tmux bash`.
+   Then, in a shell inside a Zellij session, `zsh -f drive.zsh zellij zsh` and
+   `zsh -f drive.zsh zellij bash`. The Zellij driver opens a pane with no
+   focus and closes it at the end.
 6. Run the cases 6a, 6b, 6c, and 7:
-   `./drive.zsh plain zsh 6a-zsh 6a-bash 6b 6c 7` and
-   `./drive.zsh plain bash 6a-zsh 6a-bash 6b 6c 7`.
+   `zsh -f drive.zsh plain zsh 6a-zsh 6a-bash 6b 6c 7` and
+   `zsh -f drive.zsh plain bash 6a-zsh 6a-bash 6b 6c 7`.
 7. Run case 8 inside a Zellij session: `zsh -f pane-direct.zsh` and
    `zsh -f pane-group.zsh`.
 
