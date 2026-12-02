@@ -15,6 +15,8 @@ pub mod cli;
 pub mod limit;
 pub mod meter;
 pub mod name;
+pub mod report;
 pub mod rules;
+pub mod scan;
 pub mod snapshot;
 pub mod startup;
