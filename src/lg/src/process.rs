@@ -246,4 +246,47 @@ mod tests {
         let init = Pid::new(1).unwrap();
         assert!(matches!(start_time(init), Ok(Some(_))));
     }
+
+    /// A child that sleeps. The drop kills and reaps it on every path.
+    struct Sleeper(std::process::Child);
+
+    impl Sleeper {
+        fn start() -> Self {
+            let child = childenv::fixture_command("sleep")
+                .arg("30")
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            Self(child)
+        }
+
+        fn pid(&self) -> Pid {
+            Pid::new(i32::try_from(self.0.id()).unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_start_time_of_a_child_is_between_the_clock_before_and_after_its_spawn() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let micros = |at: SystemTime| {
+            u64::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_micros()).unwrap()
+        };
+        let before = micros(SystemTime::now());
+        let child = Sleeper::start();
+        let after = micros(SystemTime::now());
+        let started = start_time(child.pid()).unwrap().unwrap().raw();
+        assert!(
+            (before..=after).contains(&started),
+            "{started} is not in {before}..={after}"
+        );
+    }
 }
