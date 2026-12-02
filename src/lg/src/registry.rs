@@ -198,9 +198,75 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::io;
     use std::num::NonZeroUsize;
+    use std::time::{Duration, Instant, SystemTime};
 
-    use super::cap_for;
+    use super::{cap_for, Clock, Probe, Registry, SetOutcome, SetRequest};
+    use crate::ids::{Cores, Pid, RequestName, StartTime, Uid, DEFAULT_TIMEOUT};
+
+    const CAP: u32 = 112;
+    const ALICE: Uid = Uid::new(501);
+
+    /// One reading of the real clock. Each test adds offsets to it.
+    fn base() -> Instant {
+        use std::sync::OnceLock;
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        *BASE.get_or_init(Instant::now)
+    }
+
+    /// A clock `seconds` after the base. The wall time follows the same offset.
+    fn clock(seconds: u64) -> Clock {
+        Clock {
+            now: base() + Duration::from_secs(seconds),
+            wall: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + seconds),
+        }
+    }
+
+    fn name(text: &str) -> RequestName {
+        text.parse().unwrap()
+    }
+
+    fn pid(raw: i32) -> Pid {
+        Pid::new(raw).unwrap()
+    }
+
+    fn cores(raw: u32) -> Cores {
+        Cores::new(raw).unwrap()
+    }
+
+    /// A probe over a table of running processes. A missing PID does not run.
+    fn table(entries: &[(i32, u64)]) -> HashMap<Pid, StartTime> {
+        entries
+            .iter()
+            .map(|&(raw, started)| (pid(raw), StartTime::from_raw(started)))
+            .collect()
+    }
+
+    fn probe_of(
+        table: &HashMap<Pid, StartTime>,
+    ) -> impl FnMut(Pid) -> io::Result<Option<StartTime>> + '_ {
+        move |pid| Ok(table.get(&pid).copied())
+    }
+
+    fn ask(name_text: &str, count: Option<u32>) -> SetRequest {
+        SetRequest {
+            name: name(name_text),
+            cores: count.map(cores),
+            pid: None,
+            timeout: None,
+        }
+    }
+
+    /// Sets a request of `uid` with no watch, at the base clock.
+    fn set_plain(registry: &mut Registry, uid: Uid, name_text: &str, count: u32) -> SetOutcome {
+        let mut probe = probe_of(&HashMap::new());
+        let probe: &mut Probe<'_> = &mut probe;
+        registry
+            .set(uid, ask(name_text, Some(count)), clock(0), CAP, probe)
+            .unwrap()
+    }
 
     #[test]
     fn the_cap_is_eight_busy_threads_for_each_logical_core() {
@@ -211,5 +277,69 @@ mod tests {
     #[test]
     fn a_huge_count_of_cores_stops_the_cap_at_the_largest_value() {
         assert_eq!(cap_for(NonZeroUsize::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn a_new_request_gets_the_default_timeout_and_the_time_of_its_first_call() {
+        let mut registry = Registry::default();
+        let outcome = set_plain(&mut registry, ALICE, "bench", 2);
+        assert_eq!(
+            outcome,
+            SetOutcome {
+                cores: cores(2),
+                max: 2,
+                created: true
+            }
+        );
+        let request = registry.requests().first().unwrap();
+        assert_eq!(request.uid, ALICE);
+        assert_eq!(request.name, name("bench"));
+        assert_eq!(request.cores, cores(2));
+        assert_eq!(request.watch, None);
+        assert_eq!(request.timeout, DEFAULT_TIMEOUT);
+        assert_eq!(request.started_at, clock(0).wall);
+        assert_eq!(request.deadline, clock(0).now + DEFAULT_TIMEOUT);
+    }
+
+    #[test]
+    fn a_new_request_uses_the_timeout_that_the_call_gives() {
+        let mut registry = Registry::default();
+        let mut call = ask("bench", Some(1));
+        call.timeout = Some(Duration::from_secs(30));
+        let mut probe = probe_of(&HashMap::new());
+        registry
+            .set(ALICE, call, clock(5), CAP, &mut probe)
+            .unwrap();
+        let request = registry.requests().first().unwrap();
+        assert_eq!(request.timeout, Duration::from_secs(30));
+        assert_eq!(request.deadline, clock(35).now);
+    }
+
+    #[test]
+    fn a_new_request_with_a_running_pid_watches_it_with_its_start_time() {
+        let mut registry = Registry::default();
+        let mut call = ask("bench", Some(1));
+        call.pid = Some(pid(1234));
+        let running = table(&[(1234, 777)]);
+        let mut probe = probe_of(&running);
+        registry
+            .set(ALICE, call, clock(0), CAP, &mut probe)
+            .unwrap();
+        let watch = registry.requests().first().unwrap().watch.unwrap();
+        assert_eq!(watch.pid, pid(1234));
+        assert_eq!(watch.started, StartTime::from_raw(777));
+    }
+
+    #[test]
+    fn the_max_is_the_largest_request_and_not_the_sum() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.max(), 0);
+        assert!(registry.is_empty());
+        set_plain(&mut registry, ALICE, "one", 2);
+        let second = set_plain(&mut registry, ALICE, "two", 1);
+        assert_eq!(second.max, 2);
+        assert_eq!(registry.max(), 2);
+        assert!(!registry.is_empty());
+        assert_eq!(registry.requests().len(), 2);
     }
 }
