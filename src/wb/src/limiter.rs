@@ -177,8 +177,9 @@ impl<K: Control> Limiter<K> {
     /// Tells the next tick to forget the CPU time of the group since the last
     /// tick, and to start with a full budget.
     ///
-    /// `wb` calls it when it continues after its own stop. The group ran with
-    /// no limit while `wb` was stopped, and that CPU time is not a debt.
+    /// `wb` calls it when it continues after a stop: its own stop at Ctrl-Z, or
+    /// a `SIGSTOP` from outside. The group ran with no limit while `wb` was
+    /// stopped, and that CPU time is not a debt.
     pub fn restart(&mut self) {
         self.forget_use = true;
     }

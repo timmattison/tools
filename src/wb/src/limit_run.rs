@@ -5,6 +5,10 @@
 //!   `SIGCONT` to each process that it stopped, then exits 0.
 //! - `SIGTSTP` (Ctrl-Z) makes `wb` resume the group, then stop itself. When
 //!   `wb` continues, the limit continues with a full budget.
+//! - A `SIGCONT` after a stop that `wb` cannot catch (a `SIGSTOP` from
+//!   outside, for example from a debugger) also makes the limit continue with
+//!   a full budget. While `wb` is stopped, each process that it stopped stays
+//!   stopped, and each other member runs with no limit.
 //! - A panic unwinds through the drop of the [`Limiter`], which resumes the
 //!   group.
 //!
@@ -22,7 +26,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
@@ -57,6 +61,9 @@ struct Flags {
     stop: Arc<AtomicBool>,
     /// `SIGTSTP` arrived, and the loop did not stop `wb` for it yet.
     suspend: Arc<AtomicBool>,
+    /// `SIGCONT` arrived: `wb` continued after a stop, and the loop did not
+    /// restart the limit for it yet.
+    resumed: Arc<AtomicBool>,
 }
 
 impl Flags {
@@ -72,7 +79,13 @@ impl Flags {
         }
         let suspend = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(SIGTSTP, Arc::clone(&suspend))?;
-        Ok(Self { stop, suspend })
+        let resumed = Arc::new(AtomicBool::new(false));
+        signal_hook::flag::register(SIGCONT, Arc::clone(&resumed))?;
+        Ok(Self {
+            stop,
+            suspend,
+            resumed,
+        })
     }
 }
 
@@ -114,6 +127,11 @@ fn limit_until_end(
             last_tick = Instant::now();
             next_tick = last_tick;
             continue;
+        }
+        if flags.resumed.swap(false, Ordering::SeqCst) {
+            // wb continued after a stop. A SIGSTOP from outside cannot be
+            // caught, and the group ran with no limit: that use is not a debt.
+            limiter.restart();
         }
         let now = Instant::now();
         limiter.tick(now.saturating_duration_since(last_tick))?;
