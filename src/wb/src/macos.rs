@@ -113,31 +113,47 @@ impl MacKernel {
 
     /// Lists the process IDs of all processes.
     fn list_pids(&mut self) -> io::Result<&[libc::pid_t]> {
-        // SAFETY: a null buffer of no bytes asks only for the count.
-        let estimate = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) };
-        let estimate = usize::try_from(estimate).map_err(|_| io::Error::last_os_error())?;
-        let mut capacity = estimate.saturating_add(LIST_SLACK);
-        for _ in 0..LIST_TRIES {
-            self.pids.resize(capacity, 0);
-            let bytes = capacity
-                .checked_mul(mem::size_of::<libc::pid_t>())
-                .and_then(|bytes| c_int::try_from(bytes).ok())
-                .ok_or_else(|| io::Error::other("the process list is too large"))?;
-            // SAFETY: the buffer holds `capacity` process IDs, which is
-            // `bytes` bytes, and the call writes at most that many.
-            let count =
-                unsafe { libc::proc_listallpids(self.pids.as_mut_ptr().cast::<c_void>(), bytes) };
-            let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
-            if count < capacity {
-                self.pids.truncate(count);
-                return Ok(&self.pids);
-            }
-            capacity = capacity.saturating_mul(2);
-        }
-        Err(io::Error::other(
-            "the process list did not fit into its buffer",
-        ))
+        fill_pid_list(&mut self.pids, list_all_pids)?;
+        Ok(&self.pids)
     }
+}
+
+/// Calls `proc_listallpids` with `buffer`. An empty buffer becomes a null
+/// pointer, which asks only for the count.
+fn list_all_pids(buffer: &mut [libc::pid_t]) -> io::Result<c_int> {
+    let bytes = c_int::try_from(mem::size_of_val(buffer))
+        .map_err(|_| io::Error::other("the process list is too large"))?;
+    if buffer.is_empty() {
+        // SAFETY: a null buffer of no bytes asks only for the count.
+        return Ok(unsafe { libc::proc_listallpids(ptr::null_mut(), 0) });
+    }
+    // SAFETY: the buffer holds `bytes` bytes, and the call writes at most
+    // that many.
+    Ok(unsafe { libc::proc_listallpids(buffer.as_mut_ptr().cast::<c_void>(), bytes) })
+}
+
+/// Fills `pids` with the process IDs that `list` gives. `list` has the
+/// contract of `proc_listallpids`: an empty buffer asks for an estimate of
+/// the count, and a buffer gets the process IDs, and the call gives their
+/// count.
+fn fill_pid_list(
+    pids: &mut Vec<libc::pid_t>,
+    mut list: impl FnMut(&mut [libc::pid_t]) -> io::Result<c_int>,
+) -> io::Result<()> {
+    let estimate = usize::try_from(list(&mut [])?).map_err(|_| io::Error::last_os_error())?;
+    let mut capacity = estimate.saturating_add(LIST_SLACK);
+    for _ in 0..LIST_TRIES {
+        pids.resize(capacity, 0);
+        let count = usize::try_from(list(pids)?).map_err(|_| io::Error::last_os_error())?;
+        if count < capacity {
+            pids.truncate(count);
+            return Ok(());
+        }
+        capacity = capacity.saturating_mul(2);
+    }
+    Err(io::Error::other(
+        "the process list did not fit into its buffer",
+    ))
 }
 
 impl Kernel for MacKernel {
@@ -269,7 +285,9 @@ fn c_bytes(raw: &[c_char]) -> Vec<u8> {
 mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use super::{effective_uid, me, real_uid, MacKernel, Timebase};
+    use super::{
+        effective_uid, fill_pid_list, me, real_uid, MacKernel, Timebase, LIST_SLACK, LIST_TRIES,
+    };
     use crate::name::COMM_BYTES;
     use crate::scan::Kernel;
     use crate::snapshot::Uids;
@@ -361,6 +379,80 @@ mod tests {
         if real_uid() != 0 {
             assert_eq!(kernel.task(1), None, "launchd belongs to root");
         }
+    }
+
+    /// Runs `fill_pid_list` with the answers of `answers`, one for each call.
+    /// An answer writes `pids` into the start of the buffer and gives `count`.
+    /// Gives the result, the list, and the buffer length of each call.
+    fn run_fill(
+        answers: &[(Vec<libc::pid_t>, std::ffi::c_int)],
+    ) -> (std::io::Result<()>, Vec<libc::pid_t>, Vec<usize>) {
+        let mut lengths = Vec::new();
+        let mut calls = answers.iter();
+        let mut pids = Vec::new();
+        let result = fill_pid_list(&mut pids, |buffer| {
+            lengths.push(buffer.len());
+            let (written, count) = calls.next().expect("no more calls than answers");
+            for (slot, pid) in buffer.iter_mut().zip(written) {
+                *slot = *pid;
+            }
+            Ok(*count)
+        });
+        (result, pids, lengths)
+    }
+
+    #[test]
+    fn an_estimate_of_zero_is_an_error() {
+        let (result, _, _) = run_fill(&[(vec![], 0)]);
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_fill_of_zero_is_an_error() {
+        let (result, _, _) = run_fill(&[(vec![], 3), (vec![], 0), (vec![], 0)]);
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_negative_count_is_an_error() {
+        let (result, _, _) = run_fill(&[(vec![], -1)]);
+        assert!(result.is_err(), "{result:?}");
+        let (result, _, _) = run_fill(&[(vec![], 3), (vec![], -1)]);
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_count_equal_to_the_capacity_grows_the_buffer() {
+        let first = 1 + LIST_SLACK;
+        let pids: Vec<libc::pid_t> = (1000..1300).collect();
+        let full = std::ffi::c_int::try_from(first).expect("a small count");
+        let (result, list, lengths) =
+            run_fill(&[(vec![], 1), (vec![7; first], full), (pids.clone(), 300)]);
+        result.expect("the list fits at the second try");
+        assert_eq!(list.len(), 300);
+        assert_eq!(list, pids);
+        assert_eq!(lengths, [0, first, 2 * first]);
+    }
+
+    #[test]
+    fn the_list_holds_the_pids_that_the_kernel_wrote() {
+        let (result, list, _) = run_fill(&[(vec![], 3), (vec![0, 1, 42], 3)]);
+        result.expect("a list that fits");
+        assert_eq!(list, [0, 1, 42]);
+    }
+
+    #[test]
+    fn a_list_that_never_fits_is_an_error() {
+        let mut capacity = 1 + LIST_SLACK;
+        let mut answers = vec![(vec![], 1)];
+        for _ in 0..LIST_TRIES {
+            let count = std::ffi::c_int::try_from(capacity).expect("a small count");
+            answers.push((vec![], count));
+            capacity *= 2;
+        }
+        let (result, _, lengths) = run_fill(&answers);
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(lengths.len(), 1 + LIST_TRIES);
     }
 
     /// Gives the CPU time of this process from `getrusage`.
