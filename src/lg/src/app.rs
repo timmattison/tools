@@ -7,7 +7,7 @@ use clap::Parser;
 
 use crate::cli::{Action, Cli, SetArgs, StopTarget};
 use crate::client::{self, Delivery};
-use crate::ids::{Cores, Pid, Timeout};
+use crate::ids::{Cores, Pid, Timeout, Uid};
 use crate::place::LgDir;
 use crate::protocol::{ListReply, Message, Reply};
 use crate::registry::SetError;
@@ -31,8 +31,8 @@ fn dispatch(action: Action) -> u8 {
         Action::Set(args) => set(args),
         Action::Stop(target) => stop(target),
         Action::StopAll => stop_all(),
-        // The text list is not ready: it prints the JSON for now.
-        Action::List { .. } => list_json(),
+        Action::List { json: true } => list(true),
+        Action::List { json: false } => list(false),
     }
 }
 
@@ -176,18 +176,26 @@ fn stop_all() -> u8 {
     })
 }
 
-/// Prints the list of requests as JSON.
-fn list_json() -> u8 {
+/// Prints the list of requests, as JSON or as text.
+fn list(json: bool) -> u8 {
     finish(ask_running_daemon(&Message::List), |reply| {
         let list: Option<ListReply> = match reply {
             None => None,
             Some(Reply::List(list)) => Some(list),
             Some(_) => return None,
         };
-        Some(render::list_json(
-            list.as_ref(),
-            &chrono::Local,
-            &mut |uid| user::user_name(uid).unwrap_or_else(|| uid.to_string()),
-        ))
+        let mut name_of = |uid: Uid| user::user_name(uid).unwrap_or_else(|| uid.to_string());
+        Some(if json {
+            render::list_json(list.as_ref(), &chrono::Local, &mut name_of)
+        } else {
+            // The text ends with a newline, and the print adds none.
+            let text = render::list_text(
+                list.as_ref(),
+                &chrono::Local,
+                chrono::Local::now(),
+                &mut name_of,
+            );
+            text.trim_end_matches('\n').to_owned()
+        })
     })
 }
