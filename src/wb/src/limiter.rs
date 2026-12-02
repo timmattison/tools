@@ -112,6 +112,9 @@ impl<K: Control> Limiter<K> {
     /// Does one tick: one scan, one decision of the budget, and the signals.
     /// `elapsed` is the wall time since the last tick. Gives the decision.
     ///
+    /// A resume that the kernel refuses keeps the process in the set, and the
+    /// next tick tries it again.
+    ///
     /// # Errors
     ///
     /// Returns the error of [`Kernel::snapshot`]. The tick then sends no
@@ -121,15 +124,44 @@ impl<K: Control> Limiter<K> {
         let scan = self
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
-        let _ = self.forget_use;
-        Ok(self.budget.update(elapsed, scan.used))
+        let verdict = if std::mem::take(&mut self.forget_use) {
+            self.budget.refill();
+            Verdict::Run
+        } else {
+            self.budget.update(elapsed, scan.used)
+        };
+        let members: BTreeSet<ProcessKey> = scan.members.iter().map(|member| member.key).collect();
+        let left: Vec<ProcessKey> = self.held.difference(&members).copied().collect();
+        for key in left {
+            let _ = self.resume(key);
+        }
+        match verdict {
+            Verdict::Stop => {
+                for member in scan.members.iter().filter(|member| !member.stopped) {
+                    self.stop(member.key);
+                }
+            }
+            Verdict::Run => {
+                let held: Vec<ProcessKey> = self.held.iter().copied().collect();
+                for key in held {
+                    let _ = self.resume(key);
+                }
+            }
+        }
+        Ok(verdict)
     }
 
     /// Sends `SIGCONT` to each process that `wb` stopped, and gives each
     /// process that it could not resume. After the call, `wb` holds no
     /// process: the caller owns the report of each failure.
     pub fn release(&mut self) -> Vec<ResumeFailure> {
-        Vec::new()
+        let held: Vec<ProcessKey> = self.held.iter().copied().collect();
+        let failures = held
+            .into_iter()
+            .filter_map(|key| self.resume(key))
+            .collect();
+        self.held.clear();
+        failures
     }
 
     /// Tells the next tick to forget the CPU time of the group since the last
@@ -137,12 +169,50 @@ impl<K: Control> Limiter<K> {
     ///
     /// `wb` calls it when it continues after its own stop. The group ran with
     /// no limit while `wb` was stopped, and that CPU time is not a debt.
-    pub fn restart(&mut self) {}
+    pub fn restart(&mut self) {
+        self.forget_use = true;
+    }
 
     /// Gives each process that `wb` stopped and did not resume yet, in the
     /// order of the process ID.
     pub fn held(&self) -> impl Iterator<Item = ProcessKey> + '_ {
         self.held.iter().copied()
+    }
+
+    /// Sends `SIGSTOP` to `key`, and holds it. The set gets the process
+    /// before the signal, so that no unwind can lose a stop that arrived.
+    fn stop(&mut self, key: ProcessKey) {
+        self.held.insert(key);
+        if self.kernel.signal(key.pid, Signal::Stop).is_err() {
+            self.held.remove(&key);
+        }
+    }
+
+    /// Sends `SIGCONT` to `key`, a process that `wb` holds, and lets it go.
+    ///
+    /// The kernel must still give the start time of `key` for its pid. A
+    /// process that exited, or a pid that a new process got, gets no signal,
+    /// and `wb` lets it go. A signal that the kernel refuses keeps the process
+    /// held, and gives the failure.
+    fn resume(&mut self, key: ProcessKey) -> Option<ResumeFailure> {
+        let same = self
+            .kernel
+            .task(key.pid)
+            .is_some_and(|task| task.started == key.started);
+        if !same {
+            self.held.remove(&key);
+            return None;
+        }
+        match self.kernel.signal(key.pid, Signal::Continue) {
+            Ok(()) | Err(SignalError::Gone) => {
+                self.held.remove(&key);
+                None
+            }
+            Err(SignalError::Refused(error)) => Some(ResumeFailure {
+                pid: key.pid,
+                error,
+            }),
+        }
     }
 }
 
@@ -150,7 +220,11 @@ impl<K: Control> Drop for Limiter<K> {
     /// Sends `SIGCONT` to each process that `wb` stopped. A panic unwinds
     /// through this drop. Each process that `wb` cannot resume gets a line on
     /// the standard error.
-    fn drop(&mut self) {}
+    fn drop(&mut self) {
+        for failure in self.release() {
+            eprintln!("wb: cannot resume pid {}: {}", failure.pid, failure.error);
+        }
+    }
 }
 
 #[cfg(test)]
