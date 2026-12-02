@@ -20,8 +20,29 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Runs the dry run, and gives the exit code.
+/// Refuses root, warns about a limit with no effect, runs the dry run, and
+/// gives the exit code.
 #[cfg(target_os = "macos")]
-fn run(_cli: &Cli) -> ExitCode {
-    ExitCode::SUCCESS
+fn run(cli: &Cli) -> ExitCode {
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, ROOT_REFUSAL};
+
+    let Some(limit) = cli.limit() else {
+        Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "a limit is necessary: give -c or -p",
+            )
+            .exit()
+    };
+    if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
+        eprintln!("{ROOT_REFUSAL}");
+        return ExitCode::from(EXIT_ROOT);
+    }
+    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get);
+    if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
+        eprintln!("{warning}");
+    }
+    wb::dry_run::run(cli.name.clone(), limit)
 }

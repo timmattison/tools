@@ -69,6 +69,7 @@ fn help_names_the_argument_and_each_flag() {
         "--percent <PERCENT>",
         "--dry-run",
         "150 is 1.5 cores",
+        "as `top` shows it",
         "At most 31 bytes",
     ] {
         assert!(stdout.contains(part), "the help gives {part:?}: {stdout}");

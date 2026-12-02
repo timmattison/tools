@@ -14,7 +14,7 @@ const ABOUT: &str =
 #[derive(Debug, Parser)]
 #[command(name = "wb", version = version_string!(), about = ABOUT)]
 pub struct Cli {
-    /// The exact name of the processes, as `ps -c` shows it. At most 31
+    /// The exact name of the processes, as `top` shows it. At most 31
     /// bytes, because macOS keeps no more of the name of a process.
     #[arg(value_name = "NAME", value_parser = parse_name)]
     pub name: ProcessName,

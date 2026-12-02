@@ -12,6 +12,8 @@
 //! process that it never touches, with the reason.
 
 pub mod cli;
+#[cfg(target_os = "macos")]
+pub mod dry_run;
 pub mod limit;
 #[cfg(target_os = "macos")]
 pub mod macos;

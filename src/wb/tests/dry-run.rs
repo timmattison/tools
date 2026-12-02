@@ -630,7 +630,7 @@ impl Running {
 fn a_long_name_matches_only_the_processes_of_that_name() {
     let directory = test_directory();
     let base = unique_name(true);
-    let names = [format!("{base}alpha"), format!("{base}bravo"), base.clone()];
+    let names = [format!("{base}alpha"), format!("{base}bravo"), base];
     let _busy: Vec<Running> = names
         .iter()
         .map(|name| {
