@@ -1,7 +1,7 @@
 //! The text that lg prints. Each function is pure: it takes values and gives
 //! a string, so a test needs no process and no terminal.
 
-use chrono::{SecondsFormat, TimeZone};
+use chrono::{DateTime, SecondsFormat, TimeZone};
 use serde::Serialize;
 
 use crate::ids::Uid;
@@ -148,12 +148,28 @@ where
     serde_json::to_string_pretty(&document).unwrap_or_default()
 }
 
+/// Gives the text list of `lg` with no option.
+#[must_use]
+pub fn list_text<Tz: TimeZone>(
+    _list: Option<&ListReply>,
+    _zone: &Tz,
+    _now: DateTime<Tz>,
+    _user_name: &mut dyn FnMut(Uid) -> String,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
-    use chrono::FixedOffset;
+    use chrono::{DateTime, FixedOffset};
     use serde_json::{json, Value};
 
-    use super::{busy_threads, error_line, list_json, set_line, stop_all_line, stop_line};
+    use super::{
+        busy_threads, error_line, list_json, list_text, set_line, stop_all_line, stop_line,
+    };
     use crate::ids::Uid;
     use crate::protocol::{ListReply, ListedRequest};
 
@@ -322,5 +338,149 @@ mod tests {
         let pid = text.find("\"daemon_pid\"").unwrap();
         let requests = text.find("\"requests\"").unwrap();
         assert!(load < pid && pid < requests);
+    }
+
+    /// 2026-12-02 3:45:12 PM in the test zone.
+    const STARTED: i64 = 1_796_244_312_123;
+
+    /// 2026-12-02 3:50:00 PM in the test zone.
+    fn now() -> DateTime<FixedOffset> {
+        DateTime::from_timestamp_millis(1_796_244_600_000)
+            .unwrap()
+            .with_timezone(&zone())
+    }
+
+    fn row(name: &str, cores: u32, pid: Option<i32>, started: i64, left: u64) -> ListedRequest {
+        ListedRequest {
+            uid: 501,
+            name: name.to_owned(),
+            cores,
+            pid,
+            started_at_unix_ms: started,
+            expires_at_unix_ms: 0,
+            seconds_left: left,
+        }
+    }
+
+    fn text(load: u32, requests: Vec<ListedRequest>) -> String {
+        let list = ListReply {
+            load,
+            daemon_pid: 4321,
+            requests,
+        };
+        list_text(Some(&list), &zone(), now(), &mut names)
+    }
+
+    #[test]
+    fn the_list_has_a_load_line_and_a_table_with_padded_columns() {
+        let output = text(
+            2,
+            vec![
+                row("bench", 2, None, STARTED, 288),
+                row("48213", 1, Some(48213), STARTED + 8000, 296),
+            ],
+        );
+        let expected = "\
+Load: 2 busy threads (daemon PID 4321)
+
+USER  NAME   CORES  PID    STARTED     LEFT
+tim   bench      2  -      3:45:12 PM  4m 48s
+tim   48213      1  48213  3:45:20 PM  4m 56s
+";
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn no_daemon_and_no_request_give_the_same_line() {
+        assert_eq!(
+            list_text(None, &zone(), now(), &mut names),
+            "lg: no load runs.\n"
+        );
+        assert_eq!(text(0, Vec::new()), "lg: no load runs.\n");
+    }
+
+    #[test]
+    fn the_load_line_uses_the_singular_for_one_thread() {
+        let output = text(1, vec![row("a", 1, None, STARTED, 5)]);
+        assert_eq!(
+            output.lines().next(),
+            Some("Load: 1 busy thread (daemon PID 4321)")
+        );
+    }
+
+    #[test]
+    fn no_line_ends_with_a_space_and_the_text_ends_with_a_newline() {
+        let output = text(2, vec![row("a", 2, None, STARTED, 5)]);
+        assert!(output.ends_with('\n'));
+        assert!(
+            output.lines().all(|line| !line.ends_with(' ')),
+            "{output:?}"
+        );
+    }
+
+    fn started_cell(started: i64) -> String {
+        let output = text(1, vec![row("a", 1, None, started, 5)]);
+        let line = output.lines().nth(3).unwrap().to_owned();
+        // USER NAME CORES PID columns: "tim", "a", "1", "-".
+        line.strip_prefix("tim   a         1  -    ")
+            .unwrap_or_else(|| panic!("unexpected row {line:?}"))
+            .strip_suffix("  5s")
+            .unwrap_or_else(|| panic!("unexpected row {line:?}"))
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn the_started_time_has_no_leading_zero_and_tells_am_or_pm() {
+        assert_eq!(started_cell(STARTED - 24_005_000), "9:05:07 AM");
+        assert_eq!(started_cell(1_796_230_800_000), "12:00:00 PM");
+        assert_eq!(started_cell(1_796_187_600_000), "12:00:00 AM");
+    }
+
+    #[test]
+    fn the_started_time_of_another_day_has_its_date_in_front() {
+        assert_eq!(started_cell(STARTED - 86_400_000), "2026-12-01 3:45:12 PM");
+    }
+
+    #[test]
+    fn a_started_time_out_of_range_shows_a_question_mark() {
+        assert_eq!(started_cell(i64::MAX), "?");
+    }
+
+    #[test]
+    fn the_time_left_has_the_form_of_its_size() {
+        let cases = [
+            (0, "0s"),
+            (59, "59s"),
+            (60, "1m 0s"),
+            (288, "4m 48s"),
+            (3599, "59m 59s"),
+            (3605, "1h 0m 5s"),
+            (3723, "1h 2m 3s"),
+        ];
+        for (left, expected) in cases {
+            let output = text(1, vec![row("a", 1, None, STARTED, left)]);
+            let line = output.lines().nth(3).unwrap();
+            assert!(line.ends_with(&format!("  {expected}")), "{left}: {line:?}");
+        }
+    }
+
+    #[test]
+    fn a_wide_name_widens_its_column_by_display_width() {
+        let output = text(
+            2,
+            vec![
+                row("日本語", 1, None, STARTED, 5),
+                row("ab", 1, None, STARTED, 5),
+            ],
+        );
+        let expected = "\
+Load: 2 busy threads (daemon PID 4321)
+
+USER  NAME    CORES  PID  STARTED     LEFT
+tim   日本語      1  -    3:45:12 PM  5s
+tim   ab          1  -    3:45:12 PM  5s
+";
+        assert_eq!(output, expected);
     }
 }
