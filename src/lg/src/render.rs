@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, SecondsFormat, TimeZone};
 use serde::Serialize;
+use unicode_width::UnicodeWidthStr;
 
 use crate::ids::Uid;
 use crate::protocol::{ListReply, ListedRequest};
@@ -148,18 +149,110 @@ where
     serde_json::to_string_pretty(&document).unwrap_or_default()
 }
 
-/// Gives the text list of `lg` with no option.
+/// The headers of the columns of the text list.
+const HEADERS: [&str; 6] = ["USER", "NAME", "CORES", "PID", "STARTED", "LEFT"];
+
+/// The index of the column that is right-aligned: CORES.
+const RIGHT_ALIGNED: usize = 2;
+
+/// The text between two columns.
+const COLUMN_GAP: &str = "  ";
+
+/// Gives the time of day of `started_ms` in `zone`, with the date in front
+/// when its date is not the date of `now`. Gives `?` when the time is out of
+/// range.
+fn started_cell<Tz: TimeZone>(started_ms: i64, zone: &Tz, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Some(started) = zone.timestamp_millis_opt(started_ms).single() else {
+        return "?".to_owned();
+    };
+    let clock = started.format("%-I:%M:%S %p");
+    if started.date_naive() == now.with_timezone(zone).date_naive() {
+        clock.to_string()
+    } else {
+        format!("{} {clock}", started.format("%Y-%m-%d"))
+    }
+}
+
+/// Gives the time left as `59s`, `4m 48s`, or `1h 2m 3s`.
+fn left_cell(seconds: u64) -> String {
+    let (hours, minutes, rest) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes}m {rest}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {rest}s")
+    } else {
+        format!("{rest}s")
+    }
+}
+
+/// Gives the text list of `lg` with no option. `list` is `None` when no
+/// daemon runs. `now` tells which times show a date. `user_name` gives the
+/// name of a user.
+///
+/// A column is as wide as the widest of its header and its cells, measured
+/// in display width. Two spaces divide the columns, and no line ends with a
+/// space.
 #[must_use]
 pub fn list_text<Tz: TimeZone>(
-    _list: Option<&ListReply>,
-    _zone: &Tz,
-    _now: DateTime<Tz>,
-    _user_name: &mut dyn FnMut(Uid) -> String,
+    list: Option<&ListReply>,
+    zone: &Tz,
+    now: DateTime<Tz>,
+    user_name: &mut dyn FnMut(Uid) -> String,
 ) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    String::new()
+    let Some(list) = list.filter(|list| !list.requests.is_empty()) else {
+        return "lg: no load runs.\n".to_owned();
+    };
+    let mut table: Vec<[String; 6]> = vec![HEADERS.map(str::to_owned)];
+    for request in &list.requests {
+        table.push([
+            user_name(Uid::new(request.uid)),
+            request.name.clone(),
+            request.cores.to_string(),
+            request
+                .pid
+                .map_or_else(|| "-".to_owned(), |pid| pid.to_string()),
+            started_cell(request.started_at_unix_ms, zone, &now),
+            left_cell(request.seconds_left),
+        ]);
+    }
+    let widths: [usize; 6] = std::array::from_fn(|column| {
+        table
+            .iter()
+            .filter_map(|row| row.get(column))
+            .map(|cell| UnicodeWidthStr::width(cell.as_str()))
+            .max()
+            .unwrap_or(0)
+    });
+    let mut text = format!(
+        "Load: {} (daemon PID {})\n\n",
+        busy_threads(list.load),
+        list.daemon_pid
+    );
+    for row in &table {
+        let mut line = String::new();
+        for (column, (cell, width)) in row.iter().zip(widths).enumerate() {
+            let pad = " ".repeat(width.saturating_sub(UnicodeWidthStr::width(cell.as_str())));
+            if column > 0 {
+                line.push_str(COLUMN_GAP);
+            }
+            if column == RIGHT_ALIGNED {
+                line.push_str(&pad);
+                line.push_str(cell);
+            } else {
+                line.push_str(cell);
+                line.push_str(&pad);
+            }
+        }
+        text.push_str(line.trim_end());
+        text.push('\n');
+    }
+    text
 }
 
 #[cfg(test)]
