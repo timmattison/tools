@@ -1,0 +1,13 @@
+//! `lg` — the load generator.
+//!
+//! One daemon runs the CPU load of the whole machine. A caller asks for a
+//! number of busy threads, and the daemon runs the max of all requests, not
+//! their sum. Thus parallel agents do not overload the machine.
+//!
+//! The library is empty on a platform that is not unix.
+
+#![cfg(unix)]
+
+pub mod app;
+pub mod cli;
+pub mod exit_code;
