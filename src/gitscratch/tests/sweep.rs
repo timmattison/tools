@@ -347,3 +347,33 @@ fn a_linked_worktree_with_no_valid_marker_stays() {
     assert_leftovers_stay(&repo, &leftovers);
     drop(scratch);
 }
+
+/// A sweep that cannot remove a leftover still lets the replay give its
+/// verdict. The leftover has a valid marker and a dead PID, and `git worktree
+/// lock` makes `git worktree remove --force` refuse it. The replay must still
+/// return `Ok` with a conflict cost, and the sweep must keep the root folder,
+/// because the worktree is still registered. The sweep never fails a replay.
+#[test]
+fn a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict() {
+    let repo = conflicting_repo();
+    let (root, leftover) = fabricated_leftover(&repo, Shape::Marker(marker_for(dead_pid())));
+    repo.git(&[
+        "worktree",
+        "lock",
+        leftover.to_str().expect("the path is UTF-8"),
+    ]);
+
+    let scratch = Repo::open(repo.path())
+        .expect("open the fixture")
+        .scratch("left")
+        .expect("a failed removal must not fail the scratch");
+    let conflicts = scratch
+        .replay_rebase("right")
+        .expect("a failed removal must not fail the replay");
+    assert!(
+        !conflicts.is_clean(),
+        "the replay must give its verdict, a conflict: {conflicts:?}"
+    );
+    assert_leftovers_stay(&repo, &[("a locked leftover", root, leftover)]);
+    drop(scratch);
+}
