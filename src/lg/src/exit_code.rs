@@ -35,6 +35,15 @@ const MEANINGS: [(u8, &str); 4] = [
     ),
 ];
 
+/// Gives the exit code of a request. `load` is the count that runs now, and
+/// `cores` is the count of the request. The code is [`LOAD_IS_HIGHER`] when
+/// the load is above the count of the request, and [`SUCCESS`] when it is not.
+#[must_use]
+pub fn for_request(load: u32, cores: u32) -> u8 {
+    let _ = (load, cores);
+    ERROR
+}
+
 /// Gives the section of `--help` that lists the exit codes: a heading, then
 /// one line for each code with its number and its meaning.
 #[must_use]
@@ -49,7 +58,18 @@ pub fn help_section() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::help_section;
+    use super::{for_request, help_section, LOAD_IS_HIGHER, SUCCESS};
+
+    #[test]
+    fn a_request_succeeds_when_the_load_is_not_above_its_count() {
+        assert_eq!(for_request(2, 2), SUCCESS);
+        assert_eq!(for_request(1, 2), SUCCESS);
+    }
+
+    #[test]
+    fn a_request_gives_load_is_higher_when_the_load_is_above_its_count() {
+        assert_eq!(for_request(2, 1), LOAD_IS_HIGHER);
+    }
 
     #[test]
     fn the_help_section_lists_each_code_with_its_meaning() {

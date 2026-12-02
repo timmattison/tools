@@ -746,4 +746,36 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left.first().unwrap().uid, BOB);
     }
+
+    #[test]
+    fn each_set_error_has_a_short_message() {
+        assert_eq!(
+            SetError::NeedsCores {
+                name: name("bench")
+            }
+            .to_string(),
+            "the request bench is new, so it must give -c"
+        );
+        assert_eq!(
+            SetError::AboveCap {
+                cores: 200,
+                cap: 112
+            }
+            .to_string(),
+            "-c 200 is above the cap of 112 busy threads"
+        );
+        assert_eq!(
+            SetError::NotRunning { pid: pid(1234) }.to_string(),
+            "process 1234 does not run"
+        );
+        assert_eq!(
+            SetError::Probe {
+                pid: pid(1234),
+                message: "no access".to_owned()
+            }
+            .to_string(),
+            "cannot read the start time of process 1234: no access"
+        );
+        assert_eq!(SetError::TooLong.to_string(), "the timeout is too long");
+    }
 }
