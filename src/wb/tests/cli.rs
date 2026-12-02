@@ -2,7 +2,8 @@
 //! the first scan: the help, the version, and each usage error.
 //!
 //! These tests run on each platform. The tests that scan the processes of
-//! this Mac are in `tests/dry-run.rs`.
+//! this Mac are in `tests/dry-run.rs` (the dry run) and `tests/limit.rs`
+//! (the limit).
 
 use std::process::Output;
 
