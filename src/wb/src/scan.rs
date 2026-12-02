@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::limit::Cores;
 use crate::meter::{Meter, ProcessKey, Sample, StartTime};
-use crate::name::{CommMatch, ProcessName};
+use crate::name::{long_name_from_path, CommMatch, ProcessName};
 use crate::report::{Report, Skipped};
 use crate::rules::{Guard, Me, Skip};
 use crate::snapshot::Snapshot;
@@ -42,10 +42,10 @@ pub trait Kernel {
     /// process exited. The kernel refuses a process of another user.
     fn task(&mut self, pid: u32) -> Option<Task>;
 
-    /// Reads the long name of the process `pid` from the path of its
-    /// executable file. The kernel gives the path also for a process of
-    /// another user. Gives `None` when the read fails.
-    fn path_name(&mut self, pid: u32) -> Option<Vec<u8>>;
+    /// Reads the path of the executable file of the process `pid`. The
+    /// kernel gives the path also for a process of another user. Gives `None`
+    /// when the read fails.
+    fn path(&mut self, pid: u32) -> Option<Vec<u8>>;
 }
 
 /// The state of the dry run between two reports.
@@ -80,15 +80,67 @@ impl Scanner {
     ///
     /// Returns the error of [`Kernel::snapshot`].
     pub fn scan(&mut self, kernel: &mut impl Kernel) -> io::Result<()> {
-        let _ = kernel;
-        todo!()
+        let snapshot = kernel.snapshot()?;
+        let guard = Guard::new(&snapshot, self.me);
+        let mut samples = Vec::new();
+        for row in snapshot.rows() {
+            let verdict = self.name.compare_comm(&row.comm);
+            if verdict == CommMatch::No {
+                continue;
+            }
+            let skip = guard.skip(row);
+            // The kernel refuses the task of a process of another user.
+            let task = match skip {
+                Some(Skip::AnotherUser | Skip::System) => None,
+                _ => kernel.task(row.pid),
+            };
+            if verdict == CommMatch::NeedsLongName {
+                let long_name = match &task {
+                    Some(task) => Some(task.long_name.clone()),
+                    None => kernel
+                        .path(row.pid)
+                        .map(|path| long_name_from_path(&path).to_vec()),
+                };
+                if !long_name.is_some_and(|long_name| self.name.is_long_name(&long_name)) {
+                    continue;
+                }
+            }
+            if let Some(task) = task {
+                samples.push(Sample {
+                    key: ProcessKey {
+                        pid: row.pid,
+                        started: task.started,
+                    },
+                    cpu: task.cpu,
+                    limited: skip.is_none(),
+                });
+            }
+            if let Some(reason) = skip {
+                self.skipped.insert(
+                    row.pid,
+                    Skipped {
+                        pid: row.pid,
+                        name: self.name.to_string(),
+                        reason,
+                    },
+                );
+            }
+        }
+        self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
+        Ok(())
     }
 
     /// Gives the report of the window since the last report, and starts a new
     /// window. `elapsed` is the wall time of the window.
     pub fn report(&mut self, limit: Cores, elapsed: Duration) -> Report {
-        let _ = (limit, elapsed);
-        todo!()
+        let window = self.meter.take_window();
+        Report {
+            name: self.name.to_string(),
+            processes: window.processes,
+            cores: window.cores(elapsed),
+            limit,
+            skipped: std::mem::take(&mut self.skipped).into_values().collect(),
+        }
     }
 }
 
@@ -143,7 +195,7 @@ mod tests {
             self.tasks.get(&pid).cloned()
         }
 
-        fn path_name(&mut self, pid: u32) -> Option<Vec<u8>> {
+        fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.paths.get(&pid).cloned()
         }
     }

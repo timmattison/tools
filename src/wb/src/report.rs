@@ -43,8 +43,28 @@ pub struct Report {
 /// Gives the report as lines, with no line break after the last line.
 impl fmt::Display for Report {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = (formatter, PERCENT_OF_ONE_CORE);
-        todo!()
+        let noun = if self.processes == 1 {
+            "process"
+        } else {
+            "processes"
+        };
+        write!(
+            formatter,
+            "{}: {} {noun}, {:.2} cores ({:.0}%), limit {}",
+            self.name,
+            self.processes,
+            self.cores,
+            self.cores * PERCENT_OF_ONE_CORE,
+            self.limit
+        )?;
+        for skipped in &self.skipped {
+            write!(
+                formatter,
+                "\n  skipped pid {} ({}): {}",
+                skipped.pid, skipped.name, skipped.reason
+            )?;
+        }
+        Ok(())
     }
 }
 
