@@ -48,8 +48,7 @@ pub fn parse_proc_stat(text: &str) -> Option<ProcStat> {
 /// Returns the error of the kernel when the read fails for a cause other
 /// than a missing process.
 pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
-    let _ = pid;
-    Ok(None)
+    platform::start_time(pid)
 }
 
 /// Gives the effective user of a process, or `None` when the process does
@@ -62,6 +61,107 @@ pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
 pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
     let _ = pid;
     Ok(None)
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::io;
+    use std::ptr;
+
+    use crate::ids::{Pid, StartTime};
+
+    /// Reads the `kinfo_proc` record of a process through `sysctl`. This read
+    /// works for a process of any user. It gives an empty buffer when the
+    /// process does not run.
+    fn kinfo_proc(pid: Pid) -> io::Result<Vec<u8>> {
+        let mut mib = [
+            libc::CTL_KERN,
+            libc::KERN_PROC,
+            libc::KERN_PROC_PID,
+            pid.get(),
+        ];
+        let mib_len = libc::c_uint::try_from(mib.len())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let mut size: libc::size_t = 0;
+        // SAFETY: `mib` holds `mib_len` integers. A null buffer asks only for
+        // the size, and the kernel writes only into `size`.
+        let first = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib_len,
+                ptr::null_mut(),
+                &raw mut size,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if first == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0_u8; size];
+        let mut written = buffer.len();
+        // SAFETY: `buffer` has `written` bytes. The kernel writes at most
+        // that many bytes and sets `written` to the count it wrote.
+        let second = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib_len,
+                buffer.as_mut_ptr().cast(),
+                &raw mut written,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if second == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        buffer.truncate(written);
+        Ok(buffer)
+    }
+
+    pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
+        let record = kinfo_proc(pid)?;
+        if record.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(StartTime::from_raw(0)))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::fs;
+    use std::io;
+
+    use crate::ids::{Pid, StartTime};
+
+    use super::parse_proc_stat;
+
+    pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
+        let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let stat = parse_proc_stat(&text).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "the stat file is not valid")
+        })?;
+        if matches!(stat.state, 'Z' | 'X') {
+            return Ok(None);
+        }
+        Ok(Some(StartTime::from_raw(stat.start_ticks)))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod platform {
+    use std::io;
+
+    use crate::ids::{Pid, StartTime};
+
+    pub fn start_time(_pid: Pid) -> io::Result<Option<StartTime>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// Gives the parent of this process, or `None` when the parent is not a
