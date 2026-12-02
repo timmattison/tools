@@ -20,15 +20,19 @@ pub const LIFE_LIMIT_ENV: &str = "LG_LIFE_LIMIT";
 /// which means no limit.
 #[must_use]
 pub fn life_limit_from(value: Option<&str>) -> Option<NonZeroU32> {
-    let _ = value;
-    None
+    value?.trim().parse::<u32>().ok().and_then(NonZeroU32::new)
 }
 
 /// Asks the system to send `SIGALRM` to this process after `limit` seconds.
 /// The default action of `SIGALRM` ends the process. With `None`, it does
 /// nothing.
 fn arm_life_limit(limit: Option<NonZeroU32>) {
-    let _ = limit;
+    if let Some(seconds) = limit {
+        // SAFETY: `alarm` takes a number and has no other precondition.
+        unsafe {
+            libc::alarm(seconds.get());
+        }
+    }
 }
 
 /// Runs the daemon in the directory `dir` and gives its exit code.
@@ -54,7 +58,14 @@ mod tests {
 
     #[test]
     fn the_life_limit_is_none_for_a_value_that_gives_no_limit() {
-        for value in [None, Some(""), Some("0"), Some("x"), Some("-3"), Some("1.5")] {
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("x"),
+            Some("-3"),
+            Some("1.5"),
+        ] {
             assert_eq!(life_limit_from(value), None, "{value:?}");
         }
     }
