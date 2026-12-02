@@ -174,28 +174,44 @@ impl Registry {
                 });
             }
         }
-        let cores = request.cores.ok_or_else(|| SetError::NeedsCores {
-            name: request.name.clone(),
-        })?;
+        let existing = self
+            .requests
+            .iter()
+            .position(|stored| stored.uid == uid && stored.name == request.name);
+        let stored = existing.and_then(|index| self.requests.get(index));
+        let cores = request
+            .cores
+            .or_else(|| stored.map(|stored| stored.cores))
+            .ok_or_else(|| SetError::NeedsCores {
+                name: request.name.clone(),
+            })?;
         let watch = match request.pid {
             Some(pid) => Some(watch_of(pid, probe)?),
-            None => None,
+            None => stored.and_then(|stored| stored.watch),
         };
-        let timeout = request.timeout.unwrap_or(DEFAULT_TIMEOUT);
+        let timeout = request
+            .timeout
+            .or_else(|| stored.map(|stored| stored.timeout))
+            .unwrap_or(DEFAULT_TIMEOUT);
         let deadline = clock.now.checked_add(timeout).ok_or(SetError::TooLong)?;
-        self.requests.push(Request {
+        let started_at = stored.map_or(clock.wall, |stored| stored.started_at);
+        let next = Request {
             uid,
             name: request.name,
             cores,
             watch,
             timeout,
-            started_at: clock.wall,
+            started_at,
             deadline,
-        });
+        };
+        match existing.and_then(|index| self.requests.get_mut(index)) {
+            Some(slot) => *slot = next,
+            None => self.requests.push(next),
+        }
         Ok(SetOutcome {
             cores,
             max: self.max(),
-            created: true,
+            created: existing.is_none(),
         })
     }
 
