@@ -73,8 +73,21 @@ pub enum Skip {
 /// Gives the reason as a person reads it in the report.
 impl fmt::Display for Skip {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = formatter;
-        todo!()
+        match self {
+            Self::System => formatter.write_str("wb never touches pid 0 or pid 1"),
+            Self::Wb => formatter.write_str("this is wb itself"),
+            Self::AncestorOfWb => formatter
+                .write_str("an ancestor of wb, and a stop of it can freeze the terminal of wb"),
+            Self::AnotherUser => formatter.write_str("a process of another user"),
+            Self::Stopped => {
+                formatter.write_str("stopped when wb found it, and wb did not stop it")
+            }
+            Self::ParentUnreadable => formatter.write_str("wb cannot read its parent"),
+            Self::ShellJob { shell, shell_pid } => write!(
+                formatter,
+                "a job of the interactive shell {shell} (pid {shell_pid})"
+            ),
+        }
     }
 }
 
@@ -96,23 +109,56 @@ impl<'scan> Guard<'scan> {
     /// gives, up through the parent of each row.
     #[must_use]
     pub fn new(snapshot: &'scan Snapshot, me: Me) -> Self {
-        let _ = (snapshot, me);
-        todo!()
+        let mut ancestors = HashSet::new();
+        let mut next = Some(me.ppid);
+        // Each process ID enters the set once, thus the walk ends also when
+        // the parents make a loop, as pid 0 does with itself.
+        while let Some(pid) = next {
+            if pid == me.pid || !ancestors.insert(pid) {
+                break;
+            }
+            next = snapshot.get(pid).map(|row| row.ppid);
+        }
+        Self {
+            snapshot,
+            me,
+            ancestors,
+        }
     }
 
     /// Gives the reason why `wb` must not touch `row`, or `None` when `wb`
     /// can limit it.
     #[must_use]
     pub fn skip(&self, row: &ProcessRow) -> Option<Skip> {
-        let _ = (
-            row,
-            self.snapshot,
-            self.me,
-            &self.ancestors,
-            SHELLS,
-            SYSTEM_PIDS,
-        );
-        todo!()
+        if SYSTEM_PIDS.contains(&row.pid) {
+            return Some(Skip::System);
+        }
+        if row.pid == self.me.pid {
+            return Some(Skip::Wb);
+        }
+        if self.ancestors.contains(&row.pid) {
+            return Some(Skip::AncestorOfWb);
+        }
+        let uids = row.uids;
+        if [uids.effective, uids.real, uids.saved]
+            .iter()
+            .any(|&uid| uid != self.me.uid)
+        {
+            return Some(Skip::AnotherUser);
+        }
+        if row.stopped {
+            return Some(Skip::Stopped);
+        }
+        let Some(parent) = self.snapshot.get(row.ppid) else {
+            return Some(Skip::ParentUnreadable);
+        };
+        if SHELLS.contains(&parent.comm.as_slice()) && row.pgid != parent.pgid {
+            return Some(Skip::ShellJob {
+                shell: String::from_utf8_lossy(&parent.comm).into_owned(),
+                shell_pid: parent.pid,
+            });
+        }
+        None
     }
 }
 
