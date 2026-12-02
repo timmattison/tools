@@ -70,6 +70,34 @@ mod platform {
 
     use crate::ids::{Pid, StartTime};
 
+    /// The offset of the start time in `kinfo_proc`. It is the `struct timeval`
+    /// `kp_proc.p_un.__p_starttime`, the first field of `struct extern_proc`
+    /// in `<sys/proc.h>`. `kinfo_proc` is in `<sys/sysctl.h>`.
+    const START_TIME_OFFSET: usize = 0;
+
+    /// The offset of `p_stat` (a `c_char`) in `kinfo_proc`. In `struct
+    /// extern_proc` of `<sys/proc.h>`, `p_un` takes 16 bytes, `p_vmspace` 8,
+    /// `p_sigacts` 8, and `p_flag` 4, so `p_stat` is at 36.
+    const STATE_OFFSET: usize = 36;
+
+    /// The value of `p_stat` for a zombie: `SZOMB` in `<sys/proc.h>`.
+    const SZOMB: u8 = 5;
+
+    /// The count of microseconds in one second.
+    const MICROS_PER_SECOND: u64 = 1_000_000;
+
+    /// Reads a value of type `T` at `offset` of `buffer`. It gives `None`
+    /// when the buffer is too short. `T` is a plain C struct, so each bit
+    /// pattern is valid.
+    fn read_at<T: Copy>(buffer: &[u8], offset: usize) -> Option<T> {
+        let end = offset.checked_add(std::mem::size_of::<T>())?;
+        let bytes = buffer.get(offset..end)?;
+        // SAFETY: `bytes` holds `size_of::<T>()` bytes, so the read stays in
+        // the buffer. `read_unaligned` needs no alignment. `T` is a plain C
+        // struct of integers, and each bit pattern is a valid value.
+        Some(unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<T>()) })
+    }
+
     /// Reads the `kinfo_proc` record of a process through `sysctl`. This read
     /// works for a process of any user. It gives an empty buffer when the
     /// process does not run.
@@ -124,7 +152,16 @@ mod platform {
         if record.is_empty() {
             return Ok(None);
         }
-        Ok(Some(StartTime::from_raw(0)))
+        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+        let stamp = read_at::<libc::timeval>(&record, START_TIME_OFFSET)
+            .ok_or_else(|| bad("the process record is too short for a start time"))?;
+        let seconds = u64::try_from(stamp.tv_sec).map_err(|_| bad("the start time is negative"))?;
+        let micros = u64::try_from(stamp.tv_usec).map_err(|_| bad("the start time is negative"))?;
+        let total = seconds
+            .checked_mul(MICROS_PER_SECOND)
+            .and_then(|value| value.checked_add(micros))
+            .ok_or_else(|| bad("the start time is too large"))?;
+        Ok(Some(StartTime::from_raw(total)))
     }
 }
 
