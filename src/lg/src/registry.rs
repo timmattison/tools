@@ -671,4 +671,73 @@ mod tests {
         assert!(outcome.created);
         assert_eq!(registry.requests().len(), 2);
     }
+
+    /// Runs `expire` at `seconds` after the base, with these running processes.
+    fn expire_with(registry: &mut Registry, seconds: u64, running: &[(i32, u64)]) -> usize {
+        let running = table(running);
+        let mut probe = probe_of(&running);
+        registry.expire(clock(seconds).now, &mut probe)
+    }
+
+    #[test]
+    fn expire_removes_a_request_whose_deadline_is_now_or_past() {
+        let mut registry = Registry::default();
+        set_plain(&mut registry, ALICE, "bench", 1);
+        let end = DEFAULT_TIMEOUT.as_secs();
+        assert_eq!(expire_with(&mut registry, end - 1, &[]), 0);
+        assert_eq!(registry.requests().len(), 1);
+        assert_eq!(expire_with(&mut registry, end, &[]), 1);
+        assert!(registry.is_empty());
+
+        set_plain(&mut registry, ALICE, "late", 1);
+        assert_eq!(expire_with(&mut registry, end + 50, &[]), 1);
+    }
+
+    #[test]
+    fn expire_keeps_a_request_with_no_watch_and_a_deadline_in_the_future() {
+        let mut registry = Registry::default();
+        set_plain(&mut registry, ALICE, "bench", 1);
+        assert_eq!(expire_with(&mut registry, 1, &[(5, 5)]), 0);
+        assert_eq!(registry.requests().len(), 1);
+    }
+
+    #[test]
+    fn expire_keeps_a_request_whose_watched_process_still_runs() {
+        let mut registry = registry_with_watched_request();
+        assert_eq!(expire_with(&mut registry, 1, &[(100, 11)]), 0);
+        assert_eq!(registry.requests().len(), 1);
+    }
+
+    #[test]
+    fn expire_removes_a_request_whose_watched_process_has_gone() {
+        let mut registry = registry_with_watched_request();
+        assert_eq!(expire_with(&mut registry, 1, &[]), 1);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn expire_removes_a_request_whose_pid_belongs_to_a_new_process() {
+        let mut registry = registry_with_watched_request();
+        assert_eq!(expire_with(&mut registry, 1, &[(100, 12)]), 1);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn expire_removes_a_request_when_the_probe_gives_an_error() {
+        let mut registry = registry_with_watched_request();
+        let mut probe =
+            |_: Pid| -> io::Result<Option<StartTime>> { Err(io::Error::other("no access")) };
+        assert_eq!(registry.expire(clock(1).now, &mut probe), 1);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn expire_counts_only_the_requests_that_it_removes() {
+        let mut registry = registry_with_watched_request();
+        set_plain(&mut registry, BOB, "stays", 1);
+        assert_eq!(expire_with(&mut registry, 1, &[]), 1);
+        let left = registry.requests();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left.first().unwrap().uid, BOB);
+    }
 }
