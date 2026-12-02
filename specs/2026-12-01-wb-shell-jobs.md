@@ -81,6 +81,8 @@ and its process group.
   sleeps. It shows `SSTOP` only for a stopped process.
 - A normal user can read `PROC_PIDT_SHORTBSDINFO` for a process of root, for
   example `launchd`.
+- `PROC_PIDT_SHORTBSDINFO` does not set `PROC_FLAG_SLEADER`, also for a
+  session leader. `PROC_PIDTBSDINFO` sets it.
 
 ### Consequence for wb
 
@@ -454,10 +456,9 @@ static int tpgid(pid_t pid) {
 }
 
 static void print_row(const struct proc_bsdshortinfo *p, int depth) {
-    printf("%*s%-6s pid=%-6u ppid=%-6u pgid=%-6u stat=%-6s tpgid=%-6d flags=%s%s rule=%s\n",
+    printf("%*s%-6s pid=%-6u ppid=%-6u pgid=%-6u stat=%-6s tpgid=%-6d flags=%s rule=%s\n",
            depth * 2, "", p->pbsi_comm, p->pbsi_pid, p->pbsi_ppid, p->pbsi_pgid,
            status_name(p->pbsi_status), tpgid((pid_t)p->pbsi_pid),
-           (p->pbsi_flags & PROC_FLAG_SLEADER) ? "SLEADER," : "",
            (p->pbsi_flags & PROC_FLAG_CONTROLT) ? "CONTROLT" : "-", verdict(p));
 }
 
