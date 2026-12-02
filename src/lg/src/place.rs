@@ -240,4 +240,89 @@ mod tests {
         scratch.dir().ensure().unwrap();
         assert_eq!(mode_of(scratch.path()), DIR_MODE);
     }
+
+    /// Runs `ensure` and `check_existing` and gives both errors.
+    fn both_refuse(dir: &LgDir) -> (PlaceError, PlaceError) {
+        (dir.ensure().unwrap_err(), dir.check_existing().unwrap_err())
+    }
+
+    #[test]
+    fn a_directory_with_mode_0700_is_refused_with_its_mode() {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.path()).unwrap();
+        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let (ensure, check) = both_refuse(&scratch.dir());
+        for error in [ensure, check] {
+            assert!(
+                matches!(&error, PlaceError::WrongMode { mode: 0o700, path } if path == scratch.path()),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symlink_to_a_directory_with_mode_1777_is_refused() {
+        let target = Scratch::new();
+        target.dir().ensure().unwrap();
+        let link = Scratch::new();
+        symlink(target.path(), link.path()).unwrap();
+        let (ensure, check) = both_refuse(&link.dir());
+        for error in [ensure, check] {
+            assert!(
+                matches!(error, PlaceError::NotADirectory { .. }),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_regular_file_is_refused() {
+        let scratch = Scratch::new();
+        fs::write(scratch.path(), b"x").unwrap();
+        let (ensure, check) = both_refuse(&scratch.dir());
+        for error in [ensure, check] {
+            assert!(
+                matches!(error, PlaceError::NotADirectory { .. }),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_existing_gives_false_for_a_missing_path_and_makes_nothing() {
+        let scratch = Scratch::new();
+        assert!(!scratch.dir().check_existing().unwrap());
+        assert!(!scratch.path().exists());
+    }
+
+    #[test]
+    fn check_existing_gives_true_for_a_directory_with_mode_1777() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        assert!(scratch.dir().check_existing().unwrap());
+    }
+
+    #[test]
+    fn a_refusal_says_what_it_found_in_plain_words() {
+        let error = PlaceError::WrongMode {
+            path: PathBuf::from("/tmp/x"),
+            mode: 0o700,
+        };
+        assert_eq!(
+            error.to_string(),
+            "lg refuses /tmp/x: it is not a directory with mode 1777 (its mode is 0700)"
+        );
+        let error = PlaceError::NotADirectory {
+            path: PathBuf::from("/tmp/x"),
+        };
+        assert_eq!(
+            error.to_string(),
+            "lg refuses /tmp/x: it is not a directory with mode 1777"
+        );
+        let error = PlaceError::Io {
+            path: PathBuf::from("/tmp/x"),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+        };
+        assert!(error.to_string().starts_with("lg cannot use /tmp/x: "));
+    }
 }
