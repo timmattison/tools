@@ -612,3 +612,38 @@ fn an_update_starts_the_timeout_again() {
     );
     assert_eq!(after["started_at"], before["started_at"]);
 }
+
+#[test]
+fn the_list_with_no_daemon_says_that_no_load_runs() {
+    let fixture = Fixture::new();
+
+    let output = fixture.lg(&[]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "lg: no load runs.\n");
+}
+
+#[test]
+fn the_list_with_a_request_has_a_load_line_and_a_row_of_the_user() {
+    let fixture = Fixture::new();
+    start(&fixture, "a");
+    let daemon = fixture.daemon_pid();
+
+    let output = fixture.lg(&[]);
+
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert_eq!(
+        text.lines().next(),
+        Some(format!("Load: 1 busy thread (daemon PID {daemon})").as_str())
+    );
+    let user = support::tool_stdout("id", &["-un"]);
+    let row = text
+        .lines()
+        .find(|line| line.starts_with(user.trim()) && !line.starts_with("USER"))
+        .unwrap_or_else(|| panic!("no row of the user in {text:?}"));
+    assert!(
+        row.split_whitespace().any(|word| word == "a"),
+        "row: {row:?}"
+    );
+}
