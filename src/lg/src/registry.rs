@@ -113,8 +113,19 @@ pub enum SetError {
 
 impl fmt::Display for SetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        Ok(())
+        match self {
+            Self::NeedsCores { name } => {
+                write!(f, "the request {name} is new, so it must give -c")
+            }
+            Self::AboveCap { cores, cap } => {
+                write!(f, "-c {cores} is above the cap of {cap} busy threads")
+            }
+            Self::NotRunning { pid } => write!(f, "process {pid} does not run"),
+            Self::Probe { pid, message } => {
+                write!(f, "cannot read the start time of process {pid}: {message}")
+            }
+            Self::TooLong => f.write_str("the timeout is too long"),
+        }
     }
 }
 

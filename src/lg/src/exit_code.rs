@@ -40,8 +40,11 @@ const MEANINGS: [(u8, &str); 4] = [
 /// the load is above the count of the request, and [`SUCCESS`] when it is not.
 #[must_use]
 pub fn for_request(load: u32, cores: u32) -> u8 {
-    let _ = (load, cores);
-    ERROR
+    if load > cores {
+        LOAD_IS_HIGHER
+    } else {
+        SUCCESS
+    }
 }
 
 /// Gives the section of `--help` that lists the exit codes: a heading, then
