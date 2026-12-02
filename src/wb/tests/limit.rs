@@ -69,6 +69,13 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTSIDE_STOP: Duration = Duration::from_millis(500);
 const _: () = assert!(OUTSIDE_STOP.as_millis() < STOP_GAP.as_millis());
 
+/// The count of the times that a test stops `wb` from outside. A limit that
+/// does not restart at `SIGCONT` adds the CPU time of each run to one debt.
+/// At 0.01 cores, ten runs of [`OUTSIDE_STOP`] make a debt longer than
+/// [`EVENT_TIMEOUT`] when the busy member gets more than about 7% of a core.
+/// One run makes such a debt only above about 60% of a core.
+const OUTSIDE_STOPS: u32 = 10;
+
 /// A limit so small that a group that ran for one scan stays stopped for
 /// many seconds: 0.01% is 0.0001 cores, thus 1 ms of CPU time is a stop of
 /// 10 s.
@@ -552,21 +559,24 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
 
-    wb.signal(libc::SIGSTOP);
-    wb.wait_for(Event::Stopped);
-    // The group runs with no limit while wb is stopped.
-    busy.signal(libc::SIGCONT);
-    thread::sleep(OUTSIDE_STOP);
-    let _ = busy.pending_events();
+    for _ in 0..OUTSIDE_STOPS {
+        wb.signal(libc::SIGSTOP);
+        wb.wait_for(Event::Stopped);
+        // The group runs with no limit while wb is stopped.
+        busy.signal(libc::SIGCONT);
+        thread::sleep(OUTSIDE_STOP);
+        let _ = busy.pending_events();
 
-    wb.signal(libc::SIGCONT);
-    wb.wait_for(Event::Continued);
-    busy.wait_for(Event::Stopped);
+        wb.signal(libc::SIGCONT);
+        wb.wait_for(Event::Continued);
+        // Only a tick of wb after the SIGCONT stops the member again.
+        busy.wait_for(Event::Stopped);
+    }
     // At 0.01 cores, a stop that holds the use of one scan period lasts about
-    // 1 s, thus a second stop comes soon. A debt of the run while wb was
-    // stopped holds the member stopped for about 50 s, past EVENT_TIMEOUT. The run between two stops
-    // is one scan period, too short for `waitpid` to report each `Continued`,
-    // thus the test waits for the second stop.
+    // 1 s, thus a second stop comes soon. A debt of the runs while wb was
+    // stopped holds the member stopped past EVENT_TIMEOUT. The run between
+    // two stops is one scan period, too short for `waitpid` to report each
+    // `Continued`, thus the test waits for the second stop.
     busy.wait_for(Event::Stopped);
 
     wb.signal(libc::SIGTERM);
