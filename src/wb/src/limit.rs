@@ -37,8 +37,13 @@ impl Cores {
     /// Returns [`LimitError::NotFinite`] for NaN and for an infinite value, and
     /// [`LimitError::NotAboveZero`] for zero and for a negative value.
     pub fn new(cores: f64) -> Result<Self, LimitError> {
-        let _ = cores;
-        todo!()
+        if !cores.is_finite() {
+            return Err(LimitError::NotFinite);
+        }
+        if cores <= 0.0 {
+            return Err(LimitError::NotAboveZero);
+        }
+        Ok(Self(cores))
     }
 
     /// Makes a limit of `percent` percent, as `top` counts it.
@@ -48,8 +53,10 @@ impl Cores {
     /// Returns the errors of [`Cores::new`]. A percent so small that the count
     /// of cores is zero is [`LimitError::NotAboveZero`].
     pub fn from_percent(percent: f64) -> Result<Self, LimitError> {
-        let _ = percent;
-        todo!()
+        if !percent.is_finite() {
+            return Err(LimitError::NotFinite);
+        }
+        Self::new(percent / PERCENT_OF_ONE_CORE)
     }
 
     /// Gives the limit as a count of cores.
@@ -79,8 +86,7 @@ impl fmt::Display for Cores {
 /// Returns [`LimitError::NotANumber`] when `text` is not a number, and the
 /// errors of [`Cores::new`] for a number that is not a limit.
 pub fn parse_cores(text: &str) -> Result<Cores, LimitError> {
-    let _ = text;
-    todo!()
+    Cores::new(parse_number(text)?)
 }
 
 /// Reads the value of `-p`: a percent, as `top` counts it.
@@ -90,8 +96,14 @@ pub fn parse_cores(text: &str) -> Result<Cores, LimitError> {
 /// Returns [`LimitError::NotANumber`] when `text` is not a number, and the
 /// errors of [`Cores::from_percent`] for a number that is not a limit.
 pub fn parse_percent(text: &str) -> Result<Cores, LimitError> {
-    let _ = text;
-    todo!()
+    Cores::from_percent(parse_number(text)?)
+}
+
+/// Reads `text` as a number. NaN and infinity are numbers here, and the
+/// constructors of [`Cores`] refuse them.
+fn parse_number(text: &str) -> Result<f64, LimitError> {
+    text.parse()
+        .map_err(|_| LimitError::NotANumber(text.to_owned()))
 }
 
 #[cfg(test)]

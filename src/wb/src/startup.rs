@@ -29,8 +29,7 @@ const ROOT_UID: u32 = 0;
 /// file each make one of them root.
 #[must_use]
 pub fn refuses_root(real_uid: u32, effective_uid: u32) -> bool {
-    let _ = (real_uid, effective_uid, ROOT_UID);
-    todo!()
+    real_uid == ROOT_UID || effective_uid == ROOT_UID
 }
 
 /// Gives the warning for a limit that has no effect, or `None`.
@@ -39,8 +38,13 @@ pub fn refuses_root(real_uid: u32, effective_uid: u32) -> bool {
 /// processes cannot use more than all of the cores.
 #[must_use]
 pub fn limit_warning(limit: Cores, cores_of_this_mac: usize) -> Option<String> {
-    let _ = (limit, cores_of_this_mac);
-    todo!()
+    let cores = f64::from(u32::try_from(cores_of_this_mac).unwrap_or(u32::MAX));
+    (limit.get() >= cores).then(|| {
+        format!(
+            "wb: warning: the limit of {limit} is at or above the {cores_of_this_mac} cores of \
+             this Mac, thus it has no effect."
+        )
+    })
 }
 
 #[cfg(test)]
@@ -55,7 +59,10 @@ mod tests {
     fn root_is_refused_by_its_real_or_its_effective_user_id() {
         assert!(refuses_root(0, 0));
         assert!(refuses_root(USER, 0), "a set-user-ID root file");
-        assert!(refuses_root(0, USER), "root that changed its effective user");
+        assert!(
+            refuses_root(0, USER),
+            "root that changed its effective user"
+        );
     }
 
     #[test]

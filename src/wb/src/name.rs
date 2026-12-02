@@ -40,8 +40,13 @@ impl ProcessName {
     /// Returns [`NameError::Empty`] for no bytes, and [`NameError::TooLong`]
     /// for more than [`NAME_MAX_BYTES`] bytes.
     pub fn new(bytes: &[u8]) -> Result<Self, NameError> {
-        let _ = bytes;
-        todo!()
+        if bytes.is_empty() {
+            return Err(NameError::Empty);
+        }
+        if bytes.len() > NAME_MAX_BYTES {
+            return Err(NameError::TooLong(bytes.len()));
+        }
+        Ok(Self(bytes.to_vec()))
     }
 
     /// Gives the bytes of the name.
