@@ -11,7 +11,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::ids::{Cores, Pid, RequestName, StartTime, Uid};
+use crate::ids::{Cores, Pid, RequestName, StartTime, Uid, DEFAULT_TIMEOUT};
 
 /// Reads the start time of a process. It gives `Ok(None)` when the process
 /// does not run.
@@ -131,6 +131,18 @@ pub struct SetOutcome {
     pub created: bool,
 }
 
+/// Reads the start time of `pid` and makes a watch from it.
+fn watch_of(pid: Pid, probe: &mut Probe<'_>) -> Result<Watch, SetError> {
+    match probe(pid) {
+        Ok(Some(started)) => Ok(Watch { pid, started }),
+        Ok(None) => Err(SetError::NotRunning { pid }),
+        Err(error) => Err(SetError::Probe {
+            pid,
+            message: error.to_string(),
+        }),
+    }
+}
+
 /// All requests of the machine, in the order of their first call.
 #[derive(Debug, Default)]
 pub struct Registry {
@@ -154,8 +166,30 @@ impl Registry {
         cap: u32,
         probe: &mut Probe<'_>,
     ) -> Result<SetOutcome, SetError> {
-        let _ = (uid, request, clock, cap, probe);
-        Err(SetError::TooLong)
+        let cores = request.cores.ok_or_else(|| SetError::NeedsCores {
+            name: request.name.clone(),
+        })?;
+        let watch = match request.pid {
+            Some(pid) => Some(watch_of(pid, probe)?),
+            None => None,
+        };
+        let timeout = request.timeout.unwrap_or(DEFAULT_TIMEOUT);
+        let deadline = clock.now.checked_add(timeout).ok_or(SetError::TooLong)?;
+        self.requests.push(Request {
+            uid,
+            name: request.name,
+            cores,
+            watch,
+            timeout,
+            started_at: clock.wall,
+            deadline,
+        });
+        let _ = cap;
+        Ok(SetOutcome {
+            cores,
+            max: self.max(),
+            created: true,
+        })
     }
 
     /// Removes the request of this user with this name. It gives `true` when
@@ -180,13 +214,17 @@ impl Registry {
     /// Gives the max of the counts of all requests, or 0 when there is none.
     #[must_use]
     pub fn max(&self) -> u32 {
-        0
+        self.requests
+            .iter()
+            .map(|request| request.cores.get())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Tells if the registry holds no request.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        true
+        self.requests.is_empty()
     }
 
     /// Gives all requests, in the order of their first call.
