@@ -18,7 +18,9 @@
 
 use std::ffi::OsStr;
 use std::fmt;
+use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
@@ -81,6 +83,19 @@ impl LgDir {
     /// Returns [`PlaceError`] when the path is not a real directory with mode
     /// 1777, and when the file system refuses a call.
     pub fn ensure(&self) -> Result<(), PlaceError> {
+        let io_error = |source| PlaceError::Io {
+            path: self.0.clone(),
+            source,
+        };
+        match fs::create_dir(&self.0) {
+            Ok(()) => {
+                // The umask removes bits from the mode of `mkdir`.
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(DIR_MODE))
+                    .map_err(io_error)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_error(error)),
+        }
         Ok(())
     }
 
@@ -168,8 +183,7 @@ mod tests {
         assert_eq!(LgDir::from_value(None).path(), Path::new(DEFAULT_DIR));
     }
 
-    use std::fs;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
