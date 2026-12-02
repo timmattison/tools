@@ -153,6 +153,11 @@ mod platform {
             return Ok(None);
         }
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+        let state = read_at::<u8>(&record, STATE_OFFSET)
+            .ok_or_else(|| bad("the process record is too short for a state"))?;
+        if state == SZOMB {
+            return Ok(None);
+        }
         let stamp = read_at::<libc::timeval>(&record, START_TIME_OFFSET)
             .ok_or_else(|| bad("the process record is too short for a start time"))?;
         let seconds = u64::try_from(stamp.tv_sec).map_err(|_| bad("the start time is negative"))?;
