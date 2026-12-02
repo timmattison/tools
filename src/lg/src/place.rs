@@ -16,6 +16,7 @@
 //!   second time, and the daemon never calls [`holder`].
 //! - A process never conflicts with its own lock.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -64,9 +65,11 @@ impl LgDir {
     /// Gives the directory for the value of [`DIR_ENV`]. An absent or empty
     /// value gives [`DEFAULT_DIR`].
     #[must_use]
-    pub fn from_value(value: Option<&str>) -> Self {
-        let _ = value;
-        Self::new(PathBuf::new())
+    pub fn from_value(value: Option<&OsStr>) -> Self {
+        match value {
+            Some(text) if !text.is_empty() => Self::new(PathBuf::from(text)),
+            _ => Self::new(PathBuf::from(DEFAULT_DIR)),
+        }
     }
 
     /// Gives the path of the directory.
@@ -99,14 +102,13 @@ impl LgDir {
     /// Gives the path of the lock file.
     #[must_use]
     pub fn lock_path(&self) -> PathBuf {
-        self.0.clone()
+        self.0.join(LOCK_FILE_NAME)
     }
 
     /// Gives the path of the socket of the daemon of `uid`.
     #[must_use]
     pub fn socket_path(&self, uid: Uid) -> PathBuf {
-        let _ = uid;
-        self.0.clone()
+        self.0.join(format!("daemon-{uid}.sock"))
     }
 }
 
@@ -160,10 +162,13 @@ mod tests {
     #[test]
     fn the_variable_picks_the_directory_and_an_empty_value_gives_the_default() {
         assert_eq!(
-            LgDir::from_value(Some("/tmp/y")).path(),
+            LgDir::from_value(Some(OsStr::new("/tmp/y"))).path(),
             Path::new("/tmp/y")
         );
-        assert_eq!(LgDir::from_value(Some("")).path(), Path::new(DEFAULT_DIR));
+        assert_eq!(
+            LgDir::from_value(Some(OsStr::new(""))).path(),
+            Path::new(DEFAULT_DIR)
+        );
         assert_eq!(LgDir::from_value(None).path(), Path::new(DEFAULT_DIR));
     }
 }
