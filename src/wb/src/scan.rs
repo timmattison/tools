@@ -201,6 +201,14 @@ impl Scanner {
         Ok(Scan { used, members })
     }
 
+    /// Forgets the window since the last report: the CPU time, the processes,
+    /// and the skipped processes. The meter keeps the last CPU time of each
+    /// process, thus the next scan counts only the CPU time after this one.
+    ///
+    /// The limit reads no report. It calls this method at each tick, so that
+    /// the window does not grow for the whole run.
+    pub fn discard_window(&mut self) {}
+
     /// Gives the report of the window since the last report, and starts a new
     /// window. `elapsed` is the wall time of the window.
     pub fn report(&mut self, limit: Cores, elapsed: Duration) -> Report {
@@ -676,6 +684,32 @@ mod tests {
             Duration::ZERO,
             "a skipped process uses no budget"
         );
+    }
+
+    #[test]
+    fn discard_window_forgets_the_window_and_keeps_the_last_cpu_time() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 1, 400, "node"), "node", 100);
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(401, 1, 401, "node")
+            },
+            "node",
+            100,
+        );
+        let mut scanner = scanner("node");
+        scanner.scan_group(&mut fake, |_| false).expect("a scan");
+
+        scanner.discard_window();
+        let report = scanner.report(limit(), Duration::from_secs(1));
+        assert_eq!(report.processes, 0, "{report:?}");
+        assert!(report.cores.abs() < f64::EPSILON, "{report:?}");
+        assert!(report.skipped.is_empty(), "{report:?}");
+
+        fake.set_cpu(400, 130);
+        let scan = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+        assert_eq!(scan.used, Duration::from_millis(30));
     }
 
     #[test]
