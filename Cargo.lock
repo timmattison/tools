@@ -6847,6 +6847,8 @@ dependencies = [
  "childenv",
  "clap",
  "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

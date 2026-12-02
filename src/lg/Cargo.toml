@@ -9,6 +9,8 @@ description = "Runs the max of all CPU load requests on the machine, not their s
 buildinfo.workspace = true
 clap.workspace = true
 libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true

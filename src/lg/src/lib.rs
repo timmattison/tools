@@ -15,4 +15,5 @@ pub mod exit_code;
 pub mod ids;
 pub mod place;
 pub mod process;
+pub mod protocol;
 pub mod registry;
