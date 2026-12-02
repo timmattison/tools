@@ -18,11 +18,13 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::ptr;
 
 use crate::ids::{Pid, Uid};
 
@@ -201,6 +203,48 @@ impl std::error::Error for PlaceError {
     }
 }
 
+/// The `l_whence` of a lock record that starts at the start of the file. This
+/// is `SEEK_SET`, which `libc` gives as a wider integer than the field.
+const FROM_THE_START: libc::c_short = 0;
+
+/// How many times [`claim`] tries again when the holder ends between the
+/// refusal of the lock and the look at the holder.
+const CLAIM_ATTEMPTS: u32 = 10;
+
+/// Gives a lock record of `kind` that covers the whole file.
+fn whole_file(kind: libc::c_short) -> libc::flock {
+    libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: kind,
+        l_whence: FROM_THE_START,
+    }
+}
+
+/// Gives the PID of the process that holds the lock of `file`, or `None` when
+/// no other process holds it.
+fn holder_of(file: &File) -> io::Result<Option<Pid>> {
+    let mut record = whole_file(libc::F_WRLCK);
+    // SAFETY: The descriptor is open for the life of `file`. `F_GETLK` takes a
+    // pointer to one `flock` record, and the kernel writes only into that
+    // record.
+    let result =
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, ptr::from_mut(&mut record)) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if record.l_type == libc::F_UNLCK {
+        return Ok(None);
+    }
+    Pid::new(record.l_pid).map(Some).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the kernel gave the PID {} as the holder", record.l_pid),
+        )
+    })
+}
+
 /// The lock that the daemon holds while it runs. A drop closes the file, and
 /// the kernel then releases the lock.
 #[derive(Debug)]
@@ -239,8 +283,11 @@ impl std::error::Error for ClaimError {}
 /// Returns the error of the file system or of the kernel when the lock file
 /// cannot be opened or its lock cannot be read.
 pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
-    let _ = lock;
-    Ok(Pid::new(1))
+    match OpenOptions::new().read(true).open(lock) {
+        Ok(file) => holder_of(&file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Takes the lock for this process, and makes the lock file first when it is
@@ -253,8 +300,45 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
 /// cannot be opened, and when the kernel refuses the call for a different
 /// cause.
 pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
-    let _ = lock;
-    Err(ClaimError::Io(io::ErrorKind::Unsupported.into()))
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(SHARED_FILE_MODE)
+        .open(lock)
+        .map_err(ClaimError::Io)?;
+    // The umask removes bits from the mode of the new file. Only the owner
+    // can change the mode, so a file of another user stays as it is.
+    let metadata = file.metadata().map_err(ClaimError::Io)?;
+    if metadata.uid() == crate::process::current_uid().get()
+        && metadata.permissions().mode() & MODE_BITS != SHARED_FILE_MODE
+    {
+        file.set_permissions(fs::Permissions::from_mode(SHARED_FILE_MODE))
+            .map_err(ClaimError::Io)?;
+    }
+    for _ in 0..CLAIM_ATTEMPTS {
+        let record = whole_file(libc::F_WRLCK);
+        // SAFETY: The descriptor is open for the life of `file`. `F_SETLK`
+        // takes a pointer to one `flock` record and only reads it.
+        let result =
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, ptr::from_ref(&record)) };
+        if result != -1 {
+            return Ok(Claim { _file: file });
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
+            return Err(ClaimError::Io(error));
+        }
+        if let Some(pid) = holder_of(&file).map_err(ClaimError::Io)? {
+            return Err(ClaimError::Held(pid));
+        }
+        // The holder ended between the refusal and the look. Try again.
+    }
+    Err(ClaimError::Io(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "the lock changed hands at each try",
+    )))
 }
 
 /// Gives the user at the other end of a connected Unix socket.
@@ -263,8 +347,57 @@ pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
 ///
 /// Returns the error of the kernel when it cannot give the peer.
 pub fn peer_uid(stream: &UnixStream) -> io::Result<Uid> {
-    let _ = stream;
-    Ok(Uid::new(0))
+    peer_uid_of(stream.as_raw_fd())
+}
+
+/// Reads the user of the peer on macOS with `getpeereid`.
+#[cfg(target_os = "macos")]
+fn peer_uid_of(fd: RawFd) -> io::Result<Uid> {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: `uid` and `gid` are valid for writes, and the call writes one
+    // value into each. The descriptor stays open for the call, because the
+    // caller borrows the stream.
+    let result = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Uid::new(uid))
+}
+
+/// Reads the user of the peer on Linux with `SO_PEERCRED`.
+#[cfg(target_os = "linux")]
+fn peer_uid_of(fd: RawFd) -> io::Result<Uid> {
+    let mut credentials = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: `credentials` has `length` bytes and is valid for writes. The
+    // kernel writes at most `length` bytes and sets `length` to the count it
+    // wrote. The descriptor stays open for the call, because the caller
+    // borrows the stream.
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut credentials).cast(),
+            &raw mut length,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Uid::new(credentials.uid))
+}
+
+/// Another unix platform has no known way to read the peer.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn peer_uid_of(_fd: RawFd) -> io::Result<Uid> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
