@@ -261,7 +261,8 @@ mod tests {
 
     /// Sets a request of `uid` with no watch, at the base clock.
     fn set_plain(registry: &mut Registry, uid: Uid, name_text: &str, count: u32) -> SetOutcome {
-        let mut probe = probe_of(&HashMap::new());
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
         let probe: &mut Probe<'_> = &mut probe;
         registry
             .set(uid, ask(name_text, Some(count)), clock(0), CAP, probe)
@@ -306,7 +307,8 @@ mod tests {
         let mut registry = Registry::default();
         let mut call = ask("bench", Some(1));
         call.timeout = Some(Duration::from_secs(30));
-        let mut probe = probe_of(&HashMap::new());
+        let none = HashMap::new();
+        let mut probe = probe_of(&none);
         registry
             .set(ALICE, call, clock(5), CAP, &mut probe)
             .unwrap();
