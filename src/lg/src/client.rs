@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,13 @@ pub const START_BOUND: Duration = Duration::from_secs(30);
 
 /// The pause between two tries.
 pub const RETRY_PAUSE: Duration = Duration::from_millis(20);
+
+/// The most daemons that one call starts.
+///
+/// A daemon that exits 0 lost the race for the lock to a different daemon, so
+/// a call starts a new one only when the lock then has no holder. This bound
+/// stops a loop of starts when that occurs again and again.
+const MAX_STARTS: u32 = 10;
 
 /// The time that the client waits to read or write on a connected socket.
 const EXCHANGE_BOUND: Duration = Duration::from_secs(10);
@@ -43,6 +50,8 @@ pub enum ClientError {
     Io(io::Error),
     /// The client could not start the daemon.
     Start(io::Error),
+    /// The daemon that the client started ended with a failure.
+    DaemonFailed(ExitStatus),
     /// No daemon answered before [`START_BOUND`] ended.
     TimedOut,
 }
@@ -53,6 +62,7 @@ impl fmt::Display for ClientError {
             Self::Place(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "the call to the daemon failed: {error}"),
             Self::Start(error) => write!(f, "lg cannot start the daemon: {error}"),
+            Self::DaemonFailed(status) => write!(f, "the daemon ended with {status}"),
             Self::TimedOut => write!(f, "no daemon answered in {} seconds", START_BOUND.as_secs()),
         }
     }
@@ -77,11 +87,13 @@ impl From<PlaceError> for ClientError {
 ///
 /// Returns [`ClientError::Io`] when the lock or the exchange fails in a way
 /// that a new try does not fix. Returns [`ClientError::Start`] when the
-/// daemon cannot start, and [`ClientError::TimedOut`] when no daemon answers
-/// in time.
+/// daemon cannot start, [`ClientError::DaemonFailed`] when the daemon that it
+/// started ends with a failure, and [`ClientError::TimedOut`] when no daemon
+/// answers in time.
 pub fn send(dir: &LgDir, message: &Message, may_start: bool) -> Result<Delivery, ClientError> {
     let end = Instant::now() + START_BOUND;
     let mut started: Option<Child> = None;
+    let mut starts: u32 = 0;
     loop {
         match find_daemon(dir).map_err(ClientError::Io)? {
             Some(socket_owner) => match exchange(&dir.socket_path(socket_owner), message) {
@@ -91,11 +103,18 @@ pub fn send(dir: &LgDir, message: &Message, may_start: bool) -> Result<Delivery,
             },
             None if !may_start => return Ok(Delivery::NoDaemon),
             None => {
-                let ended = match started.as_mut() {
+                let start_one = match started.as_mut() {
                     None => true,
-                    Some(child) => child.try_wait().map_err(ClientError::Io)?.is_some(),
+                    Some(child) => match child.try_wait().map_err(ClientError::Io)? {
+                        None => false,
+                        Some(status) if status.success() => true,
+                        // A daemon that fails at its start fails again at the
+                        // next start, so a new start does not help.
+                        Some(status) => return Err(ClientError::DaemonFailed(status)),
+                    },
                 };
-                if ended {
+                if start_one && starts < MAX_STARTS {
+                    starts += 1;
                     started = Some(start_daemon(dir).map_err(ClientError::Start)?);
                 }
             }
