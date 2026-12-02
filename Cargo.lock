@@ -6846,6 +6846,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "clap",
+ "libc",
 ]
 
 [[package]]
