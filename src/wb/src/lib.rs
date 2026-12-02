@@ -11,6 +11,7 @@
 //! signal: it finds the processes, measures their CPU use, and shows each
 //! process that it never touches, with the reason.
 
+pub mod budget;
 pub mod cli;
 #[cfg(target_os = "macos")]
 pub mod dry_run;
