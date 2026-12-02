@@ -35,7 +35,8 @@ pub fn parse_proc_stat(text: &str) -> Option<ProcStat> {
     let after_name = text.get(text.rfind(')')?.checked_add(1)?..)?;
     let mut fields = after_name.split_whitespace();
     let state = fields.next()?.chars().next()?;
-    // Field 3 is the state, so field 22 is the 20th field after it.
+    // Field 3 is the state, so field 22 is the 19th field after it.
+    // The call skips 18 fields and reads the next one.
     let start_ticks = fields.nth(START_TICKS_SKIP)?.parse().ok()?;
     Some(ProcStat { state, start_ticks })
 }
