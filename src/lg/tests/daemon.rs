@@ -416,3 +416,22 @@ fn the_life_limit_of_the_caller_ends_the_daemon_that_it_starts() {
         "a daemon is still listed"
     );
 }
+
+#[test]
+fn a_daemon_that_fails_at_its_start_gives_its_exit_status_and_starts_no_more_copies() {
+    let mut fixture = Fixture::new();
+    // A socket path has a limit of 104 bytes on macOS and 108 on Linux. This
+    // directory is a valid path, so lg makes it and the daemon takes the lock.
+    // Then the daemon cannot bind its socket, and it exits 1.
+    fixture.dir =
+        std::path::PathBuf::from(format!("{}-{}", fixture.dir.display(), "x".repeat(100)));
+
+    let output = fixture.lg(&["-c", "1", "--name", "a", "--timeout", "30"]);
+
+    assert_eq!(code(&output), 1, "stdout: {}", stdout(&output));
+    assert!(
+        stderr(&output).contains("the daemon ended with exit status: 1"),
+        "the client must report the failed daemon, not start copies until its bound: {}",
+        stderr(&output)
+    );
+}
