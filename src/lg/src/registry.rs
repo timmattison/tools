@@ -234,8 +234,14 @@ impl Registry {
     /// Removes each request that ended: its deadline came, or its watched
     /// process does not run any more. It gives the count removed.
     pub fn expire(&mut self, now: Instant, probe: &mut Probe<'_>) -> usize {
-        let _ = (now, probe);
-        0
+        let before = self.requests.len();
+        self.requests.retain(|request| {
+            now < request.deadline
+                && request.watch.is_none_or(|watch| {
+                    matches!(probe(watch.pid), Ok(Some(started)) if started == watch.started)
+                })
+        });
+        before - self.requests.len()
     }
 
     /// Gives the max of the counts of all requests, or 0 when there is none.
