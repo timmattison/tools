@@ -31,7 +31,7 @@ skip(p) =
        and p.pbsi_pgid != parent(p).pbsi_pgid )
 
 parent(p) = proc_pidinfo(p.pbsi_ppid, PROC_PIDT_SHORTBSDINFO)
-name(q)   = q.pbsi_comm, up to the first NUL, at most MAXCOMLEN (16) bytes
+name(q)   = q.pbsi_comm, up to the first NUL, at most MAXCOMLEN - 1 (15) bytes
 SHELLS    = { zsh, bash, sh, dash, ksh, mksh, oksh, yash, fish, tcsh, csh,
               nu, pwsh, elvish }
 ```
@@ -67,6 +67,10 @@ and its process group.
 - `pbsi_comm` is the name of the executable file, not `argv[0]`. A login
   shell with `argv[0]` `-zsh` has the name `zsh`. A shell with `argv[0]`
   `/bin/zsh` also has the name `zsh`.
+- `pbsi_comm` holds at most 15 bytes and a NUL. An executable file with a
+  name of 16 or 26 bytes shows the same first 15 bytes. Thus wb must compare
+  the first 15 bytes of a name with `pbsi_comm`. wb must compare bytes, not
+  characters, because the cut can split a multi-byte character.
 - `/bin/sh` on macOS starts the shell that `/private/var/select/sh` names. On
   this Mac that shell is `bash`, thus `sh -c` shows the name `bash`.
 - `pbsi_status` shows `SRUN` for a process that runs and for a process that
@@ -121,7 +125,7 @@ The rule lets wb stop the process, but something reacts to the stop.
    in each interactive shell on a terminal.
 2. **A job-control shell with a name that is not in `SHELLS`.** Examples:
    `xonsh` runs as `python3.x`, a shell binary with a version in its name
-   (`bash-5.3`), and a name of more than 16 bytes, which `pbsi_comm` cuts.
+   (`bash-5.3`), and a name of more than 15 bytes, which `pbsi_comm` cuts.
    The spike tested only zsh and bash. The other names in `SHELLS` come from
    the job-control design that each of these shells uses, not from a test.
 3. **A pane process of tmux** (case 8). tmux sends `SIGCONT` to the process
