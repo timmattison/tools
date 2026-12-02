@@ -254,6 +254,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   `-R`, the landing preview, and the final check
 - `prgz` - render tests of the closing report
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
+- `wb` - the help and usage-error tests of the binary
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
