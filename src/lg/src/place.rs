@@ -25,6 +25,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::ids::{Pid, Uid};
 
@@ -46,6 +48,13 @@ pub const SHARED_FILE_MODE: u32 = 0o666;
 
 /// The permission bits of a mode, with the sticky bit and without the type.
 const MODE_BITS: u32 = 0o7777;
+
+/// The time that [`LgDir::ensure`] waits for the mode of a directory that
+/// another process made a moment ago.
+const MODE_GRACE: Duration = Duration::from_millis(500);
+
+/// The pause between two looks at the mode of the directory.
+const MODE_POLL_PAUSE: Duration = Duration::from_millis(5);
 
 /// The directory of lg.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +91,8 @@ impl LgDir {
     }
 
     /// Makes the directory with mode 1777 when it is missing, then checks it.
+    /// A directory with a wrong mode gets a short grace first, because
+    /// another process can be between its `mkdir` and its `chmod`.
     ///
     /// # Errors
     ///
@@ -101,7 +112,17 @@ impl LgDir {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(io_error(error)),
         }
-        self.check_existing().map(drop)
+        // Another process can have made the directory a moment ago and not
+        // set its mode yet. Wait a short time for it before a refusal.
+        let end = Instant::now() + MODE_GRACE;
+        loop {
+            match self.check_existing() {
+                Err(PlaceError::WrongMode { .. }) if Instant::now() < end => {
+                    thread::sleep(MODE_POLL_PAUSE);
+                }
+                result => return result.map(drop),
+            }
+        }
     }
 
     /// Checks the directory and never makes it. It gives `Ok(false)` when
