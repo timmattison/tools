@@ -69,8 +69,12 @@ impl WindowUse {
     /// A window of no time gives zero cores.
     #[must_use]
     pub fn cores(&self, elapsed: Duration) -> f64 {
-        let _ = elapsed;
-        todo!()
+        let wall = elapsed.as_secs_f64();
+        if wall > 0.0 {
+            self.cpu.as_secs_f64() / wall
+        } else {
+            0.0
+        }
     }
 }
 
@@ -112,14 +116,37 @@ impl Meter {
         samples: impl IntoIterator<Item = Sample>,
         is_alive: impl Fn(u32) -> bool,
     ) {
-        let _ = (samples.into_iter().count(), is_alive(0), self.wb_started);
-        todo!()
+        let mut current: HashMap<ProcessKey, Duration> = HashMap::new();
+        for sample in samples {
+            let previous = match self.last.get(&sample.key) {
+                Some(&previous) => previous,
+                None if sample.key.started > self.wb_started => Duration::ZERO,
+                None => sample.cpu,
+            };
+            if sample.limited {
+                self.window_cpu = self
+                    .window_cpu
+                    .saturating_add(sample.cpu.saturating_sub(previous));
+                self.window_processes.insert(sample.key);
+            }
+            current.insert(sample.key, sample.cpu.max(previous));
+        }
+        let sampled_pids: HashSet<u32> = current.keys().map(|key| key.pid).collect();
+        self.last.retain(|key, _| {
+            !current.contains_key(key) && !sampled_pids.contains(&key.pid) && is_alive(key.pid)
+        });
+        self.last.extend(current);
     }
 
     /// Gives the CPU use since the last call, and starts a new window.
     pub fn take_window(&mut self) -> WindowUse {
-        let _ = (&mut self.window_cpu, &mut self.window_processes);
-        todo!()
+        let used = WindowUse {
+            cpu: self.window_cpu,
+            processes: self.window_processes.len(),
+        };
+        self.window_cpu = Duration::ZERO;
+        self.window_processes.clear();
+        used
     }
 }
 
