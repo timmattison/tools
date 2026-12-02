@@ -1,16 +1,17 @@
 //! The text that lg prints. Each function is pure: it takes values and gives
 //! a string, so a test needs no process and no terminal.
 
-use chrono::TimeZone;
+use chrono::{SecondsFormat, TimeZone};
+use serde::Serialize;
 
 use crate::ids::Uid;
-use crate::protocol::ListReply;
+use crate::protocol::{ListReply, ListedRequest};
 
 /// Gives `1 busy thread`, `2 busy threads`, or `0 busy threads`.
 #[must_use]
 pub fn busy_threads(count: u32) -> String {
-    let _ = count;
-    String::new()
+    let noun = if count == 1 { "thread" } else { "threads" };
+    format!("{count} busy {noun}")
 }
 
 /// Gives the line for a `set` that worked. `cores` is the count of the
@@ -18,31 +19,92 @@ pub fn busy_threads(count: u32) -> String {
 /// when the load is above the count.
 #[must_use]
 pub fn set_line(name: &str, cores: u32, load: u32) -> String {
-    let _ = (name, cores, load);
-    String::new()
+    if load > cores {
+        format!(
+            "lg: the load stays at {}, because a different request asks for more. \
+             Request {name} asks for {cores}.",
+            busy_threads(load)
+        )
+    } else {
+        format!(
+            "lg: the load is {}. Request {name} asks for {cores}.",
+            busy_threads(load)
+        )
+    }
+}
+
+/// Gives the text that tells the load after a change.
+fn load_sentence(load: u32, now: bool) -> String {
+    match (load, now) {
+        (0, _) => "No load runs.".to_owned(),
+        (_, true) => format!("The load is now {}.", busy_threads(load)),
+        (_, false) => format!("The load is {}.", busy_threads(load)),
+    }
 }
 
 /// Gives the line for a `stop`. `outcome` is `None` when no daemon runs.
 /// Else it holds whether the request existed and the load now.
 #[must_use]
 pub fn stop_line(name: &str, outcome: Option<(bool, u32)>) -> String {
-    let _ = (name, outcome);
-    String::new()
+    match outcome {
+        None => format!("lg: no request {name}. No load runs."),
+        Some((true, load)) => {
+            format!("lg: removed request {name}. {}", load_sentence(load, true))
+        }
+        Some((false, load)) => {
+            format!("lg: no request {name}. {}", load_sentence(load, false))
+        }
+    }
 }
 
 /// Gives the line for a `stop --all`. `removed` is `None` when no daemon
 /// runs.
 #[must_use]
 pub fn stop_all_line(removed: Option<usize>) -> String {
-    let _ = removed;
-    String::new()
+    match removed {
+        None => "lg: no load runs.".to_owned(),
+        Some(1) => "lg: removed 1 request. No load runs.".to_owned(),
+        Some(count) => format!("lg: removed {count} requests. No load runs."),
+    }
 }
 
 /// Gives the line for an error on standard error.
 #[must_use]
 pub fn error_line(message: &str) -> String {
-    let _ = message;
-    String::new()
+    format!("lg: {message}")
+}
+
+/// The JSON document of `lg --json`. The order of the fields is the order of
+/// the output.
+#[derive(Serialize)]
+struct Document {
+    load: u32,
+    daemon_pid: Option<i32>,
+    requests: Vec<Row>,
+}
+
+/// One request in the JSON document.
+#[derive(Serialize)]
+struct Row {
+    user: String,
+    uid: u32,
+    name: String,
+    cores: u32,
+    pid: Option<i32>,
+    started_at: Option<String>,
+    expires_at: Option<String>,
+    seconds_left: u64,
+}
+
+/// Gives a time in `zone` as RFC 3339 with milliseconds, or `None` when the
+/// milliseconds are out of range.
+fn rfc3339<Tz: TimeZone>(unix_ms: i64, zone: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    zone.timestamp_millis_opt(unix_ms)
+        .single()
+        .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, false))
 }
 
 /// Gives the JSON document of `lg --json`. `list` is `None` when no daemon
@@ -57,8 +119,33 @@ pub fn list_json<Tz: TimeZone>(
 where
     Tz::Offset: std::fmt::Display,
 {
-    let _ = (list, zone, user_name);
-    String::new()
+    let document = match list {
+        None => Document {
+            load: 0,
+            daemon_pid: None,
+            requests: Vec::new(),
+        },
+        Some(list) => Document {
+            load: list.load,
+            daemon_pid: Some(list.daemon_pid),
+            requests: list
+                .requests
+                .iter()
+                .map(|request: &ListedRequest| Row {
+                    user: user_name(Uid::new(request.uid)),
+                    uid: request.uid,
+                    name: request.name.clone(),
+                    cores: request.cores,
+                    pid: request.pid,
+                    started_at: rfc3339(request.started_at_unix_ms, zone),
+                    expires_at: rfc3339(request.expires_at_unix_ms, zone),
+                    seconds_left: request.seconds_left,
+                })
+                .collect(),
+        },
+    };
+    // A document of numbers and strings always encodes.
+    serde_json::to_string_pretty(&document).unwrap_or_default()
 }
 
 #[cfg(test)]
