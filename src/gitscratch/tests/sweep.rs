@@ -259,16 +259,31 @@ fn fabricated_leftover(repo: &TestRepo, shape: Shape) -> (tempfile::TempDir, Pat
     (root, spelled)
 }
 
-/// Assert that a leftover is untouched: git still lists it, and its root folder
-/// and its worktree folder still exist.
-fn assert_leftover_stays(repo: &TestRepo, leftover: &Path, case: &str) {
-    assert!(
-        linked_worktrees(repo).iter().any(|entry| entry == leftover),
-        "{case}: the leftover is no longer registered: {leftover:?}"
-    );
-    assert!(leftover.exists(), "{case}: the worktree folder is gone");
-    let root = leftover.parent().expect("the leftover has a parent");
-    assert!(root.exists(), "{case}: the root folder is gone: {root:?}");
+/// The ways in which a leftover is not untouched: git no longer lists it, or
+/// its worktree folder or its root folder is gone. An empty list means that the
+/// leftover stays.
+fn leftover_problems(repo: &TestRepo, leftover: &Path, case: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !linked_worktrees(repo).iter().any(|entry| entry == leftover) {
+        problems.push(format!("{case}: the leftover is no longer registered"));
+    }
+    if !leftover.exists() {
+        problems.push(format!("{case}: the worktree folder is gone"));
+    }
+    if !leftover.parent().is_some_and(Path::exists) {
+        problems.push(format!("{case}: the root folder is gone"));
+    }
+    problems
+}
+
+/// Assert that each fabricated leftover is untouched. It reports every case
+/// that failed, and not only the first.
+fn assert_leftovers_stay(repo: &TestRepo, leftovers: &[(&str, tempfile::TempDir, PathBuf)]) {
+    let problems: Vec<String> = leftovers
+        .iter()
+        .flat_map(|(case, _root, leftover)| leftover_problems(repo, leftover, case))
+        .collect();
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 /// A leftover whose owner is alive stays. A new scratch must not remove the
@@ -295,8 +310,40 @@ fn a_leftover_whose_owner_is_alive_stays() {
         .expect("open the fixture")
         .scratch("main")
         .expect("build a later scratch");
-    for (case, _root, leftover) in &leftovers {
-        assert_leftover_stays(&repo, leftover, case);
-    }
+    assert_leftovers_stay(&repo, &leftovers);
+    drop(scratch);
+}
+
+/// A linked worktree that holds no valid marker stays. The sweep removes only
+/// what it can prove is a dead scratch, so a worktree of the developer, a
+/// scratch of an older version, and a marker of another format all stay.
+/// Case one is a plain `git worktree add`. Case two has the `hooks` folder of
+/// an older scratch and no `owner` file. Case three has a marker of format 2
+/// with a dead PID, so only the check of the format line keeps it.
+#[test]
+fn a_linked_worktree_with_no_valid_marker_stays() {
+    let repo = conflicting_repo();
+    let dead = dead_pid();
+    let cases = [
+        ("a plain worktree", Shape::Bare),
+        ("the old shape, hooks and no owner", Shape::HooksOnly),
+        (
+            "a marker of format 2 with a dead PID",
+            Shape::Marker(format!("gitscratch-owner 2\npid {dead}\n")),
+        ),
+    ];
+    let leftovers: Vec<_> = cases
+        .into_iter()
+        .map(|(case, shape)| {
+            let (root, leftover) = fabricated_leftover(&repo, shape);
+            (case, root, leftover)
+        })
+        .collect();
+
+    let scratch = Repo::open(repo.path())
+        .expect("open the fixture")
+        .scratch("main")
+        .expect("build a later scratch");
+    assert_leftovers_stay(&repo, &leftovers);
     drop(scratch);
 }
