@@ -63,7 +63,15 @@ impl BusyThreads {
     /// Gives the error of the system when it cannot start a thread. The
     /// threads that started before the error keep running.
     pub fn resize(&mut self, count: u32) -> io::Result<()> {
-        let _ = (count, Busy::start);
+        let wanted = usize::try_from(count).unwrap_or(usize::MAX);
+        while self.threads.len() > wanted {
+            if let Some(busy) = self.threads.pop() {
+                busy.finish();
+            }
+        }
+        while self.threads.len() < wanted {
+            self.threads.push(Busy::start()?);
+        }
         Ok(())
     }
 
