@@ -5,7 +5,7 @@
 //! wire carries plain numbers and strings. The daemon checks them and turns
 //! them into the types of `ids`.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -111,8 +111,10 @@ pub enum Reply {
 ///
 /// Gives the error of the writer, or of the JSON encoder.
 pub fn write_line<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Result<()> {
-    let _ = (writer, value);
-    Ok(())
+    let mut line = serde_json::to_vec(value).map_err(io::Error::from)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
+    writer.flush()
 }
 
 /// Reads one line of JSON and decodes it. It gives `Ok(None)` when the
@@ -124,8 +126,22 @@ pub fn write_line<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Resul
 /// than [`MAX_LINE_BYTES`], has no newline, or is not valid JSON for `T`.
 /// Gives the error of the reader otherwise.
 pub fn read_line<T: DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<Option<T>> {
-    let _ = (reader, MAX_LINE_BYTES);
-    Ok(None)
+    let mut line = Vec::new();
+    reader.take(MAX_LINE_BYTES).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if line.pop() != Some(b'\n') {
+        return Err(invalid("the line is too long or has no newline"));
+    }
+    serde_json::from_slice(&line)
+        .map(Some)
+        .map_err(|error| invalid(&error.to_string()))
+}
+
+/// Makes an [`io::ErrorKind::InvalidData`] error with this text.
+fn invalid(text: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text.to_owned())
 }
 
 #[cfg(test)]
