@@ -6,8 +6,9 @@
 //! thus the link names the process.
 //!
 //! A busy process is this test binary, run with the ignored test
-//! [`helper_busy`]. It stops at its deadline, or at the end of file on its
-//! standard input. When a test fails and drops its pipe, each busy process
+//! [`helper_busy`]. A test that measures no CPU use runs [`helper_idle`],
+//! which uses no CPU. Each helper stops at its deadline, or at the end of file
+//! on its standard input. When a test fails and drops its pipe, each helper
 //! thus stops. `wb` stops at its next report when its standard output has no
 //! reader.
 
@@ -54,6 +55,10 @@ const ARGUMENT_SEPARATOR: char = '\u{1f}';
 
 /// The name of the helper test that keeps one core busy.
 const BUSY_HELPER: &str = "helper_busy";
+
+/// The name of the helper test that only waits. A test that does not
+/// measure CPU use runs it, so that the test run keeps no core busy.
+const IDLE_HELPER: &str = "helper_idle";
 
 /// The name of the helper test that starts one child and waits.
 const PARENT_HELPER: &str = "helper_parent";
@@ -185,6 +190,17 @@ fn helper_busy() {
     while Instant::now() < deadline {
         spins = std::hint::black_box(spins.wrapping_add(1));
     }
+}
+
+/// The helper that uses no CPU until its deadline, or until its standard
+/// input reaches its end.
+#[test]
+#[ignore = "the dry-run tests start this helper in a child process"]
+fn helper_idle() {
+    if env::var_os(HELPER_VARIABLE).is_none() {
+        return;
+    }
+    wait_for_end_of_input(helper_deadline());
 }
 
 /// The helper that starts one child, and stops it when its own standard input
@@ -358,7 +374,19 @@ fn time_of(value: libc::timeval) -> Duration {
 /// Starts a busy process from `program`, a link of this test binary, that
 /// stops at `deadline` or at the end of its standard input.
 fn start_busy(program: &Path, deadline: Duration) -> Running {
-    let mut command = helper_command(program, BUSY_HELPER);
+    start_helper(program, BUSY_HELPER, deadline)
+}
+
+/// Starts a process from `program`, a link of this test binary, that uses no
+/// CPU and stops at the end of its standard input.
+fn start_idle(program: &Path) -> Running {
+    start_helper(program, IDLE_HELPER, DEFAULT_HELPER_DEADLINE)
+}
+
+/// Starts the helper test `helper` from `program`, a link of this test
+/// binary, with the deadline `deadline`.
+fn start_helper(program: &Path, helper: &str, deadline: Duration) -> Running {
+    let mut command = helper_command(program, helper);
     command
         .env(DEADLINE_VARIABLE, deadline.as_millis().to_string())
         .stdout(Stdio::null())
@@ -390,10 +418,10 @@ fn start_parent(
     Running::start(command)
 }
 
-/// The arguments of the busy helper, for [`start_parent`].
-const BUSY_ARGUMENTS: [&str; 5] = [
+/// The arguments of the idle helper, for [`start_parent`].
+const IDLE_ARGUMENTS: [&str; 5] = [
     "--exact",
-    BUSY_HELPER,
+    IDLE_HELPER,
     "--ignored",
     "--test-threads=1",
     "-q",
@@ -631,14 +659,9 @@ fn a_long_name_matches_only_the_processes_of_that_name() {
     let directory = test_directory();
     let base = unique_name(true);
     let names = [format!("{base}alpha"), format!("{base}bravo"), base];
-    let _busy: Vec<Running> = names
+    let _processes: Vec<Running> = names
         .iter()
-        .map(|name| {
-            start_busy(
-                &link_this_binary(directory.path(), name),
-                DEFAULT_HELPER_DEADLINE,
-            )
-        })
+        .map(|name| start_idle(&link_this_binary(directory.path(), name)))
         .collect();
 
     for name in &names {
@@ -713,7 +736,7 @@ fn an_ancestor_of_wb_is_skipped() {
     assert_eq!(report.processes, 0);
 }
 
-/// A helper with the name `zsh` starts a busy process in a new process group,
+/// A helper with the name `zsh` starts a process in a new process group,
 /// as a job-control shell starts a job. In the group of the helper, the same
 /// process is not a job.
 #[test]
@@ -722,8 +745,8 @@ fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
         let directory = test_directory();
         let shell = link_this_binary(directory.path(), "zsh");
         let name = unique_name(false);
-        let busy = link_this_binary(directory.path(), &name);
-        let parent = start_parent(&shell, &busy, &BUSY_ARGUMENTS, new_group, Stdio::null());
+        let child = link_this_binary(directory.path(), &name);
+        let parent = start_parent(&shell, &child, &IDLE_ARGUMENTS, new_group, Stdio::null());
 
         let (_wb, mut reports) = dry_run(&name);
         let report = reports.second();
@@ -747,17 +770,14 @@ fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
 fn a_process_that_is_stopped_when_wb_finds_it_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let mut busy = start_busy(
-        &link_this_binary(directory.path(), &name),
-        DEFAULT_HELPER_DEADLINE,
-    );
-    busy.stop();
+    let mut stopped = start_idle(&link_this_binary(directory.path(), &name));
+    stopped.stop();
 
     let (_wb, mut reports) = dry_run(&name);
     let report = reports.next();
     assert_eq!(
         report.skipped,
-        vec![(busy.pid(), REASON_STOPPED.to_owned())],
+        vec![(stopped.pid(), REASON_STOPPED.to_owned())],
         "{report:?}"
     );
     assert_eq!(report.processes, 0);
