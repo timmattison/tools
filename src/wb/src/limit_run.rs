@@ -146,6 +146,6 @@ fn limit_until_end(
 /// Prints one line for each process that `wb` could not resume.
 fn report(failures: &[ResumeFailure]) {
     for failure in failures {
-        eprintln!("wb: cannot resume pid {}: {}", failure.pid, failure.error);
+        eprintln!("wb: {failure}");
     }
 }

@@ -25,6 +25,7 @@
 //! process stopped.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -77,6 +78,14 @@ pub struct ResumeFailure {
     pub pid: u32,
     /// The reason that the kernel gave.
     pub error: io::Error,
+}
+
+impl fmt::Display for ResumeFailure {
+    /// Shows the failure as `cannot resume pid <pid>: <reason>`. Each line
+    /// that `wb` prints for a failure writes it after the `wb: ` prefix.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "cannot resume pid {}: {}", self.pid, self.error)
+    }
 }
 
 /// The control loop of the limit.
@@ -228,11 +237,7 @@ impl<K: Control> Drop for Limiter<K> {
         let failures = self.release();
         let mut stderr = io::stderr().lock();
         for failure in failures {
-            let _ = writeln!(
-                stderr,
-                "wb: cannot resume pid {}: {}",
-                failure.pid, failure.error
-            );
+            let _ = writeln!(stderr, "wb: {failure}");
         }
     }
 }
@@ -246,7 +251,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{Control, Limiter, Signal, SignalError};
+    use super::{Control, Limiter, ResumeFailure, Signal, SignalError};
     use crate::budget::Verdict;
     use crate::limit::Cores;
     use crate::meter::StartTime;
@@ -793,6 +798,15 @@ mod tests {
         );
         assert_eq!(limiter.held().count(), 0);
         assert_eq!(fake.take_log(), vec![(400, Signal::Continue)]);
+    }
+
+    #[test]
+    fn a_resume_failure_shows_the_pid_and_the_reason() {
+        let failure = ResumeFailure {
+            pid: 401,
+            error: io::Error::other("refused"),
+        };
+        assert_eq!(failure.to_string(), "cannot resume pid 401: refused");
     }
 
     #[test]
