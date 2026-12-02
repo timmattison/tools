@@ -103,7 +103,7 @@ impl Scanner {
     ///
     /// Returns the error of [`Kernel::snapshot`].
     pub fn scan(&mut self, kernel: &mut impl Kernel) -> io::Result<()> {
-        self.scan_inner(kernel)
+        self.scan_group(kernel, |_| false).map(drop)
     }
 
     /// Does one scan of the limit, and gives the members of the group and the
@@ -122,25 +122,16 @@ impl Scanner {
         kernel: &mut impl Kernel,
         held: impl Fn(ProcessKey) -> bool,
     ) -> io::Result<Scan> {
-        let _ = held;
-        self.scan_inner(kernel)?;
-        Ok(Scan {
-            used: Duration::ZERO,
-            members: Vec::new(),
-        })
-    }
-
-    /// Does one scan.
-    fn scan_inner(&mut self, kernel: &mut impl Kernel) -> io::Result<()> {
         let snapshot = kernel.snapshot()?;
         let guard = Guard::new(&snapshot, self.me);
         let mut samples = Vec::new();
+        let mut members = Vec::new();
         for row in snapshot.rows() {
             let verdict = self.name.compare_comm(&row.comm);
             if verdict == CommMatch::No {
                 continue;
             }
-            let skip = guard.skip(row);
+            let mut skip = guard.skip(row);
             // The kernel refuses the task of a process of another user.
             let task = match skip {
                 Some(Skip::AnotherUser | Skip::System) => None,
@@ -158,11 +149,21 @@ impl Scanner {
                 }
             }
             if let Some(task) = task {
+                let key = ProcessKey {
+                    pid: row.pid,
+                    started: task.started,
+                };
+                if skip == Some(Skip::Stopped) && held(key) {
+                    skip = guard.skip_held(row);
+                }
+                if skip.is_none() {
+                    members.push(Member {
+                        key,
+                        stopped: row.stopped,
+                    });
+                }
                 samples.push(Sample {
-                    key: ProcessKey {
-                        pid: row.pid,
-                        started: task.started,
-                    },
+                    key,
                     cpu: task.cpu,
                     limited: skip.is_none(),
                 });
@@ -178,8 +179,9 @@ impl Scanner {
                 );
             }
         }
-        self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
-        Ok(())
+        let used = self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
+        members.sort_by_key(|member| member.key.pid);
+        Ok(Scan { used, members })
     }
 
     /// Gives the report of the window since the last report, and starts a new

@@ -130,6 +130,24 @@ impl<'scan> Guard<'scan> {
     /// can limit it.
     #[must_use]
     pub fn skip(&self, row: &ProcessRow) -> Option<Skip> {
+        self.verdict(row, StopRule::Applies)
+    }
+
+    /// Gives the reason why `wb` must not touch `row`, a process that `wb`
+    /// stopped itself, or `None` when `wb` can keep it in the group.
+    ///
+    /// It applies each rule of [`Guard::skip`] but the rule of the stopped
+    /// process: `wb` stopped this process, thus its stop is no reason to skip
+    /// it. The rules after that one still apply, so that a process that
+    /// becomes a job of a shell while `wb` holds it leaves the group.
+    #[must_use]
+    pub fn skip_held(&self, row: &ProcessRow) -> Option<Skip> {
+        self.verdict(row, StopRule::Ignored)
+    }
+
+    /// Applies the rules in their order. `stop_rule` tells whether the rule
+    /// of the stopped process applies.
+    fn verdict(&self, row: &ProcessRow, stop_rule: StopRule) -> Option<Skip> {
         if SYSTEM_PIDS.contains(&row.pid) {
             return Some(Skip::System);
         }
@@ -146,7 +164,7 @@ impl<'scan> Guard<'scan> {
         {
             return Some(Skip::AnotherUser);
         }
-        if row.stopped {
+        if row.stopped && stop_rule == StopRule::Applies {
             return Some(Skip::Stopped);
         }
         let Some(parent) = self.snapshot.get(row.ppid) else {
@@ -160,18 +178,15 @@ impl<'scan> Guard<'scan> {
         }
         None
     }
+}
 
-    /// Gives the reason why `wb` must not touch `row`, a process that `wb`
-    /// stopped itself, or `None` when `wb` can keep it in the group.
-    ///
-    /// It applies each rule of [`Guard::skip`] but the rule of the stopped
-    /// process: `wb` stopped this process, thus its stop is no reason to skip
-    /// it. The rules after that one still apply, so that a process that
-    /// becomes a job of a shell while `wb` holds it leaves the group.
-    #[must_use]
-    pub fn skip_held(&self, row: &ProcessRow) -> Option<Skip> {
-        self.skip(row)
-    }
+/// Whether the rule of the stopped process applies to a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopRule {
+    /// The rule applies: `wb` did not stop the process.
+    Applies,
+    /// The rule does not apply: `wb` stopped the process itself.
+    Ignored,
 }
 
 #[cfg(test)]
