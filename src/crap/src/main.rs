@@ -4730,6 +4730,40 @@ mod tests {
     }
 
     #[test]
+    fn find_session_across_reports_a_backup_list_that_failed_after_the_directory_opened() {
+        // The list of backups can fail after `read_dir` of the directory worked,
+        // for example on an I/O error of a network volume. A second `read_dir`
+        // then succeeds, so the search must not rely on it to find the failure.
+        let tmp = tempdir().unwrap();
+        let backups_dir = tmp.path().join("claude-backups");
+        fs::create_dir_all(backups_dir.join("alice-mac-dot-claude/projects/-proj")).unwrap();
+
+        let roots = with_backups(
+            Vec::new(),
+            backups_dir.clone(),
+            Err(std::io::Error::other("input/output error")),
+        );
+        let found = find_session_across(&roots, SAMPLE_ID);
+
+        match found {
+            FoundSession::NotFound { skipped } => {
+                let dirs: Vec<&PathBuf> = skipped.iter().map(|skip| &skip.dir).collect();
+                assert_eq!(
+                    dirs,
+                    vec![&backups_dir],
+                    "a list that failed is one skip, named by the backups directory"
+                );
+                let text = testcolor::strip_ansi(&format_unreadable_backups(&skipped));
+                assert!(
+                    text.contains(&backups_dir.display().to_string()),
+                    "the miss names the backups directory: {text}"
+                );
+            }
+            FoundSession::Found { .. } => panic!("no backup holds the session"),
+        }
+    }
+
+    #[test]
     fn enumerate_user_projects_lists_self_first_then_siblings_with_projects() {
         // Layout under a fake `/Users` parent:
         //   me    -> has .claude/projects (the current user)
