@@ -132,17 +132,34 @@ fn backup_label(name: &str) -> Option<&str> {
         .then_some(label)
 }
 
-/// Whether `projects` is a directory, or can be one that this account cannot see.
+/// Whether `path` is a symlink that has no target, for example a link to a
+/// volume that is not mounted.
+///
+/// `symlink_metadata` does not follow the link, thus it sees the link itself.
+fn is_dangling_symlink(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|link| link.file_type().is_symlink())
+        && matches!(
+            std::fs::metadata(path),
+            Err(err) if err.kind() == io::ErrorKind::NotFound
+        )
+}
+
+/// Whether the `projects` path of a backup `entry` is a directory, or can be
+/// one that this account cannot see.
 ///
 /// Only a path that is certainly not a directory gives `false`. A backup that
-/// is refused stays in the list, so the caller can report it.
-fn can_be_directory(projects: &Path) -> bool {
+/// is refused stays in the list, so the caller can report it. A backup whose
+/// `entry` or `projects` is a symlink with no target also stays, because its
+/// volume can be one that is not mounted. A real directory with no `projects`
+/// is not a backup.
+fn can_be_directory(entry: &Path, projects: &Path) -> bool {
     match std::fs::metadata(projects) {
         Ok(metadata) => metadata.is_dir(),
-        Err(err) => !matches!(
-            err.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-        ),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            is_dangling_symlink(entry) || is_dangling_symlink(projects)
+        }
+        Err(err) => err.kind() != io::ErrorKind::NotADirectory,
     }
 }
 
@@ -152,7 +169,8 @@ fn can_be_directory(projects: &Path) -> bool {
 /// A backup is an entry `<user>-<host>-dot-claude` of [`backups_dir`] with a
 /// `projects` directory. The function skips each other entry. [`backups_dir`]
 /// and each backup can be a symlink. A backup that this account cannot read
-/// stays in the list.
+/// stays in the list. So does a backup that is a symlink with no target, or
+/// whose `projects` is one, for example a link to a volume that is not mounted.
 ///
 /// A `home` with no [`backups_dir`] has no backups, and that is not an error.
 ///
@@ -180,8 +198,9 @@ pub fn backups(home: &Path) -> io::Result<Vec<Backup>> {
         let Some(label) = name.to_str().and_then(backup_label) else {
             continue;
         };
-        let projects = entry.path().join(PROJECTS_DIR);
-        if can_be_directory(&projects) {
+        let entry_path = entry.path();
+        let projects = entry_path.join(PROJECTS_DIR);
+        if can_be_directory(&entry_path, &projects) {
             backups.push(Backup {
                 label: label.to_string(),
                 projects,
