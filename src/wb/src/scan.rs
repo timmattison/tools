@@ -3,6 +3,10 @@
 //!
 //! [`Scanner`] reads the kernel through the [`Kernel`] trait. The macOS
 //! kernel is the one real reader. The tests give a fake process table.
+//!
+//! The dry run calls [`Scanner::scan`], and reads a report each second. The
+//! limit calls [`Scanner::scan_group`], which also gives the members of the
+//! group and the CPU time that they used since the last scan.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,6 +18,9 @@ use crate::name::{long_name_from_path, CommMatch, ProcessName};
 use crate::report::{Report, Skipped};
 use crate::rules::{Guard, Me, Skip};
 use crate::snapshot::Snapshot;
+
+/// The time between two scans, in the dry run and in the limit.
+pub const SCAN_PERIOD: Duration = Duration::from_millis(10);
 
 /// What the kernel gives about one process of the user of `wb`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +55,40 @@ pub trait Kernel {
     fn path(&mut self, pid: u32) -> Option<Vec<u8>>;
 }
 
-/// The state of the dry run between two reports.
+impl<K: Kernel + ?Sized> Kernel for &mut K {
+    fn snapshot(&mut self) -> io::Result<Snapshot> {
+        (**self).snapshot()
+    }
+
+    fn task(&mut self, pid: u32) -> Option<Task> {
+        (**self).task(pid)
+    }
+
+    fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
+        (**self).path(pid)
+    }
+}
+
+/// One process of the group in one scan: a process of the name that no rule
+/// skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Member {
+    /// The process.
+    pub key: ProcessKey,
+    /// Whether the process was stopped at the scan.
+    pub stopped: bool,
+}
+
+/// What one scan of the limit found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    /// The CPU time that the members used since the last scan.
+    pub used: Duration,
+    /// Each member, in the order of the process ID.
+    pub members: Vec<Member>,
+}
+
+/// The state of the scans between two reports.
 #[derive(Debug)]
 pub struct Scanner {
     /// The name of the processes.
@@ -74,21 +114,41 @@ impl Scanner {
         }
     }
 
-    /// Does one scan.
+    /// Does one scan of the dry run.
     ///
     /// # Errors
     ///
     /// Returns the error of [`Kernel::snapshot`].
     pub fn scan(&mut self, kernel: &mut impl Kernel) -> io::Result<()> {
+        self.scan_group(kernel, |_| false).map(drop)
+    }
+
+    /// Does one scan of the limit, and gives the members of the group and the
+    /// CPU time that they used since the last scan.
+    ///
+    /// `held` tells whether `wb` holds a process stopped. A stopped process
+    /// that `wb` holds stays a member, because its stop is the stop of `wb`.
+    /// A stopped process that `wb` does not hold is skipped: something else
+    /// stopped it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Kernel::snapshot`].
+    pub fn scan_group(
+        &mut self,
+        kernel: &mut impl Kernel,
+        held: impl Fn(ProcessKey) -> bool,
+    ) -> io::Result<Scan> {
         let snapshot = kernel.snapshot()?;
         let guard = Guard::new(&snapshot, self.me);
         let mut samples = Vec::new();
+        let mut members = Vec::new();
         for row in snapshot.rows() {
             let verdict = self.name.compare_comm(&row.comm);
             if verdict == CommMatch::No {
                 continue;
             }
-            let skip = guard.skip(row);
+            let mut skip = guard.skip(row);
             // The kernel refuses the task of a process of another user.
             let task = match skip {
                 Some(Skip::AnotherUser | Skip::System) => None,
@@ -106,11 +166,21 @@ impl Scanner {
                 }
             }
             if let Some(task) = task {
+                let key = ProcessKey {
+                    pid: row.pid,
+                    started: task.started,
+                };
+                if skip == Some(Skip::Stopped) && held(key) {
+                    skip = guard.skip_held(row);
+                }
+                if skip.is_none() {
+                    members.push(Member {
+                        key,
+                        stopped: row.stopped,
+                    });
+                }
                 samples.push(Sample {
-                    key: ProcessKey {
-                        pid: row.pid,
-                        started: task.started,
-                    },
+                    key,
                     cpu: task.cpu,
                     limited: skip.is_none(),
                 });
@@ -126,8 +196,20 @@ impl Scanner {
                 );
             }
         }
-        self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
-        Ok(())
+        let used = self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
+        members.sort_by_key(|member| member.key.pid);
+        Ok(Scan { used, members })
+    }
+
+    /// Forgets the window since the last report: the CPU time, the processes,
+    /// and the skipped processes. The meter keeps the last CPU time of each
+    /// process, thus the next scan counts only the CPU time after this one.
+    ///
+    /// The limit reads no report. It calls this method at each tick, so that
+    /// the window does not grow for the whole run.
+    pub fn discard_window(&mut self) {
+        let _ = self.meter.take_window();
+        self.skipped.clear();
     }
 
     /// Gives the report of the window since the last report, and starts a new
@@ -151,9 +233,9 @@ mod tests {
     use std::io;
     use std::time::Duration;
 
-    use super::{Kernel, Scanner, Task};
+    use super::{Kernel, Member, Scanner, Task};
     use crate::limit::Cores;
-    use crate::meter::StartTime;
+    use crate::meter::{ProcessKey, StartTime};
     use crate::name::ProcessName;
     use crate::report::Skipped;
     use crate::rules::{Me, Skip};
@@ -472,6 +554,167 @@ mod tests {
         assert_eq!(second.limit, limit());
     }
 
+    /// Gives the key of the process `pid` of [`Fake::add`].
+    fn key(pid: u32) -> ProcessKey {
+        ProcessKey {
+            pid,
+            started: StartTime::from_unix_micros(WB_STARTED + u64::from(pid)),
+        }
+    }
+
+    #[test]
+    fn a_scan_of_the_group_gives_each_member_and_the_cpu_of_the_scan() {
+        let mut fake = Fake::terminal();
+        fake.add(row(401, 1, 401, "node"), "node", 100);
+        fake.add(row(400, 1, 400, "node"), "node", 200);
+        fake.add(row(410, 200, 410, "node"), "node", 900);
+        let mut scanner = scanner("node");
+
+        let first = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+        assert_eq!(
+            first.members,
+            vec![
+                Member {
+                    key: key(400),
+                    stopped: false,
+                },
+                Member {
+                    key: key(401),
+                    stopped: false,
+                },
+            ],
+            "the job of the shell is not a member"
+        );
+        // Both started after wb, thus each counts all of its CPU time.
+        assert_eq!(first.used, Duration::from_millis(300));
+
+        fake.set_cpu(400, 230);
+        fake.set_cpu(401, 105);
+        fake.set_cpu(410, 5_000);
+        let second = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+        assert_eq!(second.used, Duration::from_millis(35));
+    }
+
+    #[test]
+    fn a_stopped_process_that_wb_holds_is_a_member_and_not_skipped() {
+        let mut fake = Fake::terminal();
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(400, 1, 400, "node")
+            },
+            "node",
+            100,
+        );
+        let mut scanner = scanner("node");
+
+        let scan = scanner
+            .scan_group(&mut fake, |held| held == key(400))
+            .expect("a scan");
+        assert_eq!(
+            scan.members,
+            vec![Member {
+                key: key(400),
+                stopped: true,
+            }]
+        );
+        assert!(scanner
+            .report(limit(), Duration::from_secs(1))
+            .skipped
+            .is_empty());
+    }
+
+    #[test]
+    fn a_stopped_process_that_wb_does_not_hold_is_skipped() {
+        let mut fake = Fake::terminal();
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(400, 1, 400, "node")
+            },
+            "node",
+            100,
+        );
+        fake.add(row(401, 1, 401, "node"), "node", 100);
+        let mut scanner = scanner("node");
+
+        // wb holds pid 400 of another start time: the pid is a new process.
+        let reused = ProcessKey {
+            pid: 400,
+            started: StartTime::from_unix_micros(WB_STARTED - 1),
+        };
+        let scan = scanner
+            .scan_group(&mut fake, |held| held == reused)
+            .expect("a scan");
+        assert_eq!(
+            scan.members,
+            vec![Member {
+                key: key(401),
+                stopped: false,
+            }]
+        );
+        let report = scanner.report(limit(), Duration::from_secs(1));
+        assert_eq!(
+            report
+                .skipped
+                .iter()
+                .map(|s| (s.pid, &s.reason))
+                .collect::<Vec<_>>(),
+            vec![(400, &Skip::Stopped)]
+        );
+    }
+
+    #[test]
+    fn a_process_that_wb_holds_leaves_the_group_when_another_rule_skips_it() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 1, 400, "zsh"), "zsh", 0);
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(410, 400, 410, "node")
+            },
+            "node",
+            100,
+        );
+        let mut scanner = scanner("node");
+
+        let scan = scanner
+            .scan_group(&mut fake, |held| held == key(410))
+            .expect("a scan");
+        assert!(scan.members.is_empty(), "{scan:?}");
+        assert_eq!(
+            scan.used,
+            Duration::ZERO,
+            "a skipped process uses no budget"
+        );
+    }
+
+    #[test]
+    fn discard_window_forgets_the_window_and_keeps_the_last_cpu_time() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 1, 400, "node"), "node", 100);
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(401, 1, 401, "node")
+            },
+            "node",
+            100,
+        );
+        let mut scanner = scanner("node");
+        scanner.scan_group(&mut fake, |_| false).expect("a scan");
+
+        scanner.discard_window();
+        let report = scanner.report(limit(), Duration::from_secs(1));
+        assert_eq!(report.processes, 0, "{report:?}");
+        assert!(report.cores.abs() < f64::EPSILON, "{report:?}");
+        assert!(report.skipped.is_empty(), "{report:?}");
+
+        fake.set_cpu(400, 130);
+        let scan = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+        assert_eq!(scan.used, Duration::from_millis(30));
+    }
+
     #[test]
     fn a_kernel_that_gives_no_list_is_an_error() {
         let mut fake = Fake {
@@ -479,5 +722,6 @@ mod tests {
             ..Fake::default()
         };
         assert!(scanner("node").scan(&mut fake).is_err());
+        assert!(scanner("node").scan_group(&mut fake, |_| false).is_err());
     }
 }

@@ -1,21 +1,39 @@
 # wb (Whoa, Buddy!)
 
 - Holds the combined CPU use of all processes of one name to a limit, on macOS. `wb node -c 1`
-  holds all `node` processes together to one core.
-- This version has only the dry run: it finds the processes, measures their CPU use each second,
-  and names each process that it never touches, with the reason. It sends no signal. Issue #879
-  adds the limit.
+  holds all `node` processes together to one core. It stops and continues them with `SIGSTOP` and
+  `SIGCONT`, and it resumes each one that it stopped when it exits.
+- `--dry-run` finds the processes, measures their CPU use each second, and names each process
+  that `wb` never touches, with the reason. It sends no signal.
 - To install: `cargo install --git https://github.com/timmattison/tools wb`
 
 Each change that `wb` makes must be one that `wb` can undo completely, and a user must always be
 able to find what `wb` limits. Thus `wb` never touches some processes, and the dry run shows each
 one of them.
 
+> **CAUTION: A `SIGKILL` OF `wb` LEAVES THE PROCESSES THAT IT STOPPED STOPPED.** A `SIGKILL`
+> (`kill -9`), a crash, or an abort of `wb` runs none of its exit code. To find each stopped
+> process:
+>
+> ```bash
+> ps -A -o pid,stat,comm | awk '$2 ~ /^T/'
+> ```
+>
+> To resume one of them:
+>
+> ```bash
+> kill -CONT <pid>
+> ```
+>
+> A process that a person stopped with Ctrl-Z is in that list too. Resume only the processes of
+> the name that `wb` limited.
+
 ## Basic Usage
 
 ```bash
-wb node -c 1 --dry-run      # all node processes together, at most 1 core
-wb node -p 150 --dry-run    # all node processes together, at most 150% (1.5 cores)
+wb node -c 1                # all node processes together, at most 1 core
+wb node -p 150              # all node processes together, at most 150% (1.5 cores)
+wb node -c 1 --dry-run      # measure and show the CPU use, and send no signal
 ```
 
 - `<NAME>`: The exact name of the processes, as `top` shows it. `ps -c` can show a different name,
@@ -25,8 +43,7 @@ wb node -p 150 --dry-run    # all node processes together, at most 150% (1.5 cor
   process.
 - `-c`, `--cores <CORES>`: The limit in cores. `1` is one core, and `0.5` is half of one core.
 - `-p`, `--percent <PERCENT>`: The limit in percent, as `top` counts it. `150` is 1.5 cores.
-- `--dry-run`: Measure and show the CPU use, and send no signal. In this version, this flag is
-  necessary.
+- `--dry-run`: Measure and show the CPU use, and send no signal.
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
 - `-h`, `--help`: Print the usage.
 
@@ -39,7 +56,14 @@ it.
 
 `wb` has no `--shell-setup`. It needs nothing from the shell.
 
+Ctrl-C, `SIGTERM`, `SIGHUP`, and `SIGQUIT` stop the limit. `wb` first resumes each process that
+it stopped. Ctrl-Z resumes the processes, then stops `wb`. When `wb` continues (`fg`), the limit
+continues.
+
 ## Output
+
+The limit prints nothing while it runs. It prints a warning or an error on the standard error.
+Issue #884 makes it show the limit while it runs.
 
 Each second, the dry run prints one report. Ctrl-C stops it.
 
@@ -84,6 +108,37 @@ process that a person types at a prompt, but it can limit the processes under it
 found this rule. See [specs/2026-12-01-wb-shell-jobs.md](../../specs/2026-12-01-wb-shell-jobs.md)
 for the evidence, the known false positives, and the known false negatives.
 
+## How wb limits
+
+`wb` does not give each of N processes 1/N of the limit, because an idle process then wastes its
+share while the busy ones wait. `wb` keeps one CPU budget for the group:
+
+- **The budget.** The budget fills at the rate of the limit. It holds at most 100 ms of the limit,
+  so that a long idle time does not let a long burst through.
+- **The scan.** Each 10 ms scan subtracts the CPU time that the group used since the last scan.
+- **The stop.** When the budget is below zero, `wb` sends `SIGSTOP` to each member. A new member
+  that `wb` finds while the group is stopped gets `SIGSTOP` at once.
+- **The continue.** When the budget is at zero or above, `wb` sends `SIGCONT` to each process
+  that it stopped. A member that ends leaves the group.
+
+The group thus gets the limit on average, and its members share it. With 14 busy members and a
+limit of 1 core, the group runs about 10 ms and stops about 130 ms.
+
+- **Hands off.** `wb` sends `SIGCONT` only to a process that it stopped. If a member is stopped
+  while the group runs, something else stopped it. `wb` then leaves that process alone until it
+  runs again. Before each `SIGCONT`, `wb` makes sure that the pid still has the start time of the
+  process that it stopped, thus a new process with a reused pid gets no signal.
+- **A rule changes.** If a rule skips a process that `wb` holds stopped, for example because the
+  process is now a job of an interactive shell, `wb` resumes it at once.
+- **The exit.** On `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` sends `SIGCONT` to
+  each process that it stopped, then exits. On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
+  stops itself with `SIGSTOP`. When `wb` continues after a stop, the limit continues with a full
+  budget: the CPU time that the group used while `wb` was stopped is not a debt. `wb` sees the end
+  of a stop in one of two ways: a `SIGCONT`, or a gap of more than 1 s between two scans. A
+  debugger on macOS resumes a process with no `SIGCONT`, thus only the gap shows that stop.
+- **The scheduling.** The control loop runs in the `QOS_CLASS_USER_INTERACTIVE` class, so that it
+  keeps its rhythm of 10 ms on a busy machine.
+
 ## How wb measures
 
 - **The scan.** Each 10 ms, `wb` lists all processes with `proc_listallpids`, and reads
@@ -104,8 +159,11 @@ for the evidence, the known false positives, and the known false negatives.
 
 ## Exit codes
 
-- `0`: `--help` or `--version`, or the reader of the standard output stopped reading.
-- `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed.
+- `0`: `--help` or `--version`. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or
+  `SIGQUIT`, and resumed each process that it stopped. Or the reader of the standard output of
+  the dry run stopped reading.
+- `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed. Or
+  the kernel refused to resume a process that `wb` stopped: `wb` names each such pid.
 - `2`: A usage error, or root runs `wb`.
 
 ## Limits
@@ -113,8 +171,19 @@ for the evidence, the known false positives, and the known false negatives.
 - **macOS only.** The process list, the CPU time, and the job rule come from calls of the macOS
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
-- **No limit yet.** This version sends no signal. Issue #879 adds the limit, and issue #883 adds
-  root.
+- **A `SIGKILL` of `wb`.** See the caution at the top. Issue #882 adds a guardian process that
+  resumes the processes after a `SIGKILL` of `wb`.
+- **A `SIGSTOP` of `wb`.** `wb` cannot catch a `SIGSTOP`, for example from a debugger or from
+  `kill -STOP`, thus it cannot resume the group first. Until `wb` continues, each process that it
+  stopped stays stopped, and each other member runs with no limit. When `wb` continues, the
+  limit continues with a full budget. A debugger stop of 1 s or less ends with no `SIGCONT` and
+  with no gap that `wb` can tell from a delay, thus the CPU time of the group in that stop is a
+  debt.
+- **A stop while `wb` holds a process.** A process has one stop state. If something else stops a
+  process while `wb` holds it stopped, `wb` cannot see that stop, and its `SIGCONT` ends it.
+- **A short-lived process.** `wb` reads the CPU time of each member at each scan. A process that
+  ends between two scans uses CPU time that `wb` does not see. Issue #885 measures how much.
+- **Root.** `wb` refuses to run as root. Issue #883 adds root.
 - **The leader of a job.** `wb` does not limit a process that a person types at the prompt of an
   interactive shell. It limits the processes under it.
 - **A name of more than 31 bytes.** macOS keeps only the first 31 bytes of the name of a process.

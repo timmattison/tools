@@ -20,8 +20,8 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Refuses root, warns about a limit with no effect, runs the dry run, and
-/// gives the exit code.
+/// Refuses root, warns about a limit with no effect, runs the dry run or the
+/// limit, and gives the exit code.
 #[cfg(target_os = "macos")]
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
@@ -44,5 +44,9 @@ fn run(cli: &Cli) -> ExitCode {
     if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
         eprintln!("{warning}");
     }
-    wb::dry_run::run(cli.name.clone(), limit)
+    if cli.dry_run {
+        wb::dry_run::run(cli.name.clone(), limit, cli.exit_after())
+    } else {
+        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after())
+    }
 }

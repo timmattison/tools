@@ -130,6 +130,24 @@ impl<'scan> Guard<'scan> {
     /// can limit it.
     #[must_use]
     pub fn skip(&self, row: &ProcessRow) -> Option<Skip> {
+        self.verdict(row, StopRule::Applies)
+    }
+
+    /// Gives the reason why `wb` must not touch `row`, a process that `wb`
+    /// stopped itself, or `None` when `wb` can keep it in the group.
+    ///
+    /// It applies each rule of [`Guard::skip`] but the rule of the stopped
+    /// process: `wb` stopped this process, thus its stop is no reason to skip
+    /// it. The rules after that one still apply, so that a process that
+    /// becomes a job of a shell while `wb` holds it leaves the group.
+    #[must_use]
+    pub fn skip_held(&self, row: &ProcessRow) -> Option<Skip> {
+        self.verdict(row, StopRule::Ignored)
+    }
+
+    /// Applies the rules in their order. `stop_rule` tells whether the rule
+    /// of the stopped process applies.
+    fn verdict(&self, row: &ProcessRow, stop_rule: StopRule) -> Option<Skip> {
         if SYSTEM_PIDS.contains(&row.pid) {
             return Some(Skip::System);
         }
@@ -146,7 +164,7 @@ impl<'scan> Guard<'scan> {
         {
             return Some(Skip::AnotherUser);
         }
-        if row.stopped {
+        if row.stopped && stop_rule == StopRule::Applies {
             return Some(Skip::Stopped);
         }
         let Some(parent) = self.snapshot.get(row.ppid) else {
@@ -160,6 +178,15 @@ impl<'scan> Guard<'scan> {
         }
         None
     }
+}
+
+/// Whether the rule of the stopped process applies to a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopRule {
+    /// The rule applies: `wb` did not stop the process.
+    Applies,
+    /// The rule does not apply: `wb` stopped the process itself.
+    Ignored,
 }
 
 #[cfg(test)]
@@ -404,6 +431,58 @@ mod tests {
         );
         // `launchd` is a process of root, and pid 1 is the reason.
         assert_eq!(skip_of(terminal(), 1), Some(Skip::System));
+    }
+
+    #[test]
+    fn the_stop_of_a_process_that_wb_holds_is_no_reason() {
+        let held = ProcessRow {
+            stopped: true,
+            ..row(500, 1, 500, "node")
+        };
+        let snapshot: Snapshot = terminal_with([held.clone()]).into_iter().collect();
+        let guard = Guard::new(&snapshot, ME);
+        assert_eq!(guard.skip(&held), Some(Skip::Stopped));
+        assert_eq!(guard.skip_held(&held), None);
+    }
+
+    #[test]
+    fn each_other_rule_applies_to_a_process_that_wb_holds() {
+        let shell = row(400, 100, 400, "zsh");
+        let held_job = ProcessRow {
+            stopped: true,
+            ..row(410, 400, 410, "node")
+        };
+        let held_orphan = ProcessRow {
+            stopped: true,
+            ..row(420, 999, 420, "node")
+        };
+        let held_other = ProcessRow {
+            stopped: true,
+            uids: Uids::all(OTHER),
+            ..row(430, 1, 430, "node")
+        };
+        let rows = terminal_with([
+            shell,
+            held_job.clone(),
+            held_orphan.clone(),
+            held_other.clone(),
+        ]);
+        let snapshot: Snapshot = rows.into_iter().collect();
+        let guard = Guard::new(&snapshot, ME);
+        assert_eq!(
+            guard.skip_held(&held_job),
+            Some(Skip::ShellJob {
+                shell: "zsh".to_owned(),
+                shell_pid: 400,
+            })
+        );
+        assert_eq!(guard.skip_held(&held_orphan), Some(Skip::ParentUnreadable));
+        assert_eq!(guard.skip_held(&held_other), Some(Skip::AnotherUser));
+        let held_ancestor = ProcessRow {
+            stopped: true,
+            ..row(200, 100, 200, "zsh")
+        };
+        assert_eq!(guard.skip_held(&held_ancestor), Some(Skip::AncestorOfWb));
     }
 
     #[test]

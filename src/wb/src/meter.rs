@@ -33,7 +33,7 @@ impl StartTime {
 }
 
 /// One process: its pid and its start time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProcessKey {
     /// The process ID.
     pub pid: u32,
@@ -104,7 +104,8 @@ impl Meter {
         }
     }
 
-    /// Adds the samples of one scan.
+    /// Adds the samples of one scan, and gives the CPU time that the limited
+    /// processes used since the last scan.
     ///
     /// `is_alive` tells whether the process list of the scan has a pid. The
     /// meter forgets a process when its pid leaves the list, or when a sample
@@ -115,8 +116,9 @@ impl Meter {
         &mut self,
         samples: impl IntoIterator<Item = Sample>,
         is_alive: impl Fn(u32) -> bool,
-    ) {
+    ) -> Duration {
         let mut current: HashMap<ProcessKey, Duration> = HashMap::new();
+        let mut used = Duration::ZERO;
         for sample in samples {
             let previous = match self.last.get(&sample.key) {
                 Some(&previous) => previous,
@@ -124,9 +126,7 @@ impl Meter {
                 None => sample.cpu,
             };
             if sample.limited {
-                self.window_cpu = self
-                    .window_cpu
-                    .saturating_add(sample.cpu.saturating_sub(previous));
+                used = used.saturating_add(sample.cpu.saturating_sub(previous));
                 self.window_processes.insert(sample.key);
             }
             current.insert(sample.key, sample.cpu.max(previous));
@@ -136,6 +136,8 @@ impl Meter {
             !current.contains_key(key) && !sampled_pids.contains(&key.pid) && is_alive(key.pid)
         });
         self.last.extend(current);
+        self.window_cpu = self.window_cpu.saturating_add(used);
+        used
     }
 
     /// Gives the CPU use since the last call, and starts a new window.
@@ -303,6 +305,37 @@ mod tests {
         // The same key again: the meter treats it as a first scan.
         meter.scan([limited(OLD, 10_200)], |_| true);
         assert_eq!(meter.take_window().cpu, Duration::ZERO);
+    }
+
+    #[test]
+    fn each_scan_gives_the_cpu_that_the_limited_processes_used_in_it() {
+        let skipped = Sample {
+            limited: false,
+            ..limited(
+                ProcessKey {
+                    pid: 300,
+                    started: StartTime(WB_STARTED + 3_000_000),
+                },
+                900,
+            )
+        };
+        let mut meter = Meter::new(StartTime(WB_STARTED));
+        let alive = |_| true;
+        assert_eq!(
+            meter.scan([limited(OLD, 10_000), limited(NEW, 30), skipped], alive),
+            Duration::from_millis(30),
+            "the old process counts from here, and the new one counts all"
+        );
+        assert_eq!(
+            meter.scan([limited(OLD, 10_015), limited(NEW, 35)], alive),
+            Duration::from_millis(15 + 5)
+        );
+        assert_eq!(
+            meter.scan([limited(OLD, 10_015), limited(NEW, 35)], alive),
+            Duration::ZERO
+        );
+        // The window holds the use of all three scans.
+        assert_eq!(meter.take_window().cpu, Duration::from_millis(50));
     }
 
     #[test]

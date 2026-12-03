@@ -10,7 +10,7 @@ use crate::name::{parse_name, ProcessName};
 const ABOUT: &str =
     "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)";
 
-/// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) --dry-run`.
+/// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`.
 #[derive(Debug, Parser)]
 #[command(name = "wb", version = version_string!(), about = ABOUT)]
 pub struct Cli {
@@ -23,10 +23,19 @@ pub struct Cli {
     #[command(flatten)]
     limit: LimitArgs,
 
-    /// Measure and show the CPU use, and send no signal. This version of wb
-    /// has only the dry run, thus this flag is necessary.
-    #[arg(long, required = true)]
+    /// Measure and show the CPU use, and send no signal.
+    #[arg(long)]
     pub dry_run: bool,
+
+    /// Stop after this number of seconds, as after Ctrl-C. The tests give
+    /// each run a bound, so a test that fails leaves no wb that runs.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    exit_after: Option<u64>,
 }
 
 /// The two ways to give the limit. Exactly one is necessary.
@@ -55,6 +64,13 @@ struct LimitArgs {
 }
 
 impl Cli {
+    /// Gives the time after which `wb` stops by itself, from the hidden
+    /// `--exit-after`.
+    #[must_use]
+    pub fn exit_after(&self) -> Option<std::time::Duration> {
+        self.exit_after.map(std::time::Duration::from_secs)
+    }
+
     /// Gives the limit that the command line gave.
     ///
     /// The group of the two flags makes exactly one of them necessary, thus
@@ -145,11 +161,35 @@ mod tests {
     }
 
     #[test]
-    fn the_dry_run_flag_is_necessary_in_this_version() {
-        assert_eq!(
-            error_kind(&["node", "-c", "1"]),
-            ErrorKind::MissingRequiredArgument
-        );
+    fn with_no_dry_run_flag_wb_limits() {
+        let cli = parse(&["node", "-c", "1"]).expect("a valid command line");
+        assert!(!cli.dry_run);
+        assert_eq!(cli.limit().map(|limit| limit.get()), Some(1.0));
+        assert_eq!(cli.exit_after(), None);
+    }
+
+    #[test]
+    fn exit_after_takes_whole_seconds_above_zero() {
+        let cli = parse(&["node", "-c", "1", "--exit-after", "5"]).expect("a valid command line");
+        assert_eq!(cli.exit_after(), Some(std::time::Duration::from_secs(5)));
+        let cli = parse(&["node", "-p", "50", "--dry-run", "--exit-after", "1"])
+            .expect("the dry run takes it too");
+        assert_eq!(cli.exit_after(), Some(std::time::Duration::from_secs(1)));
+        for value in ["0", "1.5", "soon"] {
+            assert_eq!(
+                error_kind(&["node", "-c", "1", "--exit-after", value]),
+                ErrorKind::ValueValidation,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_does_not_show_exit_after() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("--dry-run"), "{help}");
+        assert!(!help.contains("exit-after"), "{help}");
     }
 
     #[test]

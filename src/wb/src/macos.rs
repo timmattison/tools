@@ -12,6 +12,9 @@
 //!   user.
 //! - `proc_pidpath` reads the path of the executable file, also for a process
 //!   of another user.
+//!
+//! [`MacKernel`] also sends the signals of the limit with `kill`, and
+//! [`set_interactive_qos`] keeps the control loop on time on a busy machine.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::io;
@@ -20,6 +23,7 @@ use std::process;
 use std::ptr;
 use std::time::Duration;
 
+use crate::limiter::{Control, Signal, SignalError};
 use crate::meter::StartTime;
 use crate::name::long_name;
 use crate::rules::Me;
@@ -217,6 +221,84 @@ impl Kernel for MacKernel {
     }
 }
 
+impl Control for MacKernel {
+    fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError> {
+        let target = signal_target(pid).ok_or_else(|| {
+            SignalError::Refused(io::Error::other(format!(
+                "wb never sends a signal to pid {pid}, because kill reads it as launchd, a \
+                 process group, or all processes"
+            )))
+        })?;
+        let number = match signal {
+            Signal::Stop => libc::SIGSTOP,
+            Signal::Continue => libc::SIGCONT,
+        };
+        // SAFETY: kill takes two integers by value, and `target` names one
+        // process above pid 1, never a group.
+        if unsafe { libc::kill(target, number) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Err(SignalError::Gone)
+        } else {
+            Err(SignalError::Refused(error))
+        }
+    }
+}
+
+/// Gives the process ID that `kill` gets for the process `pid`, or `None`
+/// when `wb` must never send a signal to it.
+///
+/// `kill` reads 0 as the process group of `wb`, and a negative value as a
+/// process group or as all processes. A pid above `i32::MAX` is negative as a
+/// `pid_t`. Pid 1 is `launchd`.
+fn signal_target(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 1)
+}
+
+/// Puts the calling thread into the user-interactive class of quality of
+/// service.
+///
+/// The control loop must keep its rhythm of 10 ms on a busy machine. The
+/// scheduler gives this class the processor before the classes of normal
+/// work.
+///
+/// # Errors
+///
+/// Returns the error of the system when the class cannot be set.
+pub fn set_interactive_qos() -> io::Result<()> {
+    // SAFETY: the call takes its class and its relative priority by value,
+    // and it changes only the thread that calls it.
+    let status = unsafe {
+        libc::pthread_set_qos_class_self_np(
+            libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+            RELATIVE_PRIORITY,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status))
+    }
+}
+
+/// The priority of the control loop inside its class: the top of the class.
+const RELATIVE_PRIORITY: c_int = 0;
+
+/// Stops `wb` itself with `SIGSTOP`, and returns when something continues
+/// it, for example `fg` in the shell.
+///
+/// `SIGSTOP` stops `wb` also in an orphaned process group, where the kernel
+/// discards a `SIGTSTP`.
+///
+/// # Errors
+///
+/// Returns the error of the system when the signal cannot be sent.
+pub fn stop_self() -> io::Result<()> {
+    signal_hook::low_level::raise(libc::SIGSTOP)
+}
+
 /// Gives the process of `wb` itself.
 #[must_use]
 pub fn me() -> Me {
@@ -304,8 +386,10 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::{
-        effective_uid, fill_pid_list, me, real_uid, MacKernel, Timebase, LIST_SLACK, LIST_TRIES,
+        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target, MacKernel,
+        Timebase, LIST_SLACK, LIST_TRIES,
     };
+    use crate::limiter::{Control, Signal, SignalError};
     use crate::name::COMM_BYTES;
     use crate::scan::Kernel;
     use crate::snapshot::Uids;
@@ -471,6 +555,153 @@ mod tests {
         let (result, _, lengths) = run_fill(&answers);
         assert!(result.is_err(), "{result:?}");
         assert_eq!(lengths.len(), 1 + LIST_TRIES);
+    }
+
+    /// A child process that a drop kills and reaps.
+    struct Sleeper(std::process::Child);
+
+    impl Sleeper {
+        /// Starts `sleep 30`.
+        fn start() -> Self {
+            let child = childenv::fixture_command("sleep")
+                .arg("30")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start sleep");
+            Self(child)
+        }
+
+        /// Gives the process ID.
+        fn pid(&self) -> u32 {
+            self.0.id()
+        }
+
+        /// Waits up to 10 s for a state change of the child that `wanted`
+        /// accepts. `flags` tells `waitpid` which changes to report.
+        fn reports(&self, flags: libc::c_int, wanted: impl Fn(libc::c_int) -> bool) -> bool {
+            let pid = libc::pid_t::try_from(self.pid()).expect("a pid fits");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let mut status = 0;
+                // SAFETY: `status` is valid for writes, and the child is not
+                // reaped, so its process ID is its own.
+                let waited = unsafe { libc::waitpid(pid, &raw mut status, flags | libc::WNOHANG) };
+                if waited == pid && wanted(status) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        }
+    }
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn sigstop_and_sigcont_reach_a_child() {
+        let mut kernel = MacKernel::new().expect("the timebase of this Mac");
+        let sleeper = Sleeper::start();
+
+        kernel
+            .signal(sleeper.pid(), Signal::Stop)
+            .expect("the kernel accepts the stop");
+        assert!(
+            sleeper.reports(libc::WUNTRACED, |status| libc::WIFSTOPPED(status)),
+            "the child stopped"
+        );
+        kernel
+            .signal(sleeper.pid(), Signal::Continue)
+            .expect("the kernel accepts the continue");
+        assert!(
+            sleeper.reports(libc::WCONTINUED, |status| libc::WIFCONTINUED(status)),
+            "the child continued"
+        );
+    }
+
+    #[test]
+    fn a_pid_that_cannot_exist_is_gone() {
+        // macOS gives each process a pid below 100000.
+        let mut kernel = MacKernel::new().expect("the timebase of this Mac");
+        assert!(
+            matches!(
+                kernel.signal(100_000, Signal::Continue),
+                Err(SignalError::Gone)
+            ),
+            "the kernel has no such process"
+        );
+    }
+
+    #[test]
+    fn wb_never_signals_pid_0_pid_1_or_a_process_group() {
+        assert_eq!(signal_target(0), None, "0 is the group of wb");
+        assert_eq!(signal_target(1), None, "1 is launchd");
+        assert_eq!(signal_target(u32::MAX), None, "-1 is all processes");
+        assert_eq!(
+            signal_target(0x8000_0000),
+            None,
+            "a negative pid is a group"
+        );
+        assert_eq!(signal_target(2), Some(2));
+        assert_eq!(signal_target(99_999), Some(99_999));
+
+        let mut kernel = MacKernel::new().expect("the timebase of this Mac");
+        for pid in [0, 1] {
+            match kernel.signal(pid, Signal::Continue) {
+                Err(SignalError::Refused(error)) => assert!(
+                    error.to_string().contains("never sends a signal"),
+                    "pid {pid}: {error}"
+                ),
+                other => panic!("pid {pid}: {other:?}"),
+            }
+        }
+    }
+
+    /// The number of the user-interactive class, as `sys/qos.h` gives it.
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+
+    /// Gives the quality of service class of the calling thread, as a number.
+    ///
+    /// It reads the class into a `u32`, not into `libc::qos_class_t`. The
+    /// system writes any number there, and a number that names no variant of
+    /// that enum is not a valid value of it.
+    fn qos_class_of_this_thread() -> u32 {
+        let mut class = u32::MAX;
+        let mut relative_priority = 0;
+        // SAFETY: `pthread_get_qos_class_np` writes one `qos_class_t`, which
+        // is a `u32`, into `class`, and one `c_int` into
+        // `relative_priority`. Both live for the whole call.
+        let status = unsafe {
+            libc::pthread_get_qos_class_np(
+                libc::pthread_self(),
+                std::ptr::from_mut(&mut class).cast::<libc::qos_class_t>(),
+                std::ptr::from_mut(&mut relative_priority),
+            )
+        };
+        assert_eq!(status, 0, "the class of this thread cannot be read");
+        class
+    }
+
+    #[test]
+    fn the_interactive_class_holds_the_thread_that_asked_for_it() {
+        // A thread of its own: the class of a thread of the test harness is
+        // not this test to change.
+        let class = std::thread::spawn(|| {
+            set_interactive_qos().expect("the user-interactive class");
+            qos_class_of_this_thread()
+        })
+        .join()
+        .expect("the thread ends");
+        assert_eq!(
+            class, QOS_CLASS_USER_INTERACTIVE,
+            "the class is {class:#04x}"
+        );
     }
 
     /// Gives the CPU time of this process from `getrusage`.

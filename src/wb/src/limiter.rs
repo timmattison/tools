@@ -1,0 +1,963 @@
+//! The control loop of the limit: one scan, one decision of the budget, and
+//! the signals.
+//!
+//! [`Limiter`] keeps the one budget of the group, and the set of the
+//! processes that `wb` stopped. It reads the kernel and sends the signals
+//! through the [`Control`] trait, thus the loop itself makes no system call,
+//! and a test drives it with a fake.
+//!
+//! The rules of each tick:
+//!
+//! - When the budget is below zero, each running member gets `SIGSTOP`. A
+//!   new member that a scan finds while the group is stopped thus gets
+//!   `SIGSTOP` at that scan.
+//! - When the budget is at zero or above, each process that `wb` stopped
+//!   gets `SIGCONT`.
+//! - `wb` sends `SIGCONT` only to a process that it stopped. A member that is
+//!   stopped while the group runs was stopped by something else, and the
+//!   scan skips it until it runs again.
+//! - A process that `wb` stopped and that leaves the group gets `SIGCONT` at
+//!   once, when it still exists: a rule can skip it now, and `wb` must not
+//!   hold a process that it must not touch.
+//! - A tick that comes more than [`STOP_GAP`] after the last tick forgets the
+//!   use of the group in that gap, and starts from a full budget. `wb` was
+//!   stopped, and the group ran with no limit.
+//!
+//! A drop of the [`Limiter`] sends `SIGCONT` to each process that `wb`
+//! stopped. A panic unwinds through the drop, thus a panic of `wb` leaves no
+//! process stopped.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::io::{self, Write};
+use std::time::Duration;
+
+use crate::budget::{Budget, Verdict};
+use crate::limit::Cores;
+use crate::meter::ProcessKey;
+use crate::scan::{Kernel, Scanner};
+
+/// The longest gap between two ticks that is a debt. The loop ticks each
+/// [`SCAN_PERIOD`](crate::scan::SCAN_PERIOD), thus a longer gap means that
+/// `wb` did not run: something stopped it.
+///
+/// A debugger on macOS stops a process through a Mach exception and resumes
+/// it with `task_resume`, thus `wb` gets no `SIGCONT` at the end of such a
+/// stop. This gap is the one sign of the stop that `wb` sees.
+pub const STOP_GAP: Duration = Duration::from_secs(1);
+
+/// A signal that `wb` sends to a member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    /// `SIGSTOP`: the process stops, and it cannot catch or ignore the stop.
+    Stop,
+    /// `SIGCONT`: the process runs again.
+    Continue,
+}
+
+/// Why a signal did not arrive.
+#[derive(Debug, thiserror::Error)]
+pub enum SignalError {
+    /// The process does not exist. It exited after the scan.
+    #[error("the process does not exist")]
+    Gone,
+    /// The kernel refused the signal for another reason.
+    #[error("{0}")]
+    Refused(io::Error),
+}
+
+/// The reads and the signals of the limit.
+pub trait Control: Kernel {
+    /// Sends `signal` to the process `pid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignalError::Gone`] when the process does not exist, and
+    /// [`SignalError::Refused`] when the kernel refuses the signal.
+    fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError>;
+}
+
+impl<C: Control + ?Sized> Control for &mut C {
+    fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError> {
+        (**self).signal(pid, signal)
+    }
+}
+
+/// A process that `wb` stopped and could not resume.
+#[derive(Debug)]
+pub struct ResumeFailure {
+    /// The process ID.
+    pub pid: u32,
+    /// The reason that the kernel gave.
+    pub error: io::Error,
+}
+
+impl fmt::Display for ResumeFailure {
+    /// Shows the failure as `cannot resume pid <pid>: <reason>`. Each line
+    /// that `wb` prints for a failure writes it after the `wb: ` prefix.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "cannot resume pid {}: {}", self.pid, self.error)
+    }
+}
+
+/// The control loop of the limit.
+#[derive(Debug)]
+pub struct Limiter<K: Control> {
+    /// The reads and the signals.
+    kernel: K,
+    /// The scans of the processes of the name.
+    scanner: Scanner,
+    /// The one budget of the group.
+    budget: Budget,
+    /// Each process that `wb` stopped, and did not resume yet.
+    held: BTreeSet<ProcessKey>,
+    /// Whether the next tick forgets the CPU time of the group since the last
+    /// tick, because the caller called [`restart`](Self::restart).
+    forget_use: bool,
+}
+
+impl<K: Control> Limiter<K> {
+    /// Makes the control loop of the limit `limit`, with a full budget and no
+    /// process stopped.
+    #[must_use]
+    pub fn new(kernel: K, scanner: Scanner, limit: Cores) -> Self {
+        Self {
+            kernel,
+            scanner,
+            budget: Budget::new(limit),
+            held: BTreeSet::new(),
+            forget_use: false,
+        }
+    }
+
+    /// Does one tick: one scan, one decision of the budget, and the signals.
+    /// `elapsed` is the wall time since the last tick. Gives the decision.
+    ///
+    /// After a [`restart`](Self::restart), or when `elapsed` is more than
+    /// [`STOP_GAP`], the tick forgets the CPU time of the group since the last
+    /// tick, and starts from a full budget.
+    ///
+    /// A resume that the kernel refuses keeps the process in the set, and the
+    /// next tick tries it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Kernel::snapshot`]. The tick then sends no
+    /// signal.
+    pub fn tick(&mut self, elapsed: Duration) -> io::Result<Verdict> {
+        let held = &self.held;
+        let scan = self
+            .scanner
+            .scan_group(&mut self.kernel, |key| held.contains(&key))?;
+        self.scanner.discard_window();
+        let restarted = std::mem::take(&mut self.forget_use);
+        let verdict = if restarted || elapsed > STOP_GAP {
+            self.budget.refill();
+            Verdict::Run
+        } else {
+            self.budget.update(elapsed, scan.used)
+        };
+        let members: BTreeSet<ProcessKey> = scan.members.iter().map(|member| member.key).collect();
+        let left: Vec<ProcessKey> = self.held.difference(&members).copied().collect();
+        for key in left {
+            let _ = self.resume(key);
+        }
+        match verdict {
+            Verdict::Stop => {
+                for member in scan.members.iter().filter(|member| !member.stopped) {
+                    self.stop(member.key);
+                }
+            }
+            Verdict::Run => {
+                let held: Vec<ProcessKey> = self.held.iter().copied().collect();
+                for key in held {
+                    let _ = self.resume(key);
+                }
+            }
+        }
+        Ok(verdict)
+    }
+
+    /// Sends `SIGCONT` to each process that `wb` stopped, and gives each
+    /// process that it could not resume. After the call, `wb` holds no
+    /// process: the caller owns the report of each failure.
+    pub fn release(&mut self) -> Vec<ResumeFailure> {
+        let held: Vec<ProcessKey> = self.held.iter().copied().collect();
+        let failures = held
+            .into_iter()
+            .filter_map(|key| self.resume(key))
+            .collect();
+        self.held.clear();
+        failures
+    }
+
+    /// Tells the next tick to forget the CPU time of the group since the last
+    /// tick, and to start with a full budget.
+    ///
+    /// `wb` calls it when it gets `SIGCONT` after a stop: its own stop at
+    /// Ctrl-Z, or a `SIGSTOP` from outside. The group ran with no limit while
+    /// `wb` was stopped, and that CPU time is not a debt. A stop that ends
+    /// with no `SIGCONT` ends with a gap of more than [`STOP_GAP`], and the
+    /// tick forgets that use by itself.
+    pub fn restart(&mut self) {
+        self.forget_use = true;
+    }
+
+    /// Gives each process that `wb` stopped and did not resume yet, in the
+    /// order of the process ID.
+    pub fn held(&self) -> impl Iterator<Item = ProcessKey> + '_ {
+        self.held.iter().copied()
+    }
+
+    /// Sends `SIGSTOP` to `key`, and holds it. The set gets the process
+    /// before the signal, so that no unwind can lose a stop that arrived.
+    fn stop(&mut self, key: ProcessKey) {
+        self.held.insert(key);
+        if self.kernel.signal(key.pid, Signal::Stop).is_err() {
+            self.held.remove(&key);
+        }
+    }
+
+    /// Sends `SIGCONT` to `key`, a process that `wb` holds, and lets it go.
+    ///
+    /// The kernel must still give the start time of `key` for its pid. A
+    /// process that exited, or a pid that a new process got, gets no signal,
+    /// and `wb` lets it go. A signal that the kernel refuses keeps the process
+    /// held, and gives the failure.
+    fn resume(&mut self, key: ProcessKey) -> Option<ResumeFailure> {
+        let same = self
+            .kernel
+            .task(key.pid)
+            .is_some_and(|task| task.started == key.started);
+        if !same {
+            self.held.remove(&key);
+            return None;
+        }
+        match self.kernel.signal(key.pid, Signal::Continue) {
+            Ok(()) | Err(SignalError::Gone) => {
+                self.held.remove(&key);
+                None
+            }
+            Err(SignalError::Refused(error)) => Some(ResumeFailure {
+                pid: key.pid,
+                error,
+            }),
+        }
+    }
+}
+
+impl<K: Control> Drop for Limiter<K> {
+    /// Sends `SIGCONT` to each process that `wb` stopped. A panic unwinds
+    /// through this drop. Each process that `wb` cannot resume gets a line on
+    /// the standard error.
+    ///
+    /// The lines go out after the last `SIGCONT`, and a failed write is
+    /// ignored: a panic in a drop during an unwind aborts the process.
+    fn drop(&mut self) {
+        let failures = self.release();
+        let mut stderr = io::stderr().lock();
+        for failure in failures {
+            let _ = writeln!(stderr, "wb: {failure}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io;
+    use std::panic::{self, AssertUnwindSafe};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use super::{Control, Limiter, ResumeFailure, Signal, SignalError};
+    use crate::budget::Verdict;
+    use crate::limit::Cores;
+    use crate::meter::StartTime;
+    use crate::name::ProcessName;
+    use crate::rules::Me;
+    use crate::scan::{Kernel, Scanner, Task};
+    use crate::snapshot::{ProcessRow, Snapshot, Uids};
+
+    /// The user that runs `wb` in these tests.
+    const USER: u32 = 501;
+    /// The start time of `wb` in these tests.
+    const WB_STARTED: u64 = 1_000_000_000;
+    /// The process of `wb`: its parent is the shell 200.
+    const ME: Me = Me {
+        pid: 300,
+        ppid: 200,
+        uid: USER,
+    };
+    /// The name of the processes in these tests.
+    const NAME: &str = "node";
+    /// The time between two ticks in these tests.
+    const TICK: Duration = Duration::from_millis(10);
+
+    /// One process of the fake kernel.
+    #[derive(Debug, Clone)]
+    struct Process {
+        /// The row that a scan gives.
+        row: ProcessRow,
+        /// The start time.
+        started: StartTime,
+        /// The CPU time since the start.
+        cpu: Duration,
+        /// Whether the process uses one core while it runs.
+        busy: bool,
+    }
+
+    /// The state of the fake kernel.
+    #[derive(Debug, Default)]
+    struct State {
+        /// Each process, keyed on its pid.
+        processes: BTreeMap<u32, Process>,
+        /// Each signal that arrived, in order.
+        log: Vec<(u32, Signal)>,
+        /// The pids whose signals the kernel refuses.
+        refused: BTreeSet<u32>,
+    }
+
+    /// A fake kernel. Each clone shares one state, thus a test reads the
+    /// state while the limiter owns its own clone.
+    #[derive(Debug, Clone, Default)]
+    struct Fake(Rc<RefCell<State>>);
+
+    impl Kernel for Fake {
+        fn snapshot(&mut self) -> io::Result<Snapshot> {
+            Ok(self
+                .0
+                .borrow()
+                .processes
+                .values()
+                .map(|process| process.row.clone())
+                .collect())
+        }
+
+        fn task(&mut self, pid: u32) -> Option<Task> {
+            let state = self.0.borrow();
+            let process = state.processes.get(&pid)?;
+            (process.row.uids == Uids::all(USER)).then(|| Task {
+                long_name: process.row.comm.clone(),
+                started: process.started,
+                cpu: process.cpu,
+            })
+        }
+
+        fn path(&mut self, _pid: u32) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    impl Control for Fake {
+        fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError> {
+            let mut state = self.0.borrow_mut();
+            if state.refused.contains(&pid) {
+                return Err(SignalError::Refused(io::Error::other("refused")));
+            }
+            let process = state.processes.get_mut(&pid).ok_or(SignalError::Gone)?;
+            process.row.stopped = signal == Signal::Stop;
+            state.log.push((pid, signal));
+            Ok(())
+        }
+    }
+
+    impl Fake {
+        /// The table of a terminal: the kernel, `launchd`, a shell, and `wb`.
+        fn terminal() -> Self {
+            let fake = Self::default();
+            fake.add_process(0, 0, "kernel_task", Uids::all(0), false);
+            fake.add_process(1, 0, "launchd", Uids::all(0), false);
+            fake.add_process(200, 1, "zsh", Uids::all(USER), false);
+            fake.add_process(300, 200, "wb", Uids::all(USER), false);
+            fake
+        }
+
+        /// Adds a process with `launchd` as its parent, in a process group of
+        /// its own.
+        fn add_process(&self, pid: u32, ppid: u32, comm: &str, uids: Uids, busy: bool) {
+            self.0.borrow_mut().processes.insert(
+                pid,
+                Process {
+                    row: ProcessRow {
+                        pid,
+                        ppid,
+                        pgid: pid,
+                        stopped: false,
+                        comm: comm.as_bytes().to_vec(),
+                        uids,
+                    },
+                    started: StartTime::from_unix_micros(WB_STARTED + u64::from(pid)),
+                    cpu: Duration::ZERO,
+                    busy,
+                },
+            );
+        }
+
+        /// Adds a busy member of the name.
+        fn add_busy(&self, pid: u32) {
+            self.add_process(pid, 1, NAME, Uids::all(USER), true);
+        }
+
+        /// Adds an idle member of the name.
+        fn add_idle(&self, pid: u32) {
+            self.add_process(pid, 1, NAME, Uids::all(USER), false);
+        }
+
+        /// Lets `elapsed` of wall time pass: each busy process that runs uses
+        /// that much CPU time.
+        fn pass(&self, elapsed: Duration) {
+            for process in self.0.borrow_mut().processes.values_mut() {
+                if process.busy && !process.row.stopped {
+                    process.cpu += elapsed;
+                }
+            }
+        }
+
+        /// Stops or continues the process `pid`, as something other than `wb`
+        /// does.
+        fn set_stopped(&self, pid: u32, stopped: bool) {
+            if let Some(process) = self.0.borrow_mut().processes.get_mut(&pid) {
+                process.row.stopped = stopped;
+            }
+        }
+
+        /// Removes the process `pid`: it exited.
+        fn remove(&self, pid: u32) {
+            self.0.borrow_mut().processes.remove(&pid);
+        }
+
+        /// Changes the row of the process `pid`.
+        fn change_row(&self, pid: u32, change: impl FnOnce(&mut ProcessRow)) {
+            if let Some(process) = self.0.borrow_mut().processes.get_mut(&pid) {
+                change(&mut process.row);
+            }
+        }
+
+        /// Makes the kernel refuse each signal to the process `pid`, or accept
+        /// them again.
+        fn refuse(&self, pid: u32, refused: bool) {
+            let mut state = self.0.borrow_mut();
+            if refused {
+                state.refused.insert(pid);
+            } else {
+                state.refused.remove(&pid);
+            }
+        }
+
+        /// Gives each signal that arrived, and forgets them.
+        fn take_log(&self) -> Vec<(u32, Signal)> {
+            std::mem::take(&mut self.0.borrow_mut().log)
+        }
+
+        /// Gives each signal that arrived, and keeps them.
+        fn log(&self) -> Vec<(u32, Signal)> {
+            self.0.borrow().log.clone()
+        }
+
+        /// Tells whether the process `pid` is stopped.
+        fn is_stopped(&self, pid: u32) -> bool {
+            self.0
+                .borrow()
+                .processes
+                .get(&pid)
+                .is_some_and(|process| process.row.stopped)
+        }
+    }
+
+    /// Makes a limiter of `cores` cores for the processes of [`NAME`].
+    fn limiter(fake: &Fake, cores: f64) -> Limiter<Fake> {
+        Limiter::new(
+            fake.clone(),
+            Scanner::new(
+                ProcessName::new(NAME.as_bytes()).expect("a valid name"),
+                ME,
+                StartTime::from_unix_micros(WB_STARTED),
+            ),
+            Cores::new(cores).expect("a limit"),
+        )
+    }
+
+    /// Lets one tick of wall time pass, then does one tick.
+    fn tick(fake: &Fake, limiter: &mut Limiter<Fake>) -> Verdict {
+        fake.pass(TICK);
+        limiter.tick(TICK).expect("a tick")
+    }
+
+    /// Does ticks until the decision is `verdict`, at most `most` ticks.
+    fn tick_until(fake: &Fake, limiter: &mut Limiter<Fake>, verdict: Verdict, most: usize) {
+        for _ in 0..most {
+            if tick(fake, limiter) == verdict {
+                return;
+            }
+        }
+        panic!("no {verdict:?} in {most} ticks");
+    }
+
+    /// Gives each pid of `log` that got `signal`, in order.
+    fn pids_of(log: &[(u32, Signal)], signal: Signal) -> Vec<u32> {
+        log.iter()
+            .filter(|(_, sent)| *sent == signal)
+            .map(|(pid, _)| *pid)
+            .collect()
+    }
+
+    #[test]
+    fn a_group_inside_its_limit_gets_no_signal() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_idle(401);
+        let mut limiter = limiter(&fake, 1.0);
+        for _ in 0..100 {
+            assert_eq!(tick(&fake, &mut limiter), Verdict::Run);
+        }
+        assert!(fake.log().is_empty(), "{:?}", fake.log());
+    }
+
+    #[test]
+    fn each_member_gets_sigstop_when_the_budget_is_below_zero() {
+        let fake = Fake::terminal();
+        for pid in [400, 401, 402] {
+            fake.add_busy(pid);
+        }
+        fake.add_idle(403);
+        let mut limiter = limiter(&fake, 1.0);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+
+        assert_eq!(
+            pids_of(&fake.take_log(), Signal::Stop),
+            vec![400, 401, 402, 403]
+        );
+        assert_eq!(
+            limiter.held().map(|key| key.pid).collect::<Vec<_>>(),
+            vec![400, 401, 402, 403]
+        );
+    }
+
+    #[test]
+    fn each_process_that_wb_stopped_gets_sigcont_when_the_budget_recovers() {
+        let fake = Fake::terminal();
+        for pid in [400, 401, 402] {
+            fake.add_busy(pid);
+        }
+        let mut limiter = limiter(&fake, 1.0);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+        // A stopped group uses nothing, thus the budget recovers.
+        tick_until(&fake, &mut limiter, Verdict::Run, 50);
+
+        assert_eq!(
+            pids_of(&fake.take_log(), Signal::Continue),
+            vec![400, 401, 402]
+        );
+        assert_eq!(limiter.held().count(), 0);
+        assert!(!fake.is_stopped(400));
+    }
+
+    #[test]
+    fn three_busy_members_share_one_core() {
+        let fake = Fake::terminal();
+        for pid in [400, 401, 402] {
+            fake.add_busy(pid);
+        }
+        let mut limiter = limiter(&fake, 1.0);
+        let ticks = 3_000;
+        for _ in 0..ticks {
+            tick(&fake, &mut limiter);
+        }
+        let used: Duration = [400, 401, 402]
+            .iter()
+            .map(|&pid| fake.0.borrow().processes[&pid].cpu)
+            .sum();
+        let wall = TICK * ticks;
+        let cores = used.as_secs_f64() / wall.as_secs_f64();
+        assert!(
+            (cores - 1.0).abs() < 0.02,
+            "the group used {cores:.3} cores"
+        );
+    }
+
+    #[test]
+    fn a_new_member_while_the_group_is_stopped_gets_sigstop_at_the_next_scan() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        let mut limiter = limiter(&fake, 0.01);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        fake.add_idle(410);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Stop);
+        assert_eq!(fake.take_log(), vec![(410, Signal::Stop)]);
+        assert!(fake.is_stopped(410));
+    }
+
+    #[test]
+    fn a_new_member_while_the_group_runs_joins_the_budget() {
+        let fake = Fake::terminal();
+        let mut limiter = limiter(&fake, 1.0);
+        for _ in 0..10 {
+            assert_eq!(tick(&fake, &mut limiter), Verdict::Run);
+        }
+        // Two busy members start during the run: 2 cores against 1.
+        fake.add_busy(400);
+        fake.add_busy(401);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert_eq!(pids_of(&fake.take_log(), Signal::Stop), vec![400, 401]);
+    }
+
+    #[test]
+    fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 1.0);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        tick_until(&fake, &mut limiter, Verdict::Run, 50);
+        fake.take_log();
+
+        // While the group runs, something else stops 401.
+        fake.set_stopped(401, true);
+        for _ in 0..500 {
+            tick(&fake, &mut limiter);
+        }
+        let log = fake.take_log();
+        assert!(
+            !log.contains(&(401, Signal::Continue)),
+            "wb resumed a stop of another program: {log:?}"
+        );
+        assert!(!log.contains(&(401, Signal::Stop)), "{log:?}");
+        assert!(fake.is_stopped(401));
+        drop(limiter);
+        assert!(!fake.log().contains(&(401, Signal::Continue)));
+        assert!(fake.is_stopped(401));
+    }
+
+    #[test]
+    fn a_process_that_runs_again_is_a_member_again() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        fake.set_stopped(401, true);
+        let mut limiter = limiter(&fake, 1.0);
+        for _ in 0..20 {
+            tick(&fake, &mut limiter);
+        }
+        assert!(!fake.log().iter().any(|(pid, _)| *pid == 401));
+
+        fake.set_stopped(401, false);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert!(
+            fake.log().contains(&(401, Signal::Stop)),
+            "{:?}",
+            fake.log()
+        );
+    }
+
+    #[test]
+    fn a_member_that_ends_leaves_the_group_and_gets_no_signal() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 0.5);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        fake.remove(401);
+        tick_until(&fake, &mut limiter, Verdict::Run, 500);
+        assert_eq!(fake.take_log(), vec![(400, Signal::Continue)]);
+        assert_eq!(limiter.held().count(), 0);
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_process_that_wb_stopped() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 0.5);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        // 401 exits, and a new process, stopped by another program, gets its
+        // pid with another start time.
+        fake.remove(401);
+        fake.add_idle(401);
+        if let Some(process) = fake.0.borrow_mut().processes.get_mut(&401) {
+            process.started = StartTime::from_unix_micros(WB_STARTED + 9_999);
+        }
+        fake.set_stopped(401, true);
+        tick(&fake, &mut limiter);
+        drop(limiter);
+        let log = fake.take_log();
+        assert!(!log.contains(&(401, Signal::Continue)), "{log:?}");
+        assert!(fake.is_stopped(401));
+    }
+
+    #[test]
+    fn a_process_that_wb_holds_gets_sigcont_at_once_when_a_rule_skips_it() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        fake.add_process(500, 1, "zsh", Uids::all(USER), false);
+        let mut limiter = limiter(&fake, 0.01);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        // 401 is now a job of an interactive shell: its parent is a shell,
+        // and its process group is not the group of the shell.
+        fake.change_row(401, |row| row.ppid = 500);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Stop);
+        assert_eq!(fake.take_log(), vec![(401, Signal::Continue)]);
+        assert!(!fake.is_stopped(401));
+        assert_eq!(
+            limiter.held().map(|key| key.pid).collect::<Vec<_>>(),
+            vec![400]
+        );
+        // A skipped process gets no more signals.
+        for _ in 0..20 {
+            tick(&fake, &mut limiter);
+        }
+        assert!(!fake.take_log().iter().any(|(pid, _)| *pid == 401));
+    }
+
+    #[test]
+    fn a_member_that_something_else_continues_while_the_group_is_stopped_gets_sigstop_again() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        let mut limiter = limiter(&fake, 0.01);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        fake.set_stopped(400, false);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Stop);
+        assert_eq!(fake.take_log(), vec![(400, Signal::Stop)]);
+        assert_eq!(limiter.held().count(), 1);
+    }
+
+    #[test]
+    fn release_resumes_each_process_that_wb_stopped() {
+        let fake = Fake::terminal();
+        for pid in [400, 401, 402] {
+            fake.add_busy(pid);
+        }
+        let mut limiter = limiter(&fake, 0.01);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        assert!(limiter.release().is_empty());
+        assert_eq!(
+            pids_of(&fake.take_log(), Signal::Continue),
+            vec![400, 401, 402]
+        );
+        assert_eq!(limiter.held().count(), 0);
+        for pid in [400, 401, 402] {
+            assert!(!fake.is_stopped(pid), "{pid}");
+        }
+        drop(limiter);
+        assert!(
+            fake.log().is_empty(),
+            "a drop after a release sends nothing"
+        );
+    }
+
+    #[test]
+    fn a_drop_resumes_each_process_that_wb_stopped() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 0.01);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        drop(limiter);
+        assert_eq!(pids_of(&fake.take_log(), Signal::Continue), vec![400, 401]);
+        assert!(!fake.is_stopped(400));
+        assert!(!fake.is_stopped(401));
+    }
+
+    #[test]
+    fn a_panic_resumes_each_process_that_wb_stopped() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut limiter = limiter(&fake, 0.01);
+            tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+            assert!(fake.is_stopped(400) && fake.is_stopped(401));
+            panic!("a defect of wb");
+        }));
+
+        assert!(panicked.is_err());
+        let log = fake.log();
+        assert_eq!(
+            pids_of(&log, Signal::Continue),
+            vec![400, 401],
+            "the unwind resumed the group: {log:?}"
+        );
+        assert!(!fake.is_stopped(400));
+        assert!(!fake.is_stopped(401));
+    }
+
+    #[test]
+    fn a_resume_that_fails_is_reported_and_wb_holds_the_process_no_more() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 0.01);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.take_log();
+
+        fake.refuse(401, true);
+        let failures = limiter.release();
+        assert_eq!(
+            failures
+                .iter()
+                .map(|failure| failure.pid)
+                .collect::<Vec<_>>(),
+            vec![401]
+        );
+        assert_eq!(limiter.held().count(), 0);
+        assert_eq!(fake.take_log(), vec![(400, Signal::Continue)]);
+    }
+
+    #[test]
+    fn a_resume_failure_shows_the_pid_and_the_reason() {
+        let failure = ResumeFailure {
+            pid: 401,
+            error: io::Error::other("refused"),
+        };
+        assert_eq!(failure.to_string(), "cannot resume pid 401: refused");
+    }
+
+    #[test]
+    fn a_tick_tries_a_failed_resume_again() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        let mut limiter = limiter(&fake, 0.5);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        fake.refuse(400, true);
+        tick_until(&fake, &mut limiter, Verdict::Run, 500);
+        assert!(fake.is_stopped(400));
+        assert_eq!(limiter.held().count(), 1, "wb keeps the process");
+
+        fake.refuse(400, false);
+        tick(&fake, &mut limiter);
+        assert!(!fake.is_stopped(400));
+        assert_eq!(limiter.held().count(), 0);
+    }
+
+    #[test]
+    fn a_stop_that_fails_does_not_hold_the_process() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        fake.refuse(401, true);
+        let mut limiter = limiter(&fake, 0.5);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert_eq!(
+            limiter.held().map(|key| key.pid).collect::<Vec<_>>(),
+            vec![400]
+        );
+        fake.refuse(401, false);
+        drop(limiter);
+        assert!(!fake.log().contains(&(401, Signal::Continue)));
+    }
+
+    #[test]
+    fn a_restart_forgets_the_use_of_the_group_while_wb_was_stopped() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 1.0);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert!(limiter.release().is_empty());
+        fake.take_log();
+
+        // wb was stopped for 10 s, and the group ran with no limit.
+        fake.pass(Duration::from_secs(10));
+        limiter.restart();
+        assert_eq!(
+            limiter.tick(Duration::from_secs(10)).expect("a tick"),
+            Verdict::Run
+        );
+        assert!(fake.take_log().is_empty());
+        // The limit continues from a full budget.
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert_eq!(pids_of(&fake.take_log(), Signal::Stop), vec![400, 401]);
+    }
+
+    #[test]
+    fn a_gap_of_seconds_between_two_ticks_forgets_the_use_of_the_group() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 1.0);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Run);
+
+        // A debugger on macOS stopped wb for 2 s while the group ran, and
+        // resumed it with no SIGCONT, thus nothing called the restart.
+        fake.pass(Duration::from_secs(2));
+        assert_eq!(
+            limiter.tick(Duration::from_secs(2)).expect("a tick"),
+            Verdict::Run
+        );
+        assert!(fake.take_log().is_empty());
+        // The limit continues from a full budget.
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+        assert_eq!(pids_of(&fake.take_log(), Signal::Stop), vec![400, 401]);
+    }
+
+    #[test]
+    fn a_gap_below_a_second_between_two_ticks_is_a_debt() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        let mut limiter = limiter(&fake, 1.0);
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Run);
+
+        // A busy machine delayed wb for 500 ms while the group ran. That use
+        // is a debt, thus the limit holds its average.
+        fake.pass(Duration::from_millis(500));
+        assert_eq!(
+            limiter.tick(Duration::from_millis(500)).expect("a tick"),
+            Verdict::Stop
+        );
+        assert_eq!(pids_of(&fake.take_log(), Signal::Stop), vec![400, 401]);
+    }
+
+    #[test]
+    fn a_scan_that_fails_sends_no_signal_and_is_an_error() {
+        /// A kernel that gives no list, and logs each signal.
+        struct NoList(Vec<(u32, Signal)>);
+        impl Kernel for NoList {
+            fn snapshot(&mut self) -> io::Result<Snapshot> {
+                Err(io::Error::other("no list"))
+            }
+            fn task(&mut self, _pid: u32) -> Option<Task> {
+                None
+            }
+            fn path(&mut self, _pid: u32) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        impl Control for NoList {
+            fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError> {
+                self.0.push((pid, signal));
+                Ok(())
+            }
+        }
+        let mut kernel = NoList(Vec::new());
+        let mut limiter = Limiter::new(
+            &mut kernel,
+            Scanner::new(
+                ProcessName::new(NAME.as_bytes()).expect("a valid name"),
+                ME,
+                StartTime::from_unix_micros(WB_STARTED),
+            ),
+            Cores::new(1.0).expect("a limit"),
+        );
+        assert!(limiter.tick(TICK).is_err());
+        drop(limiter);
+        assert!(kernel.0.is_empty());
+    }
+}

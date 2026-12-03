@@ -2,9 +2,9 @@
 //!
 //! The dry run sends no signal. Ctrl-C stops it. It also stops at its next
 //! report when its standard output has no reader, for example after
-//! `wb node -c 1 --dry-run | head -3`.
+//! `wb node -c 1 --dry-run | head -3`, and after the time of the hidden
+//! `--exit-after`.
 
-use std::convert::Infallible;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::thread;
@@ -13,37 +13,37 @@ use std::time::{Duration, Instant};
 use crate::limit::Cores;
 use crate::macos::{self, MacKernel};
 use crate::name::ProcessName;
-use crate::scan::{Kernel, Scanner};
-
-/// The time between two scans.
-pub const SCAN_PERIOD: Duration = Duration::from_millis(10);
+use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 
 /// The time between two reports.
 pub const REPORT_PERIOD: Duration = Duration::from_secs(1);
 
 /// Runs the dry run of the processes of `name` with the limit `limit`, and
-/// gives the exit code.
+/// gives the exit code. `exit_after` is the time after which the dry run
+/// stops by itself.
 ///
-/// The end of the reader of the standard output is a normal end. Each other
-/// error prints its reason, and gives the exit code 1.
+/// The end of the reader of the standard output is a normal end, and so is
+/// the end of `exit_after`. Each other error prints its reason, and gives the
+/// exit code 1.
 #[must_use]
-pub fn run(name: ProcessName, limit: Cores) -> ExitCode {
-    match report_until_error(name, limit, &mut io::stdout().lock()) {
+pub fn run(name: ProcessName, limit: Cores, exit_after: Option<Duration>) -> ExitCode {
+    match report_until_end(name, limit, exit_after, &mut io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("wb: {error}");
             ExitCode::FAILURE
         }
-        Ok(never) => match never {},
     }
 }
 
-/// Scans and reports until an error stops it.
-fn report_until_error(
+/// Scans and reports until an error stops it, or until `exit_after` ends.
+fn report_until_end(
     name: ProcessName,
     limit: Cores,
+    exit_after: Option<Duration>,
     out: &mut impl Write,
-) -> io::Result<Infallible> {
+) -> io::Result<()> {
     let mut kernel = MacKernel::new()?;
     let me = macos::me();
     let wb_started = kernel
@@ -51,9 +51,13 @@ fn report_until_error(
         .map(|task| task.started)
         .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
     let mut scanner = Scanner::new(name, me, wb_started);
-    let mut window_start = Instant::now();
+    let started = Instant::now();
+    let mut window_start = started;
     let mut next_scan = window_start;
     loop {
+        if exit_after.is_some_and(|bound| started.elapsed() >= bound) {
+            return Ok(());
+        }
         scanner.scan(&mut kernel)?;
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(window_start);

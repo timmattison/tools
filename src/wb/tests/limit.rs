@@ -1,0 +1,617 @@
+//! Tests that run the limit of the built `wb` binary on this Mac.
+//!
+//! Each `wb` gets `--exit-after`, and each helper stops at the end of file on
+//! its standard input or at its deadline, so that a test that fails leaves no
+//! process that runs. A drop of a [`Watched`] process continues it and kills
+//! it, also when `wb` left it stopped.
+//!
+//! The busy helpers measure their CPU time with their own `getrusage`, not
+//! with code of `wb`. Load lowers the use of a busy process, thus each test
+//! of the CPU use checks only an upper bound.
+
+#![cfg(target_os = "macos")]
+
+mod support;
+
+use std::env;
+use std::ffi::c_int;
+use std::io::{self, BufRead, BufReader, Write};
+use std::mem::{self, MaybeUninit};
+use std::path::Path;
+use std::process::{self, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use support::{
+    helper_command, link_this_binary, test_directory, time_of, unique_name, BIN, BUSY_HELPER,
+    DEADLINE_VARIABLE, HELPER_VARIABLE, IDLE_HELPER,
+};
+use wb::limiter::STOP_GAP;
+
+/// The variable that gives the warm-up time of [`helper_measured`], in
+/// milliseconds: the time before its window starts.
+const WARMUP_VARIABLE: &str = "WB_TEST_WARMUP_MS";
+
+/// The variable that gives the length of the window of [`helper_measured`],
+/// in milliseconds.
+const WINDOW_VARIABLE: &str = "WB_TEST_WINDOW_MS";
+
+/// The name of the helper test that keeps one core busy, and measures its own
+/// CPU time over a window.
+const MEASURED_HELPER: &str = "helper_measured";
+
+/// The prefix of the line that [`helper_measured`] writes.
+const MEASURED_PREFIX: &str = "wb-measured ";
+
+/// The time between the start of a measured helper and the start of its
+/// window. `wb` starts before the helpers, and this time lets it find them.
+const WARMUP: Duration = Duration::from_secs(1);
+
+/// The length of the window of a measured helper.
+const WINDOW: Duration = Duration::from_secs(5);
+
+/// The bound that each `wb` of these tests gets, in seconds.
+const EXIT_AFTER: &str = "60";
+
+/// The deadline of a helper of these tests.
+const HELPER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The time that a test waits for an event of a child. A loaded machine can
+/// delay one.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The time that a test keeps `wb` stopped from outside while the group runs.
+/// It is shorter than [`STOP_GAP`], thus only the `SIGCONT` restarts the
+/// limit, and not the gap between two ticks.
+const OUTSIDE_STOP: Duration = Duration::from_millis(500);
+const _: () = assert!(OUTSIDE_STOP.as_millis() < STOP_GAP.as_millis());
+
+/// The count of the times that a test stops `wb` from outside. A limit that
+/// does not restart at `SIGCONT` adds the CPU time of each run to one debt.
+/// At 0.01 cores, ten runs of [`OUTSIDE_STOP`] make a debt longer than
+/// [`EVENT_TIMEOUT`] when the busy member gets more than about 7% of a core.
+/// One run makes such a debt only above about 60% of a core.
+const OUTSIDE_STOPS: u32 = 10;
+
+/// A limit so small that a group that ran for one scan stays stopped for
+/// many seconds: 0.01% is 0.0001 cores, thus 1 ms of CPU time is a stop of
+/// 10 s.
+const TINY_LIMIT: [&str; 2] = ["-p", "0.01"];
+
+/// The helper that keeps one core busy, and writes the CPU time that it used
+/// over its window, from its own `getrusage`, with the wall time of the
+/// window: `wb-measured <CPU microseconds> <wall microseconds>`.
+///
+/// It writes through `io::stdout`, not `println!`, because the test harness
+/// captures the output of `println!`.
+#[test]
+#[ignore = "the tests of the limit start this helper in a child process"]
+fn helper_measured() {
+    if env::var_os(HELPER_VARIABLE).is_none() {
+        return;
+    }
+    let warmup = millis_of(WARMUP_VARIABLE);
+    let window = millis_of(WINDOW_VARIABLE);
+    thread::spawn(|| {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        process::exit(0);
+    });
+    let started = Instant::now();
+    spin_until(started + warmup);
+    let (cpu_before, window_start) = (own_cpu(), Instant::now());
+    spin_until(window_start + window);
+    let (cpu_after, window_end) = (own_cpu(), Instant::now());
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "{MEASURED_PREFIX}{} {}",
+        cpu_after.saturating_sub(cpu_before).as_micros(),
+        window_end.duration_since(window_start).as_micros()
+    )
+    .expect("write the measurement");
+    out.flush().expect("flush the measurement");
+}
+
+/// Reads a count of milliseconds from the variable `name`.
+fn millis_of(name: &str) -> Duration {
+    let text = env::var(name).unwrap_or_else(|_| panic!("the variable {name}"));
+    Duration::from_millis(text.parse().unwrap_or_else(|_| panic!("{name}={text}")))
+}
+
+/// Keeps the core busy until `deadline`.
+fn spin_until(deadline: Instant) {
+    let mut spins = 0_u64;
+    while Instant::now() < deadline {
+        spins = std::hint::black_box(spins.wrapping_add(1));
+    }
+}
+
+/// Gives the CPU time of this process from `getrusage`.
+fn own_cpu() -> Duration {
+    let mut usage = MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` is valid for writes.
+    let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    assert_eq!(status, 0, "getrusage: {}", io::Error::last_os_error());
+    // SAFETY: the call succeeded, thus it filled `usage`.
+    let usage = unsafe { usage.assume_init() };
+    time_of(usage.ru_utime) + time_of(usage.ru_stime)
+}
+
+/// What the wait of a child reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    /// The child stopped.
+    Stopped,
+    /// The child continued.
+    Continued,
+    /// The child ended, with its exit code when it exited.
+    Ended(Option<i32>),
+}
+
+/// A child process of a test, with a thread that waits on it.
+///
+/// The thread reports each stop, each continue, and the end, and it never
+/// continues the child. A drop continues and kills a child that did not end.
+struct Watched {
+    /// The process ID.
+    pid: libc::pid_t,
+    /// The pipe to the standard input. A drop closes it.
+    input: Option<ChildStdin>,
+    /// The events of the wait, in order.
+    events: Receiver<Event>,
+    /// The lines of the standard output, when the command gave a pipe.
+    lines: Option<Receiver<String>>,
+    /// Whether the wait reaped the child.
+    ended: Arc<AtomicBool>,
+    /// The thread that waits on the child.
+    waiter: Option<JoinHandle<()>>,
+}
+
+impl Watched {
+    /// Starts `command` with a pipe to its standard input.
+    fn start(mut command: Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("start the child");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process ID fits in pid_t");
+        let input = child.stdin.take();
+        let lines = child.stdout.take().map(|stdout| {
+            let (sender, lines) = mpsc::channel();
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if sender.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            lines
+        });
+        // The wait thread reaps the child. A drop of `Child` reaps nothing.
+        drop(child);
+        let (sender, events) = mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let reaped = Arc::clone(&ended);
+        let waiter = thread::spawn(move || loop {
+            let mut status = 0;
+            // SAFETY: `status` is valid for writes, and this thread is the one
+            // reaper of the child.
+            let waited =
+                unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED | libc::WCONTINUED) };
+            let event = if waited == -1 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                Event::Ended(None)
+            } else if libc::WIFSTOPPED(status) {
+                Event::Stopped
+            } else if libc::WIFCONTINUED(status) {
+                Event::Continued
+            } else {
+                Event::Ended(libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)))
+            };
+            if matches!(event, Event::Ended(_)) {
+                reaped.store(true, Ordering::SeqCst);
+                let _ = sender.send(event);
+                return;
+            }
+            let _ = sender.send(event);
+        });
+        Self {
+            pid,
+            input,
+            events,
+            lines,
+            ended,
+            waiter: Some(waiter),
+        }
+    }
+
+    /// Waits for the first event that is `wanted`, and gives each event
+    /// before it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no such event comes within [`EVENT_TIMEOUT`], or when the
+    /// child ends first.
+    fn wait_for(&self, wanted: Event) -> Vec<Event> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut before = Vec::new();
+        loop {
+            let event = match self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!(
+                        "no {wanted:?} of pid {} within {EVENT_TIMEOUT:?}: {before:?}",
+                        self.pid
+                    )
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("pid {} gave no {wanted:?}: {before:?}", self.pid)
+                }
+            };
+            let matched = match (wanted, event) {
+                (Event::Ended(_), Event::Ended(_)) => true,
+                _ => wanted == event,
+            };
+            if matched {
+                if let Event::Ended(code) = event {
+                    before.push(Event::Ended(code));
+                }
+                return before;
+            }
+            if let Event::Ended(_) = event {
+                panic!("pid {} ended before {wanted:?}: {before:?}", self.pid);
+            }
+            before.push(event);
+        }
+    }
+
+    /// Waits until the child ends, and gives its exit code.
+    fn wait_for_end(&self) -> Option<i32> {
+        match self.wait_for(Event::Ended(None)).last() {
+            Some(Event::Ended(code)) => *code,
+            _ => None,
+        }
+    }
+
+    /// Gives each event that arrived and that no wait read yet.
+    fn pending_events(&self) -> Vec<Event> {
+        self.events.try_iter().collect()
+    }
+
+    /// Sends `signal` to the child.
+    fn signal(&self, signal: c_int) {
+        assert!(!self.ended.load(Ordering::SeqCst), "pid {} ended", self.pid);
+        // SAFETY: the wait thread did not reap the child, so its process ID is
+        // still its own.
+        let sent = unsafe { libc::kill(self.pid, signal) };
+        assert_eq!(sent, 0, "send {signal}: {}", io::Error::last_os_error());
+    }
+
+    /// Tells whether the kernel shows the child as stopped.
+    fn is_stopped(&self) -> bool {
+        let size =
+            c_int::try_from(mem::size_of::<libc::proc_bsdshortinfo>()).expect("a small structure");
+        let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+        // SAFETY: the call writes at most `size` bytes into `info`.
+        let filled = unsafe {
+            libc::proc_pidinfo(
+                self.pid,
+                libc::PROC_PIDT_SHORTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        assert_eq!(filled, size, "read the state of pid {}", self.pid);
+        // SAFETY: the call filled the whole structure, which holds only
+        // integers and arrays of `c_char`.
+        let info = unsafe { info.assume_init() };
+        info.pbsi_status == libc::SSTOP
+    }
+
+    /// Gives the first line of the standard output that starts with
+    /// `prefix`, without the prefix.
+    fn line_with(&self, prefix: &str, timeout: Duration) -> String {
+        let lines = self.lines.as_ref().expect("the child has a pipe");
+        let deadline = Instant::now() + timeout;
+        loop {
+            match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => {
+                    if let Some(rest) = line.strip_prefix(prefix) {
+                        return rest.to_owned();
+                    }
+                }
+                Err(error) => panic!("no line {prefix:?} of pid {}: {error}", self.pid),
+            }
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        if !self.ended.load(Ordering::SeqCst) {
+            // SAFETY: the wait thread did not reap the child, so its process
+            // ID is still its own.
+            unsafe {
+                libc::kill(self.pid, libc::SIGCONT);
+                libc::kill(self.pid, libc::SIGKILL);
+            }
+        }
+        if let Some(waiter) = self.waiter.take() {
+            let _ = waiter.join();
+        }
+    }
+}
+
+/// Starts `wb` with a limit of the processes of `name`, bound by
+/// [`EXIT_AFTER`].
+fn start_limit(name: &str, limit: &[&str]) -> Watched {
+    let mut command = childenv::fixture_command(BIN);
+    command
+        .arg(name)
+        .args(limit)
+        .args(["--exit-after", EXIT_AFTER])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Watched::start(command)
+}
+
+/// Starts the helper test `helper` from `program`, a link of this test
+/// binary.
+fn start_helper(program: &Path, helper: &str) -> Watched {
+    let mut command = helper_command(program, helper);
+    command
+        .env(DEADLINE_VARIABLE, HELPER_DEADLINE.as_millis().to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Watched::start(command)
+}
+
+/// Starts [`helper_measured`] from `program`, a link of this test binary.
+fn start_measured(program: &Path) -> Watched {
+    let mut command = helper_command(program, MEASURED_HELPER);
+    command
+        .env(DEADLINE_VARIABLE, HELPER_DEADLINE.as_millis().to_string())
+        .env(WARMUP_VARIABLE, WARMUP.as_millis().to_string())
+        .env(WINDOW_VARIABLE, WINDOW.as_millis().to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Watched::start(command)
+}
+
+/// Gives the CPU use, in cores, that the measured helper `helper` wrote.
+fn cores_of(helper: &Watched) -> f64 {
+    let line = helper.line_with(MEASURED_PREFIX, WARMUP + WINDOW + EVENT_TIMEOUT);
+    let mut numbers = line.split(' ').map(|number| {
+        number
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("a count of microseconds: {line:?}"))
+    });
+    let cpu = Duration::from_micros(numbers.next().expect("the CPU time"));
+    let wall = Duration::from_micros(numbers.next().expect("the wall time"));
+    assert!(wall >= WINDOW, "the window of {line:?}");
+    cpu.as_secs_f64() / wall.as_secs_f64()
+}
+
+/// Runs `count` busy processes under `wb` with the limit `limit`, and asserts
+/// that together they used at most `most` cores over [`WINDOW`].
+fn assert_group_use(limit: &[&str], count: usize, most: f64) {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&name, limit);
+    let helpers: Vec<Watched> = (0..count).map(|_| start_measured(&program)).collect();
+
+    let each: Vec<f64> = helpers.iter().map(cores_of).collect();
+    let together: f64 = each.iter().sum();
+    assert!(
+        together <= most,
+        "{count} busy processes under {limit:?} used {together:.3} cores together, and the bound \
+         is {most}: {each:.3?}"
+    );
+    drop(helpers);
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+}
+
+#[test]
+fn three_busy_processes_under_one_core_use_at_most_1_25_cores() {
+    assert_group_use(&["-c", "1"], 3, 1.25);
+}
+
+#[test]
+fn two_busy_processes_under_50_percent_use_at_most_0_65_cores() {
+    assert_group_use(&["-p", "50"], 2, 0.65);
+}
+
+/// A busy member stops the group under a tiny limit for seconds. A member that
+/// starts in that time is stopped at once: before the group runs again.
+///
+/// The busy member starts before `wb`, thus `wb` counts its CPU time from its
+/// first scan, and the first stop holds the use of one full scan period. A
+/// member that started after `wb` counts all of its CPU time, which is close
+/// to zero when `wb` scans just after the exec, and that stop can end before
+/// the second member starts.
+#[test]
+fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let first = start_helper(&program, BUSY_HELPER);
+    let wb = start_limit(&name, &TINY_LIMIT);
+    first.wait_for(Event::Stopped);
+
+    let second = start_helper(&program, IDLE_HELPER);
+    second.wait_for(Event::Stopped);
+    assert!(
+        first.is_stopped(),
+        "the group stayed stopped until the new member stopped"
+    );
+    assert_eq!(
+        first.pending_events(),
+        Vec::new(),
+        "the first member did not run"
+    );
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+    assert!(
+        !first.is_stopped(),
+        "wb resumed the first member at its exit"
+    );
+    assert!(
+        !second.is_stopped(),
+        "wb resumed the second member at its exit"
+    );
+}
+
+/// Runs a busy member under a tiny limit, sends `signal` to `wb` after `wb`
+/// stopped the member, and asserts that `wb` resumed the member before it
+/// exited.
+fn assert_signal_resumes(signal: c_int) {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+    assert!(busy.is_stopped());
+
+    wb.signal(signal);
+    assert_eq!(
+        wb.wait_for_end(),
+        Some(0),
+        "wb exits 0 after signal {signal}"
+    );
+    assert!(
+        !busy.is_stopped(),
+        "the process that wb stopped is still stopped after signal {signal}"
+    );
+}
+
+#[test]
+fn sigint_resumes_each_process_that_wb_stopped() {
+    assert_signal_resumes(libc::SIGINT);
+}
+
+#[test]
+fn sigterm_resumes_each_process_that_wb_stopped() {
+    assert_signal_resumes(libc::SIGTERM);
+}
+
+#[test]
+fn sighup_resumes_each_process_that_wb_stopped() {
+    assert_signal_resumes(libc::SIGHUP);
+}
+
+#[test]
+fn sigquit_resumes_each_process_that_wb_stopped() {
+    assert_signal_resumes(libc::SIGQUIT);
+}
+
+/// Ctrl-Z resumes the group, then stops `wb`. When `wb` continues, the limit
+/// continues.
+#[test]
+fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    wb.signal(libc::SIGTSTP);
+    wb.wait_for(Event::Stopped);
+    assert!(
+        !busy.is_stopped(),
+        "wb resumed the group before it stopped itself"
+    );
+
+    wb.signal(libc::SIGCONT);
+    wb.wait_for(Event::Continued);
+    busy.wait_for(Event::Stopped);
+    assert!(busy.is_stopped(), "the limit continued");
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+    assert!(!busy.is_stopped());
+}
+
+/// A `SIGSTOP` of `wb` from outside, for example from `kill -STOP`, lets the
+/// group run with no limit. When `wb` gets `SIGCONT`, that CPU time is not a
+/// debt: the limit continues with a full budget, and its stops stay short.
+#[test]
+fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&name, &["-p", "1"]);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    for _ in 0..OUTSIDE_STOPS {
+        wb.signal(libc::SIGSTOP);
+        wb.wait_for(Event::Stopped);
+        // The group runs with no limit while wb is stopped.
+        busy.signal(libc::SIGCONT);
+        thread::sleep(OUTSIDE_STOP);
+        let _ = busy.pending_events();
+
+        wb.signal(libc::SIGCONT);
+        wb.wait_for(Event::Continued);
+        // Only a tick of wb after the SIGCONT stops the member again.
+        busy.wait_for(Event::Stopped);
+    }
+    // At 0.01 cores, a stop that holds the use of one scan period lasts about
+    // 1 s, thus a second stop comes soon. A debt of the runs while wb was
+    // stopped holds the member stopped past EVENT_TIMEOUT. The run between
+    // two stops is one scan period, too short for `waitpid` to report each
+    // `Continued`, thus the test waits for the second stop.
+    busy.wait_for(Event::Stopped);
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+    assert!(!busy.is_stopped());
+}
+
+/// Something else stops a member while the group runs. `wb` leaves it
+/// stopped while it limits the rest of the group, and at its exit.
+#[test]
+fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&name, &["-p", "50"]);
+    // An idle member alone never spends the budget, thus the group runs.
+    let other = start_helper(&program, IDLE_HELPER);
+    thread::sleep(Duration::from_millis(300));
+    other.signal(libc::SIGSTOP);
+    other.wait_for(Event::Stopped);
+
+    // A busy member makes wb stop and resume the group.
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+    busy.wait_for(Event::Continued);
+    assert!(other.is_stopped());
+    assert_eq!(other.pending_events(), Vec::new(), "wb resumed it");
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+    assert!(other.is_stopped(), "wb resumed it at its exit");
+    assert_eq!(
+        other.pending_events(),
+        Vec::new(),
+        "wb resumed it at its exit"
+    );
+    assert!(!busy.is_stopped());
+}
