@@ -595,6 +595,30 @@ fn a_miss_with_an_unreadable_backup_names_its_path_and_gives_no_sudo() {
 
 #[cfg(unix)]
 #[test]
+fn a_forks_miss_with_an_unreadable_backup_names_its_path_and_gives_no_sudo() {
+    let tmp = unique_root("forks-miss-sealed");
+    let root = tmp.path();
+    let projects = backup_projects(root, ALICE);
+    fs::create_dir_all(&projects).unwrap();
+    let Some(seal) = Sealed::new(std::slice::from_ref(&projects)) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &["--forks", MISSING_ID]);
+    drop(seal);
+
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}1 directory of your backups cannot be read and was skipped:\n{INDENT}  {}\n",
+            projects.display()
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("sudo"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_miss_with_an_unreadable_folder_in_a_backup_names_the_folder() {
     let tmp = unique_root("miss-folder");
     let root = tmp.path();
