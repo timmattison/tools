@@ -1257,6 +1257,34 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_panics_warns_for_its_worktree_and_the_others_keep_their_marks() {
+        let whole = family(
+            vec![
+                ("parent", "/p", "main"),
+                ("child", "/p/c", "trunk"),
+                ("third", "/p/d", "dev"),
+            ],
+            true,
+            None,
+        );
+        let files = whole.file_states_with(|dir| {
+            assert_ne!(dir, Path::new("/p/c"), "this read panics on purpose");
+            Ok(FileCounts::parse("? a\n"))
+        });
+        assert_eq!(
+            files.warnings().collect::<Vec<_>>(),
+            ["could not read the status of /p/c: the read did not finish"]
+        );
+        let rendered = testcolor::strip_ansi(&testcolor::with_forced_ansi(|| {
+            whole.render(&PullRequests::default(), &files)
+        }));
+        assert_eq!(
+            rendered,
+            "parent\n    /p [main] ?1\n\nchild\n    /p/c [trunk] status unknown\n\nthird\n    /p/d [dev] ?1\n"
+        );
+    }
+
+    #[test]
     fn in_waves_keeps_item_order_and_replaces_only_the_item_that_died() {
         let items: Vec<usize> = (0..SCAN_WIDTH * 2 + 3).collect();
         let answers = in_waves(

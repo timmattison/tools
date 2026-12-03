@@ -13,7 +13,10 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use gitscratch::testing::DetachedGitDirRepo;
-use support::{add_worktree, cwt, git, make_repo, pin_git_config, row_of, Family};
+use support::{
+    add_worktree, cwt, cwt_with_env, git, make_repo, path_with_first, pin_git_config, real_git,
+    row_of, Family,
+};
 
 /// A canonical path inside a new temporary directory, with the directory.
 fn scratch() -> (TempDir, std::path::PathBuf) {
@@ -286,4 +289,190 @@ fn a_worktree_that_lost_its_git_file_does_not_show_the_state_of_the_repository_a
     assert!(output.status.success(), "{}", support::combined(&output));
     let row = row_of(&output, &inside);
     assert!(row.ends_with("[inside] status unknown"), "row was {row:?}");
+}
+
+/// A `git` that never answers a `status` and runs the real `git` otherwise.
+const SLOW_STATUS_GIT: &str = r#"#!/bin/sh
+case " $* " in
+  *" status "*) exec sleep 120 ;;
+esac
+exec '@REAL@' "$@"
+"#;
+
+#[test]
+fn a_status_that_does_not_answer_in_time_shows_status_unknown_and_ends_the_run() {
+    let (_tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+    let wrapper = TempDir::new().expect("failed to create the wrapper directory");
+    gitscratch::testing::executable::write_executable(
+        wrapper.path().join("git"),
+        SLOW_STATUS_GIT.replace("@REAL@", &real_git().display().to_string()),
+    )
+    .expect("failed to write the git wrapper");
+    let path = path_with_first(&[wrapper.path()]);
+
+    let started = std::time::Instant::now();
+    let output = cwt_with_env(
+        &repo,
+        &[],
+        &[
+            ("PATH", path.to_str().expect("PATH is not UTF-8")),
+            ("CWT_STATUS_TIMEOUT", "1"),
+        ],
+    );
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "the run took {:?}",
+        started.elapsed()
+    );
+    assert!(row_of(&output, &repo).ends_with("[main] status unknown"));
+    assert_eq!(
+        stderr_lines(&output),
+        [format!(
+            "Warning: could not read the status of {}: git did not answer in 1s",
+            repo.display()
+        )]
+    );
+}
+
+#[test]
+fn a_bad_status_limit_warns_once_and_the_list_still_prints() {
+    let (_tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+
+    let output = cwt_with_env(&repo, &[], &[("CWT_STATUS_TIMEOUT", "abc")]);
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    let lines = stderr_lines(&output);
+    let own: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("CWT_STATUS_TIMEOUT"))
+        .collect();
+    assert_eq!(own.len(), 1, "{lines:?}");
+    assert!(own[0].contains("\"abc\""), "{lines:?}");
+    assert!(row_of(&output, &repo).starts_with("> "));
+}
+
+#[test]
+fn only_the_list_reads_the_state_of_the_files() {
+    let (_tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+    for (index, branch) in ["feature-a", "feature-b"].iter().enumerate() {
+        add_worktree(&repo, &format!("../one-worktrees/w{index}"), branch);
+    }
+    let here = root.join("one-worktrees/w0");
+    let bare = root.join("bare-trunk");
+    make_repo(&bare, "trunk");
+
+    let cases: [(&std::path::Path, &[&str], i32); 7] = [
+        (&here, &["w1"], 0),
+        (&here, &["-f"], 0),
+        (&here, &["-p"], 0),
+        (&here, &["-m"], 0),
+        (&here, &["no-such-worktree"], 3),
+        (&here, &["feature"], 6),
+        (&bare, &["-m"], 3),
+    ];
+    for (dir, args, exit_code) in cases {
+        let shim = gitscratch::testing::git_shim::GitShim::new(&[]);
+        let path = shim.path_variable();
+        let output = cwt_with_env(
+            dir,
+            args,
+            &[("PATH", path.to_str().expect("PATH is not UTF-8"))],
+        );
+        assert_eq!(
+            support::code(&output),
+            exit_code,
+            "cwt {args:?}: {}",
+            support::combined(&output)
+        );
+        let reads = shim
+            .calls()
+            .iter()
+            .filter(|call| call.has_arguments(&["status"]))
+            .count();
+        assert_eq!(reads, 0, "cwt {args:?} ran git status");
+    }
+
+    // The positive control: the list reads each worktree one time.
+    let shim = gitscratch::testing::git_shim::GitShim::new(&[]);
+    let path = shim.path_variable();
+    let output = cwt_with_env(
+        &here,
+        &[],
+        &[("PATH", path.to_str().expect("PATH is not UTF-8"))],
+    );
+    assert!(output.status.success(), "{}", support::combined(&output));
+    let calls = shim.calls();
+    for worktree in [repo, here, root.join("one-worktrees/w1")] {
+        let own = calls
+            .iter()
+            .filter(|call| {
+                call.has_arguments(&["status"])
+                    && call.has_arguments(&["-C", &worktree.display().to_string()])
+            })
+            .count();
+        assert_eq!(own, 1, "git status calls for {}", worktree.display());
+    }
+}
+
+/// Sets the modification time of the file `name` of `dir` to a date in 2001,
+/// and leaves its text as it is.
+fn make_stale(dir: &Path, name: &str) {
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.join(name))
+        .expect("failed to open a file");
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .expect("failed to set the modification time");
+}
+
+/// The bytes of the index of the worktree at `dir`.
+fn index_bytes(dir: &Path) -> Vec<u8> {
+    let path = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
+    let path = String::from_utf8_lossy(&path.stdout).trim().to_string();
+    std::fs::read(path).expect("failed to read the index")
+}
+
+#[test]
+fn the_list_does_not_write_the_index() {
+    let (_tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+    add_worktree(&repo, "../one-worktrees/linked", "linked");
+    let linked = root.join("one-worktrees/linked");
+    let dirs = [&repo, &linked];
+    for dir in dirs {
+        make_stale(dir, "README.md");
+    }
+    let before: Vec<Vec<u8>> = dirs.iter().map(|dir| index_bytes(dir)).collect();
+
+    let output = cwt(&repo, &[]);
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(row_of(&output, &repo).ends_with("[main]"));
+    assert!(row_of(&output, &linked).ends_with("[linked]"));
+    let after: Vec<Vec<u8>> = dirs.iter().map(|dir| index_bytes(dir)).collect();
+    assert_eq!(before, after, "the list wrote an index");
+
+    // The positive control: a plain `git status` refreshes each index, so the
+    // setup above does make an index that a careless read would write.
+    for (dir, bytes) in dirs.iter().zip(&before) {
+        git(dir, &["status"]);
+        assert_ne!(
+            &index_bytes(dir),
+            bytes,
+            "git status left {} alone",
+            dir.display()
+        );
+    }
 }
