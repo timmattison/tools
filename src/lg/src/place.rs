@@ -318,6 +318,30 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
     }
 }
 
+/// Opens the lock file for reading and writing, with the extra open flags in
+/// `flags` (`O_CREAT`, `O_EXCL`, `O_NOFOLLOW`). A file that this call makes
+/// gets [`SHARED_FILE_MODE`], less the bits of the umask.
+fn open_lock_file(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(flags)
+        .mode(SHARED_FILE_MODE)
+        .open(path)
+}
+
+/// Opens the lock file of [`claim`] through `open`.
+///
+/// `open` is the call to the kernel: it takes the path and the extra open
+/// flags, as [`open_lock_file`] does. A test gives its own `open`, so a test
+/// can give a kernel with a rule that this machine does not have.
+fn open_lock_with(
+    lock: &Path,
+    open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
+) -> io::Result<File> {
+    open(lock, libc::O_CREAT)
+}
+
 /// Takes the lock for this process, and makes the lock file first when it is
 /// missing. The lock stays until the [`Claim`] drops or the process ends.
 ///
@@ -328,14 +352,7 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
 /// cannot be opened, and when the kernel refuses the call for a different
 /// cause.
 pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(SHARED_FILE_MODE)
-        .open(lock)
-        .map_err(ClaimError::Io)?;
+    let file = open_lock_with(lock, &mut open_lock_file).map_err(ClaimError::Io)?;
     // The umask removes bits from the mode of the new file. Only the owner
     // can change the mode, so a file of another user stays as it is.
     let metadata = file.metadata().map_err(ClaimError::Io)?;
