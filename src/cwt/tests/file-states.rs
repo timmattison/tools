@@ -476,3 +476,25 @@ fn the_list_does_not_write_the_index() {
         );
     }
 }
+
+#[test]
+fn the_help_describes_the_marks_the_unknown_status_and_the_time_limit() {
+    let (_tmp, root) = scratch();
+    let output = cwt(&root, &["--help"]);
+    assert!(output.status.success(), "{}", support::combined(&output));
+
+    let help = support::stdout(&output);
+    for text in [
+        "!N",
+        "●N",
+        "○N",
+        "?N",
+        "status unknown",
+        "CWT_STATUS_TIMEOUT",
+    ] {
+        assert!(
+            help.contains(text),
+            "the help does not hold {text:?}:\n{help}"
+        );
+    }
+}
