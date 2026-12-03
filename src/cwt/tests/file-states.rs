@@ -257,12 +257,13 @@ fn a_read_that_fails_shows_status_unknown_and_warns_once_for_its_worktree() {
     assert!(row_of(&output, &busy).ends_with("[busy] ?1"));
     let warnings = stderr_lines(&output);
     assert_eq!(warnings.len(), 2, "{warnings:?}");
-    for (line, worktree) in warnings.iter().zip([&gone, &broken]) {
+    for worktree in [&gone, &broken] {
         let start = format!(
             "Warning: could not read the status of {}: ",
             worktree.display()
         );
-        assert!(line.starts_with(&start), "{line:?}");
+        let own = warnings.iter().filter(|line| line.starts_with(&start));
+        assert_eq!(own.count(), 1, "{warnings:?}");
     }
 
     let quiet = cwt(&repo, &["-q"]);

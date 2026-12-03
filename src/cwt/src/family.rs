@@ -139,17 +139,32 @@ impl PullRequests {
 /// entries of the family.
 ///
 /// `Family::file_states` builds it. `Family::render` reads it. The default
-/// value holds no state, so it shows no mark.
+/// value holds no state, so it shows no mark and it warns of nothing. A
+/// worktree whose state could not be read holds the cause of the failure.
 #[derive(Debug, Default)]
 pub struct FileStates {
     by_entry: Vec<Result<FileCounts, String>>,
 }
 
 impl FileStates {
-    /// The marks of entry `index`, or `None` when the worktree is clean, when
-    /// its state could not be read, or when there is no state for it.
-    fn marks_of(&self, index: usize) -> Option<String> {
-        self.by_entry.get(index)?.as_ref().ok()?.marks()
+    /// The warnings of the reads that failed, one line each, in the order of
+    /// the entries, without a `Warning: ` prefix.
+    pub fn warnings(&self) -> impl Iterator<Item = &str> {
+        self.by_entry
+            .iter()
+            .filter_map(|state| state.as_ref().err().map(String::as_str))
+    }
+
+    /// The painted text for the end of the row of entry `index`.
+    ///
+    /// It is the marks of the files when the worktree has changes. It is
+    /// [`STATUS_UNKNOWN`] in yellow when the state could not be read. It is
+    /// `None` when the worktree is clean, and when there is no state for it.
+    fn shown_of(&self, index: usize) -> Option<String> {
+        match self.by_entry.get(index)? {
+            Ok(counts) => counts.marks(),
+            Err(_) => Some(STATUS_UNKNOWN.yellow().to_string()),
+        }
     }
 }
 
@@ -609,7 +624,9 @@ impl Family {
     /// `&PullRequests::default()` to list with no lookup.
     ///
     /// A worktree with changed files shows its marks after the numbers, for
-    /// example `[main] #512 !1 ●2 ○1 ?3`. A clean worktree adds nothing. Pass
+    /// example `[main] #512 !1 ●2 ○1 ?3`. A clean worktree adds nothing. A
+    /// worktree whose state could not be read shows `status unknown` in yellow
+    /// in place of the marks, on the current row and on the other rows. Pass
     /// `&FileStates::default()` to list with no state.
     pub fn render(&self, pulls: &PullRequests, files: &FileStates) -> String {
         let mut out = String::new();
@@ -640,7 +657,7 @@ impl Family {
             };
 
             let marks = files
-                .marks_of(index)
+                .shown_of(index)
                 .map_or_else(String::new, |text| format!(" {text}"));
 
             let _ = if is_current {
@@ -700,6 +717,10 @@ const LOOKUP_DIED: &str = "the lookup of the pull requests of";
 
 /// The end of the sentence that [`LOOKUP_DIED`] starts.
 const LOOKUP_DIED_END: &str = "did not finish";
+
+/// The text that a row shows in place of the marks when the state of its files
+/// could not be read.
+const STATUS_UNKNOWN: &str = "status unknown";
 
 /// What a worktree whose read of the file state did not finish is told to the
 /// user as.
@@ -1098,6 +1119,32 @@ mod tests {
             );
         }
         assert_eq!(rendered.lines().count(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_state_shows_status_unknown_in_yellow_on_each_kind_of_row() {
+        let one = family(
+            vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
+            false,
+            Some(0),
+        );
+        let files = FileStates {
+            by_entry: vec![Err("first".to_string()), Err("second".to_string())],
+        };
+        let (rendered, expected) = testcolor::with_forced_ansi(|| {
+            (
+                one.render(&PullRequests::default(), &files),
+                "status unknown".yellow().to_string(),
+            )
+        });
+        for line in rendered.lines() {
+            assert!(
+                line.ends_with(&format!("] {expected}")),
+                "{line:?} must end with the yellow text"
+            );
+        }
+        assert_eq!(rendered.lines().count(), 2);
+        assert_eq!(files.warnings().collect::<Vec<_>>(), ["first", "second"]);
     }
 
     #[test]

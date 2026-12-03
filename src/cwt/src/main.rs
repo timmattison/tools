@@ -245,7 +245,7 @@ fn print_listing(family: &Family, quiet: bool) {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (pulls, files)
     });
-    for warning in pulls.warnings() {
+    for warning in pulls.warnings().chain(files.warnings()) {
         error!(quiet, "Warning: {}", warning);
     }
     print!("{}", family.render(&pulls, &files));
