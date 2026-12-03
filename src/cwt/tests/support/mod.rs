@@ -68,7 +68,10 @@ pub fn cwt(dir: &Path, args: &[&str]) -> Output {
 /// Run the real `cwt` binary in `dir` with extra environment variables.
 pub fn cwt_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = childenv::fixture_command(env!("CARGO_BIN_EXE_cwt"));
-    cmd.args(args).current_dir(dir).env("NO_COLOR", "1");
+    cmd.args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env("CWT_STATUS_TIMEOUT", "120");
     for (key, value) in env {
         cmd.env(key, value);
     }
@@ -171,6 +174,27 @@ pub fn headings(listing: &[Listed]) -> Vec<String> {
         }
     }
     seen
+}
+
+/// The lines of a listing, as visible glyphs.
+pub fn lines_of(output: &Output) -> Vec<String> {
+    stdout(output).lines().map(str::to_string).collect()
+}
+
+/// The one line of the listing that names `path`.
+pub fn row_of(output: &Output, path: &Path) -> String {
+    let shown = path.display().to_string();
+    let rows: Vec<String> = lines_of(output)
+        .into_iter()
+        .filter(|line| line.contains(&format!("{shown} [")))
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected one row for {shown}, listing was:\n{}",
+        stdout(output)
+    );
+    rows.into_iter().next().expect("one row")
 }
 
 /// A family of repositories: one parent repository with child repositories

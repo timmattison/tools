@@ -14,7 +14,7 @@ use std::process::Output;
 
 use tempfile::TempDir;
 
-use support::{add_worktree, git, make_repo, pin_git_config, stdout};
+use support::{add_worktree, git, lines_of, make_repo, pin_git_config, row_of, stdout};
 
 /// An owner that cannot exist on GitHub, so a mistake in a test can never reach
 /// a real repository.
@@ -215,7 +215,8 @@ fn run_cwt(dir: &Path, args: &[&str], env: &[(&str, &str)], path: &OsStr) -> Out
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env("PATH", path)
-        .env("CWT_PR_TIMEOUT", GENEROUS_LIMIT);
+        .env("CWT_PR_TIMEOUT", GENEROUS_LIMIT)
+        .env("CWT_STATUS_TIMEOUT", GENEROUS_LIMIT);
     for (key, value) in env {
         command.env(key, value);
     }
@@ -303,27 +304,6 @@ fn gh_gets_the_documented_arguments_and_the_gh_variables_of_the_user() {
         "GH_TOKEN must reach gh, but gh saw:\n{}",
         stub.env()
     );
-}
-
-/// The lines of a listing, as visible glyphs.
-fn lines_of(output: &Output) -> Vec<String> {
-    stdout(output).lines().map(str::to_string).collect()
-}
-
-/// The one line of the listing that names `path`.
-fn row_of(output: &Output, path: &Path) -> String {
-    let shown = path.display().to_string();
-    let rows: Vec<String> = lines_of(output)
-        .into_iter()
-        .filter(|line| line.contains(&format!("{shown} [")))
-        .collect();
-    assert_eq!(
-        rows.len(),
-        1,
-        "expected one row for {shown}, listing was:\n{}",
-        stdout(output)
-    );
-    rows.into_iter().next().expect("one row")
 }
 
 /// The lines of standard error.
