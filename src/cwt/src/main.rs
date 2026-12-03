@@ -77,6 +77,22 @@ macro_rules! error {
 /// `CWT_PR_TIMEOUT` sets the time limit in seconds, and the default is 3.
 /// Moving to a worktree never asks GitHub.
 ///
+/// # Changed files
+///
+/// The list shows the state of the files of each worktree at the end of its
+/// row, for example `[feature] #512 !1 ●2 ○1 ?3`:
+///
+/// - `!N`: N files with a merge conflict
+/// - `●N`: N files with staged changes that are not committed
+/// - `○N`: N files with unstaged changes
+/// - `?N`: N untracked files or directories
+///
+/// A mark with a count of 0 does not show. A row shows `status unknown` when
+/// `cwt` cannot read the state of its worktree, and one warning gives the
+/// cause. `--quiet` removes the warning. `CWT_STATUS_TIMEOUT` sets the time
+/// limit in seconds, and the default is 5. Moving to a worktree never runs
+/// `git status`.
+///
 /// # Usage
 ///
 /// ```sh
