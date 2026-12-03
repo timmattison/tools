@@ -467,3 +467,265 @@ fn an_entry_with_another_form_of_name_is_not_a_backup() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// The detail lines of a miss. A line of a message that `crap` prints under the
+/// `Error:` line starts with seven spaces.
+const INDENT: &str = "       ";
+
+/// Runs a miss and returns its stderr without the ANSI codes.
+fn miss_stderr(root: &Path, args: &[&str]) -> String {
+    let out = run_crap(root, args);
+    let stderr = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(SESSION_NOT_FOUND_EXIT), "{stderr}");
+    stderr
+}
+
+/// Directories that are sealed with mode 0o000 until the guard drops.
+#[cfg(unix)]
+struct Sealed(Vec<PathBuf>);
+
+#[cfg(unix)]
+impl Sealed {
+    /// Seals `dirs`. It returns `None` and restores them when this process can
+    /// read through the seal, for example under root.
+    fn new(dirs: &[PathBuf]) -> Option<Self> {
+        let sealed = Self(dirs.to_vec());
+        for dir in dirs {
+            set_mode(dir, 0o000);
+            if fs::metadata(dir.join("probe")).err().map(|e| e.kind())
+                != Some(std::io::ErrorKind::PermissionDenied)
+            {
+                return None;
+            }
+        }
+        Some(sealed)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            set_mode(dir, 0o755);
+        }
+    }
+}
+
+/// Sets the permission bits of `dir`.
+#[cfg(unix)]
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_miss_counts_accounts_and_backups_on_separate_lines() {
+    let tmp = unique_root("miss-counts");
+    let root = tmp.path();
+    for account in ["other", "third"] {
+        fs::create_dir_all(root.join(account).join(".claude/projects")).unwrap();
+    }
+    for label in [ALICE, BOB, "carol-box-mac"] {
+        fs::create_dir_all(backup_projects(root, label)).unwrap();
+    }
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}looked under {}\n{INDENT}…and 2 other accounts on this machine\n{INDENT}…and 3 backup directories\n",
+            own_projects(root).display()
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(ALICE), "a label must not leak: {stderr}");
+}
+
+#[test]
+fn a_miss_with_one_backup_uses_the_singular() {
+    let tmp = unique_root("miss-one");
+    let root = tmp.path();
+    fs::create_dir_all(backup_projects(root, ALICE)).unwrap();
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+
+    assert!(
+        stderr.contains(&format!("{INDENT}…and 1 backup directory\n")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("other account"), "{stderr}");
+}
+
+#[test]
+fn a_miss_with_no_backups_does_not_say_backup() {
+    let tmp = unique_root("miss-none");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("other/.claude/projects")).unwrap();
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+
+    assert!(!stderr.contains("backup"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_miss_with_an_unreadable_backup_names_its_path_and_gives_no_sudo() {
+    let tmp = unique_root("miss-sealed");
+    let root = tmp.path();
+    let projects = backup_projects(root, ALICE);
+    fs::create_dir_all(&projects).unwrap();
+    let Some(seal) = Sealed::new(std::slice::from_ref(&projects)) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+    drop(seal);
+
+    assert!(
+        stderr.contains("no readable Claude session found"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}1 directory of your backups cannot be read and was skipped:\n{INDENT}  {}\n",
+            projects.display()
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("sudo"), "{stderr}");
+    assert!(!stderr.contains("owner-only"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_miss_with_an_unreadable_folder_in_a_backup_names_the_folder() {
+    let tmp = unique_root("miss-folder");
+    let root = tmp.path();
+    let folder = backup_projects(root, ALICE).join("-sealed");
+    fs::create_dir_all(&folder).unwrap();
+    let Some(seal) = Sealed::new(std::slice::from_ref(&folder)) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &["--status", MISSING_ID]);
+    drop(seal);
+
+    assert!(
+        stderr.contains(&format!("{INDENT}  {}\n", folder.display())),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_miss_with_two_unreadable_backups_uses_the_plural() {
+    let tmp = unique_root("miss-two");
+    let root = tmp.path();
+    let dirs = [backup_projects(root, ALICE), backup_projects(root, BOB)];
+    for dir in &dirs {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let Some(seal) = Sealed::new(&dirs) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+    drop(seal);
+
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}2 directories of your backups cannot be read and were skipped:\n{INDENT}  {}\n{INDENT}  {}\n",
+            dirs[0].display(),
+            dirs[1].display()
+        )),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_miss_names_at_most_ten_unreadable_backup_paths() {
+    let tmp = unique_root("miss-many");
+    let root = tmp.path();
+    let dirs: Vec<PathBuf> = (0..12)
+        .map(|i| backup_projects(root, &format!("user{i:02}-host")))
+        .collect();
+    for dir in &dirs {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let Some(seal) = Sealed::new(&dirs) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+    drop(seal);
+
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}12 directories of your backups cannot be read"
+        )),
+        "{stderr}"
+    );
+    let named = stderr
+        .lines()
+        .filter(|line| line.starts_with(&format!("{INDENT}  {}", root.display())))
+        .count();
+    assert_eq!(named, 10, "{stderr}");
+    assert!(
+        stderr.contains(&format!("{INDENT}  …and 2 more\n")),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sudo_commands_name_the_account_and_never_a_backup_label() {
+    let tmp = unique_root("miss-both");
+    let root = tmp.path();
+    let locked = root.join("other/.claude/projects/-locked");
+    fs::create_dir_all(&locked).unwrap();
+    let projects = backup_projects(root, ALICE);
+    fs::create_dir_all(&projects).unwrap();
+    let Some(seal) = Sealed::new(&[locked, projects.clone()]) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+    drop(seal);
+
+    assert!(stderr.contains("sudo -u other find"), "{stderr}");
+    assert!(stderr.contains("sudo -u other cat"), "{stderr}");
+    assert!(!stderr.contains(&format!("sudo -u {ALICE}")), "{stderr}");
+    assert!(
+        stderr.contains("1 project dir under user 'other' is owner-only and was skipped."),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("  {}\n", projects.display())),
+        "the backup path is listed without a sudo command: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backups_directory_that_is_a_dangling_symlink_is_named_in_a_miss() {
+    let tmp = unique_root("miss-dangling");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("home")).unwrap();
+    let link = root.join("home/claude-backups");
+    std::os::unix::fs::symlink(root.join("no-such-volume"), &link).unwrap();
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+
+    assert!(
+        stderr.contains("no readable Claude session found"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}1 directory of your backups cannot be read and was skipped:\n{INDENT}  {}\n",
+            link.display()
+        )),
+        "{stderr}"
+    );
+}
