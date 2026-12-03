@@ -30,9 +30,14 @@ use tempfile::TempDir;
 /// (aliases, `init.defaultBranch`, hooks) cannot change what these tests
 /// observe. The identity is stated for the same reason: a fixture commit must
 /// behave the same under a commit as it does under a bare `cargo test`.
+///
+/// `XDG_CONFIG_HOME` points at `/dev/null` too, because git reads the global
+/// ignore file from `git/ignore` below it when no config names another one. An
+/// ignored file has no `?N` mark, so that file can change the counts.
 pub fn pin_git_config(cmd: &mut Command) -> &mut Command {
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("XDG_CONFIG_HOME", "/dev/null")
         .env("GIT_AUTHOR_NAME", "cwt test")
         .env("GIT_AUTHOR_EMAIL", "cwt@example.com")
         .env("GIT_COMMITTER_NAME", "cwt test")
