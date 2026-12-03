@@ -3149,14 +3149,19 @@ fn run_resume(
 /// Only a search with no `--user` calls this. When the list of backups cannot be
 /// read, one backup root names `~/claude-backups` itself. The search then meets
 /// the same failure and reports it.
-fn with_backups(mut roots: Vec<UserProjects>, home: &Path) -> Vec<UserProjects> {
-    match claude_transcript::backups(home) {
+///
+/// `dir` is the directory of the backups, and `listed` is the result of reading it.
+fn with_backups(
+    mut roots: Vec<UserProjects>,
+    dir: PathBuf,
+    listed: std::io::Result<Vec<claude_transcript::Backup>>,
+) -> Vec<UserProjects> {
+    match listed {
         Ok(backups) => roots.extend(backups.into_iter().map(|backup| UserProjects {
             owner: Owner::Backup(backup.label),
             projects_dir: backup.projects,
         })),
         Err(_) => {
-            let dir = claude_transcript::backups_dir(home);
             let label = dir
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -3205,7 +3210,11 @@ fn resolve_search_roots(home: &Path, user: Option<&str>) -> Vec<UserProjects> {
                 // single-user behavior exactly, with no cross-user fallback.
                 _ => vec![self_projects(home)],
             };
-            with_backups(roots, home)
+            with_backups(
+                roots,
+                claude_transcript::backups_dir(home),
+                claude_transcript::backups(home),
+            )
         }
         Some(name) => {
             let (Some(self_name), Some(users_parent)) =
