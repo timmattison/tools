@@ -546,6 +546,97 @@ mod tests {
         assert_eq!(left, 0, "no limit armed an alarm");
     }
 
+    use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::Stdio;
+
+    use crate::test_support::{mode_of, Scratch};
+
+    /// The variable that makes a copy of this test binary run
+    /// `first_acts_helper`. Its value is the directory of the copy.
+    const FIRST_ACTS_DIR_ENV: &str = "LG_TEST_FIRST_ACTS_DIR";
+
+    /// The full name of the helper, for `--exact`.
+    const FIRST_ACTS_HELPER: &str = "daemon::tests::first_acts_helper";
+
+    /// The file that the helper makes when each of its checks passed.
+    const FIRST_ACTS_DONE: &str = "done";
+
+    /// A umask that a starter of the daemon often has. It removes the write
+    /// bits of the group and of the other users.
+    const STARTER_UMASK: libc::mode_t = 0o022;
+
+    /// The body of `a_daemon_under_umask_022_makes_each_file_with_the_shared_mode`.
+    /// It runs in a copy of this test binary, because the umask belongs to the
+    /// whole process, and the tests of one binary run on parallel threads.
+    #[test]
+    #[ignore = "a helper: a test of this module runs it in a copy of this binary"]
+    fn first_acts_helper() {
+        let dir = PathBuf::from(
+            std::env::var_os(FIRST_ACTS_DIR_ENV).expect("the directory of the helper"),
+        );
+        prepare_process();
+        let lock = dir.join(place::LOCK_FILE_NAME);
+        // The daemon ends right after the open that makes the lock file.
+        let mut open = |path: &Path, flags: libc::c_int| {
+            let file = place::open_lock_file(path, flags)?;
+            if flags & libc::O_CREAT == 0 {
+                return Ok(file);
+            }
+            Err(io::Error::other("the daemon ends after the open"))
+        };
+        assert!(place::claim_with(&lock, &mut open).is_err());
+        assert_eq!(
+            mode_of(&lock),
+            SHARED_FILE_MODE,
+            "the mode of the lock file"
+        );
+        fs::write(dir.join(FIRST_ACTS_DONE), b"").expect("the helper writes its mark");
+    }
+
+    /// The daemon of each other user opens the lock file for reading and
+    /// writing, thus each file of the daemon needs the shared mode. A daemon
+    /// can end right after the open that makes the lock file, and its starter
+    /// often has the umask 022.
+    #[test]
+    fn a_daemon_under_umask_022_makes_each_file_with_the_shared_mode() {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.path()).unwrap();
+        let mut command = childenv::fixture_command(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                FIRST_ACTS_HELPER,
+                "--ignored",
+                "--nocapture",
+                "--color",
+                "never",
+            ])
+            .env(FIRST_ACTS_DIR_ENV, scratch.path())
+            .env_remove(LIFE_LIMIT_ENV)
+            .stdin(Stdio::null());
+        // SAFETY: The closure runs in the child, between the fork and the
+        // exec. `umask` only sets a number of the process, and it is safe to
+        // call there.
+        unsafe {
+            command.pre_exec(|| {
+                libc::umask(STARTER_UMASK);
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "the helper failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            scratch.path().join(FIRST_ACTS_DONE).exists(),
+            "the helper did not run"
+        );
+    }
+
     use std::io;
 
     use crate::ids::StartTime;

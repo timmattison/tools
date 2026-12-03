@@ -657,15 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn claim_makes_the_lock_file_with_mode_0666() {
-        let scratch = Scratch::new();
-        scratch.dir().ensure().unwrap();
-        let lock = scratch.dir().lock_path();
-        let _claim = claim(&lock).unwrap();
-        assert_eq!(mode_of(&lock), SHARED_FILE_MODE);
-    }
-
-    #[test]
     fn an_existing_lock_file_opens_where_the_kernel_refuses_to_create_it() {
         let scratch = Scratch::new();
         scratch.dir().ensure().unwrap();
