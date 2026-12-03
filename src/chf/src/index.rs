@@ -1,6 +1,7 @@
 //! The store and the cache.
 //!
 //! `run` walks the Claude Code store, `<projects>/<folder>/<uuid>.jsonl`, and
+//! each machine backup of `~/claude-backups`, which has the same layout. It
 //! sends one `Session` event for each transcript. A transcript that did not
 //! change since the last run comes from the cache. A transcript that did change
 //! is read and extracted again.
@@ -65,10 +66,10 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// One event of an indexing run.
 #[derive(Debug)]
 pub enum IndexEvent {
-    /// The count of session files found. Sent once, as the first event of a run.
-    /// A folder that chf can not list counts 0.
+    /// The count of session files found in all stores. Sent once, as the first
+    /// event of a run. A folder that chf can not list counts 0.
     Total(usize),
-    /// One indexed session.
+    /// One indexed session. The session of a backup holds the label of the backup.
     Session(Box<Session>),
     /// A transcript that chf can not open or read, or a folder or the store that
     /// it can not list. A store or a folder that chf can not list keeps its cache.
@@ -154,51 +155,89 @@ struct Store {
     complete: bool,
 }
 
-/// Index the store synchronously. Each event goes to `sink`.
+/// A store that the index walks: the own store or one backup.
+struct StoreDir {
+    /// The label of the backup, or `None` for the own store.
+    label: Option<String>,
+    /// The `projects` directory of the store.
+    projects: PathBuf,
+    /// The cache directory of the store, or `None` when chf can not make it.
+    cache: Option<PathBuf>,
+}
+
+/// Index the own store and the machine backups synchronously. Each event goes
+/// to `sink`.
 ///
-/// `home` is the home directory. The run reads `<home>/.claude/projects`. `cache` is the cache
-/// directory. The run sends `Total` first. Then it sends one `Unreadable` for
-/// the store, if chf can not list it, and one for each folder that chf can not
-/// list. Then it sends one `Session` or `Unreadable` for each session file.
-/// `Done` is the last event. A failure to write the cache is not an event.
+/// `home` is the home directory. The own store is `<home>/.claude/projects`.
+/// The backups are the ones that `claude_transcript::backups` gives. The run
+/// walks the own store first, then each backup in label order. `cache` is the
+/// cache directory.
 ///
-/// The run removes stale cache files only when it listed the whole store. A
-/// folder that chf did not see is not a folder that is gone. A folder that chf
-/// can not list keeps its cache file as it is. A store that chf can list but
-/// not search counts as not listed. A transcript that chf can not stat keeps its
-/// cache entry.
+/// The run sends one `Total` for all stores first. Then it sends one
+/// `Unreadable` for each store that chf can not list, and one for each folder
+/// that chf can not list. Then it sends one `Session` or `Unreadable` for each
+/// session file. `Done` is the last event. A failure to write the cache is not
+/// an event. A `Session` of a backup holds the label of the backup.
+///
+/// The run removes stale cache files of a store only when it listed the whole
+/// store. A folder that chf did not see is not a folder that is gone. A folder
+/// that chf can not list keeps its cache file as it is. A store that chf can
+/// list but not search counts as not listed. A transcript that chf can not stat
+/// keeps its cache entry.
 pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
-    let projects = claude_transcript::projects_dir(home);
-    let Store {
-        mut folders,
-        unreadable,
-        complete,
-    } = discover(&projects);
+    let own_cache = prepare_cache_dir(cache).then(|| cache.to_path_buf());
+    let mut stores = vec![StoreDir {
+        label: None,
+        projects: claude_transcript::projects_dir(home),
+        cache: own_cache,
+    }];
+    stores.extend(
+        claude_transcript::backups(home)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|backup| StoreDir {
+                label: Some(backup.label),
+                projects: backup.projects,
+                cache: None,
+            }),
+    );
+
+    // A backup can be on a slow disk, thus the stores are listed together.
+    let discovered: Vec<Store> = stores
+        .par_iter()
+        .map(|store| discover(&store.projects))
+        .collect();
+    let mut unreadable = Vec::new();
+    let mut folders: Vec<(usize, Folder)> = Vec::new();
+    for (index, mut store) in discovered.into_iter().enumerate() {
+        if let Some(cache) = stores[index].cache.as_deref().filter(|_| store.complete) {
+            let live: HashSet<&str> = store.folders.iter().map(|f| f.hex.as_str()).collect();
+            clean_cache_dir(cache, &live);
+        }
+        unreadable.append(&mut store.unreadable);
+        folders.extend(store.folders.into_iter().map(|folder| (index, folder)));
+    }
     let total: usize = folders
         .iter()
-        .map(|folder| folder.candidates.as_ref().map_or(0, Vec::len))
+        .map(|(_, folder)| folder.candidates.as_ref().map_or(0, Vec::len))
         .sum();
-
-    let cache = prepare_cache_dir(cache).then_some(cache);
-    if let Some(cache) = cache.filter(|_| complete) {
-        let live: HashSet<&str> = folders.iter().map(|folder| folder.hex.as_str()).collect();
-        clean_cache_dir(cache, &live);
-    }
 
     sink(IndexEvent::Total(total));
     for (path, reason) in unreadable {
         sink(IndexEvent::Unreadable { path, reason });
     }
-    folders.sort_by_key(|folder| std::cmp::Reverse(folder.newest));
-    folders
-        .par_iter()
-        .for_each(|folder| process_folder(folder, cache, sink));
+    folders.sort_by_key(|(_, folder)| std::cmp::Reverse(folder.newest));
+    folders.par_iter().for_each(|(index, folder)| {
+        let store = &stores[*index];
+        process_folder(folder, store.cache.as_deref(), store.label.as_deref(), sink);
+    });
     sink(IndexEvent::Done);
 }
 
 /// Run `run` on a new thread and return the receiver of its events.
 ///
-/// A send to a dropped receiver is ignored, so the thread ends its work quietly.
+/// `home` and `cache` are the arguments of `run`. A send to a dropped receiver
+/// is ignored, so the thread ends its work quietly.
 #[must_use]
 pub fn spawn(home: PathBuf, cache: PathBuf) -> std::sync::mpsc::Receiver<IndexEvent> {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -331,10 +370,26 @@ fn candidates_from(
 /// A transcript that chf can not stat sends `Unreadable` and no `Session`. Its
 /// old cache entry stays, because a transcript that chf can not stat is not a
 /// transcript that is gone.
-fn process_folder(folder: &Folder, cache: Option<&Path>, sink: &(dyn Fn(IndexEvent) + Sync)) {
+///
+/// `label` is the label of the backup that holds the folder, and each `Session`
+/// event of the folder holds it. The cache file never holds it.
+fn process_folder(
+    folder: &Folder,
+    cache: Option<&Path>,
+    label: Option<&str>,
+    sink: &(dyn Fn(IndexEvent) + Sync),
+) {
     let Some(candidates) = &folder.candidates else {
         return;
     };
+    let labeled = |event: IndexEvent| match event {
+        IndexEvent::Session(mut session) => {
+            session.backup = label.map(str::to_owned);
+            sink(IndexEvent::Session(session));
+        }
+        other => sink(other),
+    };
+    let sink: &(dyn Fn(IndexEvent) + Sync) = &labeled;
     let old = cache
         .map(|cache| load_cache(cache, folder))
         .unwrap_or_default();
