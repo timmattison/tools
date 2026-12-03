@@ -334,7 +334,18 @@ fn open_lock_file(path: &Path, flags: libc::c_int) -> io::Result<File> {
         .open(path)
 }
 
-/// Opens the lock file of [`claim`] through `open`.
+/// How [`open_lock_with`] got the lock file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The file existed, and the call opened it. Another user can have put
+    /// a link to a file of this user at the lock path.
+    Existing,
+    /// The call made the file with `O_EXCL`, thus the file is new.
+    Made,
+}
+
+/// Opens the lock file of [`claim`] through `open`, and tells whether the
+/// call made the file.
 ///
 /// `open` is the call to the kernel: it takes the path and the extra open
 /// flags, as [`open_lock_file`] does. A test gives its own `open`, so a test
@@ -342,15 +353,15 @@ fn open_lock_file(path: &Path, flags: libc::c_int) -> io::Result<File> {
 fn open_lock_with(
     lock: &Path,
     open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
-) -> io::Result<File> {
+) -> io::Result<(File, Origin)> {
     for _ in 0..OPEN_ATTEMPTS {
         match open(lock, libc::O_NOFOLLOW) {
-            Ok(file) => return Ok(file),
+            Ok(file) => return Ok((file, Origin::Existing)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         match open(lock, libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW) {
-            Ok(file) => return Ok(file),
+            Ok(file) => return Ok((file, Origin::Made)),
             // Another process made the file between the two calls.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -370,6 +381,11 @@ fn open_lock_with(
 /// the lock path is refused, and so is a file with more than one link: on
 /// macOS, a user can make a hard link to a file of a different user.
 ///
+/// Only a file that this call made gets [`SHARED_FILE_MODE`]. The mode of an
+/// existing file stays as it is, because the owner of the directory can
+/// remove a hard link at the lock path between the open and the count of the
+/// links.
+///
 /// # Errors
 ///
 /// Returns [`ClaimError::Held`] with the PID of the holder when another
@@ -387,21 +403,20 @@ fn claim_with(
     lock: &Path,
     open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
 ) -> Result<Claim, ClaimError> {
-    let file = open_lock_with(lock, open).map_err(ClaimError::Io)?;
-    // The umask removes bits from the mode of the new file. Only the owner
-    // can change the mode, so a file of another user stays as it is.
+    let (file, origin) = open_lock_with(lock, open).map_err(ClaimError::Io)?;
     let metadata = file.metadata().map_err(ClaimError::Io)?;
-    // A second name can be the real name of a file of this user, so neither
-    // its mode nor its lock is for lg.
+    // A second name can be the real name of a file of this user, so its lock
+    // is not for lg.
     if metadata.nlink() != 1 {
         return Err(ClaimError::Io(io::Error::other(format!(
             "the lock file has {} links, not 1",
             metadata.nlink()
         ))));
     }
-    if metadata.uid() == crate::process::current_uid().get()
-        && metadata.permissions().mode() & MODE_BITS != SHARED_FILE_MODE
-    {
+    // The umask removes bits from the mode of the new file. An existing file
+    // keeps its mode, because a link can go away between the open and the
+    // count.
+    if origin == Origin::Made {
         file.set_permissions(fs::Permissions::from_mode(SHARED_FILE_MODE))
             .map_err(ClaimError::Io)?;
     }
