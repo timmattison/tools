@@ -36,6 +36,28 @@ fn write_session(projects: &Path, folder: &str, uuid: &str, word: &str) -> PathB
     path
 }
 
+/// The `projects` directory of the backup `label` in `home`.
+fn backup_projects(home: &Path, label: &str) -> PathBuf {
+    home.join("claude-backups")
+        .join(format!("{label}-dot-claude"))
+        .join("projects")
+}
+
+fn write_backup_session(home: &Path, label: &str, folder: &str, uuid: &str, word: &str) -> PathBuf {
+    write_session(&backup_projects(home, label), folder, uuid, word)
+}
+
+/// The label of the session whose text holds `word`, or `None` for a session
+/// of the own store. Panics when no session holds the word.
+fn label_of<'a>(events: &'a [IndexEvent], word: &str) -> Option<&'a str> {
+    sessions(events)
+        .into_iter()
+        .find(|session| session.text.contains(word))
+        .unwrap_or_else(|| panic!("no session with the word {word}"))
+        .backup
+        .as_deref()
+}
+
 /// A temporary home directory. `path` is its Claude Code `projects` directory.
 struct Home {
     dir: tempfile::TempDir,
@@ -653,4 +675,43 @@ fn a_folder_that_cannot_be_listed_keeps_its_cache_file() {
     assert!(!has_word(&events, "bravo"));
     assert_eq!(total(&events), Some(1));
     assert_framed(&events);
+}
+
+#[test]
+fn a_session_of_a_backup_arrives_with_its_label() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_session(home.path(), FOLDER, UUID_A, "alpha");
+    write_backup_session(
+        home.home(),
+        "alice-mac",
+        "-Users-alice-app",
+        UUID_B,
+        "bravo",
+    );
+    write_backup_session(home.home(), "bob-pc", "-Users-bob-app", UUID_C, "charlie");
+
+    let events = collect(home.home(), cache.path());
+
+    assert_framed(&events);
+    assert_eq!(total(&events), Some(3));
+    assert_eq!(sessions(&events).len(), 3);
+    assert_eq!(label_of(&events, "alpha"), None);
+    assert_eq!(label_of(&events, "bravo"), Some("alice-mac"));
+    assert_eq!(label_of(&events, "charlie"), Some("bob-pc"));
+    assert!(unreadable(&events).is_empty());
+    assert_eq!(events.len(), 5);
+}
+
+#[test]
+fn a_home_with_only_a_backup_indexes_the_backup() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    write_backup_session(home.path(), "alice-mac", FOLDER, UUID_B, "bravo");
+
+    let events = collect(home.path(), cache.path());
+
+    assert_framed(&events);
+    assert_eq!(total(&events), Some(1));
+    assert_eq!(label_of(&events, "bravo"), Some("alice-mac"));
 }
