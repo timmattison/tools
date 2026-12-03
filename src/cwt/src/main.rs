@@ -313,7 +313,9 @@ impl TimeLimit {
     /// line without the `Warning: ` prefix. An unset or empty variable is not a
     /// choice, so it gives the default and no warning.
     fn read(&self) -> (Duration, Option<String>) {
-        self.read_from(std::env::var(self.variable).ok().as_deref())
+        let value = std::env::var_os(self.variable);
+        let value = value.as_ref().map(|value| value.to_string_lossy());
+        self.read_from(value.as_deref())
     }
 
     /// The rules of [`TimeLimit::read`], with the value as a parameter so a
