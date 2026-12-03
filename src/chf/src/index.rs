@@ -2,7 +2,8 @@
 //!
 //! `run` walks the Claude Code store, `<projects>/<folder>/<uuid>.jsonl`, and
 //! each machine backup of `~/claude-backups`, which has the same layout. It
-//! sends one `Session` event for each transcript. A transcript that did not
+//! sends one `Session` event for each transcript. The own sessions do not wait
+//! for the backups, because a backup can be on a slow volume. A transcript that did not
 //! change since the last run comes from the cache. A transcript that did change
 //! is read and extracted again.
 //!
@@ -72,8 +73,9 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// One event of an indexing run.
 #[derive(Debug)]
 pub enum IndexEvent {
-    /// The count of session files found in all stores. Sent once, as the first
-    /// event of a run. A folder that chf can not list counts 0.
+    /// The count of session files found in all stores. Sent once, after the
+    /// last listing. The own sessions can come before it. A folder that chf can
+    /// not list counts 0.
     Total(usize),
     /// One indexed session. The session of a backup holds the label of the backup.
     Session(Box<Session>),
@@ -181,15 +183,20 @@ struct StoreDir {
 /// walks the own store first, then each backup in label order. `cache` is the
 /// cache directory.
 ///
-/// The run sends one `Total` for all stores first. Then it sends one
-/// `Unreadable` for each store that chf can not list, and one for each folder
-/// that chf can not list. Then it sends one `Session` or `Unreadable` for each
-/// session file. `Done` is the last event. A failure to write the cache is not
-/// an event. A `Session` of a backup holds the label of the backup.
+/// The run lists the own store and sends its events first. It lists the backups
+/// on another thread at the same time, because a backup can be on a slow volume.
+/// Thus the own sessions do not wait for a backup. The own store sends one
+/// `Unreadable` for each store or folder that chf can not list. Then it sends
+/// one `Session` or `Unreadable` for each session file. After the last listing,
+/// the run sends one `Total` for all stores. This event can come after some
+/// own sessions. Then the backups send their events in the same way. `Done` is
+/// the last event. A failure to write the cache is not an event. A `Session` of
+/// a backup holds the label of the backup.
 ///
 /// A session id has one session. If more than one store holds a transcript with
 /// the same id, the run keeps the first one in this order: the own store, then
-/// each backup in label order, and in each store the order of the listing.
+/// each backup in label order, and in each store the order of the listing. The
+/// own ids claim first, thus the order of the events does not change the rule.
 /// `crap` opens the first copy that it can stat in the same order, thus Enter
 /// opens the copy that the preview shows. A transcript that chf can not stat
 /// does not claim its id, and it is not dropped. `Total` does not count a
@@ -221,6 +228,11 @@ type ListBackups<'a> =
     &'a (dyn Fn(&Path) -> std::io::Result<Vec<claude_transcript::Backup>> + Sync);
 
 /// `run` with the function that lists the backups as a parameter.
+///
+/// The own store is listed first. The backups are listed on another thread at
+/// the same time, and the own sessions go on while that listing runs. A plain
+/// thread does the listing, because a rayon worker that waits can pick up a
+/// listing that hangs, and then the own folders of that worker never arrive.
 fn run_with(
     home: &Path,
     cache: &Path,
@@ -228,78 +240,158 @@ fn run_with(
     sink: &(dyn Fn(IndexEvent) + Sync),
 ) {
     let own_cache = prepare_cache_dir(cache).then(|| cache.to_path_buf());
-    let mut stores = vec![StoreDir {
-        label: None,
-        projects: claude_transcript::projects_dir(home),
-        cache: own_cache,
-    }];
-    let mut unreadable = Vec::new();
-    match list_backups(home) {
-        Err(error) => {
-            unreadable.push((claude_transcript::backups_dir(home), error.to_string()));
-        }
-        Ok(backups) => {
-            let backups_cache = cache.join(BACKUPS_CACHE_DIR);
-            let live: HashSet<String> = backups
-                .iter()
-                .map(|backup| folder_hex(OsStr::new(&backup.label)))
-                .collect();
-            remove_stale_backup_caches(&backups_cache, &live);
-            let ready = !backups.is_empty() && prepare_cache_dir(&backups_cache);
-            stores.extend(backups.into_iter().map(|backup| {
-                let cache = ready
-                    .then(|| backups_cache.join(folder_hex(OsStr::new(&backup.label))))
-                    .filter(|dir| prepare_cache_dir(dir));
-                StoreDir {
-                    label: Some(backup.label),
-                    projects: backup.projects,
-                    cache,
-                }
-            }));
-        }
-    }
-
-    // A backup can be on a slow disk, thus the stores are listed together.
-    let discovered: Vec<Store> = stores.par_iter().map(discover).collect();
-    let mut folders: Vec<(usize, Folder)> = Vec::new();
-    for (index, mut store) in discovered.into_iter().enumerate() {
-        if let Some(cache) = stores[index].cache.as_deref().filter(|_| store.complete) {
-            let live: HashSet<&str> = store.folders.iter().map(|f| f.hex.as_str()).collect();
-            clean_cache_dir(cache, &live);
-        }
-        unreadable.append(&mut store.unreadable);
-        folders.extend(store.folders.into_iter().map(|folder| (index, folder)));
-    }
-    keep_first_copies(&mut folders);
-    let total: usize = folders
-        .iter()
-        .map(|(_, folder)| folder.candidates.as_ref().map_or(0, Vec::len))
-        .sum();
-
-    sink(IndexEvent::Total(total));
-    for (path, reason) in unreadable {
-        sink(IndexEvent::Unreadable { path, reason });
-    }
-    folders.sort_by_key(|(_, folder)| std::cmp::Reverse(folder.newest));
-    folders.par_iter().for_each(|(index, folder)| {
-        let store = &stores[*index];
-        process_folder(folder, store.cache.as_deref(), store.label.as_deref(), sink);
+    let mut claimed: HashSet<SessionId> = HashSet::new();
+    let own = Listing::list(
+        vec![StoreDir {
+            label: None,
+            projects: claude_transcript::projects_dir(home),
+            cache: own_cache,
+        }],
+        Vec::new(),
+        &mut claimed,
+    );
+    let own_total = own.total();
+    let backups = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            let (stores, unreadable) = backup_stores(home, cache, list_backups);
+            let backups = Listing::list(stores, unreadable, &mut claimed);
+            sink(IndexEvent::Total(own_total + backups.total()));
+            backups
+        });
+        own.send(sink);
+        handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     });
+    backups.send(sink);
     sink(IndexEvent::Done);
 }
 
-/// Drop each transcript whose session id an earlier transcript already has.
+/// The backups to walk, with their cache directories ready, and what chf could
+/// not list. Remove the cache directory of each backup that is gone.
+fn backup_stores(
+    home: &Path,
+    cache: &Path,
+    list_backups: ListBackups<'_>,
+) -> (Vec<StoreDir>, Vec<(PathBuf, String)>) {
+    let backups = match list_backups(home) {
+        Ok(backups) => backups,
+        Err(error) => {
+            let unreadable = vec![(claude_transcript::backups_dir(home), error.to_string())];
+            return (Vec::new(), unreadable);
+        }
+    };
+    let backups_cache = cache.join(BACKUPS_CACHE_DIR);
+    let live: HashSet<String> = backups
+        .iter()
+        .map(|backup| folder_hex(OsStr::new(&backup.label)))
+        .collect();
+    remove_stale_backup_caches(&backups_cache, &live);
+    let ready = !backups.is_empty() && prepare_cache_dir(&backups_cache);
+    let stores = backups
+        .into_iter()
+        .map(|backup| {
+            let cache = ready
+                .then(|| backups_cache.join(folder_hex(OsStr::new(&backup.label))))
+                .filter(|dir| prepare_cache_dir(dir));
+            StoreDir {
+                label: Some(backup.label),
+                projects: backup.projects,
+                cache,
+            }
+        })
+        .collect();
+    (stores, Vec::new())
+}
+
+/// What one listing found: the stores, their folders, and what chf could not
+/// list. The index is the own store or the backups.
+struct Listing {
+    stores: Vec<StoreDir>,
+    /// Each folder with the index of its store in `stores`.
+    folders: Vec<(usize, Folder)>,
+    unreadable: Vec<(PathBuf, String)>,
+}
+
+impl Listing {
+    /// List `stores`, each on its own thread, and clean their caches.
+    ///
+    /// `unreadable` holds what chf could not list before this call. A transcript
+    /// whose id is in `claimed` is dropped. Each other transcript that chf can
+    /// stat adds its id to `claimed`.
+    fn list(
+        stores: Vec<StoreDir>,
+        mut unreadable: Vec<(PathBuf, String)>,
+        claimed: &mut HashSet<SessionId>,
+    ) -> Self {
+        let discovered: Vec<Store> = std::thread::scope(|scope| {
+            let handles: Vec<_> = stores
+                .iter()
+                .map(|store_dir| scope.spawn(|| discover(store_dir)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                })
+                .collect()
+        });
+        let mut folders: Vec<(usize, Folder)> = Vec::new();
+        for (index, mut store) in discovered.into_iter().enumerate() {
+            if let Some(cache) = stores[index].cache.as_deref().filter(|_| store.complete) {
+                let live: HashSet<&str> = store.folders.iter().map(|f| f.hex.as_str()).collect();
+                clean_cache_dir(cache, &live);
+            }
+            unreadable.append(&mut store.unreadable);
+            folders.extend(store.folders.into_iter().map(|folder| (index, folder)));
+        }
+        keep_first_copies(&mut folders, claimed);
+        Self {
+            stores,
+            folders,
+            unreadable,
+        }
+    }
+
+    /// The count of session files, without the dropped copies.
+    fn total(&self) -> usize {
+        self.folders
+            .iter()
+            .map(|(_, folder)| folder.candidates.as_ref().map_or(0, Vec::len))
+            .sum()
+    }
+
+    /// Send each `Unreadable` of the listing. Then process the folders, newest
+    /// first.
+    fn send(mut self, sink: &(dyn Fn(IndexEvent) + Sync)) {
+        for (path, reason) in self.unreadable {
+            sink(IndexEvent::Unreadable { path, reason });
+        }
+        self.folders
+            .sort_by_key(|(_, folder)| std::cmp::Reverse(folder.newest));
+        let stores = &self.stores;
+        self.folders.par_iter().for_each(|(index, folder)| {
+            let store = &stores[*index];
+            process_folder(folder, store.cache.as_deref(), store.label.as_deref(), sink);
+        });
+    }
+}
+
+/// Drop each transcript whose session id is in `claimed`, and add the ids of the
+/// others.
 ///
 /// `folders` is in the order of the stores, and in the order of the listing in
 /// each store. A transcript that chf could not stat does not claim its id and
 /// stays, because `crap` opens the first copy that it can stat.
-fn keep_first_copies(folders: &mut [(usize, Folder)]) {
-    let mut seen: HashSet<SessionId> = HashSet::new();
+fn keep_first_copies(folders: &mut [(usize, Folder)], claimed: &mut HashSet<SessionId>) {
     for (_, folder) in folders {
         let Some(candidates) = &mut folder.candidates else {
             continue;
         };
-        candidates.retain(|candidate| candidate.stat.is_err() || seen.insert(candidate.id.clone()));
+        candidates
+            .retain(|candidate| candidate.stat.is_err() || claimed.insert(candidate.id.clone()));
     }
 }
 
@@ -324,9 +416,10 @@ pub fn spawn(home: PathBuf, cache: PathBuf) -> std::sync::mpsc::Receiver<IndexEv
 ///
 /// An own store that does not exist has no sessions, and its listing is
 /// complete. A backup that does not exist is not listed, because its volume can
-/// be not mounted. Any other error of the store, or an error while chf reads or stats its
-/// entries, makes the listing not complete. A store that chf can list but not
-/// search counts as not listed. An entry that vanished before its stat is skipped.
+/// be not mounted. Any other error of the store, or an error while chf reads or
+/// stats its entries, makes the listing not complete. A store that chf can list
+/// but not search counts as not listed. An entry that vanished before its stat
+/// is skipped.
 fn discover(store_dir: &StoreDir) -> Store {
     let projects = store_dir.projects.as_path();
     let mut store = Store {

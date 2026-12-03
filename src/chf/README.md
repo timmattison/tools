@@ -39,7 +39,7 @@ Each row shows the time of the last message, a `⇊` mark with the count of comp
 - **The label.** The row and the preview header show the label of the backup before the folder, for example `alice-work-mac:/Users/alice/code/app`. The label is the name of the directory without `-dot-claude`.
 - **One row for each session.** If a session is in more than one place, `chf` shows your own copy. If only backups hold the session, `chf` shows the copy of the first backup by label.
 - **The resume.** Enter runs `crap --here`, as for your own sessions. `crap` also searches the other accounts of this machine before the backups, and `chf` does not. Thus, if another account holds the same session, `crap` opens the copy of that account.
-- **The errors.** If `chf` cannot read `~/claude-backups` or one of the backups, it counts it as unreadable and shows the other sessions. A backup on a volume that is not mounted counts as unreadable too.
+- **The errors.** If `chf` cannot read `~/claude-backups` or one of the backups, it counts it as unreadable and shows the other sessions. A backup on a volume that is not mounted counts as unreadable too. A slow backup does not delay your own sessions.
 
 ## A compacted session
 
