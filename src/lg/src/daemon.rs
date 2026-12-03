@@ -851,4 +851,84 @@ mod tests {
         assert_eq!(daemon.running(), 1);
         assert!(!daemon.should_exit(later.now));
     }
+
+    /// A load that fails to start a thread past `limit`. The threads that
+    /// started before the error keep running, as in `BusyThreads`.
+    struct FailingLoad {
+        running: u32,
+        limit: u32,
+    }
+
+    impl Load for FailingLoad {
+        fn resize(&mut self, count: u32) -> io::Result<()> {
+            if count > self.limit {
+                self.running = self.limit;
+                return Err(io::Error::other("no thread can start"));
+            }
+            self.running = count;
+            Ok(())
+        }
+
+        fn shrink_to(&mut self, count: u32) {
+            self.running = self.running.min(count);
+        }
+
+        fn running(&self) -> u32 {
+            self.running
+        }
+    }
+
+    fn daemon_with_limit(base: Instant, limit: u32) -> Daemon {
+        Daemon {
+            load: Box::new(FailingLoad { running: 0, limit }),
+            ..daemon(base)
+        }
+    }
+
+    #[test]
+    fn a_set_whose_threads_cannot_start_changes_nothing() {
+        let base = Instant::now();
+        let mut daemon = daemon_with_limit(base, 2);
+        let first = ask(&mut daemon, ALICE, set("a", Some(1)), clock(base, 0));
+        assert!(matches!(first, Reply::Set { .. }), "{first:?}");
+        let new = ask(&mut daemon, ALICE, set("b", Some(3)), clock(base, 10));
+        assert!(is_error(&new), "{new:?}");
+        let update = ask(&mut daemon, ALICE, set("a", Some(3)), clock(base, 10));
+        assert!(is_error(&update), "{update:?}");
+        let rows = list(&mut daemon, ALICE, clock(base, 10));
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].name, "a");
+        assert_eq!(rows[0].cores, 1);
+        assert_eq!(rows[0].seconds_left, 290);
+        assert_eq!(daemon.running(), 1);
+    }
+
+    #[test]
+    fn a_stop_never_gives_an_error() {
+        let base = Instant::now();
+        let mut daemon = daemon_with_limit(base, 0);
+        for (name, cores) in [("a", 1), ("b", 2)] {
+            let request = SetRequest {
+                name: name.parse().unwrap(),
+                cores: Cores::new(cores),
+                pid: None,
+                timeout: None,
+            };
+            let mut quiet = probe;
+            let quiet: &mut Probe<'_> = &mut quiet;
+            daemon
+                .registry
+                .set(ALICE, request, clock(base, 0), CAP, quiet)
+                .unwrap();
+        }
+        let reply = ask(&mut daemon, ALICE, stop("a"), clock(base, 0));
+        assert_eq!(
+            reply,
+            Reply::Stop {
+                name: "a".to_owned(),
+                removed: true,
+                load: 0
+            }
+        );
+    }
 }
