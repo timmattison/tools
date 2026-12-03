@@ -334,7 +334,7 @@ struct UserProjects {
     projects_dir: PathBuf,
 }
 
-/// The current user's own `~/.claude/projects` root (`is_self = true`).
+/// The current user's own `~/.claude/projects` root ([`Owner::Me`]).
 ///
 /// `home` is passed explicitly rather than read from the environment here, so
 /// the mapping stays tempdir-testable; the one place that reads
@@ -353,8 +353,8 @@ fn self_projects(home: &Path) -> UserProjects {
 
 /// A sibling user's `~/.claude/projects` root, resolved as `users_parent/name`.
 ///
-/// `is_self` is set when `name` names the tree of `self_name` (the invoking
-/// user), so a `--user` that names the current account is treated as a
+/// The owner is [`Owner::Me`] when `name` names the tree of `self_name` (the
+/// invoking user), so a `--user` that names the current account is treated as a
 /// same-user hit. One home can answer to several names: a case variant on a
 /// case-insensitive filesystem (`Tim` for `tim` on the macOS default, or on an
 /// ext4 casefold, CIFS or ntfs3 home on Linux), or a symlinked alias. A name
@@ -493,7 +493,7 @@ fn enumerate_user_projects(users_parent: &Path, self_name: &str) -> Vec<UserProj
 
     let mut roots = Vec::with_capacity(others.len() + 1);
     // Self goes in first and unconditionally, claiming the key of its tree, so it
-    // stays root zero and is the only entry that can ever carry `is_self`. A
+    // stays root zero and is the only entry that can ever be `Owner::Me`. A
     // sibling that names this tree, by the name of self or by an alias, has the
     // same tree key, so the dedupe below drops it.
     let me = user_projects(users_parent, self_name, self_name);
@@ -643,11 +643,11 @@ struct SkippedDir {
 /// The outcome of searching an ordered list of roots for a session id.
 #[derive(Debug)]
 enum FoundSession {
-    /// The transcript, and which root (hence user / `is_self`) it came from.
+    /// The transcript, and the root it came from, which carries its owner.
     Found {
         /// The `<id>.jsonl` transcript that matched.
         path: PathBuf,
-        /// The root it was found under, carrying the owning user and `is_self`.
+        /// The root it was found under, which carries its owner.
         root: UserProjects,
     },
     /// The id was not found in any *readable* location under the searched roots.
