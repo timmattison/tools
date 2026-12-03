@@ -20,6 +20,7 @@ use ghrest::PullNumber;
 use repowalker::{child_repositories, holds_git_entry};
 
 use crate::ascent::{climb, main_branch_rank};
+use crate::files::{self, FileCounts};
 use crate::pulls::{self, Lookup};
 use crate::worktree::{canonical, list_worktrees, paths_equal, RepoWorktrees, Worktree};
 
@@ -131,6 +132,24 @@ impl PullRequests {
         self.by_group
             .get(group)
             .map_or(&[], |lookup| lookup.pulls().numbers(branch))
+    }
+}
+
+/// The state of the files of every worktree of a family, in the order of the
+/// entries of the family.
+///
+/// `Family::file_states` builds it. `Family::render` reads it. The default
+/// value holds no state, so it shows no mark.
+#[derive(Debug, Default)]
+pub struct FileStates {
+    by_entry: Vec<Result<FileCounts, String>>,
+}
+
+impl FileStates {
+    /// The marks of entry `index`, or `None` when the worktree is clean, when
+    /// its state could not be read, or when there is no state for it.
+    fn marks_of(&self, index: usize) -> Option<String> {
+        self.by_entry.get(index)?.as_ref().ok()?.marks()
     }
 }
 
@@ -537,6 +556,32 @@ impl Family {
         PullRequests { by_group }
     }
 
+    /// Reads the state of the files of every worktree of the family.
+    ///
+    /// This is the same kind of wave as [`open_pull_requests`](Self::open_pull_requests).
+    /// Only the listing calls it, so moving to a worktree never runs `git
+    /// status`. The worktrees run at the same time, `SCAN_WIDTH` at once, and
+    /// each one has `limit` to answer.
+    pub fn file_states(&self, limit: Duration) -> FileStates {
+        self.file_states_with(|dir| files::read(dir, limit))
+    }
+
+    /// The same as `file_states`, with the read as a parameter.
+    ///
+    /// A test passes a read that panics, to reach the answer of a read that
+    /// died. `read` gets the directory of one worktree.
+    fn file_states_with(
+        &self,
+        read: impl Fn(&Path) -> Result<FileCounts, String> + Sync,
+    ) -> FileStates {
+        let by_entry = in_waves(
+            &self.entries,
+            |entry| read(&entry.worktree.path),
+            |entry| Err(files::unreadable(&entry.worktree.path, READ_DIED)),
+        );
+        FileStates { by_entry }
+    }
+
     /// The numbers of the open pull requests of the branch of `entry`, joined
     /// by single spaces, or `None` when there is nothing to show.
     ///
@@ -562,7 +607,11 @@ impl Family {
     /// have the paint of the branch: green on the current row, dimmed on the
     /// others. A row with no number does not change. Pass
     /// `&PullRequests::default()` to list with no lookup.
-    pub fn render(&self, pulls: &PullRequests) -> String {
+    ///
+    /// A worktree with changed files shows its marks after the numbers, for
+    /// example `[main] #512 !1 ●2 ○1 ?3`. A clean worktree adds nothing. Pass
+    /// `&FileStates::default()` to list with no state.
+    pub fn render(&self, pulls: &PullRequests, files: &FileStates) -> String {
         let mut out = String::new();
         // The heading is remembered by which repository it was: two
         // repositories of one family can have the same directory name, and a
@@ -590,10 +639,14 @@ impl Family {
                     .map_or_else(String::new, |text| format!(" {}", paint(text)))
             };
 
+            let marks = files
+                .marks_of(index)
+                .map_or_else(String::new, |text| format!(" {text}"));
+
             let _ = if is_current {
                 writeln!(
                     out,
-                    "{} {indent}{} [{}]{}",
+                    "{} {indent}{} [{}]{}{marks}",
                     marker.green().bold(),
                     path.green().bold(),
                     branch.green(),
@@ -602,7 +655,7 @@ impl Family {
             } else {
                 writeln!(
                     out,
-                    "{marker} {indent}{path} [{}]{}",
+                    "{marker} {indent}{path} [{}]{}{marks}",
                     branch.dimmed(),
                     numbers(|text| text.dimmed().to_string())
                 )
@@ -644,6 +697,10 @@ const SCAN_DIED: &str = "the scan of this repository did not finish";
 /// What a repository whose lookup of pull requests did not finish is told to
 /// the user as. The directory of the repository follows it.
 const LOOKUP_DIED: &str = "the lookup of the pull requests of";
+
+/// What a worktree whose read of the file state did not finish is told to the
+/// user as.
+const READ_DIED: &str = "the read did not finish";
 
 /// The end of the sentence that [`LOOKUP_DIED`] starts.
 const LOOKUP_DIED_END: &str = "did not finish";
@@ -853,7 +910,7 @@ mod tests {
     /// call, because the painted output is the one a user reads.
     fn glyphs_of(whole: &Family) -> String {
         testcolor::strip_ansi(&testcolor::with_forced_ansi(|| {
-            whole.render(&PullRequests::default())
+            whole.render(&PullRequests::default(), &FileStates::default())
         }))
     }
 
@@ -952,7 +1009,9 @@ mod tests {
 
     /// The glyphs of a render that shows `pulls`.
     fn glyphs_with(whole: &Family, pulls: &PullRequests) -> String {
-        testcolor::strip_ansi(&testcolor::with_forced_ansi(|| whole.render(pulls)))
+        testcolor::strip_ansi(&testcolor::with_forced_ansi(|| {
+            whole.render(pulls, &FileStates::default())
+        }))
     }
 
     #[test]
@@ -981,7 +1040,7 @@ mod tests {
         let painted = testcolor::with_forced_ansi(|| {
             let current = "#547".green().to_string();
             let other = "#512 #519".dimmed().to_string();
-            (one.render(&pulls), current, other)
+            (one.render(&pulls, &FileStates::default()), current, other)
         });
         let (rendered, current, other) = painted;
         let lines: Vec<&str> = rendered.lines().collect();

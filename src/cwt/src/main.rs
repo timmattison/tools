@@ -21,6 +21,7 @@ use shellsetup::ShellIntegration;
 mod ascent;
 mod child;
 mod family;
+mod files;
 mod pulls;
 mod worktree;
 
@@ -220,6 +221,28 @@ fn quoted_branch_alternatives(names: &[&str]) -> String {
         .join(" or ")
 }
 
+/// Prints the list of worktrees, with the pull request numbers and the file
+/// state of each one.
+///
+/// This is the only function that asks GitHub and runs `git status`, so every
+/// way of navigating stays offline and never starts `gh`.
+fn print_listing(family: &Family, quiet: bool) {
+    let (pull_limit, pull_warning) = PR_TIME_LIMIT.read();
+    if let Some(warning) = pull_warning {
+        error!(quiet, "Warning: {}", warning);
+    }
+    let (status_limit, status_warning) = STATUS_TIME_LIMIT.read();
+    if let Some(warning) = status_warning {
+        error!(quiet, "Warning: {}", warning);
+    }
+    let pulls = family.open_pull_requests(pull_limit);
+    for warning in pulls.warnings() {
+        error!(quiet, "Warning: {}", warning);
+    }
+    let files = family.file_states(status_limit);
+    print!("{}", family.render(&pulls, &files));
+}
+
 /// The environment variable that makes `--no-family` the default.
 const NO_FAMILY_ENV: &str = "CWT_NO_FAMILY";
 
@@ -248,6 +271,15 @@ struct TimeLimit {
 const PR_TIME_LIMIT: TimeLimit = TimeLimit {
     variable: "CWT_PR_TIMEOUT",
     default: Duration::from_secs(3),
+};
+
+/// The time limit of the reads of the file state.
+///
+/// The reads of one wave run in parallel, so the limit bounds the whole wave
+/// and not each worktree.
+const STATUS_TIME_LIMIT: TimeLimit = TimeLimit {
+    variable: "CWT_STATUS_TIMEOUT",
+    default: Duration::from_secs(5),
 };
 
 impl TimeLimit {
@@ -443,17 +475,7 @@ fn main() {
             }
         }
     } else {
-        // No args: display list. This is the only branch that asks GitHub, so
-        // every way of navigating stays offline and never starts `gh`.
-        let (limit, limit_warning) = PR_TIME_LIMIT.read();
-        if let Some(warning) = limit_warning {
-            error!(cli.quiet, "Warning: {}", warning);
-        }
-        let pulls = family.open_pull_requests(limit);
-        for warning in pulls.warnings() {
-            error!(cli.quiet, "Warning: {}", warning);
-        }
-        print!("{}", family.render(&pulls));
+        print_listing(&family, cli.quiet);
     }
 }
 

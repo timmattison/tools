@@ -21,7 +21,7 @@ fn no_family_lists_only_the_repository_the_user_is_in() {
     assert_eq!(
         stdout(&output),
         format!(
-            "> {} [main]\n  {} [inside]\n  {} [feature]\n",
+            "> {} [main] ?6\n  {} [inside]\n  {} [feature]\n",
             family.path_of("family"),
             family.path_of("family/inside-wt"),
             family.path_of("family-worktrees/feature")
@@ -73,7 +73,7 @@ fn the_environment_variable_opts_out_of_the_family() {
     assert_eq!(
         stdout(&output),
         format!(
-            "> {} [main]\n  {} [inside]\n  {} [feature]\n",
+            "> {} [main] ?6\n  {} [inside]\n  {} [feature]\n",
             family.path_of("family"),
             family.path_of("family/inside-wt"),
             family.path_of("family-worktrees/feature")
