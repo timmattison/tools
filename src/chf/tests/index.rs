@@ -930,3 +930,46 @@ fn other_entries_of_the_backups_cache_directory_stay() {
     assert!(hex_file.is_file());
     assert_eq!(backup_cache_dirs(cache.path()).len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn backups_that_cannot_be_listed_give_one_unreadable_and_the_own_sessions_arrive() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_session(home.path(), FOLDER, UUID_A, "alpha");
+    let backups = home.home().join("claude-backups");
+    std::os::unix::fs::symlink(home.home().join("no-such-target"), &backups).unwrap();
+
+    let events = collect(home.home(), cache.path());
+
+    assert_framed(&events);
+    assert_eq!(unreadable(&events), vec![backups.as_path()]);
+    assert_eq!(total(&events), Some(1));
+    assert_eq!(label_of(&events, "alpha"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_cannot_be_listed_gives_one_unreadable_and_the_others_arrive() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_session(home.path(), FOLDER, UUID_A, "alpha");
+    write_backup_session(home.home(), "alice-mac", FOLDER, UUID_B, "bravo");
+    write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
+    let locked = backup_projects(home.home(), "alice-mac");
+    if mode_zero_stays_listable(&locked) {
+        eprintln!("note: running as root, a mode 000 directory stays listable, test skipped");
+        return;
+    }
+
+    set_mode(&locked, 0o000);
+    let events = collect(home.home(), cache.path());
+    set_mode(&locked, 0o755);
+
+    assert_framed(&events);
+    assert_eq!(unreadable(&events), vec![locked.as_path()]);
+    assert_eq!(total(&events), Some(2));
+    assert_eq!(label_of(&events, "alpha"), None);
+    assert_eq!(label_of(&events, "charlie"), Some("bob-pc"));
+    assert!(!has_word(&events, "bravo"));
+}
