@@ -180,3 +180,39 @@ fn a_backups_path_that_is_a_file_is_an_error() {
     fs::write(backups_dir(home.path()), "").unwrap();
     assert!(backups(home.path()).is_err());
 }
+
+/// A backup that is a symlink to a volume that is not mounted stays in the list.
+#[test]
+#[cfg(unix)]
+fn a_backup_symlink_with_no_target_stays_in_the_list() {
+    let home = new_home();
+    let dir = backups_dir(home.path());
+    fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("alice-mac-dot-claude");
+    std::os::unix::fs::symlink(home.path().join("gone"), &link).unwrap();
+    assert_eq!(
+        backups(home.path()).unwrap(),
+        [Backup {
+            label: "alice-mac".to_string(),
+            projects: link.join("projects"),
+        }]
+    );
+}
+
+/// The same holds when the backup is a directory and its `projects` is the symlink.
+#[test]
+#[cfg(unix)]
+fn a_projects_symlink_with_no_target_stays_in_the_list() {
+    let home = new_home();
+    let entry = backups_dir(home.path()).join("alice-mac-dot-claude");
+    fs::create_dir_all(&entry).unwrap();
+    let projects = entry.join("projects");
+    std::os::unix::fs::symlink(home.path().join("gone"), &projects).unwrap();
+    assert_eq!(
+        backups(home.path()).unwrap(),
+        [Backup {
+            label: "alice-mac".to_string(),
+            projects,
+        }]
+    );
+}

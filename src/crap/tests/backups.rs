@@ -726,3 +726,28 @@ fn a_backups_directory_that_is_a_dangling_symlink_is_named_in_a_miss() {
         "{stderr}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_is_a_dangling_symlink_is_named_in_a_miss() {
+    let tmp = unique_root("miss-dangling-backup");
+    let root = tmp.path();
+    let dir = root.join("home/claude-backups");
+    fs::create_dir_all(&dir).unwrap();
+    let link = dir.join(format!("{ALICE}-dot-claude"));
+    std::os::unix::fs::symlink(root.join("no-such-volume"), &link).unwrap();
+
+    let stderr = miss_stderr(root, &[MISSING_ID]);
+
+    assert!(
+        stderr.contains("no readable Claude session found"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "{INDENT}1 directory of your backups cannot be read and was skipped:\n{INDENT}  {}\n",
+            link.join("projects").display()
+        )),
+        "{stderr}"
+    );
+}
