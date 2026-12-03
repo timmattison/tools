@@ -175,4 +175,83 @@ mod tests {
         });
         assert_eq!(marks, expected);
     }
+
+    /// A line of a changed entry, with the two status letters `xy`.
+    fn changed(kind: char, xy: &str, path: &str) -> String {
+        format!("{kind} {xy} N... 100644 100644 100644 1111111 2222222 {path}\n")
+    }
+
+    #[test]
+    fn each_kind_of_line_counts_in_its_own_state() {
+        let text = [
+            changed('1', "M.", "staged.txt"),
+            changed('1', ".M", "unstaged.txt"),
+            "u UU N... 100644 100644 100644 100644 1 2 3 conflict.txt\n".to_string(),
+            "? untracked.txt\n".to_string(),
+        ]
+        .concat();
+        assert_eq!(
+            FileCounts::parse(&text),
+            FileCounts {
+                conflicted: 1,
+                staged: 1,
+                unstaged: 1,
+                untracked: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn both_sides_of_xy_count_on_their_own() {
+        let both = FileCounts::parse(&changed('1', "MM", "both.txt"));
+        assert_eq!((both.staged, both.unstaged), (1, 1));
+        let added = FileCounts::parse(&changed('1', "A.", "added.txt"));
+        assert_eq!((added.staged, added.unstaged), (1, 0));
+        let deleted = FileCounts::parse(&changed('1', ".D", "deleted.txt"));
+        assert_eq!((deleted.staged, deleted.unstaged), (0, 1));
+        let none = FileCounts::parse(&changed('1', "..", "none.txt"));
+        assert_eq!(none, FileCounts::default());
+    }
+
+    #[test]
+    fn a_rename_counts_one_time() {
+        let text = "2 R. N... 100644 100644 100644 1111111 2222222 R100 new.txt\told.txt\n";
+        let counts = FileCounts::parse(text);
+        assert_eq!((counts.staged, counts.unstaged), (1, 0));
+        assert_eq!(counts.untracked, 0);
+    }
+
+    #[test]
+    fn header_lines_and_ignored_paths_count_for_nothing() {
+        let text = "# branch.oid abc\n# branch.head main\n# branch.ab +1 -0\n! target/\n";
+        assert_eq!(FileCounts::parse(text), FileCounts::default());
+    }
+
+    #[test]
+    fn a_quoted_path_is_one_line_and_counts_one_time() {
+        let text = "? \"two\\nlines.txt\"\n? \"caf\\303\\251.txt\"\n";
+        assert_eq!(FileCounts::parse(text).untracked, 2);
+    }
+
+    #[test]
+    fn multibyte_paths_count_and_never_panic() {
+        let text = [
+            "? \u{65e5}\u{672c}\u{8a9e}.txt\n".to_string(),
+            "? \u{1f389}\n".to_string(),
+            changed('1', ".M", "caf\u{e9} au lait.txt"),
+            "u UU N... 1 2 3 4 5 6 7 \u{65e5}\u{672c}\n".to_string(),
+        ]
+        .concat();
+        let counts = FileCounts::parse(&text);
+        assert_eq!(
+            (counts.conflicted, counts.unstaged, counts.untracked),
+            (1, 1, 2)
+        );
+    }
+
+    #[test]
+    fn empty_text_and_a_short_line_count_for_nothing() {
+        assert_eq!(FileCounts::parse(""), FileCounts::default());
+        assert_eq!(FileCounts::parse("1 \n?\nu\n"), FileCounts::default());
+    }
 }
