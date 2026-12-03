@@ -19,14 +19,16 @@
   the id belongs to another account on the machine, `crap` finds it automatically — searching your
   own sessions first, then other users' as a self-first fallback — and resumes a private fork of
   it (or target a specific account with `--user <name>`, which fails up front and lists the real
-  accounts if you name one that never ran Claude). A project directory it isn't allowed to read is
+  accounts if you name one that never ran Claude). Last, it searches the
+  [backups of other machines](#resume-a-session-from-a-backup-of-another-machine) in
+  `~/claude-backups`. A project directory it isn't allowed to read is
   skipped rather than fatal, and if the session was hiding in one the miss names the account and
   prints the commands to copy the transcript over — `crap` never runs `sudo` itself.
   `--status <id>`
   reports where a session left off (`waiting-for-user`, `busy`, `awaiting-assistant`, …) without
-  resuming — and finds a session under another account the same way a resume does, honoring
-  `--user <name>` or falling back self-first, but only ever *reading* it (no copy, no fork); a
-  cross-user miss that stepped over an owner-only directory prints the same copy-it-first
+  resuming — and finds a session under another account or in a backup the same way a resume does,
+  honoring `--user <name>` or falling back self-first, but only ever *reading* it (no copy, no
+  fork); a cross-user miss that stepped over an owner-only directory prints the same copy-it-first
   guidance. `--status` with no id lists every session for the current directory (as a table, or
   JSON with `--json`) showing each one's state and start/last times; that per-directory listing is
   inherently your own, so it stays current-user-only. Run `crap --shell-setup` once to install the
@@ -129,7 +131,7 @@ Each other line stays byte-identical. The shell function resumes the import with
 
 - The original transcript is only read. Thus `--expand` works also when the original session is live, and it ignores `--force`.
 - `crap --expand <id>` forks too, at the original directory. A plain resume writes to the original transcript, and `--expand` never changes the original.
-- `--expand` works with `--user <name>`, with the automatic cross-user fallback, and with the second argument of `--here`. For a cross-user source, the expanded import replaces the plain copy, and `crap` writes nothing in the other home.
+- `--expand` works with `--user <name>`, with the automatic fallback to the other accounts and the backups, and with the second argument of `--here`. For a session of another account or of a backup, the expanded import replaces the plain copy, and `crap` writes nothing in the other home or in the backup.
 - If the session has no compaction, `crap` says so on stderr and does the same as the command without `--expand`.
 
 The expanded history can be larger than the context window. `crap` prints its size on stderr:
@@ -160,6 +162,39 @@ crap 57570685-2d64-4431-8ab6-c021a12fa1af --user alice
 The name resolves as a sibling of your home (`<home>/../<name>` — `/Users/alice` on macOS, `/home/alice` on Linux). Because a transcript that belongs to another user can never be found by a `claude --resume` you run yourself, `crap` copies it into your own tree and resumes it as a `--fork-session` (a fresh id) at its original recorded directory — the foreign transcript is only ever read, and every write lands under your home. The transient copy is removed once Claude writes the forked transcript, the same way `--here` cleans up its import (a symlink for a same-user source, a copy for a cross-user one). Because the fork only reads the original, `--user` is safe even while that session is still live in the other user's account. A `--user` naming your own account is a same-user hit and simply resumes in place. That includes another name for your own home: a different case on a case-insensitive filesystem (`--user Tim` for `/Users/tim` on the macOS default, or for `/home/tim` on an ext4 casefold, CIFS or ntfs3 home on Linux), or a symlinked alias. `crap` compares the trees themselves (the device and the inode of each), not the names or the resolved paths.
 
 Most of the time you don't need the flag at all. With no `--user`, `crap <id>` searches **your own** tree first — byte-for-byte the same fast path as always — and only if the id isn't there does it automatically fall back to scanning every sibling home that has run Claude, resuming the first readable match exactly as `--user` would (copy into your own tree, fork at the original directory). The fallback is **self-first**, so an id that happens to exist in two accounts always resolves to *your* copy, never the foreign one. Reach for `--user <name>` only when you want to force a specific account — it skips your own tree entirely, which is also how you disambiguate on purpose.
+
+## Resume a session from a backup of another machine
+
+`~/claude-backups` can hold copies of the `~/.claude` directory of other machines. `crap` finds the sessions in these copies, with no flag:
+
+```text
+~/claude-backups/
+  alice-work-mac-dot-claude/        the copy of ~/.claude of alice on work-mac
+    projects/<folder>/<id>.jsonl
+```
+
+The name of each backup must have the form `<user>-<host>-dot-claude`, and the backup must hold a `projects` directory. `crap` ignores each other entry. `~/claude-backups` and each backup can be a symlink. `crap` does not make the backups.
+
+The **label** of a backup is its name without `-dot-claude`, for example `alice-work-mac`. `crap` searches in this order, and the first match wins:
+
+1. Your own tree.
+2. The other accounts of this machine, in the order of their names.
+3. The backups, in the order of their labels.
+
+A backup is an older copy, thus a live tree comes before it. `--user <name>` searches only that account, and never a backup.
+
+`crap` only reads a backup. It copies the transcript into your own tree and forks it, the same as for [a session of another account](#resume-another-users-session-automatic-or---user). `--here`, `--expand`, and `--status <id>` also find the session. The directory that the session records can be absent on this machine. `crap` then stops, and it gives you the `crap --here <id>` command, which forks the session in the current directory.
+
+If `crap` cannot read a directory of a backup, it skips the directory. If it then does not find the session, it names the path:
+
+```text
+Error: no readable Claude session found with id '99999999-8888-7777-6666-555555555555'
+       looked under /Users/me/.claude/projects
+       …and 2 other accounts on this machine
+       …and 3 backup directories
+       1 directory of your backups cannot be read and was skipped:
+         /Users/me/claude-backups/alice-work-mac-dot-claude/projects
+```
 
 ## When a project directory is owner-only
 
@@ -298,7 +333,7 @@ crap --status --json | jq -r '.[] | select(.state == "waiting-for-user") | .sess
 
 ## Find the forks of a session: `--forks`
 
-Each fork that `crap` starts adds one line to a fork log. That is each `crap --here <id>` (an alias such as `ch` for `crap --here` too), each `--expand` fork, and each cross-user resume. Claude Code records no link between a fork and its source, so without the log you cannot find which sessions came from a session, or which session a fork came from.
+Each fork that `crap` starts adds one line to a fork log. That is each `crap --here <id>` (an alias such as `ch` for `crap --here` too), each `--expand` fork, each cross-user resume, and each resume from a backup. Claude Code records no link between a fork and its source, so without the log you cannot find which sessions came from a session, or which session a fork came from.
 
 The log is `forks.jsonl` in the `crap` directory of your data directory: `~/Library/Application Support/crap/forks.jsonl` on macOS, and `$XDG_DATA_HOME/crap/forks.jsonl` (else `~/.local/share/crap/forks.jsonl`) on Linux. Each line is one JSON object:
 
@@ -308,10 +343,10 @@ The log is `forks.jsonl` in the `crap` directory of your data directory: `~/Libr
 
 - `time`: when `crap` started the fork, in RFC 3339 and UTC.
 - `source_id`: the session that was forked. `fork_id`: the new session. For an `--expand` fork, `source_id` is the original session, not the expanded import.
-- `source_user`: the account that owns the source transcript.
+- `source_user`: the account that owns the source transcript. For a session from a backup, it is the label of the backup.
 - `source_dir`: the directory that the source transcript records, or `null` when it records none.
 - `fork_dir`: the directory where the fork runs.
-- `kind`: `here` for `--here`, and `fork-at` for a fork in the original directory (a cross-user resume, or `crap --expand <id>`).
+- `kind`: `here` for `--here`, and `fork-at` for a fork in the original directory (a cross-user resume, a resume from a backup, or `crap --expand <id>`).
 - `expanded`: `true` for an `--expand` fork. The other lines do not have this key, and a line without it reads as `false`.
 
 A cross-user fork writes to your own log, never into the other home. If `crap` cannot write the log, it shows a warning and starts the fork, because the log must not stop a resume. `crap` writes each line with one `write` call in append mode, so two forks at the same time cannot mix their lines. `crap` writes the line before Claude starts, but Claude writes the fork transcript only after your first new input. Thus the log can name a fork that has no transcript.
@@ -366,11 +401,11 @@ If you installed the shell function before `--forks` existed, run `crap --shell-
 
 ## Options
 
-- `[SESSION_ID]`: The Claude session id to resume (optional with `--status`, which then lists every session for the current directory). The lookup is **self-first** — your own tree first, then, only on a miss, every sibling home that has run Claude — so an id belonging to another account is found and forked automatically, with no flag
+- `[SESSION_ID]`: The Claude session id to resume (optional with `--status`, which then lists every session for the current directory). The lookup is **self-first** — your own tree first, then, only on a miss, every sibling home that has run Claude, and last the backups in `~/claude-backups` — so an id belonging to another account or to a backup is found and forked automatically, with no flag
 - `-f, --force`: Resume even if the session appears to be running in another process
 - `--here`: Resume the session in the current directory (as a forked, new-id session) instead of its original one; also accepts a cross-user source (combined with `--user`), which is copied into your own tree rather than symlinked
 - `--expand`: Resume a fork of the session with each compaction undone, so `/rewind` in the fork lists the prompts from before each compaction. With `--here`, the fork runs in the current directory. Without it, the fork runs in the original directory. It works with `--user`, it ignores `--force`, and it prints the size of the history on stderr. See [Resume with the full history](#resume-with-the-full-history---expand)
-- `--user <name>`: Resume another user's session from a specific account — **not required** for a cross-user resume, since the no-flag path already falls back on its own; reach for it when you want to force one account in particular. `<name>` is resolved as a sibling of your home (`<home>/../<name>` — `/Users/<name>` on macOS, `/home/<name>` on Linux), and only that user's `~/.claude/projects` tree is searched (your own is skipped, so `--user` also disambiguates an id on purpose). The foreign transcript is copied into your own tree and resumed as a fork (fresh id) at its original directory — or in the current directory instead when combined with `--here` — the original is only ever read. Naming your own account is a same-user hit and resumes in place, also by another name for the same home (a different case on a case-insensitive filesystem, or a symlinked alias)
+- `--user <name>`: Resume another user's session from a specific account — **not required** for a cross-user resume, since the no-flag path already falls back on its own; reach for it when you want to force one account in particular. `<name>` is resolved as a sibling of your home (`<home>/../<name>` — `/Users/<name>` on macOS, `/home/<name>` on Linux), and only that user's `~/.claude/projects` tree is searched (your own tree and the backups are skipped, so `--user` also disambiguates an id on purpose). The foreign transcript is copied into your own tree and resumed as a fork (fresh id) at its original directory — or in the current directory instead when combined with `--here` — the original is only ever read. Naming your own account is a same-user hit and resumes in place, also by another name for the same home (a different case on a case-insensitive filesystem, or a symlinked alias)
 - `--status`: Print the session's conversational state (`waiting-for-user`, `busy`, `awaiting-assistant`, or `empty`; or `<status> (live, pid <pid>)` when open elsewhere) and exit, without resuming. With no id, lists every session for the current directory with its state and start/last times
 - `--json`: With `--status`, emit JSON instead of text (one object for an id, an array for the directory listing)
 - `--forks`: Show what the fork log knows about the session — each fork of it, with `saved` or `not saved`, and the chain of sessions it was forked from — and exit, without resuming
@@ -497,7 +532,7 @@ The binary prints one of three output shapes on stdout:
 
 - **Default:** `<session-id>\n<dir>`. The function uses the first line as the session id and all of the remaining text as the directory. Thus a path that contains a newline stays whole. The function goes into that directory with `cd` and resumes the session.
 - **`--here`:** `__CRAP_HERE__\n<session-id>\n<new-id>\n<link-or-__CRAP_NO_LINK__>`. The binary already put the session into the project folder of the current directory. This import is a symlink for a same-user source, or a copy for a cross-user source. With `--expand`, the import is an expanded import, and `<session-id>` is the id of the import, not of the original. The function stays in the current directory.
-- **Cross-user:** `__CRAP_FORK_AT__\n<session-id>\n<new-id>\n<link-or-__CRAP_NO_LINK__>\n<dir>`. The binary already copied the transcript of the other user into your own tree. A cross-user resume from `--user` or from the automatic fallback gives this shape, and so does `crap --expand <id>`, with the id of the expanded import as `<session-id>`. The function goes into `<dir>` with `cd`. `<dir>` is the original directory of the session.
+- **Cross-user:** `__CRAP_FORK_AT__\n<session-id>\n<new-id>\n<link-or-__CRAP_NO_LINK__>\n<dir>`. The binary already copied the transcript of the other user into your own tree. A cross-user resume from `--user` or from the automatic fallback gives this shape, a resume from a backup does too, and so does `crap --expand <id>`, with the id of the expanded import as `<session-id>`. The function goes into `<dir>` with `cd`. `<dir>` is the original directory of the session.
 
 The two fork shapes use one path through the function. The only difference is the `cd` for the cross-user shape. The field that can hold any text is always the last field, so a newline in a path does not break the fields.
 
@@ -519,7 +554,7 @@ The function sends `--status`, `--forks`, `--help`, `-h`, `--version`, `-V`, and
 - `5`: Shell setup failed
 - `6`: Could not determine your home directory
 - `7`: The session is already running in another process (use `--force` to override)
-- `8`: `--here`, `--expand`, or a cross-user resume (whether `--user` asked for one or the automatic fallback found it): could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source / read the transcript and write the expanded import for `--expand`)
+- `8`: `--here`, `--expand`, a cross-user resume (whether `--user` asked for one or the automatic fallback found it), or a resume from a backup: could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source or a backup / read the transcript and write the expanded import for `--expand`)
 - `9`: `--here`: could not determine the current working directory
 - `10`: `--here`: the requested new session id already names an existing session (choose a fresh id so the fork can't overwrite it)
 - `11`: The session's original directory exists but can't be entered from this account (a sealed parent, or a missing search bit) — use `crap --here <id>` to fork it in the current directory instead
