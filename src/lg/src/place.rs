@@ -367,19 +367,28 @@ fn open_lock_with(
 /// An existing lock file opens without the create flag, because Linux under
 /// `fs.protected_regular` refuses that flag on a file of another user in a
 /// sticky directory. A missing file is made with `O_EXCL`. A symbolic link at
-/// the lock path is refused.
+/// the lock path is refused, and so is a file with more than one link: on
+/// macOS, a user can make a hard link to a file of a different user.
 ///
 /// # Errors
 ///
 /// Returns [`ClaimError::Held`] with the PID of the holder when another
 /// process holds the lock. Returns [`ClaimError::Io`] when the lock file
-/// cannot be opened, and when the kernel refuses the call for a different
-/// cause.
+/// cannot be opened, when it has more than one link, and when the kernel
+/// refuses the call for a different cause.
 pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
     let file = open_lock_with(lock, &mut open_lock_file).map_err(ClaimError::Io)?;
     // The umask removes bits from the mode of the new file. Only the owner
     // can change the mode, so a file of another user stays as it is.
     let metadata = file.metadata().map_err(ClaimError::Io)?;
+    // A second name can be the real name of a file of this user, so neither
+    // its mode nor its lock is for lg.
+    if metadata.nlink() != 1 {
+        return Err(ClaimError::Io(io::Error::other(format!(
+            "the lock file has {} links, not 1",
+            metadata.nlink()
+        ))));
+    }
     if metadata.uid() == crate::process::current_uid().get()
         && metadata.permissions().mode() & MODE_BITS != SHARED_FILE_MODE
     {
