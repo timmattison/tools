@@ -349,18 +349,49 @@ pub fn run(dir: &Path) -> u8 {
         libc::setsid();
     }
     let lg_dir = LgDir::new(dir.to_path_buf());
-    if !matches!(lg_dir.check_existing(), Ok(true)) {
-        return exit_code::ERROR;
+    match lg_dir.check_existing() {
+        Ok(true) => {}
+        Ok(false) => {
+            report(&format!("the directory {} does not exist", dir.display()));
+            return exit_code::ERROR;
+        }
+        Err(error) => {
+            report(&error.to_string());
+            return exit_code::ERROR;
+        }
     }
     let _claim = match place::claim(&lg_dir.lock_path()) {
         Ok(claim) => claim,
         Err(ClaimError::Held(_)) => return exit_code::SUCCESS,
-        Err(ClaimError::Io(_)) => return exit_code::ERROR,
+        Err(ClaimError::Io(error)) => {
+            report(&format!(
+                "cannot take the lock {}: {error}",
+                lg_dir.lock_path().display()
+            ));
+            return exit_code::ERROR;
+        }
     };
     match serve(&lg_dir) {
         Ok(()) => exit_code::SUCCESS,
-        Err(_) => exit_code::ERROR,
+        Err(error) => {
+            report(&error.to_string());
+            exit_code::ERROR
+        }
     }
+}
+
+/// Writes the cause of a failed start to standard error, for the client that
+/// started the daemon.
+fn report(cause: &str) {
+    // The client that started the daemon can be gone, so a failed write has
+    // no use.
+    let _ = writeln!(std::io::stderr(), "{cause}");
+}
+
+/// Adds to an error what the daemon did and the path it did it to, and keeps
+/// the kind of the error.
+fn with_context(error: &io::Error, what: &str, path: &Path) -> io::Error {
+    io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
 }
 
 /// Binds the socket of this user and answers clients until the daemon must
@@ -370,9 +401,16 @@ fn serve(lg_dir: &LgDir) -> io::Result<()> {
     match fs::remove_file(&socket) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(with_context(
+                &error,
+                "cannot remove the old socket",
+                &socket,
+            ));
+        }
     }
-    let listener = UnixListener::bind(&socket)?;
+    let listener = UnixListener::bind(&socket)
+        .map_err(|error| with_context(&error, "cannot bind the socket", &socket))?;
     let result = serve_on(&listener, &socket);
     drop(listener);
     // The file can be gone already. The daemon exits in either case.

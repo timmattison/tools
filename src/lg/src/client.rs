@@ -6,7 +6,7 @@
 //! owns the socket.
 
 use std::fmt;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
@@ -28,6 +28,10 @@ pub const RETRY_PAUSE: Duration = Duration::from_millis(20);
 /// a call starts a new one only when the lock then has no holder. This bound
 /// stops a loop of starts when that occurs again and again.
 const MAX_STARTS: u32 = 10;
+
+/// The most bytes of the standard error of a failed daemon that the client
+/// reads.
+const MAX_CAUSE_BYTES: u64 = 4096;
 
 /// The time that the client waits to read or write on a connected socket.
 const EXCHANGE_BOUND: Duration = Duration::from_secs(10);
@@ -51,7 +55,13 @@ pub enum ClientError {
     /// The client could not start the daemon.
     Start(io::Error),
     /// The daemon that the client started ended with a failure.
-    DaemonFailed(ExitStatus),
+    DaemonFailed {
+        /// How the daemon ended.
+        status: ExitStatus,
+        /// What the daemon wrote to its standard error, trimmed. It can be
+        /// empty.
+        cause: String,
+    },
     /// No daemon answered before [`START_BOUND`] ended.
     TimedOut,
 }
@@ -62,7 +72,12 @@ impl fmt::Display for ClientError {
             Self::Place(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "the call to the daemon failed: {error}"),
             Self::Start(error) => write!(f, "lg cannot start the daemon: {error}"),
-            Self::DaemonFailed(status) => write!(f, "the daemon ended with {status}"),
+            Self::DaemonFailed { status, cause } if cause.is_empty() => {
+                write!(f, "the daemon ended with {status}")
+            }
+            Self::DaemonFailed { status, cause } => {
+                write!(f, "the daemon ended with {status}: {cause}")
+            }
             Self::TimedOut => write!(f, "no daemon answered in {} seconds", START_BOUND.as_secs()),
         }
     }
@@ -110,7 +125,10 @@ pub fn send(dir: &LgDir, message: &Message, may_start: bool) -> Result<Delivery,
                         Some(status) if status.success() => true,
                         // A daemon that fails at its start fails again at the
                         // next start, so a new start does not help.
-                        Some(status) => return Err(ClientError::DaemonFailed(status)),
+                        Some(status) => {
+                            let cause = cause_of(child);
+                            return Err(ClientError::DaemonFailed { status, cause });
+                        }
                     },
                 };
                 if start_one && starts < MAX_STARTS {
@@ -124,6 +142,24 @@ pub fn send(dir: &LgDir, message: &Message, may_start: bool) -> Result<Delivery,
         }
         thread::sleep(RETRY_PAUSE);
     }
+}
+
+/// Reads what an ended daemon wrote to its standard error: at most
+/// [`MAX_CAUSE_BYTES`], trimmed. The daemon has ended, so the read reaches the
+/// end of the pipe. A missing pipe or a failed read gives an empty string.
+fn cause_of(child: &mut Child) -> String {
+    let Some(stderr) = child.stderr.take() else {
+        return String::new();
+    };
+    let mut bytes = Vec::new();
+    if stderr
+        .take(MAX_CAUSE_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).trim().to_owned()
 }
 
 /// Gives the user of the daemon that runs now, or `None` when no daemon
@@ -166,7 +202,8 @@ fn exchange(socket: &std::path::Path, message: &Message) -> io::Result<Reply> {
 }
 
 /// Starts the daemon as a child of this process, with no terminal streams.
-/// The daemon leaves this session itself, so the child is not a group
+/// Its standard error is a pipe to this process, so a daemon that fails at its
+/// start can give its cause. The daemon leaves this session itself, so the child is not a group
 /// leader.
 fn start_daemon(dir: &LgDir) -> io::Result<Child> {
     childenv::command(std::env::current_exe()?)
@@ -176,6 +213,31 @@ fn start_daemon(dir: &LgDir) -> io::Result<Child> {
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_daemon_shows_its_cause_only_when_it_has_one() {
+        let status = ExitStatus::from_raw(256);
+        let bare = ClientError::DaemonFailed {
+            status,
+            cause: String::new(),
+        };
+        let caused = ClientError::DaemonFailed {
+            status,
+            cause: "x".to_owned(),
+        };
+        assert_eq!(bare.to_string(), "the daemon ended with exit status: 1");
+        assert_eq!(
+            caused.to_string(),
+            "the daemon ended with exit status: 1: x"
+        );
+    }
 }
