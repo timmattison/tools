@@ -318,6 +318,10 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
     }
 }
 
+/// The number of tries of [`open_lock_with`]. The lock file can appear or go
+/// between two opens.
+const OPEN_ATTEMPTS: u32 = 10;
+
 /// Opens the lock file for reading and writing, with the extra open flags in
 /// `flags` (`O_CREAT`, `O_EXCL`, `O_NOFOLLOW`). A file that this call makes
 /// gets [`SHARED_FILE_MODE`], less the bits of the umask.
@@ -339,11 +343,31 @@ fn open_lock_with(
     lock: &Path,
     open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
 ) -> io::Result<File> {
-    open(lock, libc::O_CREAT)
+    for _ in 0..OPEN_ATTEMPTS {
+        match open(lock, libc::O_NOFOLLOW) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match open(lock, libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW) {
+            Ok(file) => return Ok(file),
+            // Another process made the file between the two calls.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other(
+        "the lock file appeared and went away at each try",
+    ))
 }
 
 /// Takes the lock for this process, and makes the lock file first when it is
 /// missing. The lock stays until the [`Claim`] drops or the process ends.
+///
+/// An existing lock file opens without the create flag, because Linux under
+/// `fs.protected_regular` refuses that flag on a file of another user in a
+/// sticky directory. A missing file is made with `O_EXCL`. A symbolic link at
+/// the lock path is refused.
 ///
 /// # Errors
 ///
