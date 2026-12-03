@@ -908,6 +908,58 @@ fn the_caches_of_the_backups_stay_when_the_backups_cannot_be_listed() {
     assert_eq!(label_of(&again, "charlie"), Some("bob-pc"));
 }
 
+/// A backup on a volume that is not mounted is not a backup that is gone.
+#[cfg(unix)]
+#[test]
+fn a_backup_on_a_volume_that_is_not_mounted_keeps_its_cache_and_gives_one_unreadable() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    let own = write_session(home.path(), FOLDER, UUID_A, "alpha");
+    write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
+    let volume = home.home().join("volume");
+    let mounted = write_session(&volume.join("projects"), FOLDER, UUID_B, "bravo");
+    let backups = home.home().join("claude-backups");
+    std::os::unix::fs::symlink(&volume, backups.join("alice-mac-dot-claude")).unwrap();
+    if mode_zero_stays_readable(&mounted) {
+        eprintln!("note: running as root, a mode 000 file stays readable, test skipped");
+        return;
+    }
+    collect(home.home(), cache.path());
+    assert_eq!(backup_cache_dirs(cache.path()).len(), 2);
+    let alice_cache = backup_cache_dir_with(cache.path(), UUID_B).unwrap();
+
+    // The volume is not mounted.
+    let away = home.home().join("volume-away");
+    fs::rename(&volume, &away).unwrap();
+    let gone = collect(home.home(), cache.path());
+
+    assert_framed(&gone);
+    assert_eq!(
+        unreadable(&gone),
+        vec![backups
+            .join("alice-mac-dot-claude")
+            .join("projects")
+            .as_path()]
+    );
+    assert_eq!(label_of(&gone, "alpha"), None);
+    assert_eq!(label_of(&gone, "charlie"), Some("bob-pc"));
+    assert_eq!(sessions(&gone).len(), 2);
+    assert_eq!(
+        backup_cache_dir_with(cache.path(), UUID_B),
+        Some(alice_cache.clone())
+    );
+
+    // The volume is mounted again, and the transcript cannot be read.
+    fs::rename(&away, &volume).unwrap();
+    set_mode(&mounted, 0o000);
+    let again = collect(home.home(), cache.path());
+    set_mode(&mounted, 0o600);
+
+    assert!(unreadable(&again).is_empty(), "{:?}", unreadable(&again));
+    assert_eq!(label_of(&again, "bravo"), Some("alice-mac"));
+    assert!(own.is_file());
+}
+
 #[test]
 fn other_entries_of_the_backups_cache_directory_stay() {
     let home = Home::new();
