@@ -611,18 +611,28 @@ mod tests {
             Err(io::Error::other("the daemon ends after the open"))
         };
         assert!(place::claim_with(&lock, &mut open).is_err());
+        let socket = dir.join("daemon.sock");
+        let _listener =
+            bind_socket(&socket, &mut |path: &Path| UnixListener::bind(path)).expect("the bind");
+        let shared = format!("{SHARED_FILE_MODE:04o}");
         assert_eq!(
-            mode_of(&lock),
-            SHARED_FILE_MODE,
+            format!("{:04o}", mode_of(&lock)),
+            shared,
             "the mode of the lock file"
+        );
+        assert_eq!(
+            format!("{:04o}", mode_of(&socket)),
+            shared,
+            "the mode of the socket"
         );
         fs::write(dir.join(FIRST_ACTS_DONE), b"").expect("the helper writes its mark");
     }
 
     /// The daemon of each other user opens the lock file for reading and
-    /// writing, thus each file of the daemon needs the shared mode. A daemon
-    /// can end right after the open that makes the lock file, and its starter
-    /// often has the umask 022.
+    /// writing, and the client of each other user connects to the socket.
+    /// Thus each file of the daemon needs the shared mode. A daemon can end
+    /// right after the open that makes the lock file, and its starter often
+    /// has the umask 022.
     #[test]
     fn a_daemon_under_umask_022_makes_each_file_with_the_shared_mode() {
         let scratch = Scratch::new();
@@ -660,6 +670,38 @@ mod tests {
             scratch.path().join(FIRST_ACTS_DONE).exists(),
             "the helper did not run"
         );
+    }
+
+    /// A way to put a link to `target` at `path`.
+    type Plant = fn(&Path, &Path) -> io::Result<()>;
+
+    /// The owner of a sticky directory can remove the socket right after the
+    /// bind, and put a link to a file of the user of the daemon at its path.
+    /// That file must keep its mode. On macOS, a user can make a hard link to
+    /// a file of a different user.
+    #[test]
+    fn a_link_at_the_socket_path_after_the_bind_keeps_the_mode_of_its_target() {
+        let plants: [(&str, Plant); 2] = [
+            ("symbolic link", |target, path| {
+                std::os::unix::fs::symlink(target, path)
+            }),
+            ("hard link", |target, path| fs::hard_link(target, path)),
+        ];
+        for (kind, plant) in plants {
+            let scratch = Scratch::new();
+            fs::create_dir(scratch.path()).unwrap();
+            let target = scratch.path().join("target");
+            fs::write(&target, b"x").unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut bind = |path: &Path| {
+                let listener = UnixListener::bind(path)?;
+                fs::remove_file(path)?;
+                plant(&target, path)?;
+                Ok(listener)
+            };
+            let _result = bind_socket(&scratch.path().join("daemon.sock"), &mut bind);
+            assert_eq!(format!("{:04o}", mode_of(&target)), "0600", "a {kind}");
+        }
     }
 
     use std::io;
