@@ -9,7 +9,7 @@
 //! sets it, so it holds in every state of the daemon.
 
 use std::fs;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read, Write};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -36,8 +36,58 @@ pub const TICK: Duration = Duration::from_millis(500);
 /// its answer, and no request is on its way.
 pub const START_GRACE: Duration = Duration::from_secs(30);
 
-/// The time that the daemon gives to read from or write to one client.
-pub const CONNECTION_BOUND: Duration = Duration::from_secs(2);
+/// The time that the daemon gives one client to send its message, and again
+/// to take its reply. Thus one client holds the loop of the daemon for at most
+/// two of these bounds.
+pub const CONNECTION_BOUND: Duration = Duration::from_millis(200);
+
+/// A client stream whose reads and writes all end at one moment.
+struct Bounded<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl<'a> Bounded<'a> {
+    /// Wraps `stream`. Each read and write ends `bound` after this call.
+    fn new(stream: &'a UnixStream, bound: Duration) -> Self {
+        Self {
+            stream,
+            deadline: Instant::now() + bound,
+        }
+    }
+
+    /// Gives the time left, or a timeout error when no time is left. A zero
+    /// duration is not a valid timeout of a socket.
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+impl Read for Bounded<'_> {
+    /// Reads from the stream, for at most the time that is left.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        (&*self.stream).read(buf)
+    }
+}
+
+impl Write for Bounded<'_> {
+    /// Writes to the stream, for at most the time that is left.
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        (&*self.stream).write(buf)
+    }
+
+    /// Flushes the stream.
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.stream).flush()
+    }
+}
 
 /// The state of the daemon and its rules. It has no socket and no clock of
 /// its own: each call gives the time.
@@ -342,7 +392,8 @@ fn serve_on(listener: &UnixListener, socket: &Path) -> io::Result<()> {
             listener,
             next_tick.saturating_duration_since(Instant::now()),
         )?;
-        loop {
+        // Serve the waiting clients only until the tick is due.
+        while Instant::now() < next_tick {
             match listener.accept() {
                 Ok((stream, _)) => {
                     // A failure with one client drops that client only.
@@ -389,14 +440,15 @@ fn wait_for_client(listener: &UnixListener, wait: Duration) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads one message from a client, answers it, and writes the reply.
+/// Reads one message from a client, answers it, and writes the reply. A client
+/// gets at most `CONNECTION_BOUND` to send its line, and again to take the
+/// reply.
 fn serve_client(stream: &UnixStream, daemon: &mut Daemon, probe: &mut Probe<'_>) -> io::Result<()> {
     // On macOS an accepted stream inherits the non-blocking mode.
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(CONNECTION_BOUND))?;
-    stream.set_write_timeout(Some(CONNECTION_BOUND))?;
     let peer = place::peer_uid(stream)?;
-    let Some(message) = protocol::read_line::<Message>(&mut BufReader::new(stream))? else {
+    let mut reader = BufReader::new(Bounded::new(stream, CONNECTION_BOUND));
+    let Some(message) = protocol::read_line::<Message>(&mut reader)? else {
         return Ok(());
     };
     let clock = Clock {
@@ -404,7 +456,8 @@ fn serve_client(stream: &UnixStream, daemon: &mut Daemon, probe: &mut Probe<'_>)
         wall: SystemTime::now(),
     };
     let reply = daemon.answer(peer, message, clock, probe);
-    protocol::write_line(&mut &*stream, &reply)
+    // A new deadline: the answer can take time, and the client keeps its reply.
+    protocol::write_line(&mut Bounded::new(stream, CONNECTION_BOUND), &reply)
 }
 
 #[cfg(test)]

@@ -67,9 +67,10 @@ lg finds a watched process by its PID and its start time, because the system can
 an ended process to a new process. A zombie counts as ended. If the watched process does not run
 when lg gets the request, lg exits 1.
 
-The daemon looks at the timeouts and at the watched processes each 500 ms. Thus a request ends
-less than 1 s after its timeout or after the end of its watched process. When the max changes,
-the daemon starts or stops busy threads before it answers.
+The daemon looks at the timeouts and at the watched processes each 500 ms. It gives each client at
+most 200 ms to send its message and 200 ms to take its reply. Thus a request ends less than 1 s
+after its timeout or after the end of its watched process. When the max changes, the daemon starts
+or stops busy threads before it answers.
 
 When a request returns, lg prints one line with the load and the count of the request:
 
