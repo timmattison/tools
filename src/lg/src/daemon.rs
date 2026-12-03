@@ -68,6 +68,9 @@ impl Daemon {
     /// Applies one message of the user `peer` and gives the reply. The reply
     /// holds the count of busy threads that run after the call.
     ///
+    /// The call first removes each request that ended, so no message sees a
+    /// request whose deadline came after the last tick.
+    ///
     /// A value on the wire that is not valid gives [`Reply::Error`] and
     /// changes nothing.
     pub fn answer(
@@ -77,6 +80,7 @@ impl Daemon {
         clock: Clock,
         probe: &mut Probe<'_>,
     ) -> Reply {
+        self.registry.expire(clock.now, probe);
         match message {
             Message::Set {
                 name,
