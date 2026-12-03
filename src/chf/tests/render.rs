@@ -71,6 +71,7 @@ fn session(id: &str, texts: &[&str], hour: u32) -> Session {
         text,
         messages,
         compaction_points: Vec::new(),
+        backup: None,
     }
 }
 
@@ -209,6 +210,67 @@ fn a_row_shows_date_directory_and_title() {
     assert!(row.contains("2026-11-01 12:00"), "{row}");
     assert!(row.contains("~/code/x"), "{row}");
     assert!(row.contains("Title"), "{row}");
+}
+
+/// A session of a backup with the given label and folder.
+fn backed_up(label: &str, cwd: &str) -> Session {
+    let mut s = session(ID_A, &["w"], 10);
+    s.backup = Some(label.to_string());
+    s.cwd = Some(cwd.to_string());
+    s
+}
+
+/// The list part of the first row: the text before the preview separator.
+fn list_row(app: &App, width: u16) -> String {
+    let row = screen(app, width, 20)[2].clone();
+    row.chars().take(usize::from(width) * 6 / 10).collect()
+}
+
+#[test]
+fn the_row_of_a_backup_session_shows_the_label() {
+    let app = app_with(vec![backed_up("alice-work-mac", "/Users/alice/x")]);
+    let row = list_row(&app, 240);
+    assert!(row.contains("alice-work-mac:/Users/alice/x"), "{row}");
+}
+
+#[test]
+fn a_narrow_column_keeps_the_label_and_the_tail_of_the_folder() {
+    let app = app_with(vec![backed_up(
+        "alice-mac",
+        "/Users/alice/code/very/deep/project",
+    )]);
+    let row = list_row(&app, 120);
+    assert!(row.contains("alice-mac:"), "{row}");
+    assert!(row.contains("project"), "{row}");
+    assert!(!row.contains("/Users/alice/code"), "{row}");
+}
+
+#[test]
+fn a_label_wider_than_the_column_is_cut_and_the_row_keeps_its_width() {
+    for label in [
+        "a-very-long-label-for-a-backup-of-a-machine",
+        "日本語-マシン-日本語-マシン",
+    ] {
+        let app = app_with(vec![backed_up(label, "/Users/alice/x")]);
+        let (buffer, _) = render_to(&app, 60, 20);
+        let row = lines(&buffer)[2].clone();
+        let start: String = label.chars().take(4).collect();
+        assert!(
+            row.contains(&format!("10:00  {start}")) || row.contains(&format!("10:00 {start}")),
+            "{row}"
+        );
+        assert!(
+            unicode_width::UnicodeWidthStr::width(row.as_str()) <= 60,
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn the_preview_header_shows_the_label_and_the_whole_folder() {
+    let app = app_with(vec![backed_up("alice-work-mac", "/home/u/code/x")]);
+    let all = all(&app, 120, 20);
+    assert!(all.contains("alice-work-mac:/home/u/code/x"), "{all}");
 }
 
 #[test]

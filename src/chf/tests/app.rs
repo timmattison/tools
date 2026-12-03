@@ -73,6 +73,7 @@ fn session(id: &str, word: &str, hour: u32, compacted: bool) -> Session {
             end: word.len(),
         }],
         compaction_points: Vec::new(),
+        backup: None,
     }
 }
 
