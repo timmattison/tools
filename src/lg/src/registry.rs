@@ -155,7 +155,7 @@ fn watch_of(pid: Pid, probe: &mut Probe<'_>) -> Result<Watch, SetError> {
 }
 
 /// All requests of the machine, in the order of their first call.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Registry {
     requests: Vec<Request>,
 }

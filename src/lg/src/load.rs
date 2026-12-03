@@ -40,6 +40,27 @@ impl Busy {
     }
 }
 
+/// A set of busy threads that the daemon resizes.
+///
+/// The daemon holds its load behind this trait, so a test of the daemon can
+/// give a load that fails to start a thread.
+pub trait Load {
+    /// Starts or stops threads until `count` threads run.
+    ///
+    /// # Errors
+    ///
+    /// Gives the error of the system when it cannot start a thread. The
+    /// threads that started before the error keep running.
+    fn resize(&mut self, count: u32) -> io::Result<()>;
+
+    /// Stops threads until at most `count` threads run. It never starts a
+    /// thread, thus it cannot fail.
+    fn shrink_to(&mut self, count: u32);
+
+    /// Gives the count of threads that run now.
+    fn running(&self) -> u32;
+}
+
 /// The set of busy threads that run now.
 #[derive(Default)]
 pub struct BusyThreads {
@@ -63,22 +84,43 @@ impl BusyThreads {
     /// Gives the error of the system when it cannot start a thread. The
     /// threads that started before the error keep running.
     pub fn resize(&mut self, count: u32) -> io::Result<()> {
+        self.shrink_to(count);
         let wanted = usize::try_from(count).unwrap_or(usize::MAX);
-        while self.threads.len() > wanted {
-            if let Some(busy) = self.threads.pop() {
-                busy.finish();
-            }
-        }
         while self.threads.len() < wanted {
             self.threads.push(Busy::start()?);
         }
         Ok(())
     }
 
+    /// Stops threads until at most `count` threads run. It never starts a
+    /// thread. It waits for each extra thread to end.
+    pub fn shrink_to(&mut self, count: u32) {
+        let wanted = usize::try_from(count).unwrap_or(usize::MAX);
+        while self.threads.len() > wanted {
+            if let Some(busy) = self.threads.pop() {
+                busy.finish();
+            }
+        }
+    }
+
     /// Gives the count of threads that run now.
     #[must_use]
     pub fn running(&self) -> u32 {
         u32::try_from(self.threads.len()).unwrap_or(u32::MAX)
+    }
+}
+
+impl Load for BusyThreads {
+    fn resize(&mut self, count: u32) -> io::Result<()> {
+        Self::resize(self, count)
+    }
+
+    fn shrink_to(&mut self, count: u32) {
+        Self::shrink_to(self, count);
+    }
+
+    fn running(&self) -> u32 {
+        Self::running(self)
     }
 }
 
@@ -115,5 +157,15 @@ mod tests {
         threads.resize(0).unwrap();
         threads.resize(0).unwrap();
         assert_eq!(threads.running(), 0);
+    }
+
+    #[test]
+    fn a_shrink_stops_extra_threads_and_never_starts_one() {
+        let mut threads = BusyThreads::new();
+        threads.resize(2).unwrap();
+        threads.shrink_to(3);
+        assert_eq!(threads.running(), 2);
+        threads.shrink_to(1);
+        assert_eq!(threads.running(), 1);
     }
 }

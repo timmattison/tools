@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::exit_code;
 use crate::ids::{Cores, Pid, RequestName, Timeout, Uid};
-use crate::load::BusyThreads;
+use crate::load::{BusyThreads, Load};
 use crate::place::{self, ClaimError, LgDir, SHARED_FILE_MODE};
 use crate::process;
 use crate::protocol::{self, ListReply, ListedRequest, Message, Reply};
@@ -43,7 +43,7 @@ pub const CONNECTION_BOUND: Duration = Duration::from_secs(2);
 /// its own: each call gives the time.
 pub struct Daemon {
     registry: Registry,
-    load: BusyThreads,
+    load: Box<dyn Load>,
     daemon_pid: Pid,
     cap: u32,
     answered_a_set: bool,
@@ -57,7 +57,7 @@ impl Daemon {
     pub fn new(daemon_pid: Pid, cap: u32, started: Instant) -> Self {
         Self {
             registry: Registry::default(),
-            load: BusyThreads::new(),
+            load: Box::new(BusyThreads::new()),
             daemon_pid,
             cap,
             answered_a_set: false,
@@ -817,7 +817,10 @@ mod tests {
         };
         assert_eq!(small, expected, "an ended request still sets the load");
         let revived = ask(&mut daemon, ALICE, set("big", None), clock(base, 2));
-        assert!(is_error(&revived), "an ended request came back: {revived:?}");
+        assert!(
+            is_error(&revived),
+            "an ended request came back: {revived:?}"
+        );
     }
 
     #[test]
