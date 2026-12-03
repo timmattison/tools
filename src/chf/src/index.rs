@@ -3,9 +3,9 @@
 //! `run` walks the Claude Code store, `<projects>/<folder>/<uuid>.jsonl`, and
 //! each machine backup of `~/claude-backups`, which has the same layout. It
 //! sends one `Session` event for each transcript. The own sessions do not wait
-//! for the backups, because a backup can be on a slow volume. A transcript that did not
-//! change since the last run comes from the cache. A transcript that did change
-//! is read and extracted again.
+//! for the backups, because a backup can be on a slow volume. A transcript that
+//! did not change since the last run comes from the cache. A transcript that did
+//! change is read and extracted again.
 //!
 //! The cache has one file for each project folder. Two copies of chf can run at
 //! the same time and can not corrupt one file, because each write goes to a
@@ -179,9 +179,8 @@ struct StoreDir {
 /// to `sink`.
 ///
 /// `home` is the home directory. The own store is `<home>/.claude/projects`.
-/// The backups are the ones that `claude_transcript::backups` gives. The run
-/// walks the own store first, then each backup in label order. `cache` is the
-/// cache directory.
+/// The backups are the ones that `claude_transcript::backups` gives. `cache` is
+/// the cache directory.
 ///
 /// The run lists the own store and sends its events first. It lists the backups
 /// on another thread at the same time, because a backup can be on a slow volume.
@@ -305,7 +304,7 @@ fn backup_stores(
 }
 
 /// What one listing found: the stores, their folders, and what chf could not
-/// list. The index is the own store or the backups.
+/// list. A run has one for the own store and one for the backups.
 struct Listing {
     stores: Vec<StoreDir>,
     /// Each folder with the index of its store in `stores`.
