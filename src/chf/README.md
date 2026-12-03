@@ -39,7 +39,7 @@ Each row shows the time of the last message, a `⇊` mark with the count of comp
 - **The label.** The row and the preview header show the label of the backup before the folder, for example `alice-work-mac:/Users/alice/code/app`. The label is the name of the directory without `-dot-claude`.
 - **One row for each session.** If a session is in more than one place, `chf` shows your own copy. If only backups hold the session, `chf` shows the copy of the first backup by label.
 - **The resume.** Enter runs `crap --here`, as for your own sessions. `crap` also searches the other accounts of this machine before the backups, and `chf` does not. Thus, if another account holds the same session, `crap` opens the copy of that account.
-- **The errors.** If `chf` cannot read `~/claude-backups` or one of the backups, it counts it as unreadable and shows the other sessions.
+- **The errors.** If `chf` cannot read `~/claude-backups` or one of the backups, it counts it as unreadable and shows the other sessions. A backup on a volume that is not mounted counts as unreadable too.
 
 ## A compacted session
 
@@ -57,7 +57,7 @@ When you press Enter on a compacted session, `chf` asks which version to resume.
 
 `chf` keeps its index in `<cache dir>/chf`. It writes one file for each project folder. The directory has mode 0700 and each file has mode 0600. The first run reads every transcript and shows its progress. Later runs read only the files that changed. If `chf` cannot read a project folder or the store, it counts it as unreadable and keeps its cache files. If `chf` cannot stat a transcript, it counts it as unreadable and keeps its cache entry.
 
-Each backup has its own directory in `<cache dir>/chf/backups`, with the same modes. The cache holds the text of the transcripts, thus `chf` removes the cache of a backup that is gone. If `chf` cannot list `~/claude-backups`, it keeps the cache of each backup.
+Each backup has its own directory in `<cache dir>/chf/backups`, with the same modes. The cache holds the text of the transcripts, thus `chf` removes the cache of a backup that is gone. If `chf` cannot list `~/claude-backups`, it keeps the cache of each backup. A backup that is on a volume that is not mounted keeps its cache.
 
 ## What `chf` does not search
 

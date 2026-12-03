@@ -946,7 +946,7 @@ fn a_backup_on_a_volume_that_is_not_mounted_keeps_its_cache_and_gives_one_unread
     assert_eq!(sessions(&gone).len(), 2);
     assert_eq!(
         backup_cache_dir_with(cache.path(), UUID_B),
-        Some(alice_cache.clone())
+        Some(alice_cache)
     );
 
     // The volume is mounted again, and the transcript cannot be read.

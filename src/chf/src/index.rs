@@ -157,8 +157,9 @@ struct Store {
     folders: Vec<Folder>,
     /// Each store or folder that chf could not list, with the io error text.
     unreadable: Vec<(PathBuf, String)>,
-    /// True only when chf listed the store from start to end. A missing store
-    /// counts as listed, because it holds no sessions.
+    /// True only when chf listed the store from start to end. A missing own
+    /// store counts as listed, because it holds no sessions. A missing backup
+    /// does not, because its volume can be not mounted.
     complete: bool,
 }
 
@@ -197,7 +198,8 @@ struct StoreDir {
 /// If `claude_transcript::backups` fails, the run sends one `Unreadable` for
 /// `~/claude-backups` and goes on with the own store. A backup whose `projects`
 /// directory chf can not list sends one `Unreadable` for that directory, and the
-/// other stores go on.
+/// other stores go on. A missing `projects` directory of a backup counts as a
+/// directory that chf can not list.
 ///
 /// The own cache files stay in `cache`. The cache of a backup is the directory
 /// `<cache>/backups/<hash of the label>`, thus two stores with the same project
@@ -244,10 +246,7 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
     }
 
     // A backup can be on a slow disk, thus the stores are listed together.
-    let discovered: Vec<Store> = stores
-        .par_iter()
-        .map(|store| discover(&store.projects))
-        .collect();
+    let discovered: Vec<Store> = stores.par_iter().map(discover).collect();
     let mut folders: Vec<(usize, Folder)> = Vec::new();
     for (index, mut store) in discovered.into_iter().enumerate() {
         if let Some(cache) = stores[index].cache.as_deref().filter(|_| store.complete) {
@@ -309,11 +308,13 @@ pub fn spawn(home: PathBuf, cache: PathBuf) -> std::sync::mpsc::Receiver<IndexEv
 /// event. It returns what chf could not list, and whether the listing of the
 /// store is complete.
 ///
-/// A store that does not exist has no sessions, and its listing is complete.
-/// Any other error of the store, or an error while chf reads or stats its
+/// An own store that does not exist has no sessions, and its listing is
+/// complete. A backup that does not exist is not listed, because its volume can
+/// be not mounted. Any other error of the store, or an error while chf reads or stats its
 /// entries, makes the listing not complete. A store that chf can list but not
 /// search counts as not listed. An entry that vanished before its stat is skipped.
-fn discover(projects: &Path) -> Store {
+fn discover(store_dir: &StoreDir) -> Store {
+    let projects = store_dir.projects.as_path();
     let mut store = Store {
         folders: Vec::new(),
         unreadable: Vec::new(),
@@ -321,7 +322,9 @@ fn discover(projects: &Path) -> Store {
     };
     let entries = match fs::read_dir(projects) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return store,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && store_dir.label.is_none() => {
+            return store;
+        }
         Err(error) => {
             store.complete = false;
             store
