@@ -174,7 +174,8 @@ In a directory with mode 1777, a user cannot remove a file of a different user. 
 binds the socket of its own user, `daemon-<uid>.sock`, and a stale socket of a different user
 never stops a new daemon. A client finds the live daemon through the lock: the kernel gives the
 PID of the holder of the lock, and the PID gives the user of the socket. The lock file and each
-socket have mode 0666, because the daemon and the clients of each user open them.
+socket have mode 0666, because the daemon and the clients of each user open them. The daemon sets
+its umask to 0111 as one of its first acts, thus the open and the bind give that mode at once.
 
 ## Limit on the life of the daemon
 

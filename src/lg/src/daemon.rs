@@ -335,7 +335,8 @@ pub fn machine_cap() -> u32 {
 /// Runs the daemon in the directory `dir` and gives its exit code.
 ///
 /// The first act is the life limit from [`LIFE_LIMIT_ENV`]. Then the daemon
-/// leaves the session of its starter, checks the directory, and takes the
+/// leaves the session of its starter, and sets a umask that gives each file
+/// it makes [`SHARED_FILE_MODE`]. Then it checks the directory and takes the
 /// lock. If another daemon holds the lock, it exits with 0 at once. Else it
 /// serves its socket until no request is left, and removes the socket.
 #[must_use]
@@ -373,9 +374,14 @@ pub fn run(dir: &Path) -> u8 {
     }
 }
 
+/// The umask of the daemon. It removes only the execute bits, thus the open
+/// that makes the lock file and the bind that makes the socket give
+/// [`SHARED_FILE_MODE`] at once, whatever umask the starter has.
+const DAEMON_UMASK: libc::mode_t = 0o111;
+
 /// Does the first acts of the daemon process, which change the process and
-/// no file: the life limit from [`LIFE_LIMIT_ENV`], and the exit from the
-/// session of the starter.
+/// no file: the life limit from [`LIFE_LIMIT_ENV`], the exit from the
+/// session of the starter, and [`DAEMON_UMASK`].
 fn prepare_process() {
     arm_life_limit(life_limit_from(
         std::env::var(LIFE_LIMIT_ENV).ok().as_deref(),
@@ -384,6 +390,11 @@ fn prepare_process() {
     // and then the daemon stays in its group, so the error has no use.
     unsafe {
         libc::setsid();
+    }
+    // SAFETY: `umask` takes a number and has no other precondition. It
+    // gives the old umask, which the daemon does not need.
+    unsafe {
+        libc::umask(DAEMON_UMASK);
     }
 }
 
