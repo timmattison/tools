@@ -240,8 +240,8 @@ fn quoted_branch_alternatives(names: &[&str]) -> String {
 /// Prints the list of worktrees, with the pull request numbers and the file
 /// state of each one.
 ///
-/// This is the only function that asks GitHub and runs `git status`, so every
-/// way of navigating stays offline and never starts `gh`.
+/// This is the only function that asks GitHub and runs `git status`. The `wt`
+/// function waits for the path that the other modes print, so they do neither.
 fn print_listing(family: &Family, quiet: bool) {
     let (pull_limit, pull_warning) = PR_TIME_LIMIT.read();
     if let Some(warning) = pull_warning {

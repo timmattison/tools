@@ -8,13 +8,16 @@
 
 mod support;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use tempfile::TempDir;
 
-use support::{add_worktree, git, lines_of, make_repo, pin_git_config, real_git, row_of, stdout};
+use support::{
+    add_worktree, git, lines_of, make_repo, path_with_first, pin_git_config, real_git, row_of,
+    stdout,
+};
 
 /// An owner that cannot exist on GitHub, so a mistake in a test can never reach
 /// a real repository.
@@ -190,18 +193,9 @@ impl GhStub {
 
     /// Runs `cwt` in `dir` with the stub first on `PATH`.
     fn run(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let path = prepend_to_path(self.path());
+        let path = path_with_first(&[self.path()]);
         run_cwt(dir, args, env, &path)
     }
-}
-
-/// The `PATH` of this test process with `first` in front of it.
-fn prepend_to_path(first: &Path) -> OsString {
-    let mut entries = vec![first.to_path_buf()];
-    if let Some(path) = std::env::var_os("PATH") {
-        entries.extend(std::env::split_paths(&path));
-    }
-    std::env::join_paths(entries).expect("failed to join PATH")
 }
 
 /// Runs the real `cwt` in `dir`.
@@ -581,11 +575,7 @@ fn the_status_reads_and_the_lookups_run_at_the_same_time() {
         .replace("@KEY@", &GhStub::key(ONE));
     gitscratch::testing::executable::write_executable(wrapper.path().join("git"), script)
         .expect("failed to write the git wrapper");
-    let mut entries = vec![wrapper.path().to_path_buf(), stub.path().to_path_buf()];
-    entries.extend(std::env::split_paths(
-        &std::env::var_os("PATH").expect("PATH is not set"),
-    ));
-    let path = std::env::join_paths(entries).expect("failed to join PATH");
+    let path = path_with_first(&[wrapper.path(), stub.path()]);
 
     let output = run_cwt(&repo, &[], &[], &path);
 
@@ -692,7 +682,7 @@ fn a_bad_time_limit_gives_one_warning_and_the_list_still_prints() {
 #[test]
 fn the_help_describes_the_pull_request_numbers_and_their_time_limit() {
     let (_tmp, root) = scratch();
-    let output = run_cwt(&root, &["--help"], &[], &prepend_to_path(&root));
+    let output = run_cwt(&root, &["--help"], &[], &path_with_first(&[&root]));
     assert!(output.status.success());
 
     let help = stdout(&output);

@@ -366,8 +366,8 @@ fn only_the_list_reads_the_state_of_the_files() {
         add_worktree(&repo, &format!("../one-worktrees/w{index}"), branch);
     }
     let here = root.join("one-worktrees/w0");
-    let bare = root.join("bare-trunk");
-    make_repo(&bare, "trunk");
+    let no_main = root.join("no-main");
+    make_repo(&no_main, "trunk");
 
     let cases: [(&std::path::Path, &[&str], i32); 7] = [
         (&here, &["w1"], 0),
@@ -376,7 +376,7 @@ fn only_the_list_reads_the_state_of_the_files() {
         (&here, &["-m"], 0),
         (&here, &["no-such-worktree"], 3),
         (&here, &["feature"], 6),
-        (&bare, &["-m"], 3),
+        (&no_main, &["-m"], 3),
     ];
     for (dir, args, exit_code) in cases {
         let shim = gitscratch::testing::git_shim::GitShim::new(&[]);

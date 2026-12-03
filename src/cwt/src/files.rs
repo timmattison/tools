@@ -92,9 +92,9 @@ impl FileCounts {
 ///
 /// `--no-optional-locks` keeps `git status` from taking `index.lock`. Without
 /// it, a commit in that worktree can fail while `cwt` reads. `-C` names the
-/// directory, because a spawn with a missing `current_dir` fails with a
-/// different error. No `--untracked-files` option is given, so a repository
-/// that sets `status.showUntrackedFiles` keeps its choice.
+/// directory, because a spawn with a missing `current_dir` fails as if git is
+/// not installed. No `--untracked-files` option is given, so a repository that
+/// sets `status.showUntrackedFiles` keeps its choice.
 ///
 /// `GIT_CEILING_DIRECTORIES` names the parent of `worktree`. A worktree that
 /// lost its `.git` file, and that sits inside another repository, would
