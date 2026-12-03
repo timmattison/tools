@@ -2683,7 +2683,8 @@ fn log_fork(log: Option<&Path>, record: &fork_log::ForkRecord) {
 /// log file that does not exist is an empty log and gives no warning. The
 /// report uses the records that could be read. When the log does not know the
 /// id (no fork and no source) and no transcript has the id, the function exits
-/// with [`exit_codes::SESSION_NOT_FOUND`]. When the log knows the id, the
+/// with [`exit_codes::SESSION_NOT_FOUND`]. The miss names each backup directory
+/// that could not be read. When the log knows the id, the
 /// report prints and the exit code is 0, also when no transcript has the id.
 ///
 /// With `scan`, the function then reads the transcripts of `projects_dir`, the
@@ -2756,15 +2757,15 @@ fn run_forks(
     let chain = fork_log::source_chain(&records, session_id);
     let transcript = find_session_across(roots, session_id);
 
-    if forks.is_empty()
-        && chain.links.is_empty()
-        && matches!(transcript, FoundSession::NotFound { .. })
+    if let (true, true, FoundSession::NotFound { skipped }) =
+        (forks.is_empty(), chain.links.is_empty(), &transcript)
     {
         eprintln!(
             "{} no Claude session and no fork log line has id '{session_id}'",
             "Error:".red().bold()
         );
         eprint!("{}", format_searched_roots(roots));
+        eprint!("{}", format_unreadable_backups(skipped));
         exit(exit_codes::SESSION_NOT_FOUND);
     }
     print!(
