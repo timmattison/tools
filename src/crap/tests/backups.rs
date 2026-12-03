@@ -1,0 +1,469 @@
+//! End-to-end tests for the search of the machine backups in `~/claude-backups`,
+//! driving the real binary.
+//!
+//! Each test builds a `root/` that holds the current user (`home`) and, as
+//! siblings, the other accounts. A backup is a directory
+//! `home/claude-backups/<user>-<host>-dot-claude/projects/<folder>/<id>.jsonl`.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use serde_json::json;
+
+/// A session id that tests plant in a backup.
+const ID: &str = "11111111-2222-3333-4444-555555555555";
+/// A well-formed session id that no test plants.
+const MISSING_ID: &str = "99999999-8888-7777-6666-555555555555";
+/// The label of the first backup. Its directory is `alice-work-mac-dot-claude`.
+const ALICE: &str = "alice-work-mac";
+/// The label of a backup that sorts after [`ALICE`].
+const BOB: &str = "bob-lab-mac";
+
+/// The exit code for "no session with that id".
+const SESSION_NOT_FOUND_EXIT: i32 = 1;
+/// The exit code for "the recorded working directory no longer exists".
+const DIRECTORY_MISSING_EXIT: i32 = 3;
+/// The exit code for "`--user` names no account with a projects tree".
+const INVALID_USER_EXIT: i32 = 12;
+
+// These mirror the wire contract of `crap` (see `format_here_output` and
+// `format_fork_at_output` in `main.rs`).
+const HERE_SENTINEL: &str = "__CRAP_HERE__";
+const FORK_AT_SENTINEL: &str = "__CRAP_FORK_AT__";
+
+/// A temp directory of its own for one test. It removes itself on drop.
+fn unique_root(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("crap-bk-{tag}-"))
+        .tempdir()
+        .unwrap()
+}
+
+/// The `projects` directory of the backup with `label`.
+fn backup_projects(root: &Path, label: &str) -> PathBuf {
+    root.join("home/claude-backups")
+        .join(format!("{label}-dot-claude"))
+        .join("projects")
+}
+
+/// The projects tree of the own account.
+fn own_projects(root: &Path) -> PathBuf {
+    root.join("home/.claude/projects")
+}
+
+/// Writes a transcript that records `cwd` for `id` in `<projects>/<folder>`.
+fn plant_session(projects: &Path, folder: &str, id: &str, cwd: &Path) {
+    let dir = projects.join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{id}.jsonl")),
+        format!("{{\"cwd\":\"{}\"}}\n", cwd.display()),
+    )
+    .unwrap();
+}
+
+/// Makes a directory under `root` that a session can record as its `cwd`.
+fn make_cwd(root: &Path, name: &str) -> PathBuf {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs `crap <args>` with `HOME` set to `root/home`, from `root/work`.
+fn run_crap(root: &Path, args: &[&str]) -> Output {
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(own_projects(root)).unwrap();
+    common::crap_command(&root.join("home"))
+        .current_dir(&work)
+        .args(args)
+        .output()
+        .expect("crap binary should run")
+}
+
+/// The lines of stdout of a run that must have succeeded.
+fn stdout_lines(out: &Output) -> Vec<String> {
+    assert!(
+        out.status.success(),
+        "exit {:?}, stderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout.clone())
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every file under `dir` with its bytes, sorted by path.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                out.push((path, bytes));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Whether any `<id>.jsonl` exists under the own projects tree.
+fn own_tree_has_session(root: &Path, id: &str) -> bool {
+    snapshot(&own_projects(root))
+        .iter()
+        .any(|(path, _)| path.file_name().and_then(|n| n.to_str()) == Some(&format!("{id}.jsonl")))
+}
+
+/// Where the binary puts the fork log for `home` (see `dirs::data_dir`).
+fn fork_log_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/crap/forks.jsonl")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        home.join(".local/share/crap/forks.jsonl")
+    }
+}
+
+/// Plants [`ID`] in the backup `label` with a second, unrelated session beside
+/// it, so the check for an unchanged backup covers more than one file.
+fn plant_in_backup(root: &Path, label: &str, cwd: &Path) -> PathBuf {
+    let projects = backup_projects(root, label);
+    plant_session(&projects, "-proj", ID, cwd);
+    plant_session(&projects, "-proj", "other-session", cwd);
+    projects
+}
+
+/// Asserts the import in the own tree is a real file with the bytes of `source`.
+fn assert_real_copy(link: &str, root: &Path, source: &Path) {
+    let link = Path::new(link);
+    assert!(
+        link.starts_with(own_projects(root)),
+        "the import must live in the own tree, got {}",
+        link.display()
+    );
+    assert!(
+        fs::symlink_metadata(link).unwrap().file_type().is_file(),
+        "the import of a backup must be a real file, not a symlink"
+    );
+    assert_eq!(fs::read(link).unwrap(), fs::read(source).unwrap());
+}
+
+#[test]
+fn plain_resume_finds_a_session_in_a_backup() {
+    let tmp = unique_root("plain");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    let projects = plant_in_backup(root, ALICE, &cwd);
+    let before = snapshot(&projects);
+
+    let lines = stdout_lines(&run_crap(root, &[ID]));
+
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines[0], FORK_AT_SENTINEL);
+    assert_eq!(lines[1], ID);
+    assert!(common::is_generated_fork_id(&lines[2]), "{lines:?}");
+    assert_real_copy(
+        &lines[3],
+        root,
+        &projects.join("-proj").join(format!("{ID}.jsonl")),
+    );
+    assert_eq!(lines[4], cwd.to_str().unwrap());
+    assert_eq!(
+        snapshot(&projects),
+        before,
+        "the backup must stay as it was"
+    );
+}
+
+#[test]
+fn here_finds_a_session_in_a_backup() {
+    let tmp = unique_root("here");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    let projects = plant_in_backup(root, ALICE, &cwd);
+    let before = snapshot(&projects);
+
+    let lines = stdout_lines(&run_crap(root, &["--here", ID]));
+
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines[0], HERE_SENTINEL);
+    assert_eq!(lines[1], ID);
+    assert!(common::is_generated_fork_id(&lines[2]), "{lines:?}");
+    assert_real_copy(
+        &lines[3],
+        root,
+        &projects.join("-proj").join(format!("{ID}.jsonl")),
+    );
+    assert_eq!(
+        snapshot(&projects),
+        before,
+        "the backup must stay as it was"
+    );
+}
+
+/// A transcript with one compaction: `m1`, `m2`, a boundary, a summary, `m3`.
+fn compacted_transcript(cwd: &Path) -> String {
+    let cwd = cwd.to_str().unwrap();
+    let message = |uuid: &str, parent: Option<&str>, kind: &str| {
+        json!({
+            "parentUuid": parent, "isSidechain": false, "type": kind,
+            "message": { "role": kind, "content": format!("text of {uuid}") },
+            "uuid": uuid, "timestamp": "2026-11-01T10:00:00.000Z",
+            "cwd": cwd, "sessionId": ID, "version": "2.1.318",
+        })
+    };
+    let lines = [
+        message("m1", None, "user"),
+        message("m2", Some("m1"), "assistant"),
+        json!({
+            "parentUuid": null, "logicalParentUuid": "m2", "isSidechain": false,
+            "type": "system", "subtype": "compact_boundary",
+            "content": "Conversation compacted", "level": "info",
+            "compactMetadata": { "trigger": "manual", "preTokens": 1000, "postTokens": 500 },
+            "uuid": "b1", "timestamp": "2026-11-01T11:00:00.000Z",
+            "cwd": cwd, "sessionId": ID, "version": "2.1.318",
+        }),
+        json!({
+            "parentUuid": "b1", "isSidechain": false, "type": "user",
+            "message": { "role": "user", "content": "This session is being continued" },
+            "isVisibleInTranscriptOnly": true, "isCompactSummary": true,
+            "uuid": "s1", "timestamp": "2026-11-01T11:00:01.000Z",
+            "cwd": cwd, "sessionId": ID, "version": "2.1.318",
+        }),
+        message("m3", Some("s1"), "user"),
+        message("m4", Some("m3"), "assistant"),
+    ];
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+#[test]
+fn expand_finds_a_session_in_a_backup() {
+    let tmp = unique_root("expand");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    let projects = backup_projects(root, ALICE);
+    let folder = projects.join("-proj");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join(format!("{ID}.jsonl")),
+        compacted_transcript(&cwd),
+    )
+    .unwrap();
+    let before = snapshot(&projects);
+
+    let lines = stdout_lines(&run_crap(root, &["--expand", ID]));
+
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines[0], FORK_AT_SENTINEL);
+    let import_id = &lines[1];
+    assert_ne!(import_id, ID, "an expanded import has an id of its own");
+    let import = Path::new(&lines[3]);
+    assert!(import.starts_with(own_projects(root)), "{lines:?}");
+    assert!(
+        fs::symlink_metadata(import).unwrap().file_type().is_file(),
+        "the expanded import must be a real file"
+    );
+    assert_eq!(
+        import.file_name().and_then(|n| n.to_str()),
+        Some(format!("{import_id}.jsonl").as_str())
+    );
+    assert_eq!(lines[4], cwd.to_str().unwrap());
+    assert_eq!(
+        snapshot(&projects),
+        before,
+        "the backup must stay as it was"
+    );
+}
+
+#[test]
+fn status_finds_a_session_in_a_backup_and_writes_nothing() {
+    let tmp = unique_root("status");
+    let root = tmp.path();
+    let projects = backup_projects(root, ALICE);
+    let folder = projects.join("-proj");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join(format!("{ID}.jsonl")),
+        "{\"type\":\"assistant\",\"message\":{\"stop_reason\":\"end_turn\",\
+         \"content\":[{\"type\":\"text\"}]}}\n",
+    )
+    .unwrap();
+    let before = snapshot(&projects);
+
+    let lines = stdout_lines(&run_crap(root, &["--status", ID]));
+
+    assert_eq!(lines, ["waiting-for-user"]);
+    assert!(!own_tree_has_session(root, ID), "status must not import");
+    assert_eq!(snapshot(&projects), before);
+}
+
+#[test]
+fn the_fork_log_names_the_backup_label_as_the_source_user() {
+    let tmp = unique_root("log");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    plant_in_backup(root, ALICE, &cwd);
+
+    stdout_lines(&run_crap(root, &["--here", ID]));
+
+    let log = fs::read_to_string(fork_log_path(&root.join("home"))).unwrap();
+    let line: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(line["source_user"], ALICE);
+    assert_eq!(line["source_id"], ID);
+}
+
+#[test]
+fn the_own_tree_beats_an_account_and_a_backup() {
+    let tmp = unique_root("order-own");
+    let root = tmp.path();
+    let own_cwd = make_cwd(root, "own-cwd");
+    plant_session(&own_projects(root), "-proj", ID, &own_cwd);
+    plant_session(
+        &root.join("other/.claude/projects"),
+        "-proj",
+        ID,
+        &make_cwd(root, "other-cwd"),
+    );
+    plant_session(
+        &backup_projects(root, ALICE),
+        "-proj",
+        ID,
+        &make_cwd(root, "backup-cwd"),
+    );
+
+    let lines = stdout_lines(&run_crap(root, &[ID]));
+
+    assert_eq!(lines, [ID, own_cwd.to_str().unwrap()]);
+}
+
+#[test]
+fn an_account_beats_a_backup() {
+    let tmp = unique_root("order-account");
+    let root = tmp.path();
+    let other_cwd = make_cwd(root, "other-cwd");
+    plant_session(
+        &root.join("other/.claude/projects"),
+        "-proj",
+        ID,
+        &other_cwd,
+    );
+    plant_session(
+        &backup_projects(root, ALICE),
+        "-proj",
+        ID,
+        &make_cwd(root, "backup-cwd"),
+    );
+
+    let lines = stdout_lines(&run_crap(root, &[ID]));
+
+    assert_eq!(lines[0], FORK_AT_SENTINEL);
+    assert_eq!(lines[4], other_cwd.to_str().unwrap());
+}
+
+#[test]
+fn the_first_label_beats_the_second() {
+    let tmp = unique_root("order-label");
+    let root = tmp.path();
+    let alice_cwd = make_cwd(root, "alice-cwd");
+    plant_session(
+        &backup_projects(root, BOB),
+        "-proj",
+        ID,
+        &make_cwd(root, "bob-cwd"),
+    );
+    plant_session(&backup_projects(root, ALICE), "-proj", ID, &alice_cwd);
+
+    let lines = stdout_lines(&run_crap(root, &[ID]));
+
+    assert_eq!(lines[0], FORK_AT_SENTINEL);
+    assert_eq!(lines[4], alice_cwd.to_str().unwrap());
+}
+
+#[test]
+fn user_other_and_user_self_do_not_search_the_backups() {
+    // These tests can pass before the backups exist in the search. They guard
+    // the rule that `--user` never reaches a backup.
+    let tmp = unique_root("user-flag");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    plant_in_backup(root, ALICE, &cwd);
+    fs::create_dir_all(root.join("other/.claude/projects")).unwrap();
+
+    for user in ["other", "home"] {
+        let out = run_crap(root, &[ID, "--user", user]);
+        assert_eq!(
+            out.status.code(),
+            Some(SESSION_NOT_FOUND_EXIT),
+            "--user {user}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn user_ghost_lists_no_backup_label() {
+    let tmp = unique_root("user-ghost");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    plant_in_backup(root, ALICE, &cwd);
+
+    let out = run_crap(root, &[ID, "--user", "ghost"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(INVALID_USER_EXIT), "{stderr}");
+    assert!(!stderr.contains(ALICE), "{stderr}");
+    assert!(!stderr.contains("backup"), "{stderr}");
+}
+
+#[test]
+fn a_backup_session_with_a_missing_directory_gives_the_here_hint() {
+    let tmp = unique_root("dir-missing");
+    let root = tmp.path();
+    let gone = root.join("deleted-cwd");
+    plant_session(&backup_projects(root, ALICE), "-proj", ID, &gone);
+
+    let out = run_crap(root, &[ID]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(DIRECTORY_MISSING_EXIT), "{stderr}");
+    assert!(stderr.contains(&gone.display().to_string()), "{stderr}");
+    assert!(stderr.contains(&format!("crap --here {ID}")), "{stderr}");
+}
+
+#[test]
+fn an_entry_with_another_form_of_name_is_not_a_backup() {
+    // This test can pass before the backups exist in the search.
+    let tmp = unique_root("odd-names");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "recorded");
+    let backups = root.join("home/claude-backups");
+    for name in [
+        "alice-dot-claude",
+        "alice-work-mac",
+        "alice-work-mac-dot-claude.bak",
+    ] {
+        plant_session(&backups.join(name).join("projects"), "-proj", ID, &cwd);
+    }
+
+    let out = run_crap(root, &[ID]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(SESSION_NOT_FOUND_EXIT),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
