@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn test_parse_seconds_refuses_what_is_not_a_positive_finite_number() {
-        for value in ["0", "-1", "abc", "", "inf", "NaN", "1e30"] {
+        for value in ["0", "-1", "1e-12", "abc", "", "inf", "NaN", "1e30"] {
             assert_eq!(parse_seconds(value), None, "{value:?} must be refused");
         }
     }
