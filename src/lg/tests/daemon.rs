@@ -477,6 +477,11 @@ fn a_daemon_that_fails_at_its_start_gives_its_exit_status_and_starts_no_more_cop
         "the client must report the failed daemon, not start copies until its bound: {}",
         stderr(&output)
     );
+    assert!(
+        stderr(&output).contains("cannot bind the socket"),
+        "the client must give the cause of the failure: {}",
+        stderr(&output)
+    );
 }
 
 /// A child process that a test starts. The drop kills and reaps it, so no
