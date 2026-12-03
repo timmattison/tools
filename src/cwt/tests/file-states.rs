@@ -89,7 +89,7 @@ fn a_dirty_worktree_shows_its_marks_and_a_clean_one_shows_none() {
     assert!(output.status.success(), "{}", support::combined(&output));
     assert_eq!(
         row_of(&output, &repo),
-        format!("> {} [main] !1 \u{25cf}2 \u{25cb}1 ?3", repo.display())
+        format!("> {} [main] !1 ●2 ○1 ?3", repo.display())
     );
     assert_eq!(
         row_of(&output, &clean),
@@ -117,10 +117,7 @@ fn a_file_that_is_staged_and_unstaged_counts_in_both_marks() {
         git(repo, &["add", "README.md"]);
         write(repo, "README.md", "unstaged\n");
     });
-    assert!(
-        row.ends_with("[main] \u{25cf}1 \u{25cb}1"),
-        "row was {row:?}"
-    );
+    assert!(row.ends_with("[main] ●1 ○1"), "row was {row:?}");
 }
 
 #[test]
@@ -128,7 +125,7 @@ fn a_rename_counts_one_time() {
     let row = row_after(|repo| {
         git(repo, &["mv", "README.md", "renamed.md"]);
     });
-    assert!(row.ends_with("[main] \u{25cf}1"), "row was {row:?}");
+    assert!(row.ends_with("[main] ●1"), "row was {row:?}");
 }
 
 #[test]
@@ -174,8 +171,8 @@ fn each_row_of_a_family_shows_the_state_of_its_own_worktree() {
     assert!(output.status.success(), "{}", support::combined(&output));
     let rows = [
         ("family-worktrees/feature", "[feature] ?1"),
-        ("family/child-a", "[main] \u{25cf}1"),
-        ("family/child-b-worktrees/beta", "[beta] \u{25cb}1"),
+        ("family/child-a", "[main] ●1"),
+        ("family/child-b-worktrees/beta", "[beta] ○1"),
     ];
     for (path, end) in rows {
         let row = row_of(&output, &family.at(path));
@@ -202,7 +199,7 @@ fn assert_yadm_row_hides_untracked_files(repo: &DetachedGitDirRepo) {
 
     assert!(output.status.success(), "{}", support::combined(&output));
     let row = row_of(&output, &git_dir);
-    assert!(row.ends_with("[main] \u{25cb}1"), "row was {row:?}");
+    assert!(row.ends_with("[main] ○1"), "row was {row:?}");
 }
 
 #[test]

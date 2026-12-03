@@ -65,44 +65,25 @@ impl FileCounts {
     /// dimmed cyan. The paint is the same on each row.
     pub fn marks(&self) -> Option<String> {
         let parts: Vec<String> = [
-            (self.conflicted, "!", Paint::Conflicted),
-            (self.staged, "\u{25cf}", Paint::Staged),
-            (self.unstaged, "\u{25cb}", Paint::Unstaged),
-            (self.untracked, "?", Paint::Untracked),
+            (
+                self.conflicted,
+                format!("!{}", self.conflicted).red().bold(),
+            ),
+            (self.staged, format!("●{}", self.staged).green()),
+            (self.unstaged, format!("○{}", self.unstaged).yellow()),
+            (
+                self.untracked,
+                format!("?{}", self.untracked).cyan().dimmed(),
+            ),
         ]
         .into_iter()
-        .filter(|&(count, _, _)| count > 0)
-        .map(|(count, mark, paint)| paint.apply(&format!("{mark}{count}")))
+        .filter(|(count, _)| *count > 0)
+        .map(|(_, mark)| mark.to_string())
         .collect();
         if parts.is_empty() {
             None
         } else {
             Some(parts.join(" "))
-        }
-    }
-}
-
-/// The paint of one kind of mark.
-#[derive(Clone, Copy)]
-enum Paint {
-    /// Bold red.
-    Conflicted,
-    /// Green.
-    Staged,
-    /// Yellow.
-    Unstaged,
-    /// Dimmed cyan.
-    Untracked,
-}
-
-impl Paint {
-    /// Paints `text`.
-    fn apply(self, text: &str) -> String {
-        match self {
-            Self::Conflicted => text.red().bold().to_string(),
-            Self::Staged => text.green().to_string(),
-            Self::Unstaged => text.yellow().to_string(),
-            Self::Untracked => text.cyan().dimmed().to_string(),
         }
     }
 }
@@ -163,8 +144,8 @@ mod tests {
         let (marks, expected) = testcolor::with_forced_ansi(|| {
             let expected = [
                 "!1".red().bold().to_string(),
-                "\u{25cf}2".green().to_string(),
-                "\u{25cb}3".yellow().to_string(),
+                "●2".green().to_string(),
+                "○3".yellow().to_string(),
                 "?4".cyan().dimmed().to_string(),
             ]
             .join(" ");

@@ -698,12 +698,12 @@ const SCAN_DIED: &str = "the scan of this repository did not finish";
 /// the user as. The directory of the repository follows it.
 const LOOKUP_DIED: &str = "the lookup of the pull requests of";
 
+/// The end of the sentence that [`LOOKUP_DIED`] starts.
+const LOOKUP_DIED_END: &str = "did not finish";
+
 /// What a worktree whose read of the file state did not finish is told to the
 /// user as.
 const READ_DIED: &str = "the read did not finish";
-
-/// The end of the sentence that [`LOOKUP_DIED`] starts.
-const LOOKUP_DIED_END: &str = "did not finish";
 
 /// Runs `work` on every item, `SCAN_WIDTH` at a time, and gives the answers
 /// back in item order.
@@ -1066,7 +1066,7 @@ mod tests {
             testcolor::strip_ansi(&testcolor::with_forced_ansi(|| one.render(&pulls, &files)));
         assert_eq!(
             rendered,
-            "> /repo [main] #547 ?2\n  /repo-wt/x [feature] #512 \u{25cf}1\n"
+            "> /repo [main] #547 ?2\n  /repo-wt/x [feature] #512 ●1\n"
         );
     }
 
@@ -1084,8 +1084,8 @@ mod tests {
         let (rendered, expected) = testcolor::with_forced_ansi(|| {
             let expected = [
                 "!1".red().bold().to_string(),
-                "\u{25cf}1".green().to_string(),
-                "\u{25cb}1".yellow().to_string(),
+                "●1".green().to_string(),
+                "○1".yellow().to_string(),
                 "?1".cyan().dimmed().to_string(),
             ]
             .join(" ");
