@@ -179,6 +179,14 @@ struct StoreDir {
 /// session file. `Done` is the last event. A failure to write the cache is not
 /// an event. A `Session` of a backup holds the label of the backup.
 ///
+/// A session id has one session. If more than one store holds a transcript with
+/// the same id, the run keeps the first one in this order: the own store, then
+/// each backup in label order, and in each store the order of the listing.
+/// `crap` opens the first copy that it can stat in the same order, thus Enter
+/// opens the copy that the preview shows. A transcript that chf can not stat
+/// does not claim its id, and it is not dropped. `Total` does not count a
+/// dropped copy.
+///
 /// The run removes stale cache files of a store only when it listed the whole
 /// store. A folder that chf did not see is not a folder that is gone. A folder
 /// that chf can not list keeps its cache file as it is. A store that chf can
@@ -217,6 +225,7 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
         unreadable.append(&mut store.unreadable);
         folders.extend(store.folders.into_iter().map(|folder| (index, folder)));
     }
+    keep_first_copies(&mut folders);
     let total: usize = folders
         .iter()
         .map(|(_, folder)| folder.candidates.as_ref().map_or(0, Vec::len))
@@ -232,6 +241,21 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
         process_folder(folder, store.cache.as_deref(), store.label.as_deref(), sink);
     });
     sink(IndexEvent::Done);
+}
+
+/// Drop each transcript whose session id an earlier transcript already has.
+///
+/// `folders` is in the order of the stores, and in the order of the listing in
+/// each store. A transcript that chf could not stat does not claim its id and
+/// stays, because `crap` opens the first copy that it can stat.
+fn keep_first_copies(folders: &mut [(usize, Folder)]) {
+    let mut seen: HashSet<SessionId> = HashSet::new();
+    for (_, folder) in folders {
+        let Some(candidates) = &mut folder.candidates else {
+            continue;
+        };
+        candidates.retain(|candidate| candidate.stat.is_err() || seen.insert(candidate.id.clone()));
+    }
 }
 
 /// Run `run` on a new thread and return the receiver of its events.
