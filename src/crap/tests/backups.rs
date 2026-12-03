@@ -394,8 +394,6 @@ fn the_first_label_beats_the_second() {
 
 #[test]
 fn user_other_and_user_self_do_not_search_the_backups() {
-    // These tests can pass before the backups exist in the search. They guard
-    // the rule that `--user` never reaches a backup.
     let tmp = unique_root("user-flag");
     let root = tmp.path();
     let cwd = make_cwd(root, "recorded");
@@ -445,7 +443,6 @@ fn a_backup_session_with_a_missing_directory_gives_the_here_hint() {
 
 #[test]
 fn an_entry_with_another_form_of_name_is_not_a_backup() {
-    // This test can pass before the backups exist in the search.
     let tmp = unique_root("odd-names");
     let root = tmp.path();
     let cwd = make_cwd(root, "recorded");

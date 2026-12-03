@@ -107,6 +107,14 @@
 //! account whose tree is merely unreadable to you is real, not invalid: it
 //! resolves, and the owner-only guidance below takes over.)
 //!
+//! Last, the lookup searches the machine backups: copies of the `~/.claude`
+//! directory of other machines, in `~/claude-backups/<user>-<host>-dot-claude`
+//! (see [`claude_transcript::backups`]). The order is your own tree, the other
+//! accounts, then the backups by label. A backup is an older copy, so a live tree
+//! comes before it. A hit in a backup gets the same copy-and-fork as a hit in
+//! another account, and the backup is only read. `--user` never searches a
+//! backup, and the label of a backup is never used as an account name.
+//!
 //! A cross-user default resume lands at the session's *original* recorded
 //! directory, and refuses rather than silently substituting the current one when
 //! that directory is unusable — exactly as a same-user resume already does. If
@@ -282,7 +290,8 @@ impl Owner {
         matches!(self, Owner::Me(_))
     }
 
-    /// The account name. The fork log records it as `source_user`.
+    /// The account name, or the label of a backup. The fork log records it as
+    /// `source_user`.
     fn name(&self) -> &str {
         match self {
             Owner::Me(name) | Owner::Account(name) | Owner::Backup(name) => name,
@@ -557,7 +566,7 @@ fn resolve_user_roots(users_parent: &Path, name: &str, self_name: &str) -> UserR
             name: name.to_string(),
             available: enumerate_user_projects(users_parent, self_name)
                 .into_iter()
-                .map(|root| root.owner.name().to_string())
+                .filter_map(|root| root.owner.account().map(str::to_string))
                 .collect(),
         },
     }
@@ -2160,6 +2169,11 @@ struct Cli {
     /// that belongs to another account is found without any flag, copied into
     /// your own tree and forked there (see `--user`).
     ///
+    /// Last, `crap` searches the backups of other machines in `~/claude-backups`,
+    /// in the order of their names. A backup is a copy of a `~/.claude` directory
+    /// with the name `<user>-<host>-dot-claude`. A session from a backup is also
+    /// copied into your own tree and forked there. The backup is only read.
+    ///
     /// Optional with `--status`: given no id, `--status` lists every session
     /// recorded for the current directory instead of resolving one.
     #[arg(
@@ -2239,7 +2253,8 @@ struct Cli {
     ///
     /// Not required for a cross-user resume: with no `--user` the lookup is
     /// self-first and falls back to the sibling homes on its own, so the flag
-    /// is only for forcing one particular account.
+    /// is only for forcing one particular account. With `--user`, `crap` never
+    /// searches the backups in `~/claude-backups`.
     #[arg(long, value_name = "NAME", conflicts_with = "shell_setup")]
     user: Option<String>,
 
@@ -2263,8 +2278,8 @@ struct Cli {
     /// The report lists each fork of the session, with `saved` or `not saved`,
     /// and the chain of sessions that it was forked from. It resumes nothing and
     /// writes nothing. The log has only the forks that `crap` started: `--here`,
-    /// `--expand`, and the cross-user resume. An `--expand` fork shows
-    /// `(expanded)`.
+    /// `--expand`, the cross-user resume, and the resume from a backup. An
+    /// `--expand` fork shows `(expanded)`.
     ///
     /// Each such fork adds one JSON line to `forks.jsonl` in the `crap`
     /// directory of your data directory: `~/Library/Application Support/crap`
@@ -2343,14 +2358,13 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
 /// with [`exit_codes::SESSION_NOT_FOUND`].
 ///
 /// Every not-found path goes through here so the message is assembled in exactly
-/// one place: the headline, the "where I looked" summary, and the owner-only
-/// guidance are three facets of one answer, and splitting them across call sites
-/// is how they drift. The facets are the "where I looked" counts, the guidance
-/// for the sealed directories of accounts, and the list of the sealed
-/// directories of the backups. The headline hedges — "no *readable* Claude session" —
-/// precisely when the scan was refused entry somewhere, because with an opaque
-/// directory in the way "it is not here" is a certainty `crap` does not have; a
-/// clean miss keeps the flat wording it has always had.
+/// one place: the headline, the "where I looked" summary, the owner-only
+/// guidance, and the list of unreadable backup directories are facets of one
+/// answer, and splitting them across call sites is how they drift. The headline
+/// hedges — "no *readable* Claude session" — precisely when the scan was refused
+/// entry somewhere, because with an opaque directory in the way "it is not here"
+/// is a certainty `crap` does not have; a clean miss keeps the flat wording it
+/// has always had.
 ///
 /// The working directory is resolved here rather than threaded in from the
 /// callers, because it is only ever needed for the guidance. A failure is
