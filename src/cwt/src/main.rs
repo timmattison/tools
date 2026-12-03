@@ -338,14 +338,12 @@ impl TimeLimit {
 
 /// Reads a time limit in seconds. Decimals are allowed.
 ///
-/// Returns `None` for text that is not a number, for a number that is not
-/// finite or not greater than 0, and for a number too large for a `Duration`.
+/// Returns `None` for text that is not a number, for a number that a `Duration`
+/// cannot hold, and for a number that gives a `Duration` of zero.
 fn parse_seconds(value: &str) -> Option<Duration> {
-    let seconds: f64 = value.trim().parse().ok()?;
-    if !seconds.is_finite() || seconds <= 0.0 {
-        return None;
-    }
-    Duration::try_from_secs_f64(seconds).ok()
+    let seconds = value.trim().parse().ok()?;
+    let limit = Duration::try_from_secs_f64(seconds).ok()?;
+    (!limit.is_zero()).then_some(limit)
 }
 
 /// The shell code to add to shell config files.
