@@ -1049,6 +1049,36 @@ mod tests {
     }
 
     #[test]
+    fn the_current_row_and_another_row_have_the_same_painted_marks() {
+        let one = family(
+            vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
+            false,
+            Some(0),
+        );
+        let counts = FileCounts::parse("u x\n1 M. x\n1 .M x\n? x\n");
+        let files = FileStates {
+            by_entry: vec![Ok(counts), Ok(counts)],
+        };
+        let (rendered, expected) = testcolor::with_forced_ansi(|| {
+            let expected = [
+                "!1".red().bold().to_string(),
+                "\u{25cf}1".green().to_string(),
+                "\u{25cb}1".yellow().to_string(),
+                "?1".cyan().dimmed().to_string(),
+            ]
+            .join(" ");
+            (one.render(&PullRequests::default(), &files), expected)
+        });
+        for line in rendered.lines() {
+            assert!(
+                line.ends_with(&format!("] {expected}")),
+                "{line:?} must end with the painted marks"
+            );
+        }
+        assert_eq!(rendered.lines().count(), 2);
+    }
+
+    #[test]
     fn warnings_come_in_group_order_and_skip_lookups_without_one() {
         let pulls = PullRequests {
             by_group: vec![

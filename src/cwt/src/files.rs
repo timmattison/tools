@@ -35,7 +35,7 @@ impl FileCounts {
     /// change. A line that starts with `u ` is a conflict, and a line that
     /// starts with `? ` is an untracked path. Each other line is a header or an
     /// ignored path, and it counts for nothing.
-    fn parse(porcelain: &str) -> Self {
+    pub(crate) fn parse(porcelain: &str) -> Self {
         let mut counts = Self::default();
         for line in porcelain.lines() {
             if let Some(entry) = line.strip_prefix("1 ").or_else(|| line.strip_prefix("2 ")) {
@@ -109,4 +109,40 @@ pub fn unreadable(worktree: &Path, cause: &str) -> String {
         "could not read the status of {}: {cause}",
         worktree.display()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use colored::Colorize;
+
+    use super::*;
+
+    /// A count with all four marks: one conflicted file, two staged files,
+    /// three unstaged files, and four untracked files.
+    fn all_four() -> FileCounts {
+        FileCounts {
+            conflicted: 1,
+            staged: 2,
+            unstaged: 3,
+            untracked: 4,
+        }
+    }
+
+    #[test]
+    fn marks_paint_each_part_and_divide_them_with_one_space() {
+        let (marks, expected) = testcolor::with_forced_ansi(|| {
+            let expected = [
+                "!1".red().bold().to_string(),
+                "\u{25cf}2".green().to_string(),
+                "\u{25cb}3".yellow().to_string(),
+                "?4".cyan().dimmed().to_string(),
+            ]
+            .join(" ");
+            (
+                all_four().marks().expect("the counts are not zero"),
+                expected,
+            )
+        });
+        assert_eq!(marks, expected);
+    }
 }
