@@ -12,7 +12,6 @@ use std::fs;
 use std::io::{self, BufReader, Read, Write};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -20,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::exit_code;
 use crate::ids::{Cores, Pid, RequestName, Timeout, Uid};
 use crate::load::{BusyThreads, Load};
-use crate::place::{self, ClaimError, LgDir, SHARED_FILE_MODE};
+use crate::place::{self, ClaimError, LgDir};
 use crate::process;
 use crate::protocol::{self, ListReply, ListedRequest, Message, Reply};
 use crate::registry::{cap_for, Clock, Probe, Registry, SetRequest};
@@ -336,9 +335,10 @@ pub fn machine_cap() -> u32 {
 ///
 /// The first act is the life limit from [`LIFE_LIMIT_ENV`]. Then the daemon
 /// leaves the session of its starter, and sets a umask that gives each file
-/// it makes [`SHARED_FILE_MODE`]. Then it checks the directory and takes the
-/// lock. If another daemon holds the lock, it exits with 0 at once. Else it
-/// serves its socket until no request is left, and removes the socket.
+/// it makes [`place::SHARED_FILE_MODE`]. Then it checks the directory and
+/// takes the lock. If another daemon holds the lock, it exits with 0 at once.
+/// Else it serves its socket until no request is left, and removes the
+/// socket.
 #[must_use]
 pub fn run(dir: &Path) -> u8 {
     prepare_process();
@@ -376,7 +376,7 @@ pub fn run(dir: &Path) -> u8 {
 
 /// The umask of the daemon. It removes only the execute bits, thus the open
 /// that makes the lock file and the bind that makes the socket give
-/// [`SHARED_FILE_MODE`] at once, whatever umask the starter has.
+/// [`place::SHARED_FILE_MODE`] at once, whatever umask the starter has.
 const DAEMON_UMASK: libc::mode_t = 0o111;
 
 /// Does the first acts of the daemon process, which change the process and
@@ -424,9 +424,11 @@ fn serve(lg_dir: &LgDir) -> io::Result<()> {
     result
 }
 
-/// Removes an old socket at `socket`, binds a new socket there through
-/// `bind`, and gives it [`SHARED_FILE_MODE`]. When the mode cannot be set,
-/// the socket goes away.
+/// Removes an old socket at `socket`, and binds a new socket there through
+/// `bind`. The bind gives the socket [`place::SHARED_FILE_MODE`] under
+/// [`DAEMON_UMASK`]. No call changes the mode after the bind, because a
+/// change by path follows a link that the owner of the directory can put at
+/// the path.
 ///
 /// `bind` is the call to the kernel. A test gives its own `bind`, so a test
 /// can change the directory between the bind and the next call.
@@ -441,14 +443,7 @@ fn bind_socket(
             return Err(with_context(&error, "cannot remove the old socket", socket));
         }
     }
-    let listener =
-        bind(socket).map_err(|error| with_context(&error, "cannot bind the socket", socket))?;
-    if let Err(error) = fs::set_permissions(socket, fs::Permissions::from_mode(SHARED_FILE_MODE)) {
-        drop(listener);
-        let _ = fs::remove_file(socket);
-        return Err(error);
-    }
-    Ok(listener)
+    bind(socket).map_err(|error| with_context(&error, "cannot bind the socket", socket))
 }
 
 /// The loop of the daemon on a bound listener.
@@ -571,10 +566,12 @@ mod tests {
         assert_eq!(left, 0, "no limit armed an alarm");
     }
 
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Stdio;
 
+    use crate::place::SHARED_FILE_MODE;
     use crate::test_support::{mode_of, Scratch};
 
     /// The variable that makes a copy of this test binary run
