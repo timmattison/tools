@@ -715,3 +715,43 @@ fn a_home_with_only_a_backup_indexes_the_backup() {
     assert_eq!(total(&events), Some(1));
     assert_eq!(label_of(&events, "bravo"), Some("alice-mac"));
 }
+
+#[test]
+fn the_own_copy_of_a_session_wins_over_a_backup() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_session(home.path(), FOLDER, UUID_A, "ownword");
+    write_backup_session(home.home(), "alice-mac", FOLDER, UUID_A, "backupword");
+
+    let events = collect(home.home(), cache.path());
+
+    assert_framed(&events);
+    assert_eq!(total(&events), Some(1));
+    assert_eq!(sessions(&events).len(), 1);
+    assert_eq!(label_of(&events, "ownword"), None);
+    assert!(!has_word(&events, "backupword"));
+}
+
+#[test]
+fn the_first_backup_by_label_wins() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_backup_session(home.home(), "bob-pc", "-Users-bob", UUID_A, "secondword");
+    write_backup_session(
+        home.home(),
+        "alice-mac",
+        "-Users-alice",
+        UUID_A,
+        "firstword",
+    );
+    write_backup_session(home.home(), "bob-pc", "-Users-bob", UUID_B, "bravo");
+
+    let events = collect(home.home(), cache.path());
+
+    assert_framed(&events);
+    assert_eq!(total(&events), Some(2));
+    assert_eq!(sessions(&events).len(), 2);
+    assert_eq!(label_of(&events, "firstword"), Some("alice-mac"));
+    assert!(!has_word(&events, "secondword"));
+    assert_eq!(label_of(&events, "bravo"), Some("bob-pc"));
+}
