@@ -49,11 +49,12 @@
 //! from the last conversational turn in the transcript (or the live process's
 //! own status when one is attached) — and prints that one scriptable token.
 //! `--status <id>` gets the same cross-user discovery as a resume: it honors
-//! `--user <name>`, and with no flag falls back self-first to the sibling homes,
-//! so a session under another account is reported without any flag. Status only
-//! ever *reads* — a foreign hit is classified in place, never copied or forked,
-//! and no tree is written — and a cross-user miss that stepped over an owner-only
-//! directory prints the same copy-it-first guidance the resume forms do.
+//! `--user <name>`, and with no flag falls back self-first to the sibling homes
+//! and then to the machine backups, so a session under another account or in a
+//! backup is reported without any flag. Status only ever *reads* — a foreign hit
+//! is classified in place, never copied or forked, and no tree is written — and a
+//! cross-user miss that stepped over an owner-only directory prints the same
+//! copy-it-first guidance the resume forms do.
 //! Given no id, `--status` instead lists every session recorded for the current
 //! directory, each with its state and the times its transcript was started and
 //! last written (read from the transcript's own timestamps, not file mtimes).
@@ -62,15 +63,15 @@
 //!
 //! Each fork that `crap` starts adds one line to a fork log: `forks.jsonl` in
 //! the `crap` directory of the data directory of the current user (see
-//! [`fork_log`]). That is each `--here` fork, each `--expand` fork, and each
-//! cross-user resume. The
-//! binary writes the line immediately before it prints the fork output, so
-//! the line names the source, the fork id, the account that owns the source,
-//! both directories, and the kind of fork. Claude Code records no link between
-//! a fork and its source, so the log is the only record of a fork that `crap`
-//! made. A cross-user fork writes to the log of the current user, never into
-//! the other home. If the log cannot be written, `crap` shows a warning and
-//! continues the fork.
+//! [`fork_log`]). That is each `--here` fork, each `--expand` fork, each
+//! cross-user resume, and each resume from a backup. The binary writes the line
+//! immediately before it prints the fork output, so the line names the source, the
+//! fork id, the account that owns the source (or the label of its backup), both
+//! directories, and the kind of fork. Claude Code records no link between a fork
+//! and its source, so the log is the only record of a fork that `crap` made. A
+//! cross-user fork writes to the log of the current user, never into the other
+//! home. If the log cannot be written, `crap` shows a warning and continues the
+//! fork.
 //!
 //! With `--forks <id>`, it resumes nothing: it reads the log and lists each
 //! fork of the session, with `saved` or `not saved` (the lookup of
@@ -180,9 +181,9 @@ mod exit_codes {
     pub const NO_HOME_DIR: i32 = 6;
     /// The session is already running in another process.
     pub const SESSION_ALREADY_RUNNING: i32 = 7;
-    /// `--here`, `--expand`, or a cross-user resume: the project folder or the
-    /// import (a symlink, a copy, or an expanded import) could not be made, or
-    /// `--expand` could not read the transcript.
+    /// `--here`, `--expand`, a cross-user resume, or a resume from a backup: the
+    /// project folder or the import (a symlink, a copy, or an expanded import)
+    /// could not be made, or `--expand` could not read the transcript.
     pub const HERE_LINK_ERROR: i32 = 8;
     /// `--here`: the current working directory could not be determined.
     pub const HERE_PWD_UNAVAILABLE: i32 = 9;
@@ -2803,13 +2804,13 @@ fn fork_time_now() -> String {
 /// stdout and exit.
 ///
 /// The session is located across `roots` — the current user's own tree (self
-/// first, then sibling homes on a miss), or a single sibling's tree when `--user`
-/// was given — exactly like the resume forms, so a foreign session's state is
-/// reported without ever copying, forking, or writing anywhere. Prints the bare
-/// state token by default, or the full report as JSON when `json` is set. A miss
-/// goes through the shared not-found path, so an id that turned up in nothing
-/// readable while owner-only directories were skipped gets the same actionable
-/// guidance the resume forms print.
+/// first, then sibling homes and backups on a miss), or a single sibling's tree
+/// when `--user` was given — exactly like the resume forms, so a foreign
+/// session's state is reported without ever copying, forking, or writing
+/// anywhere. Prints the bare state token by default, or the full report as JSON
+/// when `json` is set. A miss goes through the shared not-found path, so an id
+/// that turned up in nothing readable while owner-only directories were skipped
+/// gets the same actionable guidance the resume forms print.
 fn run_status(roots: &[UserProjects], session_id: &str, json: bool) -> ! {
     let sessions_dir = claude_sessions_dir().unwrap_or_default();
     match resolve_status_report(roots, &sessions_dir, session_id, pid_is_alive) {

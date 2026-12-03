@@ -26,9 +26,9 @@
   prints the commands to copy the transcript over — `crap` never runs `sudo` itself.
   `--status <id>`
   reports where a session left off (`waiting-for-user`, `busy`, `awaiting-assistant`, …) without
-  resuming — and finds a session under another account the same way a resume does, honoring
-  `--user <name>` or falling back self-first, but only ever *reading* it (no copy, no fork); a
-  cross-user miss that stepped over an owner-only directory prints the same copy-it-first
+  resuming — and finds a session under another account or in a backup the same way a resume does,
+  honoring `--user <name>` or falling back self-first, but only ever *reading* it (no copy, no
+  fork); a cross-user miss that stepped over an owner-only directory prints the same copy-it-first
   guidance. `--status` with no id lists every session for the current directory (as a table, or
   JSON with `--json`) showing each one's state and start/last times; that per-directory listing is
   inherently your own, so it stays current-user-only. Run `crap --shell-setup` once to install the
@@ -131,7 +131,7 @@ Each other line stays byte-identical. The shell function resumes the import with
 
 - The original transcript is only read. Thus `--expand` works also when the original session is live, and it ignores `--force`.
 - `crap --expand <id>` forks too, at the original directory. A plain resume writes to the original transcript, and `--expand` never changes the original.
-- `--expand` works with `--user <name>`, with the automatic cross-user fallback, and with the second argument of `--here`. For a cross-user source, the expanded import replaces the plain copy, and `crap` writes nothing in the other home.
+- `--expand` works with `--user <name>`, with the automatic fallback to the other accounts and the backups, and with the second argument of `--here`. For a session of another account or of a backup, the expanded import replaces the plain copy, and `crap` writes nothing in the other home or in the backup.
 - If the session has no compaction, `crap` says so on stderr and does the same as the command without `--expand`.
 
 The expanded history can be larger than the context window. `crap` prints its size on stderr:
@@ -554,7 +554,7 @@ The function sends `--status`, `--forks`, `--help`, `-h`, `--version`, `-V`, and
 - `5`: Shell setup failed
 - `6`: Could not determine your home directory
 - `7`: The session is already running in another process (use `--force` to override)
-- `8`: `--here`, `--expand`, or a cross-user resume (whether `--user` asked for one or the automatic fallback found it): could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source / read the transcript and write the expanded import for `--expand`)
+- `8`: `--here`, `--expand`, a cross-user resume (whether `--user` asked for one or the automatic fallback found it), or a resume from a backup: could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source or a backup / read the transcript and write the expanded import for `--expand`)
 - `9`: `--here`: could not determine the current working directory
 - `10`: `--here`: the requested new session id already names an existing session (choose a fresh id so the fork can't overwrite it)
 - `11`: The session's original directory exists but can't be entered from this account (a sealed parent, or a missing search bit) — use `crap --here <id>` to fork it in the current directory instead
