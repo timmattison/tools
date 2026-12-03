@@ -233,51 +233,63 @@ fn no_family_in_env() -> bool {
     }
 }
 
-/// The environment variable that sets the time limit of the pull request queries.
-const PR_TIMEOUT_ENV: &str = "CWT_PR_TIMEOUT";
+/// A time limit in seconds that an environment variable can change.
+struct TimeLimit {
+    /// The environment variable.
+    variable: &'static str,
+    /// The limit when the variable is not set, is empty, or holds a bad value.
+    default: Duration,
+}
 
-/// The time limit of the pull request queries when the variable is not set.
+/// The time limit of the pull request queries.
 ///
 /// The queries of one wave run in parallel, so the limit bounds the whole wave
 /// and not each repository.
-const DEFAULT_PR_TIMEOUT: Duration = Duration::from_secs(3);
+const PR_TIME_LIMIT: TimeLimit = TimeLimit {
+    variable: "CWT_PR_TIMEOUT",
+    default: Duration::from_secs(3),
+};
+
+impl TimeLimit {
+    /// Reads the time limit from the environment.
+    ///
+    /// Returns the limit and, when the variable holds a bad value, one warning
+    /// line without the `Warning: ` prefix. An unset or empty variable is not a
+    /// choice, so it gives the default and no warning.
+    fn read(&self) -> (Duration, Option<String>) {
+        self.read_from(std::env::var(self.variable).ok().as_deref())
+    }
+
+    /// The rules of [`TimeLimit::read`], with the value as a parameter so a
+    /// test does not touch the environment of the process.
+    fn read_from(&self, value: Option<&str>) -> (Duration, Option<String>) {
+        let variable = self.variable;
+        let default = self.default;
+        match value {
+            None | Some("") => (default, None),
+            Some(value) => match parse_seconds(value) {
+                Some(limit) => (limit, None),
+                None => (
+                    default,
+                    Some(format!(
+                        "{variable}={value:?} is not a number of seconds greater than 0. The limit stays at {default:?}"
+                    )),
+                ),
+            },
+        }
+    }
+}
 
 /// Reads a time limit in seconds. Decimals are allowed.
 ///
 /// Returns `None` for text that is not a number, for a number that is not
 /// finite or not greater than 0, and for a number too large for a `Duration`.
-fn parse_pr_timeout(value: &str) -> Option<Duration> {
+fn parse_seconds(value: &str) -> Option<Duration> {
     let seconds: f64 = value.trim().parse().ok()?;
     if !seconds.is_finite() || seconds <= 0.0 {
         return None;
     }
     Duration::try_from_secs_f64(seconds).ok()
-}
-
-/// Reads the time limit of the pull request queries from the environment.
-///
-/// Returns the limit and, when the variable holds a bad value, one warning line
-/// without the `Warning: ` prefix. An unset or empty variable is not a choice,
-/// so it gives the default and no warning.
-fn pr_time_limit() -> (Duration, Option<String>) {
-    pr_time_limit_from(std::env::var(PR_TIMEOUT_ENV).ok().as_deref())
-}
-
-/// The rules of [`pr_time_limit`], with the value as a parameter so a test does
-/// not touch the environment of the process.
-fn pr_time_limit_from(value: Option<&str>) -> (Duration, Option<String>) {
-    match value {
-        None | Some("") => (DEFAULT_PR_TIMEOUT, None),
-        Some(value) => match parse_pr_timeout(value) {
-            Some(limit) => (limit, None),
-            None => (
-                DEFAULT_PR_TIMEOUT,
-                Some(format!(
-                    "{PR_TIMEOUT_ENV}={value:?} is not a number of seconds greater than 0. The limit stays at {DEFAULT_PR_TIMEOUT:?}"
-                )),
-            ),
-        },
-    }
 }
 
 /// The shell code to add to shell config files.
@@ -433,7 +445,7 @@ fn main() {
     } else {
         // No args: display list. This is the only branch that asks GitHub, so
         // every way of navigating stays offline and never starts `gh`.
-        let (limit, limit_warning) = pr_time_limit();
+        let (limit, limit_warning) = PR_TIME_LIMIT.read();
         if let Some(warning) = limit_warning {
             error!(cli.quiet, "Warning: {}", warning);
         }
@@ -518,40 +530,43 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_pr_timeout_accepts_whole_and_decimal_seconds() {
-        assert_eq!(parse_pr_timeout("3"), Some(Duration::from_secs(3)));
-        assert_eq!(parse_pr_timeout("10"), Some(Duration::from_secs(10)));
-        assert_eq!(parse_pr_timeout("0.5"), Some(Duration::from_millis(500)));
-        assert_eq!(parse_pr_timeout(" 2 \n"), Some(Duration::from_secs(2)));
+    fn test_parse_seconds_accepts_whole_and_decimal_seconds() {
+        assert_eq!(parse_seconds("3"), Some(Duration::from_secs(3)));
+        assert_eq!(parse_seconds("10"), Some(Duration::from_secs(10)));
+        assert_eq!(parse_seconds("0.5"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_seconds(" 2 \n"), Some(Duration::from_secs(2)));
     }
 
     #[test]
-    fn test_parse_pr_timeout_refuses_what_is_not_a_positive_finite_number() {
+    fn test_parse_seconds_refuses_what_is_not_a_positive_finite_number() {
         for value in ["0", "-1", "abc", "", "inf", "NaN", "1e30"] {
-            assert_eq!(parse_pr_timeout(value), None, "{value:?} must be refused");
+            assert_eq!(parse_seconds(value), None, "{value:?} must be refused");
         }
     }
 
     #[test]
     fn test_pr_time_limit_uses_the_default_for_an_unset_or_empty_variable() {
-        assert_eq!(pr_time_limit_from(None), (DEFAULT_PR_TIMEOUT, None));
-        assert_eq!(pr_time_limit_from(Some("")), (DEFAULT_PR_TIMEOUT, None));
+        assert_eq!(PR_TIME_LIMIT.read_from(None), (PR_TIME_LIMIT.default, None));
+        assert_eq!(
+            PR_TIME_LIMIT.read_from(Some("")),
+            (PR_TIME_LIMIT.default, None)
+        );
     }
 
     #[test]
     fn test_pr_time_limit_uses_a_valid_value_without_a_warning() {
         assert_eq!(
-            pr_time_limit_from(Some("0.5")),
+            PR_TIME_LIMIT.read_from(Some("0.5")),
             (Duration::from_millis(500), None)
         );
     }
 
     #[test]
     fn test_pr_time_limit_warns_in_one_line_for_a_bad_value() {
-        let (limit, warning) = pr_time_limit_from(Some("abc"));
-        assert_eq!(limit, DEFAULT_PR_TIMEOUT);
+        let (limit, warning) = PR_TIME_LIMIT.read_from(Some("abc"));
+        assert_eq!(limit, PR_TIME_LIMIT.default);
         let warning = warning.expect("a bad value must give a warning");
-        assert!(warning.contains(PR_TIMEOUT_ENV) && warning.contains("\"abc\""));
+        assert!(warning.contains(PR_TIME_LIMIT.variable) && warning.contains("\"abc\""));
         assert_eq!(warning.lines().count(), 1);
     }
 
