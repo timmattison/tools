@@ -96,6 +96,13 @@ impl FileCounts {
 /// different error. No `--untracked-files` option is given, so a repository
 /// that sets `status.showUntrackedFiles` keeps its choice.
 ///
+/// `GIT_CEILING_DIRECTORIES` names the parent of `worktree`. A worktree that
+/// lost its `.git` file, and that sits inside another repository, would
+/// otherwise make git search upward and report the state of that other
+/// repository. With the ceiling, git stops at the parent and fails. The
+/// variable does not stop git from reading the worktree itself, a yadm git
+/// directory, or the git directory of a submodule.
+///
 /// # Errors
 ///
 /// Returns one line that says why the state could not be read. It has no
@@ -107,6 +114,9 @@ pub fn read(worktree: &Path, limit: Duration) -> Result<FileCounts, String> {
         .arg("-C")
         .arg(worktree)
         .args(["status", "--porcelain=v2"]);
+    if let Some(parent) = worktree.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
     match child::answer("git", &mut command, limit) {
         Ok(text) => Ok(FileCounts::parse(&text)),
         Err(NoAnswer::NotInstalled) => Err(unreadable(worktree, "git is not installed")),
