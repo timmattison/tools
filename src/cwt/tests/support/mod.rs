@@ -30,9 +30,14 @@ use tempfile::TempDir;
 /// (aliases, `init.defaultBranch`, hooks) cannot change what these tests
 /// observe. The identity is stated for the same reason: a fixture commit must
 /// behave the same under a commit as it does under a bare `cargo test`.
+///
+/// `XDG_CONFIG_HOME` points at `/dev/null` too, because git reads the global
+/// ignore file from `git/ignore` below it when no config names another one. An
+/// ignored file has no `?N` mark, so that file can change the counts.
 pub fn pin_git_config(cmd: &mut Command) -> &mut Command {
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("XDG_CONFIG_HOME", "/dev/null")
         .env("GIT_AUTHOR_NAME", "cwt test")
         .env("GIT_AUTHOR_EMAIL", "cwt@example.com")
         .env("GIT_COMMITTER_NAME", "cwt test")
@@ -68,7 +73,10 @@ pub fn cwt(dir: &Path, args: &[&str]) -> Output {
 /// Run the real `cwt` binary in `dir` with extra environment variables.
 pub fn cwt_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = childenv::fixture_command(env!("CARGO_BIN_EXE_cwt"));
-    cmd.args(args).current_dir(dir).env("NO_COLOR", "1");
+    cmd.args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env("CWT_STATUS_TIMEOUT", "120");
     for (key, value) in env {
         cmd.env(key, value);
     }
@@ -171,6 +179,27 @@ pub fn headings(listing: &[Listed]) -> Vec<String> {
         }
     }
     seen
+}
+
+/// The lines of a listing, as visible glyphs.
+pub fn lines_of(output: &Output) -> Vec<String> {
+    stdout(output).lines().map(str::to_string).collect()
+}
+
+/// The one line of the listing that names `path`.
+pub fn row_of(output: &Output, path: &Path) -> String {
+    let shown = path.display().to_string();
+    let rows: Vec<String> = lines_of(output)
+        .into_iter()
+        .filter(|line| line.contains(&format!("{shown} [")))
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected one row for {shown}, listing was:\n{}",
+        stdout(output)
+    );
+    rows.into_iter().next().expect("one row")
 }
 
 /// A family of repositories: one parent repository with child repositories
@@ -367,4 +396,22 @@ impl Nest {
     pub fn path_of(&self, relative: &str) -> String {
         self.at(relative).display().to_string()
     }
+}
+
+/// The path of the program `git` that this test process would find.
+pub fn real_git() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is not set");
+    std::env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("no git on PATH")
+}
+
+/// The `PATH` of this test process with `first` put before its entries.
+pub fn path_with_first(first: &[&Path]) -> std::ffi::OsString {
+    let mut entries: Vec<PathBuf> = first.iter().map(|entry| entry.to_path_buf()).collect();
+    entries.extend(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH is not set"),
+    ));
+    std::env::join_paths(entries).expect("failed to join PATH")
 }
