@@ -2757,16 +2757,17 @@ fn run_forks(
     let chain = fork_log::source_chain(&records, session_id);
     let transcript = find_session_across(roots, session_id);
 
-    if let (true, true, FoundSession::NotFound { skipped }) =
-        (forks.is_empty(), chain.links.is_empty(), &transcript)
-    {
-        eprintln!(
-            "{} no Claude session and no fork log line has id '{session_id}'",
-            "Error:".red().bold()
-        );
-        eprint!("{}", format_searched_roots(roots));
-        eprint!("{}", format_unreadable_backups(skipped));
-        exit(exit_codes::SESSION_NOT_FOUND);
+    let log_knows_id = !forks.is_empty() || !chain.links.is_empty();
+    if !log_knows_id {
+        if let FoundSession::NotFound { skipped } = &transcript {
+            eprintln!(
+                "{} no Claude session and no fork log line has id '{session_id}'",
+                "Error:".red().bold()
+            );
+            eprint!("{}", format_searched_roots(roots));
+            eprint!("{}", format_unreadable_backups(skipped));
+            exit(exit_codes::SESSION_NOT_FOUND);
+        }
     }
     print!(
         "{}",
