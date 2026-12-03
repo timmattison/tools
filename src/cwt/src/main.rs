@@ -235,11 +235,19 @@ fn print_listing(family: &Family, quiet: bool) {
     if let Some(warning) = status_warning {
         error!(quiet, "Warning: {}", warning);
     }
-    let pulls = family.open_pull_requests(pull_limit);
+    // The two kinds of work wait on child programs, so they run at the same
+    // time. The listing then costs the slower one and not the sum.
+    let (pulls, files) = std::thread::scope(|scope| {
+        let files = scope.spawn(|| family.file_states(status_limit));
+        let pulls = family.open_pull_requests(pull_limit);
+        let files = files
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (pulls, files)
+    });
     for warning in pulls.warnings() {
         error!(quiet, "Warning: {}", warning);
     }
-    let files = family.file_states(status_limit);
     print!("{}", family.render(&pulls, &files));
 }
 
