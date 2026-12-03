@@ -755,3 +755,178 @@ fn the_first_backup_by_label_wins() {
     assert!(!has_word(&events, "secondword"));
     assert_eq!(label_of(&events, "bravo"), Some("bob-pc"));
 }
+
+/// The directories in `<cache>/backups`, sorted. Empty when there is none.
+fn backup_cache_dirs(cache: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(cache.join("backups")) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// The cache directory in `<cache>/backups` whose cache file holds `text`.
+fn backup_cache_dir_with(cache: &Path, text: &str) -> Option<PathBuf> {
+    backup_cache_dirs(cache).into_iter().find(|dir| {
+        json_files(dir)
+            .iter()
+            .any(|file| fs::read_to_string(file).unwrap().contains(text))
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn the_same_folder_name_in_three_stores_keeps_three_cache_entries() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    let own = write_session(home.path(), FOLDER, UUID_A, "alpha");
+    let first = write_backup_session(home.home(), "alice-mac", FOLDER, UUID_B, "bravo");
+    let second = write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
+    if mode_zero_stays_readable(&own) {
+        eprintln!("note: running as root, a mode 000 file stays readable, test skipped");
+        return;
+    }
+    let one = collect(home.home(), cache.path());
+    assert_eq!(sessions(&one).len(), 3);
+
+    let paths = [&own, &first, &second];
+    for path in paths {
+        set_mode(path, 0o000);
+    }
+    let two = collect(home.home(), cache.path());
+    for path in paths {
+        set_mode(path, 0o600);
+    }
+
+    assert_framed(&two);
+    assert!(unreadable(&two).is_empty(), "{:?}", unreadable(&two));
+    assert_eq!(sessions(&two).len(), 3);
+    assert_eq!(label_of(&two, "alpha"), None);
+    assert_eq!(label_of(&two, "bravo"), Some("alice-mac"));
+    assert_eq!(label_of(&two, "charlie"), Some("bob-pc"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cache_of_a_backup_has_private_modes() {
+    let home = Home::new();
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("cache");
+    write_backup_session(home.home(), "alice-mac", FOLDER, UUID_B, "bravo");
+    write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
+
+    collect(home.home(), &cache);
+
+    assert_eq!(mode_of(&cache.join("backups")), 0o700);
+    let dirs = backup_cache_dirs(&cache);
+    assert_eq!(dirs.len(), 2);
+    for dir in dirs {
+        assert_eq!(mode_of(&dir), 0o700);
+        let files = json_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert_eq!(mode_of(&files[0]), 0o600);
+    }
+}
+
+#[test]
+fn no_backups_make_no_backups_cache_directory() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_session(home.path(), FOLDER, UUID_A, "alpha");
+
+    collect(home.home(), cache.path());
+
+    assert!(!cache.path().join("backups").exists());
+    assert_eq!(json_files(cache.path()).len(), 1);
+}
+
+#[test]
+fn the_cache_of_a_backup_that_is_gone_is_removed() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_backup_session(home.home(), "alice-mac", FOLDER, UUID_B, "bravo");
+    write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
+    collect(home.home(), cache.path());
+    assert_eq!(backup_cache_dirs(cache.path()).len(), 2);
+
+    fs::remove_dir_all(
+        home.home()
+            .join("claude-backups")
+            .join("alice-mac-dot-claude"),
+    )
+    .unwrap();
+    let events = collect(home.home(), cache.path());
+
+    assert_eq!(sessions(&events).len(), 1);
+    let left = backup_cache_dirs(cache.path());
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        backup_cache_dir_with(cache.path(), UUID_C),
+        Some(left[0].clone())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_caches_of_the_backups_stay_when_the_backups_cannot_be_listed() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    let first = write_backup_session(home.home(), "alice-mac", FOLDER, UUID_B, "bravo");
+    let second = write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
+    if mode_zero_stays_readable(&first) {
+        eprintln!("note: running as root, a mode 000 file stays readable, test skipped");
+        return;
+    }
+    collect(home.home(), cache.path());
+    let before = backup_cache_dirs(cache.path());
+    assert_eq!(before.len(), 2);
+
+    // A symlink with no target cannot be listed, and it is not a missing directory.
+    let backups = home.home().join("claude-backups");
+    let away = home.home().join("claude-backups-away");
+    fs::rename(&backups, &away).unwrap();
+    std::os::unix::fs::symlink(home.home().join("no-such-target"), &backups).unwrap();
+    collect(home.home(), cache.path());
+    assert_eq!(backup_cache_dirs(cache.path()), before);
+
+    fs::remove_file(&backups).unwrap();
+    fs::rename(&away, &backups).unwrap();
+    for path in [&first, &second] {
+        set_mode(path, 0o000);
+    }
+    let again = collect(home.home(), cache.path());
+    for path in [&first, &second] {
+        set_mode(path, 0o600);
+    }
+
+    assert!(unreadable(&again).is_empty(), "{:?}", unreadable(&again));
+    assert_eq!(label_of(&again, "bravo"), Some("alice-mac"));
+    assert_eq!(label_of(&again, "charlie"), Some("bob-pc"));
+}
+
+#[test]
+fn other_entries_of_the_backups_cache_directory_stay() {
+    let home = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    write_backup_session(home.home(), "alice-mac", FOLDER, UUID_B, "bravo");
+    collect(home.home(), cache.path());
+    let dir = cache.path().join("backups");
+    let note = dir.join("notes.txt");
+    let other = dir.join("Other-Directory");
+    let hex_file = dir.join("0123456789abcdef0123456789abcdef");
+    fs::write(&note, "x").unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("inner.txt"), "y").unwrap();
+    fs::write(&hex_file, "z").unwrap();
+
+    collect(home.home(), cache.path());
+
+    assert!(note.is_file());
+    assert!(other.join("inner.txt").is_file());
+    assert!(hex_file.is_file());
+    assert_eq!(backup_cache_dirs(cache.path()).len(), 3);
+}
