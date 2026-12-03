@@ -97,13 +97,11 @@ impl Daemon {
             Message::Stop { name } => match RequestName::try_from(name) {
                 Ok(name) => {
                     let removed = self.registry.stop(peer, &name);
-                    match self.resize() {
-                        Ok(()) => Reply::Stop {
-                            name: name.to_string(),
-                            removed,
-                            load: self.running(),
-                        },
-                        Err(message) => Reply::Error { message },
+                    self.load.shrink_to(self.registry.max());
+                    Reply::Stop {
+                        name: name.to_string(),
+                        removed,
+                        load: self.running(),
                     }
                 }
                 Err(error) => Reply::Error {
@@ -112,10 +110,8 @@ impl Daemon {
             },
             Message::StopAll => {
                 let removed = self.registry.stop_all();
-                match self.resize() {
-                    Ok(()) => Reply::StopAll { removed },
-                    Err(message) => Reply::Error { message },
-                }
+                self.load.shrink_to(self.registry.max());
+                Reply::StopAll { removed }
             }
             Message::List => Reply::List(self.list(clock)),
         }
@@ -129,6 +125,7 @@ impl Daemon {
         clock: Clock,
         probe: &mut Probe<'_>,
     ) -> Reply {
+        let before = self.registry.clone();
         match self
             .registry
             .set(peer, request.clone(), clock, self.cap, probe)
@@ -139,7 +136,12 @@ impl Daemon {
                     cores: outcome.cores.get(),
                     load: self.running(),
                 },
-                Err(message) => Reply::Error { message },
+                Err(message) => {
+                    // The reply is an error, so the call must change nothing.
+                    self.registry = before;
+                    self.load.shrink_to(self.registry.max());
+                    Reply::Error { message }
+                }
             },
             Err(error) => Reply::Error {
                 message: error.to_string(),
@@ -174,8 +176,8 @@ impl Daemon {
     }
 
     /// Changes the busy threads to the max of the registry. On an error it
-    /// gives the text of the error. The registry keeps its requests, so the
-    /// next tick tries again.
+    /// gives the text of the error. A set rolls back its request on an error.
+    /// A tick tries again.
     fn resize(&mut self) -> Result<(), String> {
         self.load
             .resize(self.registry.max())
