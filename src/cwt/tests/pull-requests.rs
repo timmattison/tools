@@ -660,7 +660,7 @@ fn a_bad_time_limit_gives_one_warning_and_the_list_still_prints() {
     // The repository has no `origin`, so `gh` never runs. A bad value puts the
     // 3 s default back, and a stub that had to answer inside it on a loaded
     // machine would add a second warning that this test does not ask about.
-    // The unit tests of `pr_time_limit_from` show that the default comes back.
+    // The unit tests of `TimeLimit::read_from` show that the default comes back.
     let (_tmp, root) = scratch();
     let repo = root.join("one");
     make_repo(&repo, "main");
