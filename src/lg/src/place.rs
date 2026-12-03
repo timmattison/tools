@@ -707,6 +707,26 @@ mod tests {
         assert_eq!(mode_of(&target), 0o600);
     }
 
+    /// A hard link passes `O_NOFOLLOW`. On macOS, a user can make a hard
+    /// link to a file of a different user, thus the linked file must keep its
+    /// mode and get no lock.
+    #[test]
+    fn a_hard_link_at_the_lock_path_is_refused_and_its_target_keeps_its_mode() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let target = scratch.path().join("target");
+        fs::write(&target, b"x").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let lock = scratch.dir().lock_path();
+        fs::hard_link(&target, &lock).unwrap();
+        let result = claim(&lock);
+        assert!(
+            matches!(&result, Err(ClaimError::Io(error)) if error.to_string().contains("2 links")),
+            "{result:?}"
+        );
+        assert_eq!(mode_of(&target), 0o600);
+    }
+
     #[test]
     fn a_dangling_symbolic_link_at_the_lock_path_makes_no_file() {
         let scratch = Scratch::new();
