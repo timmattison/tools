@@ -77,12 +77,13 @@ pub enum IndexEvent {
     Total(usize),
     /// One indexed session. The session of a backup holds the label of the backup.
     Session(Box<Session>),
-    /// A transcript that chf can not open or read, or a folder or the store that
-    /// it can not list. A store or a folder that chf can not list keeps its cache.
+    /// A transcript that chf can not open or read, or a folder, a store, or the
+    /// backups directory that it can not list. A store or a folder that chf can not list keeps its cache.
     /// A store that chf can list but not search counts as not listed. A
     /// transcript that chf can not stat keeps its cache entry.
     Unreadable {
-        /// The path of the transcript, of the folder, or of the store.
+        /// The path of the transcript, of the folder, of the store, or of the
+        /// backups directory.
         path: PathBuf,
         /// The text of the io error.
         reason: String,
@@ -193,6 +194,11 @@ struct StoreDir {
 /// does not claim its id, and it is not dropped. `Total` does not count a
 /// dropped copy.
 ///
+/// If `claude_transcript::backups` fails, the run sends one `Unreadable` for
+/// `~/claude-backups` and goes on with the own store. A backup whose `projects`
+/// directory chf can not list sends one `Unreadable` for that directory, and the
+/// other stores go on.
+///
 /// The own cache files stay in `cache`. The cache of a backup is the directory
 /// `<cache>/backups/<hash of the label>`, thus two stores with the same project
 /// folder name keep two cache files. When `claude_transcript::backups` lists the
@@ -211,24 +217,30 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
         projects: claude_transcript::projects_dir(home),
         cache: own_cache,
     }];
-    if let Ok(backups) = claude_transcript::backups(home) {
-        let backups_cache = cache.join(BACKUPS_CACHE_DIR);
-        let live: HashSet<String> = backups
-            .iter()
-            .map(|backup| folder_hex(OsStr::new(&backup.label)))
-            .collect();
-        remove_stale_backup_caches(&backups_cache, &live);
-        let ready = !backups.is_empty() && prepare_cache_dir(&backups_cache);
-        stores.extend(backups.into_iter().map(|backup| {
-            let cache = ready
-                .then(|| backups_cache.join(folder_hex(OsStr::new(&backup.label))))
-                .filter(|dir| prepare_cache_dir(dir));
-            StoreDir {
-                label: Some(backup.label),
-                projects: backup.projects,
-                cache,
-            }
-        }));
+    let mut unreadable = Vec::new();
+    match claude_transcript::backups(home) {
+        Err(error) => {
+            unreadable.push((claude_transcript::backups_dir(home), error.to_string()));
+        }
+        Ok(backups) => {
+            let backups_cache = cache.join(BACKUPS_CACHE_DIR);
+            let live: HashSet<String> = backups
+                .iter()
+                .map(|backup| folder_hex(OsStr::new(&backup.label)))
+                .collect();
+            remove_stale_backup_caches(&backups_cache, &live);
+            let ready = !backups.is_empty() && prepare_cache_dir(&backups_cache);
+            stores.extend(backups.into_iter().map(|backup| {
+                let cache = ready
+                    .then(|| backups_cache.join(folder_hex(OsStr::new(&backup.label))))
+                    .filter(|dir| prepare_cache_dir(dir));
+                StoreDir {
+                    label: Some(backup.label),
+                    projects: backup.projects,
+                    cache,
+                }
+            }));
+        }
     }
 
     // A backup can be on a slow disk, thus the stores are listed together.
@@ -236,7 +248,6 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
         .par_iter()
         .map(|store| discover(&store.projects))
         .collect();
-    let mut unreadable = Vec::new();
     let mut folders: Vec<(usize, Folder)> = Vec::new();
     for (index, mut store) in discovered.into_iter().enumerate() {
         if let Some(cache) = stores[index].cache.as_deref().filter(|_| store.complete) {
