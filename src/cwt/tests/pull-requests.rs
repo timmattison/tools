@@ -535,6 +535,74 @@ fn the_lookups_of_a_family_run_at_the_same_time() {
     assert_eq!(stderr(&output), "");
 }
 
+/// The text of a `git` that stands in front of the real one. `@DIR@` is the
+/// directory of the `gh` stub, `@REAL@` is the real `git`, and `@KEY@` is the
+/// file name key of the repository whose `gh` lookup the status reads wait for.
+///
+/// A `git status` makes a marker of its own and then waits, with a bound, until
+/// two such markers exist and the lookup of `@KEY@` has started. Two reads that
+/// run one after the other never meet, and the wait ends with an error. It also
+/// makes `git-status.started`, which the stub `gh` can wait for. Each other
+/// command runs the real `git` at once.
+const GIT_WRAPPER: &str = r#"#!/bin/sh
+dir='@DIR@'
+case " $* " in
+  *" status "*)
+    : > "$dir/git-status.$$"
+    : > "$dir/git-status.started"
+    i=0
+    while [ "$i" -lt 600 ]; do
+      count=$(ls "$dir" | grep -c '^git-status\.[0-9][0-9]*$')
+      if [ "$count" -ge 2 ] && [ -f "$dir/@KEY@.started" ]; then break; fi
+      sleep 0.1
+      i=$((i + 1))
+    done
+    count=$(ls "$dir" | grep -c '^git-status\.[0-9][0-9]*$')
+    if [ "$count" -lt 2 ] || [ ! -f "$dir/@KEY@.started" ]; then
+      echo "the status reads did not meet the lookup" >&2
+      exit 1
+    fi
+    ;;
+esac
+exec '@REAL@' "$@"
+"#;
+
+#[test]
+fn the_status_reads_and_the_lookups_run_at_the_same_time() {
+    let (_tmp, root) = scratch();
+    let repo = one_repo_with(&root, &["feature"]);
+    let worktree = root.join("one-worktrees/w0");
+    for dir in [&repo, &worktree] {
+        std::fs::write(dir.join("untracked.txt"), "x\n").expect("failed to write a file");
+    }
+
+    // Both status reads wait for each other and for the lookup of `one`, and
+    // the lookup waits for a status read. Only a run that does the two kinds of
+    // work, and the reads of the worktrees, at the same time lets all of them
+    // end. A run that reads one after the other makes a wait give up.
+    let stub = GhStub::new();
+    stub.answer(ONE, &[Pull::own("main", 1), Pull::own("feature", 2)]);
+    stub.put(ONE, "wait-for", "git-status");
+    let wrapper = TempDir::new().expect("failed to create the wrapper directory");
+    let script = GIT_WRAPPER
+        .replace("@DIR@", &stub.path().display().to_string())
+        .replace("@REAL@", &real_git().display().to_string())
+        .replace("@KEY@", &GhStub::key(ONE));
+    gitscratch::testing::executable::write_executable(wrapper.path().join("git"), script)
+        .expect("failed to write the git wrapper");
+    let mut entries = vec![wrapper.path().to_path_buf(), stub.path().to_path_buf()];
+    entries.extend(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH is not set"),
+    ));
+    let path = std::env::join_paths(entries).expect("failed to join PATH");
+
+    let output = run_cwt(&repo, &[], &[], &path);
+
+    assert_eq!(stderr(&output), "");
+    assert!(row_of(&output, &repo).ends_with("[main] #1 ?1"));
+    assert!(row_of(&output, &worktree).ends_with("[feature] #2 ?1"));
+}
+
 #[test]
 fn moving_between_worktrees_never_runs_gh() {
     let (_tmp, root) = scratch();
