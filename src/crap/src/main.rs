@@ -264,19 +264,45 @@ fn find_session_file(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
     None
 }
 
-/// One user's `~/.claude/projects` directory, tagged with who owns it.
+/// Who owns a search root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Owner {
+    /// The invoking user's own tree. Carries the account name.
+    Me(String),
+    /// Another account of this machine. Carries the account name.
+    Account(String),
+}
+
+impl Owner {
+    /// Whether this is the invoking user's own tree.
+    fn is_self(&self) -> bool {
+        matches!(self, Owner::Me(_))
+    }
+
+    /// The account name. The fork log records it as `source_user`.
+    fn name(&self) -> &str {
+        match self {
+            Owner::Me(name) | Owner::Account(name) => name,
+        }
+    }
+
+    /// The account name, for a message that names an account.
+    fn account(&self) -> Option<&str> {
+        Some(self.name())
+    }
+}
+
+/// One `~/.claude/projects` directory, tagged with who owns it.
 ///
-/// Cross-user discovery searches an ordered list of these roots; the `is_self`
-/// flag lets the resume logic pick "resume in place" (the current user's own
-/// session) versus "copy into my tree and fork" (another user's session).
+/// Cross-user discovery searches an ordered list of these roots. The owner lets
+/// the resume logic pick "resume in place" (the current user's own session)
+/// versus "copy into my tree and fork" (any other owner).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UserProjects {
-    /// The account name (the home directory's file name).
-    user: String,
-    /// That user's `.../.claude/projects` directory.
+    /// Who owns the tree.
+    owner: Owner,
+    /// The `.../.claude/projects` directory.
     projects_dir: PathBuf,
-    /// Whether this is the invoking user's own tree.
-    is_self: bool,
 }
 
 /// The current user's own `~/.claude/projects` root (`is_self = true`).
@@ -291,9 +317,8 @@ fn self_projects(home: &Path) -> UserProjects {
         .unwrap_or_default()
         .to_string();
     UserProjects {
-        user,
+        owner: Owner::Me(user),
         projects_dir: projects_dir(home),
-        is_self: true,
     }
 }
 
@@ -315,10 +340,14 @@ fn user_projects(users_parent: &Path, name: &str, self_name: &str) -> UserProjec
     let dir = projects_dir(&users_parent.join(name));
     let is_self = name == self_name
         || tree_key(&dir) == tree_key(&projects_dir(&users_parent.join(self_name)));
+    let name = name.to_string();
     UserProjects {
-        user: name.to_string(),
+        owner: if is_self {
+            Owner::Me(name)
+        } else {
+            Owner::Account(name)
+        },
         projects_dir: dir,
-        is_self,
     }
 }
 
@@ -423,16 +452,15 @@ fn enumerate_user_projects(users_parent: &Path, self_name: &str) -> Vec<UserProj
                 // Foreign by construction, with no alias compare per entry:
                 // a sibling that names the tree of self is dropped below.
                 others.push(UserProjects {
-                    user: name.to_string(),
+                    owner: Owner::Account(name.to_string()),
                     projects_dir: dir,
-                    is_self: false,
                 });
             }
         }
     }
     // Sort the siblings by account name so the order is independent of however
     // the filesystem enumerated the parent directory.
-    others.sort_by(|a, b| a.user.cmp(&b.user));
+    others.sort_by(|a, b| a.owner.name().cmp(b.owner.name()));
 
     let mut roots = Vec::with_capacity(others.len() + 1);
     // Self goes in first and unconditionally, claiming the key of its tree, so it
@@ -518,7 +546,7 @@ fn resolve_user_roots(users_parent: &Path, name: &str, self_name: &str) -> UserR
             name: name.to_string(),
             available: enumerate_user_projects(users_parent, self_name)
                 .into_iter()
-                .map(|root| root.user)
+                .map(|root| root.owner.name().to_string())
                 .collect(),
         },
     }
@@ -577,8 +605,8 @@ fn format_invalid_user(name: &str, available: &[String]) -> String {
 /// caller has to re-walk the tree to work out what it was denied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SkippedDir {
-    /// The account whose `~/.claude/projects` tree the directory belongs to.
-    user: String,
+    /// The owner of the `~/.claude/projects` tree the directory belongs to.
+    owner: Owner,
     /// The directory itself, unreadable to the invoking user.
     dir: PathBuf,
 }
@@ -640,7 +668,7 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
             Ok(entries) => entries,
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                 skipped.push(SkippedDir {
-                    user: root.user.clone(),
+                    owner: root.owner.clone(),
                     dir: root.projects_dir.clone(),
                 });
                 continue;
@@ -662,7 +690,7 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                     skipped.push(SkippedDir {
-                        user: root.user.clone(),
+                        owner: root.owner.clone(),
                         dir,
                     });
                 }
@@ -748,19 +776,23 @@ fn format_owner_only_guidance(
     /// rather than as prose.
     const COMMAND_INDENT: &str = "         ";
 
-    let Some(first) = skipped.first() else {
+    // Only an account can get a `sudo -u` command. A backup label is not one.
+    let accounts: Vec<(&str, &SkippedDir)> = skipped
+        .iter()
+        .filter_map(|dir| dir.owner.account().map(|account| (account, dir)))
+        .collect();
+    let Some(&(owner, first)) = accounts.first() else {
         return String::new();
     };
-    let owner = first.user.as_str();
 
     // Count per account, keeping first-seen (scan) order: the roots were searched
     // in a deliberate order (self first, then siblings by name), and reporting in
     // that same order keeps the message stable run to run.
     let mut counts: Vec<(&str, usize)> = Vec::new();
-    for dir in skipped {
-        match counts.iter_mut().find(|(user, _)| *user == dir.user) {
+    for &(account, _) in &accounts {
+        match counts.iter_mut().find(|(user, _)| *user == account) {
             Some((_, count)) => *count += 1,
-            None => counts.push((dir.user.as_str(), 1)),
+            None => counts.push((account, 1)),
         }
     }
 
@@ -799,7 +831,7 @@ fn format_owner_only_guidance(
     // rather than panicking on a message that only exists to be helpful.
     let search_root = roots
         .iter()
-        .find(|root| root.user == owner)
+        .find(|root| root.owner.account() == Some(owner))
         .map_or(first.dir.as_path(), |root| root.projects_dir.as_path());
     // The project folder for the current directory. An unavailable `pwd` encodes
     // to the empty string, which leaves a still-runnable `mkdir -p` the user can
@@ -1249,7 +1281,7 @@ fn resolve_here_import(
     // Same-user hit → symlink (unchanged). Cross-user hit → copy, so nothing is
     // symlinked into another user's home and the import is a self-contained
     // snapshot owned by the current user.
-    let mode = if root.is_self {
+    let mode = if root.owner.is_self() {
         ImportMode::Symlink
     } else {
         ImportMode::Copy
@@ -1259,7 +1291,7 @@ fn resolve_here_import(
     Ok(HereImport {
         link,
         source_transcript: path,
-        source_user: root.user,
+        source_user: root.owner.name().to_string(),
     })
 }
 
@@ -2506,7 +2538,7 @@ fn expand_here_or_continue(
             time: fork_time_now(),
             source_id: session_id.to_string(),
             fork_id: fork_id.as_str().to_string(),
-            source_user: root.user,
+            source_user: root.owner.name().to_string(),
             source_dir: recorded_cwd(&source),
             fork_dir: pwd.to_string_lossy().into_owned(),
             kind: fork_log::ForkKind::Here,
@@ -2970,7 +3002,7 @@ fn run_resume(
                     time: fork_time_now(),
                     source_id: session_id.to_string(),
                     fork_id: fork_id.as_str().to_string(),
-                    source_user: root.user,
+                    source_user: root.owner.name().to_string(),
                     source_dir: Some(dir.to_string_lossy().into_owned()),
                     fork_dir: dir.to_string_lossy().into_owned(),
                     kind: fork_log::ForkKind::ForkAt,
@@ -2985,7 +3017,7 @@ fn run_resume(
         }
     }
 
-    if root.is_self {
+    if root.owner.is_self() {
         // Same-user hit: resume the very session in place, as today.
         abort_if_session_live(session_id, false, force);
         print!("{}", format_output(&dir, session_id));
@@ -3007,7 +3039,7 @@ fn run_resume(
                     time: fork_time_now(),
                     source_id: session_id.to_string(),
                     fork_id: fork_id.as_str().to_string(),
-                    source_user: root.user,
+                    source_user: root.owner.name().to_string(),
                     source_dir: Some(dir.to_string_lossy().into_owned()),
                     fork_dir: dir.to_string_lossy().into_owned(),
                     kind: fork_log::ForkKind::ForkAt,
@@ -4215,21 +4247,21 @@ mod tests {
         let parent = Path::new("/Users");
         // A `--user` naming the current account is a same-user hit.
         let me = user_projects(parent, "timmattison", "timmattison");
-        assert_eq!(me.user, "timmattison");
+        assert_eq!(me.owner.name(), "timmattison");
         assert_eq!(
             me.projects_dir,
             Path::new("/Users/timmattison/.claude/projects")
         );
-        assert!(me.is_self);
+        assert!(me.owner.is_self());
 
         // A different account is a cross-user root.
         let other = user_projects(parent, "scyloswork", "timmattison");
-        assert_eq!(other.user, "scyloswork");
+        assert_eq!(other.owner.name(), "scyloswork");
         assert_eq!(
             other.projects_dir,
             Path::new("/Users/scyloswork/.claude/projects")
         );
-        assert!(!other.is_self);
+        assert!(!other.owner.is_self());
     }
 
     /// Makes the upper-case form of `name` a second name for the home
@@ -4262,9 +4294,9 @@ mod tests {
         let variant = case_variant_of(parent, "me");
 
         let root = user_projects(parent, &variant, "me");
-        assert_eq!(root.user, variant);
+        assert_eq!(root.owner.name(), variant);
         assert!(
-            root.is_self,
+            root.owner.is_self(),
             "--user {variant} names the tree of `me`, so it is a same-user root"
         );
     }
@@ -4281,7 +4313,7 @@ mod tests {
 
         let root = user_projects(parent, "me-alias", "me");
         assert!(
-            root.is_self,
+            root.owner.is_self(),
             "--user me-alias names the tree of `me`, so it is a same-user root"
         );
     }
@@ -4296,7 +4328,7 @@ mod tests {
             fs::create_dir_all(parent.join(user).join(".claude").join("projects")).unwrap();
         }
 
-        assert!(!user_projects(parent, "other", "me").is_self);
+        assert!(!user_projects(parent, "other", "me").owner.is_self());
     }
 
     /// The root of the data volume, which a firmlink joins to each top-level
@@ -4341,7 +4373,7 @@ mod tests {
 
         let root = user_projects(parent, &alias, "me");
         assert!(
-            root.is_self,
+            root.owner.is_self(),
             "--user {alias} names the tree of `me`, so it is a same-user root"
         );
     }
@@ -4350,12 +4382,12 @@ mod tests {
     fn self_projects_marks_the_current_users_tree() {
         let home = Path::new("/Users/timmattison");
         let mine = self_projects(home);
-        assert_eq!(mine.user, "timmattison");
+        assert_eq!(mine.owner.name(), "timmattison");
         assert_eq!(
             mine.projects_dir,
             Path::new("/Users/timmattison/.claude/projects")
         );
-        assert!(mine.is_self);
+        assert!(mine.owner.is_self());
     }
 
     #[test]
@@ -4368,15 +4400,14 @@ mod tests {
         fs::write(&file, "{}\n").unwrap();
 
         let root = UserProjects {
-            user: "me".to_string(),
+            owner: Owner::Me("me".to_string()),
             projects_dir: projects,
-            is_self: true,
         };
         match find_session_across(std::slice::from_ref(&root), SAMPLE_ID) {
             FoundSession::Found { path, root: found } => {
                 assert_eq!(path, file);
-                assert_eq!(found.user, "me");
-                assert!(found.is_self);
+                assert_eq!(found.owner.name(), "me");
+                assert!(found.owner.is_self());
             }
             FoundSession::NotFound { .. } => panic!("expected the id to be found"),
         }
@@ -4388,9 +4419,8 @@ mod tests {
         let projects = dir.path().join("home/.claude/projects");
         fs::create_dir_all(&projects).unwrap();
         let root = UserProjects {
-            user: "me".to_string(),
+            owner: Owner::Me("me".to_string()),
             projects_dir: projects,
-            is_self: true,
         };
         assert!(matches!(
             find_session_across(&[root], SAMPLE_ID),
@@ -4417,21 +4447,19 @@ mod tests {
 
         let roots = vec![
             UserProjects {
-                user: "me".to_string(),
+                owner: Owner::Me("me".to_string()),
                 projects_dir: self_projects,
-                is_self: true,
             },
             UserProjects {
-                user: "other".to_string(),
+                owner: Owner::Account("other".to_string()),
                 projects_dir: other_projects,
-                is_self: false,
             },
         ];
         match find_session_across(&roots, SAMPLE_ID) {
             FoundSession::Found { path, root } => {
                 assert_eq!(path, self_file, "must resolve to the self copy");
-                assert!(root.is_self);
-                assert_eq!(root.user, "me");
+                assert!(root.owner.is_self());
+                assert_eq!(root.owner.name(), "me");
             }
             FoundSession::NotFound { .. } => panic!("expected the id to be found in self"),
         }
@@ -4485,9 +4513,8 @@ mod tests {
         }
 
         let root = UserProjects {
-            user: "other".to_string(),
+            owner: Owner::Account("other".to_string()),
             projects_dir: projects,
-            is_self: false,
         };
         // Capture first, unlock second, assert last — a panic before the unlock
         // would strand an undeletable directory inside the tempdir.
@@ -4498,7 +4525,7 @@ mod tests {
             FoundSession::NotFound { skipped } => assert_eq!(
                 skipped,
                 vec![SkippedDir {
-                    user: "other".to_string(),
+                    owner: Owner::Account("other".to_string()),
                     dir: locked,
                 }],
                 "the unreadable dir must be recorded against the user who owns it"
@@ -4527,9 +4554,8 @@ mod tests {
         }
 
         let root = UserProjects {
-            user: "other".to_string(),
+            owner: Owner::Account("other".to_string()),
             projects_dir: projects,
-            is_self: false,
         };
         let found = find_session_across(std::slice::from_ref(&root), SAMPLE_ID);
         unlock_dir(&locked);
@@ -4537,7 +4563,7 @@ mod tests {
         match found {
             FoundSession::Found { path, root: found } => {
                 assert_eq!(path, file);
-                assert_eq!(found.user, "other");
+                assert_eq!(found.owner.name(), "other");
             }
             FoundSession::NotFound { .. } => {
                 panic!("an unreadable neighbour must not hide a readable session")
@@ -4561,9 +4587,8 @@ mod tests {
         }
 
         let root = UserProjects {
-            user: "other".to_string(),
+            owner: Owner::Account("other".to_string()),
             projects_dir: projects.clone(),
-            is_self: false,
         };
         let found = find_session_across(std::slice::from_ref(&root), SAMPLE_ID);
         unlock_dir(&projects);
@@ -4572,7 +4597,7 @@ mod tests {
             FoundSession::NotFound { skipped } => assert_eq!(
                 skipped,
                 vec![SkippedDir {
-                    user: "other".to_string(),
+                    owner: Owner::Account("other".to_string()),
                     dir: projects,
                 }],
                 "an unlistable root is one skip, named by the root itself"
@@ -4598,14 +4623,14 @@ mod tests {
         fs::write(parent.join("notes.txt"), "x").unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         // Self is first; the other roots follow sorted by name; carol (no
         // projects dir) and the regular file are excluded.
         assert_eq!(users, ["me", "alice", "bob"]);
         // Only the self entry is marked is_self, and it points at the current
         // user's own projects dir.
-        assert!(roots[0].is_self);
-        assert!(roots[1..].iter().all(|r| !r.is_self));
+        assert!(roots[0].owner.is_self());
+        assert!(roots[1..].iter().all(|r| !r.owner.is_self()));
         assert_eq!(
             roots[0].projects_dir,
             parent.join("me").join(".claude").join("projects")
@@ -4623,10 +4648,12 @@ mod tests {
         fs::create_dir_all(parent.join("alice").join(".claude").join("projects")).unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        assert_eq!(roots[0].user, "me");
-        assert!(roots[0].is_self);
-        assert_eq!(roots.iter().filter(|r| r.is_self).count(), 1);
-        assert!(roots.iter().any(|r| r.user == "alice" && !r.is_self));
+        assert_eq!(roots[0].owner.name(), "me");
+        assert!(roots[0].owner.is_self());
+        assert_eq!(roots.iter().filter(|r| r.owner.is_self()).count(), 1);
+        assert!(roots
+            .iter()
+            .any(|r| r.owner.name() == "alice" && !r.owner.is_self()));
     }
 
     #[cfg(unix)]
@@ -4641,12 +4668,12 @@ mod tests {
         std::os::unix::fs::symlink(parent.join("me"), parent.join("me-alias")).unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         // Only the real self root survives: the alias reaches the same
         // projects dir (one tree key), so the dedupe drops it.
         assert_eq!(users, ["me"]);
-        assert!(roots[0].is_self);
-        assert_eq!(roots.iter().filter(|r| r.is_self).count(), 1);
+        assert!(roots[0].owner.is_self());
+        assert_eq!(roots.iter().filter(|r| r.owner.is_self()).count(), 1);
     }
 
     #[cfg(unix)]
@@ -4662,10 +4689,10 @@ mod tests {
         std::os::unix::fs::symlink(parent.join("alice"), parent.join("zoe")).unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         assert_eq!(users, ["me", "alice"]);
-        assert!(roots[0].is_self);
-        assert!(roots[1..].iter().all(|r| !r.is_self));
+        assert!(roots[0].owner.is_self());
+        assert!(roots[1..].iter().all(|r| !r.owner.is_self()));
     }
 
     #[cfg(target_os = "macos")]
@@ -4680,9 +4707,9 @@ mod tests {
         unfolded_alias_of(parent, "me");
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         assert_eq!(users, ["me"]);
-        assert!(roots[0].is_self);
+        assert!(roots[0].owner.is_self());
     }
 
     #[test]
@@ -4698,9 +4725,9 @@ mod tests {
         match resolve_user_roots(parent, "other", "me") {
             UserRoots::Resolved(roots) => {
                 assert_eq!(roots.len(), 1, "--user searches only the named tree");
-                assert_eq!(roots[0].user, "other");
+                assert_eq!(roots[0].owner.name(), "other");
                 assert_eq!(roots[0].projects_dir, other_projects);
-                assert!(!roots[0].is_self);
+                assert!(!roots[0].owner.is_self());
             }
             UserRoots::Invalid { .. } => panic!("a real sibling tree must resolve"),
         }
@@ -4718,8 +4745,8 @@ mod tests {
         match resolve_user_roots(parent, "me", "me") {
             UserRoots::Resolved(roots) => {
                 assert_eq!(roots.len(), 1);
-                assert_eq!(roots[0].user, "me");
-                assert!(roots[0].is_self, "--user <self> is a same-user hit");
+                assert_eq!(roots[0].owner.name(), "me");
+                assert!(roots[0].owner.is_self(), "--user <self> is a same-user hit");
             }
             UserRoots::Invalid { .. } => panic!("the current user's own tree must resolve"),
         }
@@ -4789,8 +4816,8 @@ mod tests {
         match resolved {
             UserRoots::Resolved(roots) => {
                 assert_eq!(roots.len(), 1);
-                assert_eq!(roots[0].user, "other");
-                assert!(!roots[0].is_self);
+                assert_eq!(roots[0].owner.name(), "other");
+                assert!(!roots[0].owner.is_self());
             }
             UserRoots::Invalid { .. } => {
                 panic!("an owner-only tree is a real account, not an invalid user")
@@ -4839,9 +4866,12 @@ mod tests {
     /// literals rather than tempdirs.
     fn search_root(user: &str, is_self: bool) -> UserProjects {
         UserProjects {
-            user: user.to_string(),
+            owner: if is_self {
+                Owner::Me(user.to_string())
+            } else {
+                Owner::Account(user.to_string())
+            },
             projects_dir: Path::new("/Users").join(user).join(".claude/projects"),
-            is_self,
         }
     }
 
@@ -4907,7 +4937,7 @@ mod tests {
     /// owning root's path can affect the guidance.
     fn skipped_dir(user: &str, folder: &str) -> SkippedDir {
         SkippedDir {
-            user: user.to_string(),
+            owner: Owner::Account(user.to_string()),
             dir: Path::new("/Users")
                 .join(user)
                 .join(".claude/projects")
@@ -5360,9 +5390,8 @@ mod tests {
     /// tests. `is_self` is true, so imports through it symlink (same-user).
     fn self_root(projects: &Path) -> Vec<UserProjects> {
         vec![UserProjects {
-            user: "me".to_string(),
+            owner: Owner::Me("me".to_string()),
             projects_dir: projects.to_path_buf(),
-            is_self: true,
         }]
     }
 
@@ -5448,9 +5477,8 @@ mod tests {
         fs::write(&source, "{\"cwd\":\"/work\"}\n").unwrap();
 
         let roots = vec![UserProjects {
-            user: "them".to_string(),
+            owner: Owner::Account("them".to_string()),
             projects_dir: foreign,
-            is_self: false,
         }];
         let pwd = Path::new("/Volumes/x/here");
         let import = resolve_here_import(&roots, &dest, pwd, SAMPLE_ID).expect("ok");
@@ -6910,14 +6938,12 @@ mod tests {
 
         let roots = vec![
             UserProjects {
-                user: "me".to_string(),
+                owner: Owner::Me("me".to_string()),
                 projects_dir: self_projects.path().to_path_buf(),
-                is_self: true,
             },
             UserProjects {
-                user: "other".to_string(),
+                owner: Owner::Account("other".to_string()),
                 projects_dir: sibling_projects.path().to_path_buf(),
-                is_self: false,
             },
         ];
         // Capture first, unlock second, assert last: a panic before the unlock
@@ -6929,7 +6955,7 @@ mod tests {
             Err(StatusError::SessionNotFound { skipped }) => assert_eq!(
                 skipped,
                 vec![SkippedDir {
-                    user: "other".to_string(),
+                    owner: Owner::Account("other".to_string()),
                     dir: locked,
                 }],
                 "the miss must record the owner-only dir against the user who owns it"
@@ -6950,14 +6976,12 @@ mod tests {
 
         let roots = vec![
             UserProjects {
-                user: "me".to_string(),
+                owner: Owner::Me("me".to_string()),
                 projects_dir: self_projects.path().to_path_buf(),
-                is_self: true,
             },
             UserProjects {
-                user: "other".to_string(),
+                owner: Owner::Account("other".to_string()),
                 projects_dir: sibling_projects.path().to_path_buf(),
-                is_self: false,
             },
         ];
 
