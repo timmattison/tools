@@ -1,9 +1,9 @@
 //! The one definition of the facts that `crap` and `chf` share about Claude
 //! Code transcripts.
 //!
-//! Both tools must agree on what a session id is, on where the store lives,
-//! and on what a compaction is. This crate holds each rule once, so that the
-//! two definitions cannot drift apart.
+//! Both tools must agree on what a session id is, on where the store and the
+//! machine backups live, and on what a compaction is. This crate holds each
+//! rule once, so that the two definitions cannot drift apart.
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 
@@ -29,6 +29,8 @@ const CLAUDE_DIR: &str = ".claude";
 const PROJECTS_DIR: &str = "projects";
 /// The folder of the machine backups, below `<home>`.
 const BACKUPS_DIR: &str = "claude-backups";
+/// The end of the name of each backup directory. The label comes before it.
+const BACKUP_SUFFIX: &str = "-dot-claude";
 
 const KEY_SUBTYPE: &str = "subtype";
 const KEY_IS_COMPACT_SUMMARY: &str = "isCompactSummary";
@@ -118,13 +120,76 @@ pub struct Backup {
     pub projects: PathBuf,
 }
 
-/// The machine backups of `home`, in the order of their labels.
+/// The label in `<user>-<host>-dot-claude`. Each other name gives `None`.
+///
+/// The user and the host can both hold a hyphen, thus the label is never split.
+/// The rule only needs one hyphen that has text on both sides.
+fn backup_label(name: &str) -> Option<&str> {
+    let label = name.strip_suffix(BACKUP_SUFFIX)?;
+    label
+        .match_indices('-')
+        .any(|(at, _)| at > 0 && at + 1 < label.len())
+        .then_some(label)
+}
+
+/// Whether `projects` is a directory, or can be one that this account cannot see.
+///
+/// Only a path that is certainly not a directory gives `false`. A backup that
+/// is refused stays in the list, so the caller can report it.
+fn can_be_directory(projects: &Path) -> bool {
+    match std::fs::metadata(projects) {
+        Ok(metadata) => metadata.is_dir(),
+        Err(err) => !matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+/// The machine backups of `home`, in the order of their labels. The one rule of
+/// crap and chf.
+///
+/// A backup is an entry `<user>-<host>-dot-claude` of [`backups_dir`] with a
+/// `projects` directory. The function skips each other entry. [`backups_dir`]
+/// and each backup can be a symlink. A backup that this account cannot read
+/// stays in the list.
+///
+/// A `home` with no [`backups_dir`] has no backups, and that is not an error.
 ///
 /// # Errors
 ///
-/// Returns the error of a listing that failed.
-pub fn backups(_home: &Path) -> io::Result<Vec<Backup>> {
-    Ok(Vec::new())
+/// Returns the [`io::Error`] when [`backups_dir`] exists but cannot be listed
+/// to its end, for example because this account has no permission, or because
+/// it is a symlink to a volume that is not mounted. Thus an empty list always
+/// means that there are no backups.
+pub fn backups(home: &Path) -> io::Result<Vec<Backup>> {
+    let dir = backups_dir(home);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        // `symlink_metadata` does not follow a symlink, thus it finds a symlink
+        // that has no target.
+        Err(err) if err.kind() == io::ErrorKind::NotFound && dir.symlink_metadata().is_err() => {
+            return Ok(Vec::new());
+        }
+        Err(err) => return Err(err),
+    };
+    let mut backups = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(label) = name.to_str().and_then(backup_label) else {
+            continue;
+        };
+        let projects = entry.path().join(PROJECTS_DIR);
+        if can_be_directory(&projects) {
+            backups.push(Backup {
+                label: label.to_string(),
+                projects,
+            });
+        }
+    }
+    backups.sort_by(|a, b| a.label.cmp(&b.label));
+    Ok(backups)
 }
 
 /// The top-level pairs of a JSON object, in file order.
