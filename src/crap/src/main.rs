@@ -725,11 +725,12 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
 /// The first root is named in full — on the no-flag path that is always the
 /// current user's own tree, and on the `--user <name>` path it is the only root
 /// there is — because it is the one location the user can act on. Any remaining
-/// roots collapse into a single count, deliberately *without* their account
-/// names: the automatic cross-user fallback searches every sibling home that has
-/// ever run Claude, so naming them would turn a mistyped id on a shared machine
-/// into a roster of who else has an account there. The block is therefore never
-/// more than two lines, however many accounts were searched.
+/// roots collapse into one count for the accounts and one count for the backups,
+/// deliberately *without* their names: the automatic cross-user fallback searches
+/// every sibling home that has ever run Claude, so naming them would turn a
+/// mistyped id on a shared machine into a roster of who else has an account
+/// there. A count of zero gets no line. The block is therefore never more than
+/// three lines, however many roots were searched.
 ///
 /// Returns an empty string for an empty root list. No caller can produce one
 /// (the current user is always root zero), but keeping the function total means
@@ -742,14 +743,60 @@ fn format_searched_roots(roots: &[UserProjects]) -> String {
         return String::new();
     };
     let mut lines = format!("{INDENT}looked under {}\n", first.projects_dir.display());
-    let others = roots.len() - 1;
-    if others > 0 {
-        let account = if others == 1 { "account" } else { "accounts" };
+    let rest = roots.iter().skip(1);
+    let backups = rest.clone().filter(|root| root.owner.is_backup()).count();
+    let accounts = rest.count() - backups;
+    if accounts > 0 {
+        let noun = if accounts == 1 { "account" } else { "accounts" };
         lines.push_str(&format!(
-            "{INDENT}…and {others} other {account} on this machine\n"
+            "{INDENT}…and {accounts} other {noun} on this machine\n"
         ));
     }
+    if backups > 0 {
+        let noun = if backups == 1 {
+            "directory"
+        } else {
+            "directories"
+        };
+        lines.push_str(&format!("{INDENT}…and {backups} backup {noun}\n"));
+    }
     lines
+}
+
+/// The most backup paths that [`format_unreadable_backups`] names.
+const MAX_UNREADABLE_BACKUPS_NAMED: usize = 10;
+
+/// The lines for a miss that could not read part of the machine backups,
+/// indented to hang under the `Error:` line.
+///
+/// Returns an empty string when no backup directory was skipped. It names no
+/// `sudo` command: the user owns the backups, and a backup label is not an
+/// account. A backup that a root account made can hold hundreds of sealed
+/// folders, thus the list stops after [`MAX_UNREADABLE_BACKUPS_NAMED`] paths.
+fn format_unreadable_backups(skipped: &[SkippedDir]) -> String {
+    /// The hanging indent that aligns a detail line under the `Error:` prefix.
+    const INDENT: &str = "       ";
+
+    let dirs: Vec<&SkippedDir> = skipped.iter().filter(|dir| dir.owner.is_backup()).collect();
+    if dirs.is_empty() {
+        return String::new();
+    }
+    let (noun, verb) = if dirs.len() == 1 {
+        ("directory", "cannot be read and was skipped")
+    } else {
+        ("directories", "cannot be read and were skipped")
+    };
+    let mut out = format!("{INDENT}{} {noun} of your backups {verb}:\n", dirs.len());
+    for dir in dirs.iter().take(MAX_UNREADABLE_BACKUPS_NAMED) {
+        out.push_str(&format!("{INDENT}  {}\n", dir.dir.display()));
+    }
+    if dirs.len() > MAX_UNREADABLE_BACKUPS_NAMED {
+        out.push_str(&format!(
+            "{INDENT}  …and {} more\n",
+            dirs.len() - MAX_UNREADABLE_BACKUPS_NAMED
+        ));
+    }
+    out
 }
 
 /// The actionable guidance for a miss whose scan was refused entry to owner-only
@@ -757,7 +804,9 @@ fn format_searched_roots(roots: &[UserProjects]) -> String {
 ///
 /// Returns an empty string when nothing was skipped, so the not-found path can
 /// print it unconditionally: a genuine "that id is not on this machine" gains
-/// nothing, and a caller never has to branch on the shape of the miss.
+/// nothing, and a caller never has to branch on the shape of the miss. It reads
+/// only the skipped directories of an account. A skipped backup directory has no
+/// account, thus [`format_unreadable_backups`] reports it.
 ///
 /// The guidance stops at *telling the user what to run*. `crap` searches other
 /// homes with exactly the privileges it was invoked with, and reading a `0o700`
@@ -2296,7 +2345,9 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
 /// Every not-found path goes through here so the message is assembled in exactly
 /// one place: the headline, the "where I looked" summary, and the owner-only
 /// guidance are three facets of one answer, and splitting them across call sites
-/// is how they drift. The headline hedges — "no *readable* Claude session" —
+/// is how they drift. The facets are the "where I looked" counts, the guidance
+/// for the sealed directories of accounts, and the list of the sealed
+/// directories of the backups. The headline hedges — "no *readable* Claude session" —
 /// precisely when the scan was refused entry somewhere, because with an opaque
 /// directory in the way "it is not here" is a certainty `crap` does not have; a
 /// clean miss keeps the flat wording it has always had.
@@ -2318,6 +2369,7 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
         "{}",
         format_owner_only_guidance(session_id, roots, skipped, &pwd)
     );
+    eprint!("{}", format_unreadable_backups(skipped));
     exit(exit_codes::SESSION_NOT_FOUND);
 }
 
@@ -4991,6 +5043,56 @@ mod tests {
                 .join(".claude/projects")
                 .join(folder),
         }
+    }
+
+    /// A skipped directory of the backup `label`.
+    fn skipped_backup(label: &str, dir: &str) -> SkippedDir {
+        SkippedDir {
+            owner: Owner::Backup(label.to_string()),
+            dir: PathBuf::from(dir),
+        }
+    }
+
+    #[test]
+    fn format_unreadable_backups_is_empty_without_a_backup_skip() {
+        assert_eq!(format_unreadable_backups(&[]), "");
+        assert_eq!(
+            format_unreadable_backups(&[skipped_dir("other", "-locked")]),
+            ""
+        );
+    }
+
+    #[test]
+    fn format_unreadable_backups_names_one_path_in_the_singular() {
+        let skipped = [skipped_backup("alice-work-mac", "/b/alice/projects")];
+        assert_eq!(
+            format_unreadable_backups(&skipped),
+            "       1 directory of your backups cannot be read and was skipped:\n         /b/alice/projects\n"
+        );
+    }
+
+    #[test]
+    fn format_unreadable_backups_stops_after_ten_paths() {
+        let skipped: Vec<SkippedDir> = (0..12)
+            .map(|i| skipped_backup("a-b", &format!("/b/{i:02}")))
+            .collect();
+        let out = format_unreadable_backups(&skipped);
+        assert!(out.starts_with(
+            "       12 directories of your backups cannot be read and were skipped:\n"
+        ));
+        assert!(out.contains("/b/09\n"));
+        assert!(!out.contains("/b/10"));
+        assert!(out.ends_with("         …and 2 more\n"));
+    }
+
+    #[test]
+    fn format_owner_only_guidance_ignores_a_backup_skip() {
+        let roots = [search_root("me", true)];
+        let skipped = [skipped_backup("alice-work-mac", "/b/alice/projects")];
+        assert_eq!(
+            format_owner_only_guidance(SAMPLE_ID, &roots, &skipped, Path::new("/work")),
+            ""
+        );
     }
 
     #[test]
