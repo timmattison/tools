@@ -794,6 +794,29 @@ mod tests {
     }
 
     #[test]
+    fn a_set_after_a_deadline_does_not_see_the_ended_request() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        let big = Message::Set {
+            name: "big".to_owned(),
+            cores: Some(4),
+            pid: None,
+            timeout_secs: Some(1),
+        };
+        ask(&mut daemon, ALICE, big, clock(base, 0));
+        // No tick runs between the deadline of big and the calls below.
+        let small = ask(&mut daemon, ALICE, set("small", Some(2)), clock(base, 2));
+        let expected = Reply::Set {
+            name: "small".to_owned(),
+            cores: 2,
+            load: 2,
+        };
+        assert_eq!(small, expected, "an ended request still sets the load");
+        let revived = ask(&mut daemon, ALICE, set("big", None), clock(base, 2));
+        assert!(is_error(&revived), "an ended request came back: {revived:?}");
+    }
+
+    #[test]
     fn a_tick_before_the_deadline_changes_nothing() {
         let base = Instant::now();
         let mut daemon = daemon(base);
