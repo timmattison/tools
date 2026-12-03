@@ -116,11 +116,6 @@ fn total(events: &[IndexEvent]) -> Option<usize> {
 
 fn assert_framed(events: &[IndexEvent]) {
     assert!(
-        matches!(events.first(), Some(IndexEvent::Total(_))),
-        "first event: {:?}",
-        events.first()
-    );
-    assert!(
         matches!(events.last(), Some(IndexEvent::Done)),
         "last event: {:?}",
         events.last()

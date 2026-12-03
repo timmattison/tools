@@ -724,8 +724,46 @@ fn folder_hex(name: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
 
-    use super::candidates_from;
+    use super::{candidates_from, run_with, IndexEvent};
+
+    /// The longest that the listing of the backups waits for the own session.
+    const WAIT_BOUND: Duration = Duration::from_secs(30);
+
+    /// The own sessions arrive while the listing of the backups still runs.
+    #[test]
+    fn the_own_sessions_do_not_wait_for_the_backups() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".claude/projects/-Users-someone-project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let line = r#"{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#;
+        std::fs::write(
+            folder.join("4733ee2a-1ad6-4619-a01a-11840b8e1901.jsonl"),
+            format!("{line}\n"),
+        )
+        .unwrap();
+
+        let (sender, receiver) = mpsc::channel::<()>();
+        let receiver = Mutex::new(receiver);
+        let arrived = AtomicBool::new(false);
+        let list_backups = |_: &std::path::Path| {
+            let got = receiver.lock().unwrap().recv_timeout(WAIT_BOUND).is_ok();
+            arrived.store(got, Ordering::SeqCst);
+            Ok(Vec::new())
+        };
+        let sink = Mutex::new(sender);
+        run_with(home.path(), cache.path(), &list_backups, &|event| {
+            if matches!(event, IndexEvent::Session(_)) {
+                let _ = sink.lock().unwrap().send(());
+            }
+        });
+        assert!(arrived.load(Ordering::SeqCst), "the own session came late");
+    }
 
     /// An entry error part way through a listing ends the listing, so the
     /// folder counts as unreadable and keeps its cache file.
