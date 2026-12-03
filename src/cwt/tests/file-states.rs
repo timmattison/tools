@@ -270,3 +270,20 @@ fn a_read_that_fails_shows_status_unknown_and_warns_once_for_its_worktree() {
     assert_eq!(stderr_lines(&quiet), Vec::<String>::new());
     assert_eq!(support::stdout(&quiet), support::stdout(&output));
 }
+
+#[test]
+fn a_worktree_that_lost_its_git_file_does_not_show_the_state_of_the_repository_around_it() {
+    let (_tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+    add_worktree(&repo, "inside", "inside");
+    let inside = repo.join("inside");
+    std::fs::remove_file(inside.join(".git")).expect("failed to remove the .git file");
+    write(&inside, "left.txt", "x\n");
+
+    let output = cwt(&repo, &[]);
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    let row = row_of(&output, &inside);
+    assert!(row.ends_with("[inside] status unknown"), "row was {row:?}");
+}
