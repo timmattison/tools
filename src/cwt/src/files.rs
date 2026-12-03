@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use colored::Colorize;
+
 use crate::child::{self, NoAnswer};
 
 /// How many files of a worktree are in each state.
@@ -55,24 +57,52 @@ impl FileCounts {
         counts
     }
 
-    /// The marks of the counts that are not zero, in the order conflicted,
-    /// staged, unstaged, untracked, divided by one space. Returns `None` when
-    /// the worktree is clean.
+    /// The painted marks of the counts that are not zero, in the order
+    /// conflicted, staged, unstaged, untracked, divided by one space. Returns
+    /// `None` when the worktree is clean.
+    ///
+    /// Each mark and its count have one paint: bold red, green, yellow, and
+    /// dimmed cyan. The paint is the same on each row.
     pub fn marks(&self) -> Option<String> {
         let parts: Vec<String> = [
-            ('!', self.conflicted),
-            ('\u{25cf}', self.staged),
-            ('\u{25cb}', self.unstaged),
-            ('?', self.untracked),
+            (self.conflicted, "!", Paint::Conflicted),
+            (self.staged, "\u{25cf}", Paint::Staged),
+            (self.unstaged, "\u{25cb}", Paint::Unstaged),
+            (self.untracked, "?", Paint::Untracked),
         ]
         .into_iter()
-        .filter(|&(_, count)| count > 0)
-        .map(|(mark, count)| format!("{mark}{count}"))
+        .filter(|&(count, _, _)| count > 0)
+        .map(|(count, mark, paint)| paint.apply(&format!("{mark}{count}")))
         .collect();
         if parts.is_empty() {
             None
         } else {
             Some(parts.join(" "))
+        }
+    }
+}
+
+/// The paint of one kind of mark.
+#[derive(Clone, Copy)]
+enum Paint {
+    /// Bold red.
+    Conflicted,
+    /// Green.
+    Staged,
+    /// Yellow.
+    Unstaged,
+    /// Dimmed cyan.
+    Untracked,
+}
+
+impl Paint {
+    /// Paints `text`.
+    fn apply(self, text: &str) -> String {
+        match self {
+            Self::Conflicted => text.red().bold().to_string(),
+            Self::Staged => text.green().to_string(),
+            Self::Unstaged => text.yellow().to_string(),
+            Self::Untracked => text.cyan().dimmed().to_string(),
         }
     }
 }
