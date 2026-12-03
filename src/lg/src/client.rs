@@ -203,8 +203,8 @@ fn exchange(socket: &std::path::Path, message: &Message) -> io::Result<Reply> {
 
 /// Starts the daemon as a child of this process, with no terminal streams.
 /// Its standard error is a pipe to this process, so a daemon that fails at its
-/// start can give its cause. The daemon leaves this session itself, so the child is not a group
-/// leader.
+/// start can give its cause. The daemon leaves this session itself, so the
+/// child is not a group leader.
 fn start_daemon(dir: &LgDir) -> io::Result<Child> {
     childenv::command(std::env::current_exe()?)
         .arg("daemon")
