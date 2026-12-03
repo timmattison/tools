@@ -213,6 +213,20 @@ struct StoreDir {
 /// list but not search counts as not listed. A transcript that chf can not stat
 /// keeps its cache entry.
 pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
+    run_with(home, cache, &claude_transcript::backups, sink);
+}
+
+/// The function that lists the backups of a home directory.
+type ListBackups<'a> =
+    &'a (dyn Fn(&Path) -> std::io::Result<Vec<claude_transcript::Backup>> + Sync);
+
+/// `run` with the function that lists the backups as a parameter.
+fn run_with(
+    home: &Path,
+    cache: &Path,
+    list_backups: ListBackups<'_>,
+    sink: &(dyn Fn(IndexEvent) + Sync),
+) {
     let own_cache = prepare_cache_dir(cache).then(|| cache.to_path_buf());
     let mut stores = vec![StoreDir {
         label: None,
@@ -220,7 +234,7 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
         cache: own_cache,
     }];
     let mut unreadable = Vec::new();
-    match claude_transcript::backups(home) {
+    match list_backups(home) {
         Err(error) => {
             unreadable.push((claude_transcript::backups_dir(home), error.to_string()));
         }
