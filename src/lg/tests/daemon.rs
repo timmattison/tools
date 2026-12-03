@@ -8,11 +8,16 @@
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use lg::ids::Uid;
 use lg::place::LgDir;
@@ -25,6 +30,37 @@ use support::{
 
 /// The bound for a daemon that the life limit must end.
 const LIFE_LIMIT_WAIT: Duration = Duration::from_secs(30);
+
+/// The number of clients that send one byte at a time, all at once.
+const SLOW_CLIENTS: usize = 4;
+
+/// The pause between two bytes of a slow client.
+const SLOW_BYTE_PAUSE: Duration = Duration::from_millis(50);
+
+/// The most time that a slow client runs, when the test does not stop it.
+const SLOW_CLIENT_LIFE: Duration = Duration::from_secs(30);
+
+/// Starts a thread of a client that never ends its line. It sends one byte
+/// each `SLOW_BYTE_PAUSE`, and it connects again when the daemon drops it. It
+/// stops when `stop` is set or after `SLOW_CLIENT_LIFE`.
+fn slow_client(socket: PathBuf, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let running = || !stop.load(Ordering::Relaxed) && start.elapsed() < SLOW_CLIENT_LIFE;
+        while running() {
+            let Ok(mut stream) = UnixStream::connect(&socket) else {
+                std::thread::sleep(SLOW_BYTE_PAUSE);
+                continue;
+            };
+            while running() {
+                if stream.write_all(b"{").is_err() {
+                    break;
+                }
+                std::thread::sleep(SLOW_BYTE_PAUSE);
+            }
+        }
+    })
+}
 
 /// Starts a request that ends with the test, and checks that it worked.
 fn start(fixture: &Fixture, name: &str) {
@@ -597,6 +633,30 @@ fn a_timeout_removes_the_request() {
     assert!(
         wait_until(WAIT_BOUND, || process_is_gone(daemon)),
         "the daemon {daemon} still runs"
+    );
+}
+
+#[test]
+fn slow_clients_do_not_hold_the_daemon_past_the_last_timeout() {
+    let fixture = Fixture::new();
+    let output = fixture.lg(&["-c", "1", "--name", "t", "--timeout", "1"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let daemon = fixture.daemon_pid();
+    let socket = fixture.dir.join(format!("daemon-{}.sock", current_uid()));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let clients: Vec<JoinHandle<()>> = (0..SLOW_CLIENTS)
+        .map(|_| slow_client(socket.clone(), Arc::clone(&stop)))
+        .collect();
+    let gone = wait_until(WAIT_BOUND, || process_is_gone(daemon));
+    stop.store(true, Ordering::Relaxed);
+    for client in clients {
+        client.join().expect("a slow client thread must not panic");
+    }
+
+    assert!(
+        gone,
+        "slow clients held the daemon {daemon} past the timeout of its last request"
     );
 }
 
