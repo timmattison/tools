@@ -19,6 +19,7 @@ use repowalker::find_repo_context;
 use shellsetup::ShellIntegration;
 
 mod ascent;
+mod child;
 mod family;
 mod pulls;
 mod worktree;

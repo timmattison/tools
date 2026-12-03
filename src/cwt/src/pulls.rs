@@ -8,8 +8,8 @@
 //!   `ghrest::GithubRepo::from_remote_url` reads the URL of a remote, and
 //!   `parse_pull_list` reads the JSON that `gh` prints. `GithubRepo` and
 //!   `ghrest::PullNumber` live in the `ghrest` crate, which `ha` uses too.
-//! - The bounded run of a child. It comes from the `runlimit` crate, whose
-//!   `run_with_limit` starts a program and kills it when the time limit ends.
+//! - The bounded run of a child. It comes from the `child` module, which
+//!   starts a program and kills it when the time limit ends.
 //! - The lookup. `lookup` starts `git` to read the URL of `origin`, and then
 //!   starts `gh`, which uses the network.
 //!
@@ -23,8 +23,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use ghrest::{GithubRepo, PullNumber};
-use runlimit::{run_with_limit, RunFailure};
 use serde::Deserialize;
+
+use crate::child::{self, NoAnswer};
 
 /// The open pull requests of one repository, grouped by head branch.
 ///
@@ -202,29 +203,12 @@ fn lookup_with(gh: &OsStr, repo_dir: &Path, limit: Duration, extra_host: Option<
         .arg(PULL_LIMIT.to_string())
         .args(["--json", GH_JSON_FIELDS]);
 
-    let output = match run_with_limit(&mut command, limit) {
-        Ok(output) => output,
-        Err(RunFailure::NotInstalled) => return Lookup::default(),
-        Err(RunFailure::Spawn(error) | RunFailure::Wait(error)) => {
-            return Lookup::failed(could_not_list(&repo, &format!("could not run gh: {error}")));
-        }
-        Err(RunFailure::TimedOut(waited)) => {
-            return Lookup::failed(could_not_list(
-                &repo,
-                &format!("gh did not answer in {waited:?}"),
-            ));
-        }
+    let stdout = match child::answer(GH, &mut command, limit) {
+        Ok(stdout) => stdout,
+        Err(NoAnswer::NotInstalled) => return Lookup::default(),
+        Err(NoAnswer::Failed(cause)) => return Lookup::failed(could_not_list(&repo, &cause)),
     };
-    if !output.status.success() {
-        let stderr = one_line(&String::from_utf8_lossy(&output.stderr));
-        let cause = if stderr.is_empty() {
-            exit_cause(output.status)
-        } else {
-            stderr
-        };
-        return Lookup::failed(could_not_list(&repo, &cause));
-    }
-    match parse_pull_list(&String::from_utf8_lossy(&output.stdout)) {
+    match parse_pull_list(&stdout) {
         Ok((pulls, total)) => {
             let warning = (total >= PULL_LIMIT).then(|| {
                 format!(
@@ -243,38 +227,9 @@ fn lookup_with(gh: &OsStr, repo_dir: &Path, limit: Duration, extra_host: Option<
 /// The start that every warning of a failed lookup shares.
 const COULD_NOT_LIST: &str = "could not list the open pull requests of";
 
-/// Says why `gh` failed when it wrote nothing to stderr.
-///
-/// The `Display` of `ExitStatus` already starts with "exit status", so this
-/// function reads the code, or the signal when there is no code.
-fn exit_cause(status: std::process::ExitStatus) -> String {
-    if let Some(code) = status.code() {
-        return format!("gh exited with code {code}");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return format!("gh was stopped by signal {signal}");
-        }
-    }
-    format!("gh ended with {status}")
-}
-
 /// Writes the warning for a lookup of `repo` that failed for `cause`.
 fn could_not_list(repo: &GithubRepo, cause: &str) -> String {
     format!("{COULD_NOT_LIST} {repo}: {cause}")
-}
-
-/// Collapses `text` to one line.
-///
-/// Trims each line, drops the empty lines, and joins the rest with one space.
-fn one_line(text: &str) -> String {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Asks git for the URL of `origin` in `repo_dir`.
@@ -682,12 +637,6 @@ mod tests {
         let found = run_lookup(&not_executable, &repo, GENEROUS_LIMIT);
         let warning = single_line_warning(&found);
         assert!(warning.contains("could not run gh"), "{warning}");
-    }
-
-    #[test]
-    fn one_line_joins_trimmed_non_empty_lines() {
-        assert_eq!(one_line("  a \n\n b\r\n   \n"), "a b");
-        assert_eq!(one_line(""), "");
     }
 
     /// A lookup against a stub that prints `count` pull requests of the repository.
