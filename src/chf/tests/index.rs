@@ -36,9 +36,32 @@ fn write_session(projects: &Path, folder: &str, uuid: &str, word: &str) -> PathB
     path
 }
 
-fn collect(projects: &Path, cache: &Path) -> Vec<IndexEvent> {
+/// A temporary home directory. `path` is its Claude Code `projects` directory.
+struct Home {
+    dir: tempfile::TempDir,
+    projects: PathBuf,
+}
+
+impl Home {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join(".claude").join("projects");
+        fs::create_dir_all(&projects).unwrap();
+        Self { dir, projects }
+    }
+
+    fn home(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn path(&self) -> &Path {
+        &self.projects
+    }
+}
+
+fn collect(home: &Path, cache: &Path) -> Vec<IndexEvent> {
     let events = Mutex::new(Vec::new());
-    index::run(projects, cache, &|event| events.lock().unwrap().push(event));
+    index::run(home, cache, &|event| events.lock().unwrap().push(event));
     events.into_inner().unwrap()
 }
 
@@ -139,12 +162,12 @@ fn epoch_plus(seconds: u64) -> SystemTime {
 
 #[test]
 fn two_sessions_in_one_folder() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
     write_session(store.path(), FOLDER, UUID_B, "bravo");
 
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
 
     assert_framed(&events);
     assert_eq!(total(&events), Some(2));
@@ -158,7 +181,7 @@ fn two_sessions_in_one_folder() {
 #[cfg(unix)]
 #[test]
 fn files_that_are_not_sessions_are_skipped() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
@@ -183,7 +206,7 @@ fn files_that_are_not_sessions_are_skipped() {
     )
     .unwrap();
 
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
 
     assert_framed(&events);
     assert_eq!(total(&events), Some(1));
@@ -195,18 +218,18 @@ fn files_that_are_not_sessions_are_skipped() {
 #[cfg(unix)]
 #[test]
 fn a_cache_hit_does_not_read_the_transcript() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let path = write_session(store.path(), FOLDER, UUID_A, "alpha");
     if mode_zero_stays_readable(&path) {
         eprintln!("note: running as root, a mode 000 file stays readable, test skipped");
         return;
     }
-    let first = collect(store.path(), cache.path());
+    let first = collect(store.home(), cache.path());
     assert!(has_word(&first, "alpha"));
 
     set_mode(&path, 0o000);
-    let second = collect(store.path(), cache.path());
+    let second = collect(store.home(), cache.path());
     set_mode(&path, 0o600);
 
     assert_framed(&second);
@@ -216,18 +239,18 @@ fn a_cache_hit_does_not_read_the_transcript() {
 
 #[test]
 fn a_change_of_size_reads_the_transcript_again() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let path = write_session(store.path(), FOLDER, UUID_A, "alpha");
     set_mtime(&path, epoch_plus(1_700_000_000));
-    let first = collect(store.path(), cache.path());
+    let first = collect(store.home(), cache.path());
     assert!(!has_word(&first, "zulu"));
 
     let mut text = fs::read_to_string(&path).unwrap();
     text.push_str(&transcript("zulu"));
     fs::write(&path, text).unwrap();
     set_mtime(&path, epoch_plus(1_700_000_000));
-    let second = collect(store.path(), cache.path());
+    let second = collect(store.home(), cache.path());
 
     assert!(has_word(&second, "zulu"));
     assert!(has_word(&second, "alpha"));
@@ -235,16 +258,16 @@ fn a_change_of_size_reads_the_transcript_again() {
 
 #[test]
 fn a_change_of_mtime_with_the_same_size_reads_the_transcript_again() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let path = write_session(store.path(), FOLDER, UUID_A, "alpha");
     set_mtime(&path, epoch_plus(1_700_000_000));
-    let first = collect(store.path(), cache.path());
+    let first = collect(store.home(), cache.path());
     assert!(has_word(&first, "alpha"));
 
     fs::write(&path, transcript("omega")).unwrap();
     set_mtime(&path, epoch_plus(1_700_005_000));
-    let second = collect(store.path(), cache.path());
+    let second = collect(store.home(), cache.path());
 
     assert!(has_word(&second, "omega"));
     assert!(!has_word(&second, "alpha"));
@@ -252,18 +275,18 @@ fn a_change_of_mtime_with_the_same_size_reads_the_transcript_again() {
 
 #[test]
 fn a_deleted_session_goes_away() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
     let gone = write_session(store.path(), FOLDER, UUID_B, "bravo");
-    let first = collect(store.path(), cache.path());
+    let first = collect(store.home(), cache.path());
     assert_eq!(sessions(&first).len(), 2);
     let files = json_files(cache.path());
     assert_eq!(files.len(), 1);
     assert!(fs::read_to_string(&files[0]).unwrap().contains(UUID_B));
 
     fs::remove_file(&gone).unwrap();
-    let second = collect(store.path(), cache.path());
+    let second = collect(store.home(), cache.path());
 
     assert_eq!(total(&second), Some(1));
     assert_eq!(sessions(&second).len(), 1);
@@ -277,15 +300,15 @@ fn a_deleted_session_goes_away() {
 
 #[test]
 fn a_removed_folder_loses_its_cache_file() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), "-one", UUID_A, "alpha");
     write_session(store.path(), "-two", UUID_B, "bravo");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     assert_eq!(json_files(cache.path()).len(), 2);
 
     fs::remove_dir_all(store.path().join("-two")).unwrap();
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
 
     assert_eq!(json_files(cache.path()).len(), 1);
     assert!(has_word(&events, "alpha"));
@@ -294,7 +317,7 @@ fn a_removed_folder_loses_its_cache_file() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_transcript_gives_unreadable() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let path = write_session(store.path(), FOLDER, UUID_A, "alpha");
     if mode_zero_stays_readable(&path) {
@@ -303,7 +326,7 @@ fn an_unreadable_transcript_gives_unreadable() {
     }
     set_mode(&path, 0o000);
 
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
     set_mode(&path, 0o600);
 
     assert_framed(&events);
@@ -314,15 +337,15 @@ fn an_unreadable_transcript_gives_unreadable() {
 
 #[test]
 fn a_garbage_cache_file_counts_as_empty() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     let files = json_files(cache.path());
     assert_eq!(files.len(), 1);
     fs::write(&files[0], "this is not json {{{").unwrap();
 
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
 
     assert!(has_word(&events, "alpha"));
     assert!(unreadable(&events).is_empty());
@@ -330,10 +353,10 @@ fn a_garbage_cache_file_counts_as_empty() {
 
 #[test]
 fn a_cache_file_of_another_version_counts_as_empty() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     let files = json_files(cache.path());
     assert_eq!(files.len(), 1);
     let mut value: Value = serde_json::from_str(&fs::read_to_string(&files[0]).unwrap()).unwrap();
@@ -342,7 +365,7 @@ fn a_cache_file_of_another_version_counts_as_empty() {
     value["entries"][0]["session"]["text"] = json!("stale");
     fs::write(&files[0], serde_json::to_string(&value).unwrap()).unwrap();
 
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
 
     assert!(has_word(&events, "alpha"));
     assert!(!has_word(&events, "stale"));
@@ -355,7 +378,7 @@ fn two_concurrent_writers_do_not_corrupt_a_cache_file() {
     const PER_FOLDER: u64 = 5;
     const ROUNDS: u64 = 10;
 
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let mut paths = Vec::new();
     for folder in 0..FOLDERS {
@@ -387,7 +410,7 @@ fn two_concurrent_writers_do_not_corrupt_a_cache_file() {
             for _ in 0..2 {
                 scope.spawn(|| {
                     barrier.wait();
-                    let events = collect(store.path(), cache.path());
+                    let events = collect(store.home(), cache.path());
                     assert_eq!(sessions(&events).len(), 15);
                     assert!(unreadable(&events).is_empty());
                 });
@@ -398,7 +421,7 @@ fn two_concurrent_writers_do_not_corrupt_a_cache_file() {
     for (_, path) in &paths {
         set_mode(path, 0o000);
     }
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
     for (_, path) in &paths {
         set_mode(path, 0o600);
     }
@@ -416,12 +439,12 @@ fn two_concurrent_writers_do_not_corrupt_a_cache_file() {
 #[cfg(unix)]
 #[test]
 fn the_cache_has_private_modes() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let root = tempfile::tempdir().unwrap();
     let cache = root.path().join("nested").join("cache");
     write_session(store.path(), FOLDER, UUID_A, "alpha");
 
-    collect(store.path(), &cache);
+    collect(store.home(), &cache);
 
     assert_eq!(mode_of(&cache), 0o700);
     let files = json_files(&cache);
@@ -432,19 +455,19 @@ fn the_cache_has_private_modes() {
 #[cfg(unix)]
 #[test]
 fn an_existing_cache_directory_becomes_private() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     set_mode(cache.path(), 0o755);
     write_session(store.path(), FOLDER, UUID_A, "alpha");
 
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
 
     assert_eq!(mode_of(cache.path()), 0o700);
 }
 
 #[test]
 fn old_temporary_files_are_removed() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let hex = "0123456789abcdef0123456789abcdef";
     let old = cache.path().join(format!(".{hex}.1.2.3.tmp"));
@@ -457,7 +480,7 @@ fn old_temporary_files_are_removed() {
     set_mtime(&old, now - Duration::from_mins(11));
     set_mtime(&fresh, now - Duration::from_mins(1));
 
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
 
     assert!(!old.exists());
     assert!(fresh.exists());
@@ -469,7 +492,7 @@ fn a_missing_projects_directory_gives_total_zero() {
     let root = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
 
-    let events = collect(&root.path().join("absent"), cache.path());
+    let events = collect(root.path(), cache.path());
 
     assert!(matches!(
         events.as_slice(),
@@ -479,13 +502,13 @@ fn a_missing_projects_directory_gives_total_zero() {
 
 #[test]
 fn spawn_delivers_the_same_events() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
     write_session(store.path(), FOLDER, UUID_B, "bravo");
 
     let events: Vec<IndexEvent> =
-        index::spawn(store.path().to_path_buf(), cache.path().to_path_buf())
+        index::spawn(store.home().to_path_buf(), cache.path().to_path_buf())
             .into_iter()
             .collect();
 
@@ -517,10 +540,10 @@ fn mode_0444_stays_searchable(path: &Path, entry: &str) -> bool {
 #[cfg(unix)]
 #[test]
 fn a_store_that_cannot_be_searched_gives_unreadable_and_keeps_the_cache() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     let files = json_files(cache.path());
     assert_eq!(files.len(), 1);
     let before = fs::read(&files[0]).unwrap();
@@ -530,7 +553,7 @@ fn a_store_that_cannot_be_searched_gives_unreadable_and_keeps_the_cache() {
     }
 
     set_mode(store.path(), 0o444);
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
     set_mode(store.path(), 0o755);
 
     assert_eq!(json_files(cache.path()), files);
@@ -543,10 +566,10 @@ fn a_store_that_cannot_be_searched_gives_unreadable_and_keeps_the_cache() {
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_searched_keeps_its_cache_entries() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     let transcript = write_session(store.path(), FOLDER, UUID_A, "alpha");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     let files = json_files(cache.path());
     assert_eq!(files.len(), 1);
     let before = fs::read(&files[0]).unwrap();
@@ -562,7 +585,7 @@ fn a_folder_that_cannot_be_searched_keeps_its_cache_entries() {
     }
 
     set_mode(&folder, 0o444);
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
     set_mode(&folder, 0o755);
 
     assert_eq!(fs::read(&files[0]).unwrap(), before);
@@ -571,17 +594,17 @@ fn a_folder_that_cannot_be_searched_keeps_its_cache_entries() {
     assert_eq!(total(&events), Some(1));
     assert_framed(&events);
 
-    let again = collect(store.path(), cache.path());
+    let again = collect(store.home(), cache.path());
     assert!(has_word(&again, "alpha"));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_store_that_cannot_be_listed_gives_unreadable_and_keeps_the_cache() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), FOLDER, UUID_A, "alpha");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     let files = json_files(cache.path());
     assert_eq!(files.len(), 1);
     let before = fs::read(&files[0]).unwrap();
@@ -591,7 +614,7 @@ fn a_store_that_cannot_be_listed_gives_unreadable_and_keeps_the_cache() {
     }
 
     set_mode(store.path(), 0o000);
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
     set_mode(store.path(), 0o755);
 
     assert_eq!(json_files(cache.path()), files);
@@ -604,11 +627,11 @@ fn a_store_that_cannot_be_listed_gives_unreadable_and_keeps_the_cache() {
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_listed_keeps_its_cache_file() {
-    let store = tempfile::tempdir().unwrap();
+    let store = Home::new();
     let cache = tempfile::tempdir().unwrap();
     write_session(store.path(), "-one", UUID_A, "alpha");
     write_session(store.path(), "-two", UUID_B, "bravo");
-    collect(store.path(), cache.path());
+    collect(store.home(), cache.path());
     let files = json_files(cache.path());
     assert_eq!(files.len(), 2);
     let before: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
@@ -619,7 +642,7 @@ fn a_folder_that_cannot_be_listed_keeps_its_cache_file() {
     }
 
     set_mode(&locked, 0o000);
-    let events = collect(store.path(), cache.path());
+    let events = collect(store.home(), cache.path());
     set_mode(&locked, 0o755);
 
     assert_eq!(json_files(cache.path()), files);

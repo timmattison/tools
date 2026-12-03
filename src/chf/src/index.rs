@@ -156,7 +156,7 @@ struct Store {
 
 /// Index the store synchronously. Each event goes to `sink`.
 ///
-/// `projects` is the Claude Code `projects` directory. `cache` is the cache
+/// `home` is the home directory. The run reads `<home>/.claude/projects`. `cache` is the cache
 /// directory. The run sends `Total` first. Then it sends one `Unreadable` for
 /// the store, if chf can not list it, and one for each folder that chf can not
 /// list. Then it sends one `Session` or `Unreadable` for each session file.
@@ -167,12 +167,13 @@ struct Store {
 /// can not list keeps its cache file as it is. A store that chf can list but
 /// not search counts as not listed. A transcript that chf can not stat keeps its
 /// cache entry.
-pub fn run(projects: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
+pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
+    let projects = claude_transcript::projects_dir(home);
     let Store {
         mut folders,
         unreadable,
         complete,
-    } = discover(projects);
+    } = discover(&projects);
     let total: usize = folders
         .iter()
         .map(|folder| folder.candidates.as_ref().map_or(0, Vec::len))
@@ -199,10 +200,10 @@ pub fn run(projects: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
 ///
 /// A send to a dropped receiver is ignored, so the thread ends its work quietly.
 #[must_use]
-pub fn spawn(projects: PathBuf, cache: PathBuf) -> std::sync::mpsc::Receiver<IndexEvent> {
+pub fn spawn(home: PathBuf, cache: PathBuf) -> std::sync::mpsc::Receiver<IndexEvent> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        run(&projects, &cache, &|event| {
+        run(&home, &cache, &|event| {
             let _ = sender.send(event);
         });
     });
