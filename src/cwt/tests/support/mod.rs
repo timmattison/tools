@@ -392,3 +392,21 @@ impl Nest {
         self.at(relative).display().to_string()
     }
 }
+
+/// The path of the program `git` that this test process would find.
+pub fn real_git() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is not set");
+    std::env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("no git on PATH")
+}
+
+/// The `PATH` of this test process with `first` put before its entries.
+pub fn path_with_first(first: &[&Path]) -> std::ffi::OsString {
+    let mut entries: Vec<PathBuf> = first.iter().map(|entry| entry.to_path_buf()).collect();
+    entries.extend(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH is not set"),
+    ));
+    std::env::join_paths(entries).expect("failed to join PATH")
+}

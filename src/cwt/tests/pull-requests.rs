@@ -14,7 +14,7 @@ use std::process::Output;
 
 use tempfile::TempDir;
 
-use support::{add_worktree, git, lines_of, make_repo, pin_git_config, row_of, stdout};
+use support::{add_worktree, git, lines_of, make_repo, pin_git_config, real_git, row_of, stdout};
 
 /// An owner that cannot exist on GitHub, so a mistake in a test can never reach
 /// a real repository.
@@ -343,15 +343,6 @@ fn family_with_shared_branch(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let fam_shared = root.join("fam-worktrees/shared");
     let kid_shared = fam.join("kid-worktrees/shared");
     (fam, fam_shared, kid_shared)
-}
-
-/// The path of the program `git` that this test process would find.
-fn real_git() -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is not set");
-    std::env::split_paths(&path)
-        .map(|entry| entry.join("git"))
-        .find(|candidate| candidate.is_file())
-        .expect("no git on PATH")
 }
 
 #[test]

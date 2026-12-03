@@ -211,3 +211,61 @@ fn a_nested_yadm_layout_obeys_show_untracked_files() {
 fn a_yadm_layout_beside_its_work_tree_obeys_show_untracked_files() {
     assert_yadm_row_hides_untracked_files(&DetachedGitDirRepo::beside());
 }
+
+/// The lines of standard error of a run, as visible glyphs.
+fn stderr_lines(output: &std::process::Output) -> Vec<String> {
+    testcolor::strip_ansi(&String::from_utf8_lossy(&output.stderr))
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// A repository `one` on `main` with three more worktrees: `gone` has no
+/// directory, `broken` has an index that holds garbage, and `busy` has one
+/// untracked file. Returns the paths of the repository and of the three
+/// worktrees, in that order.
+fn repository_with_unreadable_worktrees() -> (TempDir, [std::path::PathBuf; 4]) {
+    let (tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+    let mut dirs = vec![repo.clone()];
+    for name in ["gone", "broken", "busy"] {
+        add_worktree(&repo, &format!("../one-worktrees/{name}"), name);
+        dirs.push(root.join("one-worktrees").join(name));
+    }
+    std::fs::remove_dir_all(&dirs[1]).expect("failed to remove a worktree");
+    let index = git(
+        &dirs[2],
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
+    let index = String::from_utf8_lossy(&index.stdout).trim().to_string();
+    std::fs::write(&index, "this is not an index\n").expect("failed to write the index");
+    write(&dirs[3], "untracked.txt", "x\n");
+    let dirs: [std::path::PathBuf; 4] = dirs.try_into().expect("four directories");
+    (tmp, dirs)
+}
+
+#[test]
+fn a_read_that_fails_shows_status_unknown_and_warns_once_for_its_worktree() {
+    let (_tmp, [repo, gone, broken, busy]) = repository_with_unreadable_worktrees();
+
+    let output = cwt(&repo, &[]);
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(row_of(&output, &gone).ends_with("[gone] status unknown"));
+    assert!(row_of(&output, &broken).ends_with("[broken] status unknown"));
+    assert!(row_of(&output, &busy).ends_with("[busy] ?1"));
+    let warnings = stderr_lines(&output);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (line, worktree) in warnings.iter().zip([&gone, &broken]) {
+        let start = format!(
+            "Warning: could not read the status of {}: ",
+            worktree.display()
+        );
+        assert!(line.starts_with(&start), "{line:?}");
+    }
+
+    let quiet = cwt(&repo, &["-q"]);
+    assert_eq!(stderr_lines(&quiet), Vec::<String>::new());
+    assert_eq!(support::stdout(&quiet), support::stdout(&output));
+}
