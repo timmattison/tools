@@ -416,29 +416,43 @@ fn with_context(error: &io::Error, what: &str, path: &Path) -> io::Error {
 /// exit. The socket file goes away when the function returns.
 fn serve(lg_dir: &LgDir) -> io::Result<()> {
     let socket = lg_dir.socket_path(process::current_uid());
-    match fs::remove_file(&socket) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(with_context(
-                &error,
-                "cannot remove the old socket",
-                &socket,
-            ));
-        }
-    }
-    let listener = UnixListener::bind(&socket)
-        .map_err(|error| with_context(&error, "cannot bind the socket", &socket))?;
-    let result = serve_on(&listener, &socket);
+    let listener = bind_socket(&socket, &mut |path: &Path| UnixListener::bind(path))?;
+    let result = serve_on(&listener);
     drop(listener);
     // The file can be gone already. The daemon exits in either case.
     let _ = fs::remove_file(&socket);
     result
 }
 
+/// Removes an old socket at `socket`, binds a new socket there through
+/// `bind`, and gives it [`SHARED_FILE_MODE`]. When the mode cannot be set,
+/// the socket goes away.
+///
+/// `bind` is the call to the kernel. A test gives its own `bind`, so a test
+/// can change the directory between the bind and the next call.
+fn bind_socket(
+    socket: &Path,
+    bind: &mut dyn FnMut(&Path) -> io::Result<UnixListener>,
+) -> io::Result<UnixListener> {
+    match fs::remove_file(socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(with_context(&error, "cannot remove the old socket", socket));
+        }
+    }
+    let listener =
+        bind(socket).map_err(|error| with_context(&error, "cannot bind the socket", socket))?;
+    if let Err(error) = fs::set_permissions(socket, fs::Permissions::from_mode(SHARED_FILE_MODE)) {
+        drop(listener);
+        let _ = fs::remove_file(socket);
+        return Err(error);
+    }
+    Ok(listener)
+}
+
 /// The loop of the daemon on a bound listener.
-fn serve_on(listener: &UnixListener, socket: &Path) -> io::Result<()> {
-    fs::set_permissions(socket, fs::Permissions::from_mode(SHARED_FILE_MODE))?;
+fn serve_on(listener: &UnixListener) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let mut daemon = Daemon::new(process::this_process(), machine_cap(), Instant::now());
     let mut probe = process::start_time;
