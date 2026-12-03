@@ -282,6 +282,10 @@ enum Owner {
     /// A machine backup in `~/claude-backups`. Carries the label, which is not
     /// an account name.
     Backup(String),
+    /// The directory of the machine backups, when its list could not be read.
+    /// Carries the name of the directory, for example `claude-backups`. The
+    /// search never lists it. It records the directory as skipped.
+    UnlistedBackups(String),
 }
 
 impl Owner {
@@ -294,7 +298,10 @@ impl Owner {
     /// `source_user`.
     fn name(&self) -> &str {
         match self {
-            Owner::Me(name) | Owner::Account(name) | Owner::Backup(name) => name,
+            Owner::Me(name)
+            | Owner::Account(name)
+            | Owner::Backup(name)
+            | Owner::UnlistedBackups(name) => name,
         }
     }
 
@@ -302,13 +309,14 @@ impl Owner {
     fn account(&self) -> Option<&str> {
         match self {
             Owner::Me(name) | Owner::Account(name) => Some(name),
-            Owner::Backup(_) => None,
+            Owner::Backup(_) | Owner::UnlistedBackups(_) => None,
         }
     }
 
-    /// Whether this is a machine backup.
+    /// Whether this is a machine backup, or the directory of the backups when
+    /// its list failed.
     fn is_backup(&self) -> bool {
-        matches!(self, Owner::Backup(_))
+        matches!(self, Owner::Backup(_) | Owner::UnlistedBackups(_))
     }
 }
 
@@ -681,10 +689,19 @@ enum FoundSession {
 /// A root whose `projects_dir` cannot even be listed is the same failure one
 /// level up, and is recorded as a single skip naming the root itself. For a
 /// backup root, each error of that listing counts, not only `PermissionDenied`.
+/// An [`Owner::UnlistedBackups`] root is always recorded as skipped, and the
+/// search does not read it, because the list of backups already failed.
 fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
     let file_name = format!("{id}.jsonl");
     let mut skipped = Vec::new();
     for root in roots {
+        if matches!(root.owner, Owner::UnlistedBackups(_)) {
+            skipped.push(SkippedDir {
+                owner: root.owner.clone(),
+                dir: root.projects_dir.clone(),
+            });
+            continue;
+        }
         let entries = match std::fs::read_dir(&root.projects_dir) {
             Ok(entries) => entries,
             // A backup can fail in other ways, for example a symlink to a volume
@@ -3147,8 +3164,8 @@ fn run_resume(
 /// Adds the machine backups of `~/claude-backups` after `roots`, sorted by label.
 ///
 /// Only a search with no `--user` calls this. When the list of backups cannot be
-/// read, one backup root names `~/claude-backups` itself. The search then meets
-/// the same failure and reports it.
+/// read, one [`Owner::UnlistedBackups`] root names `~/claude-backups` itself.
+/// The search records that root as skipped and does not read it again.
 ///
 /// `dir` is the directory of the backups, and `listed` is the result of reading it.
 fn with_backups(
@@ -3168,7 +3185,7 @@ fn with_backups(
                 .unwrap_or_default()
                 .to_string();
             roots.push(UserProjects {
-                owner: Owner::Backup(label),
+                owner: Owner::UnlistedBackups(label),
                 projects_dir: dir,
             });
         }
