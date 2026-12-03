@@ -38,7 +38,8 @@ pub struct ForkRecord {
     pub source_id: String,
     /// Id of the new session.
     pub fork_id: String,
-    /// Account that owns the source transcript.
+    /// Account that owns the source transcript. For a transcript from a machine
+    /// backup, the label of that backup, for example `alice-work-mac`.
     pub source_user: String,
     /// Working directory that the source transcript records. It is JSON `null`
     /// when the transcript records none.

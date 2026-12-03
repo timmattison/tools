@@ -271,6 +271,9 @@ enum Owner {
     Me(String),
     /// Another account of this machine. Carries the account name.
     Account(String),
+    /// A machine backup in `~/claude-backups`. Carries the label, which is not
+    /// an account name.
+    Backup(String),
 }
 
 impl Owner {
@@ -282,13 +285,21 @@ impl Owner {
     /// The account name. The fork log records it as `source_user`.
     fn name(&self) -> &str {
         match self {
-            Owner::Me(name) | Owner::Account(name) => name,
+            Owner::Me(name) | Owner::Account(name) | Owner::Backup(name) => name,
         }
     }
 
-    /// The account name, for a message that names an account.
+    /// The account name, for a message that names an account. A backup has none.
     fn account(&self) -> Option<&str> {
-        Some(self.name())
+        match self {
+            Owner::Me(name) | Owner::Account(name) => Some(name),
+            Owner::Backup(_) => None,
+        }
+    }
+
+    /// Whether this is a machine backup.
+    fn is_backup(&self) -> bool {
+        matches!(self, Owner::Backup(_))
     }
 }
 
@@ -659,14 +670,19 @@ enum FoundSession {
 /// says nothing the user could act on.
 ///
 /// A root whose `projects_dir` cannot even be listed is the same failure one
-/// level up, and is recorded as a single skip naming the root itself.
+/// level up, and is recorded as a single skip naming the root itself. For a
+/// backup root, each error of that listing counts, not only `PermissionDenied`.
 fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
     let file_name = format!("{id}.jsonl");
     let mut skipped = Vec::new();
     for root in roots {
         let entries = match std::fs::read_dir(&root.projects_dir) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            // A backup can fail in other ways, for example a symlink to a volume
+            // that is not mounted. The user can act on each of them.
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied || root.owner.is_backup() =>
+            {
                 skipped.push(SkippedDir {
                     owner: root.owner.clone(),
                     dir: root.projects_dir.clone(),
@@ -3062,6 +3078,33 @@ fn run_resume(
     }
 }
 
+/// Adds the machine backups of `~/claude-backups` after `roots`, sorted by label.
+///
+/// Only a search with no `--user` calls this. When the list of backups cannot be
+/// read, one backup root names `~/claude-backups` itself. The search then meets
+/// the same failure and reports it.
+fn with_backups(mut roots: Vec<UserProjects>, home: &Path) -> Vec<UserProjects> {
+    match claude_transcript::backups(home) {
+        Ok(backups) => roots.extend(backups.into_iter().map(|backup| UserProjects {
+            owner: Owner::Backup(backup.label),
+            projects_dir: backup.projects,
+        })),
+        Err(_) => {
+            let dir = claude_transcript::backups_dir(home);
+            let label = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            roots.push(UserProjects {
+                owner: Owner::Backup(label),
+                projects_dir: dir,
+            });
+        }
+    }
+    roots
+}
+
 /// Builds the ordered search roots for a session lookup, honoring `--user`.
 ///
 /// This is the one place that reads the env-coupled home layout —
@@ -3074,6 +3117,8 @@ fn run_resume(
 /// With no `--user`, the current user's own tree is searched first and, only on a
 /// miss, every sibling home that has run Claude (self-first, so an id the current
 /// user already owns always wins and the common case never reaches another home).
+/// The machine backups of `~/claude-backups` come last, after all the accounts
+/// (see [`with_backups`]). `--user` never searches a backup.
 /// With `--user <name>`, only that sibling's tree is searched — the current user's
 /// is skipped, which is also how an id is disambiguated on purpose.
 ///
@@ -3085,14 +3130,17 @@ fn run_resume(
 /// resolvable parent/name keeps today's single-user behavior with no fallback.
 fn resolve_search_roots(home: &Path, user: Option<&str>) -> Vec<UserProjects> {
     match user {
-        None => match (home.file_name().and_then(|n| n.to_str()), home.parent()) {
-            (Some(self_name), Some(users_parent)) => {
-                enumerate_user_projects(users_parent, self_name)
-            }
-            // A home with no resolvable parent/name (unusual): keep today's
-            // single-user behavior exactly, with no cross-user fallback.
-            _ => vec![self_projects(home)],
-        },
+        None => {
+            let roots = match (home.file_name().and_then(|n| n.to_str()), home.parent()) {
+                (Some(self_name), Some(users_parent)) => {
+                    enumerate_user_projects(users_parent, self_name)
+                }
+                // A home with no resolvable parent/name (unusual): keep today's
+                // single-user behavior exactly, with no cross-user fallback.
+                _ => vec![self_projects(home)],
+            };
+            with_backups(roots, home)
+        }
         Some(name) => {
             let (Some(self_name), Some(users_parent)) =
                 (home.file_name().and_then(|n| n.to_str()), home.parent())
