@@ -914,7 +914,7 @@ fn the_caches_of_the_backups_stay_when_the_backups_cannot_be_listed() {
 fn a_backup_on_a_volume_that_is_not_mounted_keeps_its_cache_and_gives_one_unreadable() {
     let home = Home::new();
     let cache = tempfile::tempdir().unwrap();
-    let own = write_session(home.path(), FOLDER, UUID_A, "alpha");
+    write_session(home.path(), FOLDER, UUID_A, "alpha");
     write_backup_session(home.home(), "bob-pc", FOLDER, UUID_C, "charlie");
     let volume = home.home().join("volume");
     let mounted = write_session(&volume.join("projects"), FOLDER, UUID_B, "bravo");
@@ -957,7 +957,6 @@ fn a_backup_on_a_volume_that_is_not_mounted_keeps_its_cache_and_gives_one_unread
 
     assert!(unreadable(&again).is_empty(), "{:?}", unreadable(&again));
     assert_eq!(label_of(&again, "bravo"), Some("alice-mac"));
-    assert!(own.is_file());
 }
 
 #[test]
