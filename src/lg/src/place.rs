@@ -377,7 +377,17 @@ fn open_lock_with(
 /// cannot be opened, when it has more than one link, and when the kernel
 /// refuses the call for a different cause.
 pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
-    let file = open_lock_with(lock, &mut open_lock_file).map_err(ClaimError::Io)?;
+    claim_with(lock, &mut open_lock_file)
+}
+
+/// Does the work of [`claim`], and opens the lock file through `open`, as
+/// [`open_lock_with`] does. A test gives its own `open`, so a test can change
+/// the directory between the open and the next call.
+fn claim_with(
+    lock: &Path,
+    open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
+) -> Result<Claim, ClaimError> {
+    let file = open_lock_with(lock, open).map_err(ClaimError::Io)?;
     // The umask removes bits from the mode of the new file. Only the owner
     // can change the mode, so a file of another user stays as it is.
     let metadata = file.metadata().map_err(ClaimError::Io)?;
@@ -733,6 +743,30 @@ mod tests {
             matches!(&result, Err(ClaimError::Io(error)) if error.to_string().contains("2 links")),
             "{result:?}"
         );
+        assert_eq!(mode_of(&target), 0o600);
+    }
+
+    /// A user who owns the directory can remove a hard link at the lock
+    /// path between the open and the look at the links. The count is then 1,
+    /// thus only the open itself can tell that the file existed.
+    #[test]
+    fn a_hard_link_that_goes_away_after_the_open_keeps_the_mode_of_its_target() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let target = scratch.path().join("target");
+        fs::write(&target, b"x").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let lock = scratch.dir().lock_path();
+        let mut kernel = |path: &Path, flags: libc::c_int| {
+            if flags & libc::O_CREAT != 0 {
+                return open_lock_file(path, flags);
+            }
+            fs::hard_link(&target, path)?;
+            let opened = open_lock_file(path, flags);
+            fs::remove_file(path)?;
+            opened
+        };
+        let _result = claim_with(&lock, &mut kernel);
         assert_eq!(mode_of(&target), 0o600);
     }
 
