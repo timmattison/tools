@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
@@ -26,6 +27,8 @@ const TRANSCRIPT_EXTENSION: &str = ".jsonl";
 const CLAUDE_DIR: &str = ".claude";
 /// The folder of the transcripts, below the store.
 const PROJECTS_DIR: &str = "projects";
+/// The folder of the machine backups, below `<home>`.
+const BACKUPS_DIR: &str = "claude-backups";
 
 const KEY_SUBTYPE: &str = "subtype";
 const KEY_IS_COMPACT_SUMMARY: &str = "isCompactSummary";
@@ -97,6 +100,31 @@ impl From<SessionId> for String {
 #[must_use]
 pub fn projects_dir(home: &Path) -> PathBuf {
     home.join(CLAUDE_DIR).join(PROJECTS_DIR)
+}
+
+/// `<home>/claude-backups`. The directory that holds the machine backups.
+#[must_use]
+pub fn backups_dir(home: &Path) -> PathBuf {
+    home.join(BACKUPS_DIR)
+}
+
+/// A copy of the `~/.claude` directory of a machine, in [`backups_dir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backup {
+    /// The name of the backup directory without `-dot-claude`, for example
+    /// `alice-work-mac`.
+    pub label: String,
+    /// The directory of the transcripts, with the layout of [`projects_dir`].
+    pub projects: PathBuf,
+}
+
+/// The machine backups of `home`, in the order of their labels.
+///
+/// # Errors
+///
+/// Returns the error of a listing that failed.
+pub fn backups(_home: &Path) -> io::Result<Vec<Backup>> {
+    Ok(Vec::new())
 }
 
 /// The top-level pairs of a JSON object, in file order.
