@@ -151,11 +151,10 @@ fn main() -> ExitCode {
         eprintln!("chf: cannot find the home directory.");
         return ExitCode::from(EXIT_USAGE);
     };
-    let projects = claude_transcript::projects_dir(&home);
     let cache = dirs::cache_dir()
         .unwrap_or_else(|| home.join(".cache"))
         .join("chf");
-    let events = index::spawn(projects, cache);
+    let events = index::spawn(home.clone(), cache);
     let searcher = Searcher::spawn();
     match run_picker(&home, &events, &searcher) {
         Outcome::Quit => ExitCode::from(EXIT_CANCELLED),

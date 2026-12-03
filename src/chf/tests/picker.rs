@@ -37,6 +37,8 @@ const ERASE_SCREEN: &str = "\x1b[2J";
 const FAKE_RAN: &str = "FAKE-CRAP-RAN";
 /// The id of the session of each fixture.
 const ID: &str = "11111111-2222-4333-8444-555555555555";
+/// What the picker shows for the folder of a session of the backup `alice-mac`.
+const BACKUP_FOLDER: &str = "alice-mac:/tmp/proj";
 /// The exit status of the fake `crap`.
 const FAKE_STATUS: u32 = 7;
 /// The file in which the fake `crap` of the environment test writes what it got.
@@ -303,6 +305,35 @@ fn enter_on_a_compacted_session_asks_and_e_runs_che() {
     picker.press(b"e");
     assert_eq!(picker.wait_for_exit(), FAKE_STATUS);
     assert_eq!(crap_args(home.path()), ["--here", "--expand", ID]);
+}
+
+/// A backup is a copy of the `.claude` directory of another machine, thus the
+/// test moves the directory of the fixture to the place of a backup.
+#[test]
+fn a_search_finds_a_session_that_is_only_in_a_backup_and_enter_runs_ch() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    write_session(home.path(), "Zanzibar-trip-notes", false);
+    let backups = home.path().join("claude-backups");
+    std::fs::create_dir(&backups).expect("the directory of the backups is made");
+    std::fs::rename(
+        home.path().join(".claude"),
+        backups.join("alice-mac-dot-claude"),
+    )
+    .expect("the store becomes a backup");
+    let mut picker = Picker::open(home.path(), "/bin/bash");
+    // One is in the row, and one is in the preview header.
+    picker.wait_for_count(BACKUP_FOLDER, 2);
+    // The last letter empties the list. After the backspace, only a search for
+    // "world" can fill the list again.
+    let empty_before = picker.count_of("matches");
+    let shown_before = picker.count_of(BACKUP_FOLDER);
+    picker.press(b"worldq");
+    picker.wait_for_count("matches", empty_before + 1);
+    picker.press(b"\x7f");
+    picker.wait_for_count(BACKUP_FOLDER, shown_before + 2);
+    picker.press(b"\r");
+    assert_eq!(picker.wait_for_exit(), FAKE_STATUS);
+    assert_eq!(crap_args(home.path()), ["--here", ID]);
 }
 
 #[test]
