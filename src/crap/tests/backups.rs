@@ -311,6 +311,60 @@ fn status_finds_a_session_in_a_backup_and_writes_nothing() {
 }
 
 #[test]
+fn forks_finds_a_session_in_a_backup_and_writes_nothing() {
+    let tmp = unique_root("forks");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "proj-dir");
+    let projects = plant_in_backup(root, ALICE, &cwd);
+    let before = snapshot(&projects);
+
+    let out = run_crap(root, &["--forks", ID]);
+
+    // A miss would exit with 1. A session in a backup with no fork log is a success.
+    assert!(
+        out.status.success(),
+        "exit {:?}, stderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!own_tree_has_session(root, ID), "forks must not import");
+    assert_eq!(snapshot(&projects), before);
+}
+
+#[test]
+fn forks_counts_a_fork_transcript_in_a_backup_as_saved() {
+    const FORK: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
+    let tmp = unique_root("forks-saved");
+    let root = tmp.path();
+    let cwd = make_cwd(root, "proj-dir");
+    let projects = plant_in_backup(root, ALICE, &cwd);
+    plant_session(&projects, "-proj", FORK, &cwd);
+    let log = fork_log_path(&root.join("home"));
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(
+        &log,
+        format!(
+            "{{\"time\":\"2026-10-28T01:00:00Z\",\"source_id\":\"{ID}\",\"fork_id\":\"{FORK}\",\
+             \"source_user\":\"home\",\"source_dir\":\"/x\",\"fork_dir\":\"/w/b\",\
+             \"kind\":\"here\"}}\n"
+        ),
+    )
+    .unwrap();
+    let before = snapshot(&projects);
+
+    let out = run_crap(root, &["--forks", ID]);
+
+    assert!(out.status.success(), "{out:?}");
+    let text = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stdout));
+    assert!(
+        text.contains(&format!("{FORK}  2026-10-28T01:00:00Z  saved      /w/b\n")),
+        "{text}"
+    );
+    assert!(!text.contains("not saved"), "{text}");
+    assert_eq!(snapshot(&projects), before);
+}
+
+#[test]
 fn the_fork_log_names_the_backup_label_as_the_source_user() {
     let tmp = unique_root("log");
     let root = tmp.path();
