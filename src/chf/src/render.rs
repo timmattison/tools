@@ -346,10 +346,7 @@ where
     let title = textfit::truncate_to_budget(&clean(title), title_width);
     let row = format!(
         "{prefix}{directory}{gap}{title}",
-        directory = textfit::pad_right(
-            &textfit::truncate_to_budget(&directory, directory_width),
-            directory_width
-        ),
+        directory = textfit::pad_right(&directory, directory_width),
         gap = " ".repeat(GAP_COLUMNS)
     );
     let row = textfit::truncate_to_budget(&row, width);
@@ -410,12 +407,7 @@ fn display_directory(session: &Session, home: Option<&Path>) -> String {
 /// The folder of a session. The home shows as `~` only for a session of this
 /// account, because `~` is the home of this machine.
 fn display_folder(session: &Session, home: Option<&Path>) -> String {
-    if session.backup.is_some() {
-        return session
-            .cwd
-            .clone()
-            .unwrap_or_else(|| NO_DIRECTORY.to_string());
-    }
+    let home = home.filter(|_| session.backup.is_none());
     shorten_home(session.cwd.as_deref(), home)
 }
 
