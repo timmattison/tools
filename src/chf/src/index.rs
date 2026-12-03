@@ -11,6 +11,9 @@
 //! temporary file first and a `rename` puts it in place. A reader sees the old
 //! file or the new file and never half of one.
 //!
+//! Each backup has its own cache directory, `<cache>/backups/<hash of label>`,
+//! because two machines can hold the same project folder name.
+//!
 //! The cache directory has mode 0700 and each cache file has mode 0600. Claude
 //! Code keeps its transcripts at mode 0600, and the cache holds their text. The
 //! cache must not be more open than the transcripts.
@@ -42,6 +45,9 @@ const CACHE_VERSION: u32 = 1;
 
 /// The count of hex digits in the name of a cache file.
 const HEX_LEN: usize = 32;
+
+/// The directory of the caches of the backups, inside the cache directory.
+const BACKUPS_CACHE_DIR: &str = "backups";
 
 /// The extension of a cache file, with its dot.
 const CACHE_SUFFIX: &str = ".json";
@@ -187,6 +193,12 @@ struct StoreDir {
 /// does not claim its id, and it is not dropped. `Total` does not count a
 /// dropped copy.
 ///
+/// The own cache files stay in `cache`. The cache of a backup is the directory
+/// `<cache>/backups/<hash of the label>`, thus two stores with the same project
+/// folder name keep two cache files. When `claude_transcript::backups` lists the
+/// backups, the run removes the cache directory of each backup that is gone.
+/// When it fails, the run removes nothing. The cache directories have mode 0700.
+///
 /// The run removes stale cache files of a store only when it listed the whole
 /// store. A folder that chf did not see is not a folder that is gone. A folder
 /// that chf can not list keeps its cache file as it is. A store that chf can
@@ -199,16 +211,25 @@ pub fn run(home: &Path, cache: &Path, sink: &(dyn Fn(IndexEvent) + Sync)) {
         projects: claude_transcript::projects_dir(home),
         cache: own_cache,
     }];
-    stores.extend(
-        claude_transcript::backups(home)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|backup| StoreDir {
+    if let Ok(backups) = claude_transcript::backups(home) {
+        let backups_cache = cache.join(BACKUPS_CACHE_DIR);
+        let live: HashSet<String> = backups
+            .iter()
+            .map(|backup| folder_hex(OsStr::new(&backup.label)))
+            .collect();
+        remove_stale_backup_caches(&backups_cache, &live);
+        let ready = !backups.is_empty() && prepare_cache_dir(&backups_cache);
+        stores.extend(backups.into_iter().map(|backup| {
+            let cache = ready
+                .then(|| backups_cache.join(folder_hex(OsStr::new(&backup.label))))
+                .filter(|dir| prepare_cache_dir(dir));
+            StoreDir {
                 label: Some(backup.label),
                 projects: backup.projects,
-                cache: None,
-            }),
-    );
+                cache,
+            }
+        }));
+    }
 
     // A backup can be on a slow disk, thus the stores are listed together.
     let discovered: Vec<Store> = stores
@@ -572,6 +593,27 @@ fn prepare_cache_dir(cache: &Path) -> bool {
     #[cfg(not(unix))]
     {
         fs::create_dir_all(cache).is_ok()
+    }
+}
+
+/// Remove the cache directory of each backup that is gone.
+///
+/// `backups_cache` holds one directory for each backup, named with the hash of
+/// its label. A real directory with such a name that is not in `live` goes.
+/// Chf touches no other entry, and it follows no symlink.
+fn remove_stale_backup_caches(backups_cache: &Path, live: &HashSet<String>) {
+    let Ok(entries) = fs::read_dir(backups_cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_dir = fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_dir());
+        if is_dir && is_hex_name(name) && !live.contains(name) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
