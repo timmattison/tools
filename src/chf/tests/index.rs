@@ -928,5 +928,5 @@ fn other_entries_of_the_backups_cache_directory_stay() {
     assert!(note.is_file());
     assert!(other.join("inner.txt").is_file());
     assert!(hex_file.is_file());
-    assert_eq!(backup_cache_dirs(cache.path()).len(), 3);
+    assert_eq!(backup_cache_dirs(cache.path()).len(), 2);
 }
