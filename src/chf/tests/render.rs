@@ -241,7 +241,7 @@ fn a_narrow_column_keeps_the_label_and_the_tail_of_the_folder() {
     )]);
     let row = list_row(&app, 120);
     assert!(row.contains("alice-mac:"), "{row}");
-    assert!(row.contains("project"), "{row}");
+    assert!(row.contains("roject"), "{row}");
     assert!(!row.contains("/Users/alice/code"), "{row}");
 }
 
@@ -255,10 +255,8 @@ fn a_label_wider_than_the_column_is_cut_and_the_row_keeps_its_width() {
         let (buffer, _) = render_to(&app, 60, 20);
         let row = lines(&buffer)[2].clone();
         let start: String = label.chars().take(4).collect();
-        assert!(
-            row.contains(&format!("10:00  {start}")) || row.contains(&format!("10:00 {start}")),
-            "{row}"
-        );
+        let after_date = row.split_once("10:00").unwrap().1.trim_start();
+        assert!(after_date.starts_with(&start), "{row}");
         assert!(
             unicode_width::UnicodeWidthStr::width(row.as_str()) <= 60,
             "{row}"

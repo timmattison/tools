@@ -102,6 +102,8 @@ const MARKER_COLUMNS: usize = 2;
 const DIRECTORY_PERCENT: usize = 30;
 /// The least columns of the directory, when the row has room.
 const DIRECTORY_MIN: usize = 10;
+/// The text between the label of a backup and the folder.
+const BACKUP_SEPARATOR: &str = ":";
 /// The lines of the preview header.
 const HEADER_LINES: u16 = 3;
 /// The lines of the screen that the prompt, the status, and the footer take.
@@ -339,13 +341,15 @@ where
         .max(DIRECTORY_MIN)
         .min(available);
     let title_width = available.saturating_sub(directory_width);
-    let directory = display_directory(session.cwd.as_deref(), ctx.home);
-    let directory = textfit::truncate_left_to_budget(&clean(&directory), directory_width);
+    let directory = fit_directory(session, ctx.home, directory_width);
     let title = session.title().unwrap_or(NO_TITLE);
     let title = textfit::truncate_to_budget(&clean(title), title_width);
     let row = format!(
         "{prefix}{directory}{gap}{title}",
-        directory = textfit::pad_right(&directory, directory_width),
+        directory = textfit::pad_right(
+            &textfit::truncate_to_budget(&directory, directory_width),
+            directory_width
+        ),
         gap = " ".repeat(GAP_COLUMNS)
     );
     let row = textfit::truncate_to_budget(&row, width);
@@ -375,8 +379,48 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+/// The directory column of a row, at most `width` columns wide.
+///
+/// A session of a backup keeps its label and loses the left side of its
+/// folder first. If the column has no room for the folder, the label stays
+/// alone and loses its right side.
+fn fit_directory(session: &Session, home: Option<&Path>, width: usize) -> String {
+    let folder = clean(&display_folder(session, home));
+    let Some(label) = session.backup.as_deref() else {
+        return textfit::truncate_left_to_budget(&folder, width);
+    };
+    let label = clean(label);
+    let used = label.width() + BACKUP_SEPARATOR.width();
+    if width <= used {
+        return textfit::truncate_to_budget(&label, width);
+    }
+    let folder = textfit::truncate_left_to_budget(&folder, width - used);
+    textfit::truncate_to_budget(&format!("{label}{BACKUP_SEPARATOR}{folder}"), width)
+}
+
+/// The directory of a session as text, with the label of its backup first.
+fn display_directory(session: &Session, home: Option<&Path>) -> String {
+    let folder = display_folder(session, home);
+    match session.backup.as_deref() {
+        Some(label) => format!("{label}{BACKUP_SEPARATOR}{folder}"),
+        None => folder,
+    }
+}
+
+/// The folder of a session. The home shows as `~` only for a session of this
+/// account, because `~` is the home of this machine.
+fn display_folder(session: &Session, home: Option<&Path>) -> String {
+    if session.backup.is_some() {
+        return session
+            .cwd
+            .clone()
+            .unwrap_or_else(|| NO_DIRECTORY.to_string());
+    }
+    shorten_home(session.cwd.as_deref(), home)
+}
+
 /// A directory with the home shown as `~`.
-fn display_directory(cwd: Option<&str>, home: Option<&Path>) -> String {
+fn shorten_home(cwd: Option<&str>, home: Option<&Path>) -> String {
     let Some(cwd) = cwd else {
         return NO_DIRECTORY.to_string();
     };
@@ -413,7 +457,7 @@ where
     let session = app.session(hit.session);
     let width = usize::from(area.width);
     let branch = session.git_branch.as_deref().unwrap_or(NO_BRANCH);
-    let directory = display_directory(session.cwd.as_deref(), ctx.home);
+    let directory = display_directory(session, ctx.home);
     let mut lines: Vec<Line> = [
         session.id.as_str().to_string(),
         directory,
