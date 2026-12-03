@@ -20,4 +20,6 @@ pub mod process;
 pub mod protocol;
 pub mod registry;
 pub mod render;
+#[cfg(test)]
+mod test_support;
 pub mod user;

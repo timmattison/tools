@@ -325,7 +325,7 @@ const OPEN_ATTEMPTS: u32 = 10;
 /// Opens the lock file for reading and writing, with the extra open flags in
 /// `flags` (`O_CREAT`, `O_EXCL`, `O_NOFOLLOW`). A file that this call makes
 /// gets [`SHARED_FILE_MODE`], less the bits of the umask.
-fn open_lock_file(path: &Path, flags: libc::c_int) -> io::Result<File> {
+pub(crate) fn open_lock_file(path: &Path, flags: libc::c_int) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -399,7 +399,7 @@ pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
 /// Does the work of [`claim`], and opens the lock file through `open`, as
 /// [`open_lock_with`] does. A test gives its own `open`, so a test can change
 /// the directory between the open and the next call.
-fn claim_with(
+pub(crate) fn claim_with(
     lock: &Path,
     open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
 ) -> Result<Claim, ClaimError> {
@@ -531,53 +531,9 @@ mod tests {
     }
 
     use std::os::unix::fs::symlink;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// A unique path under `/tmp`. The drop removes what the test made there.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Self {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-            Self(PathBuf::from(format!(
-                "/tmp/lg-t-{}-{nanos}-{count}",
-                std::process::id()
-            )))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn dir(&self) -> LgDir {
-            LgDir::new(self.0.clone())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            match fs::symlink_metadata(&self.0) {
-                Ok(meta) if meta.is_dir() => {
-                    let _ = fs::remove_dir_all(&self.0);
-                }
-                Ok(_) => {
-                    let _ = fs::remove_file(&self.0);
-                }
-                Err(_) => {}
-            }
-        }
-    }
-
-    fn mode_of(path: &Path) -> u32 {
-        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
-    }
+    use crate::test_support::{mode_of, Scratch};
 
     #[test]
     fn ensure_makes_a_missing_directory_with_mode_1777_and_a_second_call_succeeds() {

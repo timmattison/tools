@@ -340,14 +340,7 @@ pub fn machine_cap() -> u32 {
 /// serves its socket until no request is left, and removes the socket.
 #[must_use]
 pub fn run(dir: &Path) -> u8 {
-    arm_life_limit(life_limit_from(
-        std::env::var(LIFE_LIMIT_ENV).ok().as_deref(),
-    ));
-    // SAFETY: `setsid` takes nothing. It fails for a process group leader,
-    // and then the daemon stays in its group, so the error has no use.
-    unsafe {
-        libc::setsid();
-    }
+    prepare_process();
     let lg_dir = LgDir::new(dir.to_path_buf());
     match lg_dir.check_existing() {
         Ok(true) => {}
@@ -377,6 +370,20 @@ pub fn run(dir: &Path) -> u8 {
             report(&error.to_string());
             exit_code::ERROR
         }
+    }
+}
+
+/// Does the first acts of the daemon process, which change the process and
+/// no file: the life limit from [`LIFE_LIMIT_ENV`], and the exit from the
+/// session of the starter.
+fn prepare_process() {
+    arm_life_limit(life_limit_from(
+        std::env::var(LIFE_LIMIT_ENV).ok().as_deref(),
+    ));
+    // SAFETY: `setsid` takes nothing. It fails for a process group leader,
+    // and then the daemon stays in its group, so the error has no use.
+    unsafe {
+        libc::setsid();
     }
 }
 
