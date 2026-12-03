@@ -652,6 +652,49 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_lock_file_opens_where_the_kernel_refuses_to_create_it() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        File::create(&lock).unwrap();
+        // Linux under fs.protected_regular refuses O_CREAT without O_EXCL on
+        // an existing file of another user in a sticky directory.
+        let mut kernel = |path: &Path, flags: libc::c_int| {
+            if flags & libc::O_CREAT != 0 && flags & libc::O_EXCL == 0 && path.exists() {
+                Err(io::Error::from_raw_os_error(libc::EACCES))
+            } else {
+                open_lock_file(path, flags)
+            }
+        };
+        let result = open_lock_with(&lock, &mut kernel);
+        assert!(result.is_ok(), "the open failed: {:?}", result.err());
+    }
+
+    #[test]
+    fn a_symbolic_link_at_the_lock_path_is_refused_and_its_target_keeps_its_mode() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let target = scratch.path().join("target");
+        fs::write(&target, b"x").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let lock = scratch.dir().lock_path();
+        symlink(&target, &lock).unwrap();
+        assert!(claim(&lock).is_err());
+        assert_eq!(mode_of(&target), 0o600);
+    }
+
+    #[test]
+    fn a_dangling_symbolic_link_at_the_lock_path_makes_no_file() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let absent = scratch.path().join("absent");
+        let lock = scratch.dir().lock_path();
+        symlink(&absent, &lock).unwrap();
+        assert!(claim(&lock).is_err());
+        assert!(!absent.exists());
+    }
+
+    #[test]
     fn the_peer_of_a_socket_pair_is_the_current_user() {
         let (left, right) = UnixStream::pair().unwrap();
         assert_eq!(peer_uid(&left).unwrap(), crate::process::current_uid());
