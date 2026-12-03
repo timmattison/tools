@@ -32,6 +32,15 @@ chf
 
 Each row shows the time of the last message, a `⇊` mark with the count of compactions for a session that Claude Code compacted, the folder, and the title of the session. The preview header shows the session id, the folder, and the git branch.
 
+## The backups of other machines
+
+`~/claude-backups` can hold copies of the `~/.claude` directory of other machines. Each copy is a directory with the name `<user>-<host>-dot-claude`, for example `alice-work-mac-dot-claude`. `chf` searches the sessions of these backups too, and it shows them in the same list as your own sessions. `~/claude-backups` and each backup can be a symlink.
+
+- **The label.** The row and the preview header show the label of the backup before the folder, for example `alice-work-mac:/Users/alice/code/app`. The label is the name of the directory without `-dot-claude`.
+- **One row for each session.** If a session is in more than one place, `chf` shows your own copy. If only backups hold the session, `chf` shows the copy of the first backup by label.
+- **The resume.** Enter runs `crap --here`, as for your own sessions. `crap` also searches the other accounts of this machine before the backups, and `chf` does not. Thus, if another account holds the same session, `crap` opens the copy of that account.
+- **The errors.** If `chf` cannot read `~/claude-backups` or one of the backups, it counts it as unreadable and shows the other sessions.
+
 ## A compacted session
 
 When you press Enter on a compacted session, `chf` asks which version to resume. Press `c` for `ch`, the compacted version. Press `e` for `che`, the expanded version. The question shows the token count of the conversation before the last compaction. The expanded version holds all of those tokens. Thus it can fill the context window of Claude at once. The question also tells you when the first match is in a message from before the last compaction. The compacted version holds that message only as part of a summary.
@@ -47,6 +56,8 @@ When you press Enter on a compacted session, `chf` asks which version to resume.
 ## The cache
 
 `chf` keeps its index in `<cache dir>/chf`. It writes one file for each project folder. The directory has mode 0700 and each file has mode 0600. The first run reads every transcript and shows its progress. Later runs read only the files that changed. If `chf` cannot read a project folder or the store, it counts it as unreadable and keeps its cache files. If `chf` cannot stat a transcript, it counts it as unreadable and keeps its cache entry.
+
+Each backup has its own directory in `<cache dir>/chf/backups`, with the same modes. The cache holds the text of the transcripts, thus `chf` removes the cache of a backup that is gone. If `chf` cannot list `~/claude-backups`, it keeps the cache of each backup.
 
 ## What `chf` does not search
 

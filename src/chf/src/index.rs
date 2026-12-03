@@ -78,9 +78,9 @@ pub enum IndexEvent {
     /// One indexed session. The session of a backup holds the label of the backup.
     Session(Box<Session>),
     /// A transcript that chf can not open or read, or a folder, a store, or the
-    /// backups directory that it can not list. A store or a folder that chf can not list keeps its cache.
-    /// A store that chf can list but not search counts as not listed. A
-    /// transcript that chf can not stat keeps its cache entry.
+    /// backups directory that it can not list. A store or a folder that chf can
+    /// not list keeps its cache. A store that chf can list but not search counts
+    /// as not listed. A transcript that chf can not stat keeps its cache entry.
     Unreadable {
         /// The path of the transcript, of the folder, of the store, or of the
         /// backups directory.
