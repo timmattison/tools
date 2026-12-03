@@ -8,6 +8,8 @@
 
 mod support;
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use tempfile::TempDir;
@@ -355,6 +357,20 @@ fn a_bad_status_limit_warns_once_and_the_list_still_prints() {
     assert_eq!(own.len(), 1, "{lines:?}");
     assert!(own[0].contains("\"abc\""), "{lines:?}");
     assert!(row_of(&output, &repo).starts_with("> "));
+}
+
+#[test]
+fn a_status_limit_that_is_not_utf_8_warns_once() {
+    let (_tmp, root) = scratch();
+    make_repo(&root, "main");
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_cwt"));
+    command
+        .current_dir(&root)
+        .env("CWT_STATUS_TIMEOUT", OsStr::from_bytes(b"3\xff"));
+    let output = pin_git_config(&mut command).output().expect("no cwt");
+    let lines = stderr_lines(&output);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("CWT_STATUS_TIMEOUT"), "{lines:?}");
 }
 
 #[test]
