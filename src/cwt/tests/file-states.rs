@@ -12,7 +12,8 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use support::{add_worktree, cwt, git, make_repo, pin_git_config, row_of};
+use gitscratch::testing::DetachedGitDirRepo;
+use support::{add_worktree, cwt, git, make_repo, pin_git_config, row_of, Family};
 
 /// A canonical path inside a new temporary directory, with the directory.
 fn scratch() -> (TempDir, std::path::PathBuf) {
@@ -95,4 +96,121 @@ fn a_dirty_worktree_shows_its_marks_and_a_clean_one_shows_none() {
         format!("  {} [clean]", clean.display()),
         "a clean row keeps its exact text, with no trailing space"
     );
+}
+
+/// A repository on `main` with one commit, and the row that `cwt` prints for it
+/// after `change` ran. `change` gets the directory of the repository.
+fn row_after(change: impl FnOnce(&Path)) -> String {
+    let (_tmp, root) = scratch();
+    let repo = root.join("one");
+    make_repo(&repo, "main");
+    change(&repo);
+    let output = cwt(&repo, &[]);
+    assert!(output.status.success(), "{}", support::combined(&output));
+    row_of(&output, &repo)
+}
+
+#[test]
+fn a_file_that_is_staged_and_unstaged_counts_in_both_marks() {
+    let row = row_after(|repo| {
+        write(repo, "README.md", "staged\n");
+        git(repo, &["add", "README.md"]);
+        write(repo, "README.md", "unstaged\n");
+    });
+    assert!(
+        row.ends_with("[main] \u{25cf}1 \u{25cb}1"),
+        "row was {row:?}"
+    );
+}
+
+#[test]
+fn a_rename_counts_one_time() {
+    let row = row_after(|repo| {
+        git(repo, &["mv", "README.md", "renamed.md"]);
+    });
+    assert!(row.ends_with("[main] \u{25cf}1"), "row was {row:?}");
+}
+
+#[test]
+fn an_untracked_path_with_a_newline_counts_one_time() {
+    let row = row_after(|repo| write(repo, "two\n? lines.txt", "x\n"));
+    assert!(row.ends_with("[main] ?1"), "row was {row:?}");
+}
+
+#[test]
+fn multibyte_paths_count_with_and_without_core_quote_path() {
+    for quote_path in ["true", "false"] {
+        let row = row_after(|repo| {
+            git(repo, &["config", "core.quotePath", quote_path]);
+            for name in [
+                "\u{65e5}\u{672c}\u{8a9e}.txt",
+                "\u{1f389}.txt",
+                "caf\u{e9}.txt",
+            ] {
+                write(repo, name, "x\n");
+            }
+        });
+        assert!(
+            row.ends_with("[main] ?3"),
+            "core.quotePath={quote_path}: row was {row:?}"
+        );
+    }
+}
+
+#[test]
+fn each_row_of_a_family_shows_the_state_of_its_own_worktree() {
+    let family = Family::build();
+    write(&family.at("family-worktrees/feature"), "new.txt", "x\n");
+    write(&family.at("family/child-a"), "staged.txt", "x\n");
+    git(&family.at("family/child-a"), &["add", "staged.txt"]);
+    write(
+        &family.at("family/child-b-worktrees/beta"),
+        "README.md",
+        "changed\n",
+    );
+
+    let output = cwt(&family.at("family"), &[]);
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    let rows = [
+        ("family-worktrees/feature", "[feature] ?1"),
+        ("family/child-a", "[main] \u{25cf}1"),
+        ("family/child-b-worktrees/beta", "[beta] \u{25cb}1"),
+    ];
+    for (path, end) in rows {
+        let row = row_of(&output, &family.at(path));
+        assert!(row.ends_with(end), "row of {path} was {row:?}");
+    }
+    for clean in ["family/child-b", "family/child-a-worktrees/shared"] {
+        let row = row_of(&output, &family.at(clean));
+        assert!(row.ends_with(']'), "row of {clean} was {row:?}");
+    }
+}
+
+/// A yadm repository sets `status.showUntrackedFiles=no`. The row must obey
+/// it, so a changed tracked file shows and an untracked file does not.
+fn assert_yadm_row_hides_untracked_files(repo: &DetachedGitDirRepo) {
+    repo.git(&["config", "status.showUntrackedFiles", "no"]);
+    write(repo.work_tree(), "dotfile.txt", "changed\n");
+    write(repo.work_tree(), "untracked.txt", "x\n");
+    let git_dir = repo
+        .git_dir()
+        .canonicalize()
+        .expect("failed to canonicalize");
+
+    let output = cwt(&git_dir, &[]);
+
+    assert!(output.status.success(), "{}", support::combined(&output));
+    let row = row_of(&output, &git_dir);
+    assert!(row.ends_with("[main] \u{25cb}1"), "row was {row:?}");
+}
+
+#[test]
+fn a_nested_yadm_layout_obeys_show_untracked_files() {
+    assert_yadm_row_hides_untracked_files(&DetachedGitDirRepo::nested());
+}
+
+#[test]
+fn a_yadm_layout_beside_its_work_tree_obeys_show_untracked_files() {
+    assert_yadm_row_hides_untracked_files(&DetachedGitDirRepo::beside());
 }

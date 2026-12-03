@@ -1049,6 +1049,28 @@ mod tests {
     }
 
     #[test]
+    fn the_marks_come_after_the_pull_request_numbers() {
+        let one = family(
+            vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
+            false,
+            Some(0),
+        );
+        let pulls = pull_requests(&[&[("main", 547), ("feature", 512)]]);
+        let files = FileStates {
+            by_entry: vec![
+                Ok(FileCounts::parse("? a\n? b\n")),
+                Ok(FileCounts::parse("1 M. x\n")),
+            ],
+        };
+        let rendered =
+            testcolor::strip_ansi(&testcolor::with_forced_ansi(|| one.render(&pulls, &files)));
+        assert_eq!(
+            rendered,
+            "> /repo [main] #547 ?2\n  /repo-wt/x [feature] #512 \u{25cf}1\n"
+        );
+    }
+
+    #[test]
     fn the_current_row_and_another_row_have_the_same_painted_marks() {
         let one = family(
             vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
