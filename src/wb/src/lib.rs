@@ -18,6 +18,7 @@ pub mod budget;
 pub mod cli;
 #[cfg(target_os = "macos")]
 pub mod dry_run;
+pub mod ledger;
 pub mod limit;
 #[cfg(target_os = "macos")]
 pub mod limit_run;
