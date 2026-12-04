@@ -111,6 +111,7 @@ cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 - [jsonboard](src/jsonboard/README.md) — Pretty-prints JSON on the clipboard and puts it back.
 - [kitchen-sync](src/kitchen-sync/README.md) — Installs every Rust binary from a git repo with one command.
 - [krt](src/krt/README.md) — Knights of the Round Trip — records the network path to a destination, hop by hop.
+- [lg](src/lg/README.md) — Runs the max of all CPU load requests on the machine, not their sum, so parallel agents do not overload it.
 - [msgs](src/msgs/README.md) — A macOS desktop app to browse, search, and export iMessage conversations.
 - [ng](src/ng/README.md) — Navel-Gaze — watches JS/TS files and re-runs `pnpm lint` (or `--typecheck`) on change.
 - [nle](src/nle/README.md) — Non-Linear Editor — a Dioxus desktop editor for `beta` terminal recordings.

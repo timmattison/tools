@@ -1,0 +1,19 @@
+[package]
+name = "lg"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Runs the max of all CPU load requests on the machine, not their sum"
+
+[dependencies]
+buildinfo.workspace = true
+childenv.workspace = true
+chrono.workspace = true
+clap.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
+
+[lints]
+workspace = true

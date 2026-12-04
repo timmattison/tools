@@ -1,0 +1,824 @@
+//! The daemon of lg.
+//!
+//! [`Daemon`] holds the logic that needs no socket: it applies each message
+//! to the registry, keeps the busy threads at the max of all requests, and
+//! tells when the daemon must exit.
+//!
+//! The limit on the life of the daemon is a safety bound for the tests: a
+//! daemon that a test leaves behind ends on its own. The first act of [`run`]
+//! sets it, so it holds in every state of the daemon.
+
+use std::fs;
+use std::io::{self, BufReader};
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::exit_code;
+use crate::ids::{Cores, Pid, RequestName, Timeout, Uid};
+use crate::load::BusyThreads;
+use crate::place::{self, ClaimError, LgDir, SHARED_FILE_MODE};
+use crate::process;
+use crate::protocol::{self, ListReply, ListedRequest, Message, Reply};
+use crate::registry::{cap_for, Clock, Probe, Registry, SetRequest};
+
+/// The time between two ticks of the daemon.
+pub const TICK: Duration = Duration::from_millis(500);
+
+/// The time that a new daemon waits for its first set message before it
+/// exits.
+///
+/// The client that starts a daemon sends a set message. Thus the grace ends
+/// when the daemon answers a set message, also with an error: that client has
+/// its answer, and no request is on its way.
+pub const START_GRACE: Duration = Duration::from_secs(30);
+
+/// The time that the daemon gives to read from or write to one client.
+pub const CONNECTION_BOUND: Duration = Duration::from_secs(2);
+
+/// The state of the daemon and its rules. It has no socket and no clock of
+/// its own: each call gives the time.
+pub struct Daemon {
+    registry: Registry,
+    load: BusyThreads,
+    daemon_pid: Pid,
+    cap: u32,
+    answered_a_set: bool,
+    started: Instant,
+}
+
+impl Daemon {
+    /// Makes a daemon with no request. `cap` is the most busy threads that
+    /// one request can ask for. `started` is the time of the start.
+    #[must_use]
+    pub fn new(daemon_pid: Pid, cap: u32, started: Instant) -> Self {
+        Self {
+            registry: Registry::default(),
+            load: BusyThreads::new(),
+            daemon_pid,
+            cap,
+            answered_a_set: false,
+            started,
+        }
+    }
+
+    /// Applies one message of the user `peer` and gives the reply. The reply
+    /// holds the count of busy threads that run after the call.
+    ///
+    /// A value on the wire that is not valid gives [`Reply::Error`] and
+    /// changes nothing.
+    pub fn answer(
+        &mut self,
+        peer: Uid,
+        message: Message,
+        clock: Clock,
+        probe: &mut Probe<'_>,
+    ) -> Reply {
+        match message {
+            Message::Set {
+                name,
+                cores,
+                pid,
+                timeout_secs,
+            } => {
+                self.answered_a_set = true;
+                match parse_set(name, cores, pid, timeout_secs) {
+                    Ok(request) => self.set(peer, request, clock, probe),
+                    Err(message) => Reply::Error { message },
+                }
+            }
+            Message::Stop { name } => match RequestName::try_from(name) {
+                Ok(name) => {
+                    let removed = self.registry.stop(peer, &name);
+                    match self.resize() {
+                        Ok(()) => Reply::Stop {
+                            name: name.to_string(),
+                            removed,
+                            load: self.running(),
+                        },
+                        Err(message) => Reply::Error { message },
+                    }
+                }
+                Err(error) => Reply::Error {
+                    message: format!("the name is not valid: {error}"),
+                },
+            },
+            Message::StopAll => {
+                let removed = self.registry.stop_all();
+                match self.resize() {
+                    Ok(()) => Reply::StopAll { removed },
+                    Err(message) => Reply::Error { message },
+                }
+            }
+            Message::List => Reply::List(self.list(clock)),
+        }
+    }
+
+    /// Makes or updates a request, and gives the reply.
+    fn set(
+        &mut self,
+        peer: Uid,
+        request: SetRequest,
+        clock: Clock,
+        probe: &mut Probe<'_>,
+    ) -> Reply {
+        match self
+            .registry
+            .set(peer, request.clone(), clock, self.cap, probe)
+        {
+            Ok(outcome) => match self.resize() {
+                Ok(()) => Reply::Set {
+                    name: request.name.to_string(),
+                    cores: outcome.cores.get(),
+                    load: self.running(),
+                },
+                Err(message) => Reply::Error { message },
+            },
+            Err(error) => Reply::Error {
+                message: error.to_string(),
+            },
+        }
+    }
+
+    /// Gives the list of all requests of all users.
+    fn list(&self, clock: Clock) -> ListReply {
+        let requests = self
+            .registry
+            .requests()
+            .iter()
+            .map(|request| {
+                let left = request.deadline.saturating_duration_since(clock.now);
+                ListedRequest {
+                    uid: request.uid.get(),
+                    name: request.name.to_string(),
+                    cores: request.cores.get(),
+                    pid: request.watch.map(|watch| watch.pid.get()),
+                    started_at_unix_ms: unix_ms(request.started_at),
+                    seconds_left: left.as_secs(),
+                    expires_at_unix_ms: clock.wall.checked_add(left).map_or(i64::MAX, unix_ms),
+                }
+            })
+            .collect();
+        ListReply {
+            load: self.running(),
+            daemon_pid: self.daemon_pid.get(),
+            requests,
+        }
+    }
+
+    /// Changes the busy threads to the max of the registry. On an error it
+    /// gives the text of the error. The registry keeps its requests, so the
+    /// next tick tries again.
+    fn resize(&mut self) -> Result<(), String> {
+        self.load
+            .resize(self.registry.max())
+            .map_err(|error| format!("lg cannot start a busy thread: {error}"))
+    }
+
+    /// Ends each request whose deadline has come or whose watched process
+    /// has ended. Then it keeps the busy threads at the max of the requests
+    /// that stay.
+    pub fn tick(&mut self, now: Instant, probe: &mut Probe<'_>) {
+        self.registry.expire(now, probe);
+        // An error here has no caller to tell. The next tick tries again.
+        let _ = self.resize();
+    }
+
+    /// Tells if the daemon must exit now: no request runs, and either the
+    /// daemon answered a set message or the start grace is over.
+    #[must_use]
+    pub fn should_exit(&self, now: Instant) -> bool {
+        self.registry.is_empty()
+            && (self.answered_a_set || now.saturating_duration_since(self.started) >= START_GRACE)
+    }
+
+    /// Gives the count of busy threads that run now.
+    #[must_use]
+    pub fn running(&self) -> u32 {
+        self.load.running()
+    }
+}
+
+/// Checks the values of a `set` message and turns them into a request.
+fn parse_set(
+    name: String,
+    cores: Option<u32>,
+    pid: Option<i32>,
+    timeout_secs: Option<u64>,
+) -> Result<SetRequest, String> {
+    let name =
+        RequestName::try_from(name).map_err(|error| format!("the name is not valid: {error}"))?;
+    let cores = cores
+        .map(|raw| Cores::new(raw).ok_or_else(|| "-c must be 1 or more".to_owned()))
+        .transpose()?;
+    let pid = pid
+        .map(|raw| Pid::new(raw).ok_or_else(|| format!("the PID {raw} is not valid")))
+        .transpose()?;
+    let timeout = timeout_secs
+        .map(|raw| {
+            Timeout::new(raw)
+                .map(Timeout::duration)
+                .ok_or_else(|| "the timeout must be 1 second or more".to_owned())
+        })
+        .transpose()?;
+    Ok(SetRequest {
+        name,
+        cores,
+        pid,
+        timeout,
+    })
+}
+
+/// Gives a wall time as Unix milliseconds. A time that does not fit gives
+/// the nearest end of the range.
+fn unix_ms(time: SystemTime) -> i64 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => {
+            i64::try_from(before.duration().as_millis()).map_or(i64::MIN, i64::saturating_neg)
+        }
+    }
+}
+
+/// The variable that gives a hard limit on the life of the daemon, in
+/// seconds.
+pub const LIFE_LIMIT_ENV: &str = "LG_LIFE_LIMIT";
+
+/// Reads the value of [`LIFE_LIMIT_ENV`].
+///
+/// A value that is absent, empty, 0, or not a whole number gives `None`,
+/// which means no limit.
+#[must_use]
+pub fn life_limit_from(value: Option<&str>) -> Option<NonZeroU32> {
+    value?.trim().parse::<u32>().ok().and_then(NonZeroU32::new)
+}
+
+/// Asks the system to send `SIGALRM` to this process after `limit` seconds.
+/// The default action of `SIGALRM` ends the process. With `None`, it does
+/// nothing.
+fn arm_life_limit(limit: Option<NonZeroU32>) {
+    if let Some(seconds) = limit {
+        // SAFETY: `alarm` takes a number and has no other precondition.
+        unsafe {
+            libc::alarm(seconds.get());
+        }
+    }
+}
+
+/// Gives the most busy threads that one request can ask for on this
+/// machine: [`cap_for`] of the count of logical cores, or of 1 when the
+/// count is not known.
+#[must_use]
+pub fn machine_cap() -> u32 {
+    cap_for(std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
+}
+
+/// Runs the daemon in the directory `dir` and gives its exit code.
+///
+/// The first act is the life limit from [`LIFE_LIMIT_ENV`]. Then the daemon
+/// leaves the session of its starter, checks the directory, and takes the
+/// lock. If another daemon holds the lock, it exits with 0 at once. Else it
+/// serves its socket until no request is left, and removes the socket.
+#[must_use]
+pub fn run(dir: &Path) -> u8 {
+    arm_life_limit(life_limit_from(
+        std::env::var(LIFE_LIMIT_ENV).ok().as_deref(),
+    ));
+    // SAFETY: `setsid` takes nothing. It fails for a process group leader,
+    // and then the daemon stays in its group, so the error has no use.
+    unsafe {
+        libc::setsid();
+    }
+    let lg_dir = LgDir::new(dir.to_path_buf());
+    if !matches!(lg_dir.check_existing(), Ok(true)) {
+        return exit_code::ERROR;
+    }
+    let _claim = match place::claim(&lg_dir.lock_path()) {
+        Ok(claim) => claim,
+        Err(ClaimError::Held(_)) => return exit_code::SUCCESS,
+        Err(ClaimError::Io(_)) => return exit_code::ERROR,
+    };
+    match serve(&lg_dir) {
+        Ok(()) => exit_code::SUCCESS,
+        Err(_) => exit_code::ERROR,
+    }
+}
+
+/// Binds the socket of this user and answers clients until the daemon must
+/// exit. The socket file goes away when the function returns.
+fn serve(lg_dir: &LgDir) -> io::Result<()> {
+    let socket = lg_dir.socket_path(process::current_uid());
+    match fs::remove_file(&socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(&socket)?;
+    let result = serve_on(&listener, &socket);
+    drop(listener);
+    // The file can be gone already. The daemon exits in either case.
+    let _ = fs::remove_file(&socket);
+    result
+}
+
+/// The loop of the daemon on a bound listener.
+fn serve_on(listener: &UnixListener, socket: &Path) -> io::Result<()> {
+    fs::set_permissions(socket, fs::Permissions::from_mode(SHARED_FILE_MODE))?;
+    listener.set_nonblocking(true)?;
+    let mut daemon = Daemon::new(process::this_process(), machine_cap(), Instant::now());
+    let mut probe = process::start_time;
+    let mut next_tick = Instant::now() + TICK;
+    loop {
+        wait_for_client(
+            listener,
+            next_tick.saturating_duration_since(Instant::now()),
+        )?;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    // A failure with one client drops that client only.
+                    let _ = serve_client(&stream, &mut daemon, &mut probe);
+                    if daemon.should_exit(Instant::now()) {
+                        return Ok(());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let now = Instant::now();
+        if now >= next_tick {
+            daemon.tick(now, &mut probe);
+            next_tick = now + TICK;
+            if daemon.should_exit(now) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Waits until the listener has a client or `wait` ends.
+fn wait_for_client(listener: &UnixListener, wait: Duration) -> io::Result<()> {
+    // Round up, so the wait never ends a little before the tick.
+    let millis =
+        libc::c_int::try_from(wait.as_millis().saturating_add(1)).unwrap_or(libc::c_int::MAX);
+    let mut record = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `record` is valid for reads and writes, and the count is 1.
+    let result = unsafe { libc::poll(&raw mut record, 1, millis) };
+    if result == -1 {
+        let error = io::Error::last_os_error();
+        // A signal ends the wait early. The loop then waits again.
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Reads one message from a client, answers it, and writes the reply.
+fn serve_client(stream: &UnixStream, daemon: &mut Daemon, probe: &mut Probe<'_>) -> io::Result<()> {
+    // On macOS an accepted stream inherits the non-blocking mode.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(CONNECTION_BOUND))?;
+    stream.set_write_timeout(Some(CONNECTION_BOUND))?;
+    let peer = place::peer_uid(stream)?;
+    let Some(message) = protocol::read_line::<Message>(&mut BufReader::new(stream))? else {
+        return Ok(());
+    };
+    let clock = Clock {
+        now: Instant::now(),
+        wall: SystemTime::now(),
+    };
+    let reply = daemon.answer(peer, message, clock, probe);
+    protocol::write_line(&mut &*stream, &reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_life_limit_reads_a_whole_number_of_seconds() {
+        assert_eq!(life_limit_from(Some("60")), NonZeroU32::new(60));
+        assert_eq!(life_limit_from(Some(" 5 ")), NonZeroU32::new(5));
+    }
+
+    #[test]
+    fn the_life_limit_is_none_for_a_value_that_gives_no_limit() {
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("x"),
+            Some("-3"),
+            Some("1.5"),
+        ] {
+            assert_eq!(life_limit_from(value), None, "{value:?}");
+        }
+    }
+
+    /// The alarm is one timer for the whole process, and the tests of one
+    /// binary run on parallel threads. Thus one test holds every use of the
+    /// timer, and no other test may call `alarm`.
+    #[test]
+    fn arming_a_limit_sets_the_alarm_and_arming_no_limit_sets_none() {
+        arm_life_limit(NonZeroU32::new(1000));
+        // SAFETY: `alarm` takes a number and has no other precondition. The
+        // call cancels the alarm, so this test binary does not end.
+        let left = unsafe { libc::alarm(0) };
+        assert!(left > 0 && left <= 1000, "alarm had {left} seconds left");
+
+        arm_life_limit(None);
+        // SAFETY: `alarm` takes a number and has no other precondition.
+        let left = unsafe { libc::alarm(0) };
+        assert_eq!(left, 0, "no limit armed an alarm");
+    }
+
+    use std::io;
+
+    use crate::ids::StartTime;
+
+    const CAP: u32 = 8;
+    const ALICE: Uid = Uid::new(501);
+    const BOB: Uid = Uid::new(502);
+
+    fn pid(raw: i32) -> Pid {
+        Pid::new(raw).unwrap()
+    }
+
+    fn daemon(started: Instant) -> Daemon {
+        Daemon::new(pid(99), CAP, started)
+    }
+
+    /// A clock `seconds` after `base`. The wall time is 1000 s after the
+    /// Unix epoch, plus the same offset.
+    fn clock(base: Instant, seconds: u64) -> Clock {
+        Clock {
+            now: base + Duration::from_secs(seconds),
+            wall: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + seconds),
+        }
+    }
+
+    /// Every process runs, with the start time 7.
+    fn probe(_: Pid) -> io::Result<Option<StartTime>> {
+        Ok(Some(StartTime::from_raw(7)))
+    }
+
+    fn ask(daemon: &mut Daemon, peer: Uid, message: Message, clock: Clock) -> Reply {
+        let mut probe = probe;
+        let probe: &mut Probe<'_> = &mut probe;
+        daemon.answer(peer, message, clock, probe)
+    }
+
+    fn set(name: &str, cores: Option<u32>) -> Message {
+        Message::Set {
+            name: name.to_owned(),
+            cores,
+            pid: None,
+            timeout_secs: None,
+        }
+    }
+
+    fn stop(name: &str) -> Message {
+        Message::Stop {
+            name: name.to_owned(),
+        }
+    }
+
+    fn list(daemon: &mut Daemon, peer: Uid, clock: Clock) -> Vec<ListedRequest> {
+        match ask(daemon, peer, Message::List, clock) {
+            Reply::List(reply) => reply.requests,
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    fn is_error(reply: &Reply) -> bool {
+        matches!(reply, Reply::Error { .. })
+    }
+
+    #[test]
+    fn the_load_is_the_max_of_the_users_and_not_their_sum() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        let first = ask(&mut daemon, ALICE, set("bench", Some(2)), clock(base, 0));
+        assert_eq!(
+            first,
+            Reply::Set {
+                name: "bench".to_owned(),
+                cores: 2,
+                load: 2
+            }
+        );
+        let second = ask(&mut daemon, BOB, set("bench", Some(1)), clock(base, 0));
+        assert_eq!(
+            second,
+            Reply::Set {
+                name: "bench".to_owned(),
+                cores: 1,
+                load: 2
+            }
+        );
+        assert_eq!(daemon.running(), 2);
+    }
+
+    #[test]
+    fn a_list_shows_the_requests_of_all_users_in_order() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, set("bench", Some(2)), clock(base, 0));
+        ask(&mut daemon, BOB, set("bench", Some(1)), clock(base, 0));
+        let asked_by_bob = list(&mut daemon, BOB, clock(base, 0));
+        let owners: Vec<(u32, &str, u32)> = asked_by_bob
+            .iter()
+            .map(|r| (r.uid, r.name.as_str(), r.cores))
+            .collect();
+        assert_eq!(owners, [(501, "bench", 2), (502, "bench", 1)]);
+        match ask(&mut daemon, ALICE, Message::List, clock(base, 0)) {
+            Reply::List(reply) => {
+                assert_eq!(reply.load, 2);
+                assert_eq!(reply.daemon_pid, 99);
+                assert_eq!(reply.requests, asked_by_bob);
+            }
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_listed_request_has_its_times_and_its_watched_process() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        let message = Message::Set {
+            name: "bench".to_owned(),
+            cores: Some(2),
+            pid: Some(4321),
+            timeout_secs: Some(30),
+        };
+        ask(&mut daemon, ALICE, message, clock(base, 0));
+        let rows = list(&mut daemon, ALICE, clock(base, 10));
+        assert_eq!(
+            rows,
+            [ListedRequest {
+                uid: 501,
+                name: "bench".to_owned(),
+                cores: 2,
+                pid: Some(4321),
+                started_at_unix_ms: 1_000_000,
+                expires_at_unix_ms: 1_030_000,
+                seconds_left: 20,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_stop_removes_only_the_request_of_the_caller() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, set("bench", Some(2)), clock(base, 0));
+        ask(&mut daemon, BOB, set("bench", Some(1)), clock(base, 0));
+        let reply = ask(&mut daemon, BOB, stop("bench"), clock(base, 0));
+        assert_eq!(
+            reply,
+            Reply::Stop {
+                name: "bench".to_owned(),
+                removed: true,
+                load: 2
+            }
+        );
+        let rows = list(&mut daemon, ALICE, clock(base, 0));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.first().map(|r| r.uid), Some(501));
+
+        let again = ask(&mut daemon, BOB, stop("bench"), clock(base, 0));
+        assert_eq!(
+            again,
+            Reply::Stop {
+                name: "bench".to_owned(),
+                removed: false,
+                load: 2
+            }
+        );
+        let last = ask(&mut daemon, ALICE, stop("bench"), clock(base, 0));
+        assert_eq!(
+            last,
+            Reply::Stop {
+                name: "bench".to_owned(),
+                removed: true,
+                load: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_user_cannot_update_the_request_of_another_user() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, set("solo", Some(2)), clock(base, 0));
+        let reply = ask(&mut daemon, BOB, set("solo", None), clock(base, 0));
+        assert!(is_error(&reply), "{reply:?}");
+        let rows = list(&mut daemon, BOB, clock(base, 0));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.first().map(|r| r.cores), Some(2));
+        assert_eq!(daemon.running(), 2);
+    }
+
+    #[test]
+    fn a_stop_all_removes_the_requests_of_all_users_and_the_daemon_can_exit() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, set("bench", Some(2)), clock(base, 0));
+        ask(&mut daemon, BOB, set("bench", Some(1)), clock(base, 0));
+        assert!(!daemon.should_exit(base));
+        let reply = ask(&mut daemon, BOB, Message::StopAll, clock(base, 0));
+        assert_eq!(reply, Reply::StopAll { removed: 2 });
+        assert_eq!(daemon.running(), 0);
+        assert!(daemon.should_exit(base));
+    }
+
+    #[test]
+    fn a_new_daemon_waits_for_a_request_until_the_grace_is_over() {
+        let base = Instant::now();
+        let daemon = daemon(base);
+        assert!(!daemon.should_exit(base));
+        assert!(!daemon.should_exit(base + START_GRACE - Duration::from_millis(1)));
+        assert!(daemon.should_exit(base + START_GRACE));
+    }
+
+    #[test]
+    fn a_set_that_fails_ends_the_grace_because_its_client_has_its_answer() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        // A new name with no count: the registry refuses it.
+        let reply = ask(&mut daemon, ALICE, set("nope", None), clock(base, 0));
+        assert!(is_error(&reply), "{reply:?}");
+        assert!(
+            daemon.should_exit(base),
+            "the daemon waits for a request that its client never sends"
+        );
+    }
+
+    #[test]
+    fn a_list_does_not_end_the_grace_of_a_new_daemon() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        list(&mut daemon, BOB, clock(base, 0));
+        assert!(!daemon.should_exit(base));
+    }
+
+    #[test]
+    fn a_daemon_that_had_a_request_exits_when_the_last_one_ends() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, set("bench", Some(1)), clock(base, 0));
+        assert!(!daemon.should_exit(base + START_GRACE));
+        ask(&mut daemon, ALICE, stop("bench"), clock(base, 0));
+        assert!(daemon.should_exit(base));
+    }
+
+    #[test]
+    fn a_value_that_is_not_valid_gives_an_error_and_changes_nothing() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        let bad = [
+            set("bench", Some(0)),
+            set("", Some(1)),
+            set("has space", Some(1)),
+            Message::Set {
+                name: "bench".to_owned(),
+                cores: Some(1),
+                pid: Some(0),
+                timeout_secs: None,
+            },
+            Message::Set {
+                name: "bench".to_owned(),
+                cores: Some(1),
+                pid: Some(-5),
+                timeout_secs: None,
+            },
+            Message::Set {
+                name: "bench".to_owned(),
+                cores: Some(1),
+                pid: None,
+                timeout_secs: Some(0),
+            },
+            stop(""),
+        ];
+        for message in bad {
+            let reply = ask(&mut daemon, ALICE, message.clone(), clock(base, 0));
+            assert!(is_error(&reply), "{message:?} gave {reply:?}");
+        }
+        assert_eq!(daemon.running(), 0);
+        assert!(list(&mut daemon, ALICE, clock(base, 0)).is_empty());
+        // The daemon answered set messages, so no client waits for it.
+        assert!(daemon.should_exit(base));
+    }
+
+    #[test]
+    fn an_error_of_the_registry_gives_an_error_reply_and_changes_nothing() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        for message in [set("bench", Some(CAP + 1)), set("bench", None)] {
+            let reply = ask(&mut daemon, ALICE, message, clock(base, 0));
+            match reply {
+                Reply::Error { message } => assert!(!message.is_empty()),
+                other => panic!("not an error: {other:?}"),
+            }
+        }
+        assert_eq!(daemon.running(), 0);
+        assert!(list(&mut daemon, ALICE, clock(base, 0)).is_empty());
+    }
+
+    #[test]
+    fn a_tick_keeps_the_threads_at_the_max_of_the_registry() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        let request = SetRequest {
+            name: "bench".parse().unwrap(),
+            cores: Cores::new(1),
+            pid: None,
+            timeout: None,
+        };
+        let mut quiet = probe;
+        let quiet: &mut Probe<'_> = &mut quiet;
+        daemon
+            .registry
+            .set(ALICE, request, clock(base, 0), CAP, quiet)
+            .unwrap();
+        assert_eq!(daemon.running(), 0);
+        let mut ticking = probe;
+        let ticking: &mut Probe<'_> = &mut ticking;
+        daemon.tick(base, ticking);
+        assert_eq!(daemon.running(), 1);
+    }
+
+    /// Makes a probe that gives the start time 7 to each process except the
+    /// ones in `gone`.
+    fn probe_without(gone: &'static [i32]) -> impl FnMut(Pid) -> io::Result<Option<StartTime>> {
+        move |watched: Pid| {
+            if gone.contains(&watched.get()) {
+                Ok(None)
+            } else {
+                Ok(Some(StartTime::from_raw(7)))
+            }
+        }
+    }
+
+    fn watching(name: &str, pid: i32) -> Message {
+        Message::Set {
+            name: name.to_owned(),
+            cores: Some(1),
+            pid: Some(pid),
+            timeout_secs: Some(30),
+        }
+    }
+
+    #[test]
+    fn a_tick_ends_a_request_whose_deadline_has_come() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, watching("bench", 4321), clock(base, 0));
+        assert_eq!(daemon.running(), 1);
+        let late = clock(base, 30);
+        let mut probe = probe_without(&[]);
+        daemon.tick(late.now, &mut probe);
+        assert!(list(&mut daemon, ALICE, late).is_empty());
+        assert_eq!(daemon.running(), 0);
+        assert!(daemon.should_exit(late.now));
+    }
+
+    #[test]
+    fn a_tick_before_the_deadline_changes_nothing() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, watching("bench", 4321), clock(base, 0));
+        let early = clock(base, 29);
+        let mut probe = probe_without(&[]);
+        daemon.tick(early.now, &mut probe);
+        assert_eq!(list(&mut daemon, ALICE, early).len(), 1);
+        assert_eq!(daemon.running(), 1);
+        assert!(!daemon.should_exit(early.now));
+    }
+
+    #[test]
+    fn a_tick_ends_the_request_whose_watched_process_is_gone_and_keeps_the_rest() {
+        let base = Instant::now();
+        let mut daemon = daemon(base);
+        ask(&mut daemon, ALICE, watching("gone", 4321), clock(base, 0));
+        ask(&mut daemon, BOB, watching("kept", 4322), clock(base, 0));
+        let later = clock(base, 1);
+        let mut probe = probe_without(&[4321]);
+        daemon.tick(later.now, &mut probe);
+        let rows = list(&mut daemon, ALICE, later);
+        let left: Vec<(u32, &str)> = rows.iter().map(|r| (r.uid, r.name.as_str())).collect();
+        assert_eq!(left, [(502, "kept")]);
+        assert_eq!(daemon.running(), 1);
+        assert!(!daemon.should_exit(later.now));
+    }
+}

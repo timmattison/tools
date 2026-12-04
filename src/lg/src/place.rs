@@ -1,0 +1,643 @@
+//! The directory, the lock, and the sockets of lg.
+//!
+//! All users share one directory with mode 1777. It holds the lock file and
+//! one socket for each user. The sticky bit stops user B from removing a file
+//! of user A. Thus each daemon binds the socket of its own user only, and a
+//! client finds the live daemon through the lock: [`holder`] gives its PID,
+//! [`crate::process::uid_of`] gives its user, and [`LgDir::socket_path`]
+//! gives its socket.
+//!
+//! The daemon holds a POSIX record lock on the whole lock file. The kernel
+//! releases the lock when the process ends for any cause, `SIGKILL` included.
+//! Two rules of these locks shape this module:
+//!
+//! - The kernel releases the lock of a process when that process closes any
+//!   descriptor of the file. Thus the holder never opens the lock file a
+//!   second time, and the daemon never calls [`holder`].
+//! - A process never conflicts with its own lock.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::ids::{Pid, Uid};
+
+/// The variable that names the directory of lg.
+pub const DIR_ENV: &str = "LG_DIR";
+
+/// The directory of lg when [`DIR_ENV`] is not set.
+pub const DEFAULT_DIR: &str = "/var/tmp/lg";
+
+/// The name of the lock file in the directory.
+pub const LOCK_FILE_NAME: &str = "lg.lock";
+
+/// The mode of the directory: all users write, and the sticky bit protects
+/// each file.
+pub const DIR_MODE: u32 = 0o1777;
+
+/// The mode of the lock file: all users read it to find the holder.
+pub const SHARED_FILE_MODE: u32 = 0o666;
+
+/// The permission bits of a mode, with the sticky bit and without the type.
+const MODE_BITS: u32 = 0o7777;
+
+/// The time that [`LgDir::ensure`] waits for the mode of a directory that
+/// another process made a moment ago.
+const MODE_GRACE: Duration = Duration::from_millis(500);
+
+/// The pause between two looks at the mode of the directory.
+const MODE_POLL_PAUSE: Duration = Duration::from_millis(5);
+
+/// The directory of lg.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LgDir(PathBuf);
+
+impl LgDir {
+    /// Makes a directory value for `path`. It touches no file.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    /// Gives the directory that [`DIR_ENV`] names, or [`DEFAULT_DIR`] when
+    /// the variable is not set or is empty.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_value(std::env::var_os(DIR_ENV).as_deref())
+    }
+
+    /// Gives the directory for the value of [`DIR_ENV`]. An absent or empty
+    /// value gives [`DEFAULT_DIR`].
+    #[must_use]
+    pub fn from_value(value: Option<&OsStr>) -> Self {
+        match value {
+            Some(text) if !text.is_empty() => Self::new(PathBuf::from(text)),
+            _ => Self::new(PathBuf::from(DEFAULT_DIR)),
+        }
+    }
+
+    /// Gives the path of the directory.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Makes the directory with mode 1777 when it is missing, then checks it.
+    /// A directory with a wrong mode gets a short grace first, because
+    /// another process can be between its `mkdir` and its `chmod`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlaceError`] when the path is not a real directory with mode
+    /// 1777, and when the file system refuses a call.
+    pub fn ensure(&self) -> Result<(), PlaceError> {
+        let io_error = |source| PlaceError::Io {
+            path: self.0.clone(),
+            source,
+        };
+        match fs::create_dir(&self.0) {
+            Ok(()) => {
+                // The umask removes bits from the mode of `mkdir`.
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(DIR_MODE))
+                    .map_err(io_error)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        // Another process can have made the directory a moment ago and not
+        // set its mode yet. Wait a short time for it before a refusal.
+        let end = Instant::now() + MODE_GRACE;
+        loop {
+            match self.check_existing() {
+                Err(PlaceError::WrongMode { .. }) if Instant::now() < end => {
+                    thread::sleep(MODE_POLL_PAUSE);
+                }
+                result => return result.map(drop),
+            }
+        }
+    }
+
+    /// Checks the directory and never makes it. It gives `Ok(false)` when
+    /// the directory is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlaceError`] when the path is not a real directory with mode
+    /// 1777, and when the file system refuses a call.
+    pub fn check_existing(&self) -> Result<bool, PlaceError> {
+        let metadata = match fs::symlink_metadata(&self.0) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => {
+                return Err(PlaceError::Io {
+                    path: self.0.clone(),
+                    source,
+                })
+            }
+        };
+        if !metadata.file_type().is_dir() {
+            return Err(PlaceError::NotADirectory {
+                path: self.0.clone(),
+            });
+        }
+        let mode = metadata.permissions().mode() & MODE_BITS;
+        if mode != DIR_MODE {
+            return Err(PlaceError::WrongMode {
+                path: self.0.clone(),
+                mode,
+            });
+        }
+        Ok(true)
+    }
+
+    /// Gives the path of the lock file.
+    #[must_use]
+    pub fn lock_path(&self) -> PathBuf {
+        self.0.join(LOCK_FILE_NAME)
+    }
+
+    /// Gives the path of the socket of the daemon of `uid`.
+    #[must_use]
+    pub fn socket_path(&self, uid: Uid) -> PathBuf {
+        self.0.join(format!("daemon-{uid}.sock"))
+    }
+}
+
+/// The reason that a directory is not valid for lg.
+#[derive(Debug)]
+pub enum PlaceError {
+    /// The path is not a real directory. A symlink and a file land here.
+    NotADirectory {
+        /// The path that lg refused.
+        path: PathBuf,
+    },
+    /// The directory has a mode other than 1777.
+    WrongMode {
+        /// The path that lg refused.
+        path: PathBuf,
+        /// The mode of the directory, with the sticky bit.
+        mode: u32,
+    },
+    /// The file system refused a call.
+    Io {
+        /// The path of the call.
+        path: PathBuf,
+        /// The error of the file system.
+        source: io::Error,
+    },
+}
+
+impl fmt::Display for PlaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotADirectory { path } => write!(
+                f,
+                "lg refuses {}: it is not a directory with mode 1777",
+                path.display()
+            ),
+            Self::WrongMode { path, mode } => write!(
+                f,
+                "lg refuses {}: it is not a directory with mode 1777 (its mode is {mode:04o})",
+                path.display()
+            ),
+            Self::Io { path, source } => {
+                write!(f, "lg cannot use {}: {source}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for PlaceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// The `l_whence` of a lock record that starts at the start of the file. This
+/// is `SEEK_SET`, which `libc` gives as a wider integer than the field.
+const FROM_THE_START: libc::c_short = 0;
+
+/// How many times [`claim`] tries again when the holder ends between the
+/// refusal of the lock and the look at the holder.
+const CLAIM_ATTEMPTS: u32 = 10;
+
+/// Gives a lock kind such as `F_WRLCK` as the `l_type` of a record. `libc`
+/// gives the constant as a `c_short` on macOS and as a `c_int` on Linux.
+fn kind(raw: impl TryInto<libc::c_short>) -> libc::c_short {
+    // Each lock constant is a small number, so the conversion never fails.
+    raw.try_into().unwrap_or(0)
+}
+
+/// Gives a lock record of the kind `l_type` that covers the whole file.
+fn whole_file(l_type: libc::c_short) -> libc::flock {
+    libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type,
+        l_whence: FROM_THE_START,
+    }
+}
+
+/// Gives the PID of the process that holds the lock of `file`, or `None` when
+/// no other process holds it.
+fn holder_of(file: &File) -> io::Result<Option<Pid>> {
+    let mut record = whole_file(kind(libc::F_WRLCK));
+    // SAFETY: The descriptor is open for the life of `file`. `F_GETLK` takes a
+    // pointer to one `flock` record, and the kernel writes only into that
+    // record.
+    let result =
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, ptr::from_mut(&mut record)) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if record.l_type == kind(libc::F_UNLCK) {
+        return Ok(None);
+    }
+    Pid::new(record.l_pid).map(Some).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the kernel gave the PID {} as the holder", record.l_pid),
+        )
+    })
+}
+
+/// The lock that the daemon holds while it runs. A drop closes the file, and
+/// the kernel then releases the lock.
+#[derive(Debug)]
+pub struct Claim {
+    _file: File,
+}
+
+/// The reason that [`claim`] did not get the lock.
+#[derive(Debug)]
+pub enum ClaimError {
+    /// Another process holds the lock.
+    Held(Pid),
+    /// The lock file cannot be opened, or the kernel refused the call.
+    Io(io::Error),
+}
+
+impl fmt::Display for ClaimError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Held(pid) => write!(f, "another daemon holds the lock as process {pid}"),
+            Self::Io(error) => write!(f, "cannot take the lock: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ClaimError {}
+
+/// Gives the PID of the process that holds the lock, or `None` when no other
+/// process holds it or the lock file is missing.
+///
+/// The holder of the lock never calls this function, because the close of the
+/// file releases its own lock.
+///
+/// # Errors
+///
+/// Returns the error of the file system or of the kernel when the lock file
+/// cannot be opened or its lock cannot be read.
+pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
+    match OpenOptions::new().read(true).open(lock) {
+        Ok(file) => holder_of(&file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Takes the lock for this process, and makes the lock file first when it is
+/// missing. The lock stays until the [`Claim`] drops or the process ends.
+///
+/// # Errors
+///
+/// Returns [`ClaimError::Held`] with the PID of the holder when another
+/// process holds the lock. Returns [`ClaimError::Io`] when the lock file
+/// cannot be opened, and when the kernel refuses the call for a different
+/// cause.
+pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(SHARED_FILE_MODE)
+        .open(lock)
+        .map_err(ClaimError::Io)?;
+    // The umask removes bits from the mode of the new file. Only the owner
+    // can change the mode, so a file of another user stays as it is.
+    let metadata = file.metadata().map_err(ClaimError::Io)?;
+    if metadata.uid() == crate::process::current_uid().get()
+        && metadata.permissions().mode() & MODE_BITS != SHARED_FILE_MODE
+    {
+        file.set_permissions(fs::Permissions::from_mode(SHARED_FILE_MODE))
+            .map_err(ClaimError::Io)?;
+    }
+    for _ in 0..CLAIM_ATTEMPTS {
+        let record = whole_file(kind(libc::F_WRLCK));
+        // SAFETY: The descriptor is open for the life of `file`. `F_SETLK`
+        // takes a pointer to one `flock` record and only reads it.
+        let result =
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, ptr::from_ref(&record)) };
+        if result != -1 {
+            return Ok(Claim { _file: file });
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
+            return Err(ClaimError::Io(error));
+        }
+        if let Some(pid) = holder_of(&file).map_err(ClaimError::Io)? {
+            return Err(ClaimError::Held(pid));
+        }
+        // The holder ended between the refusal and the look. Try again.
+    }
+    Err(ClaimError::Io(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "the lock changed hands at each try",
+    )))
+}
+
+/// Gives the user at the other end of a connected Unix socket.
+///
+/// # Errors
+///
+/// Returns the error of the kernel when it cannot give the peer.
+pub fn peer_uid(stream: &UnixStream) -> io::Result<Uid> {
+    peer_uid_of(stream.as_raw_fd())
+}
+
+/// Reads the user of the peer on macOS with `getpeereid`.
+#[cfg(target_os = "macos")]
+fn peer_uid_of(fd: RawFd) -> io::Result<Uid> {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: `uid` and `gid` are valid for writes, and the call writes one
+    // value into each. The descriptor stays open for the call, because the
+    // caller borrows the stream.
+    let result = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Uid::new(uid))
+}
+
+/// Reads the user of the peer on Linux with `SO_PEERCRED`.
+#[cfg(target_os = "linux")]
+fn peer_uid_of(fd: RawFd) -> io::Result<Uid> {
+    let mut credentials = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: `credentials` has `length` bytes and is valid for writes. The
+    // kernel writes at most `length` bytes and sets `length` to the count it
+    // wrote. The descriptor stays open for the call, because the caller
+    // borrows the stream.
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut credentials).cast(),
+            &raw mut length,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Uid::new(credentials.uid))
+}
+
+/// Another unix platform has no known way to read the peer.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn peer_uid_of(_fd: RawFd) -> io::Result<Uid> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_paths_come_from_the_directory_and_the_user() {
+        let dir = LgDir::new(PathBuf::from("/tmp/x"));
+        assert_eq!(dir.lock_path(), PathBuf::from("/tmp/x/lg.lock"));
+        assert_eq!(
+            dir.socket_path(Uid::new(501)),
+            PathBuf::from("/tmp/x/daemon-501.sock")
+        );
+    }
+
+    #[test]
+    fn the_variable_picks_the_directory_and_an_empty_value_gives_the_default() {
+        assert_eq!(
+            LgDir::from_value(Some(OsStr::new("/tmp/y"))).path(),
+            Path::new("/tmp/y")
+        );
+        assert_eq!(
+            LgDir::from_value(Some(OsStr::new(""))).path(),
+            Path::new(DEFAULT_DIR)
+        );
+        assert_eq!(LgDir::from_value(None).path(), Path::new(DEFAULT_DIR));
+    }
+
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// A unique path under `/tmp`. The drop removes what the test made there.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+            Self(PathBuf::from(format!(
+                "/tmp/lg-t-{}-{nanos}-{count}",
+                std::process::id()
+            )))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn dir(&self) -> LgDir {
+            LgDir::new(self.0.clone())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            match fs::symlink_metadata(&self.0) {
+                Ok(meta) if meta.is_dir() => {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+                Ok(_) => {
+                    let _ = fs::remove_file(&self.0);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn ensure_makes_a_missing_directory_with_mode_1777_and_a_second_call_succeeds() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        assert_eq!(mode_of(scratch.path()), DIR_MODE);
+        scratch.dir().ensure().unwrap();
+        assert_eq!(mode_of(scratch.path()), DIR_MODE);
+    }
+
+    /// A second process can see the directory in the short time between the
+    /// `mkdir` and the `chmod` of the first process. It must wait for the
+    /// mode and not refuse the directory.
+    #[test]
+    fn ensure_waits_for_the_process_that_makes_the_directory_to_set_its_mode() {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.path()).unwrap();
+        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = scratch.path().to_path_buf();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::set_permissions(&path, fs::Permissions::from_mode(DIR_MODE)).unwrap();
+        });
+
+        let result = scratch.dir().ensure();
+
+        setter.join().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Runs `ensure` and `check_existing` and gives both errors.
+    fn both_refuse(dir: &LgDir) -> (PlaceError, PlaceError) {
+        (dir.ensure().unwrap_err(), dir.check_existing().unwrap_err())
+    }
+
+    #[test]
+    fn a_directory_with_mode_0700_is_refused_with_its_mode() {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.path()).unwrap();
+        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let (ensure, check) = both_refuse(&scratch.dir());
+        for error in [ensure, check] {
+            assert!(
+                matches!(&error, PlaceError::WrongMode { mode: 0o700, path } if path == scratch.path()),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symlink_to_a_directory_with_mode_1777_is_refused() {
+        let target = Scratch::new();
+        target.dir().ensure().unwrap();
+        let link = Scratch::new();
+        symlink(target.path(), link.path()).unwrap();
+        let (ensure, check) = both_refuse(&link.dir());
+        for error in [ensure, check] {
+            assert!(
+                matches!(error, PlaceError::NotADirectory { .. }),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_regular_file_is_refused() {
+        let scratch = Scratch::new();
+        fs::write(scratch.path(), b"x").unwrap();
+        let (ensure, check) = both_refuse(&scratch.dir());
+        for error in [ensure, check] {
+            assert!(
+                matches!(error, PlaceError::NotADirectory { .. }),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_existing_gives_false_for_a_missing_path_and_makes_nothing() {
+        let scratch = Scratch::new();
+        assert!(!scratch.dir().check_existing().unwrap());
+        assert!(!scratch.path().exists());
+    }
+
+    #[test]
+    fn check_existing_gives_true_for_a_directory_with_mode_1777() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        assert!(scratch.dir().check_existing().unwrap());
+    }
+
+    #[test]
+    fn a_refusal_says_what_it_found_in_plain_words() {
+        let error = PlaceError::WrongMode {
+            path: PathBuf::from("/tmp/x"),
+            mode: 0o700,
+        };
+        assert_eq!(
+            error.to_string(),
+            "lg refuses /tmp/x: it is not a directory with mode 1777 (its mode is 0700)"
+        );
+        let error = PlaceError::NotADirectory {
+            path: PathBuf::from("/tmp/x"),
+        };
+        assert_eq!(
+            error.to_string(),
+            "lg refuses /tmp/x: it is not a directory with mode 1777"
+        );
+        let error = PlaceError::Io {
+            path: PathBuf::from("/tmp/x"),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+        };
+        assert!(error.to_string().starts_with("lg cannot use /tmp/x: "));
+    }
+
+    #[test]
+    fn the_holder_of_a_missing_lock_file_is_none() {
+        let scratch = Scratch::new();
+        assert_eq!(holder(&scratch.dir().lock_path()).unwrap(), None);
+        assert!(!scratch.path().exists());
+    }
+
+    #[test]
+    fn claim_makes_the_lock_file_with_mode_0666() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        let _claim = claim(&lock).unwrap();
+        assert_eq!(mode_of(&lock), SHARED_FILE_MODE);
+    }
+
+    #[test]
+    fn the_peer_of_a_socket_pair_is_the_current_user() {
+        let (left, right) = UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(&left).unwrap(), crate::process::current_uid());
+        assert_eq!(peer_uid(&right).unwrap(), crate::process::current_uid());
+    }
+}
