@@ -165,3 +165,37 @@ fn another_platform_gets_the_macos_only_message() {
         assert!(output.stdout.is_empty(), "{args:?}");
     }
 }
+
+#[test]
+fn help_shows_status_and_hides_the_state_directory_flag() {
+    let output = run(&["--help"]);
+    let stdout = one_line(&output.stdout);
+
+    assert!(output.status.success(), "--help exits 0: {stdout}");
+    assert!(stdout.contains("--status"), "the help gives --status: {stdout}");
+    assert!(
+        !stdout.contains("state-dir"),
+        "the help hides the flag of the tests: {stdout}"
+    );
+}
+
+/// With a state directory that does not exist, `wb --status` limits nothing.
+/// On macOS only, because another platform prints the macOS-only message.
+#[cfg(target_os = "macos")]
+#[test]
+fn status_with_no_state_directory_says_that_wb_limits_nothing() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let missing = directory.path().join("missing");
+    let output = childenv::fixture_command(BIN)
+        .arg("--status")
+        .arg("--state-dir")
+        .arg(&missing)
+        .env("COLUMNS", COLUMNS)
+        .output()
+        .expect("the wb binary starts");
+    let stdout = testcolor::strip_ansi(&String::from_utf8_lossy(&output.stdout));
+
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert_eq!(stdout.trim_end(), wb::status::NOTHING_LIMITED);
+    assert!(output.stderr.is_empty(), "no error text");
+}
