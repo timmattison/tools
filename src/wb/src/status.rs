@@ -403,6 +403,46 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_record_with_another_start_time_or_no_task_does_not_appear() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(directory.path());
+        ledger.record_stop(key(4250, 10)).expect("stop");
+        ledger.record_stop(key(4251, 20)).expect("stop");
+        let mut kernel = FakeKernel::default();
+        // The pid 4250 is a new process with another start time. The pid 4251
+        // has a row but no task.
+        kernel.tasks.extend([(4250, 11)]);
+        kernel.rows.extend([(4250, true), (4251, true)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  no process of this \
+             run is still stopped"
+        );
+        assert_eq!(status.exit_code(), 0);
+    }
+
+    #[test]
+    fn a_skip_record_with_another_start_time_does_not_appear() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(directory.path());
+        ledger
+            .record_skip(812, Some(StartTime::from_unix_micros(30)), &shell_job())
+            .expect("skip");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(WB_PID, WB_STARTED), (812, 31)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 runs"
+        );
+    }
+
+    #[test]
     fn a_missing_state_directory_limits_nothing() {
         let directory = TempDir::new().expect("temp dir");
         let status = gather(
