@@ -866,6 +866,27 @@ mod tests {
     }
 
     #[test]
+    fn each_tick_asks_the_journal_to_tidy_with_the_state_of_each_process() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+        fake.add_process(500, 1, "other", Uids::all(USER), false);
+        let started = |pid: u32| StartTime::from_unix_micros(WB_STARTED + u64::from(pid));
+        fake.0.borrow_mut().probes = vec![
+            (400, Some(started(400))),
+            (500, Some(started(500))),
+            (500, Some(StartTime::from_unix_micros(1))),
+            (600, Some(started(600))),
+        ];
+
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Stop);
+
+        assert_eq!(
+            fake.events(),
+            vec![Event::Tidy(vec![true, true, false, false])]
+        );
+    }
+
+    #[test]
     fn a_group_inside_its_limit_gets_no_signal() {
         let fake = Fake::terminal();
         fake.add_busy(400);
