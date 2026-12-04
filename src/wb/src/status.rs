@@ -29,6 +29,8 @@ const WB_RUNS: &str = "runs";
 const WB_GONE: &str = "is gone: ORPHANED";
 /// The line of an orphaned run that has no stopped process.
 const NONE_STOPPED: &str = "  no process of this run is still stopped";
+/// The start of the line for a run file that the reader could not read.
+const UNREADABLE: &str = "cannot read the run file";
 /// The state of a process that is stopped.
 const STOPPED: &str = "stopped";
 /// The state of a process that is not stopped.
@@ -198,7 +200,7 @@ impl Status {
             .runs
             .iter()
             .any(|run| !run.wb_runs && !run.stopped_pids().is_empty());
-        if orphaned_and_stopped {
+        if orphaned_and_stopped || !self.unreadable.is_empty() {
             EXIT_ATTENTION
         } else {
             EXIT_CLEAN
@@ -215,6 +217,13 @@ impl fmt::Display for Status {
         let mut lines = Vec::new();
         for run in &self.runs {
             run.push_lines(&mut lines);
+        }
+        for unreadable in &self.unreadable {
+            lines.push(format!(
+                "{UNREADABLE} {}: {}",
+                unreadable.path.display(),
+                unreadable.reason
+            ));
         }
         formatter.write_str(&lines.join("\n"))
     }
