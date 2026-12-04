@@ -28,6 +28,11 @@ use crate::scan::Kernel;
 /// The count of entries below which `tidy` never rewrites the file.
 const COMPACT_MIN_ENTRIES: usize = 1024;
 
+/// The directory of `wb` in the data directory of the user.
+const STATE_DIR_APP: &str = "wb";
+/// The directory of the run files in the directory of `wb`.
+const STATE_DIR_RUNS: &str = "runs";
+
 /// The extension of a run file.
 const RUN_FILE_EXTENSION: &str = "jsonl";
 /// The extension that the temporary file of a write adds to the name of the
@@ -169,7 +174,7 @@ pub struct Unreadable {
 /// on macOS. Gives `None` when no home directory exists.
 #[must_use]
 pub fn default_state_dir() -> Option<PathBuf> {
-    None
+    dirs::data_dir().map(|data| data.join(STATE_DIR_APP).join(STATE_DIR_RUNS))
 }
 
 /// Tells whether the process `pid` that the ledger recorded still exists.
@@ -178,8 +183,10 @@ pub fn default_state_dir() -> Option<PathBuf> {
 /// With no start time (a skip of a process of another user, or of pid 0 or
 /// 1, whose task the kernel refuses), the kernel must give a path for the pid.
 pub fn still_exists(kernel: &mut impl Kernel, pid: u32, started: Option<StartTime>) -> bool {
-    let _ = (kernel, pid, started);
-    false
+    match started {
+        Some(started) => kernel.task(pid).is_some_and(|task| task.started == started),
+        None => kernel.path(pid).is_some(),
+    }
 }
 
 /// Reads each run file of `state_dir`, in the order of the file name.
