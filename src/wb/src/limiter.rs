@@ -196,6 +196,9 @@ pub struct Limiter<K: Control, J: Journal> {
     forget_use: bool,
     /// The record of what the limit does.
     journal: J,
+    /// Whether a resume failed. The journal then stays, also when a later
+    /// call of [`release`](Self::release) finds nothing to resume.
+    keep_journal: bool,
 }
 
 impl<K: Control, J: Journal> Limiter<K, J> {
@@ -210,6 +213,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
             held: BTreeSet::new(),
             forget_use: false,
             journal,
+            keep_journal: false,
         }
     }
 
@@ -278,14 +282,16 @@ impl<K: Control, J: Journal> Limiter<K, J> {
 
     /// Sends `SIGCONT` to each process that `wb` stopped, and gives each
     /// process that it could not resume. After the call, `wb` holds no
-    /// process: the caller owns the report of each failure.
+    /// process: the caller owns the report of each failure. A failure makes
+    /// the limiter keep its journal until the end of its life.
     pub fn release(&mut self) -> Vec<ResumeFailure> {
         let held: Vec<ProcessKey> = self.held.iter().copied().collect();
         let failures = held
             .into_iter()
             .filter_map(|key| self.resume(key))
-            .collect();
+            .collect::<Vec<_>>();
         self.held.clear();
+        self.keep_journal |= !failures.is_empty();
         failures
     }
 
@@ -302,7 +308,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// Returns the error of [`Journal::finish`].
     pub fn finish(&mut self) -> io::Result<Vec<ResumeFailure>> {
         let failures = self.release();
-        if failures.is_empty() {
+        if !self.keep_journal {
             self.journal.finish()?;
         }
         Ok(failures)
@@ -383,12 +389,11 @@ impl<K: Control, J: Journal> Drop for Limiter<K, J> {
     /// ignored: a panic in a drop during an unwind aborts the process.
     fn drop(&mut self) {
         let failures = self.release();
-        let kept = !failures.is_empty();
         let mut stderr = io::stderr().lock();
         for failure in failures {
             let _ = writeln!(stderr, "wb: {failure}");
         }
-        if !kept {
+        if !self.keep_journal {
             let _ = self.journal.finish();
         }
     }
