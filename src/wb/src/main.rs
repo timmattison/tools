@@ -44,9 +44,16 @@ fn run(cli: &Cli) -> ExitCode {
     if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
         eprintln!("{warning}");
     }
+    let Some(state_dir) = wb::ledger::default_state_dir() else {
+        eprintln!(
+            "wb: wb cannot find the home directory of the user, thus it cannot find its state \
+             directory."
+        );
+        return ExitCode::FAILURE;
+    };
     if cli.dry_run {
         wb::dry_run::run(cli.name.clone(), limit, cli.exit_after())
     } else {
-        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after())
+        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after(), &state_dir)
     }
 }
