@@ -684,6 +684,33 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_the_journal_cannot_record_gets_no_sigstop_and_the_tick_fails() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        fake.0.borrow_mut().refuse_record.insert(401);
+        let mut limiter = limiter(&fake, 0.01);
+
+        let mut failed = None;
+        for _ in 0..50 {
+            fake.pass(TICK);
+            if let Err(error) = limiter.tick(TICK) {
+                failed = Some(error);
+                break;
+            }
+        }
+
+        let error = failed.expect("a tick that fails");
+        assert_eq!(error.to_string(), "no space");
+        assert_eq!(fake.take_log(), vec![(400, Signal::Stop)]);
+        assert!(!fake.is_stopped(401));
+        assert_eq!(
+            limiter.held().map(|key| key.pid).collect::<Vec<_>>(),
+            vec![400]
+        );
+    }
+
+    #[test]
     fn a_group_inside_its_limit_gets_no_signal() {
         let fake = Fake::terminal();
         fake.add_busy(400);
