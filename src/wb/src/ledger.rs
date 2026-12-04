@@ -13,13 +13,76 @@
 //! The file format lives in this file only. The domain types of the other
 //! modules have no serde code.
 
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::limit::Cores;
 use crate::meter::{ProcessKey, StartTime};
 use crate::rules::Skip;
 use crate::scan::Kernel;
+
+/// The extension of a run file.
+const RUN_FILE_EXTENSION: &str = "jsonl";
+/// The extension that the temporary file of a write adds to the name of the
+/// run file.
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// The error text for a run file that holds no line.
+const EMPTY_REASON: &str = "the run file is empty";
+/// The error text for a run file whose first line is not a valid `run` line.
+const FIRST_LINE_REASON: &str = "the first line is not a valid run line";
+/// The error text for a run file that is not UTF-8.
+const NOT_UTF8_REASON: &str = "the run file is not UTF-8 text";
+
+/// One line of a run file. The file format lives in this type only.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Line {
+    /// The first line.
+    Run {
+        wb_pid: u32,
+        wb_started_micros: u64,
+        name: String,
+        limit_cores: f64,
+        run_started_micros: u64,
+    },
+    /// A process that `wb` stopped.
+    Stop {
+        pid: u32,
+        started_micros: u64,
+        name: String,
+    },
+    /// A process that `wb` skipped.
+    Skip {
+        pid: u32,
+        started_micros: Option<u64>,
+        name: String,
+        reason: String,
+    },
+}
+
+impl Line {
+    /// Makes the first line of a run.
+    fn from_run(run: &RunRecord) -> Self {
+        Self::Run {
+            wb_pid: run.wb.pid,
+            wb_started_micros: run.wb.started.unix_micros(),
+            name: run.name.clone(),
+            limit_cores: run.limit.get(),
+            run_started_micros: run.run_started_micros,
+        }
+    }
+
+    /// Gives the text of the line, with its line break.
+    fn to_text(&self) -> io::Result<String> {
+        let mut text = serde_json::to_string(self).map_err(io::Error::other)?;
+        text.push('\n');
+        Ok(text)
+    }
+}
 
 /// The first line of a run file.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,8 +172,90 @@ pub fn still_exists(kernel: &mut impl Kernel, pid: u32, started: Option<StartTim
 /// Returns the error of the file system when the directory exists and cannot
 /// be listed.
 pub fn read_runs(state_dir: &Path) -> io::Result<Vec<Result<RunFile, Unreadable>>> {
-    let _ = state_dir;
-    Ok(Vec::new())
+    let mut runs = Vec::new();
+    for entry in fs::read_dir(state_dir)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == RUN_FILE_EXTENSION)
+        {
+            runs.push(read_run(&path));
+        }
+    }
+    Ok(runs)
+}
+
+/// Reads one run file.
+fn read_run(path: &Path) -> Result<RunFile, Unreadable> {
+    let unreadable = |reason: String| Unreadable {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let bytes = fs::read(path).map_err(|error| unreadable(error.to_string()))?;
+    let text = String::from_utf8(bytes).map_err(|_| unreadable(NOT_UTF8_REASON.to_string()))?;
+    let mut lines = text.lines();
+    let first = lines
+        .next()
+        .ok_or_else(|| unreadable(EMPTY_REASON.to_string()))?;
+    let run = match serde_json::from_str::<Line>(first) {
+        Ok(Line::Run {
+            wb_pid,
+            wb_started_micros,
+            name,
+            limit_cores,
+            run_started_micros,
+        }) => RunRecord {
+            wb: ProcessKey {
+                pid: wb_pid,
+                started: StartTime::from_unix_micros(wb_started_micros),
+            },
+            name,
+            limit: Cores::new(limit_cores)
+                .map_err(|_| unreadable(FIRST_LINE_REASON.to_string()))?,
+            run_started_micros,
+        },
+        _ => return Err(unreadable(FIRST_LINE_REASON.to_string())),
+    };
+    let mut stops = Vec::new();
+    let mut skips = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let number = index.saturating_add(2);
+        match serde_json::from_str::<Line>(line) {
+            Ok(Line::Stop {
+                pid,
+                started_micros,
+                name,
+            }) => stops.push(StopRecord {
+                key: ProcessKey {
+                    pid,
+                    started: StartTime::from_unix_micros(started_micros),
+                },
+                name,
+            }),
+            Ok(Line::Skip {
+                pid,
+                started_micros,
+                name,
+                reason,
+            }) => skips.push(SkipRecord {
+                pid,
+                started: started_micros.map(StartTime::from_unix_micros),
+                name,
+                reason,
+            }),
+            _ => {
+                return Err(unreadable(format!(
+                    "line {number} is not a stop line or a skip line"
+                )))
+            }
+        }
+    }
+    Ok(RunFile {
+        path: path.to_path_buf(),
+        run,
+        stops,
+        skips,
+    })
 }
 
 /// The writer of one run file.
@@ -118,6 +263,10 @@ pub fn read_runs(state_dir: &Path) -> io::Result<Vec<Result<RunFile, Unreadable>
 pub struct Ledger {
     /// The path of the run file.
     path: PathBuf,
+    /// The run file, open to append.
+    file: File,
+    /// The name of the run.
+    name: String,
 }
 
 impl Ledger {
@@ -130,9 +279,21 @@ impl Ledger {
     ///
     /// Returns the error of the file system.
     pub fn create(state_dir: &Path, run: RunRecord) -> io::Result<Self> {
-        let _ = run;
+        fs::create_dir_all(state_dir)?;
+        let file_name = format!(
+            "{}-{}.{RUN_FILE_EXTENSION}",
+            run.wb.pid,
+            run.wb.started.unix_micros()
+        );
+        let path = state_dir.join(&file_name);
+        let temporary = state_dir.join(format!(".{file_name}{TEMPORARY_SUFFIX}"));
+        write_new_file(&temporary, &[Line::from_run(&run)])?;
+        fs::rename(&temporary, &path)?;
+        let file = OpenOptions::new().append(true).open(&path)?;
         Ok(Self {
-            path: state_dir.to_path_buf(),
+            path,
+            file,
+            name: run.name,
         })
     }
 
@@ -150,8 +311,11 @@ impl Ledger {
     ///
     /// Returns the error of the write.
     pub fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
-        let _ = key;
-        Ok(())
+        self.append(&Line::Stop {
+            pid: key.pid,
+            started_micros: key.started.unix_micros(),
+            name: self.name.clone(),
+        })
     }
 
     /// Appends the skip line of the process `pid` (start time `started` when
@@ -167,9 +331,30 @@ impl Ledger {
         started: Option<StartTime>,
         reason: &Skip,
     ) -> io::Result<()> {
-        let _ = (pid, started, reason);
-        Ok(())
+        self.append(&Line::Skip {
+            pid,
+            started_micros: started.map(StartTime::unix_micros),
+            name: self.name.clone(),
+            reason: reason.to_string(),
+        })
     }
+
+    /// Appends one line with one write call. A write that the process makes
+    /// stays in the kernel when `SIGKILL` ends the process, thus no `fsync`
+    /// is necessary.
+    fn append(&mut self, line: &Line) -> io::Result<()> {
+        self.file.write_all(line.to_text()?.as_bytes())
+    }
+}
+
+/// Writes a new file with `lines`, and makes sure that the data is on the
+/// disk.
+fn write_new_file(path: &Path, lines: &[Line]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    for line in lines {
+        file.write_all(line.to_text()?.as_bytes())?;
+    }
+    file.sync_all()
 }
 
 #[cfg(test)]
