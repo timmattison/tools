@@ -17,7 +17,7 @@ pub struct Cli {
     /// The exact name of the processes, as `top` shows it. At most 31
     /// bytes, because macOS keeps no more of the name of a process.
     #[arg(value_name = "NAME", value_parser = parse_name)]
-    pub name: ProcessName,
+    pub name: Option<ProcessName>,
 
     /// The limit, in cores or in percent.
     #[command(flatten)]
@@ -36,6 +36,15 @@ pub struct Cli {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     exit_after: Option<u64>,
+
+    /// Show each limit of wb: each run, the processes that it stopped, and
+    /// the processes that it skipped.
+    #[arg(skip)]
+    pub status: bool,
+
+    /// The directory of the run files, for the tests.
+    #[arg(skip)]
+    state_dir: Option<std::path::PathBuf>,
 }
 
 /// The two ways to give the limit. Exactly one is necessary.
@@ -71,6 +80,12 @@ impl Cli {
         self.exit_after.map(std::time::Duration::from_secs)
     }
 
+    /// Gives the directory of the run files.
+    #[must_use]
+    pub fn state_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Gives the limit that the command line gave.
     ///
     /// The group of the two flags makes exactly one of them necessary, thus
@@ -87,6 +102,7 @@ mod tests {
     use clap::Parser;
 
     use super::Cli;
+    use crate::name::ProcessName;
 
     /// Parses `args` after the name of the program.
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -104,7 +120,7 @@ mod tests {
     #[test]
     fn dash_c_gives_cores() {
         let cli = parse(&["node", "-c", "1", "--dry-run"]).expect("a valid command line");
-        assert_eq!(cli.name.as_bytes(), b"node");
+        assert_eq!(cli.name.as_ref().map(ProcessName::as_bytes), Some(&b"node"[..]));
         assert_eq!(cli.limit().map(|limit| limit.get()), Some(1.0));
         assert!(cli.dry_run);
     }
@@ -203,5 +219,63 @@ mod tests {
             error_kind(&[&long, "-c", "1", "--dry-run"]),
             ErrorKind::ValueValidation
         );
+    }
+
+    #[test]
+    fn status_alone_is_a_valid_command_line() {
+        let cli = parse(&["--status"]).expect("--status");
+        assert!(cli.status);
+        assert!(cli.name.is_none());
+        assert_eq!(cli.limit(), None);
+        let cli = parse(&["--status", "--state-dir", "/x"]).expect("--status with a directory");
+        assert!(cli.status);
+        assert_eq!(cli.state_dir(), Some(std::path::PathBuf::from("/x")));
+    }
+
+    #[test]
+    fn state_dir_gives_the_value_or_the_default() {
+        let cli = parse(&["node", "-c", "1", "--state-dir", "/some/dir"]).expect("a valid line");
+        assert_eq!(cli.state_dir(), Some(std::path::PathBuf::from("/some/dir")));
+        let cli = parse(&["node", "-c", "1"]).expect("a valid line");
+        assert_eq!(cli.state_dir(), crate::ledger::default_state_dir());
+        assert!(!cli.status);
+    }
+
+    #[test]
+    fn status_refuses_each_other_argument() {
+        for args in [
+            &["--status", "node"][..],
+            &["--status", "-c", "1"],
+            &["--status", "-p", "50"],
+            &["--status", "--dry-run"],
+            &["--status", "--exit-after", "5"],
+        ] {
+            assert_eq!(error_kind(args), ErrorKind::ArgumentConflict, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn without_status_the_name_and_a_limit_stay_necessary() {
+        for args in [&["node", "--dry-run"][..], &["-c", "1"], &[]] {
+            assert_eq!(
+                error_kind(args),
+                ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            error_kind(&["node", "-c", "1", "-p", "50"]),
+            ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn the_help_shows_status_and_hides_state_dir_and_the_usage_keeps_the_name() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("--status"), "{help}");
+        assert!(!help.contains("state-dir"), "{help}");
+        assert!(help.contains("wb <NAME>"), "{help}");
+        assert!(help.contains("wb --status"), "{help}");
     }
 }

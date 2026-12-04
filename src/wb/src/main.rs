@@ -51,9 +51,14 @@ fn run(cli: &Cli) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    let Some(name) = cli.name.clone() else {
+        Cli::command()
+            .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
+            .exit()
+    };
     if cli.dry_run {
-        wb::dry_run::run(cli.name.clone(), limit, cli.exit_after())
+        wb::dry_run::run(name, limit, cli.exit_after())
     } else {
-        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after(), &state_dir)
+        wb::limit_run::run(name, limit, cli.exit_after(), &state_dir)
     }
 }
