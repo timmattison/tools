@@ -474,6 +474,24 @@ mod tests {
     }
 
     #[test]
+    fn runs_come_in_the_order_of_their_start_time() {
+        let directory = TempDir::new().expect("temp dir");
+        // The file of pid 4242 sorts first by name, but its run started last.
+        let _later = Ledger::create(directory.path(), run_record(4242, 1, 200)).expect("create");
+        let _earlier = Ledger::create(directory.path(), run_record(5000, 2, 100)).expect("create");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4242, 1), (5000, 2)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 5000 runs\nnode: limit 1.00 cores (100%), wb \
+             pid 4242 runs"
+        );
+    }
+
+    #[test]
     fn a_missing_state_directory_limits_nothing() {
         let directory = TempDir::new().expect("temp dir");
         let status = gather(
