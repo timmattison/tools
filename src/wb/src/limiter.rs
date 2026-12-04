@@ -209,7 +209,9 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// # Errors
     ///
     /// Returns the error of [`Kernel::snapshot`]. The tick then sends no
-    /// signal.
+    /// signal. Returns the error of the journal too, and the tick ends at
+    /// once: the caller ends the run, and the drop resumes each process that
+    /// `wb` holds.
     pub fn tick(&mut self, elapsed: Duration) -> io::Result<Verdict> {
         let held = &self.held;
         let scan = self
@@ -231,7 +233,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
         match verdict {
             Verdict::Stop => {
                 for member in scan.members.iter().filter(|member| !member.stopped) {
-                    self.stop(member.key);
+                    self.stop(member.key)?;
                 }
             }
             Verdict::Run => {
@@ -280,14 +282,17 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// each process that `wb` stopped. The set gets the process before the
     /// signal too, so that no unwind can lose a stop that arrived. A process
     /// that the journal cannot record gets no signal.
-    fn stop(&mut self, key: ProcessKey) {
-        if self.journal.record_stop(key).is_err() {
-            return;
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the journal.
+    fn stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        self.journal.record_stop(key)?;
         self.held.insert(key);
         if self.kernel.signal(key.pid, Signal::Stop).is_err() {
             self.held.remove(&key);
         }
+        Ok(())
     }
 
     /// Sends `SIGCONT` to `key`, a process that `wb` holds, and lets it go.
