@@ -125,7 +125,7 @@ fn limit_until_end(
         .task(me.pid)
         .map(|task| task.started)
         .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
-    let mut ledger = Ledger::create(
+    let ledger = Ledger::create(
         state_dir,
         RunRecord {
             wb: ProcessKey {
@@ -143,12 +143,8 @@ fn limit_until_end(
             state_dir.display()
         ))
     })?;
-    let mut limiter = Limiter::new(
-        kernel,
-        Scanner::new(name, me, wb_started),
-        limit,
-        &mut ledger,
-    );
+    let run_file = ledger.path().to_path_buf();
+    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
@@ -183,16 +179,15 @@ fn limit_until_end(
             None => next_tick = now,
         }
     }
-    let failures = limiter.release();
-    drop(limiter);
+    let failures = limiter.finish().map_err(|error| {
+        io::Error::other(format!(
+            "wb resumed each process, but cannot delete its run file {}: {error}",
+            run_file.display()
+        ))
+    })?;
     report(&failures);
     if failures.is_empty() {
-        ledger.finish().map_err(|error| {
-            io::Error::other(format!(
-                "wb resumed each process, but cannot delete its run file {}: {error}",
-                ledger.path().display()
-            ))
-        })
+        Ok(())
     } else {
         Err(io::Error::other(format!(
             "{} {} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one. \
