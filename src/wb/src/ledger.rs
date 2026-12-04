@@ -453,4 +453,58 @@ mod tests {
         };
         assert_eq!(runs, vec![Ok(expected_file)]);
     }
+
+    /// Reads the run file of `ledger` back.
+    fn read_back(ledger: &Ledger) -> RunFile {
+        let state = ledger.path().parent().expect("the file has a directory");
+        read_runs(state)
+            .expect("read the runs")
+            .remove(0)
+            .expect("the run file is readable")
+    }
+
+    #[test]
+    fn a_key_gets_one_stop_line() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = Ledger::create(directory.path(), run_record()).expect("create");
+        ledger.record_stop(key(4250, 10)).expect("first stop");
+        ledger.record_stop(key(4250, 10)).expect("second stop");
+        ledger
+            .record_stop(key(4250, 11))
+            .expect("same pid, other start time");
+
+        let file = read_back(&ledger);
+        let keys: Vec<ProcessKey> = file.stops.iter().map(|stop| stop.key).collect();
+        assert_eq!(keys, vec![key(4250, 10), key(4250, 11)]);
+    }
+
+    #[test]
+    fn a_process_gets_one_skip_line_with_its_first_reason() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = Ledger::create(directory.path(), run_record()).expect("create");
+        let started = Some(StartTime::from_unix_micros(10));
+        ledger
+            .record_skip(812, started, &Skip::Stopped)
+            .expect("first skip");
+        ledger
+            .record_skip(812, started, &Skip::AnotherUser)
+            .expect("second skip");
+        ledger
+            .record_skip(812, None, &Skip::AnotherUser)
+            .expect("skip with no start time");
+
+        let file = read_back(&ledger);
+        let reasons: Vec<(Option<StartTime>, String)> = file
+            .skips
+            .iter()
+            .map(|skip| (skip.started, skip.reason.clone()))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (started, Skip::Stopped.to_string()),
+                (None, Skip::AnotherUser.to_string()),
+            ]
+        );
+    }
 }
