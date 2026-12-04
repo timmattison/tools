@@ -540,10 +540,17 @@ fn write_new_file(path: &Path, lines: &[Line]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_runs, Ledger, RunFile, RunRecord, SkipRecord, StopRecord};
+    use super::{
+        default_state_dir, read_runs, still_exists, Ledger, RunFile, RunRecord, SkipRecord,
+        StopRecord,
+    };
     use crate::limit::Cores;
     use crate::meter::{ProcessKey, StartTime};
     use crate::rules::Skip;
+    use crate::scan::{Kernel, Task};
+    use crate::snapshot::Snapshot;
+    use std::collections::{HashMap, HashSet};
+    use std::time::Duration;
     use tempfile::TempDir;
 
     /// The pid of `wb` in these tests.
@@ -980,6 +987,61 @@ mod tests {
                 "7-7.jsonl",
                 "9-9.jsonl"
             ]
+        );
+    }
+
+    /// A kernel with a fixed table of tasks and paths.
+    #[derive(Default)]
+    struct FakeKernel {
+        /// The start time of each process that the kernel gives a task for.
+        tasks: HashMap<u32, u64>,
+        /// The pids that the kernel gives a path for.
+        paths: HashSet<u32>,
+    }
+
+    impl Kernel for FakeKernel {
+        fn snapshot(&mut self) -> std::io::Result<Snapshot> {
+            Ok(Snapshot::from_iter(Vec::new()))
+        }
+
+        fn task(&mut self, pid: u32) -> Option<Task> {
+            self.tasks.get(&pid).map(|started| Task {
+                long_name: NAME.as_bytes().to_vec(),
+                started: StartTime::from_unix_micros(*started),
+                cpu: Duration::ZERO,
+            })
+        }
+
+        fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
+            self.paths.contains(&pid).then(|| b"/bin/node".to_vec())
+        }
+    }
+
+    #[test]
+    fn a_process_exists_when_the_start_time_is_the_same() {
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.insert(10, 5);
+        let at = |micros: u64| Some(StartTime::from_unix_micros(micros));
+
+        assert!(still_exists(&mut kernel, 10, at(5)));
+        assert!(!still_exists(&mut kernel, 10, at(6)));
+        assert!(!still_exists(&mut kernel, 11, at(5)));
+    }
+
+    #[test]
+    fn a_process_with_no_start_time_exists_when_the_kernel_gives_a_path() {
+        let mut kernel = FakeKernel::default();
+        kernel.paths.insert(10);
+
+        assert!(still_exists(&mut kernel, 10, None));
+        assert!(!still_exists(&mut kernel, 11, None));
+    }
+
+    #[test]
+    fn the_default_state_dir_is_the_runs_directory_of_wb_in_the_data_directory() {
+        assert_eq!(
+            default_state_dir(),
+            dirs::data_dir().map(|data| data.join("wb").join("runs"))
         );
     }
 }
