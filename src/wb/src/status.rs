@@ -295,6 +295,68 @@ mod tests {
     }
 
     #[test]
+    fn an_orphaned_run_shows_the_count_and_the_command_to_resume() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(directory.path());
+        for (pid, started) in [(4252, 30), (4250, 10), (4251, 20)] {
+            ledger.record_stop(key(pid, started)).expect("stop");
+        }
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4251, 20), (4252, 30)]);
+        kernel
+            .rows
+            .extend([(4250, true), (4251, false), (4252, true)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4250 (node): \
+             stopped\n  pid 4251 (node): running\n  pid 4252 (node): stopped\n  2 processes of \
+             this run are still stopped. To resume them: kill -CONT 4250 4252"
+        );
+        assert_eq!(status.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_pid_of_wb_with_another_start_time_is_an_orphaned_run() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(directory.path());
+        ledger.record_stop(key(4250, 10)).expect("stop");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(WB_PID, WB_STARTED + 1), (4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4250 (node): \
+             stopped\n  1 process of this run is still stopped. To resume it: kill -CONT 4250"
+        );
+        assert_eq!(status.exit_code(), 1);
+    }
+
+    #[test]
+    fn an_orphaned_run_with_no_stopped_process_needs_no_action() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(directory.path());
+        ledger.record_stop(key(4251, 20)).expect("stop");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4251, 20)]);
+        kernel.rows.extend([(4251, false)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4251 (node): \
+             running\n  no process of this run is still stopped"
+        );
+        assert_eq!(status.exit_code(), 0);
+    }
+
+    #[test]
     fn a_missing_state_directory_limits_nothing() {
         let directory = TempDir::new().expect("temp dir");
         let status = gather(
