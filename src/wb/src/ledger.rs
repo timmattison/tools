@@ -464,7 +464,10 @@ impl Ledger {
     /// Returns the error of the file system, except for a file that does not
     /// exist.
     pub fn finish(&mut self) -> io::Result<()> {
-        Ok(())
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// Appends one line with one write call, and keeps it in memory. A write
