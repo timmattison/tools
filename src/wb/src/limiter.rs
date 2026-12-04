@@ -838,6 +838,18 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_after_a_failed_finish_keeps_the_journal() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+        assert_eq!(limiter.finish().expect("an end").len(), 1);
+
+        drop(limiter);
+
+        assert!(!fake.events().contains(&Event::Finish));
+    }
+
+    #[test]
     fn release_alone_never_ends_the_journal() {
         let fake = Fake::terminal();
         let mut limiter = stopped_group(&fake, &[400]);
