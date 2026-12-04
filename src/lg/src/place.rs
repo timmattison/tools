@@ -802,6 +802,30 @@ mod tests {
         assert!(result.is_err(), "holder followed the link: {result:?}");
     }
 
+    /// [`claim`] refuses a lock file with a second name, thus no daemon holds
+    /// the lock of such a file. A process that locks the file through its
+    /// other name is not a daemon of lg, and a client that asks for its
+    /// socket waits for [`crate::client::START_BOUND`] for nothing.
+    #[test]
+    fn a_hard_link_at_the_lock_path_gives_an_error_from_holder() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let target = scratch.path().join("target");
+        fs::write(&target, b"x").unwrap();
+        let lock = scratch.dir().lock_path();
+        fs::hard_link(&target, &lock).unwrap();
+
+        let result = holder(&lock);
+
+        let error = result.expect_err("holder accepted a lock file with two names");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(
+            error.to_string().contains(&lock.display().to_string()),
+            "the error does not name the lock path: {error}"
+        );
+        assert!(error.to_string().contains("2 links"), "{error}");
+    }
+
     #[test]
     fn the_peer_of_a_socket_pair_is_the_current_user() {
         let (left, right) = UnixStream::pair().unwrap();
