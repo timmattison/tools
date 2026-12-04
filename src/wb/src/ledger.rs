@@ -25,6 +25,9 @@ use crate::meter::{ProcessKey, StartTime};
 use crate::rules::Skip;
 use crate::scan::Kernel;
 
+/// The count of entries below which `tidy` never rewrites the file.
+const COMPACT_MIN_ENTRIES: usize = 1024;
+
 /// The extension of a run file.
 const RUN_FILE_EXTENSION: &str = "jsonl";
 /// The extension that the temporary file of a write adds to the name of the
@@ -272,6 +275,8 @@ pub struct Ledger {
     stopped: HashSet<ProcessKey>,
     /// Each process that the ledger wrote a skip line for.
     skipped: HashSet<SkipKey>,
+    /// The count of entries from which `tidy` rewrites the file.
+    compact_at: usize,
 }
 
 /// The identity of a skipped process: its pid and its start time, when the
@@ -288,6 +293,16 @@ impl Ledger {
     ///
     /// Returns the error of the file system.
     pub fn create(state_dir: &Path, run: RunRecord) -> io::Result<Self> {
+        Self::create_with_threshold(state_dir, run, COMPACT_MIN_ENTRIES)
+    }
+
+    /// Does the work of [`Ledger::create`], with the count of entries from
+    /// which `tidy` rewrites the file. The tests give a small count.
+    fn create_with_threshold(
+        state_dir: &Path,
+        run: RunRecord,
+        compact_at: usize,
+    ) -> io::Result<Self> {
         fs::create_dir_all(state_dir)?;
         let file_name = format!(
             "{}-{}.{RUN_FILE_EXTENSION}",
@@ -305,6 +320,7 @@ impl Ledger {
             name: run.name,
             stopped: HashSet::new(),
             skipped: HashSet::new(),
+            compact_at,
         })
     }
 
@@ -357,6 +373,21 @@ impl Ledger {
             reason: reason.to_string(),
         })?;
         self.skipped.insert((pid, started));
+        Ok(())
+    }
+
+    /// Removes the lines of the processes that are gone, when the file holds
+    /// many lines. `alive(pid, started)` tells whether a process still
+    /// exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the file system.
+    pub fn tidy(
+        &mut self,
+        alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool,
+    ) -> io::Result<()> {
+        let _ = alive;
         Ok(())
     }
 
@@ -527,5 +558,123 @@ mod tests {
                 (None, Skip::AnotherUser.to_string()),
             ]
         );
+    }
+
+    /// The count of entries from which `tidy` rewrites, in the tests.
+    const THRESHOLD: usize = 4;
+
+    /// Makes a ledger with three stop entries (pids 10, 11 and 12) and one
+    /// skip entry (pid 20), and so at the threshold.
+    fn ledger_at_threshold(directory: &TempDir) -> Ledger {
+        let mut ledger = Ledger::create_with_threshold(directory.path(), run_record(), THRESHOLD)
+            .expect("create");
+        ledger.record_stop(key(10, 1)).expect("stop 10");
+        ledger.record_stop(key(11, 1)).expect("stop 11");
+        ledger
+            .record_skip(20, Some(StartTime::from_unix_micros(1)), &Skip::Stopped)
+            .expect("skip 20");
+        ledger.record_stop(key(12, 1)).expect("stop 12");
+        ledger
+    }
+
+    /// Lists the names of the files in the directory of `ledger`.
+    fn file_names(ledger: &Ledger) -> Vec<String> {
+        let state = ledger.path().parent().expect("the file has a directory");
+        let mut names: Vec<String> = std::fs::read_dir(state)
+            .expect("list the directory")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn tidy_rewrites_nothing_below_the_threshold() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = Ledger::create_with_threshold(directory.path(), run_record(), THRESHOLD)
+            .expect("create");
+        ledger.record_stop(key(10, 1)).expect("stop 10");
+        ledger.record_stop(key(11, 1)).expect("stop 11");
+        ledger.record_stop(key(12, 1)).expect("stop 12");
+        let before = std::fs::read(ledger.path()).expect("read the file");
+
+        ledger.tidy(&mut |_, _| false).expect("tidy");
+
+        assert_eq!(std::fs::read(ledger.path()).expect("read the file"), before);
+    }
+
+    #[test]
+    fn tidy_at_the_threshold_keeps_the_live_entries() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = ledger_at_threshold(&directory);
+        let mut asked = Vec::new();
+
+        ledger
+            .tidy(&mut |pid, started| {
+                asked.push((pid, started.map(StartTime::unix_micros)));
+                pid == 11 || pid == 20
+            })
+            .expect("tidy");
+
+        assert_eq!(
+            asked,
+            vec![(10, Some(1)), (11, Some(1)), (20, Some(1)), (12, Some(1))]
+        );
+        let text = std::fs::read_to_string(ledger.path()).expect("read the file");
+        let kinds: Vec<(String, u64)> = text
+            .lines()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).expect("json line");
+                (
+                    value["kind"].as_str().expect("kind").to_string(),
+                    value["pid"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("run".to_string(), 0),
+                ("stop".to_string(), 11),
+                ("skip".to_string(), 20),
+            ]
+        );
+        assert_eq!(file_names(&ledger), vec!["4242-1764800000000000.jsonl"]);
+    }
+
+    #[test]
+    fn appends_after_a_tidy_go_into_the_new_file() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = ledger_at_threshold(&directory);
+        ledger
+            .tidy(&mut |pid, _| pid == 11 || pid == 20)
+            .expect("tidy");
+
+        ledger.record_stop(key(13, 1)).expect("stop 13");
+        ledger.record_stop(key(10, 1)).expect("stop 10 again");
+        ledger.record_stop(key(11, 1)).expect("stop 11 again");
+
+        let file = read_back(&ledger);
+        let pids: Vec<u32> = file.stops.iter().map(|stop| stop.key.pid).collect();
+        assert_eq!(pids, vec![11, 13, 10]);
+        assert_eq!(file.skips.len(), 1);
+    }
+
+    #[test]
+    fn tidy_raises_the_threshold_above_the_kept_entries() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = ledger_at_threshold(&directory);
+        ledger.tidy(&mut |_, _| true).expect("tidy that keeps all");
+        let before = std::fs::read(ledger.path()).expect("read the file");
+
+        ledger.tidy(&mut |_, _| false).expect("tidy again");
+
+        assert_eq!(std::fs::read(ledger.path()).expect("read the file"), before);
     }
 }
