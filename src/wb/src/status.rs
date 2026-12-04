@@ -92,7 +92,10 @@ impl Status {
 
 /// Gives the status as lines, with no line break after the last line.
 impl fmt::Display for Status {
-    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.runs.is_empty() && self.unreadable.is_empty() {
+            return formatter.write_str(NOTHING_LIMITED);
+        }
         Ok(())
     }
 }
