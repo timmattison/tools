@@ -103,7 +103,10 @@ impl fmt::Display for Status {
 #[cfg(test)]
 mod tests {
     use super::{gather, NOTHING_LIMITED};
-    use crate::meter::StartTime;
+    use crate::ledger::{Ledger, RunRecord};
+    use crate::limit::Cores;
+    use crate::meter::{ProcessKey, StartTime};
+    use crate::rules::Skip;
     use crate::scan::{Kernel, Task};
     use crate::snapshot::{ProcessRow, Snapshot, Uids};
     use std::collections::{HashMap, HashSet};
@@ -150,11 +153,81 @@ mod tests {
         }
     }
 
+    /// The pid of `wb` in these tests.
+    const WB_PID: u32 = 4242;
+    /// The start time of `wb` in these tests.
+    const WB_STARTED: u64 = 1_764_800_000_000_000;
+    /// The start time of the run in these tests.
+    const RUN_STARTED: u64 = 1_764_800_000_123_456;
+    /// The name that the run limits.
+    const NAME: &str = "node";
+
+    /// Makes a process key.
+    fn key(pid: u32, started: u64) -> ProcessKey {
+        ProcessKey {
+            pid,
+            started: StartTime::from_unix_micros(started),
+        }
+    }
+
+    /// Makes the first line of a run of `wb` with the pid `wb_pid` and the
+    /// start time `wb_started`.
+    fn run_record(wb_pid: u32, wb_started: u64, run_started: u64) -> RunRecord {
+        RunRecord {
+            wb: key(wb_pid, wb_started),
+            name: NAME.to_string(),
+            limit: Cores::new(1.0).expect("one core is a limit"),
+            run_started_micros: run_started,
+        }
+    }
+
+    /// Makes a run file for the usual `wb`.
+    fn create_run(state: &std::path::Path) -> Ledger {
+        Ledger::create(state, run_record(WB_PID, WB_STARTED, RUN_STARTED)).expect("create")
+    }
+
+    /// Makes the shell job skip of the examples.
+    fn shell_job() -> Skip {
+        Skip::ShellJob {
+            shell: "zsh".to_string(),
+            shell_pid: 800,
+        }
+    }
+
+    #[test]
+    fn a_live_run_shows_its_processes_and_its_skips() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(directory.path());
+        ledger.record_stop(key(4251, 20)).expect("stop");
+        ledger.record_stop(key(4250, 10)).expect("stop");
+        ledger
+            .record_skip(812, Some(StartTime::from_unix_micros(30)), &shell_job())
+            .expect("skip");
+        let mut kernel = FakeKernel::default();
+        kernel
+            .tasks
+            .extend([(WB_PID, WB_STARTED), (4250, 10), (4251, 20), (812, 30)]);
+        kernel.rows.extend([(4250, true), (4251, false)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 runs\n  pid 4250 (node): stopped\n  \
+             pid 4251 (node): running\n  skipped pid 812 (node): a job of the interactive shell \
+             zsh (pid 800)"
+        );
+        assert_eq!(status.exit_code(), 0);
+    }
+
     #[test]
     fn a_missing_state_directory_limits_nothing() {
         let directory = TempDir::new().expect("temp dir");
-        let status = gather(&directory.path().join("missing"), &mut FakeKernel::default())
-            .expect("gather");
+        let status = gather(
+            &directory.path().join("missing"),
+            &mut FakeKernel::default(),
+        )
+        .expect("gather");
 
         assert_eq!(status.to_string(), NOTHING_LIMITED);
         assert_eq!(status.exit_code(), 0);
