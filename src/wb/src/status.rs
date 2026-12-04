@@ -443,6 +443,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_run_file_gives_its_line_and_the_other_runs_still_appear() {
+        let directory = TempDir::new().expect("temp dir");
+        let _ledger = create_run(directory.path());
+        let broken = directory.path().join("1-1.jsonl");
+        std::fs::write(&broken, "not a run line\n").expect("write the broken file");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(WB_PID, WB_STARTED)]);
+
+        let status = gather(directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            format!(
+                "node: limit 1.00 cores (100%), wb pid 4242 runs\ncannot read the run file {}: \
+                 the first line is not a valid run line",
+                broken.display()
+            )
+        );
+        assert_eq!(status.exit_code(), 1);
+    }
+
+    #[test]
     fn a_missing_state_directory_limits_nothing() {
         let directory = TempDir::new().expect("temp dir");
         let status = gather(
