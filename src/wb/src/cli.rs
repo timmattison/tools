@@ -10,13 +10,17 @@ use crate::name::{parse_name, ProcessName};
 const ABOUT: &str =
     "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)";
 
-/// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`.
+/// The usage lines: the limit, and the status.
+const USAGE: &str = "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]\n       wb --status";
+
+/// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`, or
+/// `wb --status`.
 #[derive(Debug, Parser)]
-#[command(name = "wb", version = version_string!(), about = ABOUT)]
+#[command(name = "wb", version = version_string!(), about = ABOUT, override_usage = USAGE)]
 pub struct Cli {
     /// The exact name of the processes, as `top` shows it. At most 31
     /// bytes, because macOS keeps no more of the name of a process.
-    #[arg(value_name = "NAME", value_parser = parse_name)]
+    #[arg(value_name = "NAME", value_parser = parse_name, required_unless_present = "status")]
     pub name: Option<ProcessName>,
 
     /// The limit, in cores or in percent.
@@ -39,17 +43,21 @@ pub struct Cli {
 
     /// Show each limit of wb: each run, the processes that it stopped, and
     /// the processes that it skipped.
-    #[arg(skip)]
+    #[arg(
+        long,
+        conflicts_with_all = ["name", "dry_run", "cores", "percent", "exit_after"]
+    )]
     pub status: bool,
 
     /// The directory of the run files, for the tests.
-    #[arg(skip)]
+    #[arg(long, hide = true, value_name = "DIR")]
     state_dir: Option<std::path::PathBuf>,
 }
 
-/// The two ways to give the limit. Exactly one is necessary.
+/// The two ways to give the limit. Exactly one is necessary, except with
+/// `--status`.
 #[derive(Debug, Args)]
-#[group(required = true, multiple = false)]
+#[group(multiple = false)]
 struct LimitArgs {
     /// The limit in cores: 1 is one core, and 0.5 is half of one core.
     #[arg(
@@ -57,7 +65,8 @@ struct LimitArgs {
         long,
         value_name = "CORES",
         value_parser = parse_cores,
-        allow_negative_numbers = true
+        allow_negative_numbers = true,
+        required_unless_present_any = ["status", "percent"]
     )]
     cores: Option<Cores>,
 
@@ -67,7 +76,8 @@ struct LimitArgs {
         long,
         value_name = "PERCENT",
         value_parser = parse_percent,
-        allow_negative_numbers = true
+        allow_negative_numbers = true,
+        required_unless_present_any = ["status", "cores"]
     )]
     percent: Option<Cores>,
 }
@@ -80,16 +90,21 @@ impl Cli {
         self.exit_after.map(std::time::Duration::from_secs)
     }
 
-    /// Gives the directory of the run files.
+    /// Gives the directory of the run files: the value of the hidden
+    /// `--state-dir`, else the default directory. Gives `None` when the
+    /// command line gives none and the user has no home directory.
     #[must_use]
     pub fn state_dir(&self) -> Option<std::path::PathBuf> {
-        None
+        self.state_dir
+            .clone()
+            .or_else(crate::ledger::default_state_dir)
     }
 
     /// Gives the limit that the command line gave.
     ///
-    /// The group of the two flags makes exactly one of them necessary, thus
-    /// a command line that clap accepted always gives `Some`.
+    /// The two flags make exactly one of them necessary, except with
+    /// `--status`. Thus a command line that clap accepted gives `Some`
+    /// unless it is `--status`.
     #[must_use]
     pub fn limit(&self) -> Option<Cores> {
         self.limit.cores.or(self.limit.percent)
