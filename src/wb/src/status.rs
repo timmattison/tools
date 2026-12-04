@@ -14,10 +14,16 @@
 
 use std::fmt;
 use std::io;
+#[cfg(target_os = "macos")]
+use std::io::Write;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::ExitCode;
 
 use crate::ledger::{self, SkipRecord, Unreadable};
 use crate::limit::Cores;
+#[cfg(target_os = "macos")]
+use crate::macos::MacKernel;
 use crate::scan::Kernel;
 
 /// The text when no run file exists.
@@ -91,6 +97,9 @@ pub struct ProcessState {
 pub fn gather(state_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> {
     let snapshot = kernel.snapshot()?;
     let mut status = Status::default();
+    // Each run with its start time, so that the sort does not need a field
+    // that the caller never reads.
+    let mut runs: Vec<(u64, RunStatus)> = Vec::new();
     for result in ledger::read_runs(state_dir)? {
         let file = match result {
             Ok(file) => file,
@@ -124,16 +133,46 @@ pub fn gather(state_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> 
             .cloned()
             .collect();
         skipped.sort_by_key(|skip| skip.pid);
-        status.runs.push(RunStatus {
-            name: file.run.name,
-            limit: file.run.limit,
-            wb_pid: file.run.wb.pid,
-            wb_runs,
-            processes,
-            skipped,
-        });
+        runs.push((
+            file.run.run_started_micros,
+            RunStatus {
+                name: file.run.name,
+                limit: file.run.limit,
+                wb_pid: file.run.wb.pid,
+                wb_runs,
+                processes,
+                skipped,
+            },
+        ));
     }
+    runs.sort_by_key(|(started, run)| (*started, run.wb_pid));
+    status.runs = runs.into_iter().map(|(_, run)| run).collect();
     Ok(status)
+}
+
+/// Reads the real kernel, prints the status on standard output, and gives
+/// the exit code of the status.
+///
+/// An error prints its reason on standard error, and gives the exit code 1.
+/// A standard output with no reader is not an error: the exit code stays the
+/// code of the status.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn run(state_dir: &Path) -> ExitCode {
+    let status = MacKernel::new().and_then(|mut kernel| gather(state_dir, &mut kernel));
+    match status {
+        Ok(status) => match writeln!(io::stdout().lock(), "{status}") {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+                eprintln!("wb: {error}");
+                ExitCode::from(EXIT_ATTENTION)
+            }
+            _ => ExitCode::from(status.exit_code()),
+        },
+        Err(error) => {
+            eprintln!("wb: {error}");
+            ExitCode::from(EXIT_ATTENTION)
+        }
+    }
 }
 
 impl RunStatus {
