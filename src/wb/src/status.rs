@@ -16,12 +16,19 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-use crate::ledger::{SkipRecord, Unreadable};
+use crate::ledger::{self, SkipRecord, Unreadable};
 use crate::limit::Cores;
 use crate::scan::Kernel;
 
 /// The text when no run file exists.
 pub const NOTHING_LIMITED: &str = "wb limits nothing.";
+
+/// The end of the header of a run whose `wb` still runs.
+const WB_RUNS: &str = "runs";
+/// The state of a process that is stopped.
+const STOPPED: &str = "stopped";
+/// The state of a process that is not stopped.
+const RUNNING: &str = "running";
 
 /// The exit code when nothing needs the attention of the user.
 pub const EXIT_CLEAN: u8 = 0;
@@ -76,8 +83,71 @@ pub struct ProcessState {
 /// Returns the error of the kernel when it gives no process list, and the
 /// error of the file system when the state directory cannot be listed.
 pub fn gather(state_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> {
-    let _ = (state_dir, kernel);
-    Ok(Status::default())
+    let snapshot = kernel.snapshot()?;
+    let mut status = Status::default();
+    for result in ledger::read_runs(state_dir)? {
+        let file = match result {
+            Ok(file) => file,
+            Err(unreadable) => {
+                status.unreadable.push(unreadable);
+                continue;
+            }
+        };
+        let wb_runs = kernel
+            .task(file.run.wb.pid)
+            .is_some_and(|task| task.started == file.run.wb.started);
+        let mut processes = Vec::new();
+        for stop in &file.stops {
+            let key = stop.key;
+            if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
+                continue;
+            }
+            if let Some(row) = snapshot.get(key.pid) {
+                processes.push(ProcessState {
+                    pid: key.pid,
+                    name: stop.name.clone(),
+                    stopped: row.stopped,
+                });
+            }
+        }
+        processes.sort_by_key(|process| process.pid);
+        let mut skipped: Vec<SkipRecord> = file
+            .skips
+            .iter()
+            .filter(|skip| ledger::still_exists(kernel, skip.pid, skip.started))
+            .cloned()
+            .collect();
+        skipped.sort_by_key(|skip| skip.pid);
+        status.runs.push(RunStatus {
+            name: file.run.name,
+            limit: file.run.limit,
+            wb_pid: file.run.wb.pid,
+            wb_runs,
+            processes,
+            skipped,
+        });
+    }
+    Ok(status)
+}
+
+impl RunStatus {
+    /// Adds the lines of the run to `lines`.
+    fn push_lines(&self, lines: &mut Vec<String>) {
+        lines.push(format!(
+            "{}: limit {}, wb pid {} {}",
+            self.name, self.limit, self.wb_pid, WB_RUNS
+        ));
+        for process in &self.processes {
+            let state = if process.stopped { STOPPED } else { RUNNING };
+            lines.push(format!("  pid {} ({}): {state}", process.pid, process.name));
+        }
+        for skip in &self.skipped {
+            lines.push(format!(
+                "  skipped pid {} ({}): {}",
+                skip.pid, skip.name, skip.reason
+            ));
+        }
+    }
 }
 
 impl Status {
@@ -96,7 +166,11 @@ impl fmt::Display for Status {
         if self.runs.is_empty() && self.unreadable.is_empty() {
             return formatter.write_str(NOTHING_LIMITED);
         }
-        Ok(())
+        let mut lines = Vec::new();
+        for run in &self.runs {
+            run.push_lines(&mut lines);
+        }
+        formatter.write_str(&lines.join("\n"))
     }
 }
 
