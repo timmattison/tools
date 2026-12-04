@@ -716,6 +716,26 @@ mod tests {
     }
 
     #[test]
+    fn each_skipped_process_reaches_the_journal_with_its_start_time_and_reason() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_idle(401);
+        fake.set_stopped(401, true);
+        let mut limiter = limiter(&fake, 1.0);
+
+        tick(&fake, &mut limiter);
+
+        assert_eq!(
+            fake.events(),
+            vec![Event::Skip {
+                pid: 401,
+                started: Some(StartTime::from_unix_micros(WB_STARTED + 401)),
+                reason: Skip::Stopped,
+            }]
+        );
+    }
+
+    #[test]
     fn a_group_inside_its_limit_gets_no_signal() {
         let fake = Fake::terminal();
         fake.add_busy(400);
