@@ -309,13 +309,15 @@ impl std::error::Error for ClaimError {}
 /// The open does not wait and does not follow a symbolic link. Another local
 /// user can put a FIFO at the lock path, and a plain open of a FIFO waits for
 /// a writer with no bound. Thus a FIFO gives an error at once, as each other
-/// file that is not a regular file does.
+/// file that is not a regular file does. A file with more than one link gives
+/// an error too, because [`claim`] refuses it: no daemon holds its lock.
 ///
 /// # Errors
 ///
 /// Returns the error of the file system or of the kernel when the lock file
 /// cannot be opened or its lock cannot be read. Returns an error of the kind
-/// [`io::ErrorKind::InvalidData`] when the lock path is not a regular file.
+/// [`io::ErrorKind::InvalidData`] when the lock path is not a regular file or
+/// has more than one link.
 pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
     let file = match OpenOptions::new()
         .read(true)
@@ -326,13 +328,32 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !file.metadata()?.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("lg refuses {}: it is not a regular file", lock.display()),
-        ));
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
+        return Err(refusal(lock, "it is not a regular file"));
     }
+    refuse_more_links(lock, &metadata)?;
     holder_of(&file)
+}
+
+/// Refuses a lock file with more than one link. A second name can be the real
+/// name of a file with a different use, so its lock is not for lg. [`claim`]
+/// and [`holder`] both call this function, thus the two agree on which file
+/// is the lock file.
+fn refuse_more_links(lock: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    match metadata.nlink() {
+        1 => Ok(()),
+        links => Err(refusal(lock, &format!("it has {links} links, not 1"))),
+    }
+}
+
+/// Makes the [`io::ErrorKind::InvalidData`] error that refuses the file at
+/// `lock` for the cause in `cause`.
+fn refusal(lock: &Path, cause: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("lg refuses {}: {cause}", lock.display()),
+    )
 }
 
 /// The number of tries of [`open_lock_with`]. The lock file can appear or go
@@ -413,14 +434,7 @@ pub(crate) fn claim_with(
 ) -> Result<Claim, ClaimError> {
     let file = open_lock_with(lock, open).map_err(ClaimError::Io)?;
     let metadata = file.metadata().map_err(ClaimError::Io)?;
-    // A second name can be the real name of a file of this user, so its lock
-    // is not for lg.
-    if metadata.nlink() != 1 {
-        return Err(ClaimError::Io(io::Error::other(format!(
-            "the lock file has {} links, not 1",
-            metadata.nlink()
-        ))));
-    }
+    refuse_more_links(lock, &metadata).map_err(ClaimError::Io)?;
     for _ in 0..CLAIM_ATTEMPTS {
         let record = whole_file(kind(libc::F_WRLCK));
         // SAFETY: The descriptor is open for the life of `file`. `F_SETLK`
