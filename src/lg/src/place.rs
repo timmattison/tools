@@ -727,6 +727,64 @@ mod tests {
         assert!(!absent.exists());
     }
 
+    /// The time that a test of [`holder`] waits for its answer. A correct
+    /// `holder` answers at once, so only a defect uses this time.
+    const HOLDER_BOUND: Duration = Duration::from_secs(30);
+
+    /// Makes a FIFO at `path`.
+    fn make_fifo(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a C string that lives for the call, and `mkfifo`
+        // only reads it.
+        let result = unsafe { libc::mkfifo(name.as_ptr(), 0o666) };
+        assert_eq!(result, 0, "mkfifo failed: {}", io::Error::last_os_error());
+    }
+
+    /// A plain open of a FIFO waits for a writer with no bound. Another local
+    /// user can put a FIFO at the lock path, thus [`holder`] must refuse it
+    /// at once, so that each call of lg ends with an error and does not hang.
+    #[test]
+    fn a_fifo_at_the_lock_path_gives_an_error_at_once() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        make_fifo(&lock);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = lock.clone();
+        let reader = std::thread::spawn(move || {
+            let _sent = sender.send(holder(&path));
+        });
+
+        let answer = receiver.recv_timeout(HOLDER_BOUND);
+
+        if answer.is_err() {
+            // An open for reading and writing does not wait, and it counts as
+            // a writer. Thus it releases the open that waits in `holder`.
+            let _writer = OpenOptions::new().read(true).write(true).open(&lock);
+        }
+        reader.join().unwrap();
+        let answer = answer.expect("holder waited for a writer of the FIFO");
+        let error = answer.expect_err("holder accepted a FIFO as the lock file");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(
+            error.to_string().contains(&lock.display().to_string()),
+            "the error does not name the lock path: {error}"
+        );
+    }
+
+    #[test]
+    fn a_symbolic_link_at_the_lock_path_gives_an_error_from_holder() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let target = scratch.path().join("target");
+        fs::write(&target, b"x").unwrap();
+        let lock = scratch.dir().lock_path();
+        symlink(&target, &lock).unwrap();
+        let result = holder(&lock);
+        assert!(result.is_err(), "holder followed the link: {result:?}");
+    }
+
     #[test]
     fn the_peer_of_a_socket_pair_is_the_current_user() {
         let (left, right) = UnixStream::pair().unwrap();
