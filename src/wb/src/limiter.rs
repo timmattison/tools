@@ -263,6 +263,16 @@ impl<K: Control, J: Journal> Limiter<K, J> {
         failures
     }
 
+    /// Ends the run: resumes each process that `wb` stopped, and gives each
+    /// process that it could not resume.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the journal.
+    pub fn finish(&mut self) -> io::Result<Vec<ResumeFailure>> {
+        Ok(self.release())
+    }
+
     /// Tells the next tick to forget the CPU time of the group since the last
     /// tick, and to start with a full budget.
     ///
@@ -737,6 +747,91 @@ mod tests {
                 reason: Skip::Stopped,
             }]
         );
+    }
+
+    /// Does ticks until the group is stopped, and forgets what happened.
+    fn stopped_group(fake: &Fake, pids: &[u32]) -> Limiter<Fake, FakeJournal> {
+        for pid in pids {
+            fake.add_busy(*pid);
+        }
+        let mut limiter = limiter(fake, 0.01);
+        tick_until(fake, &mut limiter, Verdict::Stop, 50);
+        fake.0.borrow_mut().events.clear();
+        limiter
+    }
+
+    #[test]
+    fn finish_resumes_each_process_and_ends_the_journal() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+
+        let failures = limiter.finish().expect("an end");
+
+        assert!(failures.is_empty());
+        assert_eq!(
+            fake.events(),
+            vec![
+                Event::Signal(400, Signal::Continue),
+                Event::Signal(401, Signal::Continue),
+                Event::Finish,
+            ]
+        );
+    }
+
+    #[test]
+    fn finish_keeps_the_journal_when_a_resume_fails() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+
+        let failures = limiter.finish().expect("an end");
+
+        assert_eq!(
+            failures
+                .iter()
+                .map(|failure| failure.pid)
+                .collect::<Vec<_>>(),
+            vec![401]
+        );
+        assert_eq!(fake.events(), vec![Event::Signal(400, Signal::Continue)]);
+    }
+
+    #[test]
+    fn release_alone_never_ends_the_journal() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+
+        assert!(limiter.release().is_empty());
+
+        assert!(!fake.events().contains(&Event::Finish));
+    }
+
+    #[test]
+    fn a_drop_ends_the_journal_when_each_resume_succeeds() {
+        let fake = Fake::terminal();
+        let limiter = stopped_group(&fake, &[400, 401]);
+
+        drop(limiter);
+
+        assert_eq!(
+            fake.events(),
+            vec![
+                Event::Signal(400, Signal::Continue),
+                Event::Signal(401, Signal::Continue),
+                Event::Finish,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drop_keeps_the_journal_when_a_resume_fails() {
+        let fake = Fake::terminal();
+        let limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+
+        drop(limiter);
+
+        assert_eq!(fake.events(), vec![Event::Signal(400, Signal::Continue)]);
     }
 
     #[test]
