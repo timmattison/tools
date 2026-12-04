@@ -49,6 +49,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use crate::budget::{Budget, Verdict};
+use crate::ledger::still_exists;
 use crate::limit::Cores;
 use crate::meter::{ProcessKey, StartTime};
 use crate::rules::Skip;
@@ -222,6 +223,9 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// A resume that the kernel refuses keeps the process in the set, and the
     /// next tick tries it again.
     ///
+    /// At the end, the tick asks the journal to drop the records of the
+    /// processes that are gone. A process that `wb` holds is never gone.
+    ///
     /// # Errors
     ///
     /// Returns the error of [`Kernel::snapshot`]. The tick then sends no
@@ -263,6 +267,12 @@ impl<K: Control, J: Journal> Limiter<K, J> {
                 }
             }
         }
+        let held = &self.held;
+        let kernel = &mut self.kernel;
+        self.journal.tidy(&mut |pid, started| {
+            started.is_some_and(|started| held.contains(&ProcessKey { pid, started }))
+                || still_exists(kernel, pid, started)
+        })?;
         Ok(verdict)
     }
 
