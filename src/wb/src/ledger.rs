@@ -789,4 +789,167 @@ mod tests {
 
         assert_eq!(file_names(&ledger), Vec::<String>::new());
     }
+
+    /// A valid first line, with its line break.
+    const RUN_LINE: &str = concat!(
+        r#"{"kind":"run","wb_pid":1,"wb_started_micros":2,"name":"node","limit_cores":1.0,"run_started_micros":3}"#,
+        "\n"
+    );
+    /// A valid stop line, with its line break.
+    const STOP_LINE: &str =
+        "{\"kind\":\"stop\",\"pid\":10,\"started_micros\":1,\"name\":\"node\"}\n";
+
+    /// Writes a file of the given name and bytes into `directory`.
+    fn write_file(directory: &TempDir, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).expect("write the file");
+        path
+    }
+
+    /// Reads the runs of `directory`, and gives the only one.
+    fn only_run(directory: &TempDir) -> Result<RunFile, super::Unreadable> {
+        let mut runs = read_runs(directory.path()).expect("read the runs");
+        assert_eq!(runs.len(), 1);
+        runs.remove(0)
+    }
+
+    #[test]
+    fn a_missing_directory_gives_no_runs() {
+        let directory = TempDir::new().expect("temp dir");
+        let runs = read_runs(&directory.path().join("missing")).expect("read the runs");
+        assert!(runs.is_empty());
+    }
+
+    #[test]
+    fn only_run_files_are_read() {
+        let directory = TempDir::new().expect("temp dir");
+        write_file(&directory, ".x.jsonl.tmp", RUN_LINE.as_bytes());
+        write_file(&directory, ".hidden.jsonl", RUN_LINE.as_bytes());
+        write_file(&directory, "notes.txt", RUN_LINE.as_bytes());
+        let path = write_file(&directory, "1-2.jsonl", RUN_LINE.as_bytes());
+
+        let file = only_run(&directory).expect("readable");
+
+        assert_eq!(file.path, path);
+    }
+
+    #[test]
+    fn a_cut_last_line_is_left_out() {
+        let directory = TempDir::new().expect("temp dir");
+        let cut = format!("{RUN_LINE}{STOP_LINE}{{\"kind\":\"stop\",\"pid\":11,\"star");
+        write_file(&directory, "1-2.jsonl", cut.as_bytes());
+
+        let file = only_run(&directory).expect("readable");
+
+        assert_eq!(file.stops.len(), 1);
+        assert_eq!(file.stops[0].key.pid, 10);
+    }
+
+    #[test]
+    fn a_broken_file_is_unreadable_with_its_path() {
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            ("empty", Vec::new(), "the run file is empty"),
+            (
+                "only a cut line",
+                RUN_LINE.trim_end().as_bytes().to_vec(),
+                "the run file is empty",
+            ),
+            (
+                "first line is a stop line",
+                STOP_LINE.as_bytes().to_vec(),
+                "the first line is not a valid run line",
+            ),
+            (
+                "first line is not json",
+                b"hello\n".to_vec(),
+                "the first line is not a valid run line",
+            ),
+            (
+                "limit is zero",
+                RUN_LINE.replace("1.0", "0.0").into_bytes(),
+                "the first line is not a valid run line",
+            ),
+            (
+                "limit is negative",
+                RUN_LINE.replace("1.0", "-1.0").into_bytes(),
+                "the first line is not a valid run line",
+            ),
+            (
+                "bad middle line",
+                format!("{RUN_LINE}{STOP_LINE}not json\n{STOP_LINE}").into_bytes(),
+                "line 3",
+            ),
+            (
+                "second run line",
+                format!("{RUN_LINE}{RUN_LINE}").into_bytes(),
+                "line 2",
+            ),
+            (
+                "unknown field",
+                format!(
+                    "{RUN_LINE}{}",
+                    STOP_LINE.replace("\"pid\"", "\"extra\":1,\"pid\"")
+                )
+                .into_bytes(),
+                "line 2",
+            ),
+            (
+                "not UTF-8",
+                vec![0xff, 0xfe, b'\n'],
+                "the run file is not UTF-8 text",
+            ),
+        ];
+        for (label, bytes, reason) in cases {
+            let directory = TempDir::new().expect("temp dir");
+            let path = write_file(&directory, "1-2.jsonl", &bytes);
+
+            let unreadable = only_run(&directory).expect_err(label);
+
+            assert_eq!(unreadable.path, path, "{label}");
+            assert!(
+                unreadable.reason.contains(reason),
+                "{label}: {}",
+                unreadable.reason
+            );
+        }
+    }
+
+    #[test]
+    fn runs_come_in_the_order_of_the_file_name() {
+        let directory = TempDir::new().expect("temp dir");
+        let names = [
+            "9-9.jsonl",
+            "1-1.jsonl",
+            "5-5.jsonl",
+            "3-3.jsonl",
+            "7-7.jsonl",
+        ];
+        for name in names {
+            write_file(&directory, name, RUN_LINE.as_bytes());
+        }
+
+        let runs = read_runs(directory.path()).expect("read the runs");
+
+        let found: Vec<String> = runs
+            .into_iter()
+            .map(|run| {
+                run.expect("readable")
+                    .path
+                    .file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                "1-1.jsonl",
+                "3-3.jsonl",
+                "5-5.jsonl",
+                "7-7.jsonl",
+                "9-9.jsonl"
+            ]
+        );
+    }
 }
