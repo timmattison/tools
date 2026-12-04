@@ -13,6 +13,7 @@
 //! The file format lives in this file only. The domain types of the other
 //! modules have no serde code.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -267,7 +268,15 @@ pub struct Ledger {
     file: File,
     /// The name of the run.
     name: String,
+    /// Each key that the ledger wrote a stop line for.
+    stopped: HashSet<ProcessKey>,
+    /// Each process that the ledger wrote a skip line for.
+    skipped: HashSet<SkipKey>,
 }
+
+/// The identity of a skipped process: its pid and its start time, when the
+/// kernel gave one.
+type SkipKey = (u32, Option<StartTime>);
 
 impl Ledger {
     /// Creates `state_dir` and its parents when necessary, and writes the run
@@ -294,6 +303,8 @@ impl Ledger {
             path,
             file,
             name: run.name,
+            stopped: HashSet::new(),
+            skipped: HashSet::new(),
         })
     }
 
@@ -311,11 +322,16 @@ impl Ledger {
     ///
     /// Returns the error of the write.
     pub fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        if self.stopped.contains(&key) {
+            return Ok(());
+        }
         self.append(&Line::Stop {
             pid: key.pid,
             started_micros: key.started.unix_micros(),
             name: self.name.clone(),
-        })
+        })?;
+        self.stopped.insert(key);
+        Ok(())
     }
 
     /// Appends the skip line of the process `pid` (start time `started` when
@@ -331,12 +347,17 @@ impl Ledger {
         started: Option<StartTime>,
         reason: &Skip,
     ) -> io::Result<()> {
+        if self.skipped.contains(&(pid, started)) {
+            return Ok(());
+        }
         self.append(&Line::Skip {
             pid,
             started_micros: started.map(StartTime::unix_micros),
             name: self.name.clone(),
             reason: reason.to_string(),
-        })
+        })?;
+        self.skipped.insert((pid, started));
+        Ok(())
     }
 
     /// Appends one line with one write call. A write that the process makes
