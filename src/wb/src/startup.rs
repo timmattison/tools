@@ -19,6 +19,11 @@ pub const ROOT_REFUSAL: &str = "wb: wb does not run as root. This version limits
 /// The exit code when root runs `wb`. It is the code of a usage error.
 pub const EXIT_ROOT: u8 = 2;
 
+/// The text that `wb` gives when it needs its state directory and the user has
+/// no home directory.
+pub const NO_HOME_DIRECTORY: &str = "wb: wb cannot find the home directory of the user, thus it \
+                                     cannot find its state directory.";
+
 /// The user ID of root.
 const ROOT_UID: u32 = 0;
 

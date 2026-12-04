@@ -172,7 +172,10 @@ fn help_shows_status_and_hides_the_state_directory_flag() {
     let stdout = one_line(&output.stdout);
 
     assert!(output.status.success(), "--help exits 0: {stdout}");
-    assert!(stdout.contains("--status"), "the help gives --status: {stdout}");
+    assert!(
+        stdout.contains("--status"),
+        "the help gives --status: {stdout}"
+    );
     assert!(
         !stdout.contains("state-dir"),
         "the help hides the flag of the tests: {stdout}"

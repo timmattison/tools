@@ -11,7 +11,8 @@ const ABOUT: &str =
     "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)";
 
 /// The usage lines: the limit, and the status.
-const USAGE: &str = "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]\n       wb --status";
+const USAGE: &str =
+    "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]\n       wb --status";
 
 /// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`, or
 /// `wb --status`.
@@ -135,7 +136,10 @@ mod tests {
     #[test]
     fn dash_c_gives_cores() {
         let cli = parse(&["node", "-c", "1", "--dry-run"]).expect("a valid command line");
-        assert_eq!(cli.name.as_ref().map(ProcessName::as_bytes), Some(&b"node"[..]));
+        assert_eq!(
+            cli.name.as_ref().map(ProcessName::as_bytes),
+            Some(&b"node"[..])
+        );
         assert_eq!(cli.limit().map(|limit| limit.get()), Some(1.0));
         assert!(cli.dry_run);
     }
