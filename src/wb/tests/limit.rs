@@ -17,7 +17,7 @@ use std::env;
 use std::ffi::c_int;
 use std::io::{self, BufRead, BufReader, Write};
 use std::mem::{self, MaybeUninit};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -29,7 +29,10 @@ use support::{
     helper_command, link_this_binary, test_directory, time_of, unique_name, BIN, BUSY_HELPER,
     DEADLINE_VARIABLE, HELPER_VARIABLE, IDLE_HELPER,
 };
+use wb::ledger::{self, Ledger, RunRecord};
+use wb::limit::Cores;
 use wb::limiter::STOP_GAP;
+use wb::meter::{ProcessKey, StartTime};
 
 /// The variable that gives the warm-up time of [`helper_measured`], in
 /// milliseconds: the time before its window starts.
@@ -354,12 +357,14 @@ impl Drop for Watched {
 }
 
 /// Starts `wb` with a limit of the processes of `name`, bound by
-/// [`EXIT_AFTER`].
-fn start_limit(name: &str, limit: &[&str]) -> Watched {
+/// [`EXIT_AFTER`]. The run file goes into `state_dir`.
+fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
     let mut command = childenv::fixture_command(BIN);
     command
         .arg(name)
         .args(limit)
+        .arg("--state-dir")
+        .arg(state_dir)
         .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -409,7 +414,7 @@ fn assert_group_use(limit: &[&str], count: usize, most: f64) {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&name, limit);
+    let wb = start_limit(&directory.path().join("state"), &name, limit);
     let helpers: Vec<Watched> = (0..count).map(|_| start_measured(&program)).collect();
 
     let each: Vec<f64> = helpers.iter().map(cores_of).collect();
@@ -448,7 +453,7 @@ fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
     let first = start_helper(&program, BUSY_HELPER);
-    let wb = start_limit(&name, &TINY_LIMIT);
+    let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     first.wait_for(Event::Stopped);
 
     let second = start_helper(&program, IDLE_HELPER);
@@ -482,7 +487,7 @@ fn assert_signal_resumes(signal: c_int) {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&name, &TINY_LIMIT);
+    let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
     assert!(busy.is_stopped());
@@ -526,7 +531,7 @@ fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&name, &TINY_LIMIT);
+    let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
 
@@ -555,7 +560,7 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&name, &["-p", "1"]);
+    let wb = start_limit(&directory.path().join("state"), &name, &["-p", "1"]);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
 
@@ -591,7 +596,7 @@ fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&name, &["-p", "50"]);
+    let wb = start_limit(&directory.path().join("state"), &name, &["-p", "50"]);
     // An idle member alone never spends the budget, thus the group runs.
     let other = start_helper(&program, IDLE_HELPER);
     thread::sleep(Duration::from_millis(300));
@@ -614,4 +619,230 @@ fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
         "wb resumed it at its exit"
     );
     assert!(!busy.is_stopped());
+}
+
+/// The terminal width that each `wb --status` run states.
+const STATUS_COLUMNS: &str = "100";
+
+/// The start time that a forged run file gives to each process: one
+/// microsecond after the Unix epoch, which no live process has.
+const FORGED_START: u64 = 1;
+
+/// The exit code of `wb --status` when an orphaned run has a stopped process.
+const STATUS_ATTENTION: i32 = 1;
+
+/// The reason of the skip of a process that was stopped before `wb` found it.
+const STOPPED_BEFORE_WB: &str = "stopped when wb found it, and wb did not stop it";
+
+/// Makes the command of `wb --status`. It reads `state_dir` when it is given.
+fn status_command(state_dir: Option<&Path>) -> process::Command {
+    let mut command = childenv::fixture_command(BIN);
+    command.arg("--status").env("COLUMNS", STATUS_COLUMNS);
+    if let Some(state_dir) = state_dir {
+        command.arg("--state-dir").arg(state_dir);
+    }
+    command
+}
+
+/// Runs `wb --status` for `state_dir`.
+fn run_status(state_dir: &Path) -> process::Output {
+    status_command(Some(state_dir))
+        .output()
+        .expect("the wb binary starts")
+}
+
+/// Gives the glyphs of the standard output of `output`.
+fn glyphs_of(output: &process::Output) -> String {
+    testcolor::strip_ansi(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Gives the run files in `state_dir`, in the order of their names.
+fn run_files(state_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(state_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Gives the pid of `child` as the type of the run file.
+fn pid_of(child: &Watched) -> u32 {
+    u32::try_from(child.pid).expect("a process ID is not negative")
+}
+
+/// Makes a forged run file in `state_dir` for a `wb` of pid `wb_pid` that is
+/// gone, with the stop records `stops`. Each key has the start time
+/// [`FORGED_START`].
+fn forge_run(state_dir: &Path, wb_pid: u32, name: &str, stops: &[u32]) {
+    let forged = StartTime::from_unix_micros(FORGED_START);
+    let run = RunRecord {
+        wb: ProcessKey {
+            pid: wb_pid,
+            started: forged,
+        },
+        name: name.to_owned(),
+        limit: Cores::new(1.0).expect("a valid limit"),
+        run_started_micros: FORGED_START,
+    };
+    let mut ledger = Ledger::create(state_dir, run).expect("create the forged run file");
+    for pid in stops {
+        let key = ProcessKey {
+            pid: *pid,
+            started: forged,
+        };
+        ledger.record_stop(key).expect("record the stop");
+    }
+}
+
+/// A run creates its run file at its start, records each process before its
+/// first stop, and deletes the file at a clean exit.
+#[test]
+fn a_run_keeps_a_run_file_with_each_stopped_process_and_deletes_it_at_a_clean_exit() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&state, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    assert_eq!(run_files(&state).len(), 1, "one run file while wb runs");
+    let runs = ledger::read_runs(&state).expect("read the run files");
+    assert_eq!(runs.len(), 1);
+    let run = runs
+        .into_iter()
+        .next()
+        .and_then(Result::ok)
+        .expect("the run file is readable");
+    assert_eq!(run.run.wb.pid, pid_of(&wb), "the pid of wb");
+    assert_eq!(run.run.name, name);
+    let stopped: Vec<u32> = run.stops.iter().map(|stop| stop.key.pid).collect();
+    assert_eq!(stopped, vec![pid_of(&busy)], "the process that wb stopped");
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+    assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "a clean exit");
+}
+
+/// `wb --status` shows a live run with its stopped processes and its skipped
+/// processes.
+#[test]
+fn status_shows_a_live_run_with_its_stopped_and_its_skipped_processes() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let idle = start_helper(&program, IDLE_HELPER);
+    idle.signal(libc::SIGSTOP);
+    idle.wait_for(Event::Stopped);
+    let wb = start_limit(&state, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    let output = run_status(&state);
+    let text = glyphs_of(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    for part in [
+        format!("wb pid {} runs", pid_of(&wb)),
+        format!("pid {} ({name}): stopped", pid_of(&busy)),
+        format!(
+            "skipped pid {} ({name}): {STOPPED_BEFORE_WB}",
+            pid_of(&idle)
+        ),
+    ] {
+        assert!(text.contains(&part), "the status gives {part:?}: {text}");
+    }
+    assert!(!text.contains("ORPHANED"), "{text}");
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
+}
+
+/// After a `SIGKILL` of `wb`, `wb --status` shows the run as orphaned, lists
+/// the stopped process, gives the recovery command, and exits 1.
+#[test]
+fn status_after_a_sigkill_of_wb_shows_the_orphaned_run_and_the_recovery_command() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&state, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    wb.signal(libc::SIGKILL);
+    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
+    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+
+    let output = run_status(&state);
+    let text = glyphs_of(&output);
+    assert_eq!(output.status.code(), Some(STATUS_ATTENTION), "{text}");
+    for part in [
+        "ORPHANED".to_owned(),
+        format!("pid {} ({name}): stopped", pid_of(&busy)),
+        format!("kill -CONT {}", pid_of(&busy)),
+    ] {
+        assert!(text.contains(&part), "the status gives {part:?}: {text}");
+    }
+}
+
+/// A recorded pid whose start time differs is gone. `wb --status` never
+/// reports it as a process of the run.
+#[test]
+fn status_never_reports_a_recorded_pid_whose_start_time_differs() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let idle = start_helper(&program, IDLE_HELPER);
+    idle.signal(libc::SIGSTOP);
+    idle.wait_for(Event::Stopped);
+    forge_run(&state, process::id(), &name, &[pid_of(&idle)]);
+
+    let output = run_status(&state);
+    let text = glyphs_of(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("ORPHANED"), "{text}");
+    assert!(
+        text.contains("no process of this run is still stopped"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(&format!("pid {} (", pid_of(&idle))),
+        "the process with another start time is not listed: {text}"
+    );
+}
+
+/// With no `--state-dir`, `wb --status` reads the default directory below
+/// `HOME`.
+#[test]
+fn status_reads_the_default_state_directory_below_home() {
+    let home = test_directory();
+    let state = home
+        .path()
+        .join("Library")
+        .join("Application Support")
+        .join("wb")
+        .join("runs");
+    let name = unique_name(false);
+    let wb_pid = 4_000_000_000;
+    forge_run(&state, wb_pid, &name, &[]);
+
+    let output = status_command(None)
+        .env("HOME", home.path())
+        .output()
+        .expect("the wb binary starts");
+    let text = glyphs_of(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(&format!("wb pid {wb_pid} is gone")),
+        "the status reads the default directory: {text}"
+    );
 }
