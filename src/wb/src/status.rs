@@ -25,6 +25,10 @@ pub const NOTHING_LIMITED: &str = "wb limits nothing.";
 
 /// The end of the header of a run whose `wb` still runs.
 const WB_RUNS: &str = "runs";
+/// The end of the header of a run whose `wb` is gone.
+const WB_GONE: &str = "is gone: ORPHANED";
+/// The line of an orphaned run that has no stopped process.
+const NONE_STOPPED: &str = "  no process of this run is still stopped";
 /// The state of a process that is stopped.
 const STOPPED: &str = "stopped";
 /// The state of a process that is not stopped.
@@ -133,9 +137,10 @@ pub fn gather(state_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> 
 impl RunStatus {
     /// Adds the lines of the run to `lines`.
     fn push_lines(&self, lines: &mut Vec<String>) {
+        let wb_state = if self.wb_runs { WB_RUNS } else { WB_GONE };
         lines.push(format!(
-            "{}: limit {}, wb pid {} {}",
-            self.name, self.limit, self.wb_pid, WB_RUNS
+            "{}: limit {}, wb pid {} {wb_state}",
+            self.name, self.limit, self.wb_pid
         ));
         for process in &self.processes {
             let state = if process.stopped { STOPPED } else { RUNNING };
@@ -147,6 +152,39 @@ impl RunStatus {
                 skip.pid, skip.name, skip.reason
             ));
         }
+        if !self.wb_runs {
+            lines.push(self.orphan_summary());
+        }
+    }
+
+    /// The process IDs of the processes of the run that are stopped now.
+    fn stopped_pids(&self) -> Vec<u32> {
+        self.processes
+            .iter()
+            .filter(|process| process.stopped)
+            .map(|process| process.pid)
+            .collect()
+    }
+
+    /// The last line of an orphaned run: how many processes are still
+    /// stopped, and the command that resumes them.
+    fn orphan_summary(&self) -> String {
+        let pids = self.stopped_pids();
+        let list = pids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        match pids.len() {
+            0 => NONE_STOPPED.to_string(),
+            1 => {
+                format!("  1 process of this run is still stopped. To resume it: kill -CONT {list}")
+            }
+            count => format!(
+                "  {count} processes of this run are still stopped. To resume them: kill -CONT \
+                 {list}"
+            ),
+        }
     }
 }
 
@@ -156,7 +194,15 @@ impl Status {
     /// [`EXIT_CLEAN`].
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        EXIT_CLEAN
+        let orphaned_and_stopped = self
+            .runs
+            .iter()
+            .any(|run| !run.wb_runs && !run.stopped_pids().is_empty());
+        if orphaned_and_stopped {
+            EXIT_ATTENTION
+        } else {
+            EXIT_CLEAN
+        }
     }
 }
 
