@@ -275,9 +275,15 @@ impl<K: Control, J: Journal> Limiter<K, J> {
         self.held.iter().copied()
     }
 
-    /// Sends `SIGSTOP` to `key`, and holds it. The set gets the process
-    /// before the signal, so that no unwind can lose a stop that arrived.
+    /// Records `key` in the journal, sends `SIGSTOP` to it, and holds it. The
+    /// journal gets the process before the signal, so that a user can find
+    /// each process that `wb` stopped. The set gets the process before the
+    /// signal too, so that no unwind can lose a stop that arrived. A process
+    /// that the journal cannot record gets no signal.
     fn stop(&mut self, key: ProcessKey) {
+        if self.journal.record_stop(key).is_err() {
+            return;
+        }
         self.held.insert(key);
         if self.kernel.signal(key.pid, Signal::Stop).is_err() {
             self.held.remove(&key);
