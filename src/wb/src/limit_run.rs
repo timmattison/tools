@@ -143,7 +143,12 @@ fn limit_until_end(
             state_dir.display()
         ))
     })?;
-    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit);
+    let mut limiter = Limiter::new(
+        kernel,
+        Scanner::new(name, me, wb_started),
+        limit,
+        &mut ledger,
+    );
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
@@ -179,6 +184,7 @@ fn limit_until_end(
         }
     }
     let failures = limiter.release();
+    drop(limiter);
     report(&failures);
     if failures.is_empty() {
         ledger.finish().map_err(|error| {

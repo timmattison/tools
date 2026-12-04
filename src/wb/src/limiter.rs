@@ -34,7 +34,8 @@ use std::time::Duration;
 
 use crate::budget::{Budget, Verdict};
 use crate::limit::Cores;
-use crate::meter::ProcessKey;
+use crate::meter::{ProcessKey, StartTime};
+use crate::rules::Skip;
 use crate::scan::{Kernel, Scanner};
 
 /// The longest gap between two ticks that is a debt. The loop ticks each
@@ -100,9 +101,71 @@ impl fmt::Display for ResumeFailure {
     }
 }
 
+/// The record of what the limit does, so that a user can find each process
+/// that `wb` stopped.
+pub trait Journal {
+    /// Records `key` before its first `SIGSTOP`. A key that the journal
+    /// recorded is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the write.
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()>;
+
+    /// Records a skipped process at its first skip.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the write.
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()>;
+
+    /// Drops the records of the processes that are gone, when the journal is
+    /// large. `alive(pid, started)` tells whether a process still exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the file system.
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()>;
+
+    /// Ends the journal after `wb` resumed each process that it stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the file system.
+    fn finish(&mut self) -> io::Result<()>;
+}
+
+impl<J: Journal + ?Sized> Journal for &mut J {
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        (**self).record_stop(key)
+    }
+
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()> {
+        (**self).record_skip(pid, started, reason)
+    }
+
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()> {
+        (**self).tidy(alive)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        (**self).finish()
+    }
+}
+
 /// The control loop of the limit.
 #[derive(Debug)]
-pub struct Limiter<K: Control> {
+pub struct Limiter<K: Control, J: Journal> {
     /// The reads and the signals.
     kernel: K,
     /// The scans of the processes of the name.
@@ -114,19 +177,22 @@ pub struct Limiter<K: Control> {
     /// Whether the next tick forgets the CPU time of the group since the last
     /// tick, because the caller called [`restart`](Self::restart).
     forget_use: bool,
+    /// The record of what the limit does.
+    journal: J,
 }
 
-impl<K: Control> Limiter<K> {
+impl<K: Control, J: Journal> Limiter<K, J> {
     /// Makes the control loop of the limit `limit`, with a full budget and no
-    /// process stopped.
+    /// process stopped. `journal` records what the limit does.
     #[must_use]
-    pub fn new(kernel: K, scanner: Scanner, limit: Cores) -> Self {
+    pub fn new(kernel: K, scanner: Scanner, limit: Cores, journal: J) -> Self {
         Self {
             kernel,
             scanner,
             budget: Budget::new(limit),
             held: BTreeSet::new(),
             forget_use: false,
+            journal,
         }
     }
 
@@ -246,7 +312,7 @@ impl<K: Control> Limiter<K> {
     }
 }
 
-impl<K: Control> Drop for Limiter<K> {
+impl<K: Control, J: Journal> Drop for Limiter<K, J> {
     /// Sends `SIGCONT` to each process that `wb` stopped. A panic unwinds
     /// through this drop. Each process that `wb` cannot resume gets a line on
     /// the standard error.
@@ -271,12 +337,12 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{Control, Limiter, ResumeFailure, Signal, SignalError};
+    use super::{Control, Journal, Limiter, ResumeFailure, Signal, SignalError};
     use crate::budget::Verdict;
     use crate::limit::Cores;
-    use crate::meter::StartTime;
+    use crate::meter::{ProcessKey, StartTime};
     use crate::name::ProcessName;
-    use crate::rules::Me;
+    use crate::rules::{Me, Skip};
     use crate::scan::{Kernel, Scanner, Task};
     use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
@@ -308,9 +374,35 @@ mod tests {
         busy: bool,
     }
 
+    /// One thing that happened in the fake kernel or in the fake journal. Both
+    /// write to one list, so that a test sees their order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Event {
+        /// A signal arrived.
+        Signal(u32, Signal),
+        /// The journal got the stop record of `key`.
+        Stop(ProcessKey),
+        /// The journal got a skip record.
+        Skip {
+            pid: u32,
+            started: Option<StartTime>,
+            reason: Skip,
+        },
+        /// The journal asked `alive` about each probe, and got these answers.
+        Tidy(Vec<bool>),
+        /// The journal got the end.
+        Finish,
+    }
+
     /// The state of the fake kernel.
     #[derive(Debug, Default)]
     struct State {
+        /// Everything that happened, in order.
+        events: Vec<Event>,
+        /// The pids whose stop record the fake journal refuses.
+        refuse_record: BTreeSet<u32>,
+        /// The processes that the fake journal asks `alive` about in `tidy`.
+        probes: Vec<(u32, Option<StartTime>)>,
         /// Each process, keyed on its pid.
         processes: BTreeMap<u32, Process>,
         /// Each signal that arrived, in order.
@@ -359,11 +451,66 @@ mod tests {
             let process = state.processes.get_mut(&pid).ok_or(SignalError::Gone)?;
             process.row.stopped = signal == Signal::Stop;
             state.log.push((pid, signal));
+            state.events.push(Event::Signal(pid, signal));
+            Ok(())
+        }
+    }
+
+    /// A journal that writes each call to the list of events of the fake.
+    #[derive(Debug, Clone)]
+    struct FakeJournal(Fake);
+
+    impl Journal for FakeJournal {
+        fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+            let mut state = (self.0).0.borrow_mut();
+            if state.refuse_record.contains(&key.pid) {
+                return Err(io::Error::other("no space"));
+            }
+            state.events.push(Event::Stop(key));
+            Ok(())
+        }
+
+        fn record_skip(
+            &mut self,
+            pid: u32,
+            started: Option<StartTime>,
+            reason: &Skip,
+        ) -> io::Result<()> {
+            (self.0).0.borrow_mut().events.push(Event::Skip {
+                pid,
+                started,
+                reason: reason.clone(),
+            });
+            Ok(())
+        }
+
+        fn tidy(
+            &mut self,
+            alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool,
+        ) -> io::Result<()> {
+            let probes = (self.0).0.borrow().probes.clone();
+            if !probes.is_empty() {
+                let answers = probes
+                    .into_iter()
+                    .map(|(pid, started)| alive(pid, started))
+                    .collect();
+                (self.0).0.borrow_mut().events.push(Event::Tidy(answers));
+            }
+            Ok(())
+        }
+
+        fn finish(&mut self) -> io::Result<()> {
+            (self.0).0.borrow_mut().events.push(Event::Finish);
             Ok(())
         }
     }
 
     impl Fake {
+        /// Gives everything that happened, in order, and keeps it.
+        fn events(&self) -> Vec<Event> {
+            self.0.borrow().events.clone()
+        }
+
         /// The table of a terminal: the kernel, `launchd`, a shell, and `wb`.
         fn terminal() -> Self {
             let fake = Self::default();
@@ -467,7 +614,7 @@ mod tests {
     }
 
     /// Makes a limiter of `cores` cores for the processes of [`NAME`].
-    fn limiter(fake: &Fake, cores: f64) -> Limiter<Fake> {
+    fn limiter(fake: &Fake, cores: f64) -> Limiter<Fake, FakeJournal> {
         Limiter::new(
             fake.clone(),
             Scanner::new(
@@ -476,17 +623,23 @@ mod tests {
                 StartTime::from_unix_micros(WB_STARTED),
             ),
             Cores::new(cores).expect("a limit"),
+            FakeJournal(fake.clone()),
         )
     }
 
     /// Lets one tick of wall time pass, then does one tick.
-    fn tick(fake: &Fake, limiter: &mut Limiter<Fake>) -> Verdict {
+    fn tick(fake: &Fake, limiter: &mut Limiter<Fake, FakeJournal>) -> Verdict {
         fake.pass(TICK);
         limiter.tick(TICK).expect("a tick")
     }
 
     /// Does ticks until the decision is `verdict`, at most `most` ticks.
-    fn tick_until(fake: &Fake, limiter: &mut Limiter<Fake>, verdict: Verdict, most: usize) {
+    fn tick_until(
+        fake: &Fake,
+        limiter: &mut Limiter<Fake, FakeJournal>,
+        verdict: Verdict,
+        most: usize,
+    ) {
         for _ in 0..most {
             if tick(fake, limiter) == verdict {
                 return;
@@ -501,6 +654,27 @@ mod tests {
             .filter(|(_, sent)| *sent == signal)
             .map(|(pid, _)| *pid)
             .collect()
+    }
+
+    #[test]
+    fn each_process_gets_its_stop_record_before_its_first_sigstop() {
+        let fake = Fake::terminal();
+        for pid in [400, 401, 402] {
+            fake.add_busy(pid);
+        }
+        let mut limiter = limiter(&fake, 1.0);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+
+        let key = |pid: u32| ProcessKey {
+            pid,
+            started: StartTime::from_unix_micros(WB_STARTED + u64::from(pid)),
+        };
+        let mut expected = Vec::new();
+        for pid in [400, 401, 402] {
+            expected.push(Event::Stop(key(pid)));
+            expected.push(Event::Signal(pid, Signal::Stop));
+        }
+        assert_eq!(fake.events(), expected);
     }
 
     #[test]
@@ -955,6 +1129,7 @@ mod tests {
                 StartTime::from_unix_micros(WB_STARTED),
             ),
             Cores::new(1.0).expect("a limit"),
+            FakeJournal(Fake::default()),
         );
         assert!(limiter.tick(TICK).is_err());
         drop(limiter);

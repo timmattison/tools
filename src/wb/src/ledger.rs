@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::limit::Cores;
+use crate::limiter::Journal;
 use crate::meter::{ProcessKey, StartTime};
 use crate::rules::Skip;
 use crate::scan::Kernel;
@@ -514,6 +515,30 @@ impl Ledger {
         self.file.write_all(line.to_text()?.as_bytes())?;
         self.entries.push(line);
         Ok(())
+    }
+}
+
+/// The limiter writes its journal through the ledger.
+impl Journal for Ledger {
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        Self::record_stop(self, key)
+    }
+
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()> {
+        Self::record_skip(self, pid, started, reason)
+    }
+
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()> {
+        Self::tidy(self, alive)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        Self::finish(self)
     }
 }
 
