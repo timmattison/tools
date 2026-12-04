@@ -194,17 +194,47 @@ pub fn still_exists(kernel: &mut impl Kernel, pid: u32, started: Option<StartTim
 /// Returns the error of the file system when the directory exists and cannot
 /// be listed.
 pub fn read_runs(state_dir: &Path) -> io::Result<Vec<Result<RunFile, Unreadable>>> {
-    let mut runs = Vec::new();
-    for entry in fs::read_dir(state_dir)? {
+    let entries = match fs::read_dir(state_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
         let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == RUN_FILE_EXTENSION)
-        {
-            runs.push(read_run(&path));
+        if is_run_file_name(&path) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut runs = Vec::new();
+    for path in paths {
+        match read_run(&path) {
+            Err(unreadable) if !path.exists() => drop(unreadable),
+            result => runs.push(result),
         }
     }
     Ok(runs)
+}
+
+/// Tells whether the name of `path` is the name of a run file: it ends in
+/// `.jsonl` and does not start with a dot.
+fn is_run_file_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return false;
+    };
+    !name.starts_with('.')
+        && path
+            .extension()
+            .is_some_and(|extension| extension == RUN_FILE_EXTENSION)
+}
+
+/// Splits the text of a run file into its complete lines. A last part with
+/// no line break is a line that `SIGKILL` cut, thus the function leaves it
+/// out.
+fn complete_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive('\n')
+        .filter_map(|part| part.strip_suffix('\n'))
 }
 
 /// Reads one run file.
@@ -215,7 +245,7 @@ fn read_run(path: &Path) -> Result<RunFile, Unreadable> {
     };
     let bytes = fs::read(path).map_err(|error| unreadable(error.to_string()))?;
     let text = String::from_utf8(bytes).map_err(|_| unreadable(NOT_UTF8_REASON.to_string()))?;
-    let mut lines = text.lines();
+    let mut lines = complete_lines(&text);
     let first = lines
         .next()
         .ok_or_else(|| unreadable(EMPTY_REASON.to_string()))?;
