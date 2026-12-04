@@ -42,7 +42,7 @@ const FIRST_LINE_REASON: &str = "the first line is not a valid run line";
 const NOT_UTF8_REASON: &str = "the run file is not UTF-8 text";
 
 /// One line of a run file. The file format lives in this type only.
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Line {
     /// The first line.
@@ -77,6 +77,24 @@ impl Line {
             name: run.name.clone(),
             limit_cores: run.limit.get(),
             run_started_micros: run.run_started_micros,
+        }
+    }
+
+    /// Tells whether the process of a stop line or a skip line still exists.
+    /// The first line has no process, thus it is always alive.
+    fn is_alive(&self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> bool {
+        match self {
+            Self::Run { .. } => true,
+            Self::Stop {
+                pid,
+                started_micros,
+                ..
+            } => alive(*pid, Some(StartTime::from_unix_micros(*started_micros))),
+            Self::Skip {
+                pid,
+                started_micros,
+                ..
+            } => alive(*pid, started_micros.map(StartTime::from_unix_micros)),
         }
     }
 
@@ -269,8 +287,10 @@ pub struct Ledger {
     path: PathBuf,
     /// The run file, open to append.
     file: File,
-    /// The name of the run.
-    name: String,
+    /// The first line of the run file.
+    run: RunRecord,
+    /// Each stop line and skip line of the run file, in order.
+    entries: Vec<Line>,
     /// Each key that the ledger wrote a stop line for.
     stopped: HashSet<ProcessKey>,
     /// Each process that the ledger wrote a skip line for.
@@ -310,14 +330,13 @@ impl Ledger {
             run.wb.started.unix_micros()
         );
         let path = state_dir.join(&file_name);
-        let temporary = state_dir.join(format!(".{file_name}{TEMPORARY_SUFFIX}"));
-        write_new_file(&temporary, &[Line::from_run(&run)])?;
-        fs::rename(&temporary, &path)?;
+        replace_file(&path, &[Line::from_run(&run)])?;
         let file = OpenOptions::new().append(true).open(&path)?;
         Ok(Self {
             path,
             file,
-            name: run.name,
+            run,
+            entries: Vec::new(),
             stopped: HashSet::new(),
             skipped: HashSet::new(),
             compact_at,
@@ -341,10 +360,10 @@ impl Ledger {
         if self.stopped.contains(&key) {
             return Ok(());
         }
-        self.append(&Line::Stop {
+        self.append(Line::Stop {
             pid: key.pid,
             started_micros: key.started.unix_micros(),
-            name: self.name.clone(),
+            name: self.run.name.clone(),
         })?;
         self.stopped.insert(key);
         Ok(())
@@ -366,10 +385,10 @@ impl Ledger {
         if self.skipped.contains(&(pid, started)) {
             return Ok(());
         }
-        self.append(&Line::Skip {
+        self.append(Line::Skip {
             pid,
             started_micros: started.map(StartTime::unix_micros),
-            name: self.name.clone(),
+            name: self.run.name.clone(),
             reason: reason.to_string(),
         })?;
         self.skipped.insert((pid, started));
@@ -387,16 +406,82 @@ impl Ledger {
         &mut self,
         alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool,
     ) -> io::Result<()> {
-        let _ = alive;
+        if self.entries.len() < self.compact_at {
+            return Ok(());
+        }
+        let keep: Vec<bool> = self
+            .entries
+            .iter()
+            .map(|line| line.is_alive(alive))
+            .collect();
+        let mut kept_lines = vec![Line::from_run(&self.run)];
+        let mut flags = keep.iter();
+        kept_lines.extend(
+            self.entries
+                .iter()
+                .filter(|_| flags.next().copied().unwrap_or(false))
+                .cloned(),
+        );
+        replace_file(&self.path, &kept_lines)?;
+        self.file = OpenOptions::new().append(true).open(&self.path)?;
+        let mut flags = keep.iter();
+        self.entries
+            .retain(|_| flags.next().copied().unwrap_or(false));
+        self.stopped.clear();
+        self.skipped.clear();
+        for line in &self.entries {
+            match line {
+                Line::Stop {
+                    pid,
+                    started_micros,
+                    ..
+                } => {
+                    self.stopped.insert(ProcessKey {
+                        pid: *pid,
+                        started: StartTime::from_unix_micros(*started_micros),
+                    });
+                }
+                Line::Skip {
+                    pid,
+                    started_micros,
+                    ..
+                } => {
+                    self.skipped
+                        .insert((*pid, started_micros.map(StartTime::from_unix_micros)));
+                }
+                Line::Run { .. } => {}
+            }
+        }
+        self.compact_at = COMPACT_MIN_ENTRIES.max(self.entries.len().saturating_mul(2));
         Ok(())
     }
 
-    /// Appends one line with one write call. A write that the process makes
-    /// stays in the kernel when `SIGKILL` ends the process, thus no `fsync`
-    /// is necessary.
-    fn append(&mut self, line: &Line) -> io::Result<()> {
-        self.file.write_all(line.to_text()?.as_bytes())
+    /// Appends one line with one write call, and keeps it in memory. A write
+    /// that the process makes stays in the kernel when `SIGKILL` ends the
+    /// process, thus no `fsync` is necessary.
+    fn append(&mut self, line: Line) -> io::Result<()> {
+        self.file.write_all(line.to_text()?.as_bytes())?;
+        self.entries.push(line);
+        Ok(())
     }
+}
+
+/// Writes `lines` to a temporary file next to `path`, makes sure that the
+/// data is on the disk, and renames the file over `path`. A reader thus sees
+/// the old file or the new file, never a part of one.
+fn replace_file(path: &Path, lines: &[Line]) -> io::Result<()> {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temporary = path.with_file_name(format!(".{file_name}{TEMPORARY_SUFFIX}"));
+    let written = write_new_file(&temporary, lines).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        // The first error is the one that matters. A leftover file is harmless
+        // because a reader ignores names that start with a dot.
+        let _ = fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Writes a new file with `lines`, and makes sure that the data is on the
