@@ -218,6 +218,10 @@ impl<K: Control, J: Journal> Limiter<K, J> {
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
         self.scanner.discard_window();
+        for skipped in &scan.skipped {
+            self.journal
+                .record_skip(skipped.pid, skipped.started, &skipped.reason)?;
+        }
         let restarted = std::mem::take(&mut self.forget_use);
         let verdict = if restarted || elapsed > STOP_GAP {
             self.budget.refill();

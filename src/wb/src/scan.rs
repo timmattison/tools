@@ -86,7 +86,8 @@ pub struct Scan {
     pub used: Duration,
     /// Each member, in the order of the process ID.
     pub members: Vec<Member>,
-    /// Each process that this scan skipped, in the order of the process ID.
+    /// Each process that this scan skipped, in the order of the process ID,
+    /// with its start time when the scan read one.
     pub skipped: Vec<Skipped>,
 }
 
@@ -145,6 +146,7 @@ impl Scanner {
         let guard = Guard::new(&snapshot, self.me);
         let mut samples = Vec::new();
         let mut members = Vec::new();
+        let mut skipped = Vec::new();
         for row in snapshot.rows() {
             let verdict = self.name.compare_comm(&row.comm);
             if verdict == CommMatch::No {
@@ -167,6 +169,7 @@ impl Scanner {
                     continue;
                 }
             }
+            let started = task.as_ref().map(|task| task.started);
             if let Some(task) = task {
                 let key = ProcessKey {
                     pid: row.pid,
@@ -188,23 +191,23 @@ impl Scanner {
                 });
             }
             if let Some(reason) = skip {
-                self.skipped.insert(
-                    row.pid,
-                    Skipped {
-                        pid: row.pid,
-                        name: self.name.to_string(),
-                        started: None,
-                        reason,
-                    },
-                );
+                let entry = Skipped {
+                    pid: row.pid,
+                    name: self.name.to_string(),
+                    started,
+                    reason,
+                };
+                self.skipped.insert(row.pid, entry.clone());
+                skipped.push(entry);
             }
         }
         let used = self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
         members.sort_by_key(|member| member.key.pid);
+        skipped.sort_by_key(|entry| entry.pid);
         Ok(Scan {
             used,
             members,
-            skipped: Vec::new(),
+            skipped,
         })
     }
 
