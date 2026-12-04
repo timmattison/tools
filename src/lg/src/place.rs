@@ -306,16 +306,33 @@ impl std::error::Error for ClaimError {}
 /// The holder of the lock never calls this function, because the close of the
 /// file releases its own lock.
 ///
+/// The open does not wait and does not follow a symbolic link. Another local
+/// user can put a FIFO at the lock path, and a plain open of a FIFO waits for
+/// a writer with no bound. Thus a FIFO gives an error at once, as each other
+/// file that is not a regular file does.
+///
 /// # Errors
 ///
 /// Returns the error of the file system or of the kernel when the lock file
-/// cannot be opened or its lock cannot be read.
+/// cannot be opened or its lock cannot be read. Returns an error of the kind
+/// [`io::ErrorKind::InvalidData`] when the lock path is not a regular file.
 pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
-    match OpenOptions::new().read(true).open(lock) {
-        Ok(file) => holder_of(&file),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(lock)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("lg refuses {}: it is not a regular file", lock.display()),
+        ));
     }
+    holder_of(&file)
 }
 
 /// The number of tries of [`open_lock_with`]. The lock file can appear or go
