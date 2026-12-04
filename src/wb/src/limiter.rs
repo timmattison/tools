@@ -26,6 +26,22 @@
 //! A drop of the [`Limiter`] sends `SIGCONT` to each process that `wb`
 //! stopped. A panic unwinds through the drop, thus a panic of `wb` leaves no
 //! process stopped.
+//!
+//! The [`Journal`] records what the limit does, so that a user can find each
+//! process that `wb` stopped:
+//!
+//! - Each tick records each process that the scan skipped. The journal keeps
+//!   the first record of a process only.
+//! - [`Limiter::tick`] records a process before its first `SIGSTOP`. When
+//!   the journal cannot record it, the process gets no signal, and the tick
+//!   returns the error. The caller ends the run, and the drop resumes each
+//!   process that `wb` holds.
+//! - Each tick asks the journal to drop the records of the processes that are
+//!   gone. A process that `wb` holds is never gone.
+//! - [`Limiter::finish`] resumes each process, then ends the journal. When a
+//!   resume fails, the journal stays. [`Limiter::release`] never ends the
+//!   journal, because the run continues after Ctrl-Z.
+//! - A drop ends the journal after it resumed each process.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -264,13 +280,22 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     }
 
     /// Ends the run: resumes each process that `wb` stopped, and gives each
-    /// process that it could not resume.
+    /// process that it could not resume. When each resume succeeded, the
+    /// journal ends too. When a resume failed, the journal stays, so that
+    /// `wb --status` shows the stopped process after `wb` exits.
+    ///
+    /// [`release`](Self::release) does not end the journal, because the run
+    /// continues after the stop at Ctrl-Z.
     ///
     /// # Errors
     ///
-    /// Returns the error of the journal.
+    /// Returns the error of [`Journal::finish`].
     pub fn finish(&mut self) -> io::Result<Vec<ResumeFailure>> {
-        Ok(self.release())
+        let failures = self.release();
+        if failures.is_empty() {
+            self.journal.finish()?;
+        }
+        Ok(failures)
     }
 
     /// Tells the next tick to forget the CPU time of the group since the last
@@ -340,15 +365,21 @@ impl<K: Control, J: Journal> Limiter<K, J> {
 impl<K: Control, J: Journal> Drop for Limiter<K, J> {
     /// Sends `SIGCONT` to each process that `wb` stopped. A panic unwinds
     /// through this drop. Each process that `wb` cannot resume gets a line on
-    /// the standard error.
+    /// the standard error. When each resume succeeded, the journal ends, and
+    /// a failure of that end is ignored. Thus each exit that unwinds deletes
+    /// the run file after `wb` resumed each process.
     ///
     /// The lines go out after the last `SIGCONT`, and a failed write is
     /// ignored: a panic in a drop during an unwind aborts the process.
     fn drop(&mut self) {
         let failures = self.release();
+        let kept = !failures.is_empty();
         let mut stderr = io::stderr().lock();
         for failure in failures {
             let _ = writeln!(stderr, "wb: {failure}");
+        }
+        if !kept {
+            let _ = self.journal.finish();
         }
     }
 }
