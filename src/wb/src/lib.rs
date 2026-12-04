@@ -32,3 +32,4 @@ pub mod rules;
 pub mod scan;
 pub mod snapshot;
 pub mod startup;
+pub mod status;
