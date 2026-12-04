@@ -53,18 +53,18 @@ fn run(cli: &Cli) -> ExitCode {
     if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
         eprintln!("{warning}");
     }
-    let Some(state_dir) = cli.state_dir() else {
-        eprintln!("{NO_HOME_DIRECTORY}");
-        return ExitCode::FAILURE;
-    };
     let Some(name) = cli.name.clone() else {
         Cli::command()
             .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
             .exit()
     };
     if cli.dry_run {
-        wb::dry_run::run(name, limit, cli.exit_after())
-    } else {
-        wb::limit_run::run(name, limit, cli.exit_after(), &state_dir)
+        // The dry run sends no signal and writes no run file.
+        return wb::dry_run::run(name, limit, cli.exit_after());
     }
+    let Some(state_dir) = cli.state_dir() else {
+        eprintln!("{NO_HOME_DIRECTORY}");
+        return ExitCode::FAILURE;
+    };
+    wb::limit_run::run(name, limit, cli.exit_after(), &state_dir)
 }
