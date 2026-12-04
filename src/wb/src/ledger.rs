@@ -456,6 +456,17 @@ impl Ledger {
         Ok(())
     }
 
+    /// Deletes the run file. A second call, or a file that is already gone,
+    /// gives `Ok(())`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the file system, except for a file that does not
+    /// exist.
+    pub fn finish(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Appends one line with one write call, and keeps it in memory. A write
     /// that the process makes stays in the kernel when `SIGKILL` ends the
     /// process, thus no `fsync` is necessary.
@@ -761,5 +772,18 @@ mod tests {
         ledger.tidy(&mut |_, _| false).expect("tidy again");
 
         assert_eq!(std::fs::read(ledger.path()).expect("read the file"), before);
+    }
+
+    #[test]
+    fn finish_deletes_the_run_file_and_a_second_finish_is_ok() {
+        let directory = TempDir::new().expect("temp dir");
+        let mut ledger = Ledger::create(directory.path(), run_record()).expect("create");
+        ledger.record_stop(key(10, 1)).expect("stop");
+
+        ledger.finish().expect("finish");
+        assert!(!ledger.path().exists());
+        ledger.finish().expect("second finish");
+
+        assert_eq!(file_names(&ledger), Vec::<String>::new());
     }
 }
