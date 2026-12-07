@@ -14,6 +14,10 @@
 //! - A panic unwinds through the drop of the [`Limiter`], which resumes the
 //!   group.
 //!
+//! Each run keeps a run file in the state directory. The run creates it
+//! before it sends a signal, and deletes it after it resumed each process. A
+//! run that cannot resume a process keeps its file.
+//!
 //! A `SIGKILL` of `wb` runs none of this code, and each process that `wb`
 //! stopped stays stopped.
 //!
@@ -22,17 +26,20 @@
 
 use std::ffi::c_int;
 use std::io;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
+use crate::ledger::{Ledger, RunRecord};
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
+use crate::meter::ProcessKey;
 use crate::name::ProcessName;
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 
@@ -40,14 +47,20 @@ use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
 
 /// Runs the limit of the processes of `name` to `limit`, and gives the exit
-/// code. `exit_after` is the time after which `wb` stops by itself.
+/// code. `exit_after` is the time after which `wb` stops by itself. The run
+/// keeps its run file in `state_dir`.
 ///
 /// A stop by a signal or by `exit_after` is a normal end. An error prints its
 /// reason, and gives the exit code 1. So does a process that `wb` stopped and
 /// could not resume.
 #[must_use]
-pub fn run(name: ProcessName, limit: Cores, exit_after: Option<Duration>) -> ExitCode {
-    match limit_until_end(name, limit, exit_after) {
+pub fn run(
+    name: ProcessName,
+    limit: Cores,
+    exit_after: Option<Duration>,
+    state_dir: &Path,
+) -> ExitCode {
+    match limit_until_end(name, limit, exit_after, state_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("wb: {error}");
@@ -97,6 +110,7 @@ fn limit_until_end(
     name: ProcessName,
     limit: Cores,
     exit_after: Option<Duration>,
+    state_dir: &Path,
 ) -> io::Result<()> {
     let flags = Flags::register()?;
     if let Err(error) = macos::set_interactive_qos() {
@@ -111,7 +125,26 @@ fn limit_until_end(
         .task(me.pid)
         .map(|task| task.started)
         .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
-    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit);
+    let ledger = Ledger::create(
+        state_dir,
+        RunRecord {
+            wb: ProcessKey {
+                pid: me.pid,
+                started: wb_started,
+            },
+            name: name.to_string(),
+            limit,
+            run_started_micros: run_started_micros(),
+        },
+    )
+    .map_err(|error| {
+        io::Error::other(format!(
+            "cannot create the run file in {}: {error}",
+            state_dir.display()
+        ))
+    })?;
+    let run_file = ledger.path().to_path_buf();
+    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
@@ -146,13 +179,19 @@ fn limit_until_end(
             None => next_tick = now,
         }
     }
-    let failures = limiter.release();
+    let failures = limiter.finish().map_err(|error| {
+        io::Error::other(format!(
+            "wb resumed each process, but cannot delete its run file {}: {error}",
+            run_file.display()
+        ))
+    })?;
     report(&failures);
     if failures.is_empty() {
         Ok(())
     } else {
         Err(io::Error::other(format!(
-            "{} {} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one.",
+            "{} {} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one. \
+             `wb --status` shows them.",
             failures.len(),
             if failures.len() == 1 {
                 "process"
@@ -161,6 +200,16 @@ fn limit_until_end(
             }
         )))
     }
+}
+
+/// Gives the wall time of the start of the run, in microseconds since the
+/// Unix epoch. A clock before the epoch, or too far after it, gives 0.
+fn run_started_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_micros()).ok())
+        .unwrap_or(0)
 }
 
 /// Prints one line for each process that `wb` could not resume.

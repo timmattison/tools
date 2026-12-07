@@ -5,6 +5,8 @@
   `SIGCONT`, and it resumes each one that it stopped when it exits.
 - `--dry-run` finds the processes, measures their CPU use each second, and names each process
   that `wb` never touches, with the reason. It sends no signal.
+- `--status` shows each limit that `wb` holds now, and each process that a run of `wb` left
+  stopped.
 - To install: `cargo install --git https://github.com/timmattison/tools wb`
 
 Each change that `wb` makes must be one that `wb` can undo completely, and a user must always be
@@ -12,17 +14,21 @@ able to find what `wb` limits. Thus `wb` never touches some processes, and the d
 one of them.
 
 > **CAUTION: A `SIGKILL` OF `wb` LEAVES THE PROCESSES THAT IT STOPPED STOPPED.** A `SIGKILL`
-> (`kill -9`), a crash, or an abort of `wb` runs none of its exit code. To find each stopped
-> process:
+> (`kill -9`), a crash, or an abort of `wb` runs none of its exit code. To find each process that
+> `wb` left stopped, run:
+>
+> ```bash
+> wb --status
+> ```
+>
+> It shows the run as `ORPHANED`, lists its stopped processes, and gives the command that resumes
+> them: `kill -CONT <pids>`. Issue #881 changes that command to `wb --release`. Issue #882 still
+> adds a guardian process that resumes the processes by itself.
+>
+> If `wb --status` is not available, find each stopped process with `ps`:
 >
 > ```bash
 > ps -A -o pid,stat,comm | awk '$2 ~ /^T/'
-> ```
->
-> To resume one of them:
->
-> ```bash
-> kill -CONT <pid>
 > ```
 >
 > A process that a person stopped with Ctrl-Z is in that list too. Resume only the processes of
@@ -34,6 +40,7 @@ one of them.
 wb node -c 1                # all node processes together, at most 1 core
 wb node -p 150              # all node processes together, at most 150% (1.5 cores)
 wb node -c 1 --dry-run      # measure and show the CPU use, and send no signal
+wb --status                 # show each limit of wb, and each process that it left stopped
 ```
 
 - `<NAME>`: The exact name of the processes, as `top` shows it. `ps -c` can show a different name,
@@ -44,15 +51,17 @@ wb node -c 1 --dry-run      # measure and show the CPU use, and send no signal
 - `-c`, `--cores <CORES>`: The limit in cores. `1` is one core, and `0.5` is half of one core.
 - `-p`, `--percent <PERCENT>`: The limit in percent, as `top` counts it. `150` is 1.5 cores.
 - `--dry-run`: Measure and show the CPU use, and send no signal.
+- `--status`: Show each limit of `wb`. It takes no other argument, and it needs no name and no
+  limit. See [Status](#status).
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
 - `-h`, `--help`: Print the usage.
 
-Exactly one of `-c` and `-p` is necessary. A value that is zero, negative, NaN, or infinite is a
-usage error. A limit at or above the count of cores of the Mac gets a warning, because it has no
-effect.
+Except with `--status`, a name and exactly one of `-c` and `-p` are necessary. A value that is
+zero, negative, NaN, or infinite is a usage error. A limit at or above the count of cores of the
+Mac gets a warning, because it has no effect.
 
 `wb` refuses to run as root. In this version, it limits only the processes of the user that runs
-it.
+it. `wb --status` only reads, thus root can run it.
 
 `wb` has no `--shell-setup`. It needs nothing from the shell.
 
@@ -84,6 +93,49 @@ give the CPU time of the window.
 
 The dry run also stops at its next report when its standard output has no reader, for example
 after `wb node -c 1 --dry-run | head -3`.
+
+## Status
+
+Each limit run keeps a run file, so that a user can always find what `wb` limits. The dry run
+sends no signal, thus it writes no run file.
+
+- **Where.** `~/Library/Application Support/wb/runs/<wb pid>-<start time>.jsonl`. The start time is
+  the start time of `wb` in microseconds since the Unix epoch.
+- **When.** `wb` creates the file before its first signal. Before it stops a process for the first
+  time, it appends the pid, the start time, and the name of that process. When it skips a process
+  for the first time, it appends the pid and the reason. A clean exit deletes the file after `wb`
+  resumed each process. If `wb` cannot resume a process, the file stays, and `wb --status` shows
+  that process.
+- **Format.** One JSON object on each line, and `wb` only appends. When many recorded processes
+  are gone, `wb` rewrites the file through a temporary file and a rename.
+
+`wb --status` reads each run file, and asks the kernel which recorded processes still exist. A
+recorded pid with a different start time is a different process, thus `wb` never shows it.
+
+```
+node: limit 1.00 cores (100%), wb pid 4242 runs
+  pid 4250 (node): stopped
+  pid 4251 (node): running
+  skipped pid 812 (node): a job of the interactive shell zsh (pid 800)
+```
+
+A run whose `wb` is gone is `ORPHANED`. `wb --status` then shows how many processes of the run
+are still stopped, and the command that resumes them:
+
+```
+node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED
+  pid 4250 (node): stopped
+  pid 4251 (node): running
+  pid 4252 (node): stopped
+  2 processes of this run are still stopped. To resume them: kill -CONT 4250 4252
+```
+
+Issue #881 changes that command to `wb --release`. With no run file, `wb --status` prints
+`wb limits nothing.` A run file that `wb` cannot read gives the line
+`cannot read the run file <path>: <reason>`.
+
+The exit code is `1` when an orphaned run has a stopped process, or when a run file is
+unreadable. Else it is `0`.
 
 ## The processes that wb never touches
 
@@ -159,20 +211,24 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 
 ## Exit codes
 
-- `0`: `--help` or `--version`. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or
+- `0`: `--help` or `--version`. `--status` found no orphaned run with a stopped process, and no
+  unreadable run file. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or
   `SIGQUIT`, and resumed each process that it stopped. Or the reader of the standard output of
   the dry run stopped reading.
 - `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed. Or
-  the kernel refused to resume a process that `wb` stopped: `wb` names each such pid.
-- `2`: A usage error, or root runs `wb`.
+  the kernel refused to resume a process that `wb` stopped: `wb` names each such pid. Or `wb`
+  cannot create or delete its run file. Or `--status` found an orphaned run with a stopped
+  process, or a run file that it cannot read.
+- `2`: A usage error, or root runs the dry run or the limit.
 
 ## Limits
 
 - **macOS only.** The process list, the CPU time, and the job rule come from calls of the macOS
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
-- **A `SIGKILL` of `wb`.** See the caution at the top. Issue #882 adds a guardian process that
-  resumes the processes after a `SIGKILL` of `wb`.
+- **A `SIGKILL` of `wb`.** See the caution at the top. `wb --status` finds the processes, but it
+  does not resume them. Issue #882 adds a guardian process that resumes the processes after a
+  `SIGKILL` of `wb`.
 - **A `SIGSTOP` of `wb`.** `wb` cannot catch a `SIGSTOP`, for example from a debugger or from
   `kill -STOP`, thus it cannot resume the group first. Until `wb` continues, each process that it
   stopped stays stopped, and each other member runs with no limit. When `wb` continues, the

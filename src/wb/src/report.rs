@@ -9,6 +9,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::limit::Cores;
+use crate::meter::StartTime;
 use crate::rules::Skip;
 
 /// The percent that `top` shows for one core that is busy all of the time.
@@ -21,6 +22,9 @@ pub struct Skipped {
     pub pid: u32,
     /// The name of the process.
     pub name: String,
+    /// The start time from the task of the process, when the scan read one.
+    /// The kernel refuses the task of a process of another user.
+    pub started: Option<StartTime>,
     /// Why `wb` skipped it.
     pub reason: Skip,
 }
@@ -79,6 +83,7 @@ mod tests {
 
     use super::{Report, Skipped};
     use crate::limit::Cores;
+    use crate::meter::StartTime;
     use crate::rules::Skip;
 
     /// Makes a report of `processes` processes that use `cores` cores, over a
@@ -132,11 +137,13 @@ mod tests {
             Skipped {
                 pid: 1,
                 name: "node".to_owned(),
+                started: None,
                 reason: Skip::System,
             },
             Skipped {
                 pid: 812,
                 name: "node".to_owned(),
+                started: Some(StartTime::from_unix_micros(1_000_000_812)),
                 reason: Skip::ShellJob {
                     shell: "zsh".to_owned(),
                     shell_pid: 800,

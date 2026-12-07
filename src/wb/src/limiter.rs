@@ -26,6 +26,22 @@
 //! A drop of the [`Limiter`] sends `SIGCONT` to each process that `wb`
 //! stopped. A panic unwinds through the drop, thus a panic of `wb` leaves no
 //! process stopped.
+//!
+//! The [`Journal`] records what the limit does, so that a user can find each
+//! process that `wb` stopped:
+//!
+//! - Each tick records each process that the scan skipped. The journal keeps
+//!   the first record of a process only.
+//! - [`Limiter::tick`] records a process before its first `SIGSTOP`. When
+//!   the journal cannot record it, the process gets no signal, and the tick
+//!   returns the error. The caller ends the run, and the drop resumes each
+//!   process that `wb` holds.
+//! - Each tick asks the journal to drop the records of the processes that are
+//!   gone. A process that `wb` holds is never gone.
+//! - [`Limiter::finish`] resumes each process, then ends the journal. When a
+//!   resume fails, the journal stays. [`Limiter::release`] never ends the
+//!   journal, because the run continues after Ctrl-Z.
+//! - A drop ends the journal after it resumed each process.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -33,8 +49,10 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use crate::budget::{Budget, Verdict};
+use crate::ledger::still_exists;
 use crate::limit::Cores;
-use crate::meter::ProcessKey;
+use crate::meter::{ProcessKey, StartTime};
+use crate::rules::Skip;
 use crate::scan::{Kernel, Scanner};
 
 /// The longest gap between two ticks that is a debt. The loop ticks each
@@ -100,9 +118,71 @@ impl fmt::Display for ResumeFailure {
     }
 }
 
+/// The record of what the limit does, so that a user can find each process
+/// that `wb` stopped.
+pub trait Journal {
+    /// Records `key` before its first `SIGSTOP`. A key that the journal
+    /// recorded is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the write.
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()>;
+
+    /// Records a skipped process at its first skip.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the write.
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()>;
+
+    /// Drops the records of the processes that are gone, when the journal is
+    /// large. `alive(pid, started)` tells whether a process still exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the file system.
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()>;
+
+    /// Ends the journal after `wb` resumed each process that it stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the file system.
+    fn finish(&mut self) -> io::Result<()>;
+}
+
+impl<J: Journal + ?Sized> Journal for &mut J {
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        (**self).record_stop(key)
+    }
+
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()> {
+        (**self).record_skip(pid, started, reason)
+    }
+
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()> {
+        (**self).tidy(alive)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        (**self).finish()
+    }
+}
+
 /// The control loop of the limit.
 #[derive(Debug)]
-pub struct Limiter<K: Control> {
+pub struct Limiter<K: Control, J: Journal> {
     /// The reads and the signals.
     kernel: K,
     /// The scans of the processes of the name.
@@ -114,19 +194,26 @@ pub struct Limiter<K: Control> {
     /// Whether the next tick forgets the CPU time of the group since the last
     /// tick, because the caller called [`restart`](Self::restart).
     forget_use: bool,
+    /// The record of what the limit does.
+    journal: J,
+    /// Whether a resume failed. The journal then stays, also when a later
+    /// call of [`release`](Self::release) finds nothing to resume.
+    keep_journal: bool,
 }
 
-impl<K: Control> Limiter<K> {
+impl<K: Control, J: Journal> Limiter<K, J> {
     /// Makes the control loop of the limit `limit`, with a full budget and no
-    /// process stopped.
+    /// process stopped. `journal` records what the limit does.
     #[must_use]
-    pub fn new(kernel: K, scanner: Scanner, limit: Cores) -> Self {
+    pub fn new(kernel: K, scanner: Scanner, limit: Cores, journal: J) -> Self {
         Self {
             kernel,
             scanner,
             budget: Budget::new(limit),
             held: BTreeSet::new(),
             forget_use: false,
+            journal,
+            keep_journal: false,
         }
     }
 
@@ -140,16 +227,25 @@ impl<K: Control> Limiter<K> {
     /// A resume that the kernel refuses keeps the process in the set, and the
     /// next tick tries it again.
     ///
+    /// At the end, the tick asks the journal to drop the records of the
+    /// processes that are gone. A process that `wb` holds is never gone.
+    ///
     /// # Errors
     ///
     /// Returns the error of [`Kernel::snapshot`]. The tick then sends no
-    /// signal.
+    /// signal. Returns the error of the journal too, and the tick ends at
+    /// once: the caller ends the run, and the drop resumes each process that
+    /// `wb` holds.
     pub fn tick(&mut self, elapsed: Duration) -> io::Result<Verdict> {
         let held = &self.held;
         let scan = self
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
         self.scanner.discard_window();
+        for skipped in &scan.skipped {
+            self.journal
+                .record_skip(skipped.pid, skipped.started, &skipped.reason)?;
+        }
         let restarted = std::mem::take(&mut self.forget_use);
         let verdict = if restarted || elapsed > STOP_GAP {
             self.budget.refill();
@@ -165,7 +261,7 @@ impl<K: Control> Limiter<K> {
         match verdict {
             Verdict::Stop => {
                 for member in scan.members.iter().filter(|member| !member.stopped) {
-                    self.stop(member.key);
+                    self.stop(member.key)?;
                 }
             }
             Verdict::Run => {
@@ -175,20 +271,47 @@ impl<K: Control> Limiter<K> {
                 }
             }
         }
+        let held = &self.held;
+        let kernel = &mut self.kernel;
+        self.journal.tidy(&mut |pid, started| {
+            started.is_some_and(|started| held.contains(&ProcessKey { pid, started }))
+                || still_exists(kernel, pid, started)
+        })?;
         Ok(verdict)
     }
 
     /// Sends `SIGCONT` to each process that `wb` stopped, and gives each
     /// process that it could not resume. After the call, `wb` holds no
-    /// process: the caller owns the report of each failure.
+    /// process: the caller owns the report of each failure. A failure makes
+    /// the limiter keep its journal until the end of its life.
     pub fn release(&mut self) -> Vec<ResumeFailure> {
         let held: Vec<ProcessKey> = self.held.iter().copied().collect();
         let failures = held
             .into_iter()
             .filter_map(|key| self.resume(key))
-            .collect();
+            .collect::<Vec<_>>();
         self.held.clear();
+        self.keep_journal |= !failures.is_empty();
         failures
+    }
+
+    /// Ends the run: resumes each process that `wb` stopped, and gives each
+    /// process that it could not resume. When each resume succeeded, the
+    /// journal ends too. When a resume failed, the journal stays, so that
+    /// `wb --status` shows the stopped process after `wb` exits.
+    ///
+    /// [`release`](Self::release) does not end the journal, because the run
+    /// continues after the stop at Ctrl-Z.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Journal::finish`].
+    pub fn finish(&mut self) -> io::Result<Vec<ResumeFailure>> {
+        let failures = self.release();
+        if !self.keep_journal {
+            self.journal.finish()?;
+        }
+        Ok(failures)
     }
 
     /// Tells the next tick to forget the CPU time of the group since the last
@@ -209,13 +332,22 @@ impl<K: Control> Limiter<K> {
         self.held.iter().copied()
     }
 
-    /// Sends `SIGSTOP` to `key`, and holds it. The set gets the process
-    /// before the signal, so that no unwind can lose a stop that arrived.
-    fn stop(&mut self, key: ProcessKey) {
+    /// Records `key` in the journal, sends `SIGSTOP` to it, and holds it. The
+    /// journal gets the process before the signal, so that a user can find
+    /// each process that `wb` stopped. The set gets the process before the
+    /// signal too, so that no unwind can lose a stop that arrived. A process
+    /// that the journal cannot record gets no signal.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the journal.
+    fn stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        self.journal.record_stop(key)?;
         self.held.insert(key);
         if self.kernel.signal(key.pid, Signal::Stop).is_err() {
             self.held.remove(&key);
         }
+        Ok(())
     }
 
     /// Sends `SIGCONT` to `key`, a process that `wb` holds, and lets it go.
@@ -246,10 +378,12 @@ impl<K: Control> Limiter<K> {
     }
 }
 
-impl<K: Control> Drop for Limiter<K> {
+impl<K: Control, J: Journal> Drop for Limiter<K, J> {
     /// Sends `SIGCONT` to each process that `wb` stopped. A panic unwinds
     /// through this drop. Each process that `wb` cannot resume gets a line on
-    /// the standard error.
+    /// the standard error. When each resume succeeded, the journal ends, and
+    /// a failure of that end is ignored. Thus each exit that unwinds deletes
+    /// the run file after `wb` resumed each process.
     ///
     /// The lines go out after the last `SIGCONT`, and a failed write is
     /// ignored: a panic in a drop during an unwind aborts the process.
@@ -258,6 +392,9 @@ impl<K: Control> Drop for Limiter<K> {
         let mut stderr = io::stderr().lock();
         for failure in failures {
             let _ = writeln!(stderr, "wb: {failure}");
+        }
+        if !self.keep_journal {
+            let _ = self.journal.finish();
         }
     }
 }
@@ -271,12 +408,12 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{Control, Limiter, ResumeFailure, Signal, SignalError};
+    use super::{Control, Journal, Limiter, ResumeFailure, Signal, SignalError};
     use crate::budget::Verdict;
     use crate::limit::Cores;
-    use crate::meter::StartTime;
+    use crate::meter::{ProcessKey, StartTime};
     use crate::name::ProcessName;
-    use crate::rules::Me;
+    use crate::rules::{Me, Skip};
     use crate::scan::{Kernel, Scanner, Task};
     use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
@@ -308,9 +445,35 @@ mod tests {
         busy: bool,
     }
 
+    /// One thing that happened in the fake kernel or in the fake journal. Both
+    /// write to one list, so that a test sees their order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Event {
+        /// A signal arrived.
+        Signal(u32, Signal),
+        /// The journal got the stop record of `key`.
+        Stop(ProcessKey),
+        /// The journal got a skip record.
+        Skip {
+            pid: u32,
+            started: Option<StartTime>,
+            reason: Skip,
+        },
+        /// The journal asked `alive` about each probe, and got these answers.
+        Tidy(Vec<bool>),
+        /// The journal got the end.
+        Finish,
+    }
+
     /// The state of the fake kernel.
     #[derive(Debug, Default)]
     struct State {
+        /// Everything that happened, in order.
+        events: Vec<Event>,
+        /// The pids whose stop record the fake journal refuses.
+        refuse_record: BTreeSet<u32>,
+        /// The processes that the fake journal asks `alive` about in `tidy`.
+        probes: Vec<(u32, Option<StartTime>)>,
         /// Each process, keyed on its pid.
         processes: BTreeMap<u32, Process>,
         /// Each signal that arrived, in order.
@@ -359,11 +522,66 @@ mod tests {
             let process = state.processes.get_mut(&pid).ok_or(SignalError::Gone)?;
             process.row.stopped = signal == Signal::Stop;
             state.log.push((pid, signal));
+            state.events.push(Event::Signal(pid, signal));
+            Ok(())
+        }
+    }
+
+    /// A journal that writes each call to the list of events of the fake.
+    #[derive(Debug, Clone)]
+    struct FakeJournal(Fake);
+
+    impl Journal for FakeJournal {
+        fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+            let mut state = (self.0).0.borrow_mut();
+            if state.refuse_record.contains(&key.pid) {
+                return Err(io::Error::other("no space"));
+            }
+            state.events.push(Event::Stop(key));
+            Ok(())
+        }
+
+        fn record_skip(
+            &mut self,
+            pid: u32,
+            started: Option<StartTime>,
+            reason: &Skip,
+        ) -> io::Result<()> {
+            (self.0).0.borrow_mut().events.push(Event::Skip {
+                pid,
+                started,
+                reason: reason.clone(),
+            });
+            Ok(())
+        }
+
+        fn tidy(
+            &mut self,
+            alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool,
+        ) -> io::Result<()> {
+            let probes = (self.0).0.borrow().probes.clone();
+            if !probes.is_empty() {
+                let answers = probes
+                    .into_iter()
+                    .map(|(pid, started)| alive(pid, started))
+                    .collect();
+                (self.0).0.borrow_mut().events.push(Event::Tidy(answers));
+            }
+            Ok(())
+        }
+
+        fn finish(&mut self) -> io::Result<()> {
+            (self.0).0.borrow_mut().events.push(Event::Finish);
             Ok(())
         }
     }
 
     impl Fake {
+        /// Gives everything that happened, in order, and keeps it.
+        fn events(&self) -> Vec<Event> {
+            self.0.borrow().events.clone()
+        }
+
         /// The table of a terminal: the kernel, `launchd`, a shell, and `wb`.
         fn terminal() -> Self {
             let fake = Self::default();
@@ -467,7 +685,7 @@ mod tests {
     }
 
     /// Makes a limiter of `cores` cores for the processes of [`NAME`].
-    fn limiter(fake: &Fake, cores: f64) -> Limiter<Fake> {
+    fn limiter(fake: &Fake, cores: f64) -> Limiter<Fake, FakeJournal> {
         Limiter::new(
             fake.clone(),
             Scanner::new(
@@ -476,17 +694,23 @@ mod tests {
                 StartTime::from_unix_micros(WB_STARTED),
             ),
             Cores::new(cores).expect("a limit"),
+            FakeJournal(fake.clone()),
         )
     }
 
     /// Lets one tick of wall time pass, then does one tick.
-    fn tick(fake: &Fake, limiter: &mut Limiter<Fake>) -> Verdict {
+    fn tick(fake: &Fake, limiter: &mut Limiter<Fake, FakeJournal>) -> Verdict {
         fake.pass(TICK);
         limiter.tick(TICK).expect("a tick")
     }
 
     /// Does ticks until the decision is `verdict`, at most `most` ticks.
-    fn tick_until(fake: &Fake, limiter: &mut Limiter<Fake>, verdict: Verdict, most: usize) {
+    fn tick_until(
+        fake: &Fake,
+        limiter: &mut Limiter<Fake, FakeJournal>,
+        verdict: Verdict,
+        most: usize,
+    ) {
         for _ in 0..most {
             if tick(fake, limiter) == verdict {
                 return;
@@ -501,6 +725,192 @@ mod tests {
             .filter(|(_, sent)| *sent == signal)
             .map(|(pid, _)| *pid)
             .collect()
+    }
+
+    #[test]
+    fn each_process_gets_its_stop_record_before_its_first_sigstop() {
+        let fake = Fake::terminal();
+        for pid in [400, 401, 402] {
+            fake.add_busy(pid);
+        }
+        let mut limiter = limiter(&fake, 1.0);
+        tick_until(&fake, &mut limiter, Verdict::Stop, 50);
+
+        let key = |pid: u32| ProcessKey {
+            pid,
+            started: StartTime::from_unix_micros(WB_STARTED + u64::from(pid)),
+        };
+        let mut expected = Vec::new();
+        for pid in [400, 401, 402] {
+            expected.push(Event::Stop(key(pid)));
+            expected.push(Event::Signal(pid, Signal::Stop));
+        }
+        assert_eq!(fake.events(), expected);
+    }
+
+    #[test]
+    fn a_process_that_the_journal_cannot_record_gets_no_sigstop_and_the_tick_fails() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_busy(401);
+        fake.0.borrow_mut().refuse_record.insert(401);
+        let mut limiter = limiter(&fake, 0.01);
+
+        let mut failed = None;
+        for _ in 0..50 {
+            fake.pass(TICK);
+            if let Err(error) = limiter.tick(TICK) {
+                failed = Some(error);
+                break;
+            }
+        }
+
+        let error = failed.expect("a tick that fails");
+        assert_eq!(error.to_string(), "no space");
+        assert_eq!(fake.take_log(), vec![(400, Signal::Stop)]);
+        assert!(!fake.is_stopped(401));
+        assert_eq!(
+            limiter.held().map(|key| key.pid).collect::<Vec<_>>(),
+            vec![400]
+        );
+    }
+
+    #[test]
+    fn each_skipped_process_reaches_the_journal_with_its_start_time_and_reason() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_idle(401);
+        fake.set_stopped(401, true);
+        let mut limiter = limiter(&fake, 1.0);
+
+        tick(&fake, &mut limiter);
+
+        assert_eq!(
+            fake.events(),
+            vec![Event::Skip {
+                pid: 401,
+                started: Some(StartTime::from_unix_micros(WB_STARTED + 401)),
+                reason: Skip::Stopped,
+            }]
+        );
+    }
+
+    /// Does ticks until the group is stopped, and forgets what happened.
+    fn stopped_group(fake: &Fake, pids: &[u32]) -> Limiter<Fake, FakeJournal> {
+        for pid in pids {
+            fake.add_busy(*pid);
+        }
+        let mut limiter = limiter(fake, 0.01);
+        tick_until(fake, &mut limiter, Verdict::Stop, 50);
+        fake.0.borrow_mut().events.clear();
+        limiter
+    }
+
+    #[test]
+    fn finish_resumes_each_process_and_ends_the_journal() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+
+        let failures = limiter.finish().expect("an end");
+
+        assert!(failures.is_empty());
+        assert_eq!(
+            fake.events(),
+            vec![
+                Event::Signal(400, Signal::Continue),
+                Event::Signal(401, Signal::Continue),
+                Event::Finish,
+            ]
+        );
+    }
+
+    #[test]
+    fn finish_keeps_the_journal_when_a_resume_fails() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+
+        let failures = limiter.finish().expect("an end");
+
+        assert_eq!(
+            failures
+                .iter()
+                .map(|failure| failure.pid)
+                .collect::<Vec<_>>(),
+            vec![401]
+        );
+        assert_eq!(fake.events(), vec![Event::Signal(400, Signal::Continue)]);
+    }
+
+    #[test]
+    fn a_drop_after_a_failed_finish_keeps_the_journal() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+        assert_eq!(limiter.finish().expect("an end").len(), 1);
+
+        drop(limiter);
+
+        assert!(!fake.events().contains(&Event::Finish));
+    }
+
+    #[test]
+    fn release_alone_never_ends_the_journal() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+
+        assert!(limiter.release().is_empty());
+
+        assert!(!fake.events().contains(&Event::Finish));
+    }
+
+    #[test]
+    fn a_drop_ends_the_journal_when_each_resume_succeeds() {
+        let fake = Fake::terminal();
+        let limiter = stopped_group(&fake, &[400, 401]);
+
+        drop(limiter);
+
+        assert_eq!(
+            fake.events(),
+            vec![
+                Event::Signal(400, Signal::Continue),
+                Event::Signal(401, Signal::Continue),
+                Event::Finish,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drop_keeps_the_journal_when_a_resume_fails() {
+        let fake = Fake::terminal();
+        let limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+
+        drop(limiter);
+
+        assert_eq!(fake.events(), vec![Event::Signal(400, Signal::Continue)]);
+    }
+
+    #[test]
+    fn each_tick_asks_the_journal_to_tidy_with_the_state_of_each_process() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+        fake.add_process(500, 1, "other", Uids::all(USER), false);
+        let started = |pid: u32| StartTime::from_unix_micros(WB_STARTED + u64::from(pid));
+        fake.0.borrow_mut().probes = vec![
+            (400, Some(started(400))),
+            (500, Some(started(500))),
+            (500, Some(StartTime::from_unix_micros(1))),
+            (600, Some(started(600))),
+        ];
+
+        assert_eq!(tick(&fake, &mut limiter), Verdict::Stop);
+
+        assert_eq!(
+            fake.events(),
+            vec![Event::Tidy(vec![true, true, false, false])]
+        );
     }
 
     #[test]
@@ -955,6 +1365,7 @@ mod tests {
                 StartTime::from_unix_micros(WB_STARTED),
             ),
             Cores::new(1.0).expect("a limit"),
+            FakeJournal(Fake::default()),
         );
         assert!(limiter.tick(TICK).is_err());
         drop(limiter);

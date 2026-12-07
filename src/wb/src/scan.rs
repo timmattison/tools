@@ -86,6 +86,9 @@ pub struct Scan {
     pub used: Duration,
     /// Each member, in the order of the process ID.
     pub members: Vec<Member>,
+    /// Each process that this scan skipped, in the order of the process ID,
+    /// with its start time when the scan read one.
+    pub skipped: Vec<Skipped>,
 }
 
 /// The state of the scans between two reports.
@@ -143,6 +146,7 @@ impl Scanner {
         let guard = Guard::new(&snapshot, self.me);
         let mut samples = Vec::new();
         let mut members = Vec::new();
+        let mut skipped = Vec::new();
         for row in snapshot.rows() {
             let verdict = self.name.compare_comm(&row.comm);
             if verdict == CommMatch::No {
@@ -165,6 +169,7 @@ impl Scanner {
                     continue;
                 }
             }
+            let started = task.as_ref().map(|task| task.started);
             if let Some(task) = task {
                 let key = ProcessKey {
                     pid: row.pid,
@@ -186,19 +191,24 @@ impl Scanner {
                 });
             }
             if let Some(reason) = skip {
-                self.skipped.insert(
-                    row.pid,
-                    Skipped {
-                        pid: row.pid,
-                        name: self.name.to_string(),
-                        reason,
-                    },
-                );
+                let entry = Skipped {
+                    pid: row.pid,
+                    name: self.name.to_string(),
+                    started,
+                    reason,
+                };
+                self.skipped.insert(row.pid, entry.clone());
+                skipped.push(entry);
             }
         }
         let used = self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
         members.sort_by_key(|member| member.key.pid);
-        Ok(Scan { used, members })
+        skipped.sort_by_key(|entry| entry.pid);
+        Ok(Scan {
+            used,
+            members,
+            skipped,
+        })
     }
 
     /// Forgets the window since the last report: the CPU time, the processes,
@@ -416,6 +426,7 @@ mod tests {
                 Skipped {
                     pid: 400,
                     name: "node".to_owned(),
+                    started: Some(StartTime::from_unix_micros(WB_STARTED + 400)),
                     reason: Skip::ShellJob {
                         shell: "zsh".to_owned(),
                         shell_pid: 200,
@@ -424,9 +435,64 @@ mod tests {
                 Skipped {
                     pid: 401,
                     name: "node".to_owned(),
+                    started: Some(StartTime::from_unix_micros(WB_STARTED + 401)),
                     reason: Skip::Stopped,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_scan_gives_its_skipped_processes_with_their_start_times() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 200, 400, "node"), "node", 500);
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(401, 1, 401, "node")
+            },
+            "node",
+            500,
+        );
+        fake.add(row(402, 1, 402, "node"), "node", 500);
+        fake.rows.push(ProcessRow {
+            uids: Uids::all(0),
+            ..row(403, 1, 403, "node")
+        });
+        let mut scanner = scanner("node");
+
+        let scan = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+
+        let skipped: Vec<(u32, Option<StartTime>, Skip)> = scan
+            .skipped
+            .into_iter()
+            .map(|skipped| (skipped.pid, skipped.started, skipped.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![
+                (
+                    400,
+                    Some(StartTime::from_unix_micros(WB_STARTED + 400)),
+                    Skip::ShellJob {
+                        shell: "zsh".to_owned(),
+                        shell_pid: 200,
+                    }
+                ),
+                (
+                    401,
+                    Some(StartTime::from_unix_micros(WB_STARTED + 401)),
+                    Skip::Stopped
+                ),
+                (403, None, Skip::AnotherUser),
+            ]
+        );
+        assert_eq!(
+            scan.members
+                .iter()
+                .map(|member| member.key.pid)
+                .collect::<Vec<_>>(),
+            vec![402]
         );
     }
 

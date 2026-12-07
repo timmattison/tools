@@ -20,14 +20,23 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Refuses root, warns about a limit with no effect, runs the dry run or the
-/// limit, and gives the exit code.
+/// Shows the status, or refuses root, warns about a limit with no effect, runs
+/// the dry run or the limit, and gives the exit code.
 #[cfg(target_os = "macos")]
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
-    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, ROOT_REFUSAL};
+    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, NO_HOME_DIRECTORY, ROOT_REFUSAL};
 
+    // The status only reads. It sends no signal, thus root can run it, and it
+    // needs no limit.
+    if cli.status {
+        let Some(state_dir) = cli.state_dir() else {
+            eprintln!("{NO_HOME_DIRECTORY}");
+            return ExitCode::FAILURE;
+        };
+        return wb::status::run(&state_dir);
+    }
     let Some(limit) = cli.limit() else {
         Cli::command()
             .error(
@@ -44,9 +53,18 @@ fn run(cli: &Cli) -> ExitCode {
     if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
         eprintln!("{warning}");
     }
+    let Some(name) = cli.name.clone() else {
+        Cli::command()
+            .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
+            .exit()
+    };
     if cli.dry_run {
-        wb::dry_run::run(cli.name.clone(), limit, cli.exit_after())
-    } else {
-        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after())
+        // The dry run sends no signal and writes no run file.
+        return wb::dry_run::run(name, limit, cli.exit_after());
     }
+    let Some(state_dir) = cli.state_dir() else {
+        eprintln!("{NO_HOME_DIRECTORY}");
+        return ExitCode::FAILURE;
+    };
+    wb::limit_run::run(name, limit, cli.exit_after(), &state_dir)
 }
