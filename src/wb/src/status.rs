@@ -10,7 +10,7 @@
 //!   pid 4250 (node): stopped
 //!   pid 4251 (node): running
 //!   pid 4252 (node): stopped
-//!   2 processes of this run are still stopped. To resume them: kill -CONT 4250 4252
+//!   2 processes of this run are still stopped. To resume them: wb --release node
 //! ```
 
 use std::fmt;
@@ -408,7 +408,7 @@ mod tests {
             status.to_string(),
             "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4250 (node): \
              stopped\n  pid 4251 (node): running\n  pid 4252 (node): stopped\n  2 processes of \
-             this run are still stopped. To resume them: kill -CONT 4250 4252"
+             this run are still stopped. To resume them: wb --release node"
         );
         assert_eq!(status.exit_code(), 1);
     }
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(
             status.to_string(),
             "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4250 (node): \
-             stopped\n  1 process of this run is still stopped. To resume it: kill -CONT 4250"
+             stopped\n  1 process of this run is still stopped. To resume it: wb --release node"
         );
         assert_eq!(status.exit_code(), 1);
     }

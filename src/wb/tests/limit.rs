@@ -795,7 +795,7 @@ fn status_after_a_sigkill_of_wb_shows_the_orphaned_run_and_the_recovery_command(
     for part in [
         "ORPHANED".to_owned(),
         format!("pid {} ({name}): stopped", pid_of(&busy)),
-        format!("kill -CONT {}", pid_of(&busy)),
+        format!("wb --release {name}"),
     ] {
         assert!(text.contains(&part), "the status gives {part:?}: {text}");
     }
