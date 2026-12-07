@@ -237,3 +237,18 @@ fn a_run_with_worktrees_removes_the_cdk_out_of_a_linked_worktree() {
         fixture.paths(&["app/cdk.out", "wt/cdk.out"])
     );
 }
+
+#[test]
+fn a_dry_run_with_worktrees_names_exactly_what_a_real_run_with_worktrees_removes() {
+    let fixture = Fixture::with_files(&WORKTREE_FILES);
+    fixture.write(WORKTREE_GIT_FILE, "gitdir: /nowhere/.git/worktrees/wt\n");
+    let before = fixture.tree();
+
+    let named: BTreeSet<PathBuf> = listed(&fixture.run(&["--dry-run", "--worktrees"]))
+        .into_iter()
+        .collect();
+
+    assert_eq!(named, fixture.paths(&["app/cdk.out", "wt/cdk.out"]));
+    assert_eq!(fixture.tree(), before, "a dry run removes nothing");
+    assert_eq!(fixture.removed_by(&["--worktrees"]), named);
+}
