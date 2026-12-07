@@ -315,6 +315,9 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   for a person to paste
 - `vpn-tunnel` - the `--op-path` value in the `op-cache invalidate` command that
   the all-in-use error prints
+- `wb` - the name in the `wb --release` command that `--status` and the refusal
+  of a second run print, when the name needs quotes. A plain name prints bare,
+  because a person reads that output before they paste it
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
