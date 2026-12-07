@@ -572,17 +572,15 @@ pub fn claim(
     ledger: &mut Ledger,
 ) -> Result<(), Refused> {
     let run = ledger.run();
-    match live_run_of(state_dir, kernel, &run.name, run.wb) {
-        Ok(None) => Ok(()),
-        Ok(Some(pid)) => Err(Refused {
-            reason: Refusal::SecondRun(pid),
-            delete_error: ledger.finish().err(),
-        }),
-        Err(error) => Err(Refused {
-            reason: Refusal::Unreadable(error),
-            delete_error: None,
-        }),
-    }
+    let reason = match live_run_of(state_dir, kernel, &run.name, run.wb) {
+        Ok(None) => return Ok(()),
+        Ok(Some(pid)) => Refusal::SecondRun(pid),
+        Err(error) => Refusal::Unreadable(error),
+    };
+    Err(Refused {
+        reason,
+        delete_error: ledger.finish().err(),
+    })
 }
 
 /// Gives the command that a person pastes to release the runs of `name`.
