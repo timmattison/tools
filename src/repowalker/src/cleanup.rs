@@ -76,7 +76,13 @@ pub const FLAG_HELP: [(&str, &str); 3] = [
 /// assert!(cli.cleanup.dry_run);
 /// assert!(!cli.cleanup.no_root);
 /// ```
+//
+// `clap` reads the doc comment above as the description of each tool that
+// flattens this struct. The two `None` values come after the doc comment in the
+// code that `clap` generates, thus they clear that description again. The tool
+// sets its own description after the flattened struct, so the tool keeps it.
 #[derive(Debug, Clone, Default, clap::Args)]
+#[command(about = None, long_about = None)]
 pub struct CleanupArgs {
     /// Start from the current directory, and not from the root of the git
     /// repository that holds it.
