@@ -336,7 +336,18 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use super::{GuardianFailure, Restart, Ward, Watch, CHECK_PERIOD};
+    use super::{GuardianFailure, Restart, Ward, Watch, CHECK_PERIOD, IGNORED_SIGNALS};
+    use crate::limit_run::STOP_SIGNALS;
+
+    #[test]
+    fn the_guardian_ignores_each_signal_that_stops_wb() {
+        for signal in STOP_SIGNALS {
+            assert!(
+                IGNORED_SIGNALS.contains(&signal),
+                "signal {signal} stops wb, and the guardian does not ignore it"
+            );
+        }
+    }
 
     /// A guardian that gives the answers that a test queued.
     struct Fake {

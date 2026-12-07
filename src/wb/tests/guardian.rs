@@ -27,10 +27,11 @@ use wb::meter::{ProcessKey, StartTime};
 
 /// The signals that the guardian ignores, as the kernel numbers them. The
 /// test names them here, so a change of the guardian shows in two places.
-const IGNORED: [libc::c_int; 5] = [
+const IGNORED: [libc::c_int; 6] = [
     libc::SIGINT,
     libc::SIGTERM,
     libc::SIGHUP,
+    libc::SIGQUIT,
     libc::SIGTSTP,
     libc::SIGTTOU,
 ];
@@ -217,14 +218,20 @@ fn the_guardian_releases_its_run_file_at_the_end_of_its_input() {
 }
 
 #[test]
-fn the_guardian_ignores_sigint_sigterm_sighup_and_sigtstp() {
+fn the_guardian_ignores_sigint_sigterm_sighup_sigquit_and_sigtstp() {
     let directory = test_directory();
     let run_file = directory.path().join("missing.jsonl");
     let stderr = directory.path().join("guardian.stderr");
     let mut guardian = start_guardian(&run_file, &stderr);
     wait_until_ignoring(&guardian);
 
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGTSTP] {
+    for signal in [
+        libc::SIGINT,
+        libc::SIGTERM,
+        libc::SIGHUP,
+        libc::SIGQUIT,
+        libc::SIGTSTP,
+    ] {
         guardian.signal(signal);
     }
     thread::sleep(QUIET);
