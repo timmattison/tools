@@ -45,12 +45,12 @@ use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 use crate::ledger::{Ledger, RunRecord};
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
-use crate::startup;
 use crate::macos::{self, MacKernel};
 use crate::meter::ProcessKey;
-use crate::release;
 use crate::name::ProcessName;
+use crate::release;
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
+use crate::startup;
 
 /// The signals that stop `wb`. `wb` resumes the group, then exits.
 pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];

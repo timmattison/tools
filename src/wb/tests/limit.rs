@@ -1085,7 +1085,10 @@ fn a_new_run_releases_each_orphaned_run_at_start_and_prints_what_it_resumed() {
     ] {
         assert!(text.contains(&part), "the start gives {part:?}: {text}");
     }
-    assert!(!busy.is_stopped(), "the new run resumed the process: {text}");
+    assert!(
+        !busy.is_stopped(),
+        "the new run resumed the process: {text}"
+    );
     assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "{text}");
 }
 
