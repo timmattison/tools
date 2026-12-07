@@ -58,7 +58,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
 use crate::guardian::{Guardian, GuardianFailure, Watch};
-use crate::ledger::{Ledger, RunRecord};
+use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
@@ -213,9 +213,11 @@ fn limit_until_end(
             );
         }
         return Err(match refused.reason {
-            Refusal::SecondRun(live_pid) => {
-                RunError::SecondRun(startup::second_run_refusal(&name.to_string(), live_pid))
-            }
+            Refusal::SecondRun(live_pid) => RunError::SecondRun(startup::second_run_refusal(
+                &name.to_string(),
+                live_pid,
+                Owner::from_effective_uid(policy.effective_uid),
+            )),
             Refusal::Unreadable(error) => RunError::Failed(io::Error::other(format!(
                 "cannot read the run files in {}: {error}",
                 state_dir.display()
@@ -303,13 +305,19 @@ fn limit_until_end(
     // a run file that stays. After a failed restart, no guardian runs.
     drop(guardian);
     report(&failures);
-    end_of_run(&name_text, guardian_failure.as_ref(), failures.len())
-        .map_err(|text| RunError::Failed(io::Error::other(text)))
+    end_of_run(
+        &name_text,
+        guardian_failure.as_ref(),
+        failures.len(),
+        Owner::from_effective_uid(policy.effective_uid),
+    )
+    .map_err(|text| RunError::Failed(io::Error::other(text)))
 }
 
 /// Gives the end of a run of `name`. `guardian_failure` is the failure of
 /// the guardian that ended the loop, if one did. `unresumed` is the count of
-/// the processes that `wb` stopped and could not resume.
+/// the processes that `wb` stopped and could not resume. `owner` is the owner
+/// of the run, which decides the command that the text names.
 ///
 /// # Errors
 ///
@@ -319,11 +327,12 @@ fn end_of_run(
     name: &str,
     guardian_failure: Option<&GuardianFailure>,
     unresumed: usize,
+    owner: Owner,
 ) -> Result<(), String> {
     match guardian_failure {
-        Some(failure) => Err(failure.end_text(name, unresumed)),
+        Some(failure) => Err(failure.end_text(name, unresumed, owner)),
         None if unresumed == 0 => Ok(()),
-        None => Err(startup::unresumed_message(name, unresumed)),
+        None => Err(startup::unresumed_message(name, unresumed, owner)),
     }
 }
 
@@ -350,6 +359,7 @@ mod tests {
 
     use super::end_of_run;
     use crate::guardian::GuardianFailure;
+    use crate::ledger::Owner;
     use crate::startup;
 
     #[test]
@@ -359,7 +369,7 @@ mod tests {
             error: io::Error::other("no process"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 2),
+            end_of_run("node", Some(&failure), 2, Owner::User),
             Err(
                 "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. 2 \
                  processes that wb stopped can still be stopped. `wb --release node` resumes \
@@ -372,7 +382,7 @@ mod tests {
             error: io::Error::other("no answer"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 1),
+            end_of_run("node", Some(&failure), 1, Owner::User),
             Err(
                 "wb cannot check its guardian pid 10: no answer. 1 process that wb stopped can \
                  still be stopped. `wb --release node` resumes it. `wb --status` shows it. Start \
@@ -389,7 +399,7 @@ mod tests {
             error: io::Error::other("no process"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 0),
+            end_of_run("node", Some(&failure), 0, Owner::User),
             Err(
                 "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
                  resumed each process that it stopped, because without the guardian a SIGKILL of \
@@ -400,11 +410,22 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
-        assert_eq!(end_of_run("node", None, 0), Ok(()));
+    fn the_end_of_a_root_run_names_the_release_command_with_sudo() {
         assert_eq!(
-            end_of_run("node", None, 1),
-            Err(startup::unresumed_message("node", 1))
+            end_of_run("node", None, 1, Owner::Root),
+            Err(startup::unresumed_message("node", 1, Owner::Root))
+        );
+        assert!(end_of_run("node", None, 1, Owner::Root)
+            .expect_err("a process stays stopped")
+            .contains("`sudo wb --release node`"));
+    }
+
+    #[test]
+    fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
+        assert_eq!(end_of_run("node", None, 0, Owner::User), Ok(()));
+        assert_eq!(
+            end_of_run("node", None, 1, Owner::User),
+            Err(startup::unresumed_message("node", 1, Owner::User))
         );
     }
 }

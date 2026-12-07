@@ -188,6 +188,50 @@ pub fn system_state_dir() -> PathBuf {
     PathBuf::from(SYSTEM_STATE_DIR)
 }
 
+/// Who runs a run of `wb`. The owner decides which directory holds the run
+/// file of the run, and which command releases it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// A normal user runs `wb`. The run file is in the directory of the user.
+    User,
+    /// Root runs `wb`. The run file is in the system directory, and only root
+    /// can release the run.
+    Root,
+}
+
+impl Owner {
+    /// Gives the owner of a run of `wb` whose effective user ID is
+    /// `effective_uid`: root for the user ID 0, else a user.
+    #[must_use]
+    pub fn from_effective_uid(effective_uid: u32) -> Self {
+        if effective_uid == crate::rules::ROOT_UID {
+            Self::Root
+        } else {
+            Self::User
+        }
+    }
+
+    /// Gives the words that name the `wb` of a run in a line of text:
+    /// `wb` for a user, `root wb` for root.
+    #[must_use]
+    pub fn wb_label(self) -> &'static str {
+        match self {
+            Self::User => "wb",
+            Self::Root => "root wb",
+        }
+    }
+}
+
+/// Gives the error of a command that cannot list the run files of `dir`.
+/// The text names the directory.
+#[must_use]
+pub fn listing_error(dir: &Path, error: &io::Error) -> io::Error {
+    io::Error::other(format!(
+        "cannot read the run files in {}: {error}",
+        dir.display()
+    ))
+}
+
 /// Tells whether the process `pid` that the ledger recorded still exists.
 ///
 /// With a start time, the kernel must give the same start time for the pid.

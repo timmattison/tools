@@ -42,14 +42,19 @@ fn run(cli: &Cli) -> ExitCode {
             eprintln!("{NO_HOME_DIRECTORY}");
             return ExitCode::FAILURE;
         };
-        return wb::status::run(&state_dir);
+        return wb::status::run(&state_dir, &cli.system_state_dir());
     }
     if cli.release {
         let Some(state_dir) = cli.state_dir() else {
             eprintln!("{NO_HOME_DIRECTORY}");
             return ExitCode::FAILURE;
         };
-        return wb::release::run(&state_dir, cli.name.as_ref());
+        return wb::release::run(
+            &state_dir,
+            &cli.system_state_dir(),
+            wb::ledger::Owner::from_effective_uid(wb::macos::effective_uid()),
+            cli.name.as_ref(),
+        );
     }
     let Some(limit) = cli.limit() else {
         Cli::command()

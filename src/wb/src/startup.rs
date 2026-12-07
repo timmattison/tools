@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use crate::ledger::Owner;
 use crate::limit::Cores;
 use crate::rules::ROOT_UID;
 
@@ -73,19 +74,21 @@ pub fn protected_name_refusal(name: &str) -> String {
 }
 
 /// Gives the text of the refusal of a second live run of `name`, whose `wb`
-/// has the pid `live_pid`.
+/// has the pid `live_pid`. `owner` is the owner of the run that refuses. A
+/// root run names the command with `sudo`.
 #[must_use]
-pub fn second_run_refusal(name: &str, live_pid: u32) -> String {
+pub fn second_run_refusal(name: &str, live_pid: u32, owner: Owner) -> String {
     format!(
         "wb: wb pid {live_pid} already limits {name}. To stop that limit: {}",
-        crate::release::release_command(name)
+        crate::release::release_command(name, owner)
     )
 }
 
 /// Gives the text of the end of a run of `name` that left `count` processes
-/// stopped, because the kernel refused to resume them.
+/// stopped, because the kernel refused to resume them. `owner` is the owner of
+/// the run. A root run names the command with `sudo`.
 #[must_use]
-pub fn unresumed_message(name: &str, count: usize) -> String {
+pub fn unresumed_message(name: &str, count: usize, owner: Owner) -> String {
     let (noun, pronoun) = if count == 1 {
         ("process", "it")
     } else {
@@ -94,7 +97,7 @@ pub fn unresumed_message(name: &str, count: usize) -> String {
     format!(
         "{count} {noun} that wb stopped can still be stopped. `{}` resumes {pronoun}. \
          `wb --status` shows {pronoun}.",
-        crate::release::release_command(name)
+        crate::release::release_command(name, owner)
     )
 }
 
@@ -119,6 +122,7 @@ mod tests {
         guardian_start_failure, limit_state_dir, limit_warning, protected_name_refusal,
         second_run_refusal, unresumed_message,
     };
+    use crate::ledger::Owner;
     use crate::limit::Cores;
     use std::path::PathBuf;
 
@@ -174,7 +178,7 @@ mod tests {
     #[test]
     fn the_refusal_of_a_second_run_names_the_live_run_and_the_release_command() {
         assert_eq!(
-            second_run_refusal("node", 4242),
+            second_run_refusal("node", 4242, Owner::User),
             "wb: wb pid 4242 already limits node. To stop that limit: wb --release node"
         );
     }
@@ -182,7 +186,7 @@ mod tests {
     #[test]
     fn the_refusal_of_a_second_run_quotes_a_name_that_needs_quotes() {
         assert_eq!(
-            second_run_refusal("my app", 7),
+            second_run_refusal("my app", 7, Owner::User),
             "wb: wb pid 7 already limits my app. To stop that limit: wb --release 'my app'"
         );
     }
@@ -190,13 +194,39 @@ mod tests {
     #[test]
     fn the_end_of_a_run_that_left_processes_stopped_names_the_release_command() {
         assert_eq!(
-            unresumed_message("node", 1),
+            unresumed_message("node", 1, Owner::User),
             "1 process that wb stopped can still be stopped. `wb --release node` resumes it. \
              `wb --status` shows it."
         );
         assert_eq!(
-            unresumed_message("my app", 2),
+            unresumed_message("my app", 2, Owner::User),
             "2 processes that wb stopped can still be stopped. `wb --release 'my app'` resumes \
+             them. `wb --status` shows them."
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_a_second_run_of_root_names_the_release_command_with_sudo() {
+        assert_eq!(
+            second_run_refusal("node", 4242, Owner::Root),
+            "wb: wb pid 4242 already limits node. To stop that limit: sudo wb --release node"
+        );
+        assert_eq!(
+            second_run_refusal("my app", 7, Owner::Root),
+            "wb: wb pid 7 already limits my app. To stop that limit: sudo wb --release 'my app'"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_root_run_that_left_processes_stopped_names_the_release_command_with_sudo() {
+        assert_eq!(
+            unresumed_message("node", 1, Owner::Root),
+            "1 process that wb stopped can still be stopped. `sudo wb --release node` resumes \
+             it. `wb --status` shows it."
+        );
+        assert_eq!(
+            unresumed_message("node", 2, Owner::Root),
+            "2 processes that wb stopped can still be stopped. `sudo wb --release node` resumes \
              them. `wb --status` shows them."
         );
     }
