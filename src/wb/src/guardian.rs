@@ -13,8 +13,9 @@
 //! `wb --release` ([`release_run_file`]), and it exits.
 //!
 //! The guardian ignores the signals that end or stop `wb` ([`IGNORED_SIGNALS`]),
-//! because it must outlive `wb`. Only `SIGKILL` ends it, and a `SIGKILL` of
-//! the guardian leaves the processes of `wb` stopped, as before.
+//! because it must outlive `wb`. `SIGKILL` and each signal that it does not
+//! ignore end it. If `wb` and its guardian both end, the processes of `wb`
+//! stay stopped.
 //!
 //! `wb` checks its guardian each [`CHECK_PERIOD`] through a [`Watch`]. When
 //! the guardian is gone, `wb` starts a new one and says so. When `wb` cannot
@@ -266,14 +267,15 @@ impl<G: Ward> Watch<G> {
 
 /// The signals that the guardian ignores.
 ///
-/// `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGTSTP` end or suspend `wb`, and the
-/// guardian must outlive each of them. `SIGTTOU` is extra: the guardian is in
-/// a background process group, and a write to a terminal with `tostop` set
-/// stops such a process. A stopped guardian never exits.
-pub const IGNORED_SIGNALS: [c_int; 5] = [
+/// `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and `SIGTSTP` end or suspend
+/// `wb`, and the guardian must outlive each of them. `SIGTTOU` is extra: the
+/// guardian is in a background process group, and a write to a terminal with
+/// `tostop` set stops such a process. A stopped guardian never exits.
+pub const IGNORED_SIGNALS: [c_int; 6] = [
     libc::SIGINT,
     libc::SIGTERM,
     libc::SIGHUP,
+    libc::SIGQUIT,
     libc::SIGTSTP,
     libc::SIGTTOU,
 ];

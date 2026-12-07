@@ -35,10 +35,11 @@ cannot see.
    ```
 
    After a clean exit of `wb`, the run file is gone, and the guardian exits with no output.
-3. **`wb --status` and `wb --release`.** Only `SIGKILL` ends the guardian. If `wb` and its
-   guardian are both gone, the run file stays. `wb --status` shows the run as `ORPHANED`, with its
-   stopped processes. `wb --release node` resumes them, and the next limit run also resumes them at
-   its start. See [Status](#status) and [Release](#release).
+3. **`wb --status` and `wb --release`.** `SIGKILL` and each signal that the guardian does not
+   ignore end the guardian. If `wb` and its guardian are both gone, the run file stays.
+   `wb --status` shows the run as `ORPHANED`, with its stopped processes. `wb --release node`
+   resumes them, and the next limit run also resumes them at its start. See [Status](#status) and
+   [Release](#release).
 
    If `wb` is not available, find each stopped process with `ps`:
 
@@ -50,8 +51,9 @@ cannot see.
    the name that `wb` limited.
 
 The guardian is in a process group of its own, thus Ctrl-C and Ctrl-Z of the terminal reach `wb`
-and not the guardian. The guardian also ignores `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGTSTP`, and
-`SIGTTOU`. `wb` never limits its guardian, also when the two have the name that `wb` limits.
+and not the guardian. The guardian also ignores `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`,
+`SIGTSTP`, and `SIGTTOU`. `wb` never limits its guardian, also when the two have the name that
+`wb` limits.
 
 `wb` checks its guardian each second. If the guardian is gone, `wb` starts a new one and prints:
 
@@ -346,9 +348,9 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **macOS only.** The process list, the CPU time, and the job rule come from calls of the macOS
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
-- **A `SIGKILL` of `wb` and of its guardian.** Only `SIGKILL` ends the guardian. If `wb` and its
-  guardian are both gone, the processes stay stopped until `wb --release` or the next limit run
-  resumes them. See [Undo](#undo).
+- **A `SIGKILL` of `wb` and of its guardian.** `SIGKILL` and each signal that the guardian does
+  not ignore end the guardian. If `wb` and its guardian are both gone, the processes stay stopped
+  until `wb --release` or the next limit run resumes them. See [Undo](#undo).
 - **A stop of the guardian.** A guardian that `kill -STOP` or a debugger stopped does nothing
   until it continues. If `wb` ends in that time, the guardian resumes the group when it continues.
 - **A stop after `wb` is gone.** The release of an orphaned run sends `SIGCONT` to each recorded
