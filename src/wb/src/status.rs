@@ -1,7 +1,10 @@
 //! The status of each run of `wb`: what `wb --status` shows.
 //!
-//! The status reads each run file of the state directory ([`crate::ledger`]),
-//! and asks the kernel which recorded processes still exist. A recorded
+//! The status reads each run file of two directories ([`crate::ledger`]): the
+//! state directory of the user, and the system directory of the runs of root.
+//! Each user can read the system directory. A run of root shows `root wb pid`
+//! where a run of the user shows `wb pid`. The status asks the kernel which
+//! recorded processes still exist. A recorded
 //! process whose pid has another start time is gone. The status never shows
 //! it as a process of the run.
 //!
@@ -11,6 +14,14 @@
 //!   pid 4251 (node): running
 //!   pid 4252 (node): stopped
 //!   2 processes of this run are still stopped. To resume them: wb --release node
+//! ```
+//!
+//! An orphaned run of root names the command with `sudo`:
+//!
+//! ```text
+//! node: limit 1.00 cores (100%), root wb pid 4242 is gone: ORPHANED
+//!   pid 4250 (node): stopped
+//!   1 process of this run is still stopped. To resume it: sudo wb --release node
 //! ```
 
 use std::fmt;
@@ -27,6 +38,7 @@ use crate::limit::Cores;
 use crate::macos::MacKernel;
 use crate::release::release_command;
 use crate::scan::Kernel;
+use crate::snapshot::Snapshot;
 
 /// The text when no run file exists.
 pub const NOTHING_LIMITED: &str = "wb limits nothing.";
@@ -91,74 +103,95 @@ pub struct ProcessState {
     pub stopped: bool,
 }
 
-/// Reads each run file of `state_dir`, and asks `kernel` which recorded
-/// processes still exist.
+/// Reads each run file of `user_dir` and of `system_dir`, and asks `kernel`
+/// which recorded processes still exist.
+///
+/// A run file of `system_dir` belongs to a run of root. When both paths are
+/// equal, the function reads that directory once, as `user_dir`. The runs of
+/// both directories come in the order of the start of the run.
 ///
 /// # Errors
 ///
 /// Returns the error of the kernel when it gives no process list, and the
-/// error of the file system when the state directory cannot be listed.
+/// error of the file system when a directory exists and cannot be listed. The
+/// text of that error names the directory.
 pub fn gather(user_dir: &Path, system_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> {
-    let _ = system_dir;
-    let state_dir = user_dir;
     let snapshot = kernel.snapshot()?;
     let mut status = Status::default();
     // Each run with its start time, so that the sort does not need a field
     // that the caller never reads.
     let mut runs: Vec<(u64, RunStatus)> = Vec::new();
-    for result in ledger::read_runs(state_dir)? {
-        let file = match result {
-            Ok(file) => file,
-            Err(unreadable) => {
-                status.unreadable.push(unreadable);
-                continue;
-            }
-        };
-        let wb_runs = kernel
-            .task(file.run.wb.pid)
-            .is_some_and(|task| task.started == file.run.wb.started);
-        let mut processes = Vec::new();
-        for stop in &file.stops {
-            let key = stop.key;
-            if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
-                continue;
-            }
-            if let Some(row) = snapshot.get(key.pid) {
-                processes.push(ProcessState {
-                    pid: key.pid,
-                    name: stop.name.clone(),
-                    stopped: row.stopped,
-                });
-            }
+    let mut directories = vec![(user_dir, Owner::User)];
+    if system_dir != user_dir {
+        directories.push((system_dir, Owner::Root));
+    }
+    for (directory, owner) in directories {
+        let files = ledger::read_runs(directory)
+            .map_err(|error| ledger::listing_error(directory, &error))?;
+        for result in files {
+            let file = match result {
+                Ok(file) => file,
+                Err(unreadable) => {
+                    status.unreadable.push(unreadable);
+                    continue;
+                }
+            };
+            runs.push(run_status(file, owner, &snapshot, kernel));
         }
-        processes.sort_by_key(|process| process.pid);
-        let mut skipped: Vec<SkipRecord> = file
-            .skips
-            .iter()
-            .filter(|skip| ledger::still_exists(kernel, skip.pid, skip.started))
-            .cloned()
-            .collect();
-        skipped.sort_by_key(|skip| skip.pid);
-        runs.push((
-            file.run.run_started_micros,
-            RunStatus {
-                name: file.run.name,
-                limit: file.run.limit,
-                wb_pid: file.run.wb.pid,
-                owner: Owner::User,
-                wb_runs,
-                processes,
-                skipped,
-            },
-        ));
     }
     runs.sort_by_key(|(started, run)| (*started, run.wb_pid));
     status.runs = runs.into_iter().map(|(_, run)| run).collect();
     Ok(status)
 }
 
-/// Reads the real kernel, prints the status on standard output, and gives
-/// the exit code of the status.
+/// Makes the status of one run file, with the start time of the run.
+fn run_status(
+    file: ledger::RunFile,
+    owner: Owner,
+    snapshot: &Snapshot,
+    kernel: &mut impl Kernel,
+) -> (u64, RunStatus) {
+    let wb_runs = kernel
+        .task(file.run.wb.pid)
+        .is_some_and(|task| task.started == file.run.wb.started);
+    let mut processes = Vec::new();
+    for stop in &file.stops {
+        let key = stop.key;
+        if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
+            continue;
+        }
+        if let Some(row) = snapshot.get(key.pid) {
+            processes.push(ProcessState {
+                pid: key.pid,
+                name: stop.name.clone(),
+                stopped: row.stopped,
+            });
+        }
+    }
+    processes.sort_by_key(|process| process.pid);
+    let mut skipped: Vec<SkipRecord> = file
+        .skips
+        .iter()
+        .filter(|skip| ledger::still_exists(kernel, skip.pid, skip.started))
+        .cloned()
+        .collect();
+    skipped.sort_by_key(|skip| skip.pid);
+    (
+        file.run.run_started_micros,
+        RunStatus {
+            name: file.run.name,
+            limit: file.run.limit,
+            wb_pid: file.run.wb.pid,
+            owner,
+            wb_runs,
+            processes,
+            skipped,
+        },
+    )
+}
+
+/// Reads the real kernel, prints the status of the runs of `user_dir` and of
+/// `system_dir` on standard output, and gives the exit code of the status.
 ///
 /// An error prints its reason on standard error, and gives the exit code 1.
 /// A standard output with no reader is not an error: the exit code stays the
@@ -187,8 +220,11 @@ impl RunStatus {
     fn push_lines(&self, lines: &mut Vec<String>) {
         let wb_state = if self.wb_runs { WB_RUNS } else { WB_GONE };
         lines.push(format!(
-            "{}: limit {}, wb pid {} {wb_state}",
-            self.name, self.limit, self.wb_pid
+            "{}: limit {}, {} pid {} {wb_state}",
+            self.name,
+            self.limit,
+            self.owner.wb_label(),
+            self.wb_pid
         ));
         for process in &self.processes {
             let state = if process.stopped { STOPPED } else { RUNNING };

@@ -7,6 +7,12 @@
 //! the release sends `SIGCONT` to each recorded process that is stopped, and
 //! deletes the run file.
 //!
+//! The release reads two directories: the state directory of the user, and
+//! the system directory of the runs of root. Only root releases a run of
+//! root. A release that does not run as root sends no signal for such a run.
+//! It says that the run needs root, names the command with `sudo`, and keeps
+//! the run file.
+//!
 //! The release never sends a signal to a pid whose start time differs from
 //! the start time in the run file, because that pid is another process now.
 //! It never sends a signal to the processes of a run whose `wb` ignores the
@@ -16,6 +22,7 @@
 //! node: wb pid 4242 is gone: ORPHANED
 //!   resumed pid 4250 (node)
 //!   resumed pid 4252 (node)
+//! other: root wb pid 4300: NOT RELEASED, because only root can release it. To release it: sudo wb --release other
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,6 +73,8 @@ const KEEPS_BECAUSE: &str = "because a process of this run is still stopped";
 
 /// The start of the command that a person pastes to release the runs.
 const RELEASE_FLAG: &str = "wb --release";
+/// The start of the command that releases a run of root.
+const SUDO: &str = "sudo";
 
 /// What the release did with one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +193,10 @@ impl RunRelease {
     fn push_lines(&self, lines: &mut Vec<String>) {
         let name = &self.name;
         let pid = self.wb_pid;
+        let wb = self.owner.wb_label();
         match self.outcome {
             Outcome::Orphaned => {
-                lines.push(format!("{name}: wb pid {pid} {WB_GONE}"));
+                lines.push(format!("{name}: {wb} pid {pid} {WB_GONE}"));
                 for resumed in &self.resumed {
                     lines.push(format!("  resumed pid {resumed} ({name})"));
                 }
@@ -218,11 +228,11 @@ impl RunRelease {
                 }
             }
             Outcome::Stopped => lines.push(format!(
-                "{name}: wb pid {pid} stopped, and it resumed its processes"
+                "{name}: {wb} pid {pid} stopped, and it resumed its processes"
             )),
             Outcome::NotReleased => {
                 lines.push(format!(
-                    "{name}: wb pid {pid} still runs after SIGTERM: NOT RELEASED"
+                    "{name}: {wb} pid {pid} still runs after SIGTERM: NOT RELEASED"
                 ));
                 self.push_still_stopped(lines);
                 if let Some(error) = &self.list_error {
@@ -230,7 +240,7 @@ impl RunRelease {
                 }
             }
             Outcome::NeedsRoot => lines.push(format!(
-                "{name}: root wb pid {pid}: NOT RELEASED, because only root can release it. To \
+                "{name}: {wb} pid {pid}: NOT RELEASED, because only root can release it. To \
                  release it: {}",
                 release_command(name, Owner::Root)
             )),
@@ -246,8 +256,9 @@ impl RunRelease {
 }
 
 /// Reads the real kernel, releases the runs of `name` (each run when `name`
-/// is `None`), prints the report on standard output, and gives the exit code
-/// of the release.
+/// is `None`) in `user_dir` and in `system_dir`, prints the report on
+/// standard output, and gives the exit code of the release. `owner` is the
+/// owner of this process, as [`release_dirs`] says.
 ///
 /// An error prints its reason on standard error, and gives
 /// [`EXIT_ATTENTION`]. A standard output with no reader is not an error: the
@@ -307,11 +318,20 @@ pub fn release(
 }
 
 /// Releases each run of `name`, or each run when `name` is `None`, in the
-/// directory of the user and in the system directory.
+/// directory of the user and in the system directory. The report holds the
+/// runs of both directories in the order of the start of the run.
+///
+/// `owner` is the owner of the process that releases. Root releases the runs
+/// of the system directory like the runs of the user directory. A user sends
+/// no signal for such a run. The report gives each run that the name picks
+/// as [`Outcome::NeedsRoot`], and the run file stays. When both paths are
+/// equal, the function reads that directory once, as the directory of the
+/// user.
 ///
 /// # Errors
 ///
-/// Returns the error of the file system when a directory cannot be listed.
+/// Returns the error of the file system when a directory exists and cannot
+/// be listed. Its text names the directory.
 pub fn release_dirs(
     user_dir: &Path,
     system_dir: &Path,
@@ -320,8 +340,53 @@ pub fn release_dirs(
     name: Option<&str>,
     wait: Duration,
 ) -> io::Result<Release> {
-    let _ = (system_dir, owner);
-    release(user_dir, kernel, name, wait)
+    let mut report = release(user_dir, kernel, name, wait)
+        .map_err(|error| ledger::listing_error(user_dir, &error))?;
+    if system_dir == user_dir {
+        return Ok(report);
+    }
+    let select = name.map_or(Select::All, Select::Name);
+    let system = match owner {
+        Owner::Root => release_selected(system_dir, kernel, &select, wait).map(|mut system| {
+            for run in &mut system.runs {
+                run.owner = Owner::Root;
+            }
+            system
+        }),
+        Owner::User => report_needs_root(system_dir, &select),
+    }
+    .map_err(|error| ledger::listing_error(system_dir, &error))?;
+    report.runs.extend(system.runs);
+    report.unreadable.extend(system.unreadable);
+    report.sort();
+    Ok(report)
+}
+
+/// Reports each run file of `system_dir` that `select` picks as a run that
+/// needs root. It sends no signal and changes no file.
+fn report_needs_root(system_dir: &Path, select: &Select<'_>) -> io::Result<Release> {
+    let mut report = Release::default();
+    for result in ledger::read_runs(system_dir)? {
+        match result {
+            Err(unreadable) if select.lists_unreadable(&unreadable.path) => {
+                report.unreadable.push(unreadable);
+            }
+            Ok(file) if select.selects(&file) => report.runs.push(RunRelease {
+                name: file.run.name,
+                wb_pid: file.run.wb.pid,
+                path: file.path,
+                owner: Owner::Root,
+                outcome: Outcome::NeedsRoot,
+                resumed: Vec::new(),
+                still_stopped: Vec::new(),
+                delete_error: None,
+                list_error: None,
+                run_started_micros: file.run.run_started_micros,
+            }),
+            _ => {}
+        }
+    }
+    Ok(report)
 }
 
 /// Which run files of a directory a release acts on.
@@ -715,9 +780,9 @@ pub fn claim(
 }
 
 /// Gives the command that a person pastes to release the runs of `name`.
+/// Only root can release a run of root, thus that command starts with `sudo`.
 #[must_use]
 pub fn release_command(name: &str, owner: Owner) -> String {
-    let _ = owner;
     let plain = !name.is_empty()
         && name
             .chars()
@@ -729,10 +794,14 @@ pub fn release_command(name: &str, owner: Owner) -> String {
     };
     // A word that starts with `-` is an option for the parser of the
     // command line, thus `--` ends the options first.
-    if name.starts_with('-') {
+    let command = if name.starts_with('-') {
         format!("{RELEASE_FLAG} -- {word}")
     } else {
         format!("{RELEASE_FLAG} {word}")
+    };
+    match owner {
+        Owner::User => command,
+        Owner::Root => format!("{SUDO} {command}"),
     }
 }
 
