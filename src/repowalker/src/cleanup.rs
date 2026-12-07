@@ -297,11 +297,51 @@ mod tests {
     use clap::{CommandFactory, Parser};
     use std::fs;
 
-    /// A tool that takes the shared options and nothing else.
+    // A tool that takes the shared options and nothing else.
+    //
+    // The comments on the test tools are not doc comments on purpose. `clap`
+    // reads the doc comment of a `Parser` struct as the description of the
+    // tool, and that description then hides the one that CleanupArgs gives.
+    // The `Cli` struct of each cleanup tool has no doc comment, thus the test
+    // tools have none either.
     #[derive(Parser)]
     struct Tool {
         #[command(flatten)]
         cleanup: CleanupArgs,
+    }
+
+    /// The description of [`DescribedTool`].
+    const TOOL_ABOUT: &str = "Remove the build output of each project";
+
+    // A tool with a description of its own, as each cleanup tool has.
+    #[derive(Parser)]
+    #[command(about = TOOL_ABOUT)]
+    struct DescribedTool {
+        #[command(flatten)]
+        cleanup: CleanupArgs,
+    }
+
+    #[test]
+    fn the_shared_options_keep_the_description_of_the_tool() {
+        let command = DescribedTool::command();
+
+        assert_eq!(
+            command.get_about().map(ToString::to_string).as_deref(),
+            Some(TOOL_ABOUT)
+        );
+        assert_eq!(
+            command.get_long_about().map(ToString::to_string),
+            None,
+            "the doc comment of CleanupArgs must not become the long help of the tool"
+        );
+    }
+
+    #[test]
+    fn the_shared_options_give_no_description_to_a_tool_without_one() {
+        let command = Tool::command();
+
+        assert_eq!(command.get_about().map(ToString::to_string), None);
+        assert_eq!(command.get_long_about().map(ToString::to_string), None);
     }
 
     /// Parses `args` as the command line of [`Tool`].
