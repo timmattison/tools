@@ -20,9 +20,9 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Runs the guardian, or shows the status, or releases the runs, or refuses root, warns about a
-/// limit with no effect, runs the dry run or the limit, and gives the exit
-/// code.
+/// Runs the guardian, or shows the status, or releases the runs, or refuses
+/// root, warns about a limit with no effect, runs the dry run or the limit,
+/// and gives the exit code.
 #[cfg(target_os = "macos")]
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
