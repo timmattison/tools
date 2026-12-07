@@ -202,7 +202,10 @@ fn a_dry_run_that_finds_no_cdk_out_prints_both_dry_run_lines() {
 
     let stdout = fixture.run(&["--dry-run"]);
 
-    assert!(listed(&stdout).is_empty(), "the dry run names no path: {stdout}");
+    assert!(
+        listed(&stdout).is_empty(),
+        "the dry run names no path: {stdout}"
+    );
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines.contains(&DRY_RUN_START), "the start line: {stdout}");
     assert!(lines.contains(&DRY_RUN_END), "the closing line: {stdout}");
