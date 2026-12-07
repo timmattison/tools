@@ -187,8 +187,8 @@ fn limit_until_end(
     })?;
     let run_file = ledger.path().to_path_buf();
     // The check comes after the run file exists. Of two runs that start at the
-    // same moment, each one then sees the file of the other. Both can refuse,
-    // and never both run.
+    // same moment, the run that checks last then sees the file of the other.
+    // Thus at least one refuses, both can refuse, and never both run.
     let me_key = ProcessKey {
         pid: me.pid,
         started: wb_started,
