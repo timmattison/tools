@@ -49,11 +49,15 @@ const WAIT_POLL: Duration = Duration::from_millis(20);
 /// The exit code when no recorded process stays stopped.
 pub const EXIT_RELEASED: u8 = 0;
 /// The exit code when a recorded process stays stopped, a run file is
-/// unreadable, or a run file cannot be deleted.
+/// unreadable, a run file cannot be deleted, or the process list is
+/// unreadable.
 pub const EXIT_ATTENTION: u8 = 1;
 
 /// The line of an orphaned run that had no stopped process.
 const NONE_STOPPED: &str = "  no process of this run was stopped";
+/// The start of each line that says the release could not read the process
+/// list.
+const CANNOT_READ_LIST: &str = "cannot read the process list";
 /// The end of the line of a process that is still stopped.
 const STILL_STOPPED: &str = "still stopped";
 /// The end of the line that names the run file that `wb` keeps.
@@ -84,14 +88,17 @@ pub struct RunRelease {
     pub path: PathBuf,
     /// What the release did.
     pub outcome: Outcome,
-    /// Each process that the release resumed with `SIGCONT` and that runs
-    /// now, in the order of the pid.
+    /// Each process that the release resumed with `SIGCONT`, in the order of
+    /// the pid. When the process list after the signals is readable, each
+    /// such process runs now.
     pub resumed: Vec<u32>,
     /// Each recorded process that is stopped after the release, in the order
     /// of the pid.
     pub still_stopped: Vec<u32>,
     /// The reason that the release could not delete the run file.
     pub delete_error: Option<String>,
+    /// The reason that the release could not read the process list.
+    pub list_error: Option<String>,
     /// The start time of the run, for the order of the report.
     run_started_micros: u64,
 }
@@ -122,15 +129,14 @@ impl Release {
     }
 
     /// Gives the exit code of `wb --release`: [`EXIT_ATTENTION`] when a run
-    /// has a process that is still stopped or a run file that the release
-    /// could not delete, or when a run file is unreadable, else
-    /// [`EXIT_RELEASED`].
+    /// has a process that is still stopped, a run file that the release
+    /// could not delete, or a process list that the release could not read,
+    /// or when a run file is unreadable, else [`EXIT_RELEASED`].
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        let attention = self
-            .runs
-            .iter()
-            .any(|run| !run.still_stopped.is_empty() || run.delete_error.is_some());
+        let attention = self.runs.iter().any(|run| {
+            !run.still_stopped.is_empty() || run.delete_error.is_some() || run.list_error.is_some()
+        });
         if attention || !self.unreadable.is_empty() {
             EXIT_ATTENTION
         } else {
@@ -187,9 +193,16 @@ impl RunRelease {
                         self.path.display()
                     ));
                 }
+                if let Some(error) = &self.list_error {
+                    lines.push(format!(
+                        "  {CANNOT_READ_LIST}, thus wb keeps the run file {}: {error}",
+                        self.path.display()
+                    ));
+                }
                 if self.resumed.is_empty()
                     && self.still_stopped.is_empty()
                     && self.delete_error.is_none()
+                    && self.list_error.is_none()
                 {
                     lines.push(NONE_STOPPED.to_string());
                 }
@@ -202,6 +215,9 @@ impl RunRelease {
                     "{name}: wb pid {pid} still runs after SIGTERM: NOT RELEASED"
                 ));
                 self.push_still_stopped(lines);
+                if let Some(error) = &self.list_error {
+                    lines.push(format!("  {CANNOT_READ_LIST}: {error}"));
+                }
             }
         }
     }
@@ -244,10 +260,14 @@ pub fn run(state_dir: &Path, name: Option<&ProcessName>) -> ExitCode {
 
 /// Releases each run of `name`, or each run when `name` is `None`.
 ///
+/// A process list that the kernel does not give is not an error. The run
+/// keeps its run file, it carries the reason, and the release goes on with
+/// the next run.
+///
 /// # Errors
 ///
-/// Returns the error of the kernel when it gives no process list, and the
-/// error of the file system when the state directory cannot be listed.
+/// Returns the error of the file system when the state directory cannot be
+/// listed.
 pub fn release(
     state_dir: &Path,
     kernel: &mut impl Control,
@@ -288,7 +308,7 @@ pub fn release(
             }
             Ok(file) if wanted.contains_key(&file.path) => {
                 seen.insert(file.path.clone());
-                report.runs.push(release_file(kernel, &file)?);
+                report.runs.push(release_file(kernel, &file));
             }
             _ => {}
         }
@@ -303,6 +323,7 @@ pub fn release(
                 resumed: Vec::new(),
                 still_stopped: Vec::new(),
                 delete_error: None,
+                list_error: None,
                 run_started_micros: run.run_started_micros,
             });
         }
@@ -340,22 +361,30 @@ fn wait_for_runs(
 
 /// Releases one run file that the second read found: a run whose `wb` still
 /// runs is not released, and a run whose `wb` is gone is an orphan.
-fn release_file(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRelease> {
+///
+/// A process list that the kernel does not give leaves the run not released,
+/// with the reason in `list_error`.
+fn release_file(kernel: &mut impl Control, file: &RunFile) -> RunRelease {
     let wb = file.run.wb;
     if !ledger::still_exists(kernel, wb.pid, Some(wb.started)) {
         return release_orphan(kernel, file);
     }
-    let snapshot = kernel.snapshot()?;
-    let keys: BTreeSet<ProcessKey> = file.stops.iter().map(|stop| stop.key).collect();
     let mut still_stopped = BTreeSet::new();
-    for key in &keys {
-        if ledger::still_exists(kernel, key.pid, Some(key.started))
-            && snapshot.get(key.pid).is_some_and(|row| row.stopped)
-        {
-            still_stopped.insert(key.pid);
+    let mut list_error = None;
+    match kernel.snapshot() {
+        Ok(snapshot) => {
+            let keys: BTreeSet<ProcessKey> = file.stops.iter().map(|stop| stop.key).collect();
+            for key in &keys {
+                if ledger::still_exists(kernel, key.pid, Some(key.started))
+                    && snapshot.get(key.pid).is_some_and(|row| row.stopped)
+                {
+                    still_stopped.insert(key.pid);
+                }
+            }
         }
+        Err(error) => list_error = Some(error.to_string()),
     }
-    Ok(RunRelease {
+    RunRelease {
         name: file.run.name.clone(),
         wb_pid: wb.pid,
         path: file.path.clone(),
@@ -363,8 +392,9 @@ fn release_file(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRele
         resumed: Vec::new(),
         still_stopped: still_stopped.into_iter().collect(),
         delete_error: None,
+        list_error,
         run_started_micros: file.run.run_started_micros,
-    })
+    }
 }
 
 impl Release {
@@ -382,9 +412,31 @@ impl Release {
 /// The function sends `SIGCONT` only to a pid that has the recorded start
 /// time and that is stopped. A refused signal is not an error: the process
 /// shows as still stopped.
-fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRelease> {
+///
+/// A process list that the kernel does not give is not an error either. If
+/// the list before the signals fails, the function sends no signal. If the
+/// list after the signals fails, it reports each accepted signal as a resume.
+/// In both cases it keeps the run file and gives the reason in `list_error`.
+fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> RunRelease {
     let keys: BTreeSet<ProcessKey> = file.stops.iter().map(|stop| stop.key).collect();
-    let before = kernel.snapshot()?;
+    let orphan = |resumed: Vec<u32>,
+                  still_stopped: Vec<u32>,
+                  delete_error: Option<String>,
+                  list_error: Option<String>| RunRelease {
+        name: file.run.name.clone(),
+        wb_pid: file.run.wb.pid,
+        path: file.path.clone(),
+        outcome: Outcome::Orphaned,
+        resumed,
+        still_stopped,
+        delete_error,
+        list_error,
+        run_started_micros: file.run.run_started_micros,
+    };
+    let before = match kernel.snapshot() {
+        Ok(before) => before,
+        Err(error) => return orphan(Vec::new(), Vec::new(), None, Some(error.to_string())),
+    };
     let mut sent = BTreeSet::new();
     for key in &keys {
         if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
@@ -397,7 +449,17 @@ fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRe
             sent.insert(key.pid);
         }
     }
-    let after = kernel.snapshot()?;
+    let after = match kernel.snapshot() {
+        Ok(after) => after,
+        Err(error) => {
+            return orphan(
+                sent.into_iter().collect(),
+                Vec::new(),
+                None,
+                Some(error.to_string()),
+            )
+        }
+    };
     let mut still_stopped = BTreeSet::new();
     for key in &keys {
         if ledger::still_exists(kernel, key.pid, Some(key.started))
@@ -416,32 +478,31 @@ fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRe
             _ => {}
         }
     }
-    Ok(RunRelease {
-        name: file.run.name.clone(),
-        wb_pid: file.run.wb.pid,
-        path: file.path.clone(),
-        outcome: Outcome::Orphaned,
+    orphan(
         resumed,
-        still_stopped: still_stopped.into_iter().collect(),
+        still_stopped.into_iter().collect(),
         delete_error,
-        run_started_micros: file.run.run_started_micros,
-    })
+        None,
+    )
 }
 
 /// Releases each run whose `wb` is gone. It never sends a signal to a live
 /// `wb`, and it leaves out each unreadable file.
 ///
+/// A process list that the kernel does not give is not an error. The run
+/// carries the reason, and the release goes on with the next run.
+///
 /// # Errors
 ///
-/// Returns the error of the kernel when it gives no process list, and the
-/// error of the file system when the state directory cannot be listed.
+/// Returns the error of the file system when the state directory cannot be
+/// listed.
 pub fn release_orphans(state_dir: &Path, kernel: &mut impl Control) -> io::Result<Release> {
     let mut report = Release::default();
     for result in ledger::read_runs(state_dir)? {
         let Ok(file) = result else { continue };
         let wb = file.run.wb;
         if !ledger::still_exists(kernel, wb.pid, Some(wb.started)) {
-            report.runs.push(release_orphan(kernel, &file)?);
+            report.runs.push(release_orphan(kernel, &file));
         }
     }
     report.sort();

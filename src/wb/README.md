@@ -180,17 +180,21 @@ make: wb pid 4400 still runs after SIGTERM: NOT RELEASED
 - `ORPHANED`: the `wb` of the run was gone. A line `resumed pid <pid> (<name>)` gives each process
   that `wb --release` resumed. A line `pid <pid> (<name>): still stopped` gives each process that
   stays stopped, and the line after them names the run file that stays. A run with no stopped
-  process gets the line `no process of this run was stopped`.
+  process gets the line `no process of this run was stopped`. When `wb --release` cannot read the
+  process list, the run gets the line
+  `cannot read the process list, thus wb keeps the run file <path>: <reason>`. The release then
+  goes on with the next run.
 - `NOT RELEASED`: the `wb` of the run still runs. A line `pid <pid> (<name>): still stopped` gives
-  each of its processes that is stopped.
+  each of its processes that is stopped. When `wb --release` cannot read the process list, the run
+  gets the line `cannot read the process list: <reason>`.
 
 With no run file, `wb --release` prints `wb limits nothing.`, or `wb limits nothing named <NAME>.`
 with a name. A run file that `wb` cannot read gives the line
 `cannot read the run file <path>: <reason>`, and the file stays.
 
 The exit code is `0` when no recorded process stays stopped. It is `1` when a recorded process
-stays stopped, when a run file is unreadable, or when `wb --release` cannot delete a run file. A
-`NOT RELEASED` run whose processes all run gives `0`.
+stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, or when
+`wb --release` cannot read the process list. A `NOT RELEASED` run whose processes all run gives `0`.
 
 ### The start of a limit run
 
