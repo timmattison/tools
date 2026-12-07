@@ -10109,6 +10109,8 @@ dependencies = [
  "childenv",
  "clap",
  "repowalker",
+ "tempfile",
+ "testcolor",
  "walkdir",
 ]
 
