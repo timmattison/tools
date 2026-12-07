@@ -19,6 +19,7 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -274,8 +275,58 @@ pub fn release(
     name: Option<&str>,
     wait: Duration,
 ) -> io::Result<Release> {
+    let select = name.map_or(Select::All, Select::Name);
+    release_selected(state_dir, kernel, &select, wait)
+}
+
+/// Which run files of a directory a release acts on.
+#[derive(Debug, Clone, Copy)]
+enum Select<'a> {
+    /// Each run file.
+    All,
+    /// Each run file of the process name.
+    Name(&'a str),
+    /// The one run file with this file name.
+    File(&'a OsStr),
+}
+
+impl Select<'_> {
+    /// The name that the report shows, or `None` when it shows no name.
+    fn report_name(&self) -> Option<String> {
+        match self {
+            Self::Name(name) => Some((*name).to_string()),
+            Self::All | Self::File(_) => None,
+        }
+    }
+
+    /// Tells whether the release acts on the readable run file `file`.
+    fn selects(&self, file: &RunFile) -> bool {
+        match self {
+            Self::All => true,
+            Self::Name(name) => file.run.name == *name,
+            Self::File(file_name) => file.path.file_name() == Some(*file_name),
+        }
+    }
+
+    /// Tells whether the report lists the unreadable path `path`. A name
+    /// cannot be read from such a file, thus `All` and `Name` list it.
+    fn lists_unreadable(&self, path: &Path) -> bool {
+        match self {
+            Self::All | Self::Name(_) => true,
+            Self::File(file_name) => path.file_name() == Some(*file_name),
+        }
+    }
+}
+
+/// Does the work of [`release`] for the run files that `select` names.
+fn release_selected(
+    state_dir: &Path,
+    kernel: &mut impl Control,
+    select: &Select<'_>,
+    wait: Duration,
+) -> io::Result<Release> {
     let mut report = Release {
-        name: name.map(str::to_string),
+        name: select.report_name(),
         ..Release::default()
     };
     // Each run that the release acts on, by the path of its run file.
@@ -284,8 +335,11 @@ pub fn release(
     let mut signaled: BTreeMap<PathBuf, ProcessKey> = BTreeMap::new();
     for result in ledger::read_runs(state_dir)? {
         match result {
-            Err(unreadable) => report.unreadable.push(unreadable),
-            Ok(file) if name.is_none_or(|name| file.run.name == name) => {
+            Err(unreadable) if select.lists_unreadable(&unreadable.path) => {
+                report.unreadable.push(unreadable);
+            }
+            Err(_) => {}
+            Ok(file) if select.selects(&file) => {
                 let wb = file.run.wb;
                 if ledger::still_exists(kernel, wb.pid, Some(wb.started)) {
                     // The result does not matter. The wait and the second
@@ -350,8 +404,14 @@ pub fn release_run_file(
     kernel: &mut impl Control,
     wait: Duration,
 ) -> io::Result<Release> {
-    let _ = (run_file, kernel, wait);
-    Ok(Release::default())
+    let Some(file_name) = run_file.file_name() else {
+        return Ok(Release::default());
+    };
+    let directory = run_file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    release_selected(directory, kernel, &Select::File(file_name), wait)
 }
 
 /// Waits until each run of `signaled` has no run file or no live `wb`, or
