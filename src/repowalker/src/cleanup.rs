@@ -469,10 +469,14 @@ mod tests {
             .prefix("repowalker-no-repo-")
             .tempdir()
             .expect("create a temporary directory");
+        // The climb starts below the ceiling. A ceiling equal to the start
+        // directory has no effect, as `find_git_repo_at` describes.
+        let work = dir.path().join("work");
+        fs::create_dir(&work).expect("create work");
 
         assert_eq!(
-            CleanupArgs::default().start_dir_at(dir.path(), Some(dir.path())),
-            StartDir::CurrentDir(dir.path().to_path_buf())
+            CleanupArgs::default().start_dir_at(&work, Some(dir.path())),
+            StartDir::CurrentDir(work.clone())
         );
     }
 
