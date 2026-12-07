@@ -16,7 +16,8 @@
 //!
 //! Two rules apply at the start of a run, in this order:
 //!
-//! 1. The run refuses to start when another live `wb` limits the same name.
+//! 1. The run releases each orphaned run, and prints what it resumed.
+//! 2. The run refuses to start when another live `wb` limits the same name.
 //!    It exits with [`EXIT_SECOND_RUN`](crate::startup::EXIT_SECOND_RUN), and
 //!    its message names the live `wb` and `wb --release <NAME>`.
 //!
@@ -155,6 +156,17 @@ fn limit_until_end(
         .task(me.pid)
         .map(|task| task.started)
         .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
+    let orphans = release::release_orphans(state_dir, &mut kernel).map_err(|error| {
+        io::Error::other(format!(
+            "cannot release the orphaned runs in {}: {error}",
+            state_dir.display()
+        ))
+    })?;
+    if !orphans.is_empty() {
+        for line in orphans.to_string().lines() {
+            eprintln!("wb: {line}");
+        }
+    }
     let mut ledger = Ledger::create(
         state_dir,
         RunRecord {
