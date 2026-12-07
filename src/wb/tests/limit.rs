@@ -149,6 +149,12 @@ enum Event {
     /// The child stopped.
     Stopped,
     /// The child continued.
+    ///
+    /// On macOS, a `SIGCONT` does not wake a `waitpid` that sleeps. The wait
+    /// sees the continue only when a different child of the test process
+    /// changes state, and the next stop of the child clears it. Thus a test
+    /// must not wait for this event of a child that `wb` stops again. Two
+    /// stops prove the continue between them.
     Continued,
     /// The child ended, with its exit code when it exited.
     Ended(Option<i32>),
@@ -579,9 +585,9 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     }
     // At 0.01 cores, a stop that holds the use of one scan period lasts about
     // 1 s, thus a second stop comes soon. A debt of the runs while wb was
-    // stopped holds the member stopped past EVENT_TIMEOUT. The run between
-    // two stops is one scan period, too short for `waitpid` to report each
-    // `Continued`, thus the test waits for the second stop.
+    // stopped holds the member stopped past EVENT_TIMEOUT. The wait does not
+    // see each `Continued` of the member (see `Event::Continued`), thus the
+    // test waits for the second stop.
     busy.wait_for(Event::Stopped);
 
     wb.signal(libc::SIGTERM);
@@ -603,10 +609,12 @@ fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
     other.signal(libc::SIGSTOP);
     other.wait_for(Event::Stopped);
 
-    // A busy member makes wb stop and resume the group.
+    // A busy member makes wb stop and resume the group. Only wb continues the
+    // busy member, thus its second stop proves that wb resumed it. See
+    // `Event::Continued` for why the test does not wait for that event.
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
-    busy.wait_for(Event::Continued);
+    busy.wait_for(Event::Stopped);
     assert!(other.is_stopped());
     assert_eq!(other.pending_events(), Vec::new(), "wb resumed it");
 
