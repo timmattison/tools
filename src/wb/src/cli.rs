@@ -20,7 +20,7 @@ const USAGE: &str = "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]
 pub struct Cli {
     /// The exact name of the processes, as `top` shows it. At most 31
     /// bytes, because macOS keeps no more of the name of a process.
-    #[arg(value_name = "NAME", value_parser = parse_name, required_unless_present_any = ["status", "release"])]
+    #[arg(value_name = "NAME", value_parser = parse_name, required_unless_present_any = ["status", "release", "guardian"])]
     pub name: Option<ProcessName>,
 
     /// The limit, in cores or in percent.
@@ -45,7 +45,7 @@ pub struct Cli {
     /// the processes that it skipped.
     #[arg(
         long,
-        conflicts_with_all = ["name", "dry_run", "cores", "percent", "exit_after"]
+        conflicts_with_all = ["name", "dry_run", "cores", "percent", "exit_after", "guardian"]
     )]
     pub status: bool,
 
@@ -53,13 +53,25 @@ pub struct Cli {
     /// that a gone wb left stopped. With a NAME, only the runs of that name.
     #[arg(
         long,
-        conflicts_with_all = ["dry_run", "cores", "percent", "exit_after", "status"]
+        conflicts_with_all = ["dry_run", "cores", "percent", "exit_after", "status", "guardian"]
     )]
     pub release: bool,
 
     /// The directory of the run files, for the tests.
     #[arg(long, hide = true, value_name = "DIR")]
     state_dir: Option<std::path::PathBuf>,
+
+    /// Run as the guardian of the run file `RUN_FILE`: wait for the end of
+    /// standard input, then release that run file. `wb` starts the guardian
+    /// with a pipe on its standard input, thus the end of input means that
+    /// `wb` ended.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "RUN_FILE",
+        conflicts_with_all = ["name", "dry_run", "cores", "percent", "exit_after", "status", "release", "state_dir"]
+    )]
+    guardian: Option<std::path::PathBuf>,
 }
 
 /// The two ways to give the limit. Exactly one is necessary, except with
@@ -74,7 +86,7 @@ struct LimitArgs {
         value_name = "CORES",
         value_parser = parse_cores,
         allow_negative_numbers = true,
-        required_unless_present_any = ["status", "release", "percent"]
+        required_unless_present_any = ["status", "release", "guardian", "percent"]
     )]
     cores: Option<Cores>,
 
@@ -85,7 +97,7 @@ struct LimitArgs {
         value_name = "PERCENT",
         value_parser = parse_percent,
         allow_negative_numbers = true,
-        required_unless_present_any = ["status", "release", "cores"]
+        required_unless_present_any = ["status", "release", "guardian", "cores"]
     )]
     percent: Option<Cores>,
 }
@@ -106,6 +118,12 @@ impl Cli {
         self.state_dir
             .clone()
             .or_else(crate::ledger::default_state_dir)
+    }
+
+    /// Gives the run file that the hidden `--guardian` names.
+    #[must_use]
+    pub fn guardian(&self) -> Option<&std::path::Path> {
+        self.guardian.as_deref()
     }
 
     /// Gives the limit that the command line gave.
@@ -366,7 +384,10 @@ mod tests {
 
     #[test]
     fn the_guardian_flag_alone_is_a_valid_command_line() {
-        parse(&["--guardian", "/x/y.jsonl"]).expect("--guardian with a run file");
+        let cli = parse(&["--guardian", "/x/y.jsonl"]).expect("--guardian with a run file");
+        assert_eq!(cli.guardian(), Some(std::path::Path::new("/x/y.jsonl")));
+        assert_eq!(cli.limit(), None);
+        assert!(cli.name.is_none());
     }
 
     #[test]
@@ -388,5 +409,13 @@ mod tests {
         let help = Cli::command().render_long_help().to_string();
         assert!(help.contains("--release"), "{help}");
         assert!(!help.contains("guardian"), "{help}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_cli_accepts_the_flag_that_the_guardian_module_gives() {
+        let cli = parse(&[crate::guardian::GUARDIAN_FLAG, "/x/y.jsonl"])
+            .expect("the guardian flag of the module");
+        assert!(cli.guardian().is_some());
     }
 }
