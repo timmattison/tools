@@ -1087,4 +1087,23 @@ mod tests {
             assert!(!reason.is_protection(), "{reason}");
         }
     }
+
+    /// The README of `wb`, which a person reads to learn the protected list.
+    const README: &str = include_str!("../README.md");
+
+    /// The heading of the section of the README that gives the rules of the
+    /// system and the protected list.
+    const SYSTEM_SECTION: &str = "## System processes";
+
+    #[test]
+    fn the_readme_gives_each_protected_name_and_the_flag_that_lifts_the_rules() {
+        let (_, after) = README
+            .split_once(SYSTEM_SECTION)
+            .expect("the README has the section of the system processes");
+        let section = after.split("\n## ").next().unwrap_or(after);
+        for name in PROTECTED_NAMES {
+            assert!(section.contains(&format!("`{name}`")), "{name}");
+        }
+        assert!(section.contains("--allow-system"), "{section}");
+    }
 }
