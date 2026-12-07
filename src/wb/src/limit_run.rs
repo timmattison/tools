@@ -212,6 +212,7 @@ fn limit_until_end(
             live_pid,
         )));
     }
+    let name_text = name.to_string();
     let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
     let mut last_tick = started;
@@ -257,16 +258,9 @@ fn limit_until_end(
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(RunError::Failed(io::Error::other(format!(
-            "{} {} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one. \
-             `wb --status` shows them.",
-            failures.len(),
-            if failures.len() == 1 {
-                "process"
-            } else {
-                "processes"
-            }
-        ))))
+        Err(RunError::Failed(io::Error::other(
+            startup::unresumed_message(&name_text, failures.len()),
+        )))
     }
 }
 

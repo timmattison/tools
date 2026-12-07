@@ -65,9 +65,21 @@ pub fn second_run_refusal(name: &str, live_pid: u32) -> String {
     )
 }
 
+/// Gives the text of the end of a run of `name` that left `count` processes
+/// stopped, because the kernel refused to resume them.
+#[must_use]
+pub fn unresumed_message(name: &str, count: usize) -> String {
+    let _ = name;
+    let noun = if count == 1 { "process" } else { "processes" };
+    format!(
+        "{count} {noun} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one. \
+         `wb --status` shows them."
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{limit_warning, refuses_root, second_run_refusal};
+    use super::{limit_warning, refuses_root, second_run_refusal, unresumed_message};
     use crate::limit::Cores;
 
     /// The user ID of a normal user on macOS.
@@ -120,6 +132,20 @@ mod tests {
         assert_eq!(
             second_run_refusal("my app", 7),
             "wb: wb pid 7 already limits my app. To stop that limit: wb --release 'my app'"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_run_that_left_processes_stopped_names_the_release_command() {
+        assert_eq!(
+            unresumed_message("node", 1),
+            "1 process that wb stopped can still be stopped. `wb --release node` resumes it. \
+             `wb --status` shows it."
+        );
+        assert_eq!(
+            unresumed_message("my app", 2),
+            "2 processes that wb stopped can still be stopped. `wb --release 'my app'` resumes \
+             them. `wb --status` shows them."
         );
     }
 }
