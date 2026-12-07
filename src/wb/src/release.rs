@@ -18,15 +18,18 @@
 //!   resumed pid 4252 (node)
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::ledger::Unreadable;
-use crate::limiter::Control;
+use crate::ledger::{self, RunFile, Unreadable};
+use crate::limiter::{Control, Signal};
 use crate::meter::ProcessKey;
 use crate::scan::Kernel;
+use crate::status::{NOTHING_LIMITED, UNREADABLE};
 
 /// The time that `wb --release` waits for a live run to delete its run file
 /// after the `SIGTERM`.
@@ -39,6 +42,15 @@ pub const EXIT_RELEASED: u8 = 0;
 /// The exit code when a recorded process stays stopped, a run file is
 /// unreadable, or a run file cannot be deleted.
 pub const EXIT_ATTENTION: u8 = 1;
+
+/// The end of the header of a run whose `wb` is gone.
+const WB_GONE: &str = "is gone: ORPHANED";
+/// The line of an orphaned run that had no stopped process.
+const NONE_STOPPED: &str = "  no process of this run was stopped";
+/// The end of the line of a process that is still stopped.
+const STILL_STOPPED: &str = "still stopped";
+/// The end of the line that names the run file that `wb` keeps.
+const KEEPS_BECAUSE: &str = "because a process of this run is still stopped";
 
 /// What the release did with one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,14 +117,82 @@ impl Release {
     /// [`EXIT_RELEASED`].
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        EXIT_RELEASED
+        let attention = self
+            .runs
+            .iter()
+            .any(|run| !run.still_stopped.is_empty() || run.delete_error.is_some());
+        if attention || !self.unreadable.is_empty() {
+            EXIT_ATTENTION
+        } else {
+            EXIT_RELEASED
+        }
     }
 }
 
 /// Gives the release as lines, with no line break after the last line.
 impl fmt::Display for Release {
-    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return match &self.name {
+                None => formatter.write_str(NOTHING_LIMITED),
+                Some(name) => write!(formatter, "wb limits nothing named {name}."),
+            };
+        }
+        let mut lines = Vec::new();
+        for run in &self.runs {
+            run.push_lines(&mut lines);
+        }
+        for unreadable in &self.unreadable {
+            lines.push(format!(
+                "{UNREADABLE} {}: {}",
+                unreadable.path.display(),
+                unreadable.reason
+            ));
+        }
+        formatter.write_str(&lines.join("\n"))
+    }
+}
+
+impl RunRelease {
+    /// Adds the lines of the run to `lines`.
+    fn push_lines(&self, lines: &mut Vec<String>) {
+        let name = &self.name;
+        let pid = self.wb_pid;
+        match self.outcome {
+            Outcome::Orphaned => {
+                lines.push(format!("{name}: wb pid {pid} {WB_GONE}"));
+                for resumed in &self.resumed {
+                    lines.push(format!("  resumed pid {resumed} ({name})"));
+                }
+                self.push_still_stopped(lines);
+                if !self.still_stopped.is_empty() {
+                    lines.push(format!(
+                        "  wb keeps the run file {}, {KEEPS_BECAUSE}",
+                        self.path.display()
+                    ));
+                }
+                if let Some(error) = &self.delete_error {
+                    lines.push(format!(
+                        "  cannot delete the run file {}: {error}",
+                        self.path.display()
+                    ));
+                }
+                if self.resumed.is_empty()
+                    && self.still_stopped.is_empty()
+                    && self.delete_error.is_none()
+                {
+                    lines.push(NONE_STOPPED.to_string());
+                }
+            }
+            Outcome::Stopped | Outcome::NotReleased => {}
+        }
+    }
+
+    /// Adds one line for each process that is still stopped to `lines`.
+    fn push_still_stopped(&self, lines: &mut Vec<String>) {
+        for pid in &self.still_stopped {
+            lines.push(format!("  pid {pid} ({}): {STILL_STOPPED}", self.name));
+        }
     }
 }
 
@@ -123,12 +203,99 @@ impl fmt::Display for Release {
 /// Returns the error of the kernel when it gives no process list, and the
 /// error of the file system when the state directory cannot be listed.
 pub fn release(
-    _state_dir: &Path,
-    _kernel: &mut impl Control,
-    _name: Option<&str>,
+    state_dir: &Path,
+    kernel: &mut impl Control,
+    name: Option<&str>,
     _wait: Duration,
 ) -> io::Result<Release> {
-    Ok(Release::default())
+    let mut report = Release {
+        name: name.map(str::to_string),
+        ..Release::default()
+    };
+    let mut wanted: BTreeSet<PathBuf> = BTreeSet::new();
+    for result in ledger::read_runs(state_dir)? {
+        match result {
+            Err(unreadable) => report.unreadable.push(unreadable),
+            Ok(file) if name.is_none_or(|name| file.run.name == name) => {
+                wanted.insert(file.path);
+            }
+            Ok(_) => {}
+        }
+    }
+    for result in ledger::read_runs(state_dir)? {
+        match result {
+            Err(unreadable) if wanted.contains(&unreadable.path) => {
+                report.unreadable.push(unreadable);
+            }
+            Ok(file) if wanted.contains(&file.path) => {
+                report.runs.push(release_orphan(kernel, &file)?);
+            }
+            _ => {}
+        }
+    }
+    report.sort();
+    Ok(report)
+}
+
+impl Release {
+    /// Puts the runs in the order of their start, and then of the pid of
+    /// `wb`.
+    fn sort(&mut self) {
+        self.runs
+            .sort_by_key(|run| (run.run_started_micros, run.wb_pid));
+    }
+}
+
+/// Resumes each recorded process of a run whose `wb` is gone, and deletes
+/// the run file when no process stays stopped.
+///
+/// The function sends `SIGCONT` only to a pid that has the recorded start
+/// time and that is stopped. A refused signal is not an error: the process
+/// shows as still stopped.
+fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRelease> {
+    let keys: BTreeSet<ProcessKey> = file.stops.iter().map(|stop| stop.key).collect();
+    let before = kernel.snapshot()?;
+    let mut sent = BTreeSet::new();
+    for key in &keys {
+        if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
+            continue;
+        }
+        if !before.get(key.pid).is_some_and(|row| row.stopped) {
+            continue;
+        }
+        if kernel.signal(key.pid, Signal::Continue).is_ok() {
+            sent.insert(key.pid);
+        }
+    }
+    let after = kernel.snapshot()?;
+    let mut still_stopped = BTreeSet::new();
+    for key in &keys {
+        if ledger::still_exists(kernel, key.pid, Some(key.started))
+            && after.get(key.pid).is_some_and(|row| row.stopped)
+        {
+            still_stopped.insert(key.pid);
+        }
+    }
+    let resumed = sent.difference(&still_stopped).copied().collect();
+    let mut delete_error = None;
+    if still_stopped.is_empty() {
+        match fs::remove_file(&file.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                delete_error = Some(error.to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(RunRelease {
+        name: file.run.name.clone(),
+        wb_pid: file.run.wb.pid,
+        path: file.path.clone(),
+        outcome: Outcome::Orphaned,
+        resumed,
+        still_stopped: still_stopped.into_iter().collect(),
+        delete_error,
+        run_started_micros: file.run.run_started_micros,
+    })
 }
 
 /// Releases each run whose `wb` is gone. It never sends a signal to a live
