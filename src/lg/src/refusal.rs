@@ -99,7 +99,7 @@ impl LockHolder {
     /// Tells if the holder is a daemon of lg. A holder with no known command
     /// name is not, so the text never tells a person to stop an unrelated
     /// process.
-    fn is_daemon(&self) -> bool {
+    fn is_daemon(&self, _daemon_command: Option<&str>) -> bool {
         self.command.as_deref() == Some(DAEMON_COMMAND)
     }
 }
@@ -151,7 +151,12 @@ impl Refusal {
     /// the order to do them, with its command on a line of its own. A command
     /// starts with `sudo` when `me` cannot do the step.
     #[must_use]
-    pub fn text(&self, me: Uid, name_of: &mut dyn FnMut(Uid) -> String) -> String {
+    pub fn text(
+        &self,
+        me: Uid,
+        daemon_command: Option<&str>,
+        name_of: &mut dyn FnMut(Uid) -> String,
+    ) -> String {
         let lock = self.lock.display();
         let (finding, noun, removal, holder) = match &self.unfit {
             Unfit::Links { count, holder } => (
@@ -193,7 +198,7 @@ impl Refusal {
         let remove = step(me, &removers, &format!("{removal} {path}"));
         let mut lines = vec![finding];
         let closing = match holder {
-            Some(Some(holder)) if holder.is_daemon() => {
+            Some(Some(holder)) if holder.is_daemon(daemon_command) => {
                 let user = name_of(holder.uid);
                 let pid = holder.pid;
                 lines.push(format!(
@@ -242,7 +247,11 @@ impl Refusal {
     /// process. [`is_refusal`] finds such an error.
     #[must_use]
     pub fn into_error(self) -> io::Error {
-        let text = self.text(crate::process::current_uid(), &mut user::name_or_number);
+        let text = self.text(
+            crate::process::current_uid(),
+            crate::process::daemon_command_name().as_deref(),
+            &mut user::name_or_number,
+        );
         io::Error::new(io::ErrorKind::InvalidData, LockRefusal(text))
     }
 }
@@ -319,7 +328,7 @@ mod tests {
 
     /// Gives the text of `refusal` for `me`.
     fn text_for(refusal: &Refusal, me: Uid) -> String {
-        refusal.text(me, &mut name_of)
+        refusal.text(me, None, &mut name_of)
     }
 
     /// A refusal of `/var/tmp/lg/lg.lock`, which `owner` owns, in a
@@ -387,6 +396,34 @@ mod tests {
              Do not remove the file while the daemon runs. A second daemon can then start, and \
              the load becomes the sum of the two daemons."
         );
+    }
+
+    #[test]
+    fn a_holder_with_the_command_name_of_a_daemon_of_this_lg_is_stopped_first() {
+        let unfit = two_names(holder(4321, SCYLOS, Some("lg-dev")));
+        let text = refusal(unfit, TIM, TIM).text(TIM, Some("lg-dev"), &mut name_of);
+        assert!(
+            text.contains(
+                "The daemon of scylos runs as process 4321 and holds the lock. Stop the daemon \
+                 first."
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            commands(&text),
+            ["sudo kill 4321", "rm '/var/tmp/lg/lg.lock'"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_holder_with_another_command_name_than_this_lg_is_never_stopped() {
+        for own in [Some("lg"), None] {
+            let unfit = two_names(holder(4321, SCYLOS, Some("lg-dev")));
+            let text = refusal(unfit, TIM, TIM).text(TIM, own, &mut name_of);
+            assert_eq!(commands(&text), ["rm '/var/tmp/lg/lg.lock'"], "{text}");
+            assert!(text.contains("It is not a daemon of lg"), "{text}");
+        }
     }
 
     #[test]

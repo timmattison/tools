@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -63,7 +63,13 @@ impl Fixture {
     /// Gives a command for `lg` with this fixture directory, the life limit,
     /// and no standard input.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_lg"));
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_lg")), args)
+    }
+
+    /// Gives a command for the lg binary at `program`, with the same
+    /// environment as [`Fixture::command`].
+    pub fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = childenv::fixture_command(program);
         command
             .args(args)
             .env("LG_DIR", &self.dir)

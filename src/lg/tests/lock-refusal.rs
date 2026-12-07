@@ -21,6 +21,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lg::place::LOCK_FILE_NAME;
 use support::{code, daemons_of, process_is_gone, stderr, wait_until, Fixture, WAIT_BOUND};
@@ -39,7 +40,19 @@ fn lock_of(fixture: &Fixture) -> PathBuf {
 /// Runs a request that lg must refuse, and gives the text of the refusal
 /// without the prefix `lg: `.
 fn refusal(fixture: &Fixture) -> String {
-    let output = fixture.lg(&["-c", "1", "--name", "refused", "--timeout", "30"]);
+    refusal_from(fixture, Path::new(env!("CARGO_BIN_EXE_lg")))
+}
+
+/// Runs the refused request with the lg binary at `program`, and gives the
+/// text of the refusal without the prefix `lg: `.
+fn refusal_from(fixture: &Fixture, program: &Path) -> String {
+    let output = fixture
+        .command_of(
+            program,
+            &["-c", "1", "--name", "refused", "--timeout", "30"],
+        )
+        .output()
+        .expect("lg must start");
     assert_eq!(code(&output), 1, "lg did not refuse: {}", stderr(&output));
     let text = stderr(&output);
     let text = text.trim_end();
@@ -169,6 +182,67 @@ fn a_daemon_that_holds_a_lock_file_with_two_names_is_stopped_before_the_rm_step(
     );
     assert_request_works(&fixture);
     assert_ne!(fixture.daemon_pid(), old);
+    assert!(
+        wait_until(WAIT_BOUND, || daemons_of(&fixture.dir).len() == 1),
+        "daemons: {:?}",
+        daemons_of(&fixture.dir)
+    );
+}
+
+/// A directory that holds a copy of the lg binary. The drop removes it.
+struct CopyDir(PathBuf);
+
+impl Drop for CopyDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A daemon that a copy of lg with another file name started is a daemon of
+/// lg for the text, thus the text gives the stop step before the rm step.
+#[test]
+fn a_daemon_of_a_copy_of_lg_with_another_name_is_stopped_before_the_rm_step() {
+    let fixture = Fixture::new();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let copy_dir =
+        CopyDir(std::env::temp_dir().join(format!("lg-copy-{}-{nanos}", std::process::id())));
+    fs::create_dir(&copy_dir.0).expect("make the directory of the copy");
+    let copy = copy_dir.0.join("lg-dev");
+    fs::copy(env!("CARGO_BIN_EXE_lg"), &copy).expect("copy the lg binary");
+
+    let output = fixture
+        .command_of(&copy, &["-c", "1", "--name", "before", "--timeout", "30"])
+        .output()
+        .expect("the copy must start");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let old = fixture.daemon_pid();
+    let lock = lock_of(&fixture);
+    fs::hard_link(&lock, fixture.dir.join("second-name")).expect("make the second name");
+
+    let text = refusal_from(&fixture, &copy);
+
+    let user = support::tool_stdout("id", &["-un"]);
+    assert!(
+        text.contains(&format!(
+            "\nThe daemon of {} runs as process {old} and holds the lock. Stop the daemon first. ",
+            user.trim()
+        )),
+        "{text}"
+    );
+    let steps = commands(&text);
+    assert_eq!(
+        steps,
+        [format!("kill {old}"), removal("rm", &lock)],
+        "{text}"
+    );
+    run_each(&steps);
+    assert!(
+        wait_until(WAIT_BOUND, || process_is_gone(old)),
+        "the kill step did not stop the daemon {old}"
+    );
+    assert_request_works(&fixture);
     assert!(
         wait_until(WAIT_BOUND, || daemons_of(&fixture.dir).len() == 1),
         "daemons: {:?}",

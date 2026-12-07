@@ -41,6 +41,21 @@ fn is_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
+/// The count of bytes of a command name that Linux keeps: `TASK_COMM_LEN`
+/// less the closing NUL.
+#[cfg(any(target_os = "linux", test))]
+const COMM_BYTES: usize = 15;
+
+/// Gives the part of a file name that Linux keeps as the command name of a
+/// process.
+///
+/// The function is pure and compiles for the tests on each platform, so its
+/// tests run on macOS too.
+#[cfg(any(target_os = "linux", test))]
+fn comm_of(file_name: &[u8]) -> &[u8] {
+    file_name
+}
+
 /// Reads the state and the start time from the text of `/proc/<pid>/stat`.
 ///
 /// The command name is in parentheses and can hold spaces and parentheses.
@@ -333,6 +348,17 @@ mod platform {
     }
 }
 
+/// Gives the command name that the kernel gives to a daemon that this
+/// process starts, or `None` when lg cannot read it.
+///
+/// The client starts the daemon from `std::env::current_exe`, thus the
+/// daemon has the file name of that binary. A copy of lg with another file
+/// name makes a daemon with that name.
+#[must_use]
+pub fn daemon_command_name() -> Option<String> {
+    None
+}
+
 /// Gives the parent of this process, or `None` when the parent is not a
 /// valid PID.
 #[must_use]
@@ -516,6 +542,21 @@ mod tests {
         assert!(
             file_name.starts_with(&name),
             "{name:?} does not start {file_name:?}"
+        );
+    }
+
+    #[test]
+    fn linux_keeps_15_bytes_of_a_file_name() {
+        assert_eq!(comm_of(b"lg-0123456789abcdef"), b"lg-0123456789ab");
+        assert_eq!(comm_of(b"lg-dev"), b"lg-dev");
+        assert_eq!(comm_of(b"lg-0123456789ab"), b"lg-0123456789ab");
+    }
+
+    #[test]
+    fn the_daemon_command_name_is_the_command_name_of_this_process() {
+        assert_eq!(
+            daemon_command_name(),
+            Some(command_name(this_process()).unwrap().unwrap())
         );
     }
 
