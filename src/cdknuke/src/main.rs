@@ -47,17 +47,15 @@ fn main() {
     let removals = collect_removals(&start_dir, cleanup.worktrees, cli.hidden);
     if removals.is_empty() {
         println!("No cdk.out directories found.");
-        return;
-    }
-
-    if let Err(e) = removals.apply(cleanup.dry_run, &mut io::stdout(), &mut io::stderr()) {
+    } else if let Err(e) = removals.apply(cleanup.dry_run, &mut io::stdout(), &mut io::stderr()) {
         eprintln!("Error writing the output: {e}");
         exit(1);
     }
 
+    // A dry run always closes with the shared line, as rr and nodenuke do.
     if cleanup.dry_run {
         println!("{DRY_RUN_END}");
-    } else {
+    } else if !removals.is_empty() {
         println!("Cleanup complete!");
     }
 }
