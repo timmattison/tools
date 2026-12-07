@@ -10,7 +10,7 @@
 //!   pid 4250 (node): stopped
 //!   pid 4251 (node): running
 //!   pid 4252 (node): stopped
-//!   2 processes of this run are still stopped. To resume them: kill -CONT 4250 4252
+//!   2 processes of this run are still stopped. To resume them: wb --release node
 //! ```
 
 use std::fmt;
@@ -25,6 +25,7 @@ use crate::ledger::{self, SkipRecord, Unreadable};
 use crate::limit::Cores;
 #[cfg(target_os = "macos")]
 use crate::macos::MacKernel;
+use crate::release::release_command;
 use crate::scan::Kernel;
 
 /// The text when no run file exists.
@@ -33,11 +34,11 @@ pub const NOTHING_LIMITED: &str = "wb limits nothing.";
 /// The end of the header of a run whose `wb` still runs.
 const WB_RUNS: &str = "runs";
 /// The end of the header of a run whose `wb` is gone.
-const WB_GONE: &str = "is gone: ORPHANED";
+pub(crate) const WB_GONE: &str = "is gone: ORPHANED";
 /// The line of an orphaned run that has no stopped process.
 const NONE_STOPPED: &str = "  no process of this run is still stopped";
 /// The start of the line for a run file that the reader could not read.
-const UNREADABLE: &str = "cannot read the run file";
+pub(crate) const UNREADABLE: &str = "cannot read the run file";
 /// The state of a process that is stopped.
 const STOPPED: &str = "stopped";
 /// The state of a process that is not stopped.
@@ -211,20 +212,12 @@ impl RunStatus {
     /// The last line of an orphaned run: how many processes are still
     /// stopped, and the command that resumes them.
     fn orphan_summary(&self) -> String {
-        let pids = self.stopped_pids();
-        let list = pids
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        match pids.len() {
+        let command = release_command(&self.name);
+        match self.stopped_pids().len() {
             0 => NONE_STOPPED.to_string(),
-            1 => {
-                format!("  1 process of this run is still stopped. To resume it: kill -CONT {list}")
-            }
+            1 => format!("  1 process of this run is still stopped. To resume it: {command}"),
             count => format!(
-                "  {count} processes of this run are still stopped. To resume them: kill -CONT \
-                 {list}"
+                "  {count} processes of this run are still stopped. To resume them: {command}"
             ),
         }
     }
@@ -408,7 +401,7 @@ mod tests {
             status.to_string(),
             "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4250 (node): \
              stopped\n  pid 4251 (node): running\n  pid 4252 (node): stopped\n  2 processes of \
-             this run are still stopped. To resume them: kill -CONT 4250 4252"
+             this run are still stopped. To resume them: wb --release node"
         );
         assert_eq!(status.exit_code(), 1);
     }
@@ -427,7 +420,7 @@ mod tests {
         assert_eq!(
             status.to_string(),
             "node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED\n  pid 4250 (node): \
-             stopped\n  1 process of this run is still stopped. To resume it: kill -CONT 4250"
+             stopped\n  1 process of this run is still stopped. To resume it: wb --release node"
         );
         assert_eq!(status.exit_code(), 1);
     }

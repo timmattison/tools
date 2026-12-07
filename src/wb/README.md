@@ -7,6 +7,8 @@
   that `wb` never touches, with the reason. It sends no signal.
 - `--status` shows each limit that `wb` holds now, and each process that a run of `wb` left
   stopped.
+- `--release` undoes each limit of `wb`. It stops each `wb` that runs, and it resumes each process
+  that a `wb` that is gone left stopped.
 - To install: `cargo install --git https://github.com/timmattison/tools wb`
 
 Each change that `wb` makes must be one that `wb` can undo completely, and a user must always be
@@ -14,18 +16,19 @@ able to find what `wb` limits. Thus `wb` never touches some processes, and the d
 one of them.
 
 > **CAUTION: A `SIGKILL` OF `wb` LEAVES THE PROCESSES THAT IT STOPPED STOPPED.** A `SIGKILL`
-> (`kill -9`), a crash, or an abort of `wb` runs none of its exit code. To find each process that
+> (`kill -9`), a crash, or an abort of `wb` runs none of its exit code. To resume each process that
 > `wb` left stopped, run:
 >
 > ```bash
-> wb --status
+> wb --release node
 > ```
 >
-> It shows the run as `ORPHANED`, lists its stopped processes, and gives the command that resumes
-> them: `kill -CONT <pids>`. Issue #881 changes that command to `wb --release`. Issue #882 still
-> adds a guardian process that resumes the processes by itself.
+> Give the name that `wb` limited. `wb --release node` also stops a limit of `node` that still
+> runs. With no name, `wb --release` does this for each name. The next limit run of `wb` also
+> resumes these processes at its start. `wb --status` shows each such run as `ORPHANED`, with its
+> stopped processes. Issue #882 still adds a guardian process that resumes the processes by itself.
 >
-> If `wb --status` is not available, find each stopped process with `ps`:
+> If `wb` is not available, find each stopped process with `ps`:
 >
 > ```bash
 > ps -A -o pid,stat,comm | awk '$2 ~ /^T/'
@@ -41,6 +44,8 @@ wb node -c 1                # all node processes together, at most 1 core
 wb node -p 150              # all node processes together, at most 150% (1.5 cores)
 wb node -c 1 --dry-run      # measure and show the CPU use, and send no signal
 wb --status                 # show each limit of wb, and each process that it left stopped
+wb --release                # undo each limit of wb
+wb --release node           # undo only the limits of node
 ```
 
 - `<NAME>`: The exact name of the processes, as `top` shows it. `ps -c` can show a different name,
@@ -53,15 +58,19 @@ wb --status                 # show each limit of wb, and each process that it le
 - `--dry-run`: Measure and show the CPU use, and send no signal.
 - `--status`: Show each limit of `wb`. It takes no other argument, and it needs no name and no
   limit. See [Status](#status).
+- `--release [NAME]`: Undo each limit of `wb`, or only the limits of `NAME`. It takes no limit and
+  no other flag. See [Release](#release). If the name starts with `-`, write `--` before it:
+  `wb --release -- -name`.
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
 - `-h`, `--help`: Print the usage.
 
-Except with `--status`, a name and exactly one of `-c` and `-p` are necessary. A value that is
-zero, negative, NaN, or infinite is a usage error. A limit at or above the count of cores of the
-Mac gets a warning, because it has no effect.
+Except with `--status` and `--release`, a name and exactly one of `-c` and `-p` are necessary. A
+value that is zero, negative, NaN, or infinite is a usage error. A limit at or above the count of
+cores of the Mac gets a warning, because it has no effect.
 
 `wb` refuses to run as root. In this version, it limits only the processes of the user that runs
-it. `wb --status` only reads, thus root can run it.
+it. `wb --status` only reads, thus root can run it. `wb --release` sends signals, thus root cannot
+run it.
 
 `wb` has no `--shell-setup`. It needs nothing from the shell.
 
@@ -72,7 +81,9 @@ continues.
 ## Output
 
 The limit prints nothing while it runs. It prints a warning or an error on the standard error.
-Issue #884 makes it show the limit while it runs.
+At its start, it also prints there what it released (see
+[The start of a limit run](#the-start-of-a-limit-run)). Issue #884 makes it show the limit while
+it runs.
 
 Each second, the dry run prints one report. Ctrl-C stops it.
 
@@ -105,7 +116,8 @@ sends no signal, thus it writes no run file.
   time, it appends the pid, the start time, and the name of that process. When it skips a process
   for the first time, it appends the pid and the reason. A clean exit deletes the file after `wb`
   resumed each process. If `wb` cannot resume a process, the file stays, and `wb --status` shows
-  that process.
+  that process. When the `wb` of a run is gone, `wb --release` or the next limit run releases the
+  run and deletes its file.
 - **Format.** One JSON object on each line, and `wb` only appends. When many recorded processes
   are gone, `wb` rewrites the file through a temporary file and a rename.
 
@@ -127,15 +139,89 @@ node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED
   pid 4250 (node): stopped
   pid 4251 (node): running
   pid 4252 (node): stopped
-  2 processes of this run are still stopped. To resume them: kill -CONT 4250 4252
+  2 processes of this run are still stopped. To resume them: wb --release node
 ```
 
-Issue #881 changes that command to `wb --release`. With no run file, `wb --status` prints
-`wb limits nothing.` A run file that `wb` cannot read gives the line
+The command puts the name in single quotes when the shell needs them. With no run file,
+`wb --status` prints `wb limits nothing.` A run file that `wb` cannot read gives the line
 `cannot read the run file <path>: <reason>`.
 
 The exit code is `1` when an orphaned run has a stopped process, or when a run file is
 unreadable. Else it is `0`.
+
+## Release
+
+`wb --release` undoes each limit that a run file names. `wb --release <NAME>` undoes only the
+limits of that name, and it does not touch the runs of other names.
+
+1. For each run whose `wb` still runs, `wb --release` sends `SIGTERM` to that `wb`. That `wb`
+   resumes each process that it stopped, and it deletes its run file. `wb --release` waits at most
+   5 s for these files.
+2. Then, for each run whose `wb` is gone, `wb --release` sends `SIGCONT` to each recorded process
+   that is stopped and that still has its recorded start time. A pid with a different start time is
+   a different process, thus it gets no signal. Then `wb --release` deletes the run file.
+
+If a process stays stopped, the run file stays, so that `wb --status` still shows that process.
+
+If a `wb` still runs after the 5 s, `wb --release` shows its run as `NOT RELEASED`. It then sends no
+more signals to that `wb` or to its processes. For example, a `wb` that `kill -STOP` stopped gets
+the `SIGTERM` only when it continues.
+
+```
+node: wb pid 4242 stopped, and it resumed its processes
+node: wb pid 4300 is gone: ORPHANED
+  resumed pid 4250 (node)
+  resumed pid 4252 (node)
+make: wb pid 4400 still runs after SIGTERM: NOT RELEASED
+  pid 4410 (make): still stopped
+```
+
+- `stopped, and it resumed its processes`: the `wb` of the run ended after the `SIGTERM`.
+- `ORPHANED`: the `wb` of the run was gone. A line `resumed pid <pid> (<name>)` gives each process
+  that `wb --release` resumed. A line `pid <pid> (<name>): still stopped` gives each process that
+  stays stopped, and the line after them names the run file that stays. A run with no stopped
+  process gets the line `no process of this run was stopped`. When `wb --release` cannot read the
+  process list, the run gets the line
+  `cannot read the process list, thus wb keeps the run file <path>: <reason>`. The release then
+  goes on with the next run.
+- `NOT RELEASED`: the `wb` of the run still runs. A line `pid <pid> (<name>): still stopped` gives
+  each of its processes that is stopped. When `wb --release` cannot read the process list, the run
+  gets the line `cannot read the process list: <reason>`.
+
+With no run file, `wb --release` prints `wb limits nothing.`, or `wb limits nothing named <NAME>.`
+with a name. A run file that `wb` cannot read gives the line
+`cannot read the run file <path>: <reason>`, and the file stays.
+
+The exit code is `0` when no recorded process stays stopped. It is `1` when a recorded process
+stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, or when
+`wb --release` cannot read the process list. A `NOT RELEASED` run whose processes all run gives `0`.
+
+### The start of a limit run
+
+Each limit run obeys two rules at its start, in this order:
+
+1. **Orphaned runs.** The run releases each run whose `wb` is gone, of each name, as
+   `wb --release` does. It never stops a `wb` that runs. It prints what it did on the standard
+   error:
+
+   ```
+   wb: node: wb pid 4300 is gone: ORPHANED
+   wb:   resumed pid 4250 (node)
+   ```
+
+2. **One run for each name.** If a `wb` that runs already limits the name, the new run deletes its
+   own run file and exits `2`:
+
+   ```
+   wb: wb pid 4242 already limits node. To stop that limit: wb --release node
+   ```
+
+   The new run makes this check after it created its own run file. Thus, of two runs of one name
+   that start at the same time, at least one refuses, and both can refuse. Two runs never limit
+   one name.
+
+The dry run obeys neither rule. It sends no signal, `wb` never refuses it, and it never blocks a
+limit run.
 
 ## The processes that wb never touches
 
@@ -212,23 +298,29 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 ## Exit codes
 
 - `0`: `--help` or `--version`. `--status` found no orphaned run with a stopped process, and no
-  unreadable run file. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or
+  unreadable run file. `--release` left no recorded process stopped. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or
   `SIGQUIT`, and resumed each process that it stopped. Or the reader of the standard output of
   the dry run stopped reading.
 - `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed. Or
   the kernel refused to resume a process that `wb` stopped: `wb` names each such pid. Or `wb`
-  cannot create or delete its run file. Or `--status` found an orphaned run with a stopped
-  process, or a run file that it cannot read.
-- `2`: A usage error, or root runs the dry run or the limit.
+  cannot create, write, or delete its run file. Or the user has no home directory, thus the limit,
+  `--status`, and `--release` cannot find the state directory. Or `--status` found an orphaned run
+  with a stopped process, or a run file that it cannot read. Or `--release` left a recorded
+  process stopped, found a run file that it cannot read, or cannot delete a run file.
+- `2`: A usage error, or root runs the dry run, the limit, or `--release`. Or a `wb` that runs
+  already limits the name of a new limit run.
 
 ## Limits
 
 - **macOS only.** The process list, the CPU time, and the job rule come from calls of the macOS
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
-- **A `SIGKILL` of `wb`.** See the caution at the top. `wb --status` finds the processes, but it
-  does not resume them. Issue #882 adds a guardian process that resumes the processes after a
-  `SIGKILL` of `wb`.
+- **A `SIGKILL` of `wb`.** See the caution at the top. The processes stay stopped until
+  `wb --release` or the next limit run resumes them. Issue #882 adds a guardian process that
+  resumes the processes at once after a `SIGKILL` of `wb`.
+- **A stop after `wb` is gone.** The release of an orphaned run sends `SIGCONT` to each recorded
+  process that is stopped. If a person stopped such a process after its `wb` was gone, for example
+  with Ctrl-Z, the release continues it too.
 - **A `SIGSTOP` of `wb`.** `wb` cannot catch a `SIGSTOP`, for example from a debugger or from
   `kill -STOP`, thus it cannot resume the group first. Until `wb` continues, each process that it
   stopped stays stopped, and each other member runs with no limit. When `wb` continues, the

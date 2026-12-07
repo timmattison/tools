@@ -177,6 +177,10 @@ fn help_shows_status_and_hides_the_state_directory_flag() {
         "the help gives --status: {stdout}"
     );
     assert!(
+        stdout.contains("--release"),
+        "the help gives --release: {stdout}"
+    );
+    assert!(
         !stdout.contains("state-dir"),
         "the help hides the flag of the tests: {stdout}"
     );
