@@ -363,4 +363,30 @@ mod tests {
         assert!(help.contains("--release"), "{help}");
         assert!(help.contains("wb --release [NAME]"), "{help}");
     }
+
+    #[test]
+    fn the_guardian_flag_alone_is_a_valid_command_line() {
+        parse(&["--guardian", "/x/y.jsonl"]).expect("--guardian with a run file");
+    }
+
+    #[test]
+    fn the_guardian_flag_refuses_each_other_argument() {
+        for args in [
+            &["--guardian", "/x", "name", "-c", "1"][..],
+            &["--guardian", "/x", "--status"],
+            &["--guardian", "/x", "--release"],
+            &["--guardian", "/x", "--dry-run"],
+            &["--guardian", "/x", "--state-dir", "/s"],
+        ] {
+            assert_eq!(error_kind(args), ErrorKind::ArgumentConflict, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_help_does_not_show_the_guardian() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("--release"), "{help}");
+        assert!(!help.contains("guardian"), "{help}");
+    }
 }
