@@ -7,19 +7,13 @@
 use std::path::PathBuf;
 
 use crate::limit::Cores;
+use crate::rules::ROOT_UID;
 
 /// The text that `wb` gives on a platform other than macOS.
 pub const UNSUPPORTED_PLATFORM: &str = "wb supports only macOS.";
 
 /// The exit code on a platform other than macOS.
 pub const EXIT_UNSUPPORTED: u8 = 1;
-
-/// The text that `wb` gives when root runs it.
-pub const ROOT_REFUSAL: &str = "wb: wb does not run as root. This version limits only the \
-                                processes of the user that runs it.";
-
-/// The exit code when root runs `wb`. It is the code of a usage error.
-pub const EXIT_ROOT: u8 = 2;
 
 /// The text that `wb` gives when it needs its state directory and the user has
 /// no home directory.
@@ -33,19 +27,6 @@ pub const EXIT_SECOND_RUN: u8 = 2;
 /// usage error.
 pub const EXIT_PROTECTED: u8 = 2;
 
-/// The user ID of root.
-const ROOT_UID: u32 = 0;
-
-/// Tells whether `wb` must refuse to run, because root runs it.
-///
-/// `real_uid` and `effective_uid` are the user IDs of the process of `wb`.
-/// `wb` refuses when either one is root, because `sudo` and a set-user-ID
-/// file each make one of them root.
-#[must_use]
-pub fn refuses_root(real_uid: u32, effective_uid: u32) -> bool {
-    real_uid == ROOT_UID || effective_uid == ROOT_UID
-}
-
 /// Gives the directory of the run files of a limit run.
 ///
 /// A root run keeps its run file in `system_dir`, where each user can read it
@@ -57,8 +38,11 @@ pub fn limit_state_dir(
     user_dir: Option<PathBuf>,
     system_dir: PathBuf,
 ) -> Option<PathBuf> {
-    let _ = (effective_uid, system_dir);
-    user_dir
+    if effective_uid == ROOT_UID {
+        Some(system_dir)
+    } else {
+        user_dir
+    }
 }
 
 /// Gives the warning for a limit that has no effect, or `None`.
@@ -133,28 +117,13 @@ pub fn guardian_start_failure(error: &std::io::Error) -> String {
 mod tests {
     use super::{
         guardian_start_failure, limit_state_dir, limit_warning, protected_name_refusal,
-        refuses_root, second_run_refusal, unresumed_message,
+        second_run_refusal, unresumed_message,
     };
     use crate::limit::Cores;
     use std::path::PathBuf;
 
     /// The user ID of a normal user on macOS.
     const USER: u32 = 501;
-
-    #[test]
-    fn root_is_refused_by_its_real_or_its_effective_user_id() {
-        assert!(refuses_root(0, 0));
-        assert!(refuses_root(USER, 0), "a set-user-ID root file");
-        assert!(
-            refuses_root(0, USER),
-            "root that changed its effective user"
-        );
-    }
-
-    #[test]
-    fn a_normal_user_is_not_refused() {
-        assert!(!refuses_root(USER, USER));
-    }
 
     #[test]
     fn root_keeps_its_run_file_in_the_system_directory_also_with_no_user_directory() {

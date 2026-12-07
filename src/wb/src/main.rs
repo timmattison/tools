@@ -20,29 +20,23 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Runs the guardian, or shows the status, or releases the runs, or refuses
-/// root, warns about a limit with no effect, runs the dry run or the limit,
-/// and gives the exit code.
+/// Runs the guardian, or shows the status, or releases the runs, or warns
+/// about a limit with no effect, runs the dry run or the limit, and gives the
+/// exit code. Root can run each of them. A root limit keeps its run file in
+/// the system directory.
 #[cfg(target_os = "macos")]
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
     use wb::startup::{
-        limit_state_dir, limit_warning, protected_name_refusal, refuses_root, EXIT_PROTECTED,
-        EXIT_ROOT, NO_HOME_DIRECTORY, ROOT_REFUSAL,
+        limit_state_dir, limit_warning, protected_name_refusal, EXIT_PROTECTED, NO_HOME_DIRECTORY,
     };
 
-    // The guardian comes first. A `wb` that runs a limit starts it, and it
-    // sends signals, thus root cannot run it, as for the release.
+    // The guardian comes first. A `wb` that runs a limit starts it.
     if let Some(run_file) = cli.guardian() {
-        if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
-            eprintln!("{ROOT_REFUSAL}");
-            return ExitCode::from(EXIT_ROOT);
-        }
         return wb::guardian::run(run_file);
     }
-    // The status only reads. It sends no signal, thus root can run it, and it
-    // needs no limit.
+    // The status only reads. It sends no signal, and it needs no limit.
     if cli.status {
         let Some(state_dir) = cli.state_dir() else {
             eprintln!("{NO_HOME_DIRECTORY}");
@@ -50,12 +44,7 @@ fn run(cli: &Cli) -> ExitCode {
         };
         return wb::status::run(&state_dir);
     }
-    // The release sends signals, thus root cannot run it, as for the limit.
     if cli.release {
-        if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
-            eprintln!("{ROOT_REFUSAL}");
-            return ExitCode::from(EXIT_ROOT);
-        }
         let Some(state_dir) = cli.state_dir() else {
             eprintln!("{NO_HOME_DIRECTORY}");
             return ExitCode::FAILURE;
@@ -70,10 +59,6 @@ fn run(cli: &Cli) -> ExitCode {
             )
             .exit()
     };
-    if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
-        eprintln!("{ROOT_REFUSAL}");
-        return ExitCode::from(EXIT_ROOT);
-    }
     let Some(name) = cli.name.clone() else {
         Cli::command()
             .error(ErrorKind::MissingRequiredArgument, "a name is necessary")

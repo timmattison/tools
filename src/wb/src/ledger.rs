@@ -371,7 +371,7 @@ impl Ledger {
         run: RunRecord,
         compact_at: usize,
     ) -> io::Result<Self> {
-        fs::create_dir_all(state_dir)?;
+        create_state_dir(state_dir)?;
         let file_name = format!(
             "{}-{}.{RUN_FILE_EXTENSION}",
             run.wb.pid,
@@ -567,13 +567,78 @@ fn replace_file(path: &Path, lines: &[Line]) -> io::Result<()> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let temporary = path.with_file_name(format!(".{file_name}{TEMPORARY_SUFFIX}"));
-    let written = write_new_file(&temporary, lines).and_then(|()| fs::rename(&temporary, path));
+    let written = write_new_file(&temporary, lines)
+        .and_then(|()| make_readable(&temporary))
+        .and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
         // The first error is the one that matters. A leftover file is harmless
         // because a reader ignores names that start with a dot.
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// The mode of a run file: each user can read it, and only the owner can
+/// write it.
+#[cfg(unix)]
+const RUN_FILE_MODE: u32 = 0o644;
+
+/// The mode of a directory that `Ledger::create` makes: each user can read
+/// it.
+#[cfg(unix)]
+const STATE_DIR_MODE: u32 = 0o755;
+
+/// Gives the file `path` the mode [`RUN_FILE_MODE`], whatever the umask is.
+#[cfg(unix)]
+fn make_readable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(RUN_FILE_MODE))
+}
+
+/// Does nothing. Only Unix has file modes.
+#[cfg(not(unix))]
+fn make_readable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Gives the directory `path` the mode [`STATE_DIR_MODE`], whatever the umask
+/// is.
+#[cfg(unix)]
+fn make_traversable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(STATE_DIR_MODE))
+}
+
+/// Does nothing. Only Unix has directory modes.
+#[cfg(not(unix))]
+fn make_traversable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Makes `state_dir` and each missing parent, from the first directory that
+/// exists down. Each directory that this call makes gets the mode 755,
+/// whatever the umask is, so that each user can read the run files in it. A
+/// directory that exists keeps its mode. A directory that another process
+/// makes at the same time is not an error, and this call leaves its mode
+/// alone.
+fn create_state_dir(state_dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut current = Some(state_dir);
+    while let Some(path) = current {
+        if path.as_os_str().is_empty() || path.is_dir() {
+            break;
+        }
+        missing.push(path);
+        current = path.parent();
+    }
+    for path in missing.into_iter().rev() {
+        match fs::create_dir(path) {
+            Ok(()) => make_traversable(path)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Writes a new file with `lines`, and makes sure that the data is on the
