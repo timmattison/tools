@@ -30,6 +30,7 @@ pub mod limiter;
 pub mod macos;
 pub mod meter;
 pub mod name;
+pub mod release;
 pub mod report;
 pub mod rules;
 pub mod scan;

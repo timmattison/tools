@@ -37,7 +37,7 @@ const WB_GONE: &str = "is gone: ORPHANED";
 /// The line of an orphaned run that has no stopped process.
 const NONE_STOPPED: &str = "  no process of this run is still stopped";
 /// The start of the line for a run file that the reader could not read.
-const UNREADABLE: &str = "cannot read the run file";
+pub(crate) const UNREADABLE: &str = "cannot read the run file";
 /// The state of a process that is stopped.
 const STOPPED: &str = "stopped";
 /// The state of a process that is not stopped.

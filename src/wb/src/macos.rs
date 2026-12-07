@@ -232,6 +232,7 @@ impl Control for MacKernel {
         let number = match signal {
             Signal::Stop => libc::SIGSTOP,
             Signal::Continue => libc::SIGCONT,
+            Signal::Terminate => libc::SIGTERM,
         };
         // SAFETY: kill takes two integers by value, and `target` names one
         // process above pid 1, never a group.
