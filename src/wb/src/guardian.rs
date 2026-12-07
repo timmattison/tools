@@ -17,10 +17,12 @@
 //! the guardian leaves the processes of `wb` stopped, as before.
 
 use std::ffi::c_int;
+use std::fmt;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::macos::{self, MacKernel};
 use crate::release::{self, release_run_file};
@@ -96,6 +98,107 @@ impl Guardian {
     }
 }
 
+/// The time between two checks of the guardian.
+pub const CHECK_PERIOD: Duration = Duration::from_secs(1);
+
+/// What a [`Watch`] needs to know about a guardian.
+pub trait Ward {
+    /// Gives the process ID of the guardian.
+    fn pid(&self) -> u32;
+
+    /// Tells whether the guardian ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when the check fails.
+    fn is_gone(&mut self) -> io::Result<bool>;
+}
+
+impl Ward for Guardian {
+    fn pid(&self) -> u32 {
+        Guardian::pid(self)
+    }
+
+    fn is_gone(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+/// A guardian that ended, and the new guardian that took its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restart {
+    /// The process ID of the guardian that ended.
+    pub gone: u32,
+    /// The process ID of the new guardian.
+    pub started: u32,
+}
+
+impl fmt::Display for Restart {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+/// Why a [`Watch`] cannot keep a guardian.
+#[derive(Debug)]
+pub enum GuardianFailure {
+    /// The guardian ended, and a new guardian cannot start.
+    Restart {
+        /// The process ID of the guardian that ended.
+        gone: u32,
+        /// Why the new guardian cannot start.
+        error: io::Error,
+    },
+    /// The check of the guardian failed.
+    Check {
+        /// The process ID of the guardian that wb cannot check.
+        pid: u32,
+        /// Why the check failed.
+        error: io::Error,
+    },
+}
+
+impl fmt::Display for GuardianFailure {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+/// The guardian of a run, and the time of the next check.
+#[derive(Debug)]
+pub struct Watch<G: Ward> {
+    /// The guardian that the run holds.
+    guardian: G,
+    /// The time before which [`Watch::check`] does nothing.
+    next_check: Instant,
+}
+
+impl<G: Ward> Watch<G> {
+    /// Holds `guardian`. The first check is due at `now`.
+    #[must_use]
+    pub fn new(guardian: G, now: Instant) -> Self {
+        Self {
+            guardian,
+            next_check: now,
+        }
+    }
+
+    /// Checks the guardian when the time of the next check came.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`GuardianFailure`] when the check fails or the new
+    /// guardian cannot start.
+    pub fn check(
+        &mut self,
+        now: Instant,
+        start: impl FnOnce() -> io::Result<G>,
+    ) -> Result<Option<Restart>, GuardianFailure> {
+        let _ = (now, start, self.next_check, self.guardian.pid());
+        Ok(None)
+    }
+}
+
 /// The signals that the guardian ignores.
 ///
 /// `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGTSTP` end or suspend `wb`, and the
@@ -158,4 +261,172 @@ pub fn run(run_file: &Path) -> ExitCode {
 /// ignores a failed write.
 fn say(line: &str) {
     let _ = writeln!(io::stderr().lock(), "wb: guardian: {line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::io;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use super::{GuardianFailure, Restart, Ward, Watch, CHECK_PERIOD};
+
+    /// A guardian that gives the answers that a test queued.
+    struct Fake {
+        /// The process ID of the fake.
+        pid: u32,
+        /// The answers of the next calls of `is_gone`. An empty queue means
+        /// that the guardian runs.
+        answers: RefCell<VecDeque<io::Result<bool>>>,
+        /// The number of calls of `is_gone`.
+        asked: Rc<Cell<u32>>,
+    }
+
+    impl Fake {
+        fn new(pid: u32, answers: Vec<io::Result<bool>>, asked: &Rc<Cell<u32>>) -> Self {
+            Self {
+                pid,
+                answers: RefCell::new(answers.into()),
+                asked: Rc::clone(asked),
+            }
+        }
+    }
+
+    impl Ward for Fake {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+
+        fn is_gone(&mut self) -> io::Result<bool> {
+            self.asked.set(self.asked.get() + 1);
+            self.answers.borrow_mut().pop_front().unwrap_or(Ok(false))
+        }
+    }
+
+    #[test]
+    fn before_the_period_ends_the_watch_asks_nothing_and_starts_nothing() {
+        let asked = Rc::new(Cell::new(0));
+        let t0 = Instant::now();
+        let mut watch = Watch::new(Fake::new(10, vec![Ok(true)], &asked), t0);
+        assert!(matches!(
+            watch.check(t0, || Ok(Fake::new(11, vec![], &asked))),
+            Ok(None)
+        ));
+        assert_eq!(asked.get(), 1);
+        let early = t0 + CHECK_PERIOD - Duration::from_millis(1);
+        let result = watch.check(early, || panic!("no start before the period ends"));
+        assert!(matches!(result, Ok(None)));
+        assert_eq!(asked.get(), 1, "no second question");
+    }
+
+    #[test]
+    fn after_the_period_a_guardian_that_runs_gives_none_and_no_start() {
+        let asked = Rc::new(Cell::new(0));
+        let t0 = Instant::now();
+        let mut watch = Watch::new(Fake::new(10, vec![Ok(false), Ok(false)], &asked), t0);
+        let result = watch.check(t0, || panic!("the guardian runs"));
+        assert!(matches!(result, Ok(None)));
+        let result = watch.check(t0 + CHECK_PERIOD, || panic!("the guardian runs"));
+        assert!(matches!(result, Ok(None)));
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn a_gone_guardian_starts_one_new_guardian_and_the_next_check_asks_it() {
+        let asked = Rc::new(Cell::new(0));
+        let starts = Cell::new(0);
+        let t0 = Instant::now();
+        let mut watch = Watch::new(Fake::new(10, vec![Ok(true)], &asked), t0);
+        let restart = watch
+            .check(t0, || {
+                starts.set(starts.get() + 1);
+                Ok(Fake::new(11, vec![Ok(true)], &asked))
+            })
+            .expect("the restart works")
+            .expect("a restart");
+        assert_eq!(
+            restart,
+            Restart {
+                gone: 10,
+                started: 11
+            }
+        );
+        assert_eq!(starts.get(), 1);
+        let second = watch
+            .check(t0 + CHECK_PERIOD, || Ok(Fake::new(12, vec![], &asked)))
+            .expect("the second restart works")
+            .expect("a second restart");
+        assert_eq!(
+            second,
+            Restart {
+                gone: 11,
+                started: 12
+            }
+        );
+    }
+
+    #[test]
+    fn a_failed_start_gives_the_restart_failure_with_the_gone_pid() {
+        let asked = Rc::new(Cell::new(0));
+        let t0 = Instant::now();
+        let mut watch = Watch::new(Fake::new(10, vec![Ok(true)], &asked), t0);
+        let failure = watch
+            .check(t0, || Err(io::Error::other("no process")))
+            .expect_err("the start fails");
+        assert!(
+            matches!(failure, GuardianFailure::Restart { gone: 10, .. }),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_check_gives_the_check_failure_and_starts_nothing() {
+        let asked = Rc::new(Cell::new(0));
+        let t0 = Instant::now();
+        let mut watch = Watch::new(
+            Fake::new(10, vec![Err(io::Error::other("no answer"))], &asked),
+            t0,
+        );
+        let failure = watch
+            .check(t0, || panic!("no start after a failed check"))
+            .expect_err("the check fails");
+        assert!(
+            matches!(failure, GuardianFailure::Check { pid: 10, .. }),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn the_texts_of_the_restart_and_of_each_failure_are_exact() {
+        assert_eq!(
+            Restart {
+                gone: 10,
+                started: 11
+            }
+            .to_string(),
+            "the guardian pid 10 is gone, thus wb started a new guardian, pid 11."
+        );
+        assert_eq!(
+            GuardianFailure::Restart {
+                gone: 10,
+                error: io::Error::other("no process")
+            }
+            .to_string(),
+            "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
+             resumed each process that it stopped, because without the guardian a SIGKILL of wb \
+             leaves them stopped. Start wb again when a new process can start."
+        );
+        assert_eq!(
+            GuardianFailure::Check {
+                pid: 10,
+                error: io::Error::other("no answer")
+            }
+            .to_string(),
+            "wb cannot check its guardian pid 10: no answer. wb resumed each process that it \
+             stopped, because without the guardian a SIGKILL of wb leaves them stopped. Start wb \
+             again."
+        );
+    }
 }

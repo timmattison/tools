@@ -510,3 +510,85 @@ fn wb_never_limits_its_own_guardian() {
     wb.signal(libc::SIGTERM);
     assert_eq!(wb.wait_for_end(), Some(0));
 }
+
+/// The time in which `wb` must replace a guardian that ended.
+const RESTART_BOUND: Duration = Duration::from_secs(2);
+
+#[test]
+fn when_the_guardian_is_killed_wb_starts_a_new_one_within_2_s() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let state_dir = directory.path().join("state");
+    let stderr = directory.path().join("wb.stderr");
+    let helper = start_busy_helper(directory.path(), &name);
+    let wb = start_wb(Path::new(BIN), &name, &state_dir, &stderr, false);
+    helper.wait_for(Event::Stopped);
+    let first = wait_for_guardian(&wb);
+
+    // SAFETY: the kill sends a signal and touches no memory.
+    let sent = unsafe { libc::kill(libc::pid_t::try_from(first).expect("a pid"), libc::SIGKILL) };
+    assert_eq!(sent, 0, "kill the guardian");
+    let killed = Instant::now();
+    let mut second = 0;
+    let took = wait_until(
+        "the new guardian",
+        RESTART_BOUND,
+        || match support::children_of(pid_of(&wb)).as_slice() {
+            [child] if *child != first => {
+                second = *child;
+                true
+            }
+            _ => false,
+        },
+    );
+    eprintln!(
+        "from the kill to the new guardian: {took:?} ({:?})",
+        killed.elapsed()
+    );
+    wait_until("the report of the restart", RESTART_BOUND, || {
+        fs::read_to_string(&stderr).is_ok_and(|text| {
+            text.contains(&format!(
+                "wb: the guardian pid {first} is gone, thus wb started a new guardian, pid {second}."
+            ))
+        })
+    });
+
+    wb.signal(libc::SIGKILL);
+    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
+    wait_until("the resume of the helper", RESUME_BOUND, || {
+        !helper.is_stopped()
+    });
+    wait_until("the delete of the run file", RESUME_BOUND, || {
+        run_files(&state_dir).is_empty()
+    });
+}
+
+#[test]
+fn when_wb_cannot_start_a_new_guardian_it_resumes_the_group_and_exits_1() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let state_dir = directory.path().join("state");
+    let stderr = directory.path().join("wb.stderr");
+    let helper = start_busy_helper(directory.path(), &name);
+    let program = support::link(directory.path(), "wb-copy", Path::new(BIN));
+    let wb = start_wb(&program, &name, &state_dir, &stderr, false);
+    helper.wait_for(Event::Stopped);
+    let first = wait_for_guardian(&wb);
+
+    fs::remove_file(&program).expect("delete the link of wb");
+    // SAFETY: the kill sends a signal and touches no memory.
+    let sent = unsafe { libc::kill(libc::pid_t::try_from(first).expect("a pid"), libc::SIGKILL) };
+    assert_eq!(sent, 0, "kill the guardian");
+    assert_eq!(wb.wait_for_end(), Some(1));
+    wait_until("the resume of the helper", EVENT_TIMEOUT, || {
+        !helper.is_stopped()
+    });
+    assert!(run_files(&state_dir).is_empty(), "the run file is gone");
+    let report = fs::read_to_string(&stderr).expect("the stderr file");
+    assert!(
+        report.contains(&format!(
+            "the guardian pid {first} is gone, and wb cannot start a new guardian"
+        )),
+        "{report}"
+    );
+}
