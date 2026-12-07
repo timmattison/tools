@@ -63,6 +63,21 @@ pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
     platform::uid_of(pid)
 }
 
+/// Gives the command name of a process, or `None` when the process does not
+/// run.
+///
+/// On macOS, the name is the file name of the executable, from
+/// `proc_pidpath`. On Linux, it is `/proc/<pid>/comm`, which the kernel cuts
+/// to 15 bytes. Both reads work for a process of a different user.
+///
+/// # Errors
+///
+/// Returns the error of the kernel when the read fails for a cause other
+/// than a missing process.
+pub fn command_name(pid: Pid) -> io::Result<Option<String>> {
+    platform::command_name(pid)
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use std::io;
@@ -184,6 +199,10 @@ mod platform {
         Ok(Some(Uid::new(info.pbsi_uid)))
     }
 
+    pub fn command_name(_pid: Pid) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let record = kinfo_proc(pid)?;
         if record.is_empty() {
@@ -225,6 +244,10 @@ mod platform {
         }
     }
 
+    pub fn command_name(_pid: Pid) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(text) => text,
@@ -252,6 +275,10 @@ mod platform {
     }
 
     pub fn uid_of(_pid: Pid) -> io::Result<Option<Uid>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn command_name(_pid: Pid) -> io::Result<Option<String>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -418,5 +445,45 @@ mod tests {
         let pid = child.pid();
         drop(child);
         assert_eq!(uid_of(pid).unwrap(), None);
+    }
+
+    #[test]
+    fn the_command_name_of_a_child_is_the_name_of_its_program() {
+        let child = Sleeper::start();
+        assert_eq!(command_name(child.pid()).unwrap().as_deref(), Some("sleep"));
+    }
+
+    /// Linux cuts the name to 15 bytes, thus the name is the start of the
+    /// file name, and on macOS it is the whole file name.
+    #[test]
+    fn the_command_name_of_this_process_starts_the_file_name_of_its_executable() {
+        let exe = std::env::current_exe().unwrap();
+        let file_name = exe.file_name().unwrap().to_string_lossy().into_owned();
+        let name = command_name(this_process())
+            .unwrap()
+            .expect("this process runs");
+        assert!(!name.is_empty());
+        assert!(
+            file_name.starts_with(&name),
+            "{name:?} does not start {file_name:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_of_another_user_has_a_command_name() {
+        let init = Pid::new(1).unwrap();
+        let name = command_name(init).unwrap();
+        assert!(
+            name.as_deref().is_some_and(|name| !name.is_empty()),
+            "{name:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_that_ended_has_no_command_name() {
+        let child = Sleeper::start();
+        let pid = child.pid();
+        drop(child);
+        assert_eq!(command_name(pid).unwrap(), None);
     }
 }
