@@ -59,8 +59,10 @@ pub fn limit_warning(limit: Cores, cores_of_this_mac: usize) -> Option<String> {
 /// has the pid `live_pid`.
 #[must_use]
 pub fn second_run_refusal(name: &str, live_pid: u32) -> String {
-    let _ = (name, live_pid);
-    String::new()
+    format!(
+        "wb: wb pid {live_pid} already limits {name}. To stop that limit: {}",
+        crate::release::release_command(name)
+    )
 }
 
 #[cfg(test)]
