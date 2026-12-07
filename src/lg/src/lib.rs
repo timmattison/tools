@@ -18,6 +18,7 @@ pub mod load;
 pub mod place;
 pub mod process;
 pub mod protocol;
+pub mod refusal;
 pub mod registry;
 pub mod render;
 #[cfg(test)]

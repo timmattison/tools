@@ -1,0 +1,416 @@
+//! The text that lg gives when it refuses the thing at its lock path.
+//!
+//! A refusal stops each lg command of each user, and lg does not fix the
+//! state itself. Thus a person must fix it, and the text gives that person
+//! each step: the exact command, the users who can run it, and the order.
+//! [`Refusal::text`] makes the text for [`crate::place::holder`] and for
+//! [`crate::place::claim`], so a client call and a failed start of the daemon
+//! give the same steps.
+//!
+//! The module reads no file and no process. The caller collects the facts,
+//! so a test can give a user that CI does not have.
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use crate::ids::{Pid, Uid};
+
+/// The command name of a daemon of lg.
+pub const DAEMON_COMMAND: &str = "lg";
+
+/// The user that can do each step.
+const ROOT: Uid = Uid::new(0);
+
+/// The indent of each command line in the text.
+const COMMAND_INDENT: &str = "  ";
+
+/// The command that gives a step root privilege.
+const SUDO: &str = "sudo";
+
+/// The last line of a text with no daemon to stop.
+const NEXT_COMMAND: &str = "The next lg command makes a new lock file.";
+
+/// The last line of a text that stops a daemon.
+const WHILE_DAEMON_RUNS: &str =
+    "Do not remove the file while the daemon runs. A second daemon can \
+                                 then start, and the load becomes the sum of the two daemons.";
+
+/// The kind of a thing at the lock path that is not a regular file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A directory. `empty` is true when lg found no entry in it.
+    Directory {
+        /// True when lg found no entry in the directory.
+        empty: bool,
+    },
+    /// A FIFO, also known as a named pipe.
+    Fifo,
+    /// A Unix socket.
+    Socket,
+    /// A symbolic link. lg never follows it.
+    SymbolicLink,
+    /// A block device.
+    BlockDevice,
+    /// A character device.
+    CharacterDevice,
+    /// A kind that the other values do not name.
+    Other,
+}
+
+impl Kind {
+    /// Gives the noun for the kind, for the text "it is a ...".
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Directory { .. } => "directory",
+            Self::Fifo => "FIFO",
+            Self::Socket => "socket",
+            Self::SymbolicLink => "symbolic link",
+            Self::BlockDevice => "block device",
+            Self::CharacterDevice => "character device",
+            Self::Other => "special file",
+        }
+    }
+
+    /// Gives the command that removes a thing of this kind. A directory that
+    /// lg did not find empty gets `rm -r`, which also removes an empty one.
+    fn removal(self) -> &'static str {
+        match self {
+            Self::Directory { empty: true } => "rmdir",
+            Self::Directory { empty: false } => "rm -r",
+            _ => "rm",
+        }
+    }
+}
+
+/// The process that holds the lock of a refused file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockHolder {
+    /// The PID of the process.
+    pub pid: Pid,
+    /// The user of the process.
+    pub uid: Uid,
+    /// The command name of the process, or `None` when lg cannot read it.
+    pub command: Option<String>,
+}
+
+impl LockHolder {
+    /// Tells if the holder is a daemon of lg. A holder with no known command
+    /// name is not, so the text never tells a person to stop an unrelated
+    /// process.
+    fn is_daemon(&self) -> bool {
+        self.command.as_deref() == Some(DAEMON_COMMAND)
+    }
+}
+
+/// Why lg refuses the thing at the lock path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfit {
+    /// A regular file with more than one name, or with none.
+    Links {
+        /// The count of the names of the file.
+        count: u64,
+        /// The process that holds the lock of the file, if one does.
+        holder: Option<LockHolder>,
+    },
+    /// A thing that is not a regular file.
+    Kind(Kind),
+}
+
+/// The facts of one refusal of the lock path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The lock path.
+    pub lock: PathBuf,
+    /// The directory of lg, which holds the lock path.
+    pub dir: PathBuf,
+    /// Why lg refuses the thing at the lock path.
+    pub unfit: Unfit,
+    /// The owner of the thing at the lock path.
+    pub owner: Uid,
+    /// The owner of the directory of lg.
+    pub dir_owner: Uid,
+}
+
+impl Refusal {
+    /// Gives the text of the refusal for the user `me`. `name_of` gives the
+    /// name of a user.
+    ///
+    /// The first line tells what lg found. The next lines give each step, in
+    /// the order to do them, with its command on a line of its own. A command
+    /// starts with `sudo` when `me` cannot do the step.
+    #[must_use]
+    pub fn text(&self, _me: Uid, _name_of: &mut dyn FnMut(Uid) -> String) -> String {
+        format!("lg refuses {}", self.lock.display())
+    }
+
+    /// Gives the refusal as an error of the kind
+    /// [`io::ErrorKind::InvalidData`], with the text for the user of this
+    /// process. [`is_refusal`] finds such an error.
+    #[must_use]
+    pub fn into_error(self) -> io::Error {
+        io::Error::other(self.lock.display().to_string())
+    }
+}
+
+/// The error that carries the text of a refusal.
+#[derive(Debug)]
+pub struct LockRefusal(String);
+
+impl fmt::Display for LockRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LockRefusal {}
+
+/// Tells if `error` came from [`Refusal::into_error`].
+#[must_use]
+pub fn is_refusal(_error: &io::Error) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The user that runs lg in most tests.
+    const TIM: Uid = Uid::new(501);
+
+    /// A different user.
+    const SCYLOS: Uid = Uid::new(502);
+
+    /// A user that owns nothing.
+    const NOBODY: Uid = Uid::new(503);
+
+    /// Gives the names of the users of the tests, and the number of each
+    /// other user.
+    fn name_of(uid: Uid) -> String {
+        match uid.get() {
+            0 => "root".to_owned(),
+            501 => "tim".to_owned(),
+            502 => "scylos".to_owned(),
+            _ => uid.to_string(),
+        }
+    }
+
+    /// Gives the text of `refusal` for `me`.
+    fn text_for(refusal: &Refusal, me: Uid) -> String {
+        refusal.text(me, &mut name_of)
+    }
+
+    /// A refusal of `/var/tmp/lg/lg.lock`, which `owner` owns, in a
+    /// directory that `dir_owner` owns.
+    fn refusal(unfit: Unfit, owner: Uid, dir_owner: Uid) -> Refusal {
+        Refusal {
+            lock: PathBuf::from("/var/tmp/lg/lg.lock"),
+            dir: PathBuf::from("/var/tmp/lg"),
+            unfit,
+            owner,
+            dir_owner,
+        }
+    }
+
+    /// A file with two names and the holder `holder`.
+    fn two_names(holder: Option<LockHolder>) -> Unfit {
+        Unfit::Links { count: 2, holder }
+    }
+
+    /// The holder with the PID `pid`, the user `uid`, and the command
+    /// `command`.
+    fn holder(pid: i32, uid: Uid, command: Option<&str>) -> Option<LockHolder> {
+        Some(LockHolder {
+            pid: Pid::new(pid).unwrap(),
+            uid,
+            command: command.map(str::to_owned),
+        })
+    }
+
+    /// Gives the command lines of a text, without their indent.
+    fn commands(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix(COMMAND_INDENT))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_with_two_names_and_no_holder_gives_the_rm_step() {
+        let text = text_for(&refusal(two_names(None), TIM, TIM), TIM);
+        assert_eq!(
+            text,
+            "lg refuses /var/tmp/lg/lg.lock: the file has 2 names, and lg uses a lock file with \
+             one name only.\n\
+             No daemon holds the lock. Remove the file. Its owner (tim), the owner of \
+             /var/tmp/lg (tim), or root can do this:\n  \
+             rm '/var/tmp/lg/lg.lock'\n\
+             The next lg command makes a new lock file."
+        );
+    }
+
+    #[test]
+    fn a_daemon_that_holds_the_lock_is_stopped_before_the_file_is_removed() {
+        let unfit = two_names(holder(4321, SCYLOS, Some("lg")));
+        let text = text_for(&refusal(unfit, TIM, TIM), TIM);
+        assert_eq!(
+            text,
+            "lg refuses /var/tmp/lg/lg.lock: the file has 2 names, and lg uses a lock file with \
+             one name only.\n\
+             The daemon of scylos runs as process 4321 and holds the lock. Stop the daemon \
+             first. Its owner (scylos) or root can do this:\n  \
+             sudo kill 4321\n\
+             Then remove the file. Its owner (tim), the owner of /var/tmp/lg (tim), or root can \
+             do this:\n  \
+             rm '/var/tmp/lg/lg.lock'\n\
+             Do not remove the file while the daemon runs. A second daemon can then start, and \
+             the load becomes the sum of the two daemons."
+        );
+    }
+
+    #[test]
+    fn a_holder_that_is_not_a_daemon_of_lg_is_named_and_never_stopped() {
+        let unfit = two_names(holder(77, SCYLOS, Some("sqlite3")));
+        let text = text_for(&refusal(unfit, SCYLOS, TIM), NOBODY);
+        assert_eq!(
+            text,
+            "lg refuses /var/tmp/lg/lg.lock: the file has 2 names, and lg uses a lock file with \
+             one name only.\n\
+             Process 77 (sqlite3) of scylos holds the lock. It is not a daemon of lg, thus do \
+             not stop it.\n\
+             Remove the file. Its owner (scylos), the owner of /var/tmp/lg (tim), or root can do \
+             this:\n  \
+             sudo rm '/var/tmp/lg/lg.lock'\n\
+             The next lg command makes a new lock file."
+        );
+    }
+
+    #[test]
+    fn a_holder_with_no_known_command_name_is_never_stopped() {
+        let unfit = two_names(holder(77, SCYLOS, None));
+        let text = text_for(&refusal(unfit, TIM, TIM), TIM);
+        assert!(
+            text.contains(
+                "\nProcess 77 of scylos holds the lock. lg cannot read its command name, thus \
+                 do not stop it.\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(commands(&text), ["rm '/var/tmp/lg/lg.lock'"], "{text}");
+    }
+
+    #[test]
+    fn a_control_character_in_the_command_name_is_escaped() {
+        let unfit = two_names(holder(77, SCYLOS, Some("x\u{1b}[2Jy")));
+        let text = text_for(&refusal(unfit, TIM, TIM), TIM);
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(
+            text.contains("Process 77 (x\\u{1b}[2Jy) of scylos"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_text_gives_the_count_of_the_names() {
+        let unfit = Unfit::Links {
+            count: 3,
+            holder: None,
+        };
+        let text = text_for(&refusal(unfit, TIM, TIM), TIM);
+        assert!(text.contains(": the file has 3 names, "), "{text}");
+    }
+
+    #[test]
+    fn each_kind_is_named_and_gets_its_removal_command() {
+        let cases = [
+            (Kind::Fifo, "FIFO", "rm"),
+            (Kind::Socket, "socket", "rm"),
+            (Kind::SymbolicLink, "symbolic link", "rm"),
+            (Kind::BlockDevice, "block device", "rm"),
+            (Kind::CharacterDevice, "character device", "rm"),
+            (Kind::Other, "special file", "rm"),
+            (Kind::Directory { empty: true }, "directory", "rmdir"),
+            (Kind::Directory { empty: false }, "directory", "rm -r"),
+        ];
+        for (kind, noun, removal) in cases {
+            let text = text_for(&refusal(Unfit::Kind(kind), TIM, TIM), TIM);
+            assert_eq!(
+                text,
+                format!(
+                    "lg refuses /var/tmp/lg/lg.lock: it is a {noun}, not a regular file.\n\
+                     Remove the {noun}. Its owner (tim), the owner of /var/tmp/lg (tim), or root \
+                     can do this:\n  \
+                     {removal} '/var/tmp/lg/lg.lock'\n\
+                     The next lg command makes a new lock file."
+                ),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_that_owns_neither_the_file_nor_the_directory_gets_sudo() {
+        let text = text_for(&refusal(two_names(None), SCYLOS, TIM), NOBODY);
+        assert_eq!(commands(&text), ["sudo rm '/var/tmp/lg/lg.lock'"], "{text}");
+    }
+
+    /// The directory has the sticky bit, thus its owner can remove a file of
+    /// a different user.
+    #[test]
+    fn the_owner_of_the_directory_removes_the_file_with_no_sudo() {
+        let text = text_for(&refusal(two_names(None), SCYLOS, TIM), TIM);
+        assert_eq!(commands(&text), ["rm '/var/tmp/lg/lg.lock'"], "{text}");
+    }
+
+    #[test]
+    fn the_owner_of_the_daemon_stops_it_with_no_sudo_and_removes_the_file_with_sudo() {
+        let unfit = two_names(holder(4321, SCYLOS, Some("lg")));
+        let text = text_for(&refusal(unfit, TIM, TIM), SCYLOS);
+        assert_eq!(
+            commands(&text),
+            ["kill 4321", "sudo rm '/var/tmp/lg/lg.lock'"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn root_needs_no_sudo_for_any_step() {
+        let unfit = two_names(holder(4321, SCYLOS, Some("lg")));
+        let text = text_for(&refusal(unfit, SCYLOS, TIM), ROOT);
+        assert_eq!(
+            commands(&text),
+            ["kill 4321", "rm '/var/tmp/lg/lg.lock'"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_path_with_a_space_and_a_quote_is_one_word_of_the_command() {
+        let refusal = Refusal {
+            lock: PathBuf::from("/tmp/a b/it's/lg.lock"),
+            dir: PathBuf::from("/tmp/a b/it's"),
+            unfit: two_names(None),
+            owner: TIM,
+            dir_owner: TIM,
+        };
+        let text = text_for(&refusal, TIM);
+        assert_eq!(
+            commands(&text),
+            [r"rm '/tmp/a b/it'\''s/lg.lock'"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_error_of_a_refusal_has_its_kind_and_is_found_as_a_refusal() {
+        let error = refusal(two_names(None), TIM, TIM).into_error();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(is_refusal(&error));
+        assert!(
+            error
+                .to_string()
+                .starts_with("lg refuses /var/tmp/lg/lg.lock: the file has 2 names"),
+            "{error}"
+        );
+        assert!(!is_refusal(&io::Error::from(io::ErrorKind::InvalidData)));
+    }
+}
