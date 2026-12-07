@@ -1778,15 +1778,29 @@ mod tests {
         assert!(broken.exists());
     }
 
+    /// The line that a release as root gives for a run of the user directory.
+    fn needs_user_line(name: &str, pid: u32) -> String {
+        format!(
+            "{name}: wb pid {pid}: NOT RELEASED, because only its user can release it. To \
+             release it: wb --release {name}"
+        )
+    }
+
     #[test]
-    fn a_release_as_root_releases_the_runs_of_both_directories_and_names_root_wb() {
+    fn a_release_as_root_releases_only_the_system_directory_and_keeps_each_user_run() {
         let user = TempDir::new().expect("temp dir");
         let system = TempDir::new().expect("temp dir");
         let root_run = create_run(system.path(), "node", 5001, &[key(4250, 10)]);
-        let mine = create_run(user.path(), "mine", 5002, &[key(4260, 20)]);
+        let orphan = create_run(user.path(), "mine", 5002, &[key(4260, 20)]);
+        // A forged run file: its wb pid names a live process with the exact
+        // start time, for example a system daemon.
+        let forged = create_run(user.path(), "forged", WB_PID, &[key(4270, 30)]);
         let mut kernel = FakeKernel::default();
-        kernel.tasks.extend([(4250, 10), (4260, 20)]);
-        kernel.rows.extend([(4250, true), (4260, true)]);
+        kernel.tasks.extend([(4250, 10), (4260, 20), (4270, 30)]);
+        kernel
+            .rows
+            .extend([(4250, true), (4260, true), (4270, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &forged, &[4270]);
 
         let report = release_dirs(
             user.path(),
@@ -1798,16 +1812,111 @@ mod tests {
         )
         .expect("release");
 
-        assert_eq!(
-            kernel.log,
-            vec![(4260, Signal::Continue), (4250, Signal::Continue)]
-        );
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
         assert!(!root_run.exists());
-        assert!(!mine.exists());
+        assert!(orphan.exists());
+        assert!(forged.exists());
         assert_eq!(
             report.to_string(),
-            "node: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\nmine: wb pid \
-             5002 is gone: ORPHANED\n  resumed pid 4260 (mine)"
+            format!(
+                "node: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\n{}\n{}",
+                needs_user_line("mine", 5002),
+                needs_user_line("forged", WB_PID)
+            )
+        );
+        assert_eq!(report.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_release_as_root_with_a_name_reports_only_the_user_runs_of_that_name() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let mine = create_run(user.path(), "mine", 5001, &[key(4250, 10)]);
+        let other = create_run(user.path(), "other", WB_PID, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &other, &[4260]);
+
+        let named = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::Root,
+            &mut kernel,
+            Some("mine"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+        let none = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::Root,
+            &mut kernel,
+            Some("absent"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(named.to_string(), needs_user_line("mine", 5001));
+        assert_eq!(named.exit_code(), 1);
+        assert_eq!(none.to_string(), "wb limits nothing named absent.");
+        assert_eq!(none.exit_code(), 0);
+        assert!(kernel.log.is_empty());
+        assert!(mine.exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn a_release_as_root_lists_an_unreadable_file_of_the_user_directory() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let broken = user.path().join("1-1.jsonl");
+        std::fs::write(&broken, "not a run line\n").expect("write");
+        let mut kernel = FakeKernel::default();
+
+        for name in [None, Some("node")] {
+            let report = release_dirs(
+                user.path(),
+                system.path(),
+                Owner::Root,
+                &mut kernel,
+                name,
+                RELEASE_WAIT,
+            )
+            .expect("release");
+            assert_eq!(
+                report.to_string(),
+                format!(
+                    "cannot read the run file {}: the first line is not a valid run line",
+                    broken.display()
+                )
+            );
+            assert_eq!(report.exit_code(), 1);
+        }
+        assert!(broken.exists());
+    }
+
+    #[test]
+    fn a_release_as_root_reads_one_directory_once_when_both_paths_are_equal() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), "node", 5001, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+
+        let report = release_dirs(
+            directory.path(),
+            directory.path(),
+            Owner::Root,
+            &mut kernel,
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(
+            report.to_string(),
+            "node: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)"
         );
         assert_eq!(report.exit_code(), 0);
     }
