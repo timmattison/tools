@@ -1,7 +1,7 @@
 use buildinfo::version_string;
 use clap::Parser;
-use repowalker::{find_git_repo, RepoWalker};
-use std::env;
+use repowalker::cleanup::{CleanupArgs, StartDir, DRY_RUN_END, DRY_RUN_START};
+use repowalker::RepoWalker;
 use std::path::Path;
 use std::process::exit;
 use walkdir::WalkDir;
@@ -11,17 +11,9 @@ use walkdir::WalkDir;
 #[command(version = version_string!())]
 #[command(about = "Rust remover - runs cargo clean in all Rust projects")]
 struct Cli {
-    #[arg(long, help = "Don't go to the git repository root before running")]
-    no_root: bool,
-
-    #[arg(
-        long,
-        help = "Dry run - show what would be cleaned without actually cleaning"
-    )]
-    dry_run: bool,
-
-    #[arg(long, help = "Include git worktrees in the search")]
-    worktrees: bool,
+    /// The options that rr shares with nodenuke and cdknuke.
+    #[command(flatten)]
+    cleanup: CleanupArgs,
 
     #[arg(
         long,
@@ -89,30 +81,22 @@ fn format_size(size: u64) -> String {
 fn main() {
     let cli = Cli::parse();
 
-    let start_dir = if cli.no_root {
-        env::current_dir().unwrap_or_else(|e| {
-            eprintln!("Error getting current directory: {}", e);
-            exit(1);
-        })
-    } else {
-        match find_git_repo() {
-            Some(repo_root) => {
-                println!(
-                    "Found git repository, starting from root: {}",
-                    repo_root.display()
-                );
-                repo_root
-            }
-            None => env::current_dir().unwrap_or_else(|e| {
-                eprintln!("Error getting current directory: {}", e);
-                exit(1);
-            }),
-        }
-    };
+    let cleanup = &cli.cleanup;
+    let start_dir = cleanup.start_dir().unwrap_or_else(|e| {
+        eprintln!("Error getting current directory: {}", e);
+        exit(1);
+    });
+    if let StartDir::RepositoryRoot(repo_root) = &start_dir {
+        println!(
+            "Found git repository, starting from root: {}",
+            repo_root.display()
+        );
+    }
+    let start_dir = start_dir.into_path();
 
     println!("Scanning for Rust projects from: {}", start_dir.display());
-    if cli.dry_run {
-        println!("DRY RUN MODE - no files will be deleted");
+    if cleanup.dry_run {
+        println!("{DRY_RUN_START}");
     }
     println!();
 
@@ -125,7 +109,7 @@ fn main() {
     let walker = RepoWalker::new(start_dir)
         .respect_gitignore(false) // Don't respect gitignore - find ALL Rust projects
         .skip_node_modules(true)
-        .skip_worktrees(!cli.worktrees)
+        .skip_worktrees(!cleanup.worktrees)
         .include_hidden(true); // Include hidden directories
 
     for entry in walker.walk_with_ignore() {
@@ -142,12 +126,12 @@ fn main() {
                         format_size(size_before)
                     );
 
-                    match run_cargo_clean(entry.path(), cli.dry_run) {
+                    match run_cargo_clean(entry.path(), cleanup.dry_run) {
                         Ok(_) => {
                             total_cleaned += 1;
 
                             // In dry-run mode, report the potential savings
-                            if cli.dry_run {
+                            if cleanup.dry_run {
                                 total_size_freed += size_before;
                             } else {
                                 // Measure actual space freed
@@ -208,7 +192,7 @@ fn main() {
         println!("Could not delete: {}", format_size(total_not_deleted));
     }
 
-    if cli.dry_run {
-        println!("\nThis was a dry run. Use without --dry-run to actually clean projects.");
+    if cleanup.dry_run {
+        println!("\n{DRY_RUN_END}");
     }
 }
