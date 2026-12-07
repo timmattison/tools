@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use support::{
     helper_command, link_this_binary, pid_of, run_files, test_directory, unique_name, Event,
-    Watched, BIN, DEADLINE_VARIABLE, EVENT_TIMEOUT, IDLE_HELPER,
+    Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT, IDLE_HELPER,
 };
 use wb::ledger::{Ledger, RunRecord};
 use wb::limit::Cores;
@@ -244,4 +244,269 @@ fn the_guardian_with_no_run_file_exits_0_and_prints_nothing() {
     drop(guardian.input.take());
     assert_eq!(guardian.wait_for_end(), Some(0));
     assert_eq!(fs::read_to_string(&stderr).expect("the stderr file"), "");
+}
+
+/// The bound that each `wb` of the tests below gets, in seconds.
+const EXIT_AFTER: &str = "60";
+
+/// The time in which each process must run again after a `SIGKILL` of `wb`.
+const RESUME_BOUND: Duration = Duration::from_secs(1);
+
+/// The time between two reads while a test waits.
+const POLL: Duration = Duration::from_millis(10);
+
+/// Starts `wb` from `program` with a tiny limit of the processes of `name`.
+/// The run file goes into `state_dir`, and the standard error into `stderr`.
+/// With `own_group`, `wb` leads a process group of its own.
+fn start_wb(
+    program: &Path,
+    name: &str,
+    state_dir: &Path,
+    stderr: &Path,
+    own_group: bool,
+) -> Watched {
+    let mut command = childenv::fixture_command(program);
+    command
+        .arg(name)
+        .args(["-p", "0.01"])
+        .arg("--state-dir")
+        .arg(state_dir)
+        .args(["--exit-after", EXIT_AFTER])
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(stderr).expect("the stderr file")));
+    if own_group {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    Watched::start(command)
+}
+
+/// Starts a busy helper from a link of this test binary named `name` in
+/// `directory`.
+fn start_busy_helper(directory: &Path, name: &str) -> Watched {
+    let program = link_this_binary(directory, name);
+    let mut command = helper_command(&program, BUSY_HELPER);
+    command
+        .env(DEADLINE_VARIABLE, HELPER_DEADLINE_MS)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Watched::start(command)
+}
+
+/// Reads the row of the process `pid`, or `None` when it is gone.
+fn row_of(pid: u32) -> Option<wb::snapshot::ProcessRow> {
+    let mut kernel = wb::macos::MacKernel::new().expect("open the kernel reader");
+    let snapshot = wb::scan::Kernel::snapshot(&mut kernel).expect("read the process list");
+    snapshot.get(pid).cloned()
+}
+
+/// Waits until `wb` has one child, and gives its pid.
+fn wait_for_guardian(wb: &Watched) -> u32 {
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let children = support::children_of(pid_of(wb));
+        if let [guardian] = children.as_slice() {
+            return *guardian;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "wb has no guardian within {EVENT_TIMEOUT:?}: {children:?}"
+        );
+        thread::sleep(POLL);
+    }
+}
+
+/// Waits until `condition` is true, and gives the time that it took.
+fn wait_until(what: &str, bound: Duration, mut condition: impl FnMut() -> bool) -> Duration {
+    let started = Instant::now();
+    loop {
+        if condition() {
+            return started.elapsed();
+        }
+        assert!(
+            started.elapsed() < bound,
+            "{what} did not happen within {bound:?}"
+        );
+        thread::sleep(POLL);
+    }
+}
+
+#[test]
+fn after_a_sigkill_of_wb_its_guardian_resumes_each_process_within_1_s_and_deletes_the_run_file() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let state_dir = directory.path().join("state");
+    let helper = start_busy_helper(directory.path(), &name);
+    let wb = start_wb(
+        Path::new(BIN),
+        &name,
+        &state_dir,
+        &directory.path().join("wb.stderr"),
+        false,
+    );
+    helper.wait_for(Event::Stopped);
+    assert!(helper.is_stopped());
+    let _guardian = wait_for_guardian(&wb);
+    assert_eq!(run_files(&state_dir).len(), 1);
+
+    wb.signal(libc::SIGKILL);
+    let killed = Instant::now();
+    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
+    wait_until(
+        "the resume of the helper",
+        RESUME_BOUND.saturating_sub(killed.elapsed()),
+        || !helper.is_stopped(),
+    );
+    wait_until(
+        "the delete of the run file",
+        RESUME_BOUND.saturating_sub(killed.elapsed()),
+        || run_files(&state_dir).is_empty(),
+    );
+    eprintln!(
+        "from the kill to the resume and the delete: {:?}",
+        killed.elapsed()
+    );
+}
+
+#[test]
+fn a_sigint_to_the_process_group_of_wb_reaches_wb_and_not_its_guardian_and_the_run_ends_clean() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let state_dir = directory.path().join("state");
+    let stderr = directory.path().join("wb.stderr");
+    let helper = start_busy_helper(directory.path(), &name);
+    let wb = start_wb(Path::new(BIN), &name, &state_dir, &stderr, true);
+    helper.wait_for(Event::Stopped);
+    assert!(helper.is_stopped());
+    let guardian_pid = wait_for_guardian(&wb);
+    let guardian = row_of(guardian_pid).expect("the guardian runs");
+    let wb_row = row_of(pid_of(&wb)).expect("wb runs");
+    assert_eq!(
+        guardian.pgid, guardian_pid,
+        "the guardian leads its own group"
+    );
+    assert_ne!(
+        guardian.pgid, wb_row.pgid,
+        "the guardian is outside the group of wb"
+    );
+    let started = wb::scan::Kernel::task(
+        &mut wb::macos::MacKernel::new().expect("open the kernel reader"),
+        guardian_pid,
+    )
+    .expect("the kernel knows the guardian")
+    .started;
+
+    // SAFETY: the kill sends a signal and touches no memory. The group of wb
+    // holds wb only, and this test process is not in it.
+    let sent = unsafe { libc::kill(-wb.pid, libc::SIGINT) };
+    assert_eq!(sent, 0, "send SIGINT to the group");
+    assert_eq!(wb.wait_for_end(), Some(0));
+    wait_until("the resume of the helper", EVENT_TIMEOUT, || {
+        !helper.is_stopped()
+    });
+    assert!(run_files(&state_dir).is_empty(), "the run file is gone");
+    wait_until("the end of the guardian", EVENT_TIMEOUT, || {
+        wb::scan::Kernel::task(
+            &mut wb::macos::MacKernel::new().expect("open the kernel reader"),
+            guardian_pid,
+        )
+        .is_none_or(|task| task.started != started)
+    });
+    let report = fs::read_to_string(&stderr).expect("the stderr file");
+    assert!(
+        !report.lines().any(|line| line.starts_with("wb: guardian:")),
+        "{report}"
+    );
+}
+
+#[test]
+fn when_wb_cannot_start_its_guardian_it_exits_1_before_any_stop() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let state_dir = directory.path().join("state");
+    let stderr = directory.path().join("wb.stderr");
+    let helper = start_busy_helper(directory.path(), &name);
+    let mut command = childenv::fixture_command(BIN);
+    command
+        .arg(&name)
+        .args(["-p", "0.01"])
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .args(["--exit-after", EXIT_AFTER])
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(&stderr).expect("the stderr file")));
+    // SAFETY: the closure runs between fork and exec. It calls only
+    // `getrlimit` and `setrlimit`, which are async-signal-safe, and it
+    // touches no memory of the parent.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_NPROC, &raw mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = 1;
+            if libc::setrlimit(libc::RLIMIT_NPROC, &raw const limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let wb = Watched::start(command);
+    assert_eq!(wb.wait_for_end(), Some(1));
+    let report = fs::read_to_string(&stderr).expect("the stderr file");
+    assert!(
+        report.contains("cannot start the guardian, thus wb stopped no process"),
+        "{report}"
+    );
+    thread::sleep(QUIET);
+    let events = helper.pending_events();
+    assert!(!events.contains(&Event::Stopped), "{events:?}");
+    assert!(!helper.is_stopped(), "wb stopped the helper");
+    assert!(run_files(&state_dir).is_empty(), "the run file is gone");
+}
+
+#[test]
+fn wb_never_limits_its_own_guardian() {
+    let directory = test_directory();
+    let other = test_directory();
+    let name = unique_name(false);
+    let state_dir = directory.path().join("state");
+    let program = support::link(directory.path(), &name, Path::new(BIN));
+    let helper = start_busy_helper(other.path(), &name);
+    let wb = start_wb(
+        &program,
+        &name,
+        &state_dir,
+        &directory.path().join("wb.stderr"),
+        false,
+    );
+    helper.wait_for(Event::Stopped);
+    let guardian_pid = wait_for_guardian(&wb);
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        let row = row_of(guardian_pid).expect("the guardian runs");
+        assert!(!row.stopped, "wb stopped its guardian");
+        thread::sleep(POLL);
+    }
+    let skipped = wait_until(
+        "the skip of the guardian in the run file",
+        EVENT_TIMEOUT,
+        || {
+            wb::ledger::read_runs(&state_dir)
+                .expect("read the runs")
+                .into_iter()
+                .flatten()
+                .any(|run| {
+                    run.skips
+                        .iter()
+                        .any(|skip| skip.pid == guardian_pid && skip.reason == "the guardian of wb")
+                })
+        },
+    );
+    let _ = skipped;
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0));
 }

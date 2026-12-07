@@ -81,9 +81,17 @@ pub fn unresumed_message(name: &str, count: usize) -> String {
     )
 }
 
+/// Gives the text of the refusal to run without a guardian.
+#[must_use]
+pub fn guardian_start_failure(_error: &std::io::Error) -> String {
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{limit_warning, refuses_root, second_run_refusal, unresumed_message};
+    use super::{
+        guardian_start_failure, limit_warning, refuses_root, second_run_refusal, unresumed_message,
+    };
     use crate::limit::Cores;
 
     /// The user ID of a normal user on macOS.
@@ -150,6 +158,17 @@ mod tests {
             unresumed_message("my app", 2),
             "2 processes that wb stopped can still be stopped. `wb --release 'my app'` resumes \
              them. `wb --status` shows them."
+        );
+    }
+
+    #[test]
+    fn the_failure_to_start_the_guardian_says_why_wb_stopped_no_process_and_what_to_do() {
+        let error = std::io::Error::other("Resource temporarily unavailable (os error 35)");
+        assert_eq!(
+            guardian_start_failure(&error),
+            "cannot start the guardian, thus wb stopped no process: Resource temporarily \
+             unavailable (os error 35). Without the guardian, a SIGKILL of wb leaves the \
+             processes that it stopped stopped. Start wb again when a new process can start."
         );
     }
 }
