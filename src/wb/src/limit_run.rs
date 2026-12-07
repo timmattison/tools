@@ -29,7 +29,8 @@
 //! after it claims the name and before it stops a process. The guardian is a
 //! copy of `wb` in its own process group, and it reads the end of a pipe that
 //! the kernel closes when `wb` ends. It then resumes each process that `wb`
-//! stopped, and it deletes the run file. `wb` never limits its guardian.
+//! stopped. It deletes the run file only when each resume succeeded. `wb`
+//! never limits its guardian.
 //!
 //! When `wb` cannot start its guardian, it fails closed: it deletes its run
 //! file, prints [`guardian_start_failure`](startup::guardian_start_failure),

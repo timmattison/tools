@@ -19,14 +19,14 @@ one of them.
 ## Undo
 
 `wb` undoes each stop in three layers. Each layer covers an end of `wb` that the layer before it
-cannot see.
+cannot see. A layer deletes the run file only when each resume succeeded. Else the run file stays.
 
 1. **The exit of `wb`.** On Ctrl-C, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` resumes each
-   process that it stopped, deletes its run file, and exits. See [How wb limits](#how-wb-limits).
+   process that it stopped, and exits. See [How wb limits](#how-wb-limits).
 2. **The guardian.** A `SIGKILL` (`kill -9`), a crash, or an abort of `wb` runs none of its exit
    code. Thus, before its first stop, `wb` starts a copy of itself as its guardian. The guardian
    waits on a pipe that only `wb` holds. When `wb` ends in any way, the kernel closes the pipe. The
-   guardian then resumes each process that `wb` stopped, deletes the run file, and exits. It
+   guardian then resumes each process that `wb` stopped, and exits. It
    prints what it did on the standard error of `wb`:
 
    ```
@@ -64,8 +64,8 @@ wb: the guardian pid 4243 is gone, thus wb started a new guardian, pid 4250.
 If `wb` cannot start its guardian, it fails closed. For example, the user has too many processes,
 or the executable file of `wb` is gone after an upgrade during the run. At its start, `wb` exits
 `1` before it stops a process. During a run, it resumes each process that it stopped, and exits
-`1`. It deletes its run file only when each resume succeeded. Else the run file stays, and `wb`
-prints the `wb --release <NAME>` command that resumes the stopped processes.
+`1`. If a resume failed, `wb` prints the `wb --release <NAME>` command that resumes the stopped
+processes.
 
 ## Basic Usage
 
@@ -146,9 +146,9 @@ sends no signal, thus it writes no run file.
 - **When.** `wb` creates the file before its first signal. Before it stops a process for the first
   time, it appends the pid, the start time, and the name of that process. When it skips a process
   for the first time, it appends the pid and the reason. A clean exit deletes the file after `wb`
-  resumed each process. If `wb` cannot resume a process, the file stays, and `wb --status` shows
-  that process. When the `wb` of a run is gone, its guardian releases the run and deletes its
-  file. When the guardian is gone too, `wb --release` or the next limit run does this.
+  resumed each process. When the `wb` of a run is gone, its guardian releases the run. When the
+  guardian is gone too, `wb --release` or the next limit run does this. If a process stays
+  stopped, the file stays, and `wb --status` shows that process.
 - **Format.** One JSON object on each line, and `wb` only appends. When many recorded processes
   are gone, `wb` rewrites the file through a temporary file and a rename.
 
