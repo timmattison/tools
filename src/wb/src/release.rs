@@ -14,7 +14,7 @@
 //! root, names the command with `sudo`, and keeps the run file.
 //!
 //! Root does not release the state directory of the user, because each
-//! process of the user can write a run file there. A forged run file would
+//! process of the user can write a run file there. A forged run file can
 //! make root send a signal to any process. Root sends no signal for such a
 //! run. It says that only the user can release it, names the command, and
 //! keeps the run file.
@@ -334,7 +334,7 @@ pub fn release(
 }
 
 /// Releases each run of `name`, or each run when `name` is `None`, in the
-/// directory that `owner` may release. The report holds the runs of both
+/// directory that `owner` can release. The report holds the runs of both
 /// directories in the order of the start of the run.
 ///
 /// `owner` is the owner of the process that releases. Each owner releases
@@ -344,8 +344,8 @@ pub fn release(
 /// for root, and the run file stays.
 ///
 /// Root does not release the user directory, because each process of the
-/// user can write a run file there. A forged run file would make root send
-/// a signal to any process.
+/// user can write a run file there. A forged run file can make root send a
+/// signal to any process.
 ///
 /// When both paths are equal, the function reads that directory once. A user
 /// releases it as the directory of the user. Root releases it as the system

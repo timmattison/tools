@@ -268,8 +268,9 @@ with a name. A run file that `wb` cannot read gives the line
 
 The exit code is `0` when no recorded process stays stopped. It is `1` when a recorded process
 stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, when
-`wb --release` cannot read the process list, or when a run of root stays because a user ran
-`wb --release`, or when a run of a user stays because root ran `wb --release`. A `NOT RELEASED` run whose processes all run gives `0`.
+`wb --release` cannot read the process list, when a run of root stays because a user ran
+`wb --release`, or when a run of a user stays because root ran `wb --release`. A `NOT RELEASED`
+run whose processes all run gives `0`.
 
 ### The start of a limit run
 
