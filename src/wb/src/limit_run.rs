@@ -360,7 +360,7 @@ impl<J: Journal, W: Write> Journal for Announcing<J, W> {
         started: Option<StartTime>,
         reason: &Skip,
     ) -> io::Result<()> {
-        if false && reason.is_protection() && self.announced.insert((pid, started)) {
+        if reason.is_protection() && self.announced.insert((pid, started)) {
             // The terminal can be gone, and `eprintln!` panics on a failed write.
             let _ = writeln!(
                 self.writer,
