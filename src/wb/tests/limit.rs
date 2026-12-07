@@ -1050,3 +1050,41 @@ fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run
     wb1.signal(libc::SIGTERM);
     assert_eq!(wb1.wait_for_end(), Some(0));
 }
+
+/// Makes an orphaned run: starts a `wb` for a new name with one busy helper,
+/// waits until the helper is stopped, then kills the `wb`. It gives the pid of
+/// the dead `wb`, the name, and the stopped helper.
+fn make_orphan(directory: &Path, state_dir: &Path) -> (u32, String, Watched) {
+    let name = unique_name(false);
+    let program = link_this_binary(directory, &name);
+    let wb = start_limit(state_dir, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+    wb.signal(libc::SIGKILL);
+    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
+    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    (pid_of(&wb), name, busy)
+}
+
+/// A new run releases each orphaned run at its start, and prints what it
+/// resumed.
+#[test]
+fn a_new_run_releases_each_orphaned_run_at_start_and_prints_what_it_resumed() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let (old_pid, name_old, busy) = make_orphan(directory.path(), &state);
+    let name_new = unique_name(false);
+
+    let output = run_limit(&state, &name_new, &TINY_LIMIT, "1");
+    let text = stderr_glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    for part in [
+        format!("wb pid {old_pid} is gone: ORPHANED"),
+        format!("resumed pid {} ({name_old})", pid_of(&busy)),
+    ] {
+        assert!(text.contains(&part), "the start gives {part:?}: {text}");
+    }
+    assert!(!busy.is_stopped(), "the new run resumed the process: {text}");
+    assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "{text}");
+}
