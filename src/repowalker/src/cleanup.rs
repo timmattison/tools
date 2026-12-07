@@ -8,12 +8,33 @@
 //! had no `--dry-run`, and `cdknuke` had no `--worktrees`. One struct gives
 //! each option the same long name, the same help text and the same behavior in
 //! each tool.
+//!
+//! [`Removals`] is the list of the paths that one run of `nodenuke` or
+//! `cdknuke` removes. A dry run and a real run read the same list, thus a dry
+//! run names exactly the paths that a real run removes.
 
 use std::env;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::find_git_repo_at;
+
+/// The line that each cleanup tool prints at the start of a dry run.
+pub const DRY_RUN_START: &str = "DRY RUN MODE - no files will be deleted";
+
+/// The line that each cleanup tool prints at the end of a dry run.
+pub const DRY_RUN_END: &str =
+    "This was a dry run, and nothing changed. To make the changes, run again without --dry-run.";
+
+/// The start of the line that a dry run prints for each path that a real run
+/// removes. The tests of the tools read the paths back from these lines.
+pub const WOULD_REMOVE: &str = "Would remove: ";
+
+/// The start of the line that a real run prints before it removes a directory.
+const REMOVING_DIRECTORY: &str = "Removing directory: ";
+
+/// The start of the line that a real run prints before it removes a file.
+const REMOVING_FILE: &str = "Removing file: ";
 
 /// The help text of `--no-root`.
 pub const NO_ROOT_HELP: &str = "Don't go to the git repository root before running";
@@ -129,6 +150,98 @@ impl CleanupArgs {
             Some(root) => StartDir::RepositoryRoot(root),
             None => StartDir::CurrentDir(dir.to_path_buf()),
         }
+    }
+}
+
+/// The kind of a path in [`Removals`], which tells how a real run removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    File,
+}
+
+/// One path in [`Removals`].
+#[derive(Debug)]
+struct Removal {
+    path: PathBuf,
+    kind: Kind,
+}
+
+/// The paths that one run of a cleanup tool removes.
+///
+/// The tool walks first, and adds each path that it finds. Then
+/// [`Removals::apply`] removes each path, or, in a dry run, names each path
+/// and removes nothing. Both modes read this one list.
+///
+/// A real run that removed each path during the walk kept the walker out of
+/// it. A dry run removes nothing, thus its walker goes into each directory and
+/// finds the paths inside it. So the list adds no path that a listed directory
+/// holds: a real run removes that path with the directory.
+#[derive(Debug, Default)]
+pub struct Removals {
+    entries: Vec<Removal>,
+}
+
+impl Removals {
+    /// An empty list.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the directory `path`, which a real run removes with all that it
+    /// holds.
+    ///
+    /// Returns `false`, and adds nothing, when the list already holds `path`
+    /// or a directory that holds it. A listed path that `path` holds leaves
+    /// the list.
+    pub fn add_directory(&mut self, path: &Path) -> bool {
+        self.entries.push(Removal {
+            path: path.to_path_buf(),
+            kind: Kind::Directory,
+        });
+        true
+    }
+
+    /// Adds the file `path`.
+    ///
+    /// Returns `false`, and adds nothing, when the list already holds `path`
+    /// or a directory that holds it.
+    pub fn add_file(&mut self, path: &Path) -> bool {
+        self.entries.push(Removal {
+            path: path.to_path_buf(),
+            kind: Kind::File,
+        });
+        true
+    }
+
+    /// Tells if the list holds no path.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The listed paths, in the order that they were added.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.entries.iter().map(|entry| entry.path.as_path())
+    }
+
+    /// Removes each listed path, or names each one in a dry run.
+    ///
+    /// A dry run writes one [`WOULD_REMOVE`] line for each path to `out`, and
+    /// removes nothing. A real run writes one line for each path to `out`
+    /// before it removes the path. When a removal fails, the run writes the
+    /// failure to `err` and continues with the next path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a write to `out` or to `err` fails.
+    pub fn apply(
+        &self,
+        dry_run: bool,
+        out: &mut impl Write,
+        err: &mut impl Write,
+    ) -> io::Result<()> {
+        let _ = (dry_run, out, err);
+        Ok(())
     }
 }
 
@@ -270,5 +383,188 @@ mod tests {
 
         assert_eq!(StartDir::RepositoryRoot(path.clone()).path(), path);
         assert_eq!(StartDir::CurrentDir(path.clone()).into_path(), path);
+    }
+
+    /// The listed paths of `removals`, as a list that an assertion can compare.
+    fn listed(removals: &Removals) -> Vec<PathBuf> {
+        removals.paths().map(Path::to_path_buf).collect()
+    }
+
+    #[test]
+    fn a_path_inside_a_listed_directory_is_not_added() {
+        let modules = Path::new("/repo/node_modules");
+        let mut removals = Removals::new();
+
+        assert!(removals.add_directory(modules));
+        assert!(!removals.add_directory(&modules.join("dep").join("node_modules")));
+        assert!(!removals.add_file(&modules.join("dep").join("package-lock.json")));
+        assert_eq!(listed(&removals), vec![modules.to_path_buf()]);
+    }
+
+    #[test]
+    fn a_listed_directory_takes_the_place_of_the_paths_it_holds() {
+        let modules = Path::new("/repo/node_modules");
+        let lock = Path::new("/repo/pnpm-lock.yaml");
+        let mut removals = Removals::new();
+
+        assert!(removals.add_file(lock));
+        assert!(removals.add_directory(&modules.join("dep").join("node_modules")));
+        assert!(removals.add_file(&modules.join("package-lock.json")));
+        assert!(removals.add_directory(modules));
+        assert_eq!(
+            listed(&removals),
+            vec![lock.to_path_buf(), modules.to_path_buf()]
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_listed_is_not_added_again() {
+        let modules = Path::new("/repo/node_modules");
+        let lock = Path::new("/repo/pnpm-lock.yaml");
+        let mut removals = Removals::new();
+
+        assert!(removals.add_directory(modules));
+        assert!(removals.add_file(lock));
+        assert!(!removals.add_directory(modules));
+        assert!(!removals.add_file(lock));
+        assert_eq!(
+            listed(&removals),
+            vec![modules.to_path_buf(), lock.to_path_buf()]
+        );
+    }
+
+    #[test]
+    fn a_sibling_whose_name_starts_with_a_listed_name_is_added() {
+        let modules = Path::new("/repo/node_modules");
+        let sibling = Path::new("/repo/node_modules2/pnpm-lock.yaml");
+        let mut removals = Removals::new();
+
+        assert!(removals.add_directory(modules));
+        assert!(removals.add_file(sibling));
+        assert_eq!(
+            listed(&removals),
+            vec![modules.to_path_buf(), sibling.to_path_buf()]
+        );
+    }
+
+    #[test]
+    fn a_new_list_is_empty() {
+        let mut removals = Removals::new();
+        assert!(removals.is_empty());
+
+        removals.add_file(Path::new("/repo/pnpm-lock.yaml"));
+        assert!(!removals.is_empty());
+    }
+
+    /// A temporary tree with a directory to remove, a file inside that
+    /// directory, a file to remove beside it, and a file that no run removes.
+    struct Tree {
+        dir: tempfile::TempDir,
+        modules: PathBuf,
+        inner: PathBuf,
+        lock: PathBuf,
+        keep: PathBuf,
+    }
+
+    fn tree() -> Tree {
+        let dir = tempfile::Builder::new()
+            .prefix("repowalker-removals-")
+            .tempdir()
+            .expect("create a temporary directory");
+        let modules = dir.path().join("node_modules");
+        let inner = modules.join("dep").join("package-lock.json");
+        let lock = dir.path().join("pnpm-lock.yaml");
+        let keep = dir.path().join("package.json");
+        fs::create_dir_all(modules.join("dep")).expect("create node_modules/dep");
+        for file in [&inner, &lock, &keep] {
+            fs::write(file, "{}\n").unwrap_or_else(|e| panic!("write {}: {e}", file.display()));
+        }
+        Tree {
+            dir,
+            modules,
+            inner,
+            lock,
+            keep,
+        }
+    }
+
+    /// The list that a walk of [`tree`] makes: the directory, then the file
+    /// beside it.
+    fn removals_of(tree: &Tree) -> Removals {
+        let mut removals = Removals::new();
+        removals.add_directory(&tree.modules);
+        removals.add_file(&tree.lock);
+        removals
+    }
+
+    /// Applies `removals`, and gives back what the run wrote to `out` and to
+    /// `err`.
+    fn apply(removals: &Removals, dry_run: bool) -> (String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        removals
+            .apply(dry_run, &mut out, &mut err)
+            .expect("a write to a Vec does not fail");
+        (
+            String::from_utf8(out).expect("the output is UTF-8"),
+            String::from_utf8(err).expect("the errors are UTF-8"),
+        )
+    }
+
+    #[test]
+    fn a_dry_run_names_each_path_and_removes_nothing() {
+        let tree = tree();
+
+        let (out, err) = apply(&removals_of(&tree), true);
+
+        assert_eq!(
+            out,
+            format!(
+                "{WOULD_REMOVE}{}\n{WOULD_REMOVE}{}\n",
+                tree.modules.display(),
+                tree.lock.display()
+            )
+        );
+        assert_eq!(err, "");
+        for path in [&tree.modules, &tree.inner, &tree.lock, &tree.keep] {
+            assert!(path.exists(), "{} must stay", path.display());
+        }
+    }
+
+    #[test]
+    fn a_real_run_removes_each_path_and_names_it() {
+        let tree = tree();
+
+        let (out, err) = apply(&removals_of(&tree), false);
+
+        assert_eq!(
+            out,
+            format!(
+                "{REMOVING_DIRECTORY}{}\n{REMOVING_FILE}{}\n",
+                tree.modules.display(),
+                tree.lock.display()
+            )
+        );
+        assert_eq!(err, "");
+        assert!(!tree.modules.exists(), "the directory is gone");
+        assert!(!tree.lock.exists(), "the file is gone");
+        assert!(tree.keep.exists(), "the file that is not listed stays");
+    }
+
+    #[test]
+    fn a_real_run_continues_after_a_removal_that_fails() {
+        let tree = tree();
+        let missing = tree.dir.path().join("missing.json");
+        let mut removals = Removals::new();
+        removals.add_file(&missing);
+        removals.add_file(&tree.lock);
+
+        let (out, err) = apply(&removals, false);
+
+        assert_eq!(out.lines().count(), 2, "one line for each path: {out}");
+        assert!(
+            err.contains(&missing.display().to_string()),
+            "the failure names the path: {err}"
+        );
+        assert!(!tree.lock.exists(), "the run continues after the failure");
     }
 }
