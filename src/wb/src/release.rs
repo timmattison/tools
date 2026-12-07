@@ -510,13 +510,14 @@ pub fn release_orphans(state_dir: &Path, kernel: &mut impl Control) -> io::Resul
 }
 
 /// Gives the pid of the first live `wb` that runs a limit of `name`, other
-/// than `me`.
+/// than `me`. [`claim`] is the one caller, because it needs a [`Ledger`], and
+/// a ledger exists only after its run file does.
 ///
 /// # Errors
 ///
 /// Returns the error of the file system when the state directory cannot be
 /// listed.
-pub fn live_run_of(
+fn live_run_of(
     state_dir: &Path,
     kernel: &mut impl Kernel,
     name: &str,
