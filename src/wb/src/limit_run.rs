@@ -293,15 +293,30 @@ fn limit_until_end(
     // pipe close, thus the guardian finds nothing to release at its end.
     drop(guardian);
     report(&failures);
+    end_of_run(&name_text, guardian_failure.as_ref(), failures.len())
+        .map_err(|text| RunError::Failed(io::Error::other(text)))
+}
+
+/// Gives the end of a run of `name`. `guardian_failure` is the failure of
+/// the guardian that ended the loop, if one did. `unresumed` is the count of
+/// the processes that `wb` stopped and could not resume.
+///
+/// # Errors
+///
+/// Gives the text that `wb` prints when the guardian failed or a process
+/// stays stopped.
+fn end_of_run(
+    name: &str,
+    guardian_failure: Option<&GuardianFailure>,
+    unresumed: usize,
+) -> Result<(), String> {
     if let Some(failure) = guardian_failure {
-        return Err(RunError::Failed(io::Error::other(failure.to_string())));
+        return Err(failure.to_string());
     }
-    if failures.is_empty() {
+    if unresumed == 0 {
         Ok(())
     } else {
-        Err(RunError::Failed(io::Error::other(
-            startup::unresumed_message(&name_text, failures.len()),
-        )))
+        Err(startup::unresumed_message(name, unresumed))
     }
 }
 
@@ -319,5 +334,70 @@ fn run_started_micros() -> u64 {
 fn report(failures: &[ResumeFailure]) {
     for failure in failures {
         eprintln!("wb: {failure}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::end_of_run;
+    use crate::guardian::GuardianFailure;
+    use crate::startup;
+
+    #[test]
+    fn a_guardian_failure_that_left_processes_stopped_names_the_release_command() {
+        let failure = GuardianFailure::Restart {
+            gone: 10,
+            error: io::Error::other("no process"),
+        };
+        assert_eq!(
+            end_of_run("node", Some(&failure), 2),
+            Err(
+                "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. 2 \
+                 processes that wb stopped can still be stopped. `wb --release node` resumes \
+                 them. `wb --status` shows them. Start wb again when a new process can start."
+                    .to_owned()
+            )
+        );
+        let failure = GuardianFailure::Check {
+            pid: 10,
+            error: io::Error::other("no answer"),
+        };
+        assert_eq!(
+            end_of_run("node", Some(&failure), 1),
+            Err(
+                "wb cannot check its guardian pid 10: no answer. 1 process that wb stopped can \
+                 still be stopped. `wb --release node` resumes it. `wb --status` shows it. Start \
+                 wb again."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_guardian_failure_that_left_no_process_stopped_says_that_wb_resumed_each_one() {
+        let failure = GuardianFailure::Restart {
+            gone: 10,
+            error: io::Error::other("no process"),
+        };
+        assert_eq!(
+            end_of_run("node", Some(&failure), 0),
+            Err(
+                "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
+                 resumed each process that it stopped, because without the guardian a SIGKILL of \
+                 wb leaves them stopped. Start wb again when a new process can start."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
+        assert_eq!(end_of_run("node", None, 0), Ok(()));
+        assert_eq!(
+            end_of_run("node", None, 1),
+            Err(startup::unresumed_message("node", 1))
+        );
     }
 }
