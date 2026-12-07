@@ -1520,8 +1520,11 @@ name = "cdknuke"
 version = "0.1.0"
 dependencies = [
  "buildinfo",
+ "childenv",
  "clap",
  "repowalker",
+ "tempfile",
+ "testcolor",
 ]
 
 [[package]]
