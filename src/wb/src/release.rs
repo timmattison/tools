@@ -555,4 +555,113 @@ mod tests {
         );
         assert_eq!(report.exit_code(), 1);
     }
+
+    /// Makes `wb` alive in `kernel`. On `SIGTERM` it does `reaction`, with
+    /// the run file `path`, and it resumes the pids in `resumed`.
+    fn live_wb(kernel: &mut FakeKernel, reaction: OnTerm, path: &Path, resumed: &[u32]) {
+        kernel.tasks.insert(WB_PID, WB_STARTED);
+        kernel
+            .on_term
+            .insert(WB_PID, (reaction, path.to_path_buf(), resumed.to_vec()));
+    }
+
+    #[test]
+    fn a_live_run_gets_the_term_signal_and_ends_by_itself() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &path, &[4250]);
+
+        let report = release(directory.path(), &mut kernel, None, RELEASE_WAIT).expect("release");
+
+        assert_eq!(kernel.log, vec![(WB_PID, Signal::Terminate)]);
+        assert!(!path.exists());
+        assert_eq!(report.runs()[0].outcome, Outcome::Stopped);
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 stopped, and it resumed its processes"
+        );
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn a_live_run_that_ignores_the_term_signal_is_not_released() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        live_wb(&mut kernel, OnTerm::Ignore, &path, &[]);
+
+        let report = release(directory.path(), &mut kernel, None, Duration::ZERO).expect("release");
+
+        assert_eq!(kernel.log, vec![(WB_PID, Signal::Terminate)]);
+        assert!(path.exists());
+        assert_eq!(report.runs()[0].outcome, Outcome::NotReleased);
+        assert_eq!(report.runs()[0].still_stopped, vec![4250]);
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 still runs after SIGTERM: NOT RELEASED\n  pid 4250 (node): still \
+             stopped"
+        );
+        assert_eq!(report.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_live_run_that_ignores_the_term_signal_with_no_stopped_process_is_clean() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, false)]);
+        live_wb(&mut kernel, OnTerm::Ignore, &path, &[]);
+
+        let report = release(directory.path(), &mut kernel, None, Duration::ZERO).expect("release");
+
+        assert_eq!(kernel.log, vec![(WB_PID, Signal::Terminate)]);
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 still runs after SIGTERM: NOT RELEASED"
+        );
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn the_wait_lasts_until_its_deadline_when_the_run_stays() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[]);
+        let mut kernel = FakeKernel::default();
+        live_wb(&mut kernel, OnTerm::Ignore, &path, &[]);
+        let wait = Duration::from_millis(80);
+
+        let start = std::time::Instant::now();
+        release(directory.path(), &mut kernel, None, wait).expect("release");
+
+        assert!(start.elapsed() >= wait, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_live_run_that_exits_and_keeps_its_file_is_released_as_an_orphan() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        live_wb(&mut kernel, OnTerm::ExitKeepingFile, &path, &[]);
+
+        let report = release(directory.path(), &mut kernel, None, RELEASE_WAIT).expect("release");
+
+        assert_eq!(
+            kernel.log,
+            vec![(WB_PID, Signal::Terminate), (4250, Signal::Continue)]
+        );
+        assert!(!path.exists());
+        assert_eq!(report.runs()[0].outcome, Outcome::Orphaned);
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 is gone: ORPHANED\n  resumed pid 4250 (node)"
+        );
+    }
 }
