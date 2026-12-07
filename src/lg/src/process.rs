@@ -29,6 +29,16 @@ pub struct ProcStat {
     pub start_ticks: u64,
 }
 
+/// Tells if a read of a file under `/proc/<pid>` failed because the process
+/// does not run. The file is missing when the process ended before the open.
+///
+/// The function is pure and compiles for the tests on each platform, so its
+/// tests run on macOS too.
+#[cfg(any(target_os = "linux", test))]
+fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
 /// Reads the state and the start time from the text of `/proc/<pid>/stat`.
 ///
 /// The command name is in parentheses and can hold spaces and parentheses.
@@ -265,12 +275,12 @@ mod platform {
 
     use crate::ids::{Pid, StartTime, Uid};
 
-    use super::parse_proc_stat;
+    use super::{is_gone, parse_proc_stat};
 
     pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
         match fs::metadata(format!("/proc/{pid}")) {
             Ok(metadata) => Ok(Some(Uid::new(metadata.uid()))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if is_gone(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -281,7 +291,7 @@ mod platform {
                 let text = String::from_utf8_lossy(&bytes);
                 Ok(Some(text.strip_suffix('\n').unwrap_or(&text).to_owned()))
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if is_gone(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -289,7 +299,7 @@ mod platform {
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if is_gone(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
         let stat = parse_proc_stat(&text).ok_or_else(|| {
@@ -523,5 +533,15 @@ mod tests {
         let pid = child.pid();
         drop(child);
         assert_eq!(command_name(pid).unwrap(), None);
+    }
+
+    /// Linux gives `ESRCH` for a read of `/proc/<pid>/comm` or
+    /// `/proc/<pid>/stat` when the process ends between the open and the
+    /// read. That process does not run, as a missing file says.
+    #[test]
+    fn a_missing_file_and_esrch_both_mean_that_the_process_is_gone() {
+        assert!(is_gone(&io::Error::from(io::ErrorKind::NotFound)));
+        assert!(is_gone(&io::Error::from_raw_os_error(libc::ESRCH)));
+        assert!(!is_gone(&io::Error::from_raw_os_error(libc::EACCES)));
     }
 }
