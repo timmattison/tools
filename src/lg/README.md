@@ -177,6 +177,32 @@ PID of the holder of the lock, and the PID gives the user of the socket. The loc
 socket have mode 0666, because the daemon and the clients of each user open them. The daemon sets
 its umask to 0111 as one of its first acts, thus the open and the bind give that mode at once.
 
+## When lg refuses its lock file
+
+lg uses `lg.lock` only when it is a regular file with one name. Each local user can break that
+rule, because the file has mode 0666: `ln /var/tmp/lg/lg.lock ~/x` gives the file a second name.
+Then each lg command of each user exits 1, until a person fixes the state. lg does not fix it
+itself. The text of the refusal gives each step, with its exact command, in the order to run it:
+
+```text
+$ lg -c 1
+lg: lg refuses /var/tmp/lg/lg.lock: the file has 2 names, and lg uses a lock file with one name only.
+The daemon of scyloswork runs as process 4321 and holds the lock. Stop the daemon first. Its owner (scyloswork) or root can do this:
+  sudo kill 4321
+Then remove the file. Its owner (timmattison), the owner of /var/tmp/lg (timmattison), or root can do this:
+  rm '/var/tmp/lg/lg.lock'
+Do not remove the file while the daemon runs. A second daemon can then start, and the load becomes the sum of the two daemons.
+```
+
+- A command starts with `sudo` when the user that runs lg cannot do the step. The owner of the
+  file, the owner of the directory, and root can remove the file, because the directory has the
+  sticky bit. The owner of the daemon and root can stop the daemon.
+- The text gives the stop step only when the holder of the lock is a daemon of lg. For a
+  different holder, the text gives its PID and its command name, and tells you not to stop it.
+- A FIFO, a socket, a symbolic link, or a directory at the lock path gets a text with the kind of
+  the thing and its removal command: `rm`, or `rmdir` or `rm -r` for a directory.
+- A daemon that cannot start for this cause gives the same text.
+
 ## Limit on the life of the daemon
 
 The variable `LG_LIFE_LIMIT` gives a hard limit, in seconds, on the life of the daemon. The tests
