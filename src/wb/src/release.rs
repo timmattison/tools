@@ -426,7 +426,9 @@ pub fn release_command(_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{release, Outcome, RELEASE_WAIT};
+    use super::{
+        live_run_of, release, release_command, release_orphans, Outcome, RELEASE_WAIT,
+    };
     use crate::ledger::{Ledger, RunRecord};
     use crate::limit::Cores;
     use crate::limiter::{Control, Signal, SignalError};
@@ -756,5 +758,145 @@ mod tests {
             report.to_string(),
             "node: wb pid 4242 is gone: ORPHANED\n  resumed pid 4250 (node)"
         );
+    }
+
+    #[test]
+    fn a_name_limits_the_release_to_the_runs_of_that_name() {
+        let directory = TempDir::new().expect("temp dir");
+        let node = create_run(directory.path(), "node", 5001, &[key(4250, 10)]);
+        let other = create_run(directory.path(), "other", 5002, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+
+        let report = release(
+            directory.path(),
+            &mut kernel,
+            Some("node"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!node.exists());
+        assert!(other.exists());
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_is_listed_and_kept_also_with_a_name() {
+        let directory = TempDir::new().expect("temp dir");
+        let broken = directory.path().join("1-1.jsonl");
+        std::fs::write(&broken, "not a run line\n").expect("write the broken file");
+
+        let report = release(
+            directory.path(),
+            &mut FakeKernel::default(),
+            Some("node"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert!(broken.exists());
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "cannot read the run file {}: the first line is not a valid run line",
+                broken.display()
+            )
+        );
+        assert_eq!(report.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_missing_or_empty_state_directory_limits_nothing() {
+        let directory = TempDir::new().expect("temp dir");
+        let missing = directory.path().join("missing");
+        for state in [missing.as_path(), directory.path()] {
+            let all = release(state, &mut FakeKernel::default(), None, RELEASE_WAIT)
+                .expect("release");
+            let named = release(state, &mut FakeKernel::default(), Some("node"), RELEASE_WAIT)
+                .expect("release");
+
+            assert_eq!(all.to_string(), "wb limits nothing.");
+            assert_eq!(named.to_string(), "wb limits nothing named node.");
+            assert_eq!(all.exit_code(), 0);
+            assert!(all.is_empty());
+        }
+    }
+
+    #[test]
+    fn release_orphans_leaves_a_live_run_alone() {
+        let directory = TempDir::new().expect("temp dir");
+        let live = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let orphan = create_run(directory.path(), NAME, 5001, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &live, &[4250]);
+        std::fs::write(directory.path().join("1-1.jsonl"), "not a run line\n").expect("write");
+
+        let report = release_orphans(directory.path(), &mut kernel).expect("release");
+
+        assert_eq!(kernel.log, vec![(4260, Signal::Continue)]);
+        assert!(live.exists());
+        assert!(!orphan.exists());
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4260 (node)"
+        );
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn live_run_of_finds_another_live_run_of_the_name() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), NAME, WB_PID, &[]);
+        create_run(directory.path(), NAME, 5001, &[]);
+        create_run(directory.path(), NAME, 5002, &[]);
+        create_run(directory.path(), "other", 5003, &[]);
+        let mut kernel = FakeKernel::default();
+        // The run of 5001 is orphaned, because its `wb` has no task.
+        kernel
+            .tasks
+            .extend([(WB_PID, WB_STARTED), (5002, WB_STARTED), (5003, WB_STARTED)]);
+
+        let other_live =
+            live_run_of(directory.path(), &mut kernel, NAME, key(WB_PID, WB_STARTED));
+        let me_only = live_run_of(directory.path(), &mut kernel, NAME, key(5002, WB_STARTED));
+        let nobody = live_run_of(directory.path(), &mut kernel, "none", key(1, 1));
+
+        assert_eq!(other_live.expect("read"), Some(5002));
+        assert_eq!(me_only.expect("read"), Some(WB_PID));
+        assert_eq!(nobody.expect("read"), None);
+    }
+
+    #[test]
+    fn live_run_of_ignores_me_an_orphan_and_a_run_of_another_name() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), NAME, WB_PID, &[]);
+        create_run(directory.path(), NAME, 5001, &[]);
+        create_run(directory.path(), "other", 5003, &[]);
+        std::fs::write(directory.path().join("1-1.jsonl"), "not a run line\n").expect("write");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(WB_PID, WB_STARTED), (5003, WB_STARTED)]);
+
+        let result = live_run_of(directory.path(), &mut kernel, NAME, key(WB_PID, WB_STARTED));
+
+        assert_eq!(result.expect("read"), None);
+    }
+
+    #[test]
+    fn release_command_quotes_the_name_for_a_shell() {
+        assert_eq!(release_command("node"), "wb --release node");
+        assert_eq!(release_command("2.1.332"), "wb --release 2.1.332");
+        assert_eq!(release_command("my app"), "wb --release 'my app'");
+        assert_eq!(release_command("it's"), "wb --release 'it'\\''s'");
+        assert_eq!(release_command("-x"), "wb --release -- -x");
+        assert_eq!(release_command("-x y"), "wb --release -- '-x y'");
+        assert_eq!(release_command(""), "wb --release ''");
     }
 }
