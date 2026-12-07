@@ -804,6 +804,30 @@ mod tests {
         );
     }
 
+    /// [`holder`] refuses a FIFO at the lock path. [`claim`] must refuse it
+    /// with the same words before it asks the kernel for the lock, so the two
+    /// agree on which file is the lock file. On Linux, the kernel can lock a
+    /// FIFO, and a daemon then holds a lock that no client accepts.
+    #[test]
+    fn a_fifo_at_the_lock_path_is_refused_by_claim_as_by_holder() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        make_fifo(&lock);
+
+        let result = claim(&lock);
+
+        let Err(ClaimError::Io(error)) = &result else {
+            panic!("claim did not refuse the FIFO: {result:?}");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(
+            error.to_string().contains(&lock.display().to_string()),
+            "the error does not name the lock path: {error}"
+        );
+        assert!(error.to_string().contains("not a regular file"), "{error}");
+    }
+
     #[test]
     fn a_symbolic_link_at_the_lock_path_gives_an_error_from_holder() {
         let scratch = Scratch::new();
