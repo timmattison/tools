@@ -995,3 +995,58 @@ fn release_with_a_name_does_not_touch_the_runs_of_other_names() {
     wb_b.signal(libc::SIGTERM);
     assert_eq!(wb_b.wait_for_end(), Some(0));
 }
+
+/// Runs a `wb` for `name` with the limit arguments `limit` and the bound
+/// `exit_after` in seconds. It waits for the end and gives the output.
+fn run_limit(state_dir: &Path, name: &str, limit: &[&str], exit_after: &str) -> process::Output {
+    childenv::fixture_command(BIN)
+        .arg(name)
+        .args(limit)
+        .arg("--state-dir")
+        .arg(state_dir)
+        .args(["--exit-after", exit_after])
+        .env("COLUMNS", STATUS_COLUMNS)
+        .output()
+        .expect("the wb binary starts")
+}
+
+/// Gives the standard error of `output`, with no color codes.
+fn stderr_glyphs_of(output: &process::Output) -> String {
+    testcolor::strip_ansi(&String::from_utf8_lossy(&output.stderr))
+}
+
+/// A second `wb` for a name that a live `wb` limits exits 2. Its message
+/// names the live `wb` and the command that releases the name. The live run
+/// keeps its run file, and it is the only run file.
+#[test]
+fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb1 = start_limit(&state, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    let output = run_limit(&state, &name, &TINY_LIMIT, "5");
+    let text = stderr_glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    for part in [
+        format!("wb pid {} already limits {name}", pid_of(&wb1)),
+        format!("wb --release {name}"),
+    ] {
+        assert!(text.contains(&part), "the refusal gives {part:?}: {text}");
+    }
+    let runs = ledger::read_runs(&state).expect("read the run files");
+    assert_eq!(runs.len(), 1, "only the live run keeps a file: {text}");
+    let left = runs
+        .into_iter()
+        .next()
+        .and_then(Result::ok)
+        .expect("the run file is readable");
+    assert_eq!(left.run.wb.pid, pid_of(&wb1), "the file of the live run");
+
+    wb1.signal(libc::SIGTERM);
+    assert_eq!(wb1.wait_for_end(), Some(0));
+}
