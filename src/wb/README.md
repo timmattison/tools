@@ -323,7 +323,9 @@ for the evidence, the known false positives, and the known false negatives.
 
 A stop of a system process can make the Mac stop responding. For example, root can limit the
 `WindowServer` to 1%. Thus `wb` does not limit a system process, unless the user gives
-`--allow-system`. These three rules protect the system, also when root runs `wb`:
+`--allow-system`. Three rules protect the system, also when root runs `wb`. The report gives one
+of four reasons, because the platform rule has a second reason for a code signature that `wb`
+cannot read:
 
 | Rule | Reason in the report |
 | --- | --- |
