@@ -284,6 +284,27 @@ pub fn set_interactive_qos() -> io::Result<()> {
     }
 }
 
+/// Makes the process ignore each signal of `signals`.
+///
+/// The disposition stays after `exec`, and a signal that the process ignores
+/// does not stop it, end it, or change its state.
+///
+/// # Errors
+///
+/// Returns the error of the system when a disposition cannot be set. A
+/// signal that cannot be ignored, for example `SIGKILL`, gives this error.
+pub fn ignore_signals(signals: &[c_int]) -> io::Result<()> {
+    for &signal in signals {
+        // SAFETY: the call takes the signal and a disposition by value, and
+        // `SIG_IGN` runs no handler.
+        let previous = unsafe { libc::signal(signal, libc::SIG_IGN) };
+        if previous == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The priority of the control loop inside its class: the top of the class.
 const RELATIVE_PRIORITY: c_int = 0;
 

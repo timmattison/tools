@@ -5,6 +5,9 @@ edition.workspace = true
 
 [dependencies]
 childenv.workspace = true
+# The options that the cleanup tools share, in `cleanup::CleanupArgs`.
+# Optional, so a crate that does not turn the `cli` feature on holds no clap.
+clap = { workspace = true, optional = true }
 ignore.workspace = true
 walkdir.workspace = true
 
@@ -12,7 +15,17 @@ walkdir.workspace = true
 # The shared git fixtures, including the detached-git-directory layout that
 # `find_repo_context_at` exists to read.
 gitscratch = { workspace = true, features = ["testing"] }
+# Depending on itself turns the `cli` feature on for this crate's own test
+# targets, so `cargo test -p repowalker` runs the tests of `cleanup` without
+# anyone having to remember a feature.
+repowalker = { path = ".", features = ["cli"] }
 tempfile.workspace = true
+
+[features]
+# The options and the removal step that `rr`, `nodenuke` and `cdknuke` share,
+# in the module `cleanup`. It is off by default, because only those three tools
+# parse a command line through this crate.
+cli = ["dep:clap"]
 
 [lints]
 workspace = true

@@ -15,19 +15,17 @@ mod support;
 
 use std::env;
 use std::ffi::c_int;
-use std::io::{self, BufRead, BufReader, Write};
-use std::mem::{self, MaybeUninit};
+use std::io::{self, Write};
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
-use std::process::{self, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::process::{self, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use support::{
-    helper_command, link_this_binary, test_directory, time_of, unique_name, BIN, BUSY_HELPER,
-    DEADLINE_VARIABLE, HELPER_VARIABLE, IDLE_HELPER,
+    helper_command, link_this_binary, orphan_the_run, pid_of, run_files, test_directory, time_of,
+    unique_name, Event, Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
+    HELPER_VARIABLE, IDLE_HELPER,
 };
 use wb::ledger::{self, Ledger, RunRecord};
 use wb::limit::Cores;
@@ -61,10 +59,6 @@ const EXIT_AFTER: &str = "60";
 
 /// The deadline of a helper of these tests.
 const HELPER_DEADLINE: Duration = Duration::from_secs(60);
-
-/// The time that a test waits for an event of a child. A loaded machine can
-/// delay one.
-const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The time that a test keeps `wb` stopped from outside while the group runs.
 /// It is shorter than [`STOP_GAP`], thus only the `SIGCONT` restarts the
@@ -141,225 +135,6 @@ fn own_cpu() -> Duration {
     // SAFETY: the call succeeded, thus it filled `usage`.
     let usage = unsafe { usage.assume_init() };
     time_of(usage.ru_utime) + time_of(usage.ru_stime)
-}
-
-/// What the wait of a child reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    /// The child stopped.
-    Stopped,
-    /// The child continued.
-    ///
-    /// On macOS, a `SIGCONT` does not wake a `waitpid` that sleeps. The wait
-    /// sees the continue only when a different child of the test process
-    /// changes state, and the next stop of the child clears it. Thus a test
-    /// must not wait for this event of a child that `wb` stops again. Two
-    /// stops prove the continue between them.
-    Continued,
-    /// The child ended, with its exit code when it exited.
-    Ended(Option<i32>),
-}
-
-/// A child process of a test, with a thread that waits on it.
-///
-/// The thread reports each stop, each continue, and the end, and it never
-/// continues the child. A drop continues and kills a child that did not end.
-struct Watched {
-    /// The process ID.
-    pid: libc::pid_t,
-    /// The pipe to the standard input. A drop closes it.
-    input: Option<ChildStdin>,
-    /// The events of the wait, in order.
-    events: Receiver<Event>,
-    /// The lines of the standard output, when the command gave a pipe.
-    lines: Option<Receiver<String>>,
-    /// Whether the wait reaped the child.
-    ended: Arc<AtomicBool>,
-    /// The thread that waits on the child.
-    waiter: Option<JoinHandle<()>>,
-}
-
-impl Watched {
-    /// Starts `command` with a pipe to its standard input.
-    fn start(mut command: Command) -> Self {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("start the child");
-        let pid = libc::pid_t::try_from(child.id()).expect("a process ID fits in pid_t");
-        let input = child.stdin.take();
-        let lines = child.stdout.take().map(|stdout| {
-            let (sender, lines) = mpsc::channel();
-            thread::spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else { break };
-                    if sender.send(line).is_err() {
-                        break;
-                    }
-                }
-            });
-            lines
-        });
-        // The wait thread reaps the child. A drop of `Child` reaps nothing.
-        drop(child);
-        let (sender, events) = mpsc::channel();
-        let ended = Arc::new(AtomicBool::new(false));
-        let reaped = Arc::clone(&ended);
-        let waiter = thread::spawn(move || loop {
-            let mut status = 0;
-            // SAFETY: `status` is valid for writes, and this thread is the one
-            // reaper of the child.
-            let waited =
-                unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED | libc::WCONTINUED) };
-            let event = if waited == -1 {
-                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                Event::Ended(None)
-            } else if libc::WIFSTOPPED(status) {
-                Event::Stopped
-            } else if libc::WIFCONTINUED(status) {
-                Event::Continued
-            } else {
-                Event::Ended(libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)))
-            };
-            if matches!(event, Event::Ended(_)) {
-                reaped.store(true, Ordering::SeqCst);
-                let _ = sender.send(event);
-                return;
-            }
-            let _ = sender.send(event);
-        });
-        Self {
-            pid,
-            input,
-            events,
-            lines,
-            ended,
-            waiter: Some(waiter),
-        }
-    }
-
-    /// Waits for the first event that is `wanted`, and gives each event
-    /// before it.
-    ///
-    /// # Panics
-    ///
-    /// Panics when no such event comes within [`EVENT_TIMEOUT`], or when the
-    /// child ends first.
-    fn wait_for(&self, wanted: Event) -> Vec<Event> {
-        let deadline = Instant::now() + EVENT_TIMEOUT;
-        let mut before = Vec::new();
-        loop {
-            let event = match self
-                .events
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                Ok(event) => event,
-                Err(RecvTimeoutError::Timeout) => {
-                    panic!(
-                        "no {wanted:?} of pid {} within {EVENT_TIMEOUT:?}: {before:?}",
-                        self.pid
-                    )
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    panic!("pid {} gave no {wanted:?}: {before:?}", self.pid)
-                }
-            };
-            let matched = match (wanted, event) {
-                (Event::Ended(_), Event::Ended(_)) => true,
-                _ => wanted == event,
-            };
-            if matched {
-                if let Event::Ended(code) = event {
-                    before.push(Event::Ended(code));
-                }
-                return before;
-            }
-            if let Event::Ended(_) = event {
-                panic!("pid {} ended before {wanted:?}: {before:?}", self.pid);
-            }
-            before.push(event);
-        }
-    }
-
-    /// Waits until the child ends, and gives its exit code.
-    fn wait_for_end(&self) -> Option<i32> {
-        match self.wait_for(Event::Ended(None)).last() {
-            Some(Event::Ended(code)) => *code,
-            _ => None,
-        }
-    }
-
-    /// Gives each event that arrived and that no wait read yet.
-    fn pending_events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
-    }
-
-    /// Sends `signal` to the child.
-    fn signal(&self, signal: c_int) {
-        assert!(!self.ended.load(Ordering::SeqCst), "pid {} ended", self.pid);
-        // SAFETY: the wait thread did not reap the child, so its process ID is
-        // still its own.
-        let sent = unsafe { libc::kill(self.pid, signal) };
-        assert_eq!(sent, 0, "send {signal}: {}", io::Error::last_os_error());
-    }
-
-    /// Tells whether the kernel shows the child as stopped.
-    fn is_stopped(&self) -> bool {
-        let size =
-            c_int::try_from(mem::size_of::<libc::proc_bsdshortinfo>()).expect("a small structure");
-        let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
-        // SAFETY: the call writes at most `size` bytes into `info`.
-        let filled = unsafe {
-            libc::proc_pidinfo(
-                self.pid,
-                libc::PROC_PIDT_SHORTBSDINFO,
-                0,
-                info.as_mut_ptr().cast(),
-                size,
-            )
-        };
-        assert_eq!(filled, size, "read the state of pid {}", self.pid);
-        // SAFETY: the call filled the whole structure, which holds only
-        // integers and arrays of `c_char`.
-        let info = unsafe { info.assume_init() };
-        info.pbsi_status == libc::SSTOP
-    }
-
-    /// Gives the first line of the standard output that starts with
-    /// `prefix`, without the prefix.
-    fn line_with(&self, prefix: &str, timeout: Duration) -> String {
-        let lines = self.lines.as_ref().expect("the child has a pipe");
-        let deadline = Instant::now() + timeout;
-        loop {
-            match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line) => {
-                    if let Some(rest) = line.strip_prefix(prefix) {
-                        return rest.to_owned();
-                    }
-                }
-                Err(error) => panic!("no line {prefix:?} of pid {}: {error}", self.pid),
-            }
-        }
-    }
-}
-
-impl Drop for Watched {
-    fn drop(&mut self) {
-        drop(self.input.take());
-        if !self.ended.load(Ordering::SeqCst) {
-            // SAFETY: the wait thread did not reap the child, so its process
-            // ID is still its own.
-            unsafe {
-                libc::kill(self.pid, libc::SIGCONT);
-                libc::kill(self.pid, libc::SIGKILL);
-            }
-        }
-        if let Some(waiter) = self.waiter.take() {
-            let _ = waiter.join();
-        }
-    }
 }
 
 /// Starts `wb` with a limit of the processes of `name`, bound by
@@ -664,27 +439,6 @@ fn glyphs_of(output: &process::Output) -> String {
     testcolor::strip_ansi(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Gives the run files in `state_dir`, in the order of their names.
-fn run_files(state_dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(state_dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "jsonl")
-        })
-        .collect();
-    files.sort();
-    files
-}
-
-/// Gives the pid of `child` as the type of the run file.
-fn pid_of(child: &Watched) -> u32 {
-    u32::try_from(child.pid).expect("a process ID is not negative")
-}
-
 /// Makes a forged run file in `state_dir` for a `wb` of pid `wb_pid` that is
 /// gone, with the stop records `stops`. Each key has the start time
 /// [`FORGED_START`].
@@ -773,10 +527,11 @@ fn status_shows_a_live_run_with_its_stopped_and_its_skipped_processes() {
     assert_eq!(wb.wait_for_end(), Some(0));
 }
 
-/// After a `SIGKILL` of `wb`, `wb --status` shows the run as orphaned, lists
-/// the stopped process, gives the recovery command, and exits 1.
+/// After a `SIGKILL` of `wb` and of its guardian, `wb --status` shows the run
+/// as orphaned, lists the stopped process, gives the recovery command, and
+/// exits 1.
 #[test]
-fn status_after_a_sigkill_of_wb_shows_the_orphaned_run_and_the_recovery_command() {
+fn status_after_a_sigkill_of_wb_and_its_guardian_shows_the_orphaned_run_and_the_recovery_command() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
@@ -785,9 +540,11 @@ fn status_after_a_sigkill_of_wb_shows_the_orphaned_run_and_the_recovery_command(
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
 
-    wb.signal(libc::SIGKILL);
-    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
-    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    orphan_the_run(&wb);
+    assert!(
+        busy.is_stopped(),
+        "the process stays stopped after a SIGKILL of the guardian and of wb"
+    );
 
     let output = run_status(&state);
     let text = glyphs_of(&output);
@@ -911,9 +668,11 @@ fn release_resumes_each_stopped_process_of_an_orphaned_run_and_deletes_its_file(
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
-    wb.signal(libc::SIGKILL);
-    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
-    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    orphan_the_run(&wb);
+    assert!(
+        busy.is_stopped(),
+        "the process stays stopped after a SIGKILL of the guardian and of wb"
+    );
 
     let output = run_release(&state, None);
     let text = glyphs_of(&output);
@@ -1052,17 +811,19 @@ fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run
 }
 
 /// Makes an orphaned run: starts a `wb` for a new name with one busy helper,
-/// waits until the helper is stopped, then kills the `wb`. It gives the pid of
-/// the dead `wb`, the name, and the stopped helper.
+/// waits until the helper is stopped, then kills the `wb` and its guardian.
+/// It gives the pid of the dead `wb`, the name, and the stopped helper.
 fn make_orphan(directory: &Path, state_dir: &Path) -> (u32, String, Watched) {
     let name = unique_name(false);
     let program = link_this_binary(directory, &name);
     let wb = start_limit(state_dir, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
-    wb.signal(libc::SIGKILL);
-    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
-    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    orphan_the_run(&wb);
+    assert!(
+        busy.is_stopped(),
+        "the process stays stopped after a SIGKILL of the guardian and of wb"
+    );
     (pid_of(&wb), name, busy)
 }
 

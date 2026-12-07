@@ -4,6 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
+#[cfg(feature = "cli")]
+pub mod cleanup;
+
 /// Walks the file system upward from the current directory for a `.git` entry.
 ///
 /// This stays a file system walk on purpose, and a caller that wants git's own
@@ -18,20 +21,37 @@ use walkdir::{DirEntry, WalkDir};
 /// stop. They fall back to the directory they run in and scan there, so their
 /// safety comes from that scan root and not from the `None` itself.
 pub fn find_git_repo() -> Option<PathBuf> {
-    let mut current_dir = env::current_dir().ok()?;
+    find_git_repo_at(&env::current_dir().ok()?, None)
+}
+
+/// Walks the file system upward from `dir` for a `.git` entry, as
+/// [`find_git_repo`] does from the current directory.
+///
+/// This is the seam that the tests of the `cli` feature use. A test cannot
+/// change the process directory without a race with each other test in the
+/// binary.
+///
+/// `ceiling` lets a test stop the climb at its own temporary directory, so a
+/// `.git` above `$TMPDIR` cannot change the result. It works as
+/// `GIT_CEILING_DIRECTORIES` does for git: the climb always checks `dir`, and
+/// it never moves up into `ceiling` or past it. A `ceiling` that is not an
+/// ancestor of `dir` has no effect. Each production caller passes `None`.
+fn find_git_repo_at(dir: &Path, ceiling: Option<&Path>) -> Option<PathBuf> {
+    let mut current_dir = dir.to_path_buf();
 
     loop {
-        let git_dir = current_dir.join(".git");
-        if git_dir.exists() {
+        if holds_git_entry(&current_dir) {
             return Some(current_dir);
         }
 
         if !current_dir.pop() {
-            break;
+            return None;
+        }
+
+        if ceiling == Some(current_dir.as_path()) {
+            return None;
         }
     }
-
-    None
 }
 
 pub fn is_git_worktree(dir: &Path) -> bool {
