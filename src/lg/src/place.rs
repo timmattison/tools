@@ -551,6 +551,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::time::Duration;
 
+    use crate::refusal::is_refusal;
     use crate::test_support::{mode_of, Scratch};
 
     #[test]
@@ -720,7 +721,11 @@ mod tests {
         fs::hard_link(&target, &lock).unwrap();
         let result = claim(&lock);
         assert!(
-            matches!(&result, Err(ClaimError::Io(error)) if error.to_string().contains("2 links")),
+            matches!(
+                &result,
+                Err(ClaimError::Io(error))
+                    if is_refusal(error) && error.to_string().contains("the file has 2 names")
+            ),
             "{result:?}"
         );
         assert_eq!(mode_of(&target), 0o600);
@@ -805,6 +810,43 @@ mod tests {
             error.to_string().contains(&lock.display().to_string()),
             "the error does not name the lock path: {error}"
         );
+        assert!(
+            error
+                .to_string()
+                .contains("it is a FIFO, not a regular file."),
+            "{error}"
+        );
+    }
+
+    /// Gives the text of the refusal of the thing at `lock`. [`holder`] and
+    /// [`claim`] must both refuse it, with the same text.
+    fn refusal_text(lock: &Path) -> String {
+        let from_holder = holder(lock).expect_err("holder accepted the lock path");
+        let result = claim(lock);
+        let Err(ClaimError::Io(from_claim)) = &result else {
+            panic!("claim did not refuse the lock path: {result:?}");
+        };
+        for error in [&from_holder, from_claim] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+            assert!(is_refusal(error), "not a refusal: {error}");
+        }
+        assert_eq!(from_holder.to_string(), from_claim.to_string());
+        from_holder.to_string()
+    }
+
+    /// Gives the command lines of a refusal, without their indent.
+    fn commands_of(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .collect()
+    }
+
+    /// The command that removes `path`, as a refusal gives it.
+    fn removal_of(command: &str, path: &Path) -> String {
+        format!(
+            "{command} {}",
+            shellquote::shell_quote(&path.to_string_lossy())
+        )
     }
 
     /// [`holder`] refuses a FIFO at the lock path. [`claim`] must refuse it
@@ -818,17 +860,49 @@ mod tests {
         let lock = scratch.dir().lock_path();
         make_fifo(&lock);
 
-        let result = claim(&lock);
+        let text = refusal_text(&lock);
 
-        let Err(ClaimError::Io(error)) = &result else {
-            panic!("claim did not refuse the FIFO: {result:?}");
-        };
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(text.contains("it is a FIFO, not a regular file."), "{text}");
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
+    }
+
+    /// The open of a socket fails, and the user must get the steps, not the
+    /// raw error of the kernel.
+    #[test]
+    fn a_socket_at_the_lock_path_is_refused_with_its_kind() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        let _listener = std::os::unix::net::UnixListener::bind(&lock).unwrap();
+
+        let text = refusal_text(&lock);
+
         assert!(
-            error.to_string().contains(&lock.display().to_string()),
-            "the error does not name the lock path: {error}"
+            text.contains("it is a socket, not a regular file."),
+            "{text}"
         );
-        assert!(error.to_string().contains("not a regular file"), "{error}");
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
+    }
+
+    #[test]
+    fn an_empty_directory_at_the_lock_path_gets_rmdir_and_a_full_one_gets_rm_r() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        fs::create_dir(&lock).unwrap();
+
+        let empty = refusal_text(&lock);
+        fs::write(lock.join("inside"), b"x").unwrap();
+        let full = refusal_text(&lock);
+
+        for text in [&empty, &full] {
+            assert!(
+                text.contains("it is a directory, not a regular file."),
+                "{text}"
+            );
+        }
+        assert_eq!(commands_of(&empty), [removal_of("rmdir", &lock)], "{empty}");
+        assert_eq!(commands_of(&full), [removal_of("rm -r", &lock)], "{full}");
     }
 
     #[test]
@@ -839,8 +913,14 @@ mod tests {
         fs::write(&target, b"x").unwrap();
         let lock = scratch.dir().lock_path();
         symlink(&target, &lock).unwrap();
-        let result = holder(&lock);
-        assert!(result.is_err(), "holder followed the link: {result:?}");
+
+        let text = refusal_text(&lock);
+
+        assert!(
+            text.contains("it is a symbolic link, not a regular file."),
+            "{text}"
+        );
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
     }
 
     /// [`claim`] refuses a lock file with a second name, thus no daemon holds
@@ -856,15 +936,17 @@ mod tests {
         let lock = scratch.dir().lock_path();
         fs::hard_link(&target, &lock).unwrap();
 
-        let result = holder(&lock);
+        let text = refusal_text(&lock);
 
-        let error = result.expect_err("holder accepted a lock file with two names");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
         assert!(
-            error.to_string().contains(&lock.display().to_string()),
-            "the error does not name the lock path: {error}"
+            text.starts_with(&format!(
+                "lg refuses {}: the file has 2 names",
+                lock.display()
+            )),
+            "{text}"
         );
-        assert!(error.to_string().contains("2 links"), "{error}");
+        assert!(text.contains("\nNo daemon holds the lock. "), "{text}");
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
     }
 
     #[test]
