@@ -31,12 +31,14 @@ pub struct ProcStat {
 
 /// Tells if a read of a file under `/proc/<pid>` failed because the process
 /// does not run. The file is missing when the process ended before the open.
+/// The kernel gives `ESRCH` when the process ended between the open and the
+/// read, and the standard library maps `ESRCH` to no named kind.
 ///
 /// The function is pure and compiles for the tests on each platform, so its
 /// tests run on macOS too.
 #[cfg(any(target_os = "linux", test))]
 fn is_gone(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Reads the state and the start time from the text of `/proc/<pid>/stat`.
