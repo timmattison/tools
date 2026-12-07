@@ -310,7 +310,8 @@ impl std::error::Error for ClaimError {}
 /// user can put a FIFO at the lock path, and a plain open of a FIFO waits for
 /// a writer with no bound. Thus a FIFO gives an error at once, as each other
 /// file that is not a regular file does. A file with more than one link gives
-/// an error too, because [`claim`] refuses it: no daemon holds its lock.
+/// an error too. [`claim`] refuses each such file, thus no daemon holds its
+/// lock.
 ///
 /// # Errors
 ///
@@ -328,19 +329,19 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let metadata = file.metadata()?;
-    if !metadata.file_type().is_file() {
-        return Err(refusal(lock, "it is not a regular file"));
-    }
-    refuse_more_links(lock, &metadata)?;
+    refuse_unfit_lock(lock, &file.metadata()?)?;
     holder_of(&file)
 }
 
-/// Refuses a lock file with more than one link. A second name can be the real
+/// Refuses a lock file that is not a regular file or that has more than one
+/// link. A FIFO is not a lock file of lg, and a second name can be the real
 /// name of a file with a different use, so its lock is not for lg. [`claim`]
 /// and [`holder`] both call this function, thus the two agree on which file
 /// is the lock file.
-fn refuse_more_links(lock: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+fn refuse_unfit_lock(lock: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    if !metadata.file_type().is_file() {
+        return Err(refusal(lock, "it is not a regular file"));
+    }
     match metadata.nlink() {
         1 => Ok(()),
         links => Err(refusal(lock, &format!("it has {links} links, not 1"))),
@@ -406,8 +407,10 @@ fn open_lock_with(
 /// An existing lock file opens without the create flag, because Linux under
 /// `fs.protected_regular` refuses that flag on a file of another user in a
 /// sticky directory. A missing file is made with `O_EXCL`. A symbolic link at
-/// the lock path is refused, and so is a file with more than one link: on
-/// macOS, a user can make a hard link to a file of a different user.
+/// the lock path is refused. A file that is not a regular file is refused
+/// before the kernel gets the request for the lock, and so is a file with more
+/// than one link: on macOS, a user can make a hard link to a file of a
+/// different user.
 ///
 /// The claim changes the mode of no file. The open that makes the lock file
 /// gives it [`SHARED_FILE_MODE`], under the umask of the daemon. A later call
@@ -419,8 +422,8 @@ fn open_lock_with(
 ///
 /// Returns [`ClaimError::Held`] with the PID of the holder when another
 /// process holds the lock. Returns [`ClaimError::Io`] when the lock file
-/// cannot be opened, when it has more than one link, and when the kernel
-/// refuses the call for a different cause.
+/// cannot be opened, when it is not a regular file, when it has more than one
+/// link, and when the kernel refuses the call for a different cause.
 pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
     claim_with(lock, &mut open_lock_file)
 }
@@ -434,7 +437,7 @@ pub(crate) fn claim_with(
 ) -> Result<Claim, ClaimError> {
     let file = open_lock_with(lock, open).map_err(ClaimError::Io)?;
     let metadata = file.metadata().map_err(ClaimError::Io)?;
-    refuse_more_links(lock, &metadata).map_err(ClaimError::Io)?;
+    refuse_unfit_lock(lock, &metadata).map_err(ClaimError::Io)?;
     for _ in 0..CLAIM_ATTEMPTS {
         let record = whole_file(kind(libc::F_WRLCK));
         // SAFETY: The descriptor is open for the life of `file`. `F_SETLK`
