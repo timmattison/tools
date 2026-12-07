@@ -960,6 +960,61 @@ mod tests {
     }
 
     #[test]
+    fn a_wb_pid_with_another_start_time_gets_no_term_signal_and_its_run_is_an_orphan() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        // The pid of wb is another process now. It has another start time.
+        kernel.tasks.insert(WB_PID, WB_STARTED + 1);
+        kernel.tasks.insert(4250, 10);
+        kernel.rows.extend([(4250, true)]);
+
+        let report = release(directory.path(), &mut kernel, None, RELEASE_WAIT).expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!path.exists());
+        assert_eq!(report.runs()[0].outcome, Outcome::Orphaned);
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 is gone: ORPHANED\n  resumed pid 4250 (node)"
+        );
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn release_orphans_releases_a_run_whose_wb_pid_has_another_start_time() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        // The pid of wb is another process now. It has another start time.
+        kernel.tasks.insert(WB_PID, WB_STARTED + 1);
+        kernel.tasks.insert(4250, 10);
+        kernel.rows.extend([(4250, true)]);
+
+        let report = release_orphans(directory.path(), &mut kernel).expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!path.exists());
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 is gone: ORPHANED\n  resumed pid 4250 (node)"
+        );
+    }
+
+    #[test]
+    fn live_run_of_ignores_a_run_whose_wb_pid_has_another_start_time() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), NAME, WB_PID, &[]);
+        let mut kernel = FakeKernel::default();
+        // The pid of wb is another process now. It has another start time.
+        kernel.tasks.insert(WB_PID, WB_STARTED + 1);
+
+        let result = live_run_of(directory.path(), &mut kernel, NAME, key(5001, WB_STARTED));
+
+        assert_eq!(result.expect("read"), None);
+    }
+
+    #[test]
     fn release_command_quotes_the_name_for_a_shell() {
         assert_eq!(release_command("node"), "wb --release node");
         assert_eq!(release_command("2.1.332"), "wb --release 2.1.332");
