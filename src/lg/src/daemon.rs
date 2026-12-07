@@ -22,6 +22,7 @@ use crate::load::{BusyThreads, Load};
 use crate::place::{self, ClaimError, LgDir};
 use crate::process;
 use crate::protocol::{self, ListReply, ListedRequest, Message, Reply};
+use crate::refusal;
 use crate::registry::{cap_for, Clock, Probe, Registry, SetRequest};
 
 /// The time between two ticks of the daemon.
@@ -357,6 +358,12 @@ pub fn run(dir: &Path) -> u8 {
     let _claim = match place::claim(&lg_dir.lock_path()) {
         Ok(claim) => claim,
         Err(ClaimError::Held(_)) => return exit_code::SUCCESS,
+        // The text of a refusal names the lock path and gives the steps that
+        // fix the state. The client shows it as the cause of the failed start.
+        Err(ClaimError::Io(error)) if refusal::is_refusal(&error) => {
+            report(&error.to_string());
+            return exit_code::ERROR;
+        }
         Err(ClaimError::Io(error)) => {
             report(&format!(
                 "cannot take the lock {}: {error}",
