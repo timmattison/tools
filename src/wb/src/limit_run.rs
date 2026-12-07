@@ -38,8 +38,9 @@
 //! `wb` checks its guardian each second. When the guardian is gone, `wb`
 //! starts a new one and prints a line that says so. During a run, `wb` fails
 //! closed when it cannot start the new guardian, and when it cannot check the
-//! guardian: it resumes the group, deletes its run file, prints the reason,
-//! and exits 1.
+//! guardian: it resumes the group, prints the reason, and exits 1. It deletes
+//! its run file only when each resume succeeded. Else the file stays, and the
+//! reason names `wb --release <NAME>`.
 //!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.

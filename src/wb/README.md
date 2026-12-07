@@ -61,10 +61,11 @@ and not the guardian. The guardian also ignores `SIGINT`, `SIGTERM`, `SIGHUP`, `
 wb: the guardian pid 4243 is gone, thus wb started a new guardian, pid 4250.
 ```
 
-If `wb` cannot start its guardian, it fails closed. At its start, it exits `1` before it stops a
-process. During a run, it resumes each process that it stopped, deletes its run file, and exits
-`1`. For example, the user has too many processes, or the executable file of `wb` is gone after an
-upgrade during the run.
+If `wb` cannot start its guardian, it fails closed. For example, the user has too many processes,
+or the executable file of `wb` is gone after an upgrade during the run. At its start, `wb` exits
+`1` before it stops a process. During a run, it resumes each process that it stopped, and exits
+`1`. It deletes its run file only when each resume succeeded. Else the run file stays, and `wb`
+prints the `wb --release <NAME>` command that resumes the stopped processes.
 
 ## Basic Usage
 
