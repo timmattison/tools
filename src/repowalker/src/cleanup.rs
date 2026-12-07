@@ -14,6 +14,7 @@
 //! run names exactly the paths that a real run removes.
 
 use std::env;
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -195,10 +196,12 @@ impl Removals {
     /// or a directory that holds it. A listed path that `path` holds leaves
     /// the list.
     pub fn add_directory(&mut self, path: &Path) -> bool {
-        self.entries.push(Removal {
-            path: path.to_path_buf(),
-            kind: Kind::Directory,
-        });
+        if self.covers(path) {
+            return false;
+        }
+
+        self.entries.retain(|entry| !entry.path.starts_with(path));
+        self.push(path, Kind::Directory);
         true
     }
 
@@ -207,11 +210,31 @@ impl Removals {
     /// Returns `false`, and adds nothing, when the list already holds `path`
     /// or a directory that holds it.
     pub fn add_file(&mut self, path: &Path) -> bool {
+        if self.covers(path) {
+            return false;
+        }
+
+        self.push(path, Kind::File);
+        true
+    }
+
+    /// Tells if a real run already removes `path`: the list holds it, or holds
+    /// a directory that holds it.
+    ///
+    /// [`Path::starts_with`] compares whole components, thus a listed
+    /// `node_modules` does not cover a sibling named `node_modules2`. A file
+    /// holds no path, thus a listed file covers only itself.
+    fn covers(&self, path: &Path) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| path.starts_with(&entry.path))
+    }
+
+    fn push(&mut self, path: &Path, kind: Kind) {
         self.entries.push(Removal {
             path: path.to_path_buf(),
-            kind: Kind::File,
+            kind,
         });
-        true
     }
 
     /// Tells if the list holds no path.
@@ -240,7 +263,30 @@ impl Removals {
         out: &mut impl Write,
         err: &mut impl Write,
     ) -> io::Result<()> {
-        let _ = (dry_run, out, err);
+        for entry in &self.entries {
+            let path = &entry.path;
+
+            if dry_run {
+                writeln!(out, "{WOULD_REMOVE}{}", path.display())?;
+                continue;
+            }
+
+            let removed = match entry.kind {
+                Kind::Directory => {
+                    writeln!(out, "{REMOVING_DIRECTORY}{}", path.display())?;
+                    fs::remove_dir_all(path)
+                }
+                Kind::File => {
+                    writeln!(out, "{REMOVING_FILE}{}", path.display())?;
+                    fs::remove_file(path)
+                }
+            };
+
+            if let Err(e) = removed {
+                writeln!(err, "Error removing {}: {e}", path.display())?;
+            }
+        }
+
         Ok(())
     }
 }
