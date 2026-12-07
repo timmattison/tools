@@ -337,11 +337,9 @@ impl<'scan> Guard<'scan> {
         if self.ancestors.contains(&row.pid) {
             return Some(Skip::AncestorOfWb);
         }
-        let uids = row.uids;
-        if [uids.effective, uids.real, uids.saved]
-            .iter()
-            .any(|&uid| uid != self.me.uid)
-        {
+        let uids = [row.uids.effective, row.uids.real, row.uids.saved];
+        // Root can signal each process, thus the rule does not apply to it.
+        if !self.policy.is_root() && uids.iter().any(|&uid| uid != self.me.uid) {
             return Some(Skip::AnotherUser);
         }
         if row.stopped && stop_rule == StopRule::Applies {
@@ -356,8 +354,20 @@ impl<'scan> Guard<'scan> {
                 shell_pid: parent.pid,
             });
         }
-        // The rules of the system come in the next commit.
-        drop(signature);
+        if self.policy.allow_system {
+            return None;
+        }
+        match signature() {
+            Signature::Platform => return Some(Skip::PlatformBinary),
+            Signature::Unreadable => return Some(Skip::SignatureUnreadable),
+            Signature::NotPlatform => {}
+        }
+        if let Some(uid) = uids.into_iter().find(|&uid| uid < SYSTEM_ACCOUNT_UID_LIMIT) {
+            return Some(Skip::SystemAccount { uid });
+        }
+        if is_protected_comm(&row.comm) {
+            return Some(Skip::ProtectedName);
+        }
         None
     }
 }
