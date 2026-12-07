@@ -80,13 +80,18 @@ fn run(cli: &Cli) -> ExitCode {
             .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
             .exit()
     };
+    // The flag --allow-system comes in a later change.
+    let policy = wb::rules::Policy {
+        effective_uid: wb::macos::effective_uid(),
+        allow_system: false,
+    };
     if cli.dry_run {
         // The dry run sends no signal and writes no run file.
-        return wb::dry_run::run(name, limit, cli.exit_after());
+        return wb::dry_run::run(name, limit, policy, cli.exit_after());
     }
     let Some(state_dir) = cli.state_dir() else {
         eprintln!("{NO_HOME_DIRECTORY}");
         return ExitCode::FAILURE;
     };
-    wb::limit_run::run(name, limit, cli.exit_after(), &state_dir)
+    wb::limit_run::run(name, limit, policy, cli.exit_after(), &state_dir)
 }

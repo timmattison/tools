@@ -1053,6 +1053,10 @@ mod tests {
         fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.paths.contains(&pid).then(|| b"/bin/node".to_vec())
         }
+
+        fn signature(&mut self, _pid: u32) -> crate::rules::Signature {
+            crate::rules::Signature::NotPlatform
+        }
     }
 
     #[test]

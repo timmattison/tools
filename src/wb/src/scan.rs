@@ -16,7 +16,7 @@ use crate::limit::Cores;
 use crate::meter::{Meter, ProcessKey, Sample, StartTime};
 use crate::name::{long_name_from_path, CommMatch, ProcessName};
 use crate::report::{Report, Skipped};
-use crate::rules::{Guard, Me, Skip};
+use crate::rules::{Guard, Me, Policy, Signature, Skip};
 use crate::snapshot::Snapshot;
 
 /// The time between two scans, in the dry run and in the limit.
@@ -53,6 +53,10 @@ pub trait Kernel {
     /// kernel gives the path also for a process of another user. Gives `None`
     /// when the read fails.
     fn path(&mut self, pid: u32) -> Option<Vec<u8>>;
+
+    /// Reads the code-signing status of the process `pid`. Gives
+    /// [`Signature::Unreadable`] when the read fails.
+    fn signature(&mut self, pid: u32) -> Signature;
 }
 
 impl<K: Kernel + ?Sized> Kernel for &mut K {
@@ -66,6 +70,10 @@ impl<K: Kernel + ?Sized> Kernel for &mut K {
 
     fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
         (**self).path(pid)
+    }
+
+    fn signature(&mut self, pid: u32) -> Signature {
+        (**self).signature(pid)
     }
 }
 
@@ -98,6 +106,8 @@ pub struct Scanner {
     name: ProcessName,
     /// The process of `wb`.
     me: Me,
+    /// The policy of this run.
+    policy: Policy,
     /// The CPU time of the matching processes.
     meter: Meter,
     /// Each process that a scan of the window skipped, keyed on its pid.
@@ -106,12 +116,13 @@ pub struct Scanner {
 
 impl Scanner {
     /// Makes the scanner for the processes of `name`, for the process `me` of
-    /// `wb` that the kernel started at `wb_started`.
+    /// `wb` that the kernel started at `wb_started`, under `policy`.
     #[must_use]
-    pub fn new(name: ProcessName, me: Me, wb_started: StartTime) -> Self {
+    pub fn new(name: ProcessName, me: Me, wb_started: StartTime, policy: Policy) -> Self {
         Self {
             name,
             me,
+            policy,
             meter: Meter::new(wb_started),
             skipped: BTreeMap::new(),
         }
@@ -143,7 +154,7 @@ impl Scanner {
         held: impl Fn(ProcessKey) -> bool,
     ) -> io::Result<Scan> {
         let snapshot = kernel.snapshot()?;
-        let guard = Guard::new(&snapshot, self.me);
+        let guard = Guard::new(&snapshot, self.me, self.policy);
         let mut samples = Vec::new();
         let mut members = Vec::new();
         let mut skipped = Vec::new();
@@ -152,7 +163,7 @@ impl Scanner {
             if verdict == CommMatch::No {
                 continue;
             }
-            let mut skip = guard.skip(row);
+            let mut skip = guard.skip(row, || kernel.signature(row.pid));
             // The kernel refuses the task of a process of another user.
             let task = match skip {
                 Some(Skip::AnotherUser | Skip::System) => None,
@@ -176,7 +187,7 @@ impl Scanner {
                     started: task.started,
                 };
                 if skip == Some(Skip::Stopped) && held(key) {
-                    skip = guard.skip_held(row);
+                    skip = guard.skip_held(row, || kernel.signature(row.pid));
                 }
                 if skip.is_none() {
                     members.push(Member {
@@ -248,7 +259,7 @@ mod tests {
     use crate::meter::{ProcessKey, StartTime};
     use crate::name::ProcessName;
     use crate::report::Skipped;
-    use crate::rules::{Me, Skip};
+    use crate::rules::{Me, Policy, Skip};
     use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
     /// The user that runs `wb` in these tests.
@@ -260,6 +271,11 @@ mod tests {
         pid: 300,
         ppid: 200,
         uid: USER,
+    };
+    /// The policy of a user who runs `wb` without `--allow-system`.
+    const POLICY: Policy = Policy {
+        effective_uid: USER,
+        allow_system: false,
     };
     /// A long name that the tests look for.
     const LONG: &str = "abcdefghijklmnopqrst";
@@ -274,6 +290,8 @@ mod tests {
         tasks: HashMap<u32, Task>,
         paths: HashMap<u32, Vec<u8>>,
         refuse_list: bool,
+        /// The process IDs that the kernel reports as platform binaries.
+        platform: std::collections::HashSet<u32>,
     }
 
     impl Kernel for Fake {
@@ -290,6 +308,14 @@ mod tests {
 
         fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.paths.get(&pid).cloned()
+        }
+
+        fn signature(&mut self, pid: u32) -> crate::rules::Signature {
+            if self.platform.contains(&pid) {
+                crate::rules::Signature::Platform
+            } else {
+                crate::rules::Signature::NotPlatform
+            }
         }
     }
 
@@ -356,6 +382,7 @@ mod tests {
             ProcessName::new(name.as_bytes()).expect("a valid name"),
             ME,
             StartTime::from_unix_micros(WB_STARTED),
+            POLICY,
         )
     }
 
@@ -538,6 +565,7 @@ mod tests {
             ProcessName::new(b"launchd").expect("a name"),
             ME,
             StartTime::from_unix_micros(WB_STARTED),
+            POLICY,
         );
         scanner.scan(&mut fake).expect("a scan");
         let report = scanner.report(limit(), Duration::from_secs(1));
@@ -789,5 +817,28 @@ mod tests {
         };
         assert!(scanner("node").scan(&mut fake).is_err());
         assert!(scanner("node").scan_group(&mut fake, |_| false).is_err());
+    }
+
+    #[test]
+    fn a_platform_binary_is_skipped_and_is_not_a_member() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 1, 400, "node"), "node", 100);
+        fake.add(row(401, 1, 401, "node"), "node", 100);
+        fake.platform.insert(400);
+        let mut scanner = scanner("node");
+
+        let scan = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+
+        assert_eq!(
+            scan.members.iter().map(|m| m.key.pid).collect::<Vec<_>>(),
+            [401]
+        );
+        assert_eq!(
+            scan.skipped
+                .iter()
+                .map(|s| (s.pid, s.reason.clone()))
+                .collect::<Vec<_>>(),
+            [(400, Skip::PlatformBinary)]
+        );
     }
 }

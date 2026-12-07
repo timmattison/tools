@@ -11,14 +11,30 @@
 //! 2. `wb` itself
 //! 3. a child of `wb`, which is its guardian
 //! 4. an ancestor of `wb`
-//! 5. a process of another user
+//! 5. a process of another user, unless `wb` runs as root
 //! 6. a process that is stopped (clause A of the spec)
 //! 7. a process whose parent `wb` cannot read (clause B)
 //! 8. a process in a job of an interactive shell (clause C)
+//!
+//! Three more rules protect the system. They apply only when the user did not
+//! give `--allow-system`:
+//!
+//! 9. an Apple platform binary, or a process whose code signature `wb`
+//!    cannot read
+//! 10. a process of a system account: one of its user IDs is below 500
+//! 11. a process on the list of protected names
+//!
+//! The three rules of the system come last, and this is on purpose. When a
+//! rule that `--allow-system` cannot lift applies to a process, the report
+//! shows that rule. Then the user does not try `--allow-system` in vain.
+//!
+//! A root `wb` does not apply the rule of another user, because root can
+//! signal each process. The root `wb` keeps each other rule.
 
 use std::collections::HashSet;
 use std::fmt;
 
+use crate::name::COMM_BYTES;
 use crate::snapshot::{ProcessRow, Snapshot};
 
 /// The short names of the shells that the job rule knows.
@@ -32,6 +48,102 @@ pub const SHELLS: [&[u8]; 14] = [
 
 /// The process IDs of the kernel (0) and of `launchd` (1).
 const SYSTEM_PIDS: [u32; 2] = [0, 1];
+
+/// The user ID of root.
+pub const ROOT_UID: u32 = 0;
+
+/// A user ID below this limit is a system account.
+pub const SYSTEM_ACCOUNT_UID_LIMIT: u32 = 500;
+
+/// The names of the system processes that `wb` protects.
+///
+/// A name of this list is a name that the user does not want to limit. A
+/// limit of one of them can freeze the screen, the audio, the network, or the
+/// login. The rule reads the short name of a process, which has at most
+/// [`COMM_BYTES`] bytes, thus [`Guard::skip`] compares the first
+/// [`COMM_BYTES`] bytes of each name of this list.
+pub const PROTECTED_NAMES: [&str; 28] = [
+    "kernel_task",
+    "launchd",
+    "WindowServer",
+    "WindowManager",
+    "loginwindow",
+    "Dock",
+    "Finder",
+    "SystemUIServer",
+    "ControlCenter",
+    "NotificationCenter",
+    "coreaudiod",
+    "mds",
+    "mds_stores",
+    "mdworker",
+    "opendirectoryd",
+    "securityd",
+    "trustd",
+    "configd",
+    "notifyd",
+    "distnoted",
+    "cfprefsd",
+    "logd",
+    "syslogd",
+    "powerd",
+    "hidd",
+    "bluetoothd",
+    "airportd",
+    "sshd",
+];
+
+/// Tells whether `name` is exactly one name of [`PROTECTED_NAMES`].
+///
+/// The comparison is on bytes, and it is case sensitive. It does not cut
+/// `name`. The command line uses it to refuse a protected name.
+#[must_use]
+pub fn is_protected_name(name: &[u8]) -> bool {
+    PROTECTED_NAMES
+        .iter()
+        .any(|protected| protected.as_bytes() == name)
+}
+
+/// Tells whether the short name `comm` is a protected name.
+///
+/// The kernel cuts a short name to [`COMM_BYTES`] bytes. Thus the rule cuts
+/// each protected name the same way: the comm `NotificationCen` is
+/// `NotificationCenter`. This fails closed. The guard reads no long name, thus
+/// a longer name with the same first [`COMM_BYTES`] bytes is protected too.
+fn is_protected_comm(comm: &[u8]) -> bool {
+    PROTECTED_NAMES.iter().any(|protected| {
+        let bytes = protected.as_bytes();
+        bytes.get(..COMM_BYTES).unwrap_or(bytes) == comm
+    })
+}
+
+/// What the user told `wb` about the system, and who runs `wb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    /// The effective user ID of `wb`.
+    pub effective_uid: u32,
+    /// Whether the user gave `--allow-system`.
+    pub allow_system: bool,
+}
+
+impl Policy {
+    /// Tells whether `wb` runs as root: its effective user ID is 0.
+    #[must_use]
+    pub fn is_root(self) -> bool {
+        self.effective_uid == ROOT_UID
+    }
+}
+
+/// What `csops` with `CS_OPS_STATUS` gives for a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signature {
+    /// The flag `CS_PLATFORM_BINARY` is set: Apple made the program.
+    Platform,
+    /// The read worked, and the flag is not set.
+    NotPlatform,
+    /// The read failed, for example because the process exited.
+    Unreadable,
+}
 
 /// The process of `wb` itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +185,35 @@ pub enum Skip {
         /// The process ID of the shell.
         shell_pid: u32,
     },
+    /// The process is an Apple platform binary.
+    PlatformBinary,
+    /// `wb` cannot read the code signature of the process, so the rule of the
+    /// platform binary fails closed.
+    SignatureUnreadable,
+    /// One of the user IDs of the process is below
+    /// [`SYSTEM_ACCOUNT_UID_LIMIT`].
+    SystemAccount {
+        /// The first of the effective, real, and saved user IDs that is below
+        /// the limit.
+        uid: u32,
+    },
+    /// The short name of the process is on the list of protected names.
+    ProtectedName,
+}
+
+impl Skip {
+    /// Tells whether this reason is one of the three rules of the system, the
+    /// rules that `--allow-system` lifts.
+    #[must_use]
+    pub fn is_protection(&self) -> bool {
+        matches!(
+            self,
+            Self::PlatformBinary
+                | Self::SignatureUnreadable
+                | Self::SystemAccount { .. }
+                | Self::ProtectedName
+        )
+    }
 }
 
 /// Gives the reason as a person reads it in the report.
@@ -93,6 +234,19 @@ impl fmt::Display for Skip {
                 formatter,
                 "a job of the interactive shell {shell} (pid {shell_pid})"
             ),
+            Self::PlatformBinary => formatter
+                .write_str("an Apple platform binary, which wb limits only with --allow-system"),
+            Self::SignatureUnreadable => formatter.write_str(
+                "wb cannot read its code signature, thus wb limits it only with --allow-system",
+            ),
+            Self::SystemAccount { uid } => write!(
+                formatter,
+                "a process of a system account (uid {uid}), which wb limits only with \
+                 --allow-system"
+            ),
+            Self::ProtectedName => formatter.write_str(
+                "a system process on the protected list, which wb limits only with --allow-system",
+            ),
         }
     }
 }
@@ -104,6 +258,8 @@ pub struct Guard<'scan> {
     snapshot: &'scan Snapshot,
     /// The process of `wb`.
     me: Me,
+    /// The policy of this run.
+    policy: Policy,
     /// The process IDs of each ancestor of `wb` in the scan.
     ancestors: HashSet<u32>,
 }
@@ -114,7 +270,7 @@ impl<'scan> Guard<'scan> {
     /// It finds each ancestor of `wb` once, from the parent that `getppid`
     /// gives, up through the parent of each row.
     #[must_use]
-    pub fn new(snapshot: &'scan Snapshot, me: Me) -> Self {
+    pub fn new(snapshot: &'scan Snapshot, me: Me, policy: Policy) -> Self {
         let mut ancestors = HashSet::new();
         let mut next = Some(me.ppid);
         // Each process ID enters the set once, thus the walk ends also when
@@ -128,15 +284,20 @@ impl<'scan> Guard<'scan> {
         Self {
             snapshot,
             me,
+            policy,
             ancestors,
         }
     }
 
     /// Gives the reason why `wb` must not touch `row`, or `None` when `wb`
     /// can limit it.
+    ///
+    /// `signature` reads the code signature of the process. The guard calls
+    /// it only when no earlier rule applies and the user did not give
+    /// `--allow-system`.
     #[must_use]
-    pub fn skip(&self, row: &ProcessRow) -> Option<Skip> {
-        self.verdict(row, StopRule::Applies)
+    pub fn skip(&self, row: &ProcessRow, signature: impl FnOnce() -> Signature) -> Option<Skip> {
+        self.verdict(row, StopRule::Applies, signature)
     }
 
     /// Gives the reason why `wb` must not touch `row`, a process that `wb`
@@ -147,13 +308,22 @@ impl<'scan> Guard<'scan> {
     /// it. The rules after that one still apply, so that a process that
     /// becomes a job of a shell while `wb` holds it leaves the group.
     #[must_use]
-    pub fn skip_held(&self, row: &ProcessRow) -> Option<Skip> {
-        self.verdict(row, StopRule::Ignored)
+    pub fn skip_held(
+        &self,
+        row: &ProcessRow,
+        signature: impl FnOnce() -> Signature,
+    ) -> Option<Skip> {
+        self.verdict(row, StopRule::Ignored, signature)
     }
 
     /// Applies the rules in their order. `stop_rule` tells whether the rule
     /// of the stopped process applies.
-    fn verdict(&self, row: &ProcessRow, stop_rule: StopRule) -> Option<Skip> {
+    fn verdict(
+        &self,
+        row: &ProcessRow,
+        stop_rule: StopRule,
+        signature: impl FnOnce() -> Signature,
+    ) -> Option<Skip> {
         if SYSTEM_PIDS.contains(&row.pid) {
             return Some(Skip::System);
         }
@@ -186,6 +356,8 @@ impl<'scan> Guard<'scan> {
                 shell_pid: parent.pid,
             });
         }
+        // The rules of the system come in the next commit.
+        drop(signature);
         None
     }
 }
@@ -201,7 +373,10 @@ enum StopRule {
 
 #[cfg(test)]
 mod tests {
-    use super::{Guard, Me, Skip, SHELLS};
+    use super::{
+        is_protected_name, Guard, Me, Policy, Signature, Skip, PROTECTED_NAMES, SHELLS,
+        SYSTEM_ACCOUNT_UID_LIMIT,
+    };
     use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
     /// The user that runs `wb` in these tests.
@@ -210,6 +385,27 @@ mod tests {
     const OTHER: u32 = 502;
     /// Root.
     const ROOT: u32 = 0;
+
+    /// The policy of a user who runs `wb` without `--allow-system`.
+    const USER_POLICY: Policy = Policy {
+        effective_uid: USER,
+        allow_system: false,
+    };
+    /// The policy of root, without `--allow-system`.
+    const ROOT_POLICY: Policy = Policy {
+        effective_uid: ROOT,
+        allow_system: false,
+    };
+    /// The policy of root, with `--allow-system`.
+    const ROOT_ALLOW: Policy = Policy {
+        effective_uid: ROOT,
+        allow_system: true,
+    };
+
+    /// A signature closure for a test that must not read the signature.
+    fn no_read() -> Signature {
+        panic!("the guard read the signature");
+    }
 
     /// The process ID of `wb` in these tests.
     const WB: u32 = 300;
@@ -253,10 +449,21 @@ mod tests {
 
     /// Gives the reason for the process `pid` of the table `rows`.
     fn skip_of(rows: Vec<ProcessRow>, pid: u32) -> Option<Skip> {
+        skip_under(rows, pid, USER_POLICY, Signature::NotPlatform)
+    }
+
+    /// Gives the reason for the process `pid` of the table `rows`, under
+    /// `policy`, when the signature of each process is `signature`.
+    fn skip_under(
+        rows: Vec<ProcessRow>,
+        pid: u32,
+        policy: Policy,
+        signature: Signature,
+    ) -> Option<Skip> {
         let snapshot: Snapshot = rows.into_iter().collect();
-        let guard = Guard::new(&snapshot, ME);
+        let guard = Guard::new(&snapshot, ME, policy);
         let target = snapshot.get(pid).expect("the table has the process");
-        guard.skip(target)
+        guard.skip(target, || signature)
     }
 
     /// Gives the table of [`terminal`] with `more` rows after it.
@@ -290,8 +497,11 @@ mod tests {
             ..row(310, WB, WB, "wb")
         };
         let snapshot: Snapshot = terminal_with([guardian.clone()]).into_iter().collect();
-        let guard = Guard::new(&snapshot, ME);
-        assert_eq!(guard.skip_held(&guardian), Some(Skip::Guardian));
+        let guard = Guard::new(&snapshot, ME, USER_POLICY);
+        assert_eq!(
+            guard.skip_held(&guardian, || Signature::NotPlatform),
+            Some(Skip::Guardian)
+        );
     }
 
     #[test]
@@ -313,9 +523,9 @@ mod tests {
             .into_iter()
             .filter(|process| process.pid != 200)
             .collect();
-        let guard = Guard::new(&snapshot, ME);
+        let guard = Guard::new(&snapshot, ME, USER_POLICY);
         assert_eq!(
-            guard.skip(&row(200, 100, 200, "zsh")),
+            guard.skip(&row(200, 100, 200, "zsh"), || Signature::NotPlatform),
             Some(Skip::AncestorOfWb)
         );
     }
@@ -467,9 +677,12 @@ mod tests {
             ..row(500, 1, 500, "node")
         };
         let snapshot: Snapshot = terminal_with([held.clone()]).into_iter().collect();
-        let guard = Guard::new(&snapshot, ME);
-        assert_eq!(guard.skip(&held), Some(Skip::Stopped));
-        assert_eq!(guard.skip_held(&held), None);
+        let guard = Guard::new(&snapshot, ME, USER_POLICY);
+        assert_eq!(
+            guard.skip(&held, || Signature::NotPlatform),
+            Some(Skip::Stopped)
+        );
+        assert_eq!(guard.skip_held(&held, || Signature::NotPlatform), None);
     }
 
     #[test]
@@ -495,21 +708,30 @@ mod tests {
             held_other.clone(),
         ]);
         let snapshot: Snapshot = rows.into_iter().collect();
-        let guard = Guard::new(&snapshot, ME);
+        let guard = Guard::new(&snapshot, ME, USER_POLICY);
         assert_eq!(
-            guard.skip_held(&held_job),
+            guard.skip_held(&held_job, || Signature::NotPlatform),
             Some(Skip::ShellJob {
                 shell: "zsh".to_owned(),
                 shell_pid: 400,
             })
         );
-        assert_eq!(guard.skip_held(&held_orphan), Some(Skip::ParentUnreadable));
-        assert_eq!(guard.skip_held(&held_other), Some(Skip::AnotherUser));
+        assert_eq!(
+            guard.skip_held(&held_orphan, || Signature::NotPlatform),
+            Some(Skip::ParentUnreadable)
+        );
+        assert_eq!(
+            guard.skip_held(&held_other, || Signature::NotPlatform),
+            Some(Skip::AnotherUser)
+        );
         let held_ancestor = ProcessRow {
             stopped: true,
             ..row(200, 100, 200, "zsh")
         };
-        assert_eq!(guard.skip_held(&held_ancestor), Some(Skip::AncestorOfWb));
+        assert_eq!(
+            guard.skip_held(&held_ancestor, || Signature::NotPlatform),
+            Some(Skip::AncestorOfWb)
+        );
     }
 
     #[test]
@@ -538,5 +760,321 @@ mod tests {
             .to_string(),
             "a job of the interactive shell zsh (pid 400)"
         );
+    }
+
+    /// A system process of root with a given name and signature.
+    fn system_row(pid: u32, comm: &str, uid: u32) -> ProcessRow {
+        ProcessRow {
+            uids: Uids::all(uid),
+            ..row(pid, 1, pid, comm)
+        }
+    }
+
+    #[test]
+    fn a_platform_binary_is_never_touched() {
+        let rows = terminal_with([row(500, 1, 500, "node")]);
+        assert_eq!(
+            skip_under(rows, 500, USER_POLICY, Signature::Platform),
+            Some(Skip::PlatformBinary)
+        );
+    }
+
+    #[test]
+    fn a_process_with_no_readable_signature_is_never_touched() {
+        let rows = terminal_with([row(500, 1, 500, "node")]);
+        assert_eq!(
+            skip_under(rows, 500, USER_POLICY, Signature::Unreadable),
+            Some(Skip::SignatureUnreadable)
+        );
+    }
+
+    #[test]
+    fn a_process_that_is_not_a_platform_binary_can_be_limited() {
+        let rows = terminal_with([row(500, 1, 500, "node")]);
+        assert_eq!(
+            skip_under(rows, 500, USER_POLICY, Signature::NotPlatform),
+            None
+        );
+    }
+
+    #[test]
+    fn a_system_account_is_never_touched_under_root() {
+        let rows = terminal_with([system_row(500, "node", 88)]);
+        assert_eq!(
+            skip_under(rows, 500, ROOT_POLICY, Signature::NotPlatform),
+            Some(Skip::SystemAccount { uid: 88 })
+        );
+    }
+
+    #[test]
+    fn one_user_id_below_the_limit_is_enough() {
+        for (uids, wanted) in [
+            (
+                Uids {
+                    effective: 88,
+                    ..Uids::all(OTHER)
+                },
+                88,
+            ),
+            (
+                Uids {
+                    real: 89,
+                    ..Uids::all(OTHER)
+                },
+                89,
+            ),
+            (
+                Uids {
+                    saved: 90,
+                    ..Uids::all(OTHER)
+                },
+                90,
+            ),
+            (
+                Uids {
+                    effective: SYSTEM_ACCOUNT_UID_LIMIT - 1,
+                    ..Uids::all(OTHER)
+                },
+                SYSTEM_ACCOUNT_UID_LIMIT - 1,
+            ),
+        ] {
+            let process = ProcessRow {
+                uids,
+                ..row(500, 1, 500, "node")
+            };
+            assert_eq!(
+                skip_under(
+                    terminal_with([process]),
+                    500,
+                    ROOT_POLICY,
+                    Signature::NotPlatform
+                ),
+                Some(Skip::SystemAccount { uid: wanted }),
+                "{uids:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_limits_a_process_of_another_user_above_the_limit() {
+        let rows = terminal_with([system_row(500, "node", OTHER)]);
+        assert_eq!(
+            skip_under(rows, 500, ROOT_POLICY, Signature::NotPlatform),
+            None
+        );
+        let at_limit = terminal_with([system_row(500, "node", SYSTEM_ACCOUNT_UID_LIMIT)]);
+        assert_eq!(
+            skip_under(at_limit, 500, ROOT_POLICY, Signature::NotPlatform),
+            None
+        );
+    }
+
+    #[test]
+    fn a_protected_name_is_never_touched() {
+        let rows = terminal_with([row(500, 1, 500, "WindowServer")]);
+        assert_eq!(
+            skip_under(rows, 500, USER_POLICY, Signature::NotPlatform),
+            Some(Skip::ProtectedName)
+        );
+    }
+
+    #[test]
+    fn a_protected_name_of_more_than_15_bytes_matches_its_cut_comm() {
+        let rows = terminal_with([row(500, 1, 500, "NotificationCen")]);
+        assert_eq!(
+            skip_under(rows, 500, USER_POLICY, Signature::NotPlatform),
+            Some(Skip::ProtectedName)
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_on_the_list_can_be_limited() {
+        for comm in ["Docker", "windowserver", "WindowServe"] {
+            let rows = terminal_with([row(500, 1, 500, comm)]);
+            assert_eq!(
+                skip_under(rows, 500, USER_POLICY, Signature::NotPlatform),
+                None,
+                "{comm}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_root_wb_never_touches_another_user_also_for_a_system_process() {
+        for (signature, uid) in [
+            (Signature::Platform, OTHER),
+            (Signature::NotPlatform, 88),
+            (Signature::Platform, 88),
+        ] {
+            let rows = terminal_with([system_row(500, "WindowServer", uid)]);
+            assert_eq!(
+                skip_under(rows, 500, USER_POLICY, signature),
+                Some(Skip::AnotherUser),
+                "{signature:?} {uid}"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_system_lifts_the_three_rules_and_reads_no_signature() {
+        for process in [
+            system_row(500, "node", 88),
+            system_row(500, "WindowServer", OTHER),
+            system_row(500, "node", OTHER),
+        ] {
+            let snapshot: Snapshot = terminal_with([process.clone()]).into_iter().collect();
+            let guard = Guard::new(&snapshot, ME, ROOT_ALLOW);
+            let target = snapshot.get(500).expect("the process");
+            assert_eq!(guard.skip(target, no_read), None, "{process:?}");
+            assert_eq!(guard.skip_held(target, no_read), None, "{process:?}");
+        }
+    }
+
+    #[test]
+    fn allow_system_keeps_each_rule_that_it_cannot_lift() {
+        let skip = |rows: Vec<ProcessRow>, pid: u32| {
+            let snapshot: Snapshot = rows.into_iter().collect();
+            let guard = Guard::new(&snapshot, ME, ROOT_ALLOW);
+            guard.skip(snapshot.get(pid).expect("the process"), no_read)
+        };
+        assert_eq!(skip(terminal(), 0), Some(Skip::System));
+        assert_eq!(skip(terminal(), 1), Some(Skip::System));
+        assert_eq!(skip(terminal(), WB), Some(Skip::Wb));
+        assert_eq!(
+            skip(terminal_with([row(310, WB, WB, "wb")]), 310),
+            Some(Skip::Guardian)
+        );
+        assert_eq!(skip(terminal(), 200), Some(Skip::AncestorOfWb));
+        let stopped = ProcessRow {
+            stopped: true,
+            ..row(500, 1, 500, "node")
+        };
+        assert_eq!(skip(terminal_with([stopped]), 500), Some(Skip::Stopped));
+        assert_eq!(
+            skip(terminal_with([row(500, 999, 500, "node")]), 500),
+            Some(Skip::ParentUnreadable)
+        );
+        assert_eq!(
+            skip(
+                terminal_with([row(400, 100, 400, "zsh"), row(410, 400, 410, "node")]),
+                410
+            ),
+            Some(Skip::ShellJob {
+                shell: "zsh".to_owned(),
+                shell_pid: 400,
+            })
+        );
+    }
+
+    #[test]
+    fn a_rule_that_allow_system_cannot_lift_wins_over_a_rule_of_the_system() {
+        let rows = terminal_with([
+            row(400, 100, 400, "zsh"),
+            row(410, 400, 410, "WindowServer"),
+        ]);
+        assert_eq!(
+            skip_under(rows, 410, USER_POLICY, Signature::Platform),
+            Some(Skip::ShellJob {
+                shell: "zsh".to_owned(),
+                shell_pid: 400,
+            })
+        );
+        let stopped = ProcessRow {
+            stopped: true,
+            ..system_row(500, "launchd2", 88)
+        };
+        assert_eq!(
+            skip_under(
+                terminal_with([stopped]),
+                500,
+                ROOT_POLICY,
+                Signature::Platform
+            ),
+            Some(Skip::Stopped)
+        );
+    }
+
+    #[test]
+    fn the_platform_rule_comes_before_the_account_rule_and_the_name_rule() {
+        let rows = terminal_with([system_row(500, "WindowServer", 88)]);
+        assert_eq!(
+            skip_under(rows.clone(), 500, ROOT_POLICY, Signature::Platform),
+            Some(Skip::PlatformBinary)
+        );
+        assert_eq!(
+            skip_under(rows, 500, ROOT_POLICY, Signature::NotPlatform),
+            Some(Skip::SystemAccount { uid: 88 })
+        );
+    }
+
+    #[test]
+    fn each_protected_name_is_protected() {
+        for name in PROTECTED_NAMES {
+            assert!(is_protected_name(name.as_bytes()), "{name}");
+        }
+        assert!(!is_protected_name(b"windowserver"));
+        assert!(!is_protected_name(b"WindowServe"));
+        assert!(!is_protected_name(b"NotificationCen"));
+        assert!(!is_protected_name(b""));
+    }
+
+    #[test]
+    fn each_protected_name_gives_a_protected_comm_in_the_guard() {
+        for name in PROTECTED_NAMES {
+            let comm: String = name.chars().take(15).collect();
+            let rows = terminal_with([row(500, 1, 500, &comm)]);
+            assert_eq!(
+                skip_under(rows, 500, USER_POLICY, Signature::NotPlatform),
+                Some(Skip::ProtectedName),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_reasons_of_the_system_read_as_sentence_parts() {
+        assert_eq!(
+            Skip::PlatformBinary.to_string(),
+            "an Apple platform binary, which wb limits only with --allow-system"
+        );
+        assert_eq!(
+            Skip::SignatureUnreadable.to_string(),
+            "wb cannot read its code signature, thus wb limits it only with --allow-system"
+        );
+        assert_eq!(
+            Skip::SystemAccount { uid: 88 }.to_string(),
+            "a process of a system account (uid 88), which wb limits only with --allow-system"
+        );
+        assert_eq!(
+            Skip::ProtectedName.to_string(),
+            "a system process on the protected list, which wb limits only with --allow-system"
+        );
+    }
+
+    #[test]
+    fn only_the_three_rules_of_the_system_are_protections() {
+        for reason in [
+            Skip::PlatformBinary,
+            Skip::SignatureUnreadable,
+            Skip::SystemAccount { uid: 88 },
+            Skip::ProtectedName,
+        ] {
+            assert!(reason.is_protection(), "{reason}");
+        }
+        for reason in [
+            Skip::System,
+            Skip::Wb,
+            Skip::Guardian,
+            Skip::AncestorOfWb,
+            Skip::AnotherUser,
+            Skip::Stopped,
+            Skip::ParentUnreadable,
+            Skip::ShellJob {
+                shell: "zsh".to_owned(),
+                shell_pid: 1,
+            },
+        ] {
+            assert!(!reason.is_protection(), "{reason}");
+        }
     }
 }

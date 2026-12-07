@@ -65,6 +65,7 @@ use crate::macos::{self, MacKernel};
 use crate::meter::ProcessKey;
 use crate::name::ProcessName;
 use crate::release::{self, Refusal};
+use crate::rules::Policy;
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 use crate::startup;
 
@@ -84,10 +85,11 @@ pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
 pub fn run(
     name: ProcessName,
     limit: Cores,
+    policy: Policy,
     exit_after: Option<Duration>,
     state_dir: &Path,
 ) -> ExitCode {
-    match limit_until_end(name, limit, exit_after, state_dir) {
+    match limit_until_end(name, limit, policy, exit_after, state_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(RunError::SecondRun(text)) => {
             eprintln!("{text}");
@@ -156,6 +158,7 @@ impl Flags {
 fn limit_until_end(
     name: ProcessName,
     limit: Cores,
+    policy: Policy,
     exit_after: Option<Duration>,
     state_dir: &Path,
 ) -> Result<(), RunError> {
@@ -238,7 +241,12 @@ fn limit_until_end(
     };
     let mut guardian = Watch::new(guardian, Instant::now());
     let name_text = name.to_string();
-    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
+    let mut limiter = Limiter::new(
+        kernel,
+        Scanner::new(name, me, wb_started, policy),
+        limit,
+        ledger,
+    );
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;

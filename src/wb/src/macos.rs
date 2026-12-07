@@ -26,7 +26,7 @@ use std::time::Duration;
 use crate::limiter::{Control, Signal, SignalError};
 use crate::meter::StartTime;
 use crate::name::long_name;
-use crate::rules::Me;
+use crate::rules::{Me, Signature};
 use crate::scan::{Kernel, Task};
 use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
@@ -219,6 +219,18 @@ impl Kernel for MacKernel {
         buffer.truncate(length);
         Some(buffer)
     }
+
+    fn signature(&mut self, pid: u32) -> Signature {
+        signature_of(pid)
+    }
+}
+
+/// Reads the code-signing status of the process `pid`.
+///
+/// Stub: the read comes in the next commit.
+#[must_use]
+pub fn signature_of(_pid: u32) -> Signature {
+    Signature::NotPlatform
 }
 
 impl Control for MacKernel {
@@ -408,11 +420,12 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::{
-        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target, MacKernel,
-        Timebase, LIST_SLACK, LIST_TRIES,
+        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target,
+        signature_of, MacKernel, Timebase, LIST_SLACK, LIST_TRIES,
     };
     use crate::limiter::{Control, Signal, SignalError};
     use crate::name::COMM_BYTES;
+    use crate::rules::Signature;
     use crate::scan::Kernel;
     use crate::snapshot::Uids;
 
@@ -585,7 +598,12 @@ mod tests {
     impl Sleeper {
         /// Starts `sleep 30`.
         fn start() -> Self {
-            let child = childenv::fixture_command("sleep")
+            Self::start_program("sleep")
+        }
+
+        /// Starts `program 30`, a program that sleeps for 30 s.
+        fn start_program(program: &str) -> Self {
+            let child = childenv::fixture_command(program)
                 .arg("30")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -658,6 +676,26 @@ mod tests {
             ),
             "the kernel has no such process"
         );
+    }
+
+    #[test]
+    fn a_platform_binary_reads_as_platform() {
+        let sleeper = Sleeper::start_program("/bin/sleep");
+        assert_eq!(signature_of(sleeper.pid()), Signature::Platform);
+        let mut kernel = MacKernel::new().expect("the timebase of this Mac");
+        assert_eq!(kernel.signature(sleeper.pid()), Signature::Platform);
+    }
+
+    #[test]
+    fn this_test_binary_reads_as_not_platform() {
+        assert_eq!(signature_of(std::process::id()), Signature::NotPlatform);
+    }
+
+    #[test]
+    fn a_pid_that_cannot_exist_has_an_unreadable_signature() {
+        // macOS gives each process a pid below 100000.
+        assert_eq!(signature_of(100_000), Signature::Unreadable);
+        assert_eq!(signature_of(u32::MAX), Signature::Unreadable);
     }
 
     #[test]

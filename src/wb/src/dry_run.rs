@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::limit::Cores;
 use crate::macos::{self, MacKernel};
 use crate::name::ProcessName;
+use crate::rules::Policy;
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 
 /// The time between two reports.
@@ -26,8 +27,13 @@ pub const REPORT_PERIOD: Duration = Duration::from_secs(1);
 /// the end of `exit_after`. Each other error prints its reason, and gives the
 /// exit code 1.
 #[must_use]
-pub fn run(name: ProcessName, limit: Cores, exit_after: Option<Duration>) -> ExitCode {
-    match report_until_end(name, limit, exit_after, &mut io::stdout().lock()) {
+pub fn run(
+    name: ProcessName,
+    limit: Cores,
+    policy: Policy,
+    exit_after: Option<Duration>,
+) -> ExitCode {
+    match report_until_end(name, limit, policy, exit_after, &mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -41,6 +47,7 @@ pub fn run(name: ProcessName, limit: Cores, exit_after: Option<Duration>) -> Exi
 fn report_until_end(
     name: ProcessName,
     limit: Cores,
+    policy: Policy,
     exit_after: Option<Duration>,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -50,7 +57,7 @@ fn report_until_end(
         .task(me.pid)
         .map(|task| task.started)
         .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
-    let mut scanner = Scanner::new(name, me, wb_started);
+    let mut scanner = Scanner::new(name, me, wb_started, policy);
     let started = Instant::now();
     let mut window_start = started;
     let mut next_scan = window_start;
