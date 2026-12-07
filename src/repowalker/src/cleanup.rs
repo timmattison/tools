@@ -141,19 +141,23 @@ impl CleanupArgs {
     /// read its current directory, for example because another process
     /// removed it.
     pub fn start_dir(&self) -> io::Result<StartDir> {
-        Ok(self.start_dir_at(&env::current_dir()?))
+        Ok(self.start_dir_at(&env::current_dir()?, None))
     }
 
     /// Finds the start directory for a process that runs in `dir`.
     ///
     /// This is the seam the tests use. A test cannot change the process
     /// directory without a race with each other test in the binary.
-    fn start_dir_at(&self, dir: &Path) -> StartDir {
+    ///
+    /// `ceiling` stops the climb to the git root, as `find_git_repo_at`
+    /// describes. A test passes its own temporary directory, so no `.git`
+    /// above `$TMPDIR` changes the result. Production passes `None`.
+    fn start_dir_at(&self, dir: &Path, ceiling: Option<&Path>) -> StartDir {
         if self.no_root {
             return StartDir::CurrentDir(dir.to_path_buf());
         }
 
-        match find_git_repo_at(dir) {
+        match find_git_repo_at(dir, ceiling) {
             Some(root) => StartDir::RepositoryRoot(root),
             None => StartDir::CurrentDir(dir.to_path_buf()),
         }
@@ -402,6 +406,7 @@ mod tests {
     /// fixture needs no `git`.
     struct Fixture {
         _dir: tempfile::TempDir,
+        ceiling: PathBuf,
         root: PathBuf,
         deep: PathBuf,
     }
@@ -411,12 +416,14 @@ mod tests {
             .prefix("repowalker-start-dir-")
             .tempdir()
             .expect("create a temporary directory");
+        let ceiling = dir.path().to_path_buf();
         let root = dir.path().join("repo");
         let deep = root.join("sub").join("deeper");
         fs::create_dir_all(root.join(".git")).expect("create repo/.git");
         fs::create_dir_all(&deep).expect("create repo/sub/deeper");
         Fixture {
             _dir: dir,
+            ceiling,
             root,
             deep,
         }
@@ -427,7 +434,7 @@ mod tests {
         let fixture = fixture();
 
         assert_eq!(
-            CleanupArgs::default().start_dir_at(&fixture.deep),
+            CleanupArgs::default().start_dir_at(&fixture.deep, Some(&fixture.ceiling)),
             StartDir::RepositoryRoot(fixture.root.clone())
         );
     }
@@ -437,7 +444,7 @@ mod tests {
         let fixture = fixture();
 
         assert_eq!(
-            CleanupArgs::default().start_dir_at(&fixture.root),
+            CleanupArgs::default().start_dir_at(&fixture.root, Some(&fixture.ceiling)),
             StartDir::RepositoryRoot(fixture.root.clone())
         );
     }
@@ -451,7 +458,7 @@ mod tests {
         };
 
         assert_eq!(
-            args.start_dir_at(&fixture.deep),
+            args.start_dir_at(&fixture.deep, Some(&fixture.ceiling)),
             StartDir::CurrentDir(fixture.deep.clone())
         );
     }
@@ -464,8 +471,26 @@ mod tests {
             .expect("create a temporary directory");
 
         assert_eq!(
-            CleanupArgs::default().start_dir_at(dir.path()),
+            CleanupArgs::default().start_dir_at(dir.path(), Some(dir.path())),
             StartDir::CurrentDir(dir.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn a_git_entry_above_the_ceiling_is_not_found() {
+        let dir = tempfile::Builder::new()
+            .prefix("repowalker-ceiling-")
+            .tempdir()
+            .expect("create a temporary directory");
+        let outer = dir.path().join("outer");
+        let ceiling = outer.join("ceiling");
+        let work = ceiling.join("work");
+        fs::create_dir_all(outer.join(".git")).expect("create outer/.git");
+        fs::create_dir_all(&work).expect("create outer/ceiling/work");
+
+        assert_eq!(
+            CleanupArgs::default().start_dir_at(&work, Some(&ceiling)),
+            StartDir::CurrentDir(work.clone())
         );
     }
 
