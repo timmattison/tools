@@ -1088,3 +1088,29 @@ fn a_new_run_releases_each_orphaned_run_at_start_and_prints_what_it_resumed() {
     assert!(!busy.is_stopped(), "the new run resumed the process: {text}");
     assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "{text}");
 }
+
+/// A dry run obeys neither start rule. It is never refused because a live run
+/// limits its name, and it releases no orphaned run.
+#[test]
+fn a_dry_run_is_never_refused_and_releases_no_orphaned_run() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name_live = unique_name(false);
+    let program_live = link_this_binary(directory.path(), &name_live);
+    let wb_live = start_limit(&state, &name_live, &TINY_LIMIT);
+    let busy_live = start_helper(&program_live, BUSY_HELPER);
+    busy_live.wait_for(Event::Stopped);
+    // The orphan comes after the live run starts, because a real run releases
+    // each orphan that exists at its start.
+    let (_old_pid, _name_old, busy_old) = make_orphan(directory.path(), &state);
+
+    let output = run_limit(&state, &name_live, &["-p", "0.01", "--dry-run"], "1");
+    let text = stderr_glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(busy_old.is_stopped(), "a dry run releases nothing: {text}");
+    assert_eq!(run_files(&state).len(), 2, "no run file changed: {text}");
+
+    wb_live.signal(libc::SIGTERM);
+    assert_eq!(wb_live.wait_for_end(), Some(0));
+}
