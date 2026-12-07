@@ -252,8 +252,15 @@ the run file stays:
 node: root wb pid 4242: NOT RELEASED, because only root can release it. To release it: sudo wb --release node
 ```
 
-`sudo wb --release` releases the runs of root. It also releases the runs in the directory of run
-files below the `HOME` that `sudo` gives root. Its lines show `root wb pid` for a run of root.
+`sudo wb --release` releases the runs of root. It sends no signal for a run in the directory of
+run files below the `HOME` that `sudo` keeps, because each process of the user can write a run file
+there. Such a run gets the line below, and its run file stays:
+
+```
+mine: wb pid 5002: NOT RELEASED, because only its user can release it. To release it: wb --release mine
+```
+
+The lines of `sudo wb --release` show `root wb pid` for a run of root.
 
 With no run file, `wb --release` prints `wb limits nothing.`, or `wb limits nothing named <NAME>.`
 with a name. A run file that `wb` cannot read gives the line
@@ -262,7 +269,7 @@ with a name. A run file that `wb` cannot read gives the line
 The exit code is `0` when no recorded process stays stopped. It is `1` when a recorded process
 stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, when
 `wb --release` cannot read the process list, or when a run of root stays because a user ran
-`wb --release`. A `NOT RELEASED` run whose processes all run gives `0`.
+`wb --release`, or when a run of a user stays because root ran `wb --release`. A `NOT RELEASED` run whose processes all run gives `0`.
 
 ### The start of a limit run
 

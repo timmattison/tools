@@ -33,7 +33,8 @@
 //! `wb`, and a root `wb` limits the processes of each user. A run of root keeps
 //! its run file in a directory that each user can read
 //! ([`ledger::SYSTEM_STATE_DIR`]). `wb --status` reads that directory too, and
-//! `wb --release` of a user names `sudo` for each run of root.
+//! `wb --release` of a user names `sudo` for each run of root. `wb --release`
+//! of root sends no signal for a run in the directory of a user.
 
 pub mod budget;
 pub mod cli;

@@ -8,10 +8,16 @@
 //! deletes the run file.
 //!
 //! The release reads two directories: the state directory of the user, and
-//! the system directory of the runs of root. Only root releases a run of
-//! root. A release that does not run as root sends no signal for such a run.
-//! It says that the run needs root, names the command with `sudo`, and keeps
-//! the run file.
+//! the system directory of the runs of root. Each owner releases only its
+//! own directory. Only root releases a run of root. A release that does not
+//! run as root sends no signal for such a run. It says that the run needs
+//! root, names the command with `sudo`, and keeps the run file.
+//!
+//! Root does not release the state directory of the user, because each
+//! process of the user can write a run file there. A forged run file would
+//! make root send a signal to any process. Root sends no signal for such a
+//! run. It says that only the user can release it, names the command, and
+//! keeps the run file.
 //!
 //! The release never sends a signal to a pid whose start time differs from
 //! the start time in the run file, because that pid is another process now.
@@ -23,6 +29,7 @@
 //!   resumed pid 4250 (node)
 //!   resumed pid 4252 (node)
 //! other: root wb pid 4300: NOT RELEASED, because only root can release it. To release it: sudo wb --release other
+//! mine: wb pid 5002: NOT RELEASED, because only its user can release it. To release it: wb --release mine
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,6 +95,10 @@ pub enum Outcome {
     /// The run belongs to root, and the release does not run as root. The
     /// release sent no signal and kept the run file.
     NeedsRoot,
+    /// The run belongs to a user, and root runs the release. The release
+    /// sent no signal and kept the run file, because each process of the
+    /// user can write the directory of that run file.
+    NeedsUser,
 }
 
 /// The result of the release for one run file.
@@ -146,15 +157,15 @@ impl Release {
     /// Gives the exit code of `wb --release`: [`EXIT_ATTENTION`] when a run
     /// has a process that is still stopped, a run file that the release
     /// could not delete, or a process list that the release could not read,
-    /// or when a run file is unreadable, or when a run of root needs root,
-    /// else [`EXIT_RELEASED`].
+    /// or when a run file is unreadable, or when a run of root needs root, or
+    /// when a run of a user stays because root ran the release, else [`EXIT_RELEASED`].
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         let attention = self.runs.iter().any(|run| {
             !run.still_stopped.is_empty()
                 || run.delete_error.is_some()
                 || run.list_error.is_some()
-                || run.outcome == Outcome::NeedsRoot
+                || matches!(run.outcome, Outcome::NeedsRoot | Outcome::NeedsUser)
         });
         if attention || !self.unreadable.is_empty() {
             EXIT_ATTENTION
@@ -244,6 +255,11 @@ impl RunRelease {
                  release it: {}",
                 release_command(name, Owner::Root)
             )),
+            Outcome::NeedsUser => lines.push(format!(
+                "{name}: {wb} pid {pid}: NOT RELEASED, because only its user can release it. \
+                 To release it: {}",
+                release_command(name, Owner::User)
+            )),
         }
     }
 
@@ -318,15 +334,22 @@ pub fn release(
 }
 
 /// Releases each run of `name`, or each run when `name` is `None`, in the
-/// directory of the user and in the system directory. The report holds the
-/// runs of both directories in the order of the start of the run.
+/// directory that `owner` may release. The report holds the runs of both
+/// directories in the order of the start of the run.
 ///
-/// `owner` is the owner of the process that releases. Root releases the runs
-/// of the system directory like the runs of the user directory. A user sends
-/// no signal for such a run. The report gives each run that the name picks
-/// as [`Outcome::NeedsRoot`], and the run file stays. When both paths are
-/// equal, the function reads that directory once, as the directory of the
-/// user.
+/// `owner` is the owner of the process that releases. Each owner releases
+/// only its own directory. For the other directory, the function sends no
+/// signal and changes no file. The report gives each run there that the name
+/// picks as [`Outcome::NeedsRoot`] for a user, or as [`Outcome::NeedsUser`]
+/// for root, and the run file stays.
+///
+/// Root does not release the user directory, because each process of the
+/// user can write a run file there. A forged run file would make root send
+/// a signal to any process.
+///
+/// When both paths are equal, the function reads that directory once. A user
+/// releases it as the directory of the user. Root releases it as the system
+/// directory.
 ///
 /// # Errors
 ///
@@ -340,33 +363,45 @@ pub fn release_dirs(
     name: Option<&str>,
     wait: Duration,
 ) -> io::Result<Release> {
-    let mut report = release(user_dir, kernel, name, wait)
-        .map_err(|error| ledger::listing_error(user_dir, &error))?;
-    if system_dir == user_dir {
+    let select = name.map_or(Select::All, Select::Name);
+    let (own_dir, other_dir) = match owner {
+        Owner::User => (user_dir, system_dir),
+        Owner::Root => (system_dir, user_dir),
+    };
+    let mut report = release_selected(own_dir, kernel, &select, wait)
+        .map_err(|error| ledger::listing_error(own_dir, &error))?;
+    for run in &mut report.runs {
+        run.owner = owner;
+    }
+    if other_dir == own_dir {
         return Ok(report);
     }
-    let select = name.map_or(Select::All, Select::Name);
-    let system = match owner {
-        Owner::Root => release_selected(system_dir, kernel, &select, wait).map(|mut system| {
-            for run in &mut system.runs {
-                run.owner = Owner::Root;
-            }
-            system
-        }),
-        Owner::User => report_needs_root(system_dir, &select),
-    }
-    .map_err(|error| ledger::listing_error(system_dir, &error))?;
-    report.runs.extend(system.runs);
-    report.unreadable.extend(system.unreadable);
+    let kept = report_kept(other_dir, &select, other_owner(owner))
+        .map_err(|error| ledger::listing_error(other_dir, &error))?;
+    report.runs.extend(kept.runs);
+    report.unreadable.extend(kept.unreadable);
     report.sort();
     Ok(report)
 }
 
-/// Reports each run file of `system_dir` that `select` picks as a run that
-/// needs root. It sends no signal and changes no file.
-fn report_needs_root(system_dir: &Path, select: &Select<'_>) -> io::Result<Release> {
+/// Gives the owner that the release of `owner` leaves alone.
+fn other_owner(owner: Owner) -> Owner {
+    match owner {
+        Owner::User => Owner::Root,
+        Owner::Root => Owner::User,
+    }
+}
+
+/// Reports each run file of `dir` that `select` picks as a run that only
+/// `owner` can release. It sends no signal and changes no file. It lists
+/// each unreadable file that `select` lists.
+fn report_kept(dir: &Path, select: &Select<'_>, owner: Owner) -> io::Result<Release> {
+    let outcome = match owner {
+        Owner::Root => Outcome::NeedsRoot,
+        Owner::User => Outcome::NeedsUser,
+    };
     let mut report = Release::default();
-    for result in ledger::read_runs(system_dir)? {
+    for result in ledger::read_runs(dir)? {
         match result {
             Err(unreadable) if select.lists_unreadable(&unreadable.path) => {
                 report.unreadable.push(unreadable);
@@ -375,8 +410,8 @@ fn report_needs_root(system_dir: &Path, select: &Select<'_>) -> io::Result<Relea
                 name: file.run.name,
                 wb_pid: file.run.wb.pid,
                 path: file.path,
-                owner: Owner::Root,
-                outcome: Outcome::NeedsRoot,
+                owner,
+                outcome,
                 resumed: Vec::new(),
                 still_stopped: Vec::new(),
                 delete_error: None,
@@ -1819,9 +1854,9 @@ mod tests {
         assert_eq!(
             report.to_string(),
             format!(
-                "node: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\n{}\n{}",
-                needs_user_line("mine", 5002),
-                needs_user_line("forged", WB_PID)
+                "{}\nnode: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\n{}",
+                needs_user_line("forged", WB_PID),
+                needs_user_line("mine", 5002)
             )
         );
         assert_eq!(report.exit_code(), 1);
