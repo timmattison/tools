@@ -25,8 +25,15 @@
 //! before it sends a signal, and deletes it after it resumed each process. A
 //! run that cannot resume a process keeps its file.
 //!
-//! A `SIGKILL` of `wb` runs none of this code, and each process that `wb`
-//! stopped stays stopped.
+//! A `SIGKILL` of `wb` runs none of this code. `wb` thus starts its guardian
+//! after it claims the name and before it stops a process. The guardian is a
+//! copy of `wb` in its own process group, and it reads the end of a pipe that
+//! the kernel closes when `wb` ends. It then resumes each process that `wb`
+//! stopped, and it deletes the run file. `wb` never limits its guardian.
+//!
+//! When `wb` cannot start its guardian, it fails closed: it deletes its run
+//! file, prints [`guardian_start_failure`](startup::guardian_start_failure),
+//! and exits 1 before it stops any process.
 //!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.
@@ -42,6 +49,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
+use crate::guardian::Guardian;
 use crate::ledger::{Ledger, RunRecord};
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
@@ -203,6 +211,23 @@ fn limit_until_end(
             ))),
         });
     }
+    // The guardian binding comes before the limiter. Locals drop in reverse
+    // order, thus on each exit the limiter drops first and resumes the group,
+    // and the guardian drops after it and closes the pipe.
+    let guardian = match Guardian::start(&run_file) {
+        Ok(guardian) => guardian,
+        Err(error) => {
+            if let Err(delete_error) = ledger.finish() {
+                eprintln!(
+                    "wb: cannot delete the run file {}: {delete_error}",
+                    run_file.display()
+                );
+            }
+            return Err(RunError::Failed(io::Error::other(
+                startup::guardian_start_failure(&error),
+            )));
+        }
+    };
     let name_text = name.to_string();
     let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
@@ -245,6 +270,9 @@ fn limit_until_end(
             run_file.display()
         ))
     })?;
+    // The run file is gone, or it stays for `wb --release`. Only now does the
+    // pipe close, thus the guardian finds nothing to release at its end.
+    drop(guardian);
     report(&failures);
     if failures.is_empty() {
         Ok(())

@@ -18,8 +18,9 @@
 
 use std::ffi::c_int;
 use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Child, ChildStdin, ExitCode, Stdio};
 
 use crate::macos::{self, MacKernel};
 use crate::release::{self, release_run_file};
@@ -27,6 +28,73 @@ use crate::release::{self, release_run_file};
 /// The flag that starts the guardian. `wb` gives it to the copy that it
 /// starts.
 pub const GUARDIAN_FLAG: &str = "--guardian";
+
+/// The guardian that a limit run holds.
+///
+/// The handle keeps the write end of the pipe on the standard input of the
+/// guardian. `wb` never writes to it. A drop of the handle closes the pipe,
+/// and the guardian then reads end of file. The kernel closes the pipe in the
+/// same way when `wb` ends in any manner, a `SIGKILL` included.
+///
+/// The drop does not kill the guardian and does not wait for it. The
+/// guardian must outlive `wb`, because its work starts when `wb` ends. The
+/// guardian is not reaped, and `init` adopts it when `wb` exits.
+#[derive(Debug)]
+pub struct Guardian {
+    /// The guardian process. The handle never waits for it, because the
+    /// guardian must run after `wb` ends.
+    child: Child,
+    /// The write end of the pipe on the standard input of the guardian. The
+    /// handle holds it only to keep the pipe open until the drop.
+    _input: ChildStdin,
+}
+
+impl Guardian {
+    /// Starts the guardian for `run_file`: a copy of this program with
+    /// [`GUARDIAN_FLAG`] and the path of the run file.
+    ///
+    /// The guardian gets these settings:
+    ///
+    /// - It starts through `childenv::command`, thus it inherits no git
+    ///   variable of a hook.
+    /// - It has a process group of its own, thus the Ctrl-C and the Ctrl-Z of
+    ///   the terminal reach `wb` and not the guardian.
+    /// - Its standard input is a pipe, which is the signal of the end of `wb`.
+    /// - Its standard output is null, because it prints nothing there.
+    /// - Its standard error is the standard error of `wb`, thus its report
+    ///   reaches the terminal of `wb`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when the path of this program is
+    /// unknown or the process cannot start.
+    pub fn start(run_file: &Path) -> io::Result<Self> {
+        let program = std::env::current_exe()?;
+        let mut child = childenv::command(program)
+            .arg(GUARDIAN_FLAG)
+            .arg(run_file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .process_group(0)
+            .spawn()?;
+        let Some(input) = child.stdin.take() else {
+            return Err(io::Error::other(
+                "the guardian has no pipe on its standard input",
+            ));
+        };
+        Ok(Self {
+            child,
+            _input: input,
+        })
+    }
+
+    /// Gives the process ID of the guardian.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
 
 /// The signals that the guardian ignores.
 ///

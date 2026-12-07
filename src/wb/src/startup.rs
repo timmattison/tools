@@ -81,10 +81,19 @@ pub fn unresumed_message(name: &str, count: usize) -> String {
     )
 }
 
-/// Gives the text of the refusal to run without a guardian.
+/// Gives the text of the refusal to run without a guardian. `error` is the
+/// reason that the start of the guardian failed.
+///
+/// `run` prints it with the prefix `wb: `. `wb` fails closed: it stops no
+/// process, because a `SIGKILL` of `wb` would then leave each stopped
+/// process stopped.
 #[must_use]
-pub fn guardian_start_failure(_error: &std::io::Error) -> String {
-    String::new()
+pub fn guardian_start_failure(error: &std::io::Error) -> String {
+    format!(
+        "cannot start the guardian, thus wb stopped no process: {error}. Without the guardian, \
+         a SIGKILL of wb leaves the processes that it stopped stopped. Start wb again when a new \
+         process can start."
+    )
 }
 
 #[cfg(test)]
