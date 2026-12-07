@@ -583,6 +583,27 @@ mod tests {
         );
     }
 
+    /// A long run over a name with many short-lived protected processes
+    /// must not keep one key for each process that ever was.
+    #[test]
+    fn tidy_forgets_each_gone_process_and_keeps_each_live_one() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+        for pid in [7, 8] {
+            journal
+                .record_skip(pid, started(), &Skip::PlatformBinary)
+                .expect("record");
+        }
+
+        journal.tidy(&mut |pid, _| pid == 8).expect("tidy");
+
+        assert_eq!(
+            journal.announced.iter().copied().collect::<Vec<_>>(),
+            vec![(8, started())]
+        );
+    }
+
     #[test]
     fn a_skip_for_another_reason_prints_nothing_and_reaches_the_inner_journal() {
         let mut recorder = Recorder::default();
