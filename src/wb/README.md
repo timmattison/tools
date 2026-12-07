@@ -126,6 +126,7 @@ are still stopped, and the command that resumes them:
 node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED
   pid 4250 (node): stopped
   pid 4251 (node): running
+  pid 4252 (node): stopped
   2 processes of this run are still stopped. To resume them: kill -CONT 4250 4252
 ```
 
