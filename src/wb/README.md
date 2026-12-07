@@ -56,9 +56,9 @@ wb --status                 # show each limit of wb, and each process that it le
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
 - `-h`, `--help`: Print the usage.
 
-Except with `--status`, a name and exactly one of `-c` and `-p` are necessary. A value that is zero, negative, NaN, or infinite is a
-usage error. A limit at or above the count of cores of the Mac gets a warning, because it has no
-effect.
+Except with `--status`, a name and exactly one of `-c` and `-p` are necessary. A value that is
+zero, negative, NaN, or infinite is a usage error. A limit at or above the count of cores of the
+Mac gets a warning, because it has no effect.
 
 `wb` refuses to run as root. In this version, it limits only the processes of the user that runs
 it. `wb --status` only reads, thus root can run it.
@@ -226,8 +226,8 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
 - **A `SIGKILL` of `wb`.** See the caution at the top. `wb --status` finds the processes, but it
-  does not resume them. Issue #882 adds a guardian process that
-  resumes the processes after a `SIGKILL` of `wb`.
+  does not resume them. Issue #882 adds a guardian process that resumes the processes after a
+  `SIGKILL` of `wb`.
 - **A `SIGSTOP` of `wb`.** `wb` cannot catch a `SIGSTOP`, for example from a debugger or from
   `kill -STOP`, thus it cannot resume the group first. Until `wb` continues, each process that it
   stopped stays stopped, and each other member runs with no limit. When `wb` continues, the
