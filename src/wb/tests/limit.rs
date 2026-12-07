@@ -1027,3 +1027,71 @@ fn release_as_a_user_does_not_release_a_run_of_root_and_keeps_its_file() {
     );
     assert_eq!(run_files(&system), files, "the run file stays");
 }
+
+/// The reason that the run file and the line of `wb` give for an Apple
+/// platform binary.
+const REASON_PLATFORM: &str = "an Apple platform binary, which wb limits only with --allow-system";
+
+/// Tells whether the run file `file` holds a skip line for `pid` with
+/// `reason`.
+fn holds_skip(file: &Path, pid: u32, reason: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .any(|line| line["kind"] == "skip" && line["pid"] == pid && line["reason"] == reason)
+}
+
+/// `/bin/sleep` is an Apple platform binary on each Mac. Other `sleep`
+/// processes can exist, thus the test reads only the lines of its own child.
+/// A limit of 1 core never stops an idle `sleep`.
+#[test]
+fn a_protection_skip_is_in_the_run_file_and_on_stderr_once() {
+    let mut sleeper_command = childenv::fixture_command("/bin/sleep");
+    sleeper_command
+        .arg("30")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let sleeper = Watched::start(sleeper_command);
+    let pid = pid_of(&sleeper);
+
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let mut command = childenv::fixture_command(BIN);
+    command
+        .args(["sleep", "-c", "1"])
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(&state))
+        .args(["--exit-after", "4"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut wb = command.spawn().expect("start wb");
+
+    let deadline = Instant::now() + FILE_TIMEOUT;
+    let mut in_file = false;
+    while !in_file && Instant::now() < deadline {
+        in_file = run_files(&state)
+            .iter()
+            .any(|file| holds_skip(file, pid, REASON_PLATFORM));
+        if !in_file {
+            thread::sleep(FILE_POLL);
+        }
+    }
+    if !in_file {
+        let _ = wb.kill();
+        let output = wb.wait_with_output().expect("reap wb");
+        panic!("the run file holds no skip line for pid {pid}: {output:?}");
+    }
+    let output = wb.wait_with_output().expect("wait for wb");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = format!("wb: skipped pid {pid} (sleep): {REASON_PLATFORM}");
+    let count = stderr.lines().filter(|text| *text == line).count();
+    assert_eq!(count, 1, "{stderr}");
+    drop(sleeper);
+}

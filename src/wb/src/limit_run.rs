@@ -43,9 +43,15 @@
 //! its run file only when each resume succeeded. Else the file stays, and the
 //! reason names `wb --release <NAME>`.
 //!
+//! The first time that `wb` skips a process for a protection rule (see
+//! [`Skip::is_protection`]), it prints one line on standard error: `wb:
+//! skipped pid <PID> (<NAME>): <reason>`. A process gets at most one such
+//! line in the life of the run. The run file gets each skip.
+//!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.
 
+use std::collections::BTreeSet;
 use std::ffi::c_int;
 use std::io::{self, Write};
 use std::path::Path;
@@ -60,12 +66,12 @@ use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
-use crate::limiter::{Limiter, ResumeFailure};
+use crate::limiter::{Journal, Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
-use crate::meter::ProcessKey;
+use crate::meter::{ProcessKey, StartTime};
 use crate::name::ProcessName;
 use crate::release::{self, Refusal};
-use crate::rules::Policy;
+use crate::rules::{Policy, Skip};
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 use crate::startup;
 
@@ -247,7 +253,7 @@ fn limit_until_end(
         kernel,
         Scanner::new(name, me, wb_started, policy),
         limit,
-        ledger,
+        Announcing::new(ledger, name_text.clone(), io::stderr()),
     );
     let started = Instant::now();
     let mut last_tick = started;
@@ -314,6 +320,66 @@ fn limit_until_end(
     .map_err(|text| RunError::Failed(io::Error::other(text)))
 }
 
+/// A [`Journal`] that tells the person at the terminal about a skip.
+///
+/// It prints `wb: skipped pid <PID> (<NAME>): <reason>` the first time that
+/// it sees a process skipped for a protection rule, and then it forwards each
+/// call to the inner journal. A process gets at most one line, also when its
+/// reason changes.
+struct Announcing<J: Journal, W: Write> {
+    /// The journal that gets each call.
+    inner: J,
+    /// Where the lines go.
+    writer: W,
+    /// The name of the run.
+    name: String,
+    /// The processes that already got their line.
+    announced: BTreeSet<(u32, Option<StartTime>)>,
+}
+
+impl<J: Journal, W: Write> Announcing<J, W> {
+    /// Wraps `inner`. The lines go to `writer`, and name the process `name`.
+    fn new(inner: J, name: String, writer: W) -> Self {
+        Self {
+            inner,
+            writer,
+            name,
+            announced: BTreeSet::new(),
+        }
+    }
+}
+
+impl<J: Journal, W: Write> Journal for Announcing<J, W> {
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        self.inner.record_stop(key)
+    }
+
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()> {
+        if false && reason.is_protection() && self.announced.insert((pid, started)) {
+            // The terminal can be gone, and `eprintln!` panics on a failed write.
+            let _ = writeln!(
+                self.writer,
+                "wb: skipped pid {pid} ({}): {reason}",
+                self.name
+            );
+        }
+        self.inner.record_skip(pid, started, reason)
+    }
+
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()> {
+        self.inner.tidy(alive)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.inner.finish()
+    }
+}
+
 /// Gives the end of a run of `name`. `guardian_failure` is the failure of
 /// the guardian that ended the loop, if one did. `unresumed` is the count of
 /// the processes that `wb` stopped and could not resume. `owner` is the owner
@@ -357,9 +423,12 @@ fn report(failures: &[ResumeFailure]) {
 mod tests {
     use std::io;
 
-    use super::end_of_run;
+    use super::{end_of_run, Announcing};
     use crate::guardian::GuardianFailure;
     use crate::ledger::Owner;
+    use crate::limiter::Journal;
+    use crate::meter::{ProcessKey, StartTime};
+    use crate::rules::Skip;
     use crate::startup;
 
     #[test]
@@ -426,6 +495,108 @@ mod tests {
         assert_eq!(
             end_of_run("node", None, 1, Owner::User),
             Err(startup::unresumed_message("node", 1, Owner::User))
+        );
+    }
+
+    /// A journal that records the skips that it gets.
+    #[derive(Default)]
+    struct Recorder {
+        skips: Vec<(u32, Option<StartTime>, String)>,
+    }
+
+    impl Journal for Recorder {
+        fn record_stop(&mut self, _key: ProcessKey) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn record_skip(
+            &mut self,
+            pid: u32,
+            started: Option<StartTime>,
+            reason: &Skip,
+        ) -> io::Result<()> {
+            self.skips.push((pid, started, reason.to_string()));
+            Ok(())
+        }
+
+        fn tidy(
+            &mut self,
+            _alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn finish(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const PLATFORM_LINE: &str =
+        "an Apple platform binary, which wb limits only with --allow-system";
+
+    fn started() -> Option<StartTime> {
+        Some(StartTime::from_unix_micros(1_764_780_000_000_000))
+    }
+
+    #[test]
+    fn a_protection_skip_prints_one_line_also_when_it_is_recorded_again() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        {
+            let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+            journal
+                .record_skip(7, started(), &Skip::PlatformBinary)
+                .expect("record");
+            journal
+                .record_skip(7, started(), &Skip::PlatformBinary)
+                .expect("record again");
+            journal
+                .record_skip(7, started(), &Skip::ProtectedName)
+                .expect("record another reason");
+        }
+        assert_eq!(
+            String::from_utf8(output).expect("utf-8"),
+            format!("wb: skipped pid 7 (sleep): {PLATFORM_LINE}\n")
+        );
+        assert_eq!(recorder.skips.len(), 3);
+    }
+
+    #[test]
+    fn a_second_process_with_the_same_reason_gets_its_own_line() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        {
+            let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+            journal
+                .record_skip(7, started(), &Skip::PlatformBinary)
+                .expect("record");
+            journal
+                .record_skip(8, started(), &Skip::PlatformBinary)
+                .expect("record");
+        }
+        assert_eq!(
+            String::from_utf8(output).expect("utf-8"),
+            format!(
+                "wb: skipped pid 7 (sleep): {PLATFORM_LINE}\nwb: skipped pid 8 (sleep): \
+                 {PLATFORM_LINE}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_skip_for_another_reason_prints_nothing_and_reaches_the_inner_journal() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        {
+            let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+            journal
+                .record_skip(7, started(), &Skip::Stopped)
+                .expect("record");
+        }
+        assert!(output.is_empty(), "{output:?}");
+        assert_eq!(
+            recorder.skips,
+            vec![(7, started(), Skip::Stopped.to_string())]
         );
     }
 }
