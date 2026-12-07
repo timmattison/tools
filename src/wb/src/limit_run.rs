@@ -14,6 +14,13 @@
 //! - A panic unwinds through the drop of the [`Limiter`], which resumes the
 //!   group.
 //!
+//! Two rules apply at the start of a run, in this order:
+//!
+//! 1. The run releases each orphaned run, and prints what it resumed.
+//! 2. The run refuses to start when another live `wb` limits the same name.
+//!    It exits with [`EXIT_SECOND_RUN`](crate::startup::EXIT_SECOND_RUN), and
+//!    its message names the live `wb` and `wb --release <NAME>`.
+//!
 //! Each run keeps a run file in the state directory. The run creates it
 //! before it sends a signal, and deletes it after it resumed each process. A
 //! run that cannot resume a process keeps its file.
@@ -41,7 +48,9 @@ use crate::limiter::{Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
 use crate::meter::ProcessKey;
 use crate::name::ProcessName;
+use crate::release::{self, Refusal};
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
+use crate::startup;
 
 /// The signals that stop `wb`. `wb` resumes the group, then exits.
 pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
@@ -50,7 +59,9 @@ pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
 /// code. `exit_after` is the time after which `wb` stops by itself. The run
 /// keeps its run file in `state_dir`.
 ///
-/// A stop by a signal or by `exit_after` is a normal end. An error prints its
+/// A stop by a signal or by `exit_after` is a normal end. A second live run
+/// for the same name prints the refusal, and gives the exit code
+/// [`EXIT_SECOND_RUN`](startup::EXIT_SECOND_RUN). Another error prints its
 /// reason, and gives the exit code 1. So does a process that `wb` stopped and
 /// could not resume.
 #[must_use]
@@ -62,10 +73,30 @@ pub fn run(
 ) -> ExitCode {
     match limit_until_end(name, limit, exit_after, state_dir) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
+        Err(RunError::SecondRun(text)) => {
+            eprintln!("{text}");
+            ExitCode::from(startup::EXIT_SECOND_RUN)
+        }
+        Err(RunError::Failed(error)) => {
             eprintln!("wb: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Why a run ends before its normal end.
+#[derive(Debug)]
+enum RunError {
+    /// Another live run limits the same name. The text is the refusal.
+    SecondRun(String),
+    /// Each other error.
+    Failed(io::Error),
+}
+
+impl From<io::Error> for RunError {
+    /// Wraps an error that is not a second run.
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
     }
 }
 
@@ -111,7 +142,7 @@ fn limit_until_end(
     limit: Cores,
     exit_after: Option<Duration>,
     state_dir: &Path,
-) -> io::Result<()> {
+) -> Result<(), RunError> {
     let flags = Flags::register()?;
     if let Err(error) = macos::set_interactive_qos() {
         eprintln!(
@@ -125,7 +156,18 @@ fn limit_until_end(
         .task(me.pid)
         .map(|task| task.started)
         .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
-    let ledger = Ledger::create(
+    let orphans = release::release_orphans(state_dir, &mut kernel).map_err(|error| {
+        io::Error::other(format!(
+            "cannot release the orphaned runs in {}: {error}",
+            state_dir.display()
+        ))
+    })?;
+    if !orphans.is_empty() {
+        for line in orphans.to_string().lines() {
+            eprintln!("wb: {line}");
+        }
+    }
+    let mut ledger = Ledger::create(
         state_dir,
         RunRecord {
             wb: ProcessKey {
@@ -144,6 +186,24 @@ fn limit_until_end(
         ))
     })?;
     let run_file = ledger.path().to_path_buf();
+    if let Err(refused) = release::claim(state_dir, &mut kernel, &mut ledger) {
+        if let Some(error) = refused.delete_error {
+            eprintln!(
+                "wb: cannot delete the run file {}: {error}",
+                run_file.display()
+            );
+        }
+        return Err(match refused.reason {
+            Refusal::SecondRun(live_pid) => {
+                RunError::SecondRun(startup::second_run_refusal(&name.to_string(), live_pid))
+            }
+            Refusal::Unreadable(error) => RunError::Failed(io::Error::other(format!(
+                "cannot read the run files in {}: {error}",
+                state_dir.display()
+            ))),
+        });
+    }
+    let name_text = name.to_string();
     let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
     let mut last_tick = started;
@@ -189,15 +249,8 @@ fn limit_until_end(
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(io::Error::other(format!(
-            "{} {} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one. \
-             `wb --status` shows them.",
-            failures.len(),
-            if failures.len() == 1 {
-                "process"
-            } else {
-                "processes"
-            }
+        Err(RunError::Failed(io::Error::other(
+            startup::unresumed_message(&name_text, failures.len()),
         )))
     }
 }

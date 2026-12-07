@@ -64,13 +64,15 @@ use crate::scan::{Kernel, Scanner};
 /// stop. This gap is the one sign of the stop that `wb` sees.
 pub const STOP_GAP: Duration = Duration::from_secs(1);
 
-/// A signal that `wb` sends to a member.
+/// A signal that `wb` sends to a member, or to another `wb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     /// `SIGSTOP`: the process stops, and it cannot catch or ignore the stop.
     Stop,
     /// `SIGCONT`: the process runs again.
     Continue,
+    /// `SIGTERM`: `wb --release` asks a live `wb` to end its run.
+    Terminate,
 }
 
 /// Why a signal did not arrive.

@@ -20,8 +20,9 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Shows the status, or refuses root, warns about a limit with no effect, runs
-/// the dry run or the limit, and gives the exit code.
+/// Shows the status, or releases the runs, or refuses root, warns about a
+/// limit with no effect, runs the dry run or the limit, and gives the exit
+/// code.
 #[cfg(target_os = "macos")]
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
@@ -36,6 +37,18 @@ fn run(cli: &Cli) -> ExitCode {
             return ExitCode::FAILURE;
         };
         return wb::status::run(&state_dir);
+    }
+    // The release sends signals, thus root cannot run it, as for the limit.
+    if cli.release {
+        if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
+            eprintln!("{ROOT_REFUSAL}");
+            return ExitCode::from(EXIT_ROOT);
+        }
+        let Some(state_dir) = cli.state_dir() else {
+            eprintln!("{NO_HOME_DIRECTORY}");
+            return ExitCode::FAILURE;
+        };
+        return wb::release::run(&state_dir, cli.name.as_ref());
     }
     let Some(limit) = cli.limit() else {
         Cli::command()

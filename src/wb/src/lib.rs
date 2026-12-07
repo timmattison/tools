@@ -6,6 +6,8 @@
 //! wb node -p 150             # all node processes together, at most 150%
 //! wb node -c 1 --dry-run     # measure and show, and send no signal
 //! wb --status                # show each limit of wb, and each process it left stopped
+//! wb --release               # undo each limit of wb
+//! wb --release node          # undo only the limits of node
 //! ```
 //!
 //! Each change that `wb` makes must be one that `wb` can undo completely, and
@@ -14,7 +16,11 @@
 //! ([`limiter`], [`budget`]), and resumes each one that it stopped when it
 //! exits (`limit_run`). Each run keeps a run file ([`ledger`]) that names each
 //! process that `wb` stopped, and `wb --status` ([`status`]) reads it, also
-//! after a `SIGKILL` of `wb`. The dry run finds the processes, measures their
+//! after a `SIGKILL` of `wb`. `wb --release` ([`release`]) undoes each limit:
+//! it stops each `wb` that runs, and it resumes each process that a `wb` that
+//! is gone left stopped. Each limit run first releases each such orphaned
+//! run, and it refuses to start when another `wb` limits its name. The dry
+//! run obeys neither rule. The dry run finds the processes, measures their
 //! CPU use, and shows each process that it never touches, with the reason.
 
 pub mod budget;
@@ -30,6 +36,7 @@ pub mod limiter;
 pub mod macos;
 pub mod meter;
 pub mod name;
+pub mod release;
 pub mod report;
 pub mod rules;
 pub mod scan;

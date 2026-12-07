@@ -387,6 +387,12 @@ impl Ledger {
         &self.path
     }
 
+    /// The first line of the run file.
+    #[must_use]
+    pub fn run(&self) -> &RunRecord {
+        &self.run
+    }
+
     /// Appends the stop line of `key`, once for each key in the life of the
     /// run. A second call for the same key writes nothing. The caller calls it
     /// before each `SIGSTOP`.

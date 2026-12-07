@@ -315,6 +315,10 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   for a person to paste
 - `vpn-tunnel` - the `--op-path` value in the `op-cache invalidate` command that
   the all-in-use error prints
+- `wb` - the name in each `wb --release` command that it prints, when the name
+  needs quotes. `release::release_command` builds each of those commands. A
+  plain name prints bare, because a person reads that output before they paste
+  it
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
