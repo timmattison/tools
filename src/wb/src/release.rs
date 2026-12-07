@@ -22,13 +22,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
+#[cfg(target_os = "macos")]
+use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ledger::{self, RunFile, RunRecord, Unreadable};
 use crate::limiter::{Control, Signal};
+#[cfg(target_os = "macos")]
+use crate::macos::MacKernel;
 use crate::meter::ProcessKey;
+#[cfg(target_os = "macos")]
+use crate::name::ProcessName;
 use crate::scan::Kernel;
 use crate::status::{NOTHING_LIMITED, UNREADABLE, WB_GONE};
 
@@ -202,6 +210,34 @@ impl RunRelease {
     fn push_still_stopped(&self, lines: &mut Vec<String>) {
         for pid in &self.still_stopped {
             lines.push(format!("  pid {pid} ({}): {STILL_STOPPED}", self.name));
+        }
+    }
+}
+
+/// Reads the real kernel, releases the runs of `name` (each run when `name`
+/// is `None`), prints the report on standard output, and gives the exit code
+/// of the release.
+///
+/// An error prints its reason on standard error, and gives
+/// [`EXIT_ATTENTION`]. A standard output with no reader is not an error: the
+/// exit code stays the code of the release.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn run(state_dir: &Path, name: Option<&ProcessName>) -> ExitCode {
+    let name = name.map(ToString::to_string);
+    let report = MacKernel::new()
+        .and_then(|mut kernel| release(state_dir, &mut kernel, name.as_deref(), RELEASE_WAIT));
+    match report {
+        Ok(report) => match writeln!(io::stdout().lock(), "{report}") {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+                eprintln!("wb: {error}");
+                ExitCode::from(EXIT_ATTENTION)
+            }
+            _ => ExitCode::from(report.exit_code()),
+        },
+        Err(error) => {
+            eprintln!("wb: {error}");
+            ExitCode::from(EXIT_ATTENTION)
         }
     }
 }
