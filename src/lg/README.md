@@ -197,8 +197,9 @@ Do not remove the file while the daemon runs. A second daemon can then start, an
 - A command starts with `sudo` when the user that runs lg cannot do the step. The owner of the
   file, the owner of the directory, and root can remove the file, because the directory has the
   sticky bit. The owner of the daemon and root can stop the daemon.
-- The text gives the stop step only when the holder of the lock is a daemon of lg. For a
-  different holder, the text gives its PID and its command name, and tells you not to stop it.
+- The text gives the stop step only when the holder of the lock is a daemon of lg.
+  A daemon of lg is a process whose command name is `lg` or the file name of the lg binary that you
+  run. For a different holder, the text gives its PID and its command name, and tells you not to stop it.
 - A FIFO, a socket, a symbolic link, or a directory at the lock path gets a text with the kind of
   the thing and its removal command: `rm`, or `rmdir` or `rm -r` for a directory. The sticky bit
   does not reach the entries in a directory, thus only its owner and root can run `rm -r` with no

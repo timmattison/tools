@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use crate::ids::{Pid, Uid};
 use crate::user;
 
-/// The command name of a daemon of lg.
+/// The command name of a daemon of an installed lg. A daemon of a binary with
+/// another file name has that file name, which `Refusal::text` takes as a
+/// parameter.
 pub const DAEMON_COMMAND: &str = "lg";
 
 /// The user that can do each step.
@@ -96,11 +98,15 @@ pub struct LockHolder {
 }
 
 impl LockHolder {
-    /// Tells if the holder is a daemon of lg. A holder with no known command
-    /// name is not, so the text never tells a person to stop an unrelated
-    /// process.
-    fn is_daemon(&self, _daemon_command: Option<&str>) -> bool {
-        self.command.as_deref() == Some(DAEMON_COMMAND)
+    /// Tells if the holder is a daemon of lg. The holder is a daemon when its
+    /// command name is [`DAEMON_COMMAND`], or when it is `daemon_command`, the
+    /// name of a daemon that the lg of the reader starts. A holder with no
+    /// known command name is not a daemon, so the text never tells a person to
+    /// stop an unrelated process.
+    fn is_daemon(&self, daemon_command: Option<&str>) -> bool {
+        self.command
+            .as_deref()
+            .is_some_and(|name| name == DAEMON_COMMAND || Some(name) == daemon_command)
     }
 }
 
@@ -149,7 +155,9 @@ impl Refusal {
     ///
     /// The first line tells what lg found. The next lines give each step, in
     /// the order to do them, with its command on a line of its own. A command
-    /// starts with `sudo` when `me` cannot do the step.
+    /// starts with `sudo` when `me` cannot do the step. `daemon_command` is
+    /// the command name of a daemon that the lg of the reader starts. A holder
+    /// with that name, or with the name `lg`, is a daemon of lg.
     #[must_use]
     pub fn text(
         &self,

@@ -47,13 +47,13 @@ fn is_gone(error: &io::Error) -> bool {
 const COMM_BYTES: usize = 15;
 
 /// Gives the part of a file name that Linux keeps as the command name of a
-/// process.
+/// process: the first 15 bytes, or the whole name when it is shorter.
 ///
 /// The function is pure and compiles for the tests on each platform, so its
 /// tests run on macOS too.
 #[cfg(any(target_os = "linux", test))]
 fn comm_of(file_name: &[u8]) -> &[u8] {
-    file_name
+    file_name.get(..COMM_BYTES).unwrap_or(file_name)
 }
 
 /// Reads the state and the start time from the text of `/proc/<pid>/stat`.
@@ -353,10 +353,19 @@ mod platform {
 ///
 /// The client starts the daemon from `std::env::current_exe`, thus the
 /// daemon has the file name of that binary. A copy of lg with another file
-/// name makes a daemon with that name.
+/// name makes a daemon with that name. On Linux, the name is cut to 15 bytes,
+/// as the kernel cuts it. The path is the resolved path, because the client
+/// starts the daemon from the resolved path.
 #[must_use]
 pub fn daemon_command_name() -> Option<String> {
-    None
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let bytes = path.file_name()?.as_bytes();
+    #[cfg(target_os = "linux")]
+    let bytes = comm_of(bytes);
+    let name = String::from_utf8_lossy(bytes).into_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 /// Gives the parent of this process, or `None` when the parent is not a
