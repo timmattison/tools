@@ -9,11 +9,12 @@
 //!
 //! 1. pid 0 and pid 1
 //! 2. `wb` itself
-//! 3. an ancestor of `wb`
-//! 4. a process of another user
-//! 5. a process that is stopped (clause A of the spec)
-//! 6. a process whose parent `wb` cannot read (clause B)
-//! 7. a process in a job of an interactive shell (clause C)
+//! 3. a child of `wb`, which is its guardian
+//! 4. an ancestor of `wb`
+//! 5. a process of another user
+//! 6. a process that is stopped (clause A of the spec)
+//! 7. a process whose parent `wb` cannot read (clause B)
+//! 8. a process in a job of an interactive shell (clause C)
 
 use std::collections::HashSet;
 use std::fmt;
@@ -158,6 +159,10 @@ impl<'scan> Guard<'scan> {
         }
         if row.pid == self.me.pid {
             return Some(Skip::Wb);
+        }
+        // `wb` starts one child only, its guardian.
+        if row.ppid == self.me.pid {
+            return Some(Skip::Guardian);
         }
         if self.ancestors.contains(&row.pid) {
             return Some(Skip::AncestorOfWb);
