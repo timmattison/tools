@@ -15,6 +15,10 @@
 //! The guardian ignores the signals that end or stop `wb` ([`IGNORED_SIGNALS`]),
 //! because it must outlive `wb`. Only `SIGKILL` ends it, and a `SIGKILL` of
 //! the guardian leaves the processes of `wb` stopped, as before.
+//!
+//! `wb` checks its guardian each [`CHECK_PERIOD`] through a [`Watch`]. When
+//! the guardian is gone, `wb` starts a new one and says so. When `wb` cannot
+//! start it, or cannot check it, the run fails closed.
 
 use std::ffi::c_int;
 use std::fmt;
@@ -96,6 +100,16 @@ impl Guardian {
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
+
+    /// Tells whether the guardian ended. The check also reaps the guardian,
+    /// thus it leaves no zombie.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when the wait fails.
+    pub fn is_gone(&mut self) -> io::Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
 }
 
 /// The time between two checks of the guardian.
@@ -120,7 +134,7 @@ impl Ward for Guardian {
     }
 
     fn is_gone(&mut self) -> io::Result<bool> {
-        Ok(false)
+        self.is_gone()
     }
 }
 
@@ -134,8 +148,12 @@ pub struct Restart {
 }
 
 impl fmt::Display for Restart {
-    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the guardian pid {} is gone, thus wb started a new guardian, pid {}.",
+            self.gone, self.started
+        )
     }
 }
 
@@ -159,12 +177,37 @@ pub enum GuardianFailure {
 }
 
 impl fmt::Display for GuardianFailure {
-    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart { gone, error } => write!(
+                formatter,
+                "the guardian pid {gone} is gone, and wb cannot start a new guardian: {error}. \
+                 {RESUMED_TEXT} Start wb again when a new process can start."
+            ),
+            Self::Check { pid, error } => write!(
+                formatter,
+                "wb cannot check its guardian pid {pid}: {error}. {RESUMED_TEXT} Start wb again."
+            ),
+        }
     }
 }
 
+/// The part of each failure text that says what `wb` did.
+const RESUMED_TEXT: &str = "wb resumed each process that it stopped, because without the \
+                            guardian a SIGKILL of wb leaves them stopped.";
+
 /// The guardian of a run, and the time of the next check.
+///
+/// The watch asks the guardian each [`CHECK_PERIOD`]. When the guardian is
+/// gone, the watch starts a new one. A failure to start it is a
+/// [`GuardianFailure::Restart`]. The caller then fails closed: it resumes
+/// the group and ends the run.
+///
+/// A check that fails is a [`GuardianFailure::Check`], and the watch starts
+/// no new guardian. A new guardian makes `wb` drop the pipe of the old one.
+/// An old guardian that still runs then reads end of file, and it releases
+/// the run of a `wb` that is alive. A check that cannot tell is thus like a
+/// guardian that cannot start: the run fails closed.
 #[derive(Debug)]
 pub struct Watch<G: Ward> {
     /// The guardian that the run holds.
@@ -183,7 +226,14 @@ impl<G: Ward> Watch<G> {
         }
     }
 
-    /// Checks the guardian when the time of the next check came.
+    /// Checks the guardian when the time of the next check came, and gives
+    /// the [`Restart`] when it replaced a guardian that was gone.
+    ///
+    /// Before the time of the next check, it does nothing. At the check, the
+    /// next check is due one [`CHECK_PERIOD`] later. `start` runs at most
+    /// one time, and only when the guardian is gone. On success the watch
+    /// holds the new guardian. The old handle drops: its child is reaped, thus
+    /// its closed pipe has no reader.
     ///
     /// # Errors
     ///
@@ -194,8 +244,23 @@ impl<G: Ward> Watch<G> {
         now: Instant,
         start: impl FnOnce() -> io::Result<G>,
     ) -> Result<Option<Restart>, GuardianFailure> {
-        let _ = (now, start, self.next_check, self.guardian.pid());
-        Ok(None)
+        if now < self.next_check {
+            return Ok(None);
+        }
+        self.next_check = now.checked_add(CHECK_PERIOD).unwrap_or(now);
+        let gone = self.guardian.pid();
+        match self.guardian.is_gone() {
+            Ok(false) => Ok(None),
+            Ok(true) => match start() {
+                Ok(guardian) => {
+                    let started = guardian.pid();
+                    self.guardian = guardian;
+                    Ok(Some(Restart { gone, started }))
+                }
+                Err(error) => Err(GuardianFailure::Restart { gone, error }),
+            },
+            Err(error) => Err(GuardianFailure::Check { pid: gone, error }),
+        }
     }
 }
 
@@ -309,7 +374,7 @@ mod tests {
     fn before_the_period_ends_the_watch_asks_nothing_and_starts_nothing() {
         let asked = Rc::new(Cell::new(0));
         let t0 = Instant::now();
-        let mut watch = Watch::new(Fake::new(10, vec![Ok(true)], &asked), t0);
+        let mut watch = Watch::new(Fake::new(10, vec![Ok(false)], &asked), t0);
         assert!(matches!(
             watch.check(t0, || Ok(Fake::new(11, vec![], &asked))),
             Ok(None)

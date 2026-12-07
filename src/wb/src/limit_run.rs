@@ -35,11 +35,17 @@
 //! file, prints [`guardian_start_failure`](startup::guardian_start_failure),
 //! and exits 1 before it stops any process.
 //!
+//! `wb` checks its guardian each second. When the guardian is gone, `wb`
+//! starts a new one and prints a line that says so. During a run, `wb` fails
+//! closed when it cannot start the new guardian, and when it cannot check the
+//! guardian: it resumes the group, deletes its run file, prints the reason,
+//! and exits 1.
+//!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.
 
 use std::ffi::c_int;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,7 +55,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
-use crate::guardian::Guardian;
+use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, RunRecord};
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
@@ -228,11 +234,13 @@ fn limit_until_end(
             )));
         }
     };
+    let mut guardian = Watch::new(guardian, Instant::now());
     let name_text = name.to_string();
     let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
+    let mut guardian_failure: Option<GuardianFailure> = None;
     loop {
         if flags.stop.load(Ordering::SeqCst) {
             break;
@@ -252,6 +260,17 @@ fn limit_until_end(
             // wb continued after a stop. A SIGSTOP from outside cannot be
             // caught, and the group ran with no limit: that use is not a debt.
             limiter.restart();
+        }
+        match guardian.check(Instant::now(), || Guardian::start(&run_file)) {
+            Ok(Some(restart)) => {
+                // The terminal can be gone, and `eprintln!` panics on a failed write.
+                let _ = writeln!(io::stderr().lock(), "wb: {restart}");
+            }
+            Ok(None) => {}
+            Err(failure) => {
+                guardian_failure = Some(failure);
+                break;
+            }
         }
         let now = Instant::now();
         limiter.tick(now.saturating_duration_since(last_tick))?;
@@ -274,6 +293,9 @@ fn limit_until_end(
     // pipe close, thus the guardian finds nothing to release at its end.
     drop(guardian);
     report(&failures);
+    if let Some(failure) = guardian_failure {
+        return Err(RunError::Failed(io::Error::other(failure.to_string())));
+    }
     if failures.is_empty() {
         Ok(())
     } else {
