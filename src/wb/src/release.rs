@@ -332,6 +332,28 @@ pub fn release(
     Ok(report)
 }
 
+/// Releases the one run file `run_file`, with the code of [`release`].
+///
+/// The guardian of `wb` calls it when `wb` ends, for the run file of that
+/// `wb`. If the `wb` of the file still runs, it gets `SIGTERM`, and the
+/// function waits up to `wait`. If that `wb` is gone, the run is released
+/// as an orphan. A missing file gives an empty report, and no signal. No
+/// other run file of the directory is touched or reported. An unreadable
+/// `run_file` is in the report, and an unreadable other file is not.
+///
+/// # Errors
+///
+/// Returns the error of the file system when the directory of `run_file`
+/// cannot be listed.
+pub fn release_run_file(
+    run_file: &Path,
+    kernel: &mut impl Control,
+    wait: Duration,
+) -> io::Result<Release> {
+    let _ = (run_file, kernel, wait);
+    Ok(Release::default())
+}
+
 /// Waits until each run of `signaled` has no run file or no live `wb`, or
 /// until `wait` is over.
 fn wait_for_runs(
@@ -608,8 +630,8 @@ pub fn release_command(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        claim, live_run_of, release, release_command, release_orphans, Outcome, Refusal, Refused,
-        RELEASE_WAIT,
+        claim, live_run_of, release, release_command, release_orphans, release_run_file, Outcome,
+        Refusal, Refused, RELEASE_WAIT,
     };
     use crate::ledger::{Ledger, RunRecord};
     use crate::limit::Cores;
@@ -975,6 +997,84 @@ mod tests {
             report.to_string(),
             "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)"
         );
+    }
+
+    #[test]
+    fn one_run_file_releases_only_its_own_run() {
+        let directory = TempDir::new().expect("temp dir");
+        let mine = create_run(directory.path(), "node", 5001, &[key(4250, 10)]);
+        let other = create_run(directory.path(), "other", 5002, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+
+        let report = release_run_file(&mine, &mut kernel, RELEASE_WAIT).expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!mine.exists());
+        assert!(other.exists());
+        assert_eq!(report.runs().len(), 1);
+        assert_eq!(report.runs()[0].outcome, Outcome::Orphaned);
+        assert_eq!(report.runs()[0].wb_pid, 5001);
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn one_run_file_of_a_live_wb_gets_the_term_signal() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &path, &[4250]);
+
+        let report = release_run_file(&path, &mut kernel, RELEASE_WAIT).expect("release");
+
+        assert_eq!(kernel.log, vec![(WB_PID, Signal::Terminate)]);
+        assert!(!path.exists());
+        assert_eq!(report.runs()[0].outcome, Outcome::Stopped);
+    }
+
+    #[test]
+    fn a_missing_run_file_gives_an_empty_report_and_no_signal() {
+        let directory = TempDir::new().expect("temp dir");
+        let other = create_run(directory.path(), "other", 5002, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4260, 20)]);
+        kernel.rows.extend([(4260, true)]);
+
+        let report = release_run_file(
+            &directory.path().join("0-0.jsonl"),
+            &mut kernel,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert!(report.is_empty());
+        assert!(kernel.log.is_empty());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn an_unreadable_other_file_is_not_reported_and_an_unreadable_selected_file_is() {
+        let directory = TempDir::new().expect("temp dir");
+        let broken = directory.path().join("1-1.jsonl");
+        std::fs::write(&broken, "not a run line\n").expect("write the broken file");
+        let mine = create_run(directory.path(), NAME, WB_PID, &[]);
+
+        let report =
+            release_run_file(&mine, &mut FakeKernel::default(), RELEASE_WAIT).expect("release");
+        assert!(report.unreadable.is_empty());
+        assert_eq!(report.runs().len(), 1);
+        assert!(broken.exists());
+
+        let report =
+            release_run_file(&broken, &mut FakeKernel::default(), RELEASE_WAIT).expect("release");
+        assert!(broken.exists());
+        assert!(report.runs().is_empty());
+        assert_eq!(report.unreadable.len(), 1);
+        assert_eq!(report.unreadable[0].path, broken);
+        assert_eq!(report.exit_code(), 1);
     }
 
     #[test]
