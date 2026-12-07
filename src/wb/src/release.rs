@@ -534,10 +534,19 @@ mod tests {
         /// What each live `wb` does on `SIGTERM`: the reaction, the run file
         /// that it deletes, and the pids that it resumes.
         on_term: HashMap<u32, (OnTerm, PathBuf, Vec<u32>)>,
+        /// The number of calls of `snapshot` so far, failed calls included.
+        snapshot_calls: usize,
+        /// The 0-based indexes of the calls of `snapshot` that fail.
+        failing_snapshots: HashSet<usize>,
     }
 
     impl Kernel for FakeKernel {
         fn snapshot(&mut self) -> std::io::Result<Snapshot> {
+            let call = self.snapshot_calls;
+            self.snapshot_calls += 1;
+            if self.failing_snapshots.contains(&call) {
+                return Err(std::io::Error::other("no process list"));
+            }
             Ok(self
                 .rows
                 .iter()
@@ -918,6 +927,112 @@ mod tests {
             "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4260 (node)"
         );
         assert_eq!(report.exit_code(), 0);
+    }
+
+    /// Makes two orphaned runs, 5001 and 5002, each with one stopped process.
+    /// Gives the kernel and the two run file paths.
+    fn two_orphans(state: &Path) -> (FakeKernel, PathBuf, PathBuf) {
+        let first = create_run(state, NAME, 5001, &[key(4250, 10)]);
+        let second = create_run(state, NAME, 5002, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+        // Calls 0 and 1 are the lists of 5001. Call 2 is the first of 5002.
+        kernel.failing_snapshots.insert(2);
+        (kernel, first, second)
+    }
+
+    #[test]
+    fn a_failed_process_list_keeps_the_runs_released_so_far() {
+        let directory = TempDir::new().expect("temp dir");
+        let (mut kernel, first, second) = two_orphans(directory.path());
+
+        let report = release(directory.path(), &mut kernel, None, RELEASE_WAIT).expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert_eq!(report.runs().len(), 2);
+        assert_eq!(report.exit_code(), 1);
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\nnode: wb pid \
+                 5002 is gone: ORPHANED\n  cannot read the process list, thus wb keeps the run \
+                 file {}: no process list",
+                second.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_process_list_after_the_signals_still_names_the_resumed_process() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        kernel.failing_snapshots.insert(1);
+
+        let report = release(directory.path(), &mut kernel, None, RELEASE_WAIT).expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(path.exists());
+        assert_eq!(report.runs()[0].outcome, Outcome::Orphaned);
+        assert_eq!(report.runs()[0].resumed, vec![4250]);
+        assert_eq!(report.exit_code(), 1);
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "node: wb pid 4242 is gone: ORPHANED\n  resumed pid 4250 (node)\n  cannot read \
+                 the process list, thus wb keeps the run file {}: no process list",
+                path.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_process_list_of_a_live_run_is_not_released() {
+        let directory = TempDir::new().expect("temp dir");
+        let path = create_run(directory.path(), NAME, WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        live_wb(&mut kernel, OnTerm::Ignore, &path, &[]);
+        kernel.failing_snapshots.insert(0);
+
+        let report = release(directory.path(), &mut kernel, None, Duration::ZERO).expect("release");
+
+        assert_eq!(report.runs()[0].outcome, Outcome::NotReleased);
+        assert_eq!(report.exit_code(), 1);
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 4242 still runs after SIGTERM: NOT RELEASED\n  cannot read the process \
+             list: no process list"
+        );
+    }
+
+    #[test]
+    fn release_orphans_keeps_the_report_when_a_process_list_fails() {
+        let directory = TempDir::new().expect("temp dir");
+        let (mut kernel, first, second) = two_orphans(directory.path());
+
+        let report = release_orphans(directory.path(), &mut kernel).expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert_eq!(report.runs().len(), 2);
+        assert_eq!(report.exit_code(), 1);
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\nnode: wb pid \
+                 5002 is gone: ORPHANED\n  cannot read the process list, thus wb keeps the run \
+                 file {}: no process list",
+                second.display()
+            )
+        );
     }
 
     #[test]
