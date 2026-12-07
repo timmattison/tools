@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gitscratch::testing::executable::write_executable;
 use lg::place::LOCK_FILE_NAME;
 use support::{code, daemons_of, process_is_gone, stderr, wait_until, Fixture, WAIT_BOUND};
 
@@ -210,7 +211,8 @@ fn a_daemon_of_a_copy_of_lg_with_another_name_is_stopped_before_the_rm_step() {
         CopyDir(std::env::temp_dir().join(format!("lg-copy-{}-{nanos}", std::process::id())));
     fs::create_dir(&copy_dir.0).expect("make the directory of the copy");
     let copy = copy_dir.0.join("lg-dev");
-    fs::copy(env!("CARGO_BIN_EXE_lg"), &copy).expect("copy the lg binary");
+    let binary = fs::read(env!("CARGO_BIN_EXE_lg")).expect("read the lg binary");
+    write_executable(&copy, binary).expect("write the copy of the lg binary");
 
     let output = fixture
         .command_of(&copy, &["-c", "1", "--name", "before", "--timeout", "30"])

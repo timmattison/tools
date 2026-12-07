@@ -16,5 +16,10 @@ serde_json.workspace = true
 shellquote.workspace = true
 unicode-width.workspace = true
 
+[dev-dependencies]
+# Writes the copy of the lg binary that a test runs, through a child process,
+# so that no fork of the test binary holds a write descriptor of the copy.
+gitscratch = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true
