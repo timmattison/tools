@@ -12,6 +12,11 @@ use crate::ids::{Pid, StartTime, Uid};
 /// (field 22) in `/proc/<pid>/stat`.
 const START_TICKS_SKIP: usize = 18;
 
+/// The size of the buffer for the path of an executable, in bytes. It is
+/// `PROC_PIDPATHINFO_MAXSIZE` of `<libproc.h>`.
+#[cfg(target_os = "macos")]
+const PATH_BUFFER_BYTES: usize = 4096;
+
 /// The fields of `/proc/<pid>/stat` that lg reads.
 ///
 /// The parser is pure and compiles on each unix platform, so its tests run
@@ -199,8 +204,34 @@ mod platform {
         Ok(Some(Uid::new(info.pbsi_uid)))
     }
 
-    pub fn command_name(_pid: Pid) -> io::Result<Option<String>> {
-        Ok(None)
+    /// Reads the path of the executable of a process with `proc_pidpath`,
+    /// and gives its file name. This flavor of `proc_pidinfo` needs no
+    /// privilege for a process of another user.
+    pub fn command_name(pid: Pid) -> io::Result<Option<String>> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        let mut buffer = vec![0_u8; super::PATH_BUFFER_BYTES];
+        let size = u32::try_from(buffer.len())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: `buffer` has `size` bytes. The kernel writes at most `size`
+        // bytes into it and gives the count of bytes it wrote.
+        let written = unsafe { libc::proc_pidpath(pid.get(), buffer.as_mut_ptr().cast(), size) };
+        let Ok(length @ 1..) = usize::try_from(written) else {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        };
+        buffer.truncate(length);
+        let name = Path::new(OsStr::from_bytes(&buffer))
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(Some(name))
     }
 
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
@@ -244,8 +275,15 @@ mod platform {
         }
     }
 
-    pub fn command_name(_pid: Pid) -> io::Result<Option<String>> {
-        Ok(None)
+    pub fn command_name(pid: Pid) -> io::Result<Option<String>> {
+        match fs::read(format!("/proc/{pid}/comm")) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                Ok(Some(text.strip_suffix('\n').unwrap_or(&text).to_owned()))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
