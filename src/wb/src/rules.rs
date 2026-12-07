@@ -9,11 +9,12 @@
 //!
 //! 1. pid 0 and pid 1
 //! 2. `wb` itself
-//! 3. an ancestor of `wb`
-//! 4. a process of another user
-//! 5. a process that is stopped (clause A of the spec)
-//! 6. a process whose parent `wb` cannot read (clause B)
-//! 7. a process in a job of an interactive shell (clause C)
+//! 3. a child of `wb`, which is its guardian
+//! 4. an ancestor of `wb`
+//! 5. a process of another user
+//! 6. a process that is stopped (clause A of the spec)
+//! 7. a process whose parent `wb` cannot read (clause B)
+//! 8. a process in a job of an interactive shell (clause C)
 
 use std::collections::HashSet;
 use std::fmt;
@@ -50,6 +51,10 @@ pub enum Skip {
     System,
     /// The process is `wb` itself.
     Wb,
+    /// The process is a child of `wb`, thus it is the guardian of `wb`. A
+    /// stop of the guardian keeps it from resuming the group after a
+    /// `SIGKILL` of `wb`, and `wb wb -c 1` would find it.
+    Guardian,
     /// The process is an ancestor of `wb`. A stop of the shell that runs
     /// `wb` freezes the terminal that must stop `wb`.
     AncestorOfWb,
@@ -76,6 +81,7 @@ impl fmt::Display for Skip {
         match self {
             Self::System => formatter.write_str("wb never touches pid 0 or pid 1"),
             Self::Wb => formatter.write_str("this is wb itself"),
+            Self::Guardian => formatter.write_str("the guardian of wb"),
             Self::AncestorOfWb => formatter
                 .write_str("an ancestor of wb, and a stop of it can freeze the terminal of wb"),
             Self::AnotherUser => formatter.write_str("a process of another user"),
@@ -153,6 +159,10 @@ impl<'scan> Guard<'scan> {
         }
         if row.pid == self.me.pid {
             return Some(Skip::Wb);
+        }
+        // `wb` starts one child only, its guardian.
+        if row.ppid == self.me.pid {
+            return Some(Skip::Guardian);
         }
         if self.ancestors.contains(&row.pid) {
             return Some(Skip::AncestorOfWb);
@@ -265,6 +275,23 @@ mod tests {
     #[test]
     fn wb_itself_is_never_touched() {
         assert_eq!(skip_of(terminal(), WB), Some(Skip::Wb));
+    }
+
+    #[test]
+    fn a_child_of_wb_is_its_guardian_and_is_never_touched() {
+        let rows = terminal_with([row(310, WB, WB, "wb")]);
+        assert_eq!(skip_of(rows, 310), Some(Skip::Guardian));
+    }
+
+    #[test]
+    fn a_stopped_child_of_wb_is_its_guardian_also_when_wb_holds_it() {
+        let guardian = ProcessRow {
+            stopped: true,
+            ..row(310, WB, WB, "wb")
+        };
+        let snapshot: Snapshot = terminal_with([guardian.clone()]).into_iter().collect();
+        let guard = Guard::new(&snapshot, ME);
+        assert_eq!(guard.skip_held(&guardian), Some(Skip::Guardian));
     }
 
     #[test]
@@ -489,6 +516,7 @@ mod tests {
     fn each_reason_reads_as_a_sentence_part() {
         assert_eq!(Skip::System.to_string(), "wb never touches pid 0 or pid 1");
         assert_eq!(Skip::Wb.to_string(), "this is wb itself");
+        assert_eq!(Skip::Guardian.to_string(), "the guardian of wb");
         assert_eq!(
             Skip::AncestorOfWb.to_string(),
             "an ancestor of wb, and a stop of it can freeze the terminal of wb"

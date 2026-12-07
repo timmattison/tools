@@ -2,7 +2,8 @@
 
 - Holds the combined CPU use of all processes of one name to a limit, on macOS. `wb node -c 1`
   holds all `node` processes together to one core. It stops and continues them with `SIGSTOP` and
-  `SIGCONT`, and it resumes each one that it stopped when it exits.
+  `SIGCONT`, and it resumes each one that it stopped when it exits. A guardian process resumes them
+  also after a `SIGKILL` of `wb`.
 - `--dry-run` finds the processes, measures their CPU use each second, and names each process
   that `wb` never touches, with the reason. It sends no signal.
 - `--status` shows each limit that `wb` holds now, and each process that a run of `wb` left
@@ -15,27 +16,60 @@ Each change that `wb` makes must be one that `wb` can undo completely, and a use
 able to find what `wb` limits. Thus `wb` never touches some processes, and the dry run shows each
 one of them.
 
-> **CAUTION: A `SIGKILL` OF `wb` LEAVES THE PROCESSES THAT IT STOPPED STOPPED.** A `SIGKILL`
-> (`kill -9`), a crash, or an abort of `wb` runs none of its exit code. To resume each process that
-> `wb` left stopped, run:
->
-> ```bash
-> wb --release node
-> ```
->
-> Give the name that `wb` limited. `wb --release node` also stops a limit of `node` that still
-> runs. With no name, `wb --release` does this for each name. The next limit run of `wb` also
-> resumes these processes at its start. `wb --status` shows each such run as `ORPHANED`, with its
-> stopped processes. Issue #882 still adds a guardian process that resumes the processes by itself.
->
-> If `wb` is not available, find each stopped process with `ps`:
->
-> ```bash
-> ps -A -o pid,stat,comm | awk '$2 ~ /^T/'
-> ```
->
-> A process that a person stopped with Ctrl-Z is in that list too. Resume only the processes of
-> the name that `wb` limited.
+## Undo
+
+`wb` undoes each stop in three layers. Each layer covers an end of `wb` that the layer before it
+cannot see. A layer deletes the run file only when each resume succeeded. Else the run file stays.
+
+1. **The exit of `wb`.** On Ctrl-C, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` resumes each
+   process that it stopped, and exits. See [How wb limits](#how-wb-limits).
+2. **The guardian.** A `SIGKILL` (`kill -9`), a crash, or an abort of `wb` runs none of its exit
+   code. Thus, before its first stop, `wb` starts a copy of itself as its guardian. The guardian
+   waits on a pipe that only `wb` holds. When `wb` ends in any way, the kernel closes the pipe. The
+   guardian then resumes each process that `wb` stopped, and exits. It
+   prints what it did on the standard error of `wb`:
+
+   ```
+   wb: guardian: node: wb pid 4242 is gone: ORPHANED
+   wb: guardian:   resumed pid 4250 (node)
+   ```
+
+   After a clean exit of `wb`, the run file is gone, and the guardian exits with no output.
+3. **`wb --status` and `wb --release`.** `SIGKILL` and each signal that the guardian does not
+   ignore end the guardian. If `wb` and its guardian both end before one of them resumes the
+   processes, the processes stay stopped, and the run file stays. Two orders of events do this.
+   The guardian ends first, and a `SIGKILL`, a crash, or an abort ends `wb` before `wb` starts a
+   new guardian. Or `wb` ends first, and a `SIGKILL` ends the guardian before its release is
+   complete. A kill by name, for example `killall -9 wb`, can end both, because the guardian has
+   the name of `wb`. `wb --status` shows the run as `ORPHANED`, with its stopped processes.
+   `wb --release node` resumes them, and the next limit run also resumes them at its start. See
+   [Status](#status) and [Release](#release).
+
+   If `wb` is not available, find each stopped process with `ps`:
+
+   ```bash
+   ps -A -o pid,stat,comm | awk '$2 ~ /^T/'
+   ```
+
+   A process that a person stopped with Ctrl-Z is in that list too. Resume only the processes of
+   the name that `wb` limited.
+
+The guardian is in a process group of its own, thus Ctrl-C and Ctrl-Z of the terminal reach `wb`
+and not the guardian. The guardian also ignores `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`,
+`SIGTSTP`, and `SIGTTOU`. `wb` never limits its guardian, also when the two have the name that
+`wb` limits.
+
+`wb` checks its guardian each second. If the guardian is gone, `wb` starts a new one and prints:
+
+```
+wb: the guardian pid 4243 is gone, thus wb started a new guardian, pid 4250.
+```
+
+If `wb` cannot start its guardian, it fails closed. For example, the user has too many processes,
+or the executable file of `wb` is gone after an upgrade during the run. At its start, `wb` exits
+`1` before it stops a process. During a run, it resumes each process that it stopped, and exits
+`1`. If a resume failed, `wb` prints the `wb --release <NAME>` command that resumes the stopped
+processes.
 
 ## Basic Usage
 
@@ -80,7 +114,8 @@ continues.
 
 ## Output
 
-The limit prints nothing while it runs. It prints a warning or an error on the standard error.
+The limit prints nothing while it runs, except a line when it starts a new guardian (see
+[Undo](#undo)). It prints a warning or an error on the standard error.
 At its start, it also prints there what it released (see
 [The start of a limit run](#the-start-of-a-limit-run)). Issue #884 makes it show the limit while
 it runs.
@@ -115,9 +150,9 @@ sends no signal, thus it writes no run file.
 - **When.** `wb` creates the file before its first signal. Before it stops a process for the first
   time, it appends the pid, the start time, and the name of that process. When it skips a process
   for the first time, it appends the pid and the reason. A clean exit deletes the file after `wb`
-  resumed each process. If `wb` cannot resume a process, the file stays, and `wb --status` shows
-  that process. When the `wb` of a run is gone, `wb --release` or the next limit run releases the
-  run and deletes its file.
+  resumed each process. When the `wb` of a run is gone, its guardian releases the run. When the
+  guardian is gone too, `wb --release` or the next limit run does this. If a process stays
+  stopped, the file stays, and `wb --status` shows that process.
 - **Format.** One JSON object on each line, and `wb` only appends. When many recorded processes
   are gone, `wb` rewrites the file through a temporary file and a rename.
 
@@ -232,6 +267,7 @@ parent and its process group. When more than one rule applies, the report gives 
 | --- | --- | --- |
 | pid 0 and pid 1 | `wb never touches pid 0 or pid 1` | They are the kernel and `launchd`. |
 | `wb` itself | `this is wb itself` | — |
+| The guardian of `wb` | `the guardian of wb` | `wb` starts one child, its guardian. A stopped guardian cannot resume the group after a `SIGKILL` of `wb`. |
 | Each ancestor of `wb` | `an ancestor of wb, and a stop of it can freeze the terminal of wb` | A stop of the shell that runs `wb` freezes the terminal that must stop `wb`. |
 | A process of another user | `a process of another user` | The effective, the real, or the saved user ID is not the user of `wb`. |
 | A stopped process | `stopped when wb found it, and wb did not stop it` | A person (Ctrl-Z) or another program stopped it. A `SIGCONT` from `wb` undoes that stop. |
@@ -269,7 +305,8 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **A rule changes.** If a rule skips a process that `wb` holds stopped, for example because the
   process is now a job of an interactive shell, `wb` resumes it at once.
 - **The exit.** On `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` sends `SIGCONT` to
-  each process that it stopped, then exits. On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
+  each process that it stopped, then exits. After a `SIGKILL`, a crash, or an abort, the guardian
+  sends these signals (see [Undo](#undo)). On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
   stops itself with `SIGSTOP`. When `wb` continues after a stop, the limit continues with a full
   budget: the CPU time that the group used while `wb` was stopped is not a debt. `wb` sees the end
   of a stop in one of two ways: a `SIGCONT`, or a gap of more than 1 s between two scans. A
@@ -303,7 +340,8 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
   the dry run stopped reading.
 - `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed. Or
   the kernel refused to resume a process that `wb` stopped: `wb` names each such pid. Or `wb`
-  cannot create, write, or delete its run file. Or the user has no home directory, thus the limit,
+  cannot create, write, or delete its run file. Or `wb` cannot start or check its guardian. Or the
+  user has no home directory, thus the limit,
   `--status`, and `--release` cannot find the state directory. Or `--status` found an orphaned run
   with a stopped process, or a run file that it cannot read. Or `--release` left a recorded
   process stopped, found a run file that it cannot read, or cannot delete a run file.
@@ -315,9 +353,11 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **macOS only.** The process list, the CPU time, and the job rule come from calls of the macOS
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
-- **A `SIGKILL` of `wb`.** See the caution at the top. The processes stay stopped until
-  `wb --release` or the next limit run resumes them. Issue #882 adds a guardian process that
-  resumes the processes at once after a `SIGKILL` of `wb`.
+- **A `SIGKILL` of `wb` and of its guardian.** If `wb` and its guardian both end before one of
+  them resumes the processes, the processes stay stopped until `wb --release` or the next limit
+  run resumes them. Item 3 of [Undo](#undo) names the two orders of events that do this.
+- **A stop of the guardian.** A guardian that `kill -STOP` or a debugger stopped does nothing
+  until it continues. If `wb` ends in that time, the guardian resumes the group when it continues.
 - **A stop after `wb` is gone.** The release of an orphaned run sends `SIGCONT` to each recorded
   process that is stopped. If a person stopped such a process after its `wb` was gone, for example
   with Ctrl-Z, the release continues it too.
