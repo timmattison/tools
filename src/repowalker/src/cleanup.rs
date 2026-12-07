@@ -13,6 +13,8 @@ use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::find_git_repo_at;
+
 /// The help text of `--no-root`.
 pub const NO_ROOT_HELP: &str = "Don't go to the git repository root before running";
 
@@ -119,7 +121,14 @@ impl CleanupArgs {
     /// This is the seam the tests use. A test cannot change the process
     /// directory without a race with each other test in the binary.
     fn start_dir_at(&self, dir: &Path) -> StartDir {
-        StartDir::CurrentDir(dir.to_path_buf())
+        if self.no_root {
+            return StartDir::CurrentDir(dir.to_path_buf());
+        }
+
+        match find_git_repo_at(dir) {
+            Some(root) => StartDir::RepositoryRoot(root),
+            None => StartDir::CurrentDir(dir.to_path_buf()),
+        }
     }
 }
 

@@ -21,20 +21,27 @@ pub mod cleanup;
 /// stop. They fall back to the directory they run in and scan there, so their
 /// safety comes from that scan root and not from the `None` itself.
 pub fn find_git_repo() -> Option<PathBuf> {
-    let mut current_dir = env::current_dir().ok()?;
+    find_git_repo_at(&env::current_dir().ok()?)
+}
+
+/// Walks the file system upward from `dir` for a `.git` entry, as
+/// [`find_git_repo`] does from the current directory.
+///
+/// This is the seam that the tests of the `cli` feature use. A test cannot
+/// change the process directory without a race with each other test in the
+/// binary.
+fn find_git_repo_at(dir: &Path) -> Option<PathBuf> {
+    let mut current_dir = dir.to_path_buf();
 
     loop {
-        let git_dir = current_dir.join(".git");
-        if git_dir.exists() {
+        if holds_git_entry(&current_dir) {
             return Some(current_dir);
         }
 
         if !current_dir.pop() {
-            break;
+            return None;
         }
     }
-
-    None
 }
 
 pub fn is_git_worktree(dir: &Path) -> bool {
