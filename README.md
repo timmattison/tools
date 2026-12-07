@@ -16,6 +16,8 @@ A shared Rust library for walking repository directories with intelligent filter
 - Skipping `node_modules` directories
 - Configurable filtering options
 
+Its feature `cli` gives the cleanup tools `rr`, `nodenuke` and `cdknuke` one option set. `CleanupArgs` holds `--no-root`, `--dry-run` and `--worktrees`, and finds the directory where the walk starts. `Removals` is the list of the paths that one run of `nodenuke` or `cdknuke` removes, thus a dry run names exactly the paths that a real run removes. The feature keeps `clap` out of the other users of `repowalker`.
+
 See [src/repowalker/README.md](src/repowalker/README.md) for detailed documentation.
 
 ### filewalker
