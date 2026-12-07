@@ -197,6 +197,18 @@ fn a_dry_run_names_each_top_level_cdk_out_once_and_removes_nothing() {
 }
 
 #[test]
+fn a_dry_run_that_finds_no_cdk_out_prints_both_dry_run_lines() {
+    let fixture = Fixture::with_files(&["infra/cdk.json"]);
+
+    let stdout = fixture.run(&["--dry-run"]);
+
+    assert!(listed(&stdout).is_empty(), "the dry run names no path: {stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines.contains(&DRY_RUN_START), "the start line: {stdout}");
+    assert!(lines.contains(&DRY_RUN_END), "the closing line: {stdout}");
+}
+
+#[test]
 fn a_real_run_removes_exactly_the_paths_that_the_dry_run_named() {
     let fixture = Fixture::with_files(&PROJECT_FILES);
     let named: BTreeSet<PathBuf> = listed(&fixture.run(&["--dry-run"])).into_iter().collect();
