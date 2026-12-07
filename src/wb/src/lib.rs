@@ -14,9 +14,12 @@
 //! a user must always be able to find what `wb` limits. The limit stops and
 //! continues the processes with `SIGSTOP` and `SIGCONT`
 //! ([`limiter`], [`budget`]), and resumes each one that it stopped when it
-//! exits (`limit_run`). Each run keeps a run file ([`ledger`]) that names each
-//! process that `wb` stopped, and `wb --status` ([`status`]) reads it, also
-//! after a `SIGKILL` of `wb`. `wb --release` ([`release`]) undoes each limit:
+//! exits (`limit_run`). Before its first stop, the limit starts a guardian
+//! (`guardian`): a copy of `wb` that resumes those processes after a
+//! `SIGKILL`, a crash, or an abort of `wb`. Each run keeps a run file
+//! ([`ledger`]) that names each process that `wb` stopped, and `wb --status`
+//! ([`status`]) reads it, also after a `SIGKILL` of `wb` and of its guardian.
+//! `wb --release` ([`release`]) undoes each limit:
 //! it stops each `wb` that runs, and it resumes each process that a `wb` that
 //! is gone left stopped. Each limit run first releases each such orphaned
 //! run, and it refuses to start when another `wb` limits its name. The dry
@@ -27,6 +30,8 @@ pub mod budget;
 pub mod cli;
 #[cfg(target_os = "macos")]
 pub mod dry_run;
+#[cfg(target_os = "macos")]
+pub mod guardian;
 pub mod ledger;
 pub mod limit;
 #[cfg(target_os = "macos")]

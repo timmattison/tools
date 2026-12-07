@@ -25,14 +25,29 @@
 //! before it sends a signal, and deletes it after it resumed each process. A
 //! run that cannot resume a process keeps its file.
 //!
-//! A `SIGKILL` of `wb` runs none of this code, and each process that `wb`
-//! stopped stays stopped.
+//! A `SIGKILL` of `wb` runs none of this code. `wb` thus starts its guardian
+//! after it claims the name and before it stops a process. The guardian is a
+//! copy of `wb` in its own process group, and it reads the end of a pipe that
+//! the kernel closes when `wb` ends. It then resumes each process that `wb`
+//! stopped. It deletes the run file only when each resume succeeded. `wb`
+//! never limits its guardian.
+//!
+//! When `wb` cannot start its guardian, it fails closed: it deletes its run
+//! file, prints [`guardian_start_failure`](startup::guardian_start_failure),
+//! and exits 1 before it stops any process.
+//!
+//! `wb` checks its guardian each second. When the guardian is gone, `wb`
+//! starts a new one and prints a line that says so. During a run, `wb` fails
+//! closed when it cannot start the new guardian, and when it cannot check the
+//! guardian: it resumes the group, prints the reason, and exits 1. It deletes
+//! its run file only when each resume succeeded. Else the file stays, and the
+//! reason names `wb --release <NAME>`.
 //!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.
 
 use std::ffi::c_int;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +57,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
+use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, RunRecord};
 use crate::limit::Cores;
 use crate::limiter::{Limiter, ResumeFailure};
@@ -203,11 +219,30 @@ fn limit_until_end(
             ))),
         });
     }
+    // The guardian binding comes before the limiter. Locals drop in reverse
+    // order, thus on each exit the limiter drops first and resumes the group,
+    // and the guardian drops after it and closes the pipe.
+    let guardian = match Guardian::start(&run_file) {
+        Ok(guardian) => guardian,
+        Err(error) => {
+            if let Err(delete_error) = ledger.finish() {
+                eprintln!(
+                    "wb: cannot delete the run file {}: {delete_error}",
+                    run_file.display()
+                );
+            }
+            return Err(RunError::Failed(io::Error::other(
+                startup::guardian_start_failure(&error),
+            )));
+        }
+    };
+    let mut guardian = Watch::new(guardian, Instant::now());
     let name_text = name.to_string();
     let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
+    let mut guardian_failure: Option<GuardianFailure> = None;
     loop {
         if flags.stop.load(Ordering::SeqCst) {
             break;
@@ -228,6 +263,17 @@ fn limit_until_end(
             // caught, and the group ran with no limit: that use is not a debt.
             limiter.restart();
         }
+        match guardian.check(Instant::now(), || Guardian::start(&run_file)) {
+            Ok(Some(restart)) => {
+                // The terminal can be gone, and `eprintln!` panics on a failed write.
+                let _ = writeln!(io::stderr().lock(), "wb: {restart}");
+            }
+            Ok(None) => {}
+            Err(failure) => {
+                guardian_failure = Some(failure);
+                break;
+            }
+        }
         let now = Instant::now();
         limiter.tick(now.saturating_duration_since(last_tick))?;
         last_tick = now;
@@ -245,13 +291,31 @@ fn limit_until_end(
             run_file.display()
         ))
     })?;
+    // Only now does the pipe close. A guardian that still runs then releases
+    // a run file that stays. After a failed restart, no guardian runs.
+    drop(guardian);
     report(&failures);
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(RunError::Failed(io::Error::other(
-            startup::unresumed_message(&name_text, failures.len()),
-        )))
+    end_of_run(&name_text, guardian_failure.as_ref(), failures.len())
+        .map_err(|text| RunError::Failed(io::Error::other(text)))
+}
+
+/// Gives the end of a run of `name`. `guardian_failure` is the failure of
+/// the guardian that ended the loop, if one did. `unresumed` is the count of
+/// the processes that `wb` stopped and could not resume.
+///
+/// # Errors
+///
+/// Gives the text that `wb` prints when the guardian failed or a process
+/// stays stopped.
+fn end_of_run(
+    name: &str,
+    guardian_failure: Option<&GuardianFailure>,
+    unresumed: usize,
+) -> Result<(), String> {
+    match guardian_failure {
+        Some(failure) => Err(failure.end_text(name, unresumed)),
+        None if unresumed == 0 => Ok(()),
+        None => Err(startup::unresumed_message(name, unresumed)),
     }
 }
 
@@ -269,5 +333,70 @@ fn run_started_micros() -> u64 {
 fn report(failures: &[ResumeFailure]) {
     for failure in failures {
         eprintln!("wb: {failure}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::end_of_run;
+    use crate::guardian::GuardianFailure;
+    use crate::startup;
+
+    #[test]
+    fn a_guardian_failure_that_left_processes_stopped_names_the_release_command() {
+        let failure = GuardianFailure::Restart {
+            gone: 10,
+            error: io::Error::other("no process"),
+        };
+        assert_eq!(
+            end_of_run("node", Some(&failure), 2),
+            Err(
+                "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. 2 \
+                 processes that wb stopped can still be stopped. `wb --release node` resumes \
+                 them. `wb --status` shows them. Start wb again when a new process can start."
+                    .to_owned()
+            )
+        );
+        let failure = GuardianFailure::Check {
+            pid: 10,
+            error: io::Error::other("no answer"),
+        };
+        assert_eq!(
+            end_of_run("node", Some(&failure), 1),
+            Err(
+                "wb cannot check its guardian pid 10: no answer. 1 process that wb stopped can \
+                 still be stopped. `wb --release node` resumes it. `wb --status` shows it. Start \
+                 wb again."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_guardian_failure_that_left_no_process_stopped_says_that_wb_resumed_each_one() {
+        let failure = GuardianFailure::Restart {
+            gone: 10,
+            error: io::Error::other("no process"),
+        };
+        assert_eq!(
+            end_of_run("node", Some(&failure), 0),
+            Err(
+                "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
+                 resumed each process that it stopped, because without the guardian a SIGKILL of \
+                 wb leaves them stopped. Start wb again when a new process can start."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
+        assert_eq!(end_of_run("node", None, 0), Ok(()));
+        assert_eq!(
+            end_of_run("node", None, 1),
+            Err(startup::unresumed_message("node", 1))
+        );
     }
 }
