@@ -50,6 +50,10 @@ pub struct Cli {
     )]
     pub status: bool,
 
+    /// Stub: the real flag comes with the green commit.
+    #[arg(skip)]
+    pub release: bool,
+
     /// The directory of the run files, for the tests.
     #[arg(long, hide = true, value_name = "DIR")]
     state_dir: Option<std::path::PathBuf>,
@@ -296,5 +300,64 @@ mod tests {
         assert!(!help.contains("state-dir"), "{help}");
         assert!(help.contains("wb <NAME>"), "{help}");
         assert!(help.contains("wb --status"), "{help}");
+    }
+
+    #[test]
+    fn release_alone_is_a_valid_command_line() {
+        let cli = parse(&["--release"]).expect("--release");
+        assert!(cli.release);
+        assert!(cli.name.is_none());
+        assert_eq!(cli.limit(), None);
+        assert!(!cli.status);
+    }
+
+    #[test]
+    fn release_takes_an_optional_name() {
+        let cli = parse(&["--release", "node"]).expect("--release with a name");
+        assert!(cli.release);
+        assert_eq!(
+            cli.name.as_ref().map(ProcessName::as_bytes),
+            Some(&b"node"[..])
+        );
+        let cli = parse(&["--release", "--", "-x"]).expect("--release with a dash name");
+        assert_eq!(
+            cli.name.as_ref().map(ProcessName::as_bytes),
+            Some(&b"-x"[..])
+        );
+    }
+
+    #[test]
+    fn release_takes_the_hidden_state_directory() {
+        let cli = parse(&["--release", "--state-dir", "/x"]).expect("--release with a directory");
+        assert!(cli.release);
+        assert_eq!(cli.state_dir(), Some(std::path::PathBuf::from("/x")));
+    }
+
+    #[test]
+    fn release_refuses_a_limit_and_each_other_mode() {
+        for args in [
+            &["--release", "-c", "1"][..],
+            &["--release", "-p", "50"],
+            &["--release", "--dry-run"],
+            &["--release", "--exit-after", "5"],
+            &["--release", "--status"],
+            &["--status", "--release"],
+            &["node", "-c", "1", "--release"],
+        ] {
+            assert_eq!(error_kind(args), ErrorKind::ArgumentConflict, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn release_refuses_an_empty_name() {
+        assert_eq!(error_kind(&["--release", ""]), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn the_help_shows_release_and_its_usage_line() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("--release"), "{help}");
+        assert!(help.contains("wb --release [NAME]"), "{help}");
     }
 }
