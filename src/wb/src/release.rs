@@ -18,14 +18,15 @@
 //!   resumed pid 4252 (node)
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::ledger::{self, RunFile, Unreadable};
+use crate::ledger::{self, RunFile, RunRecord, Unreadable};
 use crate::limiter::{Control, Signal};
 use crate::meter::ProcessKey;
 use crate::scan::Kernel;
@@ -184,7 +185,15 @@ impl RunRelease {
                     lines.push(NONE_STOPPED.to_string());
                 }
             }
-            Outcome::Stopped | Outcome::NotReleased => {}
+            Outcome::Stopped => lines.push(format!(
+                "{name}: wb pid {pid} stopped, and it resumed its processes"
+            )),
+            Outcome::NotReleased => {
+                lines.push(format!(
+                    "{name}: wb pid {pid} still runs after SIGTERM: NOT RELEASED"
+                ));
+                self.push_still_stopped(lines);
+            }
         }
     }
 
@@ -206,35 +215,119 @@ pub fn release(
     state_dir: &Path,
     kernel: &mut impl Control,
     name: Option<&str>,
-    _wait: Duration,
+    wait: Duration,
 ) -> io::Result<Release> {
     let mut report = Release {
         name: name.map(str::to_string),
         ..Release::default()
     };
-    let mut wanted: BTreeSet<PathBuf> = BTreeSet::new();
+    // Each run that the release acts on, by the path of its run file.
+    let mut wanted: BTreeMap<PathBuf, RunRecord> = BTreeMap::new();
+    // Each run whose `wb` got the `SIGTERM`.
+    let mut signaled: BTreeMap<PathBuf, ProcessKey> = BTreeMap::new();
     for result in ledger::read_runs(state_dir)? {
         match result {
             Err(unreadable) => report.unreadable.push(unreadable),
             Ok(file) if name.is_none_or(|name| file.run.name == name) => {
-                wanted.insert(file.path);
+                let wb = file.run.wb;
+                if ledger::still_exists(kernel, wb.pid, Some(wb.started)) {
+                    // The result does not matter. The wait and the second
+                    // read show what the `wb` did.
+                    let _ = kernel.signal(wb.pid, Signal::Terminate);
+                    signaled.insert(file.path.clone(), wb);
+                }
+                wanted.insert(file.path, file.run);
             }
             Ok(_) => {}
         }
     }
+    wait_for_runs(kernel, &signaled, wait);
+    let mut seen = BTreeSet::new();
     for result in ledger::read_runs(state_dir)? {
         match result {
-            Err(unreadable) if wanted.contains(&unreadable.path) => {
+            Err(unreadable) if wanted.contains_key(&unreadable.path) => {
+                seen.insert(unreadable.path.clone());
                 report.unreadable.push(unreadable);
             }
-            Ok(file) if wanted.contains(&file.path) => {
-                report.runs.push(release_orphan(kernel, &file)?);
+            Ok(file) if wanted.contains_key(&file.path) => {
+                seen.insert(file.path.clone());
+                report.runs.push(release_file(kernel, &file)?);
             }
             _ => {}
         }
     }
+    for (path, run) in wanted {
+        if !seen.contains(&path) && signaled.contains_key(&path) {
+            report.runs.push(RunRelease {
+                name: run.name,
+                wb_pid: run.wb.pid,
+                path,
+                outcome: Outcome::Stopped,
+                resumed: Vec::new(),
+                still_stopped: Vec::new(),
+                delete_error: None,
+                run_started_micros: run.run_started_micros,
+            });
+        }
+    }
     report.sort();
     Ok(report)
+}
+
+/// Waits until each run of `signaled` has no run file or no live `wb`, or
+/// until `wait` is over.
+fn wait_for_runs(
+    kernel: &mut impl Kernel,
+    signaled: &BTreeMap<PathBuf, ProcessKey>,
+    wait: Duration,
+) {
+    let mut open: Vec<(&PathBuf, &ProcessKey)> = signaled.iter().collect();
+    let deadline = Instant::now().checked_add(wait);
+    loop {
+        open.retain(|(path, wb)| {
+            path.exists() && ledger::still_exists(kernel, wb.pid, Some(wb.started))
+        });
+        if open.is_empty() {
+            return;
+        }
+        let left = match deadline {
+            Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+            None => WAIT_POLL,
+        };
+        if left.is_zero() {
+            return;
+        }
+        thread::sleep(left.min(WAIT_POLL));
+    }
+}
+
+/// Releases one run file that the second read found: a run whose `wb` still
+/// runs is not released, and a run whose `wb` is gone is an orphan.
+fn release_file(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRelease> {
+    let wb = file.run.wb;
+    if !ledger::still_exists(kernel, wb.pid, Some(wb.started)) {
+        return release_orphan(kernel, file);
+    }
+    let snapshot = kernel.snapshot()?;
+    let keys: BTreeSet<ProcessKey> = file.stops.iter().map(|stop| stop.key).collect();
+    let mut still_stopped = BTreeSet::new();
+    for key in &keys {
+        if ledger::still_exists(kernel, key.pid, Some(key.started))
+            && snapshot.get(key.pid).is_some_and(|row| row.stopped)
+        {
+            still_stopped.insert(key.pid);
+        }
+    }
+    Ok(RunRelease {
+        name: file.run.name.clone(),
+        wb_pid: wb.pid,
+        path: file.path.clone(),
+        outcome: Outcome::NotReleased,
+        resumed: Vec::new(),
+        still_stopped: still_stopped.into_iter().collect(),
+        delete_error: None,
+        run_started_micros: file.run.run_started_micros,
+    })
 }
 
 impl Release {
