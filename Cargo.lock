@@ -6851,9 +6851,11 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "gitscratch",
  "libc",
  "serde",
  "serde_json",
+ "shellquote",
  "unicode-width",
 ]
 

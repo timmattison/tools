@@ -13,8 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::place::{self, LgDir, PlaceError};
-use crate::process;
 use crate::protocol::{self, Message, Reply};
+use crate::{process, refusal};
 
 /// The time that the client tries to reach a daemon before it gives up.
 pub const START_BOUND: Duration = Duration::from_secs(30);
@@ -50,6 +50,9 @@ pub enum Delivery {
 pub enum ClientError {
     /// The directory of lg is not valid.
     Place(PlaceError),
+    /// lg refuses the thing at the lock path. The text of the error gives the
+    /// steps that fix the state.
+    Refused(io::Error),
     /// A read or a write failed, and a new try does not help.
     Io(io::Error),
     /// The client could not start the daemon.
@@ -70,6 +73,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Place(error) => write!(f, "{error}"),
+            Self::Refused(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "the call to the daemon failed: {error}"),
             Self::Start(error) => write!(f, "lg cannot start the daemon: {error}"),
             Self::DaemonFailed { status, cause } if cause.is_empty() => {
@@ -100,8 +104,9 @@ impl From<PlaceError> for ClientError {
 ///
 /// # Errors
 ///
-/// Returns [`ClientError::Io`] when the lock or the exchange fails in a way
-/// that a new try does not fix. Returns [`ClientError::Start`] when the
+/// Returns [`ClientError::Refused`] when lg refuses the thing at the lock
+/// path. Returns [`ClientError::Io`] when the lock or the exchange fails in a
+/// way that a new try does not fix. Returns [`ClientError::Start`] when the
 /// daemon cannot start, [`ClientError::DaemonFailed`] when the daemon that it
 /// started ends with a failure, and [`ClientError::TimedOut`] when no daemon
 /// answers in time.
@@ -110,7 +115,13 @@ pub fn send(dir: &LgDir, message: &Message, may_start: bool) -> Result<Delivery,
     let mut started: Option<Child> = None;
     let mut starts: u32 = 0;
     loop {
-        match find_daemon(dir).map_err(ClientError::Io)? {
+        match find_daemon(dir).map_err(|error| {
+            if refusal::is_refusal(&error) {
+                ClientError::Refused(error)
+            } else {
+                ClientError::Io(error)
+            }
+        })? {
             Some(socket_owner) => match exchange(&dir.socket_path(socket_owner), message) {
                 Ok(reply) => return Ok(Delivery::Reply(reply)),
                 Err(error) if is_try_again(&error) => {}

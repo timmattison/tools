@@ -7,7 +7,7 @@ use clap::Parser;
 
 use crate::cli::{Action, Cli, SetArgs, StopTarget};
 use crate::client::{self, Delivery};
-use crate::ids::{Cores, Pid, Timeout, Uid};
+use crate::ids::{Cores, Pid, Timeout};
 use crate::place::LgDir;
 use crate::protocol::{ListReply, Message, Reply};
 use crate::registry::SetError;
@@ -183,7 +183,7 @@ fn list(json: bool) -> u8 {
             Some(Reply::List(list)) => Some(list),
             Some(_) => return None,
         };
-        let mut name_of = |uid: Uid| user::user_name(uid).unwrap_or_else(|| uid.to_string());
+        let mut name_of = user::name_or_number;
         Some(if json {
             render::list_json(list.as_ref(), &chrono::Local, &mut name_of)
         } else {

@@ -21,7 +21,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -29,6 +29,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ids::{Pid, Uid};
+use crate::process;
+use crate::refusal::{Kind, LockHolder, Refusal, Unfit};
 
 /// The variable that names the directory of lg.
 pub const DIR_ENV: &str = "LG_DIR";
@@ -310,15 +312,17 @@ impl std::error::Error for ClaimError {}
 /// user can put a FIFO at the lock path, and a plain open of a FIFO waits for
 /// a writer with no bound. Thus a FIFO gives an error at once, as each other
 /// file that is not a regular file does. A file with more than one link gives
-/// an error too. [`claim`] refuses each such file, thus no daemon holds its
-/// lock.
+/// an error too. [`claim`] refuses each such file, thus no daemon of lg takes
+/// its lock.
 ///
 /// # Errors
 ///
 /// Returns the error of the file system or of the kernel when the lock file
-/// cannot be opened or its lock cannot be read. Returns an error of the kind
-/// [`io::ErrorKind::InvalidData`] when the lock path is not a regular file or
-/// has more than one link.
+/// cannot be opened or its lock cannot be read. Returns a refusal when the
+/// lock path holds a thing that is not a regular file, a symbolic link
+/// included, or a file with more than one link. A refusal has the kind
+/// [`io::ErrorKind::InvalidData`], [`crate::refusal::is_refusal`] finds it, and its
+/// text gives the steps that fix the state.
 pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
     let file = match OpenOptions::new()
         .read(true)
@@ -327,9 +331,9 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(error) => return Err(refuse_failed_open(lock, error)),
     };
-    refuse_unfit_lock(lock, &file.metadata()?)?;
+    refuse_unfit_lock(lock, &file, &file.metadata()?)?;
     holder_of(&file)
 }
 
@@ -337,24 +341,112 @@ pub fn holder(lock: &Path) -> io::Result<Option<Pid>> {
 /// link. A FIFO is not a lock file of lg, and a second name can be the real
 /// name of a file with a different use, so its lock is not for lg. [`claim`]
 /// and [`holder`] both call this function, thus the two agree on which file
-/// is the lock file.
-fn refuse_unfit_lock(lock: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    if !metadata.file_type().is_file() {
-        return Err(refusal(lock, "it is not a regular file"));
-    }
-    match metadata.nlink() {
-        1 => Ok(()),
-        links => Err(refusal(lock, &format!("it has {links} links, not 1"))),
+/// is the lock file, and give the same text.
+///
+/// For a file with more than one link, the function reads the holder of the
+/// lock of `file` first, so the text can tell a person to stop a daemon of lg
+/// before the removal of the file.
+fn refuse_unfit_lock(lock: &Path, file: &File, metadata: &fs::Metadata) -> io::Result<()> {
+    let unfit = match kind_of(lock, metadata.file_type()) {
+        Some(kind) => Unfit::Kind(kind),
+        None if metadata.nlink() == 1 => return Ok(()),
+        None => Unfit::Links {
+            count: metadata.nlink(),
+            holder: lock_holder(file)?,
+        },
+    };
+    Err(refusal(lock, unfit, metadata.uid())?)
+}
+
+/// Gives the error for an open of the lock path that failed with `error`.
+/// When a thing that is not a regular file is at the path, the error is its
+/// refusal, with the steps that fix the state. Each other cause gives `error`.
+///
+/// The open fails for a symbolic link, because of `O_NOFOLLOW`. It fails for a
+/// socket, and the open of [`claim`] fails for a directory.
+fn refuse_failed_open(lock: &Path, error: io::Error) -> io::Error {
+    let Ok(metadata) = fs::symlink_metadata(lock) else {
+        return error;
+    };
+    match kind_of(lock, metadata.file_type()) {
+        Some(kind) => refusal(lock, Unfit::Kind(kind), metadata.uid()).unwrap_or(error),
+        None => error,
     }
 }
 
-/// Makes the [`io::ErrorKind::InvalidData`] error that refuses the file at
-/// `lock` for the cause in `cause`.
-fn refusal(lock: &Path, cause: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("lg refuses {}: {cause}", lock.display()),
-    )
+/// Gives the kind of the thing at `lock`, or `None` for a regular file.
+fn kind_of(lock: &Path, file_type: fs::FileType) -> Option<Kind> {
+    let kind = if file_type.is_file() {
+        return None;
+    } else if file_type.is_dir() {
+        Kind::Directory {
+            empty: directory_is_empty(lock),
+        }
+    } else if file_type.is_symlink() {
+        Kind::SymbolicLink
+    } else if file_type.is_fifo() {
+        Kind::Fifo
+    } else if file_type.is_socket() {
+        Kind::Socket
+    } else if file_type.is_block_device() {
+        Kind::BlockDevice
+    } else if file_type.is_char_device() {
+        Kind::CharacterDevice
+    } else {
+        Kind::Other
+    };
+    Some(kind)
+}
+
+/// Tells if lg finds no entry in the directory at `path`. A directory that lg
+/// cannot read counts as not empty, so the text gives `rm -r`, which removes
+/// an empty directory too.
+fn directory_is_empty(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Gives the process that holds the lock of `file`, with its user and its
+/// command name, or `None` when no other process holds it.
+fn lock_holder(file: &File) -> io::Result<Option<LockHolder>> {
+    let Some(pid) = holder_of(file)? else {
+        return Ok(None);
+    };
+    // A holder that ends before a read gives `None`: no process holds the
+    // lock now.
+    let Some(uid) = process::uid_of(pid)? else {
+        return Ok(None);
+    };
+    let command = match process::command_name(pid) {
+        Ok(Some(name)) => Some(name),
+        Ok(None) => return Ok(None),
+        // A name that lg cannot read is not the name of lg, thus the text
+        // never tells a person to stop the process.
+        Err(_) => None,
+    };
+    Ok(Some(LockHolder { pid, uid, command }))
+}
+
+/// Makes the refusal of the thing at `lock`, which the user `owner` owns. The
+/// directory of lg is the directory that holds `lock`.
+///
+/// # Errors
+///
+/// Returns the error of the file system when the owner of the directory
+/// cannot be read.
+fn refusal(lock: &Path, unfit: Unfit, owner: u32) -> io::Result<io::Error> {
+    let dir = lock
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir_owner = fs::symlink_metadata(dir)?.uid();
+    Ok(Refusal {
+        lock: lock.to_path_buf(),
+        dir: dir.to_path_buf(),
+        unfit,
+        owner: Uid::new(owner),
+        dir_owner: Uid::new(dir_owner),
+    }
+    .into_error())
 }
 
 /// The number of tries of [`open_lock_with`]. The lock file can appear or go
@@ -423,7 +515,9 @@ fn open_lock_with(
 /// Returns [`ClaimError::Held`] with the PID of the holder when another
 /// process holds the lock. Returns [`ClaimError::Io`] when the lock file
 /// cannot be opened, when it is not a regular file, when it has more than one
-/// link, and when the kernel refuses the call for a different cause.
+/// link, and when the kernel refuses the call for a different cause. The
+/// error of a thing that is not a regular file, and of a file with more than
+/// one link, is a refusal with the same text that [`holder`] gives.
 pub fn claim(lock: &Path) -> Result<Claim, ClaimError> {
     claim_with(lock, &mut open_lock_file)
 }
@@ -435,9 +529,10 @@ pub(crate) fn claim_with(
     lock: &Path,
     open: &mut dyn FnMut(&Path, libc::c_int) -> io::Result<File>,
 ) -> Result<Claim, ClaimError> {
-    let file = open_lock_with(lock, open).map_err(ClaimError::Io)?;
+    let file = open_lock_with(lock, open)
+        .map_err(|error| ClaimError::Io(refuse_failed_open(lock, error)))?;
     let metadata = file.metadata().map_err(ClaimError::Io)?;
-    refuse_unfit_lock(lock, &metadata).map_err(ClaimError::Io)?;
+    refuse_unfit_lock(lock, &file, &metadata).map_err(ClaimError::Io)?;
     for _ in 0..CLAIM_ATTEMPTS {
         let record = whole_file(kind(libc::F_WRLCK));
         // SAFETY: The descriptor is open for the life of `file`. `F_SETLK`
@@ -551,6 +646,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::time::Duration;
 
+    use crate::refusal::is_refusal;
     use crate::test_support::{mode_of, Scratch};
 
     #[test]
@@ -720,7 +816,11 @@ mod tests {
         fs::hard_link(&target, &lock).unwrap();
         let result = claim(&lock);
         assert!(
-            matches!(&result, Err(ClaimError::Io(error)) if error.to_string().contains("2 links")),
+            matches!(
+                &result,
+                Err(ClaimError::Io(error))
+                    if is_refusal(error) && error.to_string().contains("the file has 2 names")
+            ),
             "{result:?}"
         );
         assert_eq!(mode_of(&target), 0o600);
@@ -805,6 +905,43 @@ mod tests {
             error.to_string().contains(&lock.display().to_string()),
             "the error does not name the lock path: {error}"
         );
+        assert!(
+            error
+                .to_string()
+                .contains("it is a FIFO, not a regular file."),
+            "{error}"
+        );
+    }
+
+    /// Gives the text of the refusal of the thing at `lock`. [`holder`] and
+    /// [`claim`] must both refuse it, with the same text.
+    fn refusal_text(lock: &Path) -> String {
+        let from_holder = holder(lock).expect_err("holder accepted the lock path");
+        let result = claim(lock);
+        let Err(ClaimError::Io(from_claim)) = &result else {
+            panic!("claim did not refuse the lock path: {result:?}");
+        };
+        for error in [&from_holder, from_claim] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+            assert!(is_refusal(error), "not a refusal: {error}");
+        }
+        assert_eq!(from_holder.to_string(), from_claim.to_string());
+        from_holder.to_string()
+    }
+
+    /// Gives the command lines of a refusal, without their indent.
+    fn commands_of(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .collect()
+    }
+
+    /// The command that removes `path`, as a refusal gives it.
+    fn removal_of(command: &str, path: &Path) -> String {
+        format!(
+            "{command} {}",
+            shellquote::shell_quote(&path.to_string_lossy())
+        )
     }
 
     /// [`holder`] refuses a FIFO at the lock path. [`claim`] must refuse it
@@ -818,17 +955,49 @@ mod tests {
         let lock = scratch.dir().lock_path();
         make_fifo(&lock);
 
-        let result = claim(&lock);
+        let text = refusal_text(&lock);
 
-        let Err(ClaimError::Io(error)) = &result else {
-            panic!("claim did not refuse the FIFO: {result:?}");
-        };
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(text.contains("it is a FIFO, not a regular file."), "{text}");
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
+    }
+
+    /// The open of a socket fails, and the user must get the steps, not the
+    /// raw error of the kernel.
+    #[test]
+    fn a_socket_at_the_lock_path_is_refused_with_its_kind() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        let _listener = std::os::unix::net::UnixListener::bind(&lock).unwrap();
+
+        let text = refusal_text(&lock);
+
         assert!(
-            error.to_string().contains(&lock.display().to_string()),
-            "the error does not name the lock path: {error}"
+            text.contains("it is a socket, not a regular file."),
+            "{text}"
         );
-        assert!(error.to_string().contains("not a regular file"), "{error}");
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
+    }
+
+    #[test]
+    fn an_empty_directory_at_the_lock_path_gets_rmdir_and_a_full_one_gets_rm_r() {
+        let scratch = Scratch::new();
+        scratch.dir().ensure().unwrap();
+        let lock = scratch.dir().lock_path();
+        fs::create_dir(&lock).unwrap();
+
+        let empty = refusal_text(&lock);
+        fs::write(lock.join("inside"), b"x").unwrap();
+        let full = refusal_text(&lock);
+
+        for text in [&empty, &full] {
+            assert!(
+                text.contains("it is a directory, not a regular file."),
+                "{text}"
+            );
+        }
+        assert_eq!(commands_of(&empty), [removal_of("rmdir", &lock)], "{empty}");
+        assert_eq!(commands_of(&full), [removal_of("rm -r", &lock)], "{full}");
     }
 
     #[test]
@@ -839,8 +1008,14 @@ mod tests {
         fs::write(&target, b"x").unwrap();
         let lock = scratch.dir().lock_path();
         symlink(&target, &lock).unwrap();
-        let result = holder(&lock);
-        assert!(result.is_err(), "holder followed the link: {result:?}");
+
+        let text = refusal_text(&lock);
+
+        assert!(
+            text.contains("it is a symbolic link, not a regular file."),
+            "{text}"
+        );
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
     }
 
     /// [`claim`] refuses a lock file with a second name, thus no daemon holds
@@ -856,15 +1031,17 @@ mod tests {
         let lock = scratch.dir().lock_path();
         fs::hard_link(&target, &lock).unwrap();
 
-        let result = holder(&lock);
+        let text = refusal_text(&lock);
 
-        let error = result.expect_err("holder accepted a lock file with two names");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
         assert!(
-            error.to_string().contains(&lock.display().to_string()),
-            "the error does not name the lock path: {error}"
+            text.starts_with(&format!(
+                "lg refuses {}: the file has 2 names",
+                lock.display()
+            )),
+            "{text}"
         );
-        assert!(error.to_string().contains("2 links"), "{error}");
+        assert!(text.contains("\nNo daemon holds the lock. "), "{text}");
+        assert_eq!(commands_of(&text), [removal_of("rm", &lock)], "{text}");
     }
 
     #[test]
