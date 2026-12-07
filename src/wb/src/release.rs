@@ -67,11 +67,12 @@ pub const RELEASE_WAIT: Duration = Duration::from_secs(5);
 /// The time between two checks of the wait.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 
-/// The exit code when no recorded process stays stopped.
+/// The exit code when no recorded process stays stopped, and no run stays
+/// because only the other owner can release it.
 pub const EXIT_RELEASED: u8 = 0;
 /// The exit code when a recorded process stays stopped, a run file is
-/// unreadable, a run file cannot be deleted, or the process list is
-/// unreadable.
+/// unreadable, a run file cannot be deleted, the process list is unreadable,
+/// or a run stays because only the other owner can release it.
 pub const EXIT_ATTENTION: u8 = 1;
 
 /// The line of an orphaned run that had no stopped process.

@@ -266,11 +266,12 @@ With no run file, `wb --release` prints `wb limits nothing.`, or `wb limits noth
 with a name. A run file that `wb` cannot read gives the line
 `cannot read the run file <path>: <reason>`, and the file stays.
 
-The exit code is `0` when no recorded process stays stopped. It is `1` when a recorded process
-stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, when
-`wb --release` cannot read the process list, when a run of root stays because a user ran
-`wb --release`, or when a run of a user stays because root ran `wb --release`. A `NOT RELEASED`
-run whose processes all run gives `0`.
+The exit code is `0` when no recorded process stays stopped and no run stays for the other owner.
+It is `1` when a recorded process stays stopped, when a run file is unreadable, when
+`wb --release` cannot delete a run file, when `wb --release` cannot read the process list, when
+a run of root stays because a user ran `wb --release`, or when a run of a user stays because root
+ran `wb --release`. A run whose `wb` still runs after the `SIGTERM` gives `0` when its
+processes all run.
 
 ### The start of a limit run
 
