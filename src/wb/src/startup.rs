@@ -65,8 +65,10 @@ pub fn limit_warning(limit: Cores, cores_of_this_mac: usize) -> Option<String> {
 /// lifts the refusal.
 #[must_use]
 pub fn protected_name_refusal(name: &str) -> String {
-    let _ = name;
-    String::new()
+    format!(
+        "wb: {name} is a protected system process, thus wb does not limit it. To limit it \
+         anyway, give --allow-system. wb --help shows the protected list."
+    )
 }
 
 /// Gives the text of the refusal of a second live run of `name`, whose `wb`

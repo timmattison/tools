@@ -27,7 +27,10 @@ fn run(_cli: &Cli) -> ExitCode {
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
-    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, NO_HOME_DIRECTORY, ROOT_REFUSAL};
+    use wb::startup::{
+        limit_warning, protected_name_refusal, refuses_root, EXIT_PROTECTED, EXIT_ROOT,
+        NO_HOME_DIRECTORY, ROOT_REFUSAL,
+    };
 
     // The guardian comes first. A `wb` that runs a limit starts it, and it
     // sends signals, thus root cannot run it, as for the release.
@@ -71,19 +74,24 @@ fn run(cli: &Cli) -> ExitCode {
         eprintln!("{ROOT_REFUSAL}");
         return ExitCode::from(EXIT_ROOT);
     }
-    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get);
-    if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
-        eprintln!("{warning}");
-    }
     let Some(name) = cli.name.clone() else {
         Cli::command()
             .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
             .exit()
     };
-    // The flag --allow-system comes in a later change.
+    // The refusal comes before each other step, and it applies to the dry run
+    // too. `--allow-system` lifts it.
+    if !cli.allow_system && wb::rules::is_protected_name(name.as_bytes()) {
+        eprintln!("{}", protected_name_refusal(&name.to_string()));
+        return ExitCode::from(EXIT_PROTECTED);
+    }
+    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get);
+    if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
+        eprintln!("{warning}");
+    }
     let policy = wb::rules::Policy {
         effective_uid: wb::macos::effective_uid(),
-        allow_system: false,
+        allow_system: cli.allow_system,
     };
     if cli.dry_run {
         // The dry run sends no signal and writes no run file.

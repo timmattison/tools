@@ -17,7 +17,12 @@ const ALLOW_SYSTEM_HELP: &str = "Let wb limit a system process: an Apple platfor
 /// list, and the rules that the flag does not lift. The list comes from
 /// [`crate::rules::PROTECTED_NAMES`], thus the help and the rule cannot differ.
 fn allow_system_long_help() -> String {
-    String::new()
+    format!(
+        "{ALLOW_SYSTEM_HELP}\n\nThe protected list: {}.\n\nwb still never touches pid 0 and pid 1, \
+         wb itself, its guardian, its ancestors, a process of another user when wb does not run \
+         as root, a stopped process, and a job of an interactive shell.",
+        crate::rules::PROTECTED_NAMES.join(", ")
+    )
 }
 
 /// The usage lines: the limit, the status, and the release.
@@ -427,7 +432,7 @@ mod tests {
         use clap::CommandFactory;
         let help = Cli::command().render_long_help().to_string();
         assert!(help.contains("--release"), "{help}");
-        assert!(!help.contains("guardian"), "{help}");
+        assert!(!help.contains("--guardian"), "{help}");
     }
 
     #[test]
