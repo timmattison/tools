@@ -4,6 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
+#[cfg(feature = "cli")]
+pub mod cleanup;
+
 /// Walks the file system upward from the current directory for a `.git` entry.
 ///
 /// This stays a file system walk on purpose, and a caller that wants git's own
