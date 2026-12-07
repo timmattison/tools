@@ -289,8 +289,8 @@ fn limit_until_end(
             run_file.display()
         ))
     })?;
-    // The run file is gone, or it stays for `wb --release`. Only now does the
-    // pipe close, thus the guardian finds nothing to release at its end.
+    // Only now does the pipe close. A run file that stays for `wb --release`
+    // gets one more release by the guardian, after wb ends.
     drop(guardian);
     report(&failures);
     end_of_run(&name_text, guardian_failure.as_ref(), failures.len())
