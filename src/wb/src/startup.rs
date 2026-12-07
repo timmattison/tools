@@ -69,11 +69,15 @@ pub fn second_run_refusal(name: &str, live_pid: u32) -> String {
 /// stopped, because the kernel refused to resume them.
 #[must_use]
 pub fn unresumed_message(name: &str, count: usize) -> String {
-    let _ = name;
-    let noun = if count == 1 { "process" } else { "processes" };
+    let (noun, pronoun) = if count == 1 {
+        ("process", "it")
+    } else {
+        ("processes", "them")
+    };
     format!(
-        "{count} {noun} that wb stopped can still be stopped. `kill -CONT <pid>` resumes one. \
-         `wb --status` shows them."
+        "{count} {noun} that wb stopped can still be stopped. `{}` resumes {pronoun}. \
+         `wb --status` shows {pronoun}.",
+        crate::release::release_command(name)
     )
 }
 
