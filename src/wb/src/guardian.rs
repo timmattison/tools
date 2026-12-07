@@ -14,9 +14,13 @@
 //!
 //! The guardian ignores the signals that end or stop `wb` ([`IGNORED_SIGNALS`]),
 //! because it must outlive `wb`. `SIGKILL` and each signal that it does not
-//! ignore end it. If the guardian ends first, `wb` has no guardian until `wb`
-//! starts a new one. If a `SIGKILL`, a crash, or an abort ends `wb` in that
-//! time, the processes of `wb` stay stopped, and the run file stays.
+//! ignore end it. If `wb` and the guardian both end before one of them
+//! resumes the processes, the processes of `wb` stay stopped, and the run
+//! file stays. Two orders of events do this. The guardian ends first, and a
+//! `SIGKILL`, a crash, or an abort ends `wb` before `wb` starts a new
+//! guardian. Or `wb` ends first, and a `SIGKILL` ends the guardian before
+//! [`release_run_file`] is complete. A kill by name, for example
+//! `killall -9 wb`, can end both, because the guardian has the name of `wb`.
 //! `wb --release` or the next limit run resumes them.
 //!
 //! `wb` checks its guardian each [`CHECK_PERIOD`] through a [`Watch`]. When

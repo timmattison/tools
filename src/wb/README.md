@@ -36,11 +36,14 @@ cannot see. A layer deletes the run file only when each resume succeeded. Else t
 
    After a clean exit of `wb`, the run file is gone, and the guardian exits with no output.
 3. **`wb --status` and `wb --release`.** `SIGKILL` and each signal that the guardian does not
-   ignore end the guardian. If the guardian ends first, `wb` has no guardian until `wb` starts a
-   new one. If a `SIGKILL`, a crash, or an abort ends `wb` in that time, the processes stay
-   stopped, and the run file stays. `wb --status` shows the run as `ORPHANED`, with its stopped
-   processes. `wb --release node` resumes them, and the next limit run also resumes them at its
-   start. See [Status](#status) and [Release](#release).
+   ignore end the guardian. If `wb` and its guardian both end before one of them resumes the
+   processes, the processes stay stopped, and the run file stays. Two orders of events do this.
+   The guardian ends first, and a `SIGKILL`, a crash, or an abort ends `wb` before `wb` starts a
+   new guardian. Or `wb` ends first, and a `SIGKILL` ends the guardian before its release is
+   complete. A kill by name, for example `killall -9 wb`, can end both, because the guardian has
+   the name of `wb`. `wb --status` shows the run as `ORPHANED`, with its stopped processes.
+   `wb --release node` resumes them, and the next limit run also resumes them at its start. See
+   [Status](#status) and [Release](#release).
 
    If `wb` is not available, find each stopped process with `ps`:
 
@@ -350,9 +353,9 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **macOS only.** The process list, the CPU time, and the job rule come from calls of the macOS
   kernel. On another platform, `--help` and `--version` work, and each other command prints that
   `wb` supports only macOS.
-- **A `SIGKILL` of `wb` and of its guardian.** `SIGKILL` and each signal that the guardian does
-  not ignore end the guardian. If `wb` and its guardian are both gone, the processes stay stopped
-  until `wb --release` or the next limit run resumes them. See [Undo](#undo).
+- **A `SIGKILL` of `wb` and of its guardian.** If `wb` and its guardian both end before one of
+  them resumes the processes, the processes stay stopped until `wb --release` or the next limit
+  run resumes them. Item 3 of [Undo](#undo) names the two orders of events that do this.
 - **A stop of the guardian.** A guardian that `kill -STOP` or a debugger stopped does nothing
   until it continues. If `wb` ends in that time, the guardian resumes the group when it continues.
 - **A stop after `wb` is gone.** The release of an orphaned run sends `SIGCONT` to each recorded
