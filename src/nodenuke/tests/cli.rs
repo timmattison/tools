@@ -1,5 +1,6 @@
 //! Tests that run the built `nodenuke` binary: the help of the options that
-//! `nodenuke` shares with `rr` and `cdknuke`, a dry run, and a real run.
+//! `nodenuke` shares with `rr` and `cdknuke`, a dry run, a real run, and
+//! `--hidden`.
 //!
 //! Each run takes `--no-root` and runs in a temporary directory of its own, so
 //! nothing that `nodenuke` removes exists outside that directory.
@@ -47,7 +48,8 @@ fn stdout_of(output: &Output) -> String {
 /// The `node_modules` holds a nested `node_modules` and a lock file. A real
 /// run removes both with the outer directory, thus a dry run must not name
 /// them. The tree also holds a file that no run removes in each directory
-/// that stays.
+/// that stays, and a lock file in a hidden directory (`.cache`), which a run
+/// finds only with `--hidden`.
 struct Project {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -76,6 +78,7 @@ impl Project {
             ".next/build-manifest.json",
             "app/package-lock.json",
             "app/src/index.js",
+            ".cache/package-lock.json",
         ] {
             let path = root.join(file);
             fs::create_dir_all(path.parent().expect("each file has a parent"))
@@ -113,6 +116,20 @@ impl Project {
             }
         }
         paths
+    }
+
+    /// Runs `nodenuke` with `--no-root` and `args` in the root, and gives back
+    /// the top of each subtree that the run removed: a path that is gone, and
+    /// whose parent stays.
+    fn removed_by(&self, args: &[&str]) -> BTreeSet<PathBuf> {
+        let before = self.tree();
+        self.run(args);
+        let after = self.tree();
+        before
+            .difference(&after)
+            .filter(|path| path.parent().is_some_and(|parent| after.contains(parent)))
+            .cloned()
+            .collect()
     }
 
     /// Runs `nodenuke` with `--no-root` and `args` in the root.
@@ -183,18 +200,27 @@ fn a_dry_run_names_each_top_level_target_once_and_removes_nothing() {
 fn a_real_run_removes_exactly_the_paths_that_the_dry_run_named() {
     let project = Project::new();
     let named: BTreeSet<PathBuf> = listed(&project.run(&["--dry-run"])).into_iter().collect();
-    let before = project.tree();
 
-    project.run(&[]);
-    let after = project.tree();
+    let removed = project.removed_by(&[]);
 
-    // The top of each removed subtree: a path that is gone, and whose parent
-    // stays.
-    let removed: BTreeSet<PathBuf> = before
-        .difference(&after)
-        .filter(|path| path.parent().is_some_and(|parent| after.contains(parent)))
-        .cloned()
-        .collect();
     assert_eq!(removed, named, "the real run removes the named paths");
     assert_eq!(removed, project.expected_removals());
+}
+
+#[test]
+fn a_dry_run_with_hidden_names_exactly_what_a_real_run_with_hidden_removes() {
+    let project = Project::new();
+    let before = project.tree();
+    let mut expected = project.expected_removals();
+    expected.insert(project.root.join(".cache/package-lock.json"));
+
+    let stdout = project.run(&["--dry-run", "--hidden"]);
+    let named: BTreeSet<PathBuf> = listed(&stdout).into_iter().collect();
+
+    assert_eq!(
+        named, expected,
+        "the dry run names the hidden lock file: {stdout}"
+    );
+    assert_eq!(project.tree(), before, "a dry run removes nothing");
+    assert_eq!(project.removed_by(&["--hidden"]), named);
 }

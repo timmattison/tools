@@ -1,6 +1,6 @@
 //! Tests that run the built `cdknuke` binary: the help of the options that
 //! `cdknuke` shares with `rr` and `nodenuke`, a dry run, a real run, and
-//! `--worktrees`.
+//! `--worktrees`, and `--hidden`.
 //!
 //! Each run takes `--no-root` and runs in a temporary directory of its own, so
 //! nothing that `cdknuke` removes exists outside that directory.
@@ -44,6 +44,10 @@ const PROJECT_REMOVALS: [&str; 2] = ["infra/cdk.out", "services/api/cdk.out"];
 /// The `cdk.out` of a linked worktree below the start directory, and of an app
 /// beside it.
 const WORKTREE_FILES: [&str; 2] = ["app/cdk.out/manifest.json", "wt/cdk.out/manifest.json"];
+
+/// The `cdk.out` of an app, and a `cdk.out` beside it inside a hidden
+/// directory.
+const HIDDEN_FILES: [&str; 2] = ["app/cdk.out/manifest.json", ".hidden/cdk.out/manifest.json"];
 
 /// The `.git` file that makes `wt` a linked worktree.
 const WORKTREE_GIT_FILE: &str = "wt/.git";
@@ -254,4 +258,28 @@ fn a_dry_run_with_worktrees_names_exactly_what_a_real_run_with_worktrees_removes
     assert_eq!(named, fixture.paths(&["app/cdk.out", "wt/cdk.out"]));
     assert_eq!(fixture.tree(), before, "a dry run removes nothing");
     assert_eq!(fixture.removed_by(&["--worktrees"]), named);
+}
+
+#[test]
+fn a_run_without_hidden_skips_a_cdk_out_in_a_hidden_directory() {
+    let fixture = Fixture::with_files(&HIDDEN_FILES);
+
+    let named: BTreeSet<PathBuf> = listed(&fixture.run(&["--dry-run"])).into_iter().collect();
+
+    assert_eq!(named, fixture.paths(&["app/cdk.out"]));
+    assert_eq!(fixture.removed_by(&[]), fixture.paths(&["app/cdk.out"]));
+}
+
+#[test]
+fn a_dry_run_with_hidden_names_exactly_what_a_real_run_with_hidden_removes() {
+    let fixture = Fixture::with_files(&HIDDEN_FILES);
+    let before = fixture.tree();
+
+    let named: BTreeSet<PathBuf> = listed(&fixture.run(&["--dry-run", "--hidden"]))
+        .into_iter()
+        .collect();
+
+    assert_eq!(named, fixture.paths(&["app/cdk.out", ".hidden/cdk.out"]));
+    assert_eq!(fixture.tree(), before, "a dry run removes nothing");
+    assert_eq!(fixture.removed_by(&["--hidden"]), named);
 }
