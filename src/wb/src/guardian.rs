@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::macos::{self, MacKernel};
 use crate::release::{self, release_run_file};
+use crate::startup;
 
 /// The flag that starts the guardian. `wb` gives it to the copy that it
 /// starts.
@@ -177,23 +178,36 @@ pub enum GuardianFailure {
     },
 }
 
-impl fmt::Display for GuardianFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl GuardianFailure {
+    /// Gives the text of the end of a run of `name` that this failure
+    /// ended. `unresumed` is the count of the processes that `wb` stopped
+    /// and could not resume.
+    ///
+    /// With 0, the text says that `wb` resumed each process. Else it gives
+    /// [`unresumed_message`](startup::unresumed_message), which names the
+    /// command that resumes them. After a failed restart, no guardian runs
+    /// to resume them.
+    #[must_use]
+    pub fn end_text(&self, name: &str, unresumed: usize) -> String {
+        let outcome = if unresumed == 0 {
+            RESUMED_TEXT.to_owned()
+        } else {
+            startup::unresumed_message(name, unresumed)
+        };
         match self {
-            Self::Restart { gone, error } => write!(
-                formatter,
+            Self::Restart { gone, error } => format!(
                 "the guardian pid {gone} is gone, and wb cannot start a new guardian: {error}. \
-                 {RESUMED_TEXT} Start wb again when a new process can start."
+                 {outcome} Start wb again when a new process can start."
             ),
-            Self::Check { pid, error } => write!(
-                formatter,
-                "wb cannot check its guardian pid {pid}: {error}. {RESUMED_TEXT} Start wb again."
+            Self::Check { pid, error } => format!(
+                "wb cannot check its guardian pid {pid}: {error}. {outcome} Start wb again."
             ),
         }
     }
 }
 
-/// The part of each failure text that says what `wb` did.
+/// The part of the failure text that says what `wb` did, when it resumed
+/// each process that it stopped.
 const RESUMED_TEXT: &str = "wb resumed each process that it stopped, because without the \
                             guardian a SIGKILL of wb leaves them stopped.";
 
@@ -491,7 +505,7 @@ mod tests {
                 gone: 10,
                 error: io::Error::other("no process")
             }
-            .to_string(),
+            .end_text("node", 0),
             "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
              resumed each process that it stopped, because without the guardian a SIGKILL of wb \
              leaves them stopped. Start wb again when a new process can start."
@@ -501,7 +515,7 @@ mod tests {
                 pid: 10,
                 error: io::Error::other("no answer")
             }
-            .to_string(),
+            .end_text("node", 0),
             "wb cannot check its guardian pid 10: no answer. wb resumed each process that it \
              stopped, because without the guardian a SIGKILL of wb leaves them stopped. Start wb \
              again."

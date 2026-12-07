@@ -310,13 +310,10 @@ fn end_of_run(
     guardian_failure: Option<&GuardianFailure>,
     unresumed: usize,
 ) -> Result<(), String> {
-    if let Some(failure) = guardian_failure {
-        return Err(failure.to_string());
-    }
-    if unresumed == 0 {
-        Ok(())
-    } else {
-        Err(startup::unresumed_message(name, unresumed))
+    match guardian_failure {
+        Some(failure) => Err(failure.end_text(name, unresumed)),
+        None if unresumed == 0 => Ok(()),
+        None => Err(startup::unresumed_message(name, unresumed)),
     }
 }
 
