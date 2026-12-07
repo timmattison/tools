@@ -53,6 +53,9 @@ const STILL_STOPPED: &str = "still stopped";
 /// The end of the line that names the run file that `wb` keeps.
 const KEEPS_BECAUSE: &str = "because a process of this run is still stopped";
 
+/// The start of the command that a person pastes to release the runs.
+const RELEASE_FLAG: &str = "wb --release";
+
 /// What the release did with one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -398,8 +401,17 @@ fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> io::Result<RunRe
 ///
 /// Returns the error of the kernel when it gives no process list, and the
 /// error of the file system when the state directory cannot be listed.
-pub fn release_orphans(_state_dir: &Path, _kernel: &mut impl Control) -> io::Result<Release> {
-    Ok(Release::default())
+pub fn release_orphans(state_dir: &Path, kernel: &mut impl Control) -> io::Result<Release> {
+    let mut report = Release::default();
+    for result in ledger::read_runs(state_dir)? {
+        let Ok(file) = result else { continue };
+        let wb = file.run.wb;
+        if !ledger::still_exists(kernel, wb.pid, Some(wb.started)) {
+            report.runs.push(release_orphan(kernel, &file)?);
+        }
+    }
+    report.sort();
+    Ok(report)
 }
 
 /// Gives the pid of the first live `wb` that runs a limit of `name`, other
@@ -410,25 +422,48 @@ pub fn release_orphans(_state_dir: &Path, _kernel: &mut impl Control) -> io::Res
 /// Returns the error of the file system when the state directory cannot be
 /// listed.
 pub fn live_run_of(
-    _state_dir: &Path,
-    _kernel: &mut impl Kernel,
-    _name: &str,
-    _me: ProcessKey,
+    state_dir: &Path,
+    kernel: &mut impl Kernel,
+    name: &str,
+    me: ProcessKey,
 ) -> io::Result<Option<u32>> {
+    for result in ledger::read_runs(state_dir)? {
+        let Ok(file) = result else { continue };
+        let wb = file.run.wb;
+        if file.run.name == name
+            && wb != me
+            && ledger::still_exists(kernel, wb.pid, Some(wb.started))
+        {
+            return Ok(Some(wb.pid));
+        }
+    }
     Ok(None)
 }
 
 /// Gives the command that a person pastes to release the runs of `name`.
 #[must_use]
-pub fn release_command(_name: &str) -> String {
-    String::new()
+pub fn release_command(name: &str) -> String {
+    let plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+    let word = if plain {
+        name.to_string()
+    } else {
+        shellquote::shell_quote(name)
+    };
+    // A word that starts with `-` is an option for the parser of the
+    // command line, thus `--` ends the options first.
+    if name.starts_with('-') {
+        format!("{RELEASE_FLAG} -- {word}")
+    } else {
+        format!("{RELEASE_FLAG} {word}")
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        live_run_of, release, release_command, release_orphans, Outcome, RELEASE_WAIT,
-    };
+    use super::{live_run_of, release, release_command, release_orphans, Outcome, RELEASE_WAIT};
     use crate::ledger::{Ledger, RunRecord};
     use crate::limit::Cores;
     use crate::limiter::{Control, Signal, SignalError};
@@ -769,13 +804,8 @@ mod tests {
         kernel.tasks.extend([(4250, 10), (4260, 20)]);
         kernel.rows.extend([(4250, true), (4260, true)]);
 
-        let report = release(
-            directory.path(),
-            &mut kernel,
-            Some("node"),
-            RELEASE_WAIT,
-        )
-        .expect("release");
+        let report =
+            release(directory.path(), &mut kernel, Some("node"), RELEASE_WAIT).expect("release");
 
         assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
         assert!(!node.exists());
@@ -816,10 +846,15 @@ mod tests {
         let directory = TempDir::new().expect("temp dir");
         let missing = directory.path().join("missing");
         for state in [missing.as_path(), directory.path()] {
-            let all = release(state, &mut FakeKernel::default(), None, RELEASE_WAIT)
-                .expect("release");
-            let named = release(state, &mut FakeKernel::default(), Some("node"), RELEASE_WAIT)
-                .expect("release");
+            let all =
+                release(state, &mut FakeKernel::default(), None, RELEASE_WAIT).expect("release");
+            let named = release(
+                state,
+                &mut FakeKernel::default(),
+                Some("node"),
+                RELEASE_WAIT,
+            )
+            .expect("release");
 
             assert_eq!(all.to_string(), "wb limits nothing.");
             assert_eq!(named.to_string(), "wb limits nothing named node.");
@@ -864,8 +899,7 @@ mod tests {
             .tasks
             .extend([(WB_PID, WB_STARTED), (5002, WB_STARTED), (5003, WB_STARTED)]);
 
-        let other_live =
-            live_run_of(directory.path(), &mut kernel, NAME, key(WB_PID, WB_STARTED));
+        let other_live = live_run_of(directory.path(), &mut kernel, NAME, key(WB_PID, WB_STARTED));
         let me_only = live_run_of(directory.path(), &mut kernel, NAME, key(5002, WB_STARTED));
         let nobody = live_run_of(directory.path(), &mut kernel, "none", key(1, 1));
 
@@ -882,7 +916,9 @@ mod tests {
         create_run(directory.path(), "other", 5003, &[]);
         std::fs::write(directory.path().join("1-1.jsonl"), "not a run line\n").expect("write");
         let mut kernel = FakeKernel::default();
-        kernel.tasks.extend([(WB_PID, WB_STARTED), (5003, WB_STARTED)]);
+        kernel
+            .tasks
+            .extend([(WB_PID, WB_STARTED), (5003, WB_STARTED)]);
 
         let result = live_run_of(directory.path(), &mut kernel, NAME, key(WB_PID, WB_STARTED));
 
