@@ -854,3 +854,144 @@ fn status_reads_the_default_state_directory_below_home() {
         "the status reads the default directory: {text}"
     );
 }
+
+/// Runs `wb --release` for `state_dir`, with the name `name` when it is
+/// given.
+fn run_release(state_dir: &Path, name: Option<&str>) -> process::Output {
+    let mut command = childenv::fixture_command(BIN);
+    command.arg("--release");
+    if let Some(name) = name {
+        command.arg(name);
+    }
+    command
+        .arg("--state-dir")
+        .arg(state_dir)
+        .env("COLUMNS", STATUS_COLUMNS)
+        .output()
+        .expect("the wb binary starts")
+}
+
+/// `wb --release` stops a live run with `SIGTERM`. That `wb` resumes its
+/// processes and deletes its run file.
+#[test]
+fn release_stops_a_live_run_that_resumes_its_processes_and_deletes_its_file() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&state, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+
+    let output = run_release(&state, None);
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    let expected = format!(
+        "wb pid {} stopped, and it resumed its processes",
+        pid_of(&wb)
+    );
+    assert!(
+        text.contains(&expected),
+        "the release gives {expected:?}: {text}"
+    );
+    assert_eq!(wb.wait_for_end(), Some(0), "wb ended after the SIGTERM");
+    assert!(!busy.is_stopped(), "wb resumed the process: {text}");
+    assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "{text}");
+}
+
+/// `wb --release` resumes each stopped process of an orphaned run, and it
+/// deletes the run file.
+#[test]
+fn release_resumes_each_stopped_process_of_an_orphaned_run_and_deletes_its_file() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit(&state, &name, &TINY_LIMIT);
+    let busy = start_helper(&program, BUSY_HELPER);
+    busy.wait_for(Event::Stopped);
+    wb.signal(libc::SIGKILL);
+    assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
+    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+
+    let output = run_release(&state, None);
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    for part in [
+        "ORPHANED".to_owned(),
+        format!("resumed pid {} ({name})", pid_of(&busy)),
+    ] {
+        assert!(text.contains(&part), "the release gives {part:?}: {text}");
+    }
+    assert!(
+        !busy.is_stopped(),
+        "the release resumed the process: {text}"
+    );
+    assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "{text}");
+}
+
+/// A recorded pid whose start time differs is another process now. The
+/// release sends it no signal, and it deletes the run file.
+#[test]
+fn release_never_signals_a_recorded_pid_whose_start_time_differs() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let idle = start_helper(&program, IDLE_HELPER);
+    idle.signal(libc::SIGSTOP);
+    idle.wait_for(Event::Stopped);
+    forge_run(&state, process::id(), &name, &[pid_of(&idle)]);
+
+    let output = run_release(&state, None);
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(idle.is_stopped(), "the release did not continue it: {text}");
+    assert!(
+        !text.contains(&format!("resumed pid {}", pid_of(&idle))),
+        "the release did not resume the other process: {text}"
+    );
+    assert_eq!(run_files(&state), Vec::<PathBuf>::new(), "{text}");
+}
+
+/// `wb --release NAME` touches only the runs of that name.
+#[test]
+fn release_with_a_name_does_not_touch_the_runs_of_other_names() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let name_a = unique_name(false);
+    let name_b = unique_name(false);
+    let program_a = link_this_binary(directory.path(), &name_a);
+    let program_b = link_this_binary(directory.path(), &name_b);
+    let wb_a = start_limit(&state, &name_a, &TINY_LIMIT);
+    let wb_b = start_limit(&state, &name_b, &TINY_LIMIT);
+    let busy_a = start_helper(&program_a, BUSY_HELPER);
+    let busy_b = start_helper(&program_b, BUSY_HELPER);
+    busy_a.wait_for(Event::Stopped);
+    busy_b.wait_for(Event::Stopped);
+
+    let output = run_release(&state, Some(&name_a));
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert_eq!(wb_a.wait_for_end(), Some(0), "wb of the name ended: {text}");
+    assert!(!busy_a.is_stopped(), "the process of the name runs: {text}");
+    assert!(
+        busy_b.is_stopped(),
+        "the other process stays stopped: {text}"
+    );
+    let runs = ledger::read_runs(&state).expect("read the run files");
+    assert_eq!(runs.len(), 1, "one run stays: {text}");
+    let left = runs
+        .into_iter()
+        .next()
+        .and_then(Result::ok)
+        .expect("the run file is readable");
+    assert_eq!(left.run.wb.pid, pid_of(&wb_b), "the run of the other name");
+
+    wb_b.signal(libc::SIGTERM);
+    assert_eq!(wb_b.wait_for_end(), Some(0));
+}
