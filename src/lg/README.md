@@ -200,7 +200,9 @@ Do not remove the file while the daemon runs. A second daemon can then start, an
 - The text gives the stop step only when the holder of the lock is a daemon of lg. For a
   different holder, the text gives its PID and its command name, and tells you not to stop it.
 - A FIFO, a socket, a symbolic link, or a directory at the lock path gets a text with the kind of
-  the thing and its removal command: `rm`, or `rmdir` or `rm -r` for a directory.
+  the thing and its removal command: `rm`, or `rmdir` or `rm -r` for a directory. The sticky bit
+  does not reach the entries in a directory, thus only its owner and root can run `rm -r` with no
+  `sudo`.
 - A daemon that cannot start for this cause gives the same text.
 
 ## Limit on the life of the daemon

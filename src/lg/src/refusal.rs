@@ -118,6 +118,16 @@ pub enum Unfit {
     Kind(Kind),
 }
 
+impl Unfit {
+    /// Tells if the owner of the directory of lg can do the removal. The
+    /// sticky bit of that directory lets its owner remove each entry of it.
+    /// But `rm -r` removes each entry in a directory first, and that needs
+    /// the right to write in that directory.
+    fn dir_owner_can_remove(&self) -> bool {
+        !matches!(self, Self::Kind(Kind::Directory { empty: false }))
+    }
+}
+
 /// The facts of one refusal of the lock path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
@@ -163,18 +173,24 @@ impl Refusal {
                 None,
             ),
         };
-        let persons = format!(
-            "Its owner ({}), the owner of {} ({}), or root can do this:",
-            name_of(self.owner),
-            self.dir.display(),
-            name_of(self.dir_owner)
-        );
+        let owner = name_of(self.owner);
+        let (persons, removers) = if self.unfit.dir_owner_can_remove() {
+            let dir = self.dir.display();
+            let dir_owner = name_of(self.dir_owner);
+            (
+                format!(
+                    "Its owner ({owner}), the owner of {dir} ({dir_owner}), or root can do this:"
+                ),
+                vec![self.owner, self.dir_owner],
+            )
+        } else {
+            (
+                format!("Its owner ({owner}) or root can do this:"),
+                vec![self.owner],
+            )
+        };
         let path = shellquote::shell_quote(&self.lock.to_string_lossy());
-        let remove = step(
-            me,
-            &[self.owner, self.dir_owner],
-            &format!("{removal} {path}"),
-        );
+        let remove = step(me, &removers, &format!("{removal} {path}"));
         let mut lines = vec![finding];
         let closing = match holder {
             Some(Some(holder)) if holder.is_daemon() => {
@@ -427,24 +443,29 @@ mod tests {
 
     #[test]
     fn each_kind_is_named_and_gets_its_removal_command() {
+        let all = "Its owner (tim), the owner of /var/tmp/lg (tim), or root";
         let cases = [
-            (Kind::Fifo, "FIFO", "rm"),
-            (Kind::Socket, "socket", "rm"),
-            (Kind::SymbolicLink, "symbolic link", "rm"),
-            (Kind::BlockDevice, "block device", "rm"),
-            (Kind::CharacterDevice, "character device", "rm"),
-            (Kind::Other, "special file", "rm"),
-            (Kind::Directory { empty: true }, "directory", "rmdir"),
-            (Kind::Directory { empty: false }, "directory", "rm -r"),
+            (Kind::Fifo, "FIFO", "rm", all),
+            (Kind::Socket, "socket", "rm", all),
+            (Kind::SymbolicLink, "symbolic link", "rm", all),
+            (Kind::BlockDevice, "block device", "rm", all),
+            (Kind::CharacterDevice, "character device", "rm", all),
+            (Kind::Other, "special file", "rm", all),
+            (Kind::Directory { empty: true }, "directory", "rmdir", all),
+            (
+                Kind::Directory { empty: false },
+                "directory",
+                "rm -r",
+                "Its owner (tim) or root",
+            ),
         ];
-        for (kind, noun, removal) in cases {
+        for (kind, noun, removal, persons) in cases {
             let text = text_for(&refusal(Unfit::Kind(kind), TIM, TIM), TIM);
             assert_eq!(
                 text,
                 format!(
                     "lg refuses /var/tmp/lg/lg.lock: it is a {noun}, not a regular file.\n\
-                     Remove the {noun}. Its owner (tim), the owner of /var/tmp/lg (tim), or root \
-                     can do this:\n  \
+                     Remove the {noun}. {persons} can do this:\n  \
                      {removal} '/var/tmp/lg/lg.lock'\n\
                      The next lg command makes a new lock file."
                 ),
