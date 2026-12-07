@@ -24,12 +24,18 @@
 //! It never sends a signal to the processes of a run whose `wb` ignores the
 //! `SIGTERM`. That `wb` is alive and still limits them.
 //!
+//! The two releases of one state: the `wb` of `node` (a user) and the `wb`
+//! of `other` (root) are gone.
+//!
 //! ```text
+//! $ wb --release
 //! node: wb pid 4242 is gone: ORPHANED
 //!   resumed pid 4250 (node)
-//!   resumed pid 4252 (node)
 //! other: root wb pid 4300: NOT RELEASED, because only root can release it. To release it: sudo wb --release other
-//! mine: wb pid 5002: NOT RELEASED, because only its user can release it. To release it: wb --release mine
+//! $ sudo wb --release
+//! node: wb pid 4242: NOT RELEASED, because only its user can release it. To release it: wb --release node
+//! other: root wb pid 4300 is gone: ORPHANED
+//!   resumed pid 4310 (other)
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -272,9 +278,10 @@ impl RunRelease {
 }
 
 /// Reads the real kernel, releases the runs of `name` (each run when `name`
-/// is `None`) in `user_dir` and in `system_dir`, prints the report on
-/// standard output, and gives the exit code of the release. `owner` is the
-/// owner of this process, as [`release_dirs`] says.
+/// is `None`) in the directory of `owner`, and reports each such run of the
+/// other directory, as [`release_dirs`] says. `owner` is the owner of this
+/// process. It prints the report on standard output, and gives the exit code
+/// of the release.
 ///
 /// An error prints its reason on standard error, and gives
 /// [`EXIT_ATTENTION`]. A standard output with no reader is not an error: the
