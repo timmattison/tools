@@ -498,7 +498,7 @@ fn wb_never_limits_its_own_guardian() {
         assert!(!row.stopped, "wb stopped its guardian");
         thread::sleep(POLL);
     }
-    let skipped = wait_until(
+    wait_until(
         "the skip of the guardian in the run file",
         EVENT_TIMEOUT,
         || {
@@ -513,7 +513,6 @@ fn wb_never_limits_its_own_guardian() {
                 })
         },
     );
-    let _ = skipped;
     wb.signal(libc::SIGTERM);
     assert_eq!(wb.wait_for_end(), Some(0));
 }
