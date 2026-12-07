@@ -467,6 +467,27 @@ mod tests {
         assert_eq!(commands(&text), ["rm '/var/tmp/lg/lg.lock'"], "{text}");
     }
 
+    /// The sticky bit lets the owner of the directory of lg remove an entry
+    /// of it, but `rm -r` also removes each entry in the directory at the
+    /// lock path, and that needs the right to write in that directory.
+    #[test]
+    fn the_owner_of_the_directory_of_lg_removes_a_directory_with_entries_with_sudo() {
+        let full = Unfit::Kind(Kind::Directory { empty: false });
+        let text = text_for(&refusal(full, SCYLOS, TIM), TIM);
+        assert!(
+            text.contains("\nRemove the directory. Its owner (scylos) or root can do this:\n"),
+            "{text}"
+        );
+        assert_eq!(
+            commands(&text),
+            ["sudo rm -r '/var/tmp/lg/lg.lock'"],
+            "{text}"
+        );
+        let empty = Unfit::Kind(Kind::Directory { empty: true });
+        let text = text_for(&refusal(empty, SCYLOS, TIM), TIM);
+        assert_eq!(commands(&text), ["rmdir '/var/tmp/lg/lg.lock'"], "{text}");
+    }
+
     #[test]
     fn the_owner_of_the_daemon_stops_it_with_no_sudo_and_removes_the_file_with_sudo() {
         let unfit = two_names(holder(4321, SCYLOS, Some("lg")));
