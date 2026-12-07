@@ -25,6 +25,7 @@ use crate::ledger::{self, SkipRecord, Unreadable};
 use crate::limit::Cores;
 #[cfg(target_os = "macos")]
 use crate::macos::MacKernel;
+use crate::release::release_command;
 use crate::scan::Kernel;
 
 /// The text when no run file exists.
@@ -211,20 +212,12 @@ impl RunStatus {
     /// The last line of an orphaned run: how many processes are still
     /// stopped, and the command that resumes them.
     fn orphan_summary(&self) -> String {
-        let pids = self.stopped_pids();
-        let list = pids
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        match pids.len() {
+        let command = release_command(&self.name);
+        match self.stopped_pids().len() {
             0 => NONE_STOPPED.to_string(),
-            1 => {
-                format!("  1 process of this run is still stopped. To resume it: kill -CONT {list}")
-            }
+            1 => format!("  1 process of this run is still stopped. To resume it: {command}"),
             count => format!(
-                "  {count} processes of this run are still stopped. To resume them: kill -CONT \
-                 {list}"
+                "  {count} processes of this run are still stopped. To resume them: {command}"
             ),
         }
     }
