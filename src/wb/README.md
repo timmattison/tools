@@ -430,16 +430,19 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 ## Exit codes
 
 - `0`: `--help` or `--version`. `--status` found no orphaned run with a stopped process, and no
-  unreadable run file. `--release` left no recorded process stopped. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or
-  `SIGQUIT`, and resumed each process that it stopped. Or the reader of the standard output of
-  the dry run stopped reading.
+  unreadable run file. `--release` left no recorded process stopped, and kept no run for the other
+  owner. The limit stopped on `SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP`, or `SIGQUIT`, and resumed
+  each process that it stopped. Or the reader of the standard output of the dry run stopped
+  reading.
 - `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed. Or
   the kernel refused to resume a process that `wb` stopped: `wb` names each such pid. Or `wb`
   cannot create, write, or delete its run file. Or `wb` cannot start or check its guardian. Or the
   user has no home directory, thus the limit,
   `--status`, and `--release` cannot find the state directory. Or `--status` found an orphaned run
   with a stopped process, or a run file that it cannot read. Or `--release` left a recorded
-  process stopped, found a run file that it cannot read, or cannot delete a run file.
+  process stopped, found a run file that it cannot read, cannot delete a run file, or cannot read
+  the process list. Or a user ran `--release` and a run of root stays, or root ran `--release`
+  and a run of a user stays.
 - `2`: A usage error. Or the name is on the protected list, and the user did not give
   `--allow-system`. Or a `wb` that runs already limits the name of a new limit run.
 
