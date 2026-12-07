@@ -34,7 +34,7 @@ pub const NOTHING_LIMITED: &str = "wb limits nothing.";
 /// The end of the header of a run whose `wb` still runs.
 const WB_RUNS: &str = "runs";
 /// The end of the header of a run whose `wb` is gone.
-const WB_GONE: &str = "is gone: ORPHANED";
+pub(crate) const WB_GONE: &str = "is gone: ORPHANED";
 /// The line of an orphaned run that has no stopped process.
 const NONE_STOPPED: &str = "  no process of this run is still stopped";
 /// The start of the line for a run file that the reader could not read.

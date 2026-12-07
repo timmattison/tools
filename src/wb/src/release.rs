@@ -30,7 +30,7 @@ use crate::ledger::{self, RunFile, RunRecord, Unreadable};
 use crate::limiter::{Control, Signal};
 use crate::meter::ProcessKey;
 use crate::scan::Kernel;
-use crate::status::{NOTHING_LIMITED, UNREADABLE};
+use crate::status::{NOTHING_LIMITED, UNREADABLE, WB_GONE};
 
 /// The time that `wb --release` waits for a live run to delete its run file
 /// after the `SIGTERM`.
@@ -44,8 +44,6 @@ pub const EXIT_RELEASED: u8 = 0;
 /// unreadable, or a run file cannot be deleted.
 pub const EXIT_ATTENTION: u8 = 1;
 
-/// The end of the header of a run whose `wb` is gone.
-const WB_GONE: &str = "is gone: ORPHANED";
 /// The line of an orphaned run that had no stopped process.
 const NONE_STOPPED: &str = "  no process of this run was stopped";
 /// The end of the line of a process that is still stopped.
