@@ -10,6 +10,10 @@
   stopped.
 - `--release` undoes each limit of `wb`. It stops each `wb` that runs, and it resumes each process
   that a `wb` that is gone left stopped.
+- `wb` does not limit a system process: an Apple platform binary, a process of a system account, or
+  a name on a protected list. `--allow-system` lifts that protection. See
+  [System processes](#system-processes).
+- `wb` runs as root too. Then it limits the processes of each user.
 - To install: `cargo install --git https://github.com/timmattison/tools wb`
 
 Each change that `wb` makes must be one that `wb` can undo completely, and a user must always be
@@ -77,6 +81,7 @@ processes.
 wb node -c 1                # all node processes together, at most 1 core
 wb node -p 150              # all node processes together, at most 150% (1.5 cores)
 wb node -c 1 --dry-run      # measure and show the CPU use, and send no signal
+sudo wb node -c 1           # also the node processes of the other users
 wb --status                 # show each limit of wb, and each process that it left stopped
 wb --release                # undo each limit of wb
 wb --release node           # undo only the limits of node
@@ -90,6 +95,9 @@ wb --release node           # undo only the limits of node
 - `-c`, `--cores <CORES>`: The limit in cores. `1` is one core, and `0.5` is half of one core.
 - `-p`, `--percent <PERCENT>`: The limit in percent, as `top` counts it. `150` is 1.5 cores.
 - `--dry-run`: Measure and show the CPU use, and send no signal.
+- `--allow-system`: Let `wb` limit a system process. Without it, `wb` skips each Apple platform
+  binary, each process of a system account, and each name on the protected list, and it refuses a
+  name on that list. `--help` shows the list. See [System processes](#system-processes).
 - `--status`: Show each limit of `wb`. It takes no other argument, and it needs no name and no
   limit. See [Status](#status).
 - `--release [NAME]`: Undo each limit of `wb`, or only the limits of `NAME`. It takes no limit and
@@ -102,9 +110,10 @@ Except with `--status` and `--release`, a name and exactly one of `-c` and `-p` 
 value that is zero, negative, NaN, or infinite is a usage error. A limit at or above the count of
 cores of the Mac gets a warning, because it has no effect.
 
-`wb` refuses to run as root. In this version, it limits only the processes of the user that runs
-it. `wb --status` only reads, thus root can run it. `wb --release` sends signals, thus root cannot
-run it.
+A user can limit only the processes of that user. Root can limit the processes of each user. The
+rules of [System processes](#system-processes) still apply to root, unless root gives
+`--allow-system`. A run of root keeps its run file in a directory that each user can read (see
+[Status](#status)).
 
 `wb` has no `--shell-setup`. It needs nothing from the shell.
 
@@ -115,7 +124,8 @@ continues.
 ## Output
 
 The limit prints nothing while it runs, except a line when it starts a new guardian (see
-[Undo](#undo)). It prints a warning or an error on the standard error.
+[Undo](#undo)), and a line when it skips a process for a rule of
+[System processes](#system-processes). It prints a warning or an error on the standard error.
 At its start, it also prints there what it released (see
 [The start of a limit run](#the-start-of-a-limit-run)). Issue #884 makes it show the limit while
 it runs.
@@ -146,7 +156,9 @@ Each limit run keeps a run file, so that a user can always find what `wb` limits
 sends no signal, thus it writes no run file.
 
 - **Where.** `~/Library/Application Support/wb/runs/<wb pid>-<start time>.jsonl`. The start time is
-  the start time of `wb` in microseconds since the Unix epoch.
+  the start time of `wb` in microseconds since the Unix epoch. A run of root keeps its file in
+  `/Library/Application Support/wb/runs/`, so that each user can find it. Each run file has mode
+  `0644`, and each directory that `wb` makes for it has mode `0755`.
 - **When.** `wb` creates the file before its first signal. Before it stops a process for the first
   time, it appends the pid, the start time, and the name of that process. When it skips a process
   for the first time, it appends the pid and the reason. A clean exit deletes the file after `wb`
@@ -156,8 +168,9 @@ sends no signal, thus it writes no run file.
 - **Format.** One JSON object on each line, and `wb` only appends. When many recorded processes
   are gone, `wb` rewrites the file through a temporary file and a rename.
 
-`wb --status` reads each run file, and asks the kernel which recorded processes still exist. A
-recorded pid with a different start time is a different process, thus `wb` never shows it.
+`wb --status` reads each run file of the user and each run file of root, and asks the kernel which
+recorded processes still exist. A recorded pid with a different start time is a different process,
+thus `wb` never shows it.
 
 ```
 node: limit 1.00 cores (100%), wb pid 4242 runs
@@ -177,9 +190,18 @@ node: limit 1.00 cores (100%), wb pid 4242 is gone: ORPHANED
   2 processes of this run are still stopped. To resume them: wb --release node
 ```
 
+A run of root shows `root wb pid` in place of `wb pid`, and its command starts with `sudo`:
+
+```
+node: limit 1.00 cores (100%), root wb pid 4242 is gone: ORPHANED
+  pid 4250 (node): stopped
+  1 process of this run is still stopped. To resume it: sudo wb --release node
+```
+
 The command puts the name in single quotes when the shell needs them. With no run file,
 `wb --status` prints `wb limits nothing.` A run file that `wb` cannot read gives the line
-`cannot read the run file <path>: <reason>`.
+`cannot read the run file <path>: <reason>`. If `wb` cannot list a directory of run files, it
+prints `wb: cannot read the run files in <directory>: <reason>`, and exits `1`.
 
 The exit code is `1` when an orphaned run has a stopped process, or when a run file is
 unreadable. Else it is `0`.
@@ -223,13 +245,24 @@ make: wb pid 4400 still runs after SIGTERM: NOT RELEASED
   each of its processes that is stopped. When `wb --release` cannot read the process list, the run
   gets the line `cannot read the process list: <reason>`.
 
+Only root can release a run of root. `wb --release` of a user sends no signal for such a run, and
+the run file stays:
+
+```
+node: root wb pid 4242: NOT RELEASED, because only root can release it. To release it: sudo wb --release node
+```
+
+`sudo wb --release` releases the runs of root. It also releases the runs in the directory of run
+files below the `HOME` that `sudo` gives root. Its lines show `root wb pid` for a run of root.
+
 With no run file, `wb --release` prints `wb limits nothing.`, or `wb limits nothing named <NAME>.`
 with a name. A run file that `wb` cannot read gives the line
 `cannot read the run file <path>: <reason>`, and the file stays.
 
 The exit code is `0` when no recorded process stays stopped. It is `1` when a recorded process
-stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, or when
-`wb --release` cannot read the process list. A `NOT RELEASED` run whose processes all run gives `0`.
+stays stopped, when a run file is unreadable, when `wb --release` cannot delete a run file, when
+`wb --release` cannot read the process list, or when a run of root stays because a user ran
+`wb --release`. A `NOT RELEASED` run whose processes all run gives `0`.
 
 ### The start of a limit run
 
@@ -252,16 +285,20 @@ Each limit run obeys two rules at its start, in this order:
    ```
 
    The new run makes this check after it created its own run file. Thus, of two runs of one name
-   that start at the same time, at least one refuses, and both can refuse. Two runs never limit
-   one name.
+   that start at the same time, at least one refuses, and both can refuse. Two runs of one
+   directory never limit one name.
 
-The dry run obeys neither rule. It sends no signal, `wb` never refuses it, and it never blocks a
-limit run.
+A run of root obeys these two rules in the directory of root, and a run of a user obeys them in the
+directory of that user. Each command that a run of root prints starts with `sudo`.
+
+The dry run obeys neither rule. It sends no signal, another run never makes `wb` refuse it, and it
+never blocks a limit run.
 
 ## The processes that wb never touches
 
-These rules have no override. `wb` reads them again in each scan, because a process can change its
-parent and its process group. When more than one rule applies, the report gives the first one.
+These rules have no override, also not `--allow-system`. `wb` reads them again in each scan,
+because a process can change its parent and its process group. When more than one rule applies,
+the report gives the first one. The rules of [System processes](#system-processes) come after them.
 
 | Rule | Reason in the report | Why |
 | --- | --- | --- |
@@ -269,7 +306,7 @@ parent and its process group. When more than one rule applies, the report gives 
 | `wb` itself | `this is wb itself` | — |
 | The guardian of `wb` | `the guardian of wb` | `wb` starts one child, its guardian. A stopped guardian cannot resume the group after a `SIGKILL` of `wb`. |
 | Each ancestor of `wb` | `an ancestor of wb, and a stop of it can freeze the terminal of wb` | A stop of the shell that runs `wb` freezes the terminal that must stop `wb`. |
-| A process of another user | `a process of another user` | The effective, the real, or the saved user ID is not the user of `wb`. |
+| A process of another user, unless `wb` runs as root | `a process of another user` | The effective, the real, or the saved user ID is not the user of `wb`. A user cannot send a signal to it. |
 | A stopped process | `stopped when wb found it, and wb did not stop it` | A person (Ctrl-Z) or another program stopped it. A `SIGCONT` from `wb` undoes that stop. |
 | A process whose parent `wb` cannot read | `wb cannot read its parent` | The parent exited during the scan. The rule fails closed until the next scan. |
 | A process in a job of an interactive shell | `a job of the interactive shell zsh (pid 800)` | The shell sees each stop of its job, prints a stop notice, and takes the terminal. |
@@ -281,6 +318,53 @@ process that a person types at a prompt, but it can limit the processes under it
 `pnpm test` starts `vitest` and its workers as grandchildren of the shell. The spike of issue #877
 found this rule. See [specs/2026-12-01-wb-shell-jobs.md](../../specs/2026-12-01-wb-shell-jobs.md)
 for the evidence, the known false positives, and the known false negatives.
+
+## System processes
+
+A stop of a system process can make the Mac stop responding. For example, root can limit the
+`WindowServer` to 1%. Thus `wb` does not limit a system process, unless the user gives
+`--allow-system`. These three rules protect the system, also when root runs `wb`:
+
+| Rule | Reason in the report |
+| --- | --- |
+| An Apple platform binary | `an Apple platform binary, which wb limits only with --allow-system` |
+| A process whose code signature `wb` cannot read | `wb cannot read its code signature, thus wb limits it only with --allow-system` |
+| A process of a system account | `a process of a system account (uid 88), which wb limits only with --allow-system` |
+| A name on the protected list | `a system process on the protected list, which wb limits only with --allow-system` |
+
+- **Apple platform binaries.** `csops(pid, CS_OPS_STATUS)` gives the flag `CS_PLATFORM_BINARY`
+  without root. The programs of macOS have it, for example `/bin/sleep` and the `WindowServer`. A
+  program that you install, for example Homebrew `node`, does not have it. If `wb` cannot read the
+  flag, it skips the process, because the rule must fail closed.
+- **System accounts.** One of the effective, the real, and the saved user ID of the process is below
+  500. The report gives that user ID.
+- **The protected list.** `kernel_task`, `launchd`, `WindowServer`, `WindowManager`, `loginwindow`,
+  `Dock`, `Finder`, `SystemUIServer`, `ControlCenter`, `NotificationCenter`, `coreaudiod`, `mds`,
+  `mds_stores`, `mdworker`, `opendirectoryd`, `securityd`, `trustd`, `configd`, `notifyd`,
+  `distnoted`, `cfprefsd`, `logd`, `syslogd`, `powerd`, `hidd`, `bluetoothd`, `airportd`, and
+  `sshd`. The list also protects these names if a future macOS signs them in a different way.
+  `wb --help` shows the list too.
+
+`wb <NAME>` for a name on the list exits `2` before it touches anything. The dry run does the same:
+
+```
+wb: WindowServer is a protected system process, thus wb does not limit it. To limit it anyway, give --allow-system. wb --help shows the protected list.
+```
+
+For a process that matches the name, the rules come after the rules of
+[The processes that wb never touches](#the-processes-that-wb-never-touches). Thus, when a rule
+applies that `--allow-system` cannot lift, the report gives that rule. The dry run gives the reason
+in its report. The limit gives it on the standard error, one time for each process:
+
+```
+wb: skipped pid 4310 (sleep): an Apple platform binary, which wb limits only with --allow-system
+```
+
+The run file also gives the reason, and `wb --status` shows it.
+
+`--allow-system` lifts only these three rules. With it, `wb` still never touches pid 0 and pid 1,
+`wb` itself, its guardian, its ancestors, a stopped process, a process whose parent `wb` cannot
+read, and a job of an interactive shell. A user still cannot limit a process of another user.
 
 ## How wb limits
 
@@ -345,8 +429,8 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
   `--status`, and `--release` cannot find the state directory. Or `--status` found an orphaned run
   with a stopped process, or a run file that it cannot read. Or `--release` left a recorded
   process stopped, found a run file that it cannot read, or cannot delete a run file.
-- `2`: A usage error, or root runs the dry run, the limit, or `--release`. Or a `wb` that runs
-  already limits the name of a new limit run.
+- `2`: A usage error. Or the name is on the protected list, and the user did not give
+  `--allow-system`. Or a `wb` that runs already limits the name of a new limit run.
 
 ## Limits
 
@@ -371,7 +455,12 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
   process while `wb` holds it stopped, `wb` cannot see that stop, and its `SIGCONT` ends it.
 - **A short-lived process.** `wb` reads the CPU time of each member at each scan. A process that
   ends between two scans uses CPU time that `wb` does not see. Issue #885 measures how much.
-- **Root.** `wb` refuses to run as root. Issue #883 adds root.
+- **A run of root and a run of a user.** A limit run looks for another run of its name only in its
+  own directory of run files. Thus a run of root and a run of a user can limit one name at the same
+  time. Each one resumes only the processes that it stopped.
+- **The protected list and the short name.** The rule of the protected list reads only the short
+  name of a process, which holds at most 15 bytes. Thus a name of more than 15 bytes whose first
+  15 bytes are the first 15 bytes of `NotificationCenter` is protected too.
 - **The leader of a job.** `wb` does not limit a process that a person types at the prompt of an
   interactive shell. It limits the processes under it.
 - **A name of more than 31 bytes.** macOS keeps only the first 31 bytes of the name of a process.

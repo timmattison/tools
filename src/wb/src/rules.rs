@@ -1,7 +1,8 @@
 //! The processes that `wb` never touches.
 //!
-//! These rules have no override. `wb` reads them again in each scan, because
-//! a process can change its parent and its process group. The job rule comes
+//! Rules 1 to 8 below have no override. `--allow-system` lifts only rules 9
+//! to 11. `wb` reads the rules again in each scan, because a process can
+//! change its parent and its process group. The job rule comes
 //! from `specs/2026-12-01-wb-shell-jobs.md`, the spike of issue #877.
 //!
 //! When more than one rule applies to a process, [`Guard::skip`] gives the
