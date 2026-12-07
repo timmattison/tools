@@ -23,10 +23,10 @@ one of them.
 > wb --release node
 > ```
 >
-> Give the name that `wb` limited. With no name, `wb --release` also stops each limit that still
-> runs. The next limit run of `wb` also resumes these processes at its start. `wb --status` shows
-> each such run as `ORPHANED`, with its stopped processes. Issue #882 still adds a guardian process
-> that resumes the processes by itself.
+> Give the name that `wb` limited. `wb --release node` also stops a limit of `node` that still
+> runs. With no name, `wb --release` does this for each name. The next limit run of `wb` also
+> resumes these processes at its start. `wb --status` shows each such run as `ORPHANED`, with its
+> stopped processes. Issue #882 still adds a guardian process that resumes the processes by itself.
 >
 > If `wb` is not available, find each stopped process with `ps`:
 >
