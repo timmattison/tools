@@ -1761,6 +1761,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -13497,6 +13498,24 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "wb"
+version = "0.1.0"
+dependencies = [
+ "buildinfo",
+ "childenv",
+ "clap",
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "shellquote",
+ "signal-hook 0.3.18",
+ "tempfile",
+ "testcolor",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

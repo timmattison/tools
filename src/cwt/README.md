@@ -1,11 +1,11 @@
 # cwt (change worktree)
 
 - Change Worktree - Navigate between the git worktrees of a repository and of the
-  repositories inside it. Shows a list of all worktrees with the current one highlighted
-  and the number of each open pull request after its branch, or cycle through them with
-  `-f` (forward) and `-p` (previous). Can also jump directly to a worktree by directory
-  name or branch name. Use `--no-family` to stay inside one repository, and
-  `--shell-setup` to automatically add shell integration to your config.
+  repositories inside it. Shows a list of all worktrees with the current one highlighted,
+  the number of each open pull request after its branch, and the count of the changed files,
+  or cycle through them with `-f` (forward) and `-p` (previous). Can also jump directly to
+  a worktree by directory name or branch name. Use `--no-family` to stay inside one
+  repository, and `--shell-setup` to automatically add shell integration to your config.
 - To install: `cargo install --git https://github.com/timmattison/tools cwt`
 
 Navigate between the git worktrees of a repository and of the repositories inside it. Lists them all, cycles through them, or jumps to a specific one by name.
@@ -13,7 +13,7 @@ Navigate between the git worktrees of a repository and of the repositories insid
 ## Basic Usage
 
 ```bash
-cwt                           # Show list of worktrees with current highlighted, and open PR numbers
+cwt                           # Show list of worktrees with current highlighted, open PR numbers, and changed files
 cwt -f                        # Go to next worktree (wraps around)
 cwt -p                        # Go to previous worktree (wraps around)
 cwt -m                        # Go to the main worktree, or up a level when you are at its root
@@ -231,6 +231,42 @@ each repository of the family, and up to 32 queries run at a time.
   A larger family can wait once for each group of 32.
 - `cwt` asks for up to 1000 open pull requests of each repository. A repository that has
   1000 or more gets a warning that some numbers can be missing.
+
+## Changed files
+
+The list shows the state of the files of each worktree at the end of its row, with the marks
+and the colors that [`gsw`](../gsw/README.md) uses:
+
+| Mark | Meaning | Color |
+| --- | --- | --- |
+| `!N` | N files with a merge conflict | red, bold |
+| `●N` | N files with staged changes that are not committed | green |
+| `○N` | N files with unstaged changes | yellow |
+| `?N` | N untracked files or directories | cyan, dimmed |
+
+```text
+> /code/tools [main] ●2 ○1 ?3
+  /code/tools-worktrees/issue-546 [issue-546] #547 ○4
+  /code/tools-worktrees/170 [170]
+  /code/tools-worktrees/ic-xtermjs [ic-xtermjs] #512 #519 !1 ●6
+```
+
+The marks always have this order. A mark with a count of 0 does not show, thus the row of a
+clean worktree has no marks. A file with staged and unstaged changes counts in `●` and in
+`○`.
+
+- Only the list reads the state of the files. `cwt NAME`, `-f`, `-p`, `-m`, and the error
+  lists do not run `git status`.
+- `cwt` obeys the `status.showUntrackedFiles` setting of each repository. A `yadm` repository
+  sets it to `no`, thus its row shows no untracked files.
+- `cwt` does not write the index of a worktree, thus it never stops a commit that runs at the
+  same time.
+- If `cwt` cannot read the state of a worktree, the row shows `status unknown` in yellow in
+  place of the marks, and one warning line names the worktree and the cause. This also occurs
+  when the directory of the worktree is gone. `--quiet` removes the warning line, but not the
+  text in the row.
+- `CWT_STATUS_TIMEOUT` sets the time limit in seconds, for example `10` or `0.5`. The default
+  is 5. `cwt` reads up to 32 worktrees at a time, and the limit applies to each group of 32.
 
 ## Shell Integration
 

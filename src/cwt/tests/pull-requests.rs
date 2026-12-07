@@ -8,13 +8,16 @@
 
 mod support;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use tempfile::TempDir;
 
-use support::{add_worktree, git, make_repo, pin_git_config, stdout};
+use support::{
+    add_worktree, git, lines_of, make_repo, path_with_first, pin_git_config, real_git, row_of,
+    stdout,
+};
 
 /// An owner that cannot exist on GitHub, so a mistake in a test can never reach
 /// a real repository.
@@ -190,18 +193,9 @@ impl GhStub {
 
     /// Runs `cwt` in `dir` with the stub first on `PATH`.
     fn run(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let path = prepend_to_path(self.path());
+        let path = path_with_first(&[self.path()]);
         run_cwt(dir, args, env, &path)
     }
-}
-
-/// The `PATH` of this test process with `first` in front of it.
-fn prepend_to_path(first: &Path) -> OsString {
-    let mut entries = vec![first.to_path_buf()];
-    if let Some(path) = std::env::var_os("PATH") {
-        entries.extend(std::env::split_paths(&path));
-    }
-    std::env::join_paths(entries).expect("failed to join PATH")
 }
 
 /// Runs the real `cwt` in `dir`.
@@ -215,7 +209,8 @@ fn run_cwt(dir: &Path, args: &[&str], env: &[(&str, &str)], path: &OsStr) -> Out
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env("PATH", path)
-        .env("CWT_PR_TIMEOUT", GENEROUS_LIMIT);
+        .env("CWT_PR_TIMEOUT", GENEROUS_LIMIT)
+        .env("CWT_STATUS_TIMEOUT", GENEROUS_LIMIT);
     for (key, value) in env {
         command.env(key, value);
     }
@@ -305,27 +300,6 @@ fn gh_gets_the_documented_arguments_and_the_gh_variables_of_the_user() {
     );
 }
 
-/// The lines of a listing, as visible glyphs.
-fn lines_of(output: &Output) -> Vec<String> {
-    stdout(output).lines().map(str::to_string).collect()
-}
-
-/// The one line of the listing that names `path`.
-fn row_of(output: &Output, path: &Path) -> String {
-    let shown = path.display().to_string();
-    let rows: Vec<String> = lines_of(output)
-        .into_iter()
-        .filter(|line| line.contains(&format!("{shown} [")))
-        .collect();
-    assert_eq!(
-        rows.len(),
-        1,
-        "expected one row for {shown}, listing was:\n{}",
-        stdout(output)
-    );
-    rows.into_iter().next().expect("one row")
-}
-
 /// The lines of standard error.
 fn stderr_lines(output: &Output) -> Vec<String> {
     stderr(output).lines().map(str::to_string).collect()
@@ -363,15 +337,6 @@ fn family_with_shared_branch(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let fam_shared = root.join("fam-worktrees/shared");
     let kid_shared = fam.join("kid-worktrees/shared");
     (fam, fam_shared, kid_shared)
-}
-
-/// The path of the program `git` that this test process would find.
-fn real_git() -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is not set");
-    std::env::split_paths(&path)
-        .map(|entry| entry.join("git"))
-        .find(|candidate| candidate.is_file())
-        .expect("no git on PATH")
 }
 
 #[test]
@@ -555,6 +520,70 @@ fn the_lookups_of_a_family_run_at_the_same_time() {
     assert_eq!(stderr(&output), "");
 }
 
+/// The text of a `git` that stands in front of the real one. `@DIR@` is the
+/// directory of the `gh` stub, `@REAL@` is the real `git`, and `@KEY@` is the
+/// file name key of the repository whose `gh` lookup the status reads wait for.
+///
+/// A `git status` makes a marker of its own and then waits, with a bound, until
+/// two such markers exist and the lookup of `@KEY@` has started. Two reads that
+/// run one after the other never meet, and the wait ends with an error. It also
+/// makes `git-status.started`, which the stub `gh` can wait for. Each other
+/// command runs the real `git` at once.
+const GIT_WRAPPER: &str = r#"#!/bin/sh
+dir='@DIR@'
+case " $* " in
+  *" status "*)
+    : > "$dir/git-status.$$"
+    : > "$dir/git-status.started"
+    i=0
+    while [ "$i" -lt 600 ]; do
+      count=$(ls "$dir" | grep -c '^git-status\.[0-9][0-9]*$')
+      if [ "$count" -ge 2 ] && [ -f "$dir/@KEY@.started" ]; then break; fi
+      sleep 0.1
+      i=$((i + 1))
+    done
+    count=$(ls "$dir" | grep -c '^git-status\.[0-9][0-9]*$')
+    if [ "$count" -lt 2 ] || [ ! -f "$dir/@KEY@.started" ]; then
+      echo "the status reads did not meet the lookup" >&2
+      exit 1
+    fi
+    ;;
+esac
+exec '@REAL@' "$@"
+"#;
+
+#[test]
+fn the_status_reads_and_the_lookups_run_at_the_same_time() {
+    let (_tmp, root) = scratch();
+    let repo = one_repo_with(&root, &["feature"]);
+    let worktree = root.join("one-worktrees/w0");
+    for dir in [&repo, &worktree] {
+        std::fs::write(dir.join("untracked.txt"), "x\n").expect("failed to write a file");
+    }
+
+    // Both status reads wait for each other and for the lookup of `one`, and
+    // the lookup waits for a status read. Only a run that does the two kinds of
+    // work, and the reads of the worktrees, at the same time lets all of them
+    // end. A run that reads one after the other makes a wait give up.
+    let stub = GhStub::new();
+    stub.answer(ONE, &[Pull::own("main", 1), Pull::own("feature", 2)]);
+    stub.put(ONE, "wait-for", "git-status");
+    let wrapper = TempDir::new().expect("failed to create the wrapper directory");
+    let script = GIT_WRAPPER
+        .replace("@DIR@", &stub.path().display().to_string())
+        .replace("@REAL@", &real_git().display().to_string())
+        .replace("@KEY@", &GhStub::key(ONE));
+    gitscratch::testing::executable::write_executable(wrapper.path().join("git"), script)
+        .expect("failed to write the git wrapper");
+    let path = path_with_first(&[wrapper.path(), stub.path()]);
+
+    let output = run_cwt(&repo, &[], &[], &path);
+
+    assert_eq!(stderr(&output), "");
+    assert!(row_of(&output, &repo).ends_with("[main] #1 ?1"));
+    assert!(row_of(&output, &worktree).ends_with("[feature] #2 ?1"));
+}
+
 #[test]
 fn moving_between_worktrees_never_runs_gh() {
     let (_tmp, root) = scratch();
@@ -631,7 +660,7 @@ fn a_bad_time_limit_gives_one_warning_and_the_list_still_prints() {
     // The repository has no `origin`, so `gh` never runs. A bad value puts the
     // 3 s default back, and a stub that had to answer inside it on a loaded
     // machine would add a second warning that this test does not ask about.
-    // The unit tests of `pr_time_limit_from` show that the default comes back.
+    // The unit tests of `TimeLimit::read_from` show that the default comes back.
     let (_tmp, root) = scratch();
     let repo = root.join("one");
     make_repo(&repo, "main");
@@ -653,7 +682,7 @@ fn a_bad_time_limit_gives_one_warning_and_the_list_still_prints() {
 #[test]
 fn the_help_describes_the_pull_request_numbers_and_their_time_limit() {
     let (_tmp, root) = scratch();
-    let output = run_cwt(&root, &["--help"], &[], &prepend_to_path(&root));
+    let output = run_cwt(&root, &["--help"], &[], &path_with_first(&[&root]));
     assert!(output.status.success());
 
     let help = stdout(&output);

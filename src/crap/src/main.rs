@@ -49,11 +49,12 @@
 //! from the last conversational turn in the transcript (or the live process's
 //! own status when one is attached) — and prints that one scriptable token.
 //! `--status <id>` gets the same cross-user discovery as a resume: it honors
-//! `--user <name>`, and with no flag falls back self-first to the sibling homes,
-//! so a session under another account is reported without any flag. Status only
-//! ever *reads* — a foreign hit is classified in place, never copied or forked,
-//! and no tree is written — and a cross-user miss that stepped over an owner-only
-//! directory prints the same copy-it-first guidance the resume forms do.
+//! `--user <name>`, and with no flag falls back self-first to the sibling homes
+//! and then to the machine backups, so a session under another account or in a
+//! backup is reported without any flag. Status only ever *reads* — a foreign hit
+//! is classified in place, never copied or forked, and no tree is written — and a
+//! cross-user miss that stepped over an owner-only directory prints the same
+//! copy-it-first guidance the resume forms do.
 //! Given no id, `--status` instead lists every session recorded for the current
 //! directory, each with its state and the times its transcript was started and
 //! last written (read from the transcript's own timestamps, not file mtimes).
@@ -62,15 +63,15 @@
 //!
 //! Each fork that `crap` starts adds one line to a fork log: `forks.jsonl` in
 //! the `crap` directory of the data directory of the current user (see
-//! [`fork_log`]). That is each `--here` fork, each `--expand` fork, and each
-//! cross-user resume. The
-//! binary writes the line immediately before it prints the fork output, so
-//! the line names the source, the fork id, the account that owns the source,
-//! both directories, and the kind of fork. Claude Code records no link between
-//! a fork and its source, so the log is the only record of a fork that `crap`
-//! made. A cross-user fork writes to the log of the current user, never into
-//! the other home. If the log cannot be written, `crap` shows a warning and
-//! continues the fork.
+//! [`fork_log`]). That is each `--here` fork, each `--expand` fork, each
+//! cross-user resume, and each resume from a backup. The binary writes the line
+//! immediately before it prints the fork output, so the line names the source, the
+//! fork id, the account that owns the source (or the label of its backup), both
+//! directories, and the kind of fork. Claude Code records no link between a fork
+//! and its source, so the log is the only record of a fork that `crap` made. A
+//! cross-user fork writes to the log of the current user, never into the other
+//! home. If the log cannot be written, `crap` shows a warning and continues the
+//! fork.
 //!
 //! With `--forks <id>`, it resumes nothing: it reads the log and lists each
 //! fork of the session, with `saved` or `not saved` (the lookup of
@@ -106,6 +107,14 @@
 //! searching a phantom tree and reporting a misleading "no session found". (An
 //! account whose tree is merely unreadable to you is real, not invalid: it
 //! resolves, and the owner-only guidance below takes over.)
+//!
+//! Last, the lookup searches the machine backups: copies of the `~/.claude`
+//! directory of other machines, in `~/claude-backups/<user>-<host>-dot-claude`
+//! (see [`claude_transcript::backups`]). The order is your own tree, the other
+//! accounts, then the backups by label. A backup is an older copy, so a live tree
+//! comes before it. A hit in a backup gets the same copy-and-fork as a hit in
+//! another account, and the backup is only read. `--user` never searches a
+//! backup, and the label of a backup is never used as an account name.
 //!
 //! A cross-user default resume lands at the session's *original* recorded
 //! directory, and refuses rather than silently substituting the current one when
@@ -172,9 +181,9 @@ mod exit_codes {
     pub const NO_HOME_DIR: i32 = 6;
     /// The session is already running in another process.
     pub const SESSION_ALREADY_RUNNING: i32 = 7;
-    /// `--here`, `--expand`, or a cross-user resume: the project folder or the
-    /// import (a symlink, a copy, or an expanded import) could not be made, or
-    /// `--expand` could not read the transcript.
+    /// `--here`, `--expand`, a cross-user resume, or a resume from a backup: the
+    /// project folder or the import (a symlink, a copy, or an expanded import)
+    /// could not be made, or `--expand` could not read the transcript.
     pub const HERE_LINK_ERROR: i32 = 8;
     /// `--here`: the current working directory could not be determined.
     pub const HERE_PWD_UNAVAILABLE: i32 = 9;
@@ -264,22 +273,68 @@ fn find_session_file(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
     None
 }
 
-/// One user's `~/.claude/projects` directory, tagged with who owns it.
-///
-/// Cross-user discovery searches an ordered list of these roots; the `is_self`
-/// flag lets the resume logic pick "resume in place" (the current user's own
-/// session) versus "copy into my tree and fork" (another user's session).
+/// Who owns a search root.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct UserProjects {
-    /// The account name (the home directory's file name).
-    user: String,
-    /// That user's `.../.claude/projects` directory.
-    projects_dir: PathBuf,
-    /// Whether this is the invoking user's own tree.
-    is_self: bool,
+enum Owner {
+    /// The invoking user's own tree. Carries the account name.
+    Me(String),
+    /// Another account of this machine. Carries the account name.
+    Account(String),
+    /// A machine backup in `~/claude-backups`. Carries the label, which is not
+    /// an account name.
+    Backup(String),
+    /// The directory of the machine backups, when its list could not be read.
+    /// Carries the name of the directory, for example `claude-backups`. The
+    /// search never lists it. It records the directory as skipped.
+    UnlistedBackups(String),
 }
 
-/// The current user's own `~/.claude/projects` root (`is_self = true`).
+impl Owner {
+    /// Whether this is the invoking user's own tree.
+    fn is_self(&self) -> bool {
+        matches!(self, Owner::Me(_))
+    }
+
+    /// The account name, or the label of a backup. The fork log records it as
+    /// `source_user`.
+    fn name(&self) -> &str {
+        match self {
+            Owner::Me(name)
+            | Owner::Account(name)
+            | Owner::Backup(name)
+            | Owner::UnlistedBackups(name) => name,
+        }
+    }
+
+    /// The account name, for a message that names an account. A backup has none.
+    fn account(&self) -> Option<&str> {
+        match self {
+            Owner::Me(name) | Owner::Account(name) => Some(name),
+            Owner::Backup(_) | Owner::UnlistedBackups(_) => None,
+        }
+    }
+
+    /// Whether this is a machine backup, or the directory of the backups when
+    /// its list failed.
+    fn is_backup(&self) -> bool {
+        matches!(self, Owner::Backup(_) | Owner::UnlistedBackups(_))
+    }
+}
+
+/// One `~/.claude/projects` directory, tagged with who owns it.
+///
+/// Cross-user discovery searches an ordered list of these roots. The owner lets
+/// the resume logic pick "resume in place" (the current user's own session)
+/// versus "copy into my tree and fork" (any other owner).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UserProjects {
+    /// Who owns the tree.
+    owner: Owner,
+    /// The `.../.claude/projects` directory.
+    projects_dir: PathBuf,
+}
+
+/// The current user's own `~/.claude/projects` root ([`Owner::Me`]).
 ///
 /// `home` is passed explicitly rather than read from the environment here, so
 /// the mapping stays tempdir-testable; the one place that reads
@@ -291,16 +346,15 @@ fn self_projects(home: &Path) -> UserProjects {
         .unwrap_or_default()
         .to_string();
     UserProjects {
-        user,
+        owner: Owner::Me(user),
         projects_dir: projects_dir(home),
-        is_self: true,
     }
 }
 
 /// A sibling user's `~/.claude/projects` root, resolved as `users_parent/name`.
 ///
-/// `is_self` is set when `name` names the tree of `self_name` (the invoking
-/// user), so a `--user` that names the current account is treated as a
+/// The owner is [`Owner::Me`] when `name` names the tree of `self_name` (the
+/// invoking user), so a `--user` that names the current account is treated as a
 /// same-user hit. One home can answer to several names: a case variant on a
 /// case-insensitive filesystem (`Tim` for `tim` on the macOS default, or on an
 /// ext4 casefold, CIFS or ntfs3 home on Linux), or a symlinked alias. A name
@@ -315,10 +369,14 @@ fn user_projects(users_parent: &Path, name: &str, self_name: &str) -> UserProjec
     let dir = projects_dir(&users_parent.join(name));
     let is_self = name == self_name
         || tree_key(&dir) == tree_key(&projects_dir(&users_parent.join(self_name)));
+    let name = name.to_string();
     UserProjects {
-        user: name.to_string(),
+        owner: if is_self {
+            Owner::Me(name)
+        } else {
+            Owner::Account(name)
+        },
         projects_dir: dir,
-        is_self,
     }
 }
 
@@ -423,20 +481,19 @@ fn enumerate_user_projects(users_parent: &Path, self_name: &str) -> Vec<UserProj
                 // Foreign by construction, with no alias compare per entry:
                 // a sibling that names the tree of self is dropped below.
                 others.push(UserProjects {
-                    user: name.to_string(),
+                    owner: Owner::Account(name.to_string()),
                     projects_dir: dir,
-                    is_self: false,
                 });
             }
         }
     }
     // Sort the siblings by account name so the order is independent of however
     // the filesystem enumerated the parent directory.
-    others.sort_by(|a, b| a.user.cmp(&b.user));
+    others.sort_by(|a, b| a.owner.name().cmp(b.owner.name()));
 
     let mut roots = Vec::with_capacity(others.len() + 1);
     // Self goes in first and unconditionally, claiming the key of its tree, so it
-    // stays root zero and is the only entry that can ever carry `is_self`. A
+    // stays root zero and is the only entry that can ever be `Owner::Me`. A
     // sibling that names this tree, by the name of self or by an alias, has the
     // same tree key, so the dedupe below drops it.
     let me = user_projects(users_parent, self_name, self_name);
@@ -518,7 +575,7 @@ fn resolve_user_roots(users_parent: &Path, name: &str, self_name: &str) -> UserR
             name: name.to_string(),
             available: enumerate_user_projects(users_parent, self_name)
                 .into_iter()
-                .map(|root| root.user)
+                .filter_map(|root| root.owner.account().map(str::to_string))
                 .collect(),
         },
     }
@@ -577,8 +634,8 @@ fn format_invalid_user(name: &str, available: &[String]) -> String {
 /// caller has to re-walk the tree to work out what it was denied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SkippedDir {
-    /// The account whose `~/.claude/projects` tree the directory belongs to.
-    user: String,
+    /// The owner of the `~/.claude/projects` tree the directory belongs to.
+    owner: Owner,
     /// The directory itself, unreadable to the invoking user.
     dir: PathBuf,
 }
@@ -586,11 +643,11 @@ struct SkippedDir {
 /// The outcome of searching an ordered list of roots for a session id.
 #[derive(Debug)]
 enum FoundSession {
-    /// The transcript, and which root (hence user / `is_self`) it came from.
+    /// The transcript, and the root it came from, which carries its owner.
     Found {
         /// The `<id>.jsonl` transcript that matched.
         path: PathBuf,
-        /// The root it was found under, carrying the owning user and `is_self`.
+        /// The root it was found under, which carries its owner.
         root: UserProjects,
     },
     /// The id was not found in any *readable* location under the searched roots.
@@ -631,16 +688,30 @@ enum FoundSession {
 /// says nothing the user could act on.
 ///
 /// A root whose `projects_dir` cannot even be listed is the same failure one
-/// level up, and is recorded as a single skip naming the root itself.
+/// level up, and is recorded as a single skip naming the root itself. For a
+/// backup root, each error of that listing counts, not only `PermissionDenied`.
+/// An [`Owner::UnlistedBackups`] root is always recorded as skipped, and the
+/// search does not read it, because the list of backups already failed.
 fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
     let file_name = format!("{id}.jsonl");
     let mut skipped = Vec::new();
     for root in roots {
+        if matches!(root.owner, Owner::UnlistedBackups(_)) {
+            skipped.push(SkippedDir {
+                owner: root.owner.clone(),
+                dir: root.projects_dir.clone(),
+            });
+            continue;
+        }
         let entries = match std::fs::read_dir(&root.projects_dir) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            // A backup can fail in other ways, for example a symlink to a volume
+            // that is not mounted. The user can act on each of them.
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied || root.owner.is_backup() =>
+            {
                 skipped.push(SkippedDir {
-                    user: root.user.clone(),
+                    owner: root.owner.clone(),
                     dir: root.projects_dir.clone(),
                 });
                 continue;
@@ -662,7 +733,7 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                     skipped.push(SkippedDir {
-                        user: root.user.clone(),
+                        owner: root.owner.clone(),
                         dir,
                     });
                 }
@@ -681,11 +752,12 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
 /// The first root is named in full — on the no-flag path that is always the
 /// current user's own tree, and on the `--user <name>` path it is the only root
 /// there is — because it is the one location the user can act on. Any remaining
-/// roots collapse into a single count, deliberately *without* their account
-/// names: the automatic cross-user fallback searches every sibling home that has
-/// ever run Claude, so naming them would turn a mistyped id on a shared machine
-/// into a roster of who else has an account there. The block is therefore never
-/// more than two lines, however many accounts were searched.
+/// roots collapse into one count for the accounts and one count for the backups,
+/// deliberately *without* their names: the automatic cross-user fallback searches
+/// every sibling home that has ever run Claude, so naming them would turn a
+/// mistyped id on a shared machine into a roster of who else has an account
+/// there. A count of zero gets no line. The block is therefore never more than
+/// three lines, however many roots were searched.
 ///
 /// Returns an empty string for an empty root list. No caller can produce one
 /// (the current user is always root zero), but keeping the function total means
@@ -698,14 +770,60 @@ fn format_searched_roots(roots: &[UserProjects]) -> String {
         return String::new();
     };
     let mut lines = format!("{INDENT}looked under {}\n", first.projects_dir.display());
-    let others = roots.len() - 1;
-    if others > 0 {
-        let account = if others == 1 { "account" } else { "accounts" };
+    let rest = roots.iter().skip(1);
+    let backups = rest.clone().filter(|root| root.owner.is_backup()).count();
+    let accounts = rest.count() - backups;
+    if accounts > 0 {
+        let noun = if accounts == 1 { "account" } else { "accounts" };
         lines.push_str(&format!(
-            "{INDENT}…and {others} other {account} on this machine\n"
+            "{INDENT}…and {accounts} other {noun} on this machine\n"
         ));
     }
+    if backups > 0 {
+        let noun = if backups == 1 {
+            "directory"
+        } else {
+            "directories"
+        };
+        lines.push_str(&format!("{INDENT}…and {backups} backup {noun}\n"));
+    }
     lines
+}
+
+/// The most backup paths that [`format_unreadable_backups`] names.
+const MAX_UNREADABLE_BACKUPS_NAMED: usize = 10;
+
+/// The lines for a miss that could not read part of the machine backups,
+/// indented to hang under the `Error:` line.
+///
+/// Returns an empty string when no backup directory was skipped. It names no
+/// `sudo` command: the user owns the backups, and a backup label is not an
+/// account. A backup that a root account made can hold hundreds of sealed
+/// folders, thus the list stops after [`MAX_UNREADABLE_BACKUPS_NAMED`] paths.
+fn format_unreadable_backups(skipped: &[SkippedDir]) -> String {
+    /// The hanging indent that aligns a detail line under the `Error:` prefix.
+    const INDENT: &str = "       ";
+
+    let dirs: Vec<&SkippedDir> = skipped.iter().filter(|dir| dir.owner.is_backup()).collect();
+    if dirs.is_empty() {
+        return String::new();
+    }
+    let (noun, verb) = if dirs.len() == 1 {
+        ("directory", "cannot be read and was skipped")
+    } else {
+        ("directories", "cannot be read and were skipped")
+    };
+    let mut out = format!("{INDENT}{} {noun} of your backups {verb}:\n", dirs.len());
+    for dir in dirs.iter().take(MAX_UNREADABLE_BACKUPS_NAMED) {
+        out.push_str(&format!("{INDENT}  {}\n", dir.dir.display()));
+    }
+    if dirs.len() > MAX_UNREADABLE_BACKUPS_NAMED {
+        out.push_str(&format!(
+            "{INDENT}  …and {} more\n",
+            dirs.len() - MAX_UNREADABLE_BACKUPS_NAMED
+        ));
+    }
+    out
 }
 
 /// The actionable guidance for a miss whose scan was refused entry to owner-only
@@ -713,7 +831,9 @@ fn format_searched_roots(roots: &[UserProjects]) -> String {
 ///
 /// Returns an empty string when nothing was skipped, so the not-found path can
 /// print it unconditionally: a genuine "that id is not on this machine" gains
-/// nothing, and a caller never has to branch on the shape of the miss.
+/// nothing, and a caller never has to branch on the shape of the miss. It reads
+/// only the skipped directories of an account. A skipped backup directory has no
+/// account, thus [`format_unreadable_backups`] reports it.
 ///
 /// The guidance stops at *telling the user what to run*. `crap` searches other
 /// homes with exactly the privileges it was invoked with, and reading a `0o700`
@@ -748,19 +868,23 @@ fn format_owner_only_guidance(
     /// rather than as prose.
     const COMMAND_INDENT: &str = "         ";
 
-    let Some(first) = skipped.first() else {
+    // Only an account can get a `sudo -u` command. A backup label is not one.
+    let accounts: Vec<(&str, &SkippedDir)> = skipped
+        .iter()
+        .filter_map(|dir| dir.owner.account().map(|account| (account, dir)))
+        .collect();
+    let Some(&(owner, first)) = accounts.first() else {
         return String::new();
     };
-    let owner = first.user.as_str();
 
     // Count per account, keeping first-seen (scan) order: the roots were searched
     // in a deliberate order (self first, then siblings by name), and reporting in
     // that same order keeps the message stable run to run.
     let mut counts: Vec<(&str, usize)> = Vec::new();
-    for dir in skipped {
-        match counts.iter_mut().find(|(user, _)| *user == dir.user) {
+    for &(account, _) in &accounts {
+        match counts.iter_mut().find(|(user, _)| *user == account) {
             Some((_, count)) => *count += 1,
-            None => counts.push((dir.user.as_str(), 1)),
+            None => counts.push((account, 1)),
         }
     }
 
@@ -799,7 +923,7 @@ fn format_owner_only_guidance(
     // rather than panicking on a message that only exists to be helpful.
     let search_root = roots
         .iter()
-        .find(|root| root.user == owner)
+        .find(|root| root.owner.account() == Some(owner))
         .map_or(first.dir.as_path(), |root| root.projects_dir.as_path());
     // The project folder for the current directory. An unavailable `pwd` encodes
     // to the empty string, which leaves a still-runnable `mkdir -p` the user can
@@ -1249,7 +1373,7 @@ fn resolve_here_import(
     // Same-user hit → symlink (unchanged). Cross-user hit → copy, so nothing is
     // symlinked into another user's home and the import is a self-contained
     // snapshot owned by the current user.
-    let mode = if root.is_self {
+    let mode = if root.owner.is_self() {
         ImportMode::Symlink
     } else {
         ImportMode::Copy
@@ -1259,7 +1383,7 @@ fn resolve_here_import(
     Ok(HereImport {
         link,
         source_transcript: path,
-        source_user: root.user,
+        source_user: root.owner.name().to_string(),
     })
 }
 
@@ -2063,6 +2187,11 @@ struct Cli {
     /// that belongs to another account is found without any flag, copied into
     /// your own tree and forked there (see `--user`).
     ///
+    /// Last, `crap` searches the backups of other machines in `~/claude-backups`,
+    /// in the order of their names. A backup is a copy of a `~/.claude` directory
+    /// with the name `<user>-<host>-dot-claude`. A session from a backup is also
+    /// copied into your own tree and forked there. The backup is only read.
+    ///
     /// Optional with `--status`: given no id, `--status` lists every session
     /// recorded for the current directory instead of resolving one.
     #[arg(
@@ -2142,7 +2271,8 @@ struct Cli {
     ///
     /// Not required for a cross-user resume: with no `--user` the lookup is
     /// self-first and falls back to the sibling homes on its own, so the flag
-    /// is only for forcing one particular account.
+    /// is only for forcing one particular account. With `--user`, `crap` never
+    /// searches the backups in `~/claude-backups`.
     #[arg(long, value_name = "NAME", conflicts_with = "shell_setup")]
     user: Option<String>,
 
@@ -2166,8 +2296,8 @@ struct Cli {
     /// The report lists each fork of the session, with `saved` or `not saved`,
     /// and the chain of sessions that it was forked from. It resumes nothing and
     /// writes nothing. The log has only the forks that `crap` started: `--here`,
-    /// `--expand`, and the cross-user resume. An `--expand` fork shows
-    /// `(expanded)`.
+    /// `--expand`, the cross-user resume, and the resume from a backup. An
+    /// `--expand` fork shows `(expanded)`.
     ///
     /// Each such fork adds one JSON line to `forks.jsonl` in the `crap`
     /// directory of your data directory: `~/Library/Application Support/crap`
@@ -2246,12 +2376,13 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
 /// with [`exit_codes::SESSION_NOT_FOUND`].
 ///
 /// Every not-found path goes through here so the message is assembled in exactly
-/// one place: the headline, the "where I looked" summary, and the owner-only
-/// guidance are three facets of one answer, and splitting them across call sites
-/// is how they drift. The headline hedges — "no *readable* Claude session" —
-/// precisely when the scan was refused entry somewhere, because with an opaque
-/// directory in the way "it is not here" is a certainty `crap` does not have; a
-/// clean miss keeps the flat wording it has always had.
+/// one place: the headline, the "where I looked" summary, the owner-only
+/// guidance, and the list of unreadable backup directories are facets of one
+/// answer, and splitting them across call sites is how they drift. The headline
+/// hedges — "no *readable* Claude session" — precisely when the scan was refused
+/// entry somewhere, because with an opaque directory in the way "it is not here"
+/// is a certainty `crap` does not have; a clean miss keeps the flat wording it
+/// has always had.
 ///
 /// The working directory is resolved here rather than threaded in from the
 /// callers, because it is only ever needed for the guidance. A failure is
@@ -2270,6 +2401,7 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
         "{}",
         format_owner_only_guidance(session_id, roots, skipped, &pwd)
     );
+    eprint!("{}", format_unreadable_backups(skipped));
     exit(exit_codes::SESSION_NOT_FOUND);
 }
 
@@ -2506,7 +2638,7 @@ fn expand_here_or_continue(
             time: fork_time_now(),
             source_id: session_id.to_string(),
             fork_id: fork_id.as_str().to_string(),
-            source_user: root.user,
+            source_user: root.owner.name().to_string(),
             source_dir: recorded_cwd(&source),
             fork_dir: pwd.to_string_lossy().into_owned(),
             kind: fork_log::ForkKind::Here,
@@ -2551,7 +2683,8 @@ fn log_fork(log: Option<&Path>, record: &fork_log::ForkRecord) {
 /// log file that does not exist is an empty log and gives no warning. The
 /// report uses the records that could be read. When the log does not know the
 /// id (no fork and no source) and no transcript has the id, the function exits
-/// with [`exit_codes::SESSION_NOT_FOUND`]. When the log knows the id, the
+/// with [`exit_codes::SESSION_NOT_FOUND`]. The miss names each backup directory
+/// that could not be read. When the log knows the id, the
 /// report prints and the exit code is 0, also when no transcript has the id.
 ///
 /// With `scan`, the function then reads the transcripts of `projects_dir`, the
@@ -2624,16 +2757,17 @@ fn run_forks(
     let chain = fork_log::source_chain(&records, session_id);
     let transcript = find_session_across(roots, session_id);
 
-    if forks.is_empty()
-        && chain.links.is_empty()
-        && matches!(transcript, FoundSession::NotFound { .. })
-    {
-        eprintln!(
-            "{} no Claude session and no fork log line has id '{session_id}'",
-            "Error:".red().bold()
-        );
-        eprint!("{}", format_searched_roots(roots));
-        exit(exit_codes::SESSION_NOT_FOUND);
+    let log_knows_id = !forks.is_empty() || !chain.links.is_empty();
+    if !log_knows_id {
+        if let FoundSession::NotFound { skipped } = &transcript {
+            eprintln!(
+                "{} no Claude session and no fork log line has id '{session_id}'",
+                "Error:".red().bold()
+            );
+            eprint!("{}", format_searched_roots(roots));
+            eprint!("{}", format_unreadable_backups(skipped));
+            exit(exit_codes::SESSION_NOT_FOUND);
+        }
     }
     print!(
         "{}",
@@ -2672,13 +2806,13 @@ fn fork_time_now() -> String {
 /// stdout and exit.
 ///
 /// The session is located across `roots` — the current user's own tree (self
-/// first, then sibling homes on a miss), or a single sibling's tree when `--user`
-/// was given — exactly like the resume forms, so a foreign session's state is
-/// reported without ever copying, forking, or writing anywhere. Prints the bare
-/// state token by default, or the full report as JSON when `json` is set. A miss
-/// goes through the shared not-found path, so an id that turned up in nothing
-/// readable while owner-only directories were skipped gets the same actionable
-/// guidance the resume forms print.
+/// first, then sibling homes and backups on a miss), or a single sibling's tree
+/// when `--user` was given — exactly like the resume forms, so a foreign
+/// session's state is reported without ever copying, forking, or writing
+/// anywhere. Prints the bare state token by default, or the full report as JSON
+/// when `json` is set. A miss goes through the shared not-found path, so an id
+/// that turned up in nothing readable while owner-only directories were skipped
+/// gets the same actionable guidance the resume forms print.
 fn run_status(roots: &[UserProjects], session_id: &str, json: bool) -> ! {
     let sessions_dir = claude_sessions_dir().unwrap_or_default();
     match resolve_status_report(roots, &sessions_dir, session_id, pid_is_alive) {
@@ -2970,7 +3104,7 @@ fn run_resume(
                     time: fork_time_now(),
                     source_id: session_id.to_string(),
                     fork_id: fork_id.as_str().to_string(),
-                    source_user: root.user,
+                    source_user: root.owner.name().to_string(),
                     source_dir: Some(dir.to_string_lossy().into_owned()),
                     fork_dir: dir.to_string_lossy().into_owned(),
                     kind: fork_log::ForkKind::ForkAt,
@@ -2985,7 +3119,7 @@ fn run_resume(
         }
     }
 
-    if root.is_self {
+    if root.owner.is_self() {
         // Same-user hit: resume the very session in place, as today.
         abort_if_session_live(session_id, false, force);
         print!("{}", format_output(&dir, session_id));
@@ -3007,7 +3141,7 @@ fn run_resume(
                     time: fork_time_now(),
                     source_id: session_id.to_string(),
                     fork_id: fork_id.as_str().to_string(),
-                    source_user: root.user,
+                    source_user: root.owner.name().to_string(),
                     source_dir: Some(dir.to_string_lossy().into_owned()),
                     fork_dir: dir.to_string_lossy().into_owned(),
                     kind: fork_log::ForkKind::ForkAt,
@@ -3030,6 +3164,38 @@ fn run_resume(
     }
 }
 
+/// Adds the machine backups of `~/claude-backups` after `roots`, sorted by label.
+///
+/// Only a search with no `--user` calls this. When the list of backups cannot be
+/// read, one [`Owner::UnlistedBackups`] root names `~/claude-backups` itself.
+/// The search records that root as skipped and does not read it again.
+///
+/// `dir` is the directory of the backups, and `listed` is the result of reading it.
+fn with_backups(
+    mut roots: Vec<UserProjects>,
+    dir: PathBuf,
+    listed: std::io::Result<Vec<claude_transcript::Backup>>,
+) -> Vec<UserProjects> {
+    match listed {
+        Ok(backups) => roots.extend(backups.into_iter().map(|backup| UserProjects {
+            owner: Owner::Backup(backup.label),
+            projects_dir: backup.projects,
+        })),
+        Err(_) => {
+            let label = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            roots.push(UserProjects {
+                owner: Owner::UnlistedBackups(label),
+                projects_dir: dir,
+            });
+        }
+    }
+    roots
+}
+
 /// Builds the ordered search roots for a session lookup, honoring `--user`.
 ///
 /// This is the one place that reads the env-coupled home layout —
@@ -3042,6 +3208,8 @@ fn run_resume(
 /// With no `--user`, the current user's own tree is searched first and, only on a
 /// miss, every sibling home that has run Claude (self-first, so an id the current
 /// user already owns always wins and the common case never reaches another home).
+/// The machine backups of `~/claude-backups` come last, after all the accounts
+/// (see [`with_backups`]). `--user` never searches a backup.
 /// With `--user <name>`, only that sibling's tree is searched — the current user's
 /// is skipped, which is also how an id is disambiguated on purpose.
 ///
@@ -3053,14 +3221,21 @@ fn run_resume(
 /// resolvable parent/name keeps today's single-user behavior with no fallback.
 fn resolve_search_roots(home: &Path, user: Option<&str>) -> Vec<UserProjects> {
     match user {
-        None => match (home.file_name().and_then(|n| n.to_str()), home.parent()) {
-            (Some(self_name), Some(users_parent)) => {
-                enumerate_user_projects(users_parent, self_name)
-            }
-            // A home with no resolvable parent/name (unusual): keep today's
-            // single-user behavior exactly, with no cross-user fallback.
-            _ => vec![self_projects(home)],
-        },
+        None => {
+            let roots = match (home.file_name().and_then(|n| n.to_str()), home.parent()) {
+                (Some(self_name), Some(users_parent)) => {
+                    enumerate_user_projects(users_parent, self_name)
+                }
+                // A home with no resolvable parent/name (unusual): keep today's
+                // single-user behavior exactly, with no cross-user fallback.
+                _ => vec![self_projects(home)],
+            };
+            with_backups(
+                roots,
+                claude_transcript::backups_dir(home),
+                claude_transcript::backups(home),
+            )
+        }
         Some(name) => {
             let (Some(self_name), Some(users_parent)) =
                 (home.file_name().and_then(|n| n.to_str()), home.parent())
@@ -4215,21 +4390,21 @@ mod tests {
         let parent = Path::new("/Users");
         // A `--user` naming the current account is a same-user hit.
         let me = user_projects(parent, "timmattison", "timmattison");
-        assert_eq!(me.user, "timmattison");
+        assert_eq!(me.owner.name(), "timmattison");
         assert_eq!(
             me.projects_dir,
             Path::new("/Users/timmattison/.claude/projects")
         );
-        assert!(me.is_self);
+        assert!(me.owner.is_self());
 
         // A different account is a cross-user root.
         let other = user_projects(parent, "scyloswork", "timmattison");
-        assert_eq!(other.user, "scyloswork");
+        assert_eq!(other.owner.name(), "scyloswork");
         assert_eq!(
             other.projects_dir,
             Path::new("/Users/scyloswork/.claude/projects")
         );
-        assert!(!other.is_self);
+        assert!(!other.owner.is_self());
     }
 
     /// Makes the upper-case form of `name` a second name for the home
@@ -4262,9 +4437,9 @@ mod tests {
         let variant = case_variant_of(parent, "me");
 
         let root = user_projects(parent, &variant, "me");
-        assert_eq!(root.user, variant);
+        assert_eq!(root.owner.name(), variant);
         assert!(
-            root.is_self,
+            root.owner.is_self(),
             "--user {variant} names the tree of `me`, so it is a same-user root"
         );
     }
@@ -4281,7 +4456,7 @@ mod tests {
 
         let root = user_projects(parent, "me-alias", "me");
         assert!(
-            root.is_self,
+            root.owner.is_self(),
             "--user me-alias names the tree of `me`, so it is a same-user root"
         );
     }
@@ -4296,7 +4471,7 @@ mod tests {
             fs::create_dir_all(parent.join(user).join(".claude").join("projects")).unwrap();
         }
 
-        assert!(!user_projects(parent, "other", "me").is_self);
+        assert!(!user_projects(parent, "other", "me").owner.is_self());
     }
 
     /// The root of the data volume, which a firmlink joins to each top-level
@@ -4341,7 +4516,7 @@ mod tests {
 
         let root = user_projects(parent, &alias, "me");
         assert!(
-            root.is_self,
+            root.owner.is_self(),
             "--user {alias} names the tree of `me`, so it is a same-user root"
         );
     }
@@ -4350,12 +4525,12 @@ mod tests {
     fn self_projects_marks_the_current_users_tree() {
         let home = Path::new("/Users/timmattison");
         let mine = self_projects(home);
-        assert_eq!(mine.user, "timmattison");
+        assert_eq!(mine.owner.name(), "timmattison");
         assert_eq!(
             mine.projects_dir,
             Path::new("/Users/timmattison/.claude/projects")
         );
-        assert!(mine.is_self);
+        assert!(mine.owner.is_self());
     }
 
     #[test]
@@ -4368,15 +4543,14 @@ mod tests {
         fs::write(&file, "{}\n").unwrap();
 
         let root = UserProjects {
-            user: "me".to_string(),
+            owner: Owner::Me("me".to_string()),
             projects_dir: projects,
-            is_self: true,
         };
         match find_session_across(std::slice::from_ref(&root), SAMPLE_ID) {
             FoundSession::Found { path, root: found } => {
                 assert_eq!(path, file);
-                assert_eq!(found.user, "me");
-                assert!(found.is_self);
+                assert_eq!(found.owner.name(), "me");
+                assert!(found.owner.is_self());
             }
             FoundSession::NotFound { .. } => panic!("expected the id to be found"),
         }
@@ -4388,9 +4562,8 @@ mod tests {
         let projects = dir.path().join("home/.claude/projects");
         fs::create_dir_all(&projects).unwrap();
         let root = UserProjects {
-            user: "me".to_string(),
+            owner: Owner::Me("me".to_string()),
             projects_dir: projects,
-            is_self: true,
         };
         assert!(matches!(
             find_session_across(&[root], SAMPLE_ID),
@@ -4417,21 +4590,19 @@ mod tests {
 
         let roots = vec![
             UserProjects {
-                user: "me".to_string(),
+                owner: Owner::Me("me".to_string()),
                 projects_dir: self_projects,
-                is_self: true,
             },
             UserProjects {
-                user: "other".to_string(),
+                owner: Owner::Account("other".to_string()),
                 projects_dir: other_projects,
-                is_self: false,
             },
         ];
         match find_session_across(&roots, SAMPLE_ID) {
             FoundSession::Found { path, root } => {
                 assert_eq!(path, self_file, "must resolve to the self copy");
-                assert!(root.is_self);
-                assert_eq!(root.user, "me");
+                assert!(root.owner.is_self());
+                assert_eq!(root.owner.name(), "me");
             }
             FoundSession::NotFound { .. } => panic!("expected the id to be found in self"),
         }
@@ -4485,9 +4656,8 @@ mod tests {
         }
 
         let root = UserProjects {
-            user: "other".to_string(),
+            owner: Owner::Account("other".to_string()),
             projects_dir: projects,
-            is_self: false,
         };
         // Capture first, unlock second, assert last — a panic before the unlock
         // would strand an undeletable directory inside the tempdir.
@@ -4498,7 +4668,7 @@ mod tests {
             FoundSession::NotFound { skipped } => assert_eq!(
                 skipped,
                 vec![SkippedDir {
-                    user: "other".to_string(),
+                    owner: Owner::Account("other".to_string()),
                     dir: locked,
                 }],
                 "the unreadable dir must be recorded against the user who owns it"
@@ -4527,9 +4697,8 @@ mod tests {
         }
 
         let root = UserProjects {
-            user: "other".to_string(),
+            owner: Owner::Account("other".to_string()),
             projects_dir: projects,
-            is_self: false,
         };
         let found = find_session_across(std::slice::from_ref(&root), SAMPLE_ID);
         unlock_dir(&locked);
@@ -4537,7 +4706,7 @@ mod tests {
         match found {
             FoundSession::Found { path, root: found } => {
                 assert_eq!(path, file);
-                assert_eq!(found.user, "other");
+                assert_eq!(found.owner.name(), "other");
             }
             FoundSession::NotFound { .. } => {
                 panic!("an unreadable neighbour must not hide a readable session")
@@ -4561,9 +4730,8 @@ mod tests {
         }
 
         let root = UserProjects {
-            user: "other".to_string(),
+            owner: Owner::Account("other".to_string()),
             projects_dir: projects.clone(),
-            is_self: false,
         };
         let found = find_session_across(std::slice::from_ref(&root), SAMPLE_ID);
         unlock_dir(&projects);
@@ -4572,12 +4740,46 @@ mod tests {
             FoundSession::NotFound { skipped } => assert_eq!(
                 skipped,
                 vec![SkippedDir {
-                    user: "other".to_string(),
+                    owner: Owner::Account("other".to_string()),
                     dir: projects,
                 }],
                 "an unlistable root is one skip, named by the root itself"
             ),
             FoundSession::Found { .. } => panic!("nothing is readable here; nothing can be found"),
+        }
+    }
+
+    #[test]
+    fn find_session_across_reports_a_backup_list_that_failed_after_the_directory_opened() {
+        // The list of backups can fail after `read_dir` of the directory worked,
+        // for example on an I/O error of a network volume. A second `read_dir`
+        // then succeeds, so the search must not rely on it to find the failure.
+        let tmp = tempdir().unwrap();
+        let backups_dir = tmp.path().join("claude-backups");
+        fs::create_dir_all(backups_dir.join("alice-mac-dot-claude/projects/-proj")).unwrap();
+
+        let roots = with_backups(
+            Vec::new(),
+            backups_dir.clone(),
+            Err(std::io::Error::other("input/output error")),
+        );
+        let found = find_session_across(&roots, SAMPLE_ID);
+
+        match found {
+            FoundSession::NotFound { skipped } => {
+                let dirs: Vec<&PathBuf> = skipped.iter().map(|skip| &skip.dir).collect();
+                assert_eq!(
+                    dirs,
+                    vec![&backups_dir],
+                    "a list that failed is one skip, named by the backups directory"
+                );
+                let text = testcolor::strip_ansi(&format_unreadable_backups(&skipped));
+                assert!(
+                    text.contains(&backups_dir.display().to_string()),
+                    "the miss names the backups directory: {text}"
+                );
+            }
+            FoundSession::Found { .. } => panic!("no backup holds the session"),
         }
     }
 
@@ -4598,14 +4800,14 @@ mod tests {
         fs::write(parent.join("notes.txt"), "x").unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         // Self is first; the other roots follow sorted by name; carol (no
         // projects dir) and the regular file are excluded.
         assert_eq!(users, ["me", "alice", "bob"]);
         // Only the self entry is marked is_self, and it points at the current
         // user's own projects dir.
-        assert!(roots[0].is_self);
-        assert!(roots[1..].iter().all(|r| !r.is_self));
+        assert!(roots[0].owner.is_self());
+        assert!(roots[1..].iter().all(|r| !r.owner.is_self()));
         assert_eq!(
             roots[0].projects_dir,
             parent.join("me").join(".claude").join("projects")
@@ -4623,10 +4825,12 @@ mod tests {
         fs::create_dir_all(parent.join("alice").join(".claude").join("projects")).unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        assert_eq!(roots[0].user, "me");
-        assert!(roots[0].is_self);
-        assert_eq!(roots.iter().filter(|r| r.is_self).count(), 1);
-        assert!(roots.iter().any(|r| r.user == "alice" && !r.is_self));
+        assert_eq!(roots[0].owner.name(), "me");
+        assert!(roots[0].owner.is_self());
+        assert_eq!(roots.iter().filter(|r| r.owner.is_self()).count(), 1);
+        assert!(roots
+            .iter()
+            .any(|r| r.owner.name() == "alice" && !r.owner.is_self()));
     }
 
     #[cfg(unix)]
@@ -4641,12 +4845,12 @@ mod tests {
         std::os::unix::fs::symlink(parent.join("me"), parent.join("me-alias")).unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         // Only the real self root survives: the alias reaches the same
         // projects dir (one tree key), so the dedupe drops it.
         assert_eq!(users, ["me"]);
-        assert!(roots[0].is_self);
-        assert_eq!(roots.iter().filter(|r| r.is_self).count(), 1);
+        assert!(roots[0].owner.is_self());
+        assert_eq!(roots.iter().filter(|r| r.owner.is_self()).count(), 1);
     }
 
     #[cfg(unix)]
@@ -4662,10 +4866,10 @@ mod tests {
         std::os::unix::fs::symlink(parent.join("alice"), parent.join("zoe")).unwrap();
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         assert_eq!(users, ["me", "alice"]);
-        assert!(roots[0].is_self);
-        assert!(roots[1..].iter().all(|r| !r.is_self));
+        assert!(roots[0].owner.is_self());
+        assert!(roots[1..].iter().all(|r| !r.owner.is_self()));
     }
 
     #[cfg(target_os = "macos")]
@@ -4680,9 +4884,9 @@ mod tests {
         unfolded_alias_of(parent, "me");
 
         let roots = enumerate_user_projects(parent, "me");
-        let users: Vec<&str> = roots.iter().map(|r| r.user.as_str()).collect();
+        let users: Vec<&str> = roots.iter().map(|r| r.owner.name()).collect();
         assert_eq!(users, ["me"]);
-        assert!(roots[0].is_self);
+        assert!(roots[0].owner.is_self());
     }
 
     #[test]
@@ -4698,9 +4902,9 @@ mod tests {
         match resolve_user_roots(parent, "other", "me") {
             UserRoots::Resolved(roots) => {
                 assert_eq!(roots.len(), 1, "--user searches only the named tree");
-                assert_eq!(roots[0].user, "other");
+                assert_eq!(roots[0].owner.name(), "other");
                 assert_eq!(roots[0].projects_dir, other_projects);
-                assert!(!roots[0].is_self);
+                assert!(!roots[0].owner.is_self());
             }
             UserRoots::Invalid { .. } => panic!("a real sibling tree must resolve"),
         }
@@ -4718,8 +4922,8 @@ mod tests {
         match resolve_user_roots(parent, "me", "me") {
             UserRoots::Resolved(roots) => {
                 assert_eq!(roots.len(), 1);
-                assert_eq!(roots[0].user, "me");
-                assert!(roots[0].is_self, "--user <self> is a same-user hit");
+                assert_eq!(roots[0].owner.name(), "me");
+                assert!(roots[0].owner.is_self(), "--user <self> is a same-user hit");
             }
             UserRoots::Invalid { .. } => panic!("the current user's own tree must resolve"),
         }
@@ -4789,8 +4993,8 @@ mod tests {
         match resolved {
             UserRoots::Resolved(roots) => {
                 assert_eq!(roots.len(), 1);
-                assert_eq!(roots[0].user, "other");
-                assert!(!roots[0].is_self);
+                assert_eq!(roots[0].owner.name(), "other");
+                assert!(!roots[0].owner.is_self());
             }
             UserRoots::Invalid { .. } => {
                 panic!("an owner-only tree is a real account, not an invalid user")
@@ -4839,9 +5043,12 @@ mod tests {
     /// literals rather than tempdirs.
     fn search_root(user: &str, is_self: bool) -> UserProjects {
         UserProjects {
-            user: user.to_string(),
+            owner: if is_self {
+                Owner::Me(user.to_string())
+            } else {
+                Owner::Account(user.to_string())
+            },
             projects_dir: Path::new("/Users").join(user).join(".claude/projects"),
-            is_self,
         }
     }
 
@@ -4907,12 +5114,62 @@ mod tests {
     /// owning root's path can affect the guidance.
     fn skipped_dir(user: &str, folder: &str) -> SkippedDir {
         SkippedDir {
-            user: user.to_string(),
+            owner: Owner::Account(user.to_string()),
             dir: Path::new("/Users")
                 .join(user)
                 .join(".claude/projects")
                 .join(folder),
         }
+    }
+
+    /// A skipped directory of the backup `label`.
+    fn skipped_backup(label: &str, dir: &str) -> SkippedDir {
+        SkippedDir {
+            owner: Owner::Backup(label.to_string()),
+            dir: PathBuf::from(dir),
+        }
+    }
+
+    #[test]
+    fn format_unreadable_backups_is_empty_without_a_backup_skip() {
+        assert_eq!(format_unreadable_backups(&[]), "");
+        assert_eq!(
+            format_unreadable_backups(&[skipped_dir("other", "-locked")]),
+            ""
+        );
+    }
+
+    #[test]
+    fn format_unreadable_backups_names_one_path_in_the_singular() {
+        let skipped = [skipped_backup("alice-work-mac", "/b/alice/projects")];
+        assert_eq!(
+            format_unreadable_backups(&skipped),
+            "       1 directory of your backups cannot be read and was skipped:\n         /b/alice/projects\n"
+        );
+    }
+
+    #[test]
+    fn format_unreadable_backups_stops_after_ten_paths() {
+        let skipped: Vec<SkippedDir> = (0..12)
+            .map(|i| skipped_backup("a-b", &format!("/b/{i:02}")))
+            .collect();
+        let out = format_unreadable_backups(&skipped);
+        assert!(out.starts_with(
+            "       12 directories of your backups cannot be read and were skipped:\n"
+        ));
+        assert!(out.contains("/b/09\n"));
+        assert!(!out.contains("/b/10"));
+        assert!(out.ends_with("         …and 2 more\n"));
+    }
+
+    #[test]
+    fn format_owner_only_guidance_ignores_a_backup_skip() {
+        let roots = [search_root("me", true)];
+        let skipped = [skipped_backup("alice-work-mac", "/b/alice/projects")];
+        assert_eq!(
+            format_owner_only_guidance(SAMPLE_ID, &roots, &skipped, Path::new("/work")),
+            ""
+        );
     }
 
     #[test]
@@ -5360,9 +5617,8 @@ mod tests {
     /// tests. `is_self` is true, so imports through it symlink (same-user).
     fn self_root(projects: &Path) -> Vec<UserProjects> {
         vec![UserProjects {
-            user: "me".to_string(),
+            owner: Owner::Me("me".to_string()),
             projects_dir: projects.to_path_buf(),
-            is_self: true,
         }]
     }
 
@@ -5448,9 +5704,8 @@ mod tests {
         fs::write(&source, "{\"cwd\":\"/work\"}\n").unwrap();
 
         let roots = vec![UserProjects {
-            user: "them".to_string(),
+            owner: Owner::Account("them".to_string()),
             projects_dir: foreign,
-            is_self: false,
         }];
         let pwd = Path::new("/Volumes/x/here");
         let import = resolve_here_import(&roots, &dest, pwd, SAMPLE_ID).expect("ok");
@@ -6910,14 +7165,12 @@ mod tests {
 
         let roots = vec![
             UserProjects {
-                user: "me".to_string(),
+                owner: Owner::Me("me".to_string()),
                 projects_dir: self_projects.path().to_path_buf(),
-                is_self: true,
             },
             UserProjects {
-                user: "other".to_string(),
+                owner: Owner::Account("other".to_string()),
                 projects_dir: sibling_projects.path().to_path_buf(),
-                is_self: false,
             },
         ];
         // Capture first, unlock second, assert last: a panic before the unlock
@@ -6929,7 +7182,7 @@ mod tests {
             Err(StatusError::SessionNotFound { skipped }) => assert_eq!(
                 skipped,
                 vec![SkippedDir {
-                    user: "other".to_string(),
+                    owner: Owner::Account("other".to_string()),
                     dir: locked,
                 }],
                 "the miss must record the owner-only dir against the user who owns it"
@@ -6950,14 +7203,12 @@ mod tests {
 
         let roots = vec![
             UserProjects {
-                user: "me".to_string(),
+                owner: Owner::Me("me".to_string()),
                 projects_dir: self_projects.path().to_path_buf(),
-                is_self: true,
             },
             UserProjects {
-                user: "other".to_string(),
+                owner: Owner::Account("other".to_string()),
                 projects_dir: sibling_projects.path().to_path_buf(),
-                is_self: false,
             },
         ];
 

@@ -150,5 +150,6 @@ pub fn extract(id: SessionId, path: PathBuf, bytes: &[u8], mtime: SystemTime) ->
         text,
         messages,
         compaction_points,
+        backup: None,
     }
 }

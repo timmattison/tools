@@ -152,6 +152,7 @@ cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 - [update-aws-credentials](src/update-aws-credentials/README.md) — Writes AWS SSO clipboard credentials into your AWS config file.
 - [uuidplz](src/uuidplz/README.md) — Prints a random v4 UUID, or a repeatable v5 UUID seeded from a string, a file's contents, or stdin.
 - [vpn-tunnel](src/vpn-tunnel/README.md) — Generates Docker-based gluetun + ProtonVPN + WireGuard tunnels with helper scripts.
+- [wb](src/wb/README.md) — Whoa, Buddy! — holds the combined CPU use of all processes of one name to a limit on macOS, and resumes them when it exits.
 - [wdid](src/wdid/README.md) — What do I do — counts which tools of this workspace the atuin history uses, and `wdid defs` does the same for each shell alias and function.
 - [whyslow](src/whyslow/README.md) — Why slow — one 1 s sample names the likely cause when a Mac is slow: which resource is short, and which groups of processes use it.
 - [wifiqr](src/wifiqr/README.md) — Generates WiFi QR codes (with optional logo) for automatic device connection.

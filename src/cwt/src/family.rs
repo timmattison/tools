@@ -20,6 +20,7 @@ use ghrest::PullNumber;
 use repowalker::{child_repositories, holds_git_entry};
 
 use crate::ascent::{climb, main_branch_rank};
+use crate::files::{self, FileCounts};
 use crate::pulls::{self, Lookup};
 use crate::worktree::{canonical, list_worktrees, paths_equal, RepoWorktrees, Worktree};
 
@@ -131,6 +132,39 @@ impl PullRequests {
         self.by_group
             .get(group)
             .map_or(&[], |lookup| lookup.pulls().numbers(branch))
+    }
+}
+
+/// The state of the files of every worktree of a family, in the order of the
+/// entries of the family.
+///
+/// `Family::file_states` builds it. `Family::render` reads it. The default
+/// value holds no state, so it shows no mark and it warns of nothing. A
+/// worktree whose state could not be read holds the cause of the failure.
+#[derive(Debug, Default)]
+pub struct FileStates {
+    by_entry: Vec<Result<FileCounts, String>>,
+}
+
+impl FileStates {
+    /// The warnings of the reads that failed, one line each, in the order of
+    /// the entries, without a `Warning: ` prefix.
+    pub fn warnings(&self) -> impl Iterator<Item = &str> {
+        self.by_entry
+            .iter()
+            .filter_map(|state| state.as_ref().err().map(String::as_str))
+    }
+
+    /// The painted text for the end of the row of entry `index`.
+    ///
+    /// It is the marks of the files when the worktree has changes. It is
+    /// [`STATUS_UNKNOWN`] in yellow when the state could not be read. It is
+    /// `None` when the worktree is clean, and when there is no state for it.
+    fn shown_of(&self, index: usize) -> Option<String> {
+        match self.by_entry.get(index)? {
+            Ok(counts) => counts.marks(),
+            Err(_) => Some(STATUS_UNKNOWN.yellow().to_string()),
+        }
     }
 }
 
@@ -537,6 +571,32 @@ impl Family {
         PullRequests { by_group }
     }
 
+    /// Reads the state of the files of every worktree of the family.
+    ///
+    /// This is the same kind of wave as [`open_pull_requests`](Self::open_pull_requests).
+    /// Only the listing calls it, so moving to a worktree never runs `git
+    /// status`. The worktrees run at the same time, `SCAN_WIDTH` at once, and
+    /// each one has `limit` to answer.
+    pub fn file_states(&self, limit: Duration) -> FileStates {
+        self.file_states_with(|dir| files::read(dir, limit))
+    }
+
+    /// The same as `file_states`, with the read as a parameter.
+    ///
+    /// A test passes a read that panics, to reach the answer of a read that
+    /// died. `read` gets the directory of one worktree.
+    fn file_states_with(
+        &self,
+        read: impl Fn(&Path) -> Result<FileCounts, String> + Sync,
+    ) -> FileStates {
+        let by_entry = in_waves(
+            &self.entries,
+            |entry| read(&entry.worktree.path),
+            |entry| Err(files::unreadable(&entry.worktree.path, READ_DIED)),
+        );
+        FileStates { by_entry }
+    }
+
     /// The numbers of the open pull requests of the branch of `entry`, joined
     /// by single spaces, or `None` when there is nothing to show.
     ///
@@ -562,7 +622,13 @@ impl Family {
     /// have the paint of the branch: green on the current row, dimmed on the
     /// others. A row with no number does not change. Pass
     /// `&PullRequests::default()` to list with no lookup.
-    pub fn render(&self, pulls: &PullRequests) -> String {
+    ///
+    /// A worktree with changed files shows its marks after the numbers, for
+    /// example `[main] #512 !1 ●2 ○1 ?3`. A clean worktree adds nothing. A
+    /// worktree whose state could not be read shows `status unknown` in yellow
+    /// in place of the marks, on the current row and on the other rows. Pass
+    /// `&FileStates::default()` to list with no state.
+    pub fn render(&self, pulls: &PullRequests, files: &FileStates) -> String {
         let mut out = String::new();
         // The heading is remembered by which repository it was: two
         // repositories of one family can have the same directory name, and a
@@ -590,10 +656,14 @@ impl Family {
                     .map_or_else(String::new, |text| format!(" {}", paint(text)))
             };
 
+            let marks = files
+                .shown_of(index)
+                .map_or_else(String::new, |text| format!(" {text}"));
+
             let _ = if is_current {
                 writeln!(
                     out,
-                    "{} {indent}{} [{}]{}",
+                    "{} {indent}{} [{}]{}{marks}",
                     marker.green().bold(),
                     path.green().bold(),
                     branch.green(),
@@ -602,7 +672,7 @@ impl Family {
             } else {
                 writeln!(
                     out,
-                    "{marker} {indent}{path} [{}]{}",
+                    "{marker} {indent}{path} [{}]{}{marks}",
                     branch.dimmed(),
                     numbers(|text| text.dimmed().to_string())
                 )
@@ -647,6 +717,14 @@ const LOOKUP_DIED: &str = "the lookup of the pull requests of";
 
 /// The end of the sentence that [`LOOKUP_DIED`] starts.
 const LOOKUP_DIED_END: &str = "did not finish";
+
+/// The text that a row shows in place of the marks when the state of its files
+/// could not be read.
+const STATUS_UNKNOWN: &str = "status unknown";
+
+/// What a worktree whose read of the file state did not finish is told to the
+/// user as.
+const READ_DIED: &str = "the read did not finish";
 
 /// Runs `work` on every item, `SCAN_WIDTH` at a time, and gives the answers
 /// back in item order.
@@ -853,7 +931,7 @@ mod tests {
     /// call, because the painted output is the one a user reads.
     fn glyphs_of(whole: &Family) -> String {
         testcolor::strip_ansi(&testcolor::with_forced_ansi(|| {
-            whole.render(&PullRequests::default())
+            whole.render(&PullRequests::default(), &FileStates::default())
         }))
     }
 
@@ -952,7 +1030,9 @@ mod tests {
 
     /// The glyphs of a render that shows `pulls`.
     fn glyphs_with(whole: &Family, pulls: &PullRequests) -> String {
-        testcolor::strip_ansi(&testcolor::with_forced_ansi(|| whole.render(pulls)))
+        testcolor::strip_ansi(&testcolor::with_forced_ansi(|| {
+            whole.render(pulls, &FileStates::default())
+        }))
     }
 
     #[test]
@@ -981,12 +1061,90 @@ mod tests {
         let painted = testcolor::with_forced_ansi(|| {
             let current = "#547".green().to_string();
             let other = "#512 #519".dimmed().to_string();
-            (one.render(&pulls), current, other)
+            (one.render(&pulls, &FileStates::default()), current, other)
         });
         let (rendered, current, other) = painted;
         let lines: Vec<&str> = rendered.lines().collect();
         assert!(lines[0].ends_with(&format!("] {current}")), "{rendered:?}");
         assert!(lines[1].ends_with(&format!("] {other}")), "{rendered:?}");
+    }
+
+    #[test]
+    fn the_marks_come_after_the_pull_request_numbers() {
+        let one = family(
+            vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
+            false,
+            Some(0),
+        );
+        let pulls = pull_requests(&[&[("main", 547), ("feature", 512)]]);
+        let files = FileStates {
+            by_entry: vec![
+                Ok(FileCounts::parse("? a\n? b\n")),
+                Ok(FileCounts::parse("1 M. x\n")),
+            ],
+        };
+        let rendered =
+            testcolor::strip_ansi(&testcolor::with_forced_ansi(|| one.render(&pulls, &files)));
+        assert_eq!(
+            rendered,
+            "> /repo [main] #547 ?2\n  /repo-wt/x [feature] #512 ●1\n"
+        );
+    }
+
+    #[test]
+    fn the_current_row_and_another_row_have_the_same_painted_marks() {
+        let one = family(
+            vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
+            false,
+            Some(0),
+        );
+        let counts = FileCounts::parse("u x\n1 M. x\n1 .M x\n? x\n");
+        let files = FileStates {
+            by_entry: vec![Ok(counts), Ok(counts)],
+        };
+        let (rendered, expected) = testcolor::with_forced_ansi(|| {
+            let expected = [
+                "!1".red().bold().to_string(),
+                "●1".green().to_string(),
+                "○1".yellow().to_string(),
+                "?1".cyan().dimmed().to_string(),
+            ]
+            .join(" ");
+            (one.render(&PullRequests::default(), &files), expected)
+        });
+        for line in rendered.lines() {
+            assert!(
+                line.ends_with(&format!("] {expected}")),
+                "{line:?} must end with the painted marks"
+            );
+        }
+        assert_eq!(rendered.lines().count(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_state_shows_status_unknown_in_yellow_on_each_kind_of_row() {
+        let one = family(
+            vec![("solo", "/repo", "main"), ("solo", "/repo-wt/x", "feature")],
+            false,
+            Some(0),
+        );
+        let files = FileStates {
+            by_entry: vec![Err("first".to_string()), Err("second".to_string())],
+        };
+        let (rendered, expected) = testcolor::with_forced_ansi(|| {
+            (
+                one.render(&PullRequests::default(), &files),
+                "status unknown".yellow().to_string(),
+            )
+        });
+        for line in rendered.lines() {
+            assert!(
+                line.ends_with(&format!("] {expected}")),
+                "{line:?} must end with the yellow text"
+            );
+        }
+        assert_eq!(rendered.lines().count(), 2);
+        assert_eq!(files.warnings().collect::<Vec<_>>(), ["first", "second"]);
     }
 
     #[test]
@@ -1095,6 +1253,34 @@ mod tests {
         assert_eq!(
             glyphs_with(&whole, &pulls),
             "parent\n    /p [main] #1\n\nchild\n    /p/c [trunk]\n\nthird\n    /p/d [dev] #3\n"
+        );
+    }
+
+    #[test]
+    fn a_read_that_panics_warns_for_its_worktree_and_the_others_keep_their_marks() {
+        let whole = family(
+            vec![
+                ("parent", "/p", "main"),
+                ("child", "/p/c", "trunk"),
+                ("third", "/p/d", "dev"),
+            ],
+            true,
+            None,
+        );
+        let files = whole.file_states_with(|dir| {
+            assert_ne!(dir, Path::new("/p/c"), "this read panics on purpose");
+            Ok(FileCounts::parse("? a\n"))
+        });
+        assert_eq!(
+            files.warnings().collect::<Vec<_>>(),
+            ["could not read the status of /p/c: the read did not finish"]
+        );
+        let rendered = testcolor::strip_ansi(&testcolor::with_forced_ansi(|| {
+            whole.render(&PullRequests::default(), &files)
+        }));
+        assert_eq!(
+            rendered,
+            "parent\n    /p [main] ?1\n\nchild\n    /p/c [trunk] status unknown\n\nthird\n    /p/d [dev] ?1\n"
         );
     }
 

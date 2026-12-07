@@ -1,0 +1,45 @@
+//! `wb` ("Whoa, Buddy!") holds the combined CPU use of all processes of one
+//! name to a limit, on macOS.
+//!
+//! ```text
+//! wb node -c 1               # all node processes together, at most 1 core
+//! wb node -p 150             # all node processes together, at most 150%
+//! wb node -c 1 --dry-run     # measure and show, and send no signal
+//! wb --status                # show each limit of wb, and each process it left stopped
+//! wb --release               # undo each limit of wb
+//! wb --release node          # undo only the limits of node
+//! ```
+//!
+//! Each change that `wb` makes must be one that `wb` can undo completely, and
+//! a user must always be able to find what `wb` limits. The limit stops and
+//! continues the processes with `SIGSTOP` and `SIGCONT`
+//! ([`limiter`], [`budget`]), and resumes each one that it stopped when it
+//! exits (`limit_run`). Each run keeps a run file ([`ledger`]) that names each
+//! process that `wb` stopped, and `wb --status` ([`status`]) reads it, also
+//! after a `SIGKILL` of `wb`. `wb --release` ([`release`]) undoes each limit:
+//! it stops each `wb` that runs, and it resumes each process that a `wb` that
+//! is gone left stopped. Each limit run first releases each such orphaned
+//! run, and it refuses to start when another `wb` limits its name. The dry
+//! run obeys neither rule. The dry run finds the processes, measures their
+//! CPU use, and shows each process that it never touches, with the reason.
+
+pub mod budget;
+pub mod cli;
+#[cfg(target_os = "macos")]
+pub mod dry_run;
+pub mod ledger;
+pub mod limit;
+#[cfg(target_os = "macos")]
+pub mod limit_run;
+pub mod limiter;
+#[cfg(target_os = "macos")]
+pub mod macos;
+pub mod meter;
+pub mod name;
+pub mod release;
+pub mod report;
+pub mod rules;
+pub mod scan;
+pub mod snapshot;
+pub mod startup;
+pub mod status;

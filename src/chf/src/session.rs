@@ -58,6 +58,11 @@ pub struct Session {
     pub messages: Vec<MessageSpan>,
     /// One entry for each compact boundary line, in file order.
     pub compaction_points: Vec<CompactionPoint>,
+    /// The label of the backup that holds the transcript. `None` for a
+    /// transcript of this account. It is a fact of the store and not of the
+    /// transcript, thus the cache does not hold it.
+    #[serde(skip)]
+    pub backup: Option<String>,
 }
 
 impl Session {

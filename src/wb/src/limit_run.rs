@@ -1,0 +1,273 @@
+//! The limit: one tick of the control loop each 10 ms, until a signal or the
+//! time of the hidden `--exit-after` stops it.
+//!
+//! - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` stop the loop. `wb` sends
+//!   `SIGCONT` to each process that it stopped, then exits 0.
+//! - `SIGTSTP` (Ctrl-Z) makes `wb` resume the group, then stop itself. When
+//!   `wb` continues, the limit continues with a full budget.
+//! - After a stop that `wb` cannot catch, the limit also continues with a
+//!   full budget. `wb` sees the end of such a stop in one of two ways: a
+//!   `SIGCONT` (`kill -STOP`, then `kill -CONT`), or a gap of more than
+//!   [`STOP_GAP`](crate::limiter::STOP_GAP) between two ticks (a debugger
+//!   on macOS resumes `wb` with no `SIGCONT`). While `wb` is stopped, each process that it stopped stays
+//!   stopped, and each other member runs with no limit.
+//! - A panic unwinds through the drop of the [`Limiter`], which resumes the
+//!   group.
+//!
+//! Two rules apply at the start of a run, in this order:
+//!
+//! 1. The run releases each orphaned run, and prints what it resumed.
+//! 2. The run refuses to start when another live `wb` limits the same name.
+//!    It exits with [`EXIT_SECOND_RUN`](crate::startup::EXIT_SECOND_RUN), and
+//!    its message names the live `wb` and `wb --release <NAME>`.
+//!
+//! Each run keeps a run file in the state directory. The run creates it
+//! before it sends a signal, and deletes it after it resumed each process. A
+//! run that cannot resume a process keeps its file.
+//!
+//! A `SIGKILL` of `wb` runs none of this code, and each process that `wb`
+//! stopped stays stopped.
+//!
+//! `wb` registers its handlers before its first scan, thus no signal of the
+//! list can end `wb` with its default action while `wb` holds a process.
+
+use std::ffi::c_int;
+use std::io;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+
+use crate::ledger::{Ledger, RunRecord};
+use crate::limit::Cores;
+use crate::limiter::{Limiter, ResumeFailure};
+use crate::macos::{self, MacKernel};
+use crate::meter::ProcessKey;
+use crate::name::ProcessName;
+use crate::release::{self, Refusal};
+use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
+use crate::startup;
+
+/// The signals that stop `wb`. `wb` resumes the group, then exits.
+pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
+
+/// Runs the limit of the processes of `name` to `limit`, and gives the exit
+/// code. `exit_after` is the time after which `wb` stops by itself. The run
+/// keeps its run file in `state_dir`.
+///
+/// A stop by a signal or by `exit_after` is a normal end. A second live run
+/// for the same name prints the refusal, and gives the exit code
+/// [`EXIT_SECOND_RUN`](startup::EXIT_SECOND_RUN). Another error prints its
+/// reason, and gives the exit code 1. So does a process that `wb` stopped and
+/// could not resume.
+#[must_use]
+pub fn run(
+    name: ProcessName,
+    limit: Cores,
+    exit_after: Option<Duration>,
+    state_dir: &Path,
+) -> ExitCode {
+    match limit_until_end(name, limit, exit_after, state_dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(RunError::SecondRun(text)) => {
+            eprintln!("{text}");
+            ExitCode::from(startup::EXIT_SECOND_RUN)
+        }
+        Err(RunError::Failed(error)) => {
+            eprintln!("wb: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Why a run ends before its normal end.
+#[derive(Debug)]
+enum RunError {
+    /// Another live run limits the same name. The text is the refusal.
+    SecondRun(String),
+    /// Each other error.
+    Failed(io::Error),
+}
+
+impl From<io::Error> for RunError {
+    /// Wraps an error that is not a second run.
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// The flags that the handlers of the signals set.
+#[derive(Debug)]
+struct Flags {
+    /// A signal of [`STOP_SIGNALS`] arrived.
+    stop: Arc<AtomicBool>,
+    /// `SIGTSTP` arrived, and the loop did not stop `wb` for it yet.
+    suspend: Arc<AtomicBool>,
+    /// `SIGCONT` arrived: `wb` continued after a stop, and the loop did not
+    /// restart the limit for it yet.
+    resumed: Arc<AtomicBool>,
+}
+
+impl Flags {
+    /// Registers the handlers of the signals.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when a handler cannot be registered.
+    fn register() -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        for signal in STOP_SIGNALS {
+            signal_hook::flag::register(signal, Arc::clone(&stop))?;
+        }
+        let suspend = Arc::new(AtomicBool::new(false));
+        signal_hook::flag::register(SIGTSTP, Arc::clone(&suspend))?;
+        let resumed = Arc::new(AtomicBool::new(false));
+        signal_hook::flag::register(SIGCONT, Arc::clone(&resumed))?;
+        Ok(Self {
+            stop,
+            suspend,
+            resumed,
+        })
+    }
+}
+
+/// Ticks until a signal or `exit_after` stops the loop, then resumes the
+/// group.
+fn limit_until_end(
+    name: ProcessName,
+    limit: Cores,
+    exit_after: Option<Duration>,
+    state_dir: &Path,
+) -> Result<(), RunError> {
+    let flags = Flags::register()?;
+    if let Err(error) = macos::set_interactive_qos() {
+        eprintln!(
+            "wb: warning: the control loop runs in the default class of the scheduler, and a \
+             busy machine can delay it: {error}"
+        );
+    }
+    let mut kernel = MacKernel::new()?;
+    let me = macos::me();
+    let wb_started = kernel
+        .task(me.pid)
+        .map(|task| task.started)
+        .ok_or_else(|| io::Error::other("wb cannot read its own start time"))?;
+    let orphans = release::release_orphans(state_dir, &mut kernel).map_err(|error| {
+        io::Error::other(format!(
+            "cannot release the orphaned runs in {}: {error}",
+            state_dir.display()
+        ))
+    })?;
+    if !orphans.is_empty() {
+        for line in orphans.to_string().lines() {
+            eprintln!("wb: {line}");
+        }
+    }
+    let mut ledger = Ledger::create(
+        state_dir,
+        RunRecord {
+            wb: ProcessKey {
+                pid: me.pid,
+                started: wb_started,
+            },
+            name: name.to_string(),
+            limit,
+            run_started_micros: run_started_micros(),
+        },
+    )
+    .map_err(|error| {
+        io::Error::other(format!(
+            "cannot create the run file in {}: {error}",
+            state_dir.display()
+        ))
+    })?;
+    let run_file = ledger.path().to_path_buf();
+    if let Err(refused) = release::claim(state_dir, &mut kernel, &mut ledger) {
+        if let Some(error) = refused.delete_error {
+            eprintln!(
+                "wb: cannot delete the run file {}: {error}",
+                run_file.display()
+            );
+        }
+        return Err(match refused.reason {
+            Refusal::SecondRun(live_pid) => {
+                RunError::SecondRun(startup::second_run_refusal(&name.to_string(), live_pid))
+            }
+            Refusal::Unreadable(error) => RunError::Failed(io::Error::other(format!(
+                "cannot read the run files in {}: {error}",
+                state_dir.display()
+            ))),
+        });
+    }
+    let name_text = name.to_string();
+    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
+    let started = Instant::now();
+    let mut last_tick = started;
+    let mut next_tick = started;
+    loop {
+        if flags.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        if exit_after.is_some_and(|bound| started.elapsed() >= bound) {
+            break;
+        }
+        if flags.suspend.swap(false, Ordering::SeqCst) {
+            report(&limiter.release());
+            macos::stop_self()?;
+            limiter.restart();
+            last_tick = Instant::now();
+            next_tick = last_tick;
+            continue;
+        }
+        if flags.resumed.swap(false, Ordering::SeqCst) {
+            // wb continued after a stop. A SIGSTOP from outside cannot be
+            // caught, and the group ran with no limit: that use is not a debt.
+            limiter.restart();
+        }
+        let now = Instant::now();
+        limiter.tick(now.saturating_duration_since(last_tick))?;
+        last_tick = now;
+        next_tick = next_tick.checked_add(SCAN_PERIOD).unwrap_or(now);
+        let now = Instant::now();
+        match next_tick.checked_duration_since(now) {
+            Some(wait) => thread::sleep(wait),
+            // The tick fell behind. The next period starts now.
+            None => next_tick = now,
+        }
+    }
+    let failures = limiter.finish().map_err(|error| {
+        io::Error::other(format!(
+            "wb resumed each process, but cannot delete its run file {}: {error}",
+            run_file.display()
+        ))
+    })?;
+    report(&failures);
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(RunError::Failed(io::Error::other(
+            startup::unresumed_message(&name_text, failures.len()),
+        )))
+    }
+}
+
+/// Gives the wall time of the start of the run, in microseconds since the
+/// Unix epoch. A clock before the epoch, or too far after it, gives 0.
+fn run_started_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_micros()).ok())
+        .unwrap_or(0)
+}
+
+/// Prints one line for each process that `wb` could not resume.
+fn report(failures: &[ResumeFailure]) {
+    for failure in failures {
+        eprintln!("wb: {failure}");
+    }
+}

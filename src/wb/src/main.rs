@@ -1,0 +1,83 @@
+//! `wb` ("Whoa, Buddy!") — holds the combined CPU use of all processes of one
+//! name to a limit, on macOS.
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use wb::cli::Cli;
+
+fn main() -> ExitCode {
+    run(&Cli::parse())
+}
+
+/// Says that `wb` supports only macOS.
+///
+/// The process list, the CPU time of each process, and the job rule come
+/// from calls of the macOS kernel. No other platform has them.
+#[cfg(not(target_os = "macos"))]
+fn run(_cli: &Cli) -> ExitCode {
+    eprintln!("{}", wb::startup::UNSUPPORTED_PLATFORM);
+    ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
+}
+
+/// Shows the status, or releases the runs, or refuses root, warns about a
+/// limit with no effect, runs the dry run or the limit, and gives the exit
+/// code.
+#[cfg(target_os = "macos")]
+fn run(cli: &Cli) -> ExitCode {
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, NO_HOME_DIRECTORY, ROOT_REFUSAL};
+
+    // The status only reads. It sends no signal, thus root can run it, and it
+    // needs no limit.
+    if cli.status {
+        let Some(state_dir) = cli.state_dir() else {
+            eprintln!("{NO_HOME_DIRECTORY}");
+            return ExitCode::FAILURE;
+        };
+        return wb::status::run(&state_dir);
+    }
+    // The release sends signals, thus root cannot run it, as for the limit.
+    if cli.release {
+        if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
+            eprintln!("{ROOT_REFUSAL}");
+            return ExitCode::from(EXIT_ROOT);
+        }
+        let Some(state_dir) = cli.state_dir() else {
+            eprintln!("{NO_HOME_DIRECTORY}");
+            return ExitCode::FAILURE;
+        };
+        return wb::release::run(&state_dir, cli.name.as_ref());
+    }
+    let Some(limit) = cli.limit() else {
+        Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "a limit is necessary: give -c or -p",
+            )
+            .exit()
+    };
+    if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
+        eprintln!("{ROOT_REFUSAL}");
+        return ExitCode::from(EXIT_ROOT);
+    }
+    let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get);
+    if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
+        eprintln!("{warning}");
+    }
+    let Some(name) = cli.name.clone() else {
+        Cli::command()
+            .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
+            .exit()
+    };
+    if cli.dry_run {
+        // The dry run sends no signal and writes no run file.
+        return wb::dry_run::run(name, limit, cli.exit_after());
+    }
+    let Some(state_dir) = cli.state_dir() else {
+        eprintln!("{NO_HOME_DIRECTORY}");
+        return ExitCode::FAILURE;
+    };
+    wb::limit_run::run(name, limit, cli.exit_after(), &state_dir)
+}
