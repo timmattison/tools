@@ -15,6 +15,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::ids::{Pid, Uid};
+use crate::user;
 
 /// The command name of a daemon of lg.
 pub const DAEMON_COMMAND: &str = "lg";
@@ -140,8 +141,84 @@ impl Refusal {
     /// the order to do them, with its command on a line of its own. A command
     /// starts with `sudo` when `me` cannot do the step.
     #[must_use]
-    pub fn text(&self, _me: Uid, _name_of: &mut dyn FnMut(Uid) -> String) -> String {
-        format!("lg refuses {}", self.lock.display())
+    pub fn text(&self, me: Uid, name_of: &mut dyn FnMut(Uid) -> String) -> String {
+        let lock = self.lock.display();
+        let (finding, noun, removal, holder) = match &self.unfit {
+            Unfit::Links { count, holder } => (
+                format!(
+                    "lg refuses {lock}: the file has {count} names, and lg uses a lock file with \
+                     one name only."
+                ),
+                "file",
+                "rm",
+                Some(holder.as_ref()),
+            ),
+            Unfit::Kind(kind) => (
+                format!(
+                    "lg refuses {lock}: it is a {}, not a regular file.",
+                    kind.noun()
+                ),
+                kind.noun(),
+                kind.removal(),
+                None,
+            ),
+        };
+        let persons = format!(
+            "Its owner ({}), the owner of {} ({}), or root can do this:",
+            name_of(self.owner),
+            self.dir.display(),
+            name_of(self.dir_owner)
+        );
+        let path = shellquote::shell_quote(&self.lock.to_string_lossy());
+        let remove = step(
+            me,
+            &[self.owner, self.dir_owner],
+            &format!("{removal} {path}"),
+        );
+        let mut lines = vec![finding];
+        let closing = match holder {
+            Some(Some(holder)) if holder.is_daemon() => {
+                let user = name_of(holder.uid);
+                let pid = holder.pid;
+                lines.push(format!(
+                    "The daemon of {user} runs as process {pid} and holds the lock. Stop the \
+                     daemon first. Its owner ({user}) or root can do this:"
+                ));
+                lines.push(step(me, &[holder.uid], &format!("kill {pid}")));
+                lines.push(format!("Then remove the {noun}. {persons}"));
+                WHILE_DAEMON_RUNS
+            }
+            Some(Some(holder)) => {
+                let user = name_of(holder.uid);
+                let pid = holder.pid;
+                lines.push(match &holder.command {
+                    Some(command) => format!(
+                        "Process {pid} ({}) of {user} holds the lock. It is not a daemon of lg, \
+                         thus do not stop it.",
+                        printable(command)
+                    ),
+                    None => format!(
+                        "Process {pid} of {user} holds the lock. lg cannot read its command \
+                         name, thus do not stop it."
+                    ),
+                });
+                lines.push(format!("Remove the {noun}. {persons}"));
+                NEXT_COMMAND
+            }
+            Some(None) => {
+                lines.push(format!(
+                    "No daemon holds the lock. Remove the {noun}. {persons}"
+                ));
+                NEXT_COMMAND
+            }
+            None => {
+                lines.push(format!("Remove the {noun}. {persons}"));
+                NEXT_COMMAND
+            }
+        };
+        lines.push(remove);
+        lines.push(closing.to_owned());
+        lines.join("\n")
     }
 
     /// Gives the refusal as an error of the kind
@@ -149,8 +226,35 @@ impl Refusal {
     /// process. [`is_refusal`] finds such an error.
     #[must_use]
     pub fn into_error(self) -> io::Error {
-        io::Error::other(self.lock.display().to_string())
+        let text = self.text(crate::process::current_uid(), &mut user::name_or_number);
+        io::Error::new(io::ErrorKind::InvalidData, LockRefusal(text))
     }
+}
+
+/// Gives one command line of the text: the indent, then `command`. The
+/// command starts with `sudo` when `me` is not root and is not one of the
+/// users in `allowed`.
+fn step(me: Uid, allowed: &[Uid], command: &str) -> String {
+    if me == ROOT || allowed.contains(&me) {
+        format!("{COMMAND_INDENT}{command}")
+    } else {
+        format!("{COMMAND_INDENT}{SUDO} {command}")
+    }
+}
+
+/// Gives `text` with each control character escaped. A user can name a
+/// program as they like, and a terminal acts on a control character that it
+/// prints.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                character.escape_default().to_string()
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
 }
 
 /// The error that carries the text of a refusal.
@@ -167,8 +271,10 @@ impl std::error::Error for LockRefusal {}
 
 /// Tells if `error` came from [`Refusal::into_error`].
 #[must_use]
-pub fn is_refusal(_error: &io::Error) -> bool {
-    false
+pub fn is_refusal(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<LockRefusal>())
 }
 
 #[cfg(test)]

@@ -47,8 +47,8 @@ pub fn user_name(uid: Uid) -> Option<String> {
 /// Gives the login name of the user with this id, or the id as a number when
 /// [`user_name`] gives no name.
 #[must_use]
-pub fn name_or_number(_uid: Uid) -> String {
-    String::new()
+pub fn name_or_number(uid: Uid) -> String {
+    user_name(uid).unwrap_or_else(|| uid.to_string())
 }
 
 #[cfg(test)]

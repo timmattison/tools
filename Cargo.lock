@@ -6851,6 +6851,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "shellquote",
  "unicode-width",
 ]
 

@@ -13,6 +13,7 @@ clap.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shellquote.workspace = true
 unicode-width.workspace = true
 
 [lints]
