@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ledger::{self, RunFile, RunRecord, Unreadable};
+use crate::ledger::{self, Ledger, RunFile, RunRecord, Unreadable};
 use crate::limiter::{Control, Signal};
 #[cfg(target_os = "macos")]
 use crate::macos::MacKernel;
@@ -535,6 +535,56 @@ pub fn live_run_of(
     Ok(None)
 }
 
+/// Why a new limit run does not start.
+#[derive(Debug)]
+pub enum Refusal {
+    /// Another live `wb` limits the name. The value is the pid of that `wb`.
+    SecondRun(u32),
+    /// The run files cannot be read.
+    Unreadable(io::Error),
+}
+
+/// A refusal of a new limit run, after the delete of its run file.
+#[derive(Debug)]
+pub struct Refused {
+    /// Why the run does not start.
+    pub reason: Refusal,
+    /// The error of the delete of the run file, when the delete failed.
+    pub delete_error: Option<io::Error>,
+}
+
+/// Makes sure that no other live `wb` limits the name of `ledger`.
+///
+/// The check needs the run file of `ledger`, thus it comes after the create.
+/// Of two runs of one name that start at the same moment, the run that checks
+/// last sees the file of the other. Thus at least one refuses, both can
+/// refuse, and never both run. On a refusal, the function deletes the run
+/// file of `ledger`.
+///
+/// # Errors
+///
+/// Returns [`Refusal::SecondRun`] when another live `wb` limits the name, and
+/// [`Refusal::Unreadable`] when the state directory cannot be listed. Each
+/// [`Refused`] says if the delete of the run file failed.
+pub fn claim(
+    state_dir: &Path,
+    kernel: &mut impl Kernel,
+    ledger: &mut Ledger,
+) -> Result<(), Refused> {
+    let run = ledger.run();
+    match live_run_of(state_dir, kernel, &run.name, run.wb) {
+        Ok(None) => Ok(()),
+        Ok(Some(pid)) => Err(Refused {
+            reason: Refusal::SecondRun(pid),
+            delete_error: ledger.finish().err(),
+        }),
+        Err(error) => Err(Refused {
+            reason: Refusal::Unreadable(error),
+            delete_error: None,
+        }),
+    }
+}
+
 /// Gives the command that a person pastes to release the runs of `name`.
 #[must_use]
 pub fn release_command(name: &str) -> String {
@@ -558,7 +608,10 @@ pub fn release_command(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{live_run_of, release, release_command, release_orphans, Outcome, RELEASE_WAIT};
+    use super::{
+        claim, live_run_of, release, release_command, release_orphans, Outcome, Refusal, Refused,
+        RELEASE_WAIT,
+    };
     use crate::ledger::{Ledger, RunRecord};
     use crate::limit::Cores;
     use crate::limiter::{Control, Signal, SignalError};
@@ -691,16 +744,21 @@ mod tests {
         }
     }
 
-    /// Makes a run file for `wb_pid` that limits `name`, with the stop line
-    /// of each key in `stops`. Gives the path of the file.
-    fn create_run(state: &Path, name: &str, wb_pid: u32, stops: &[ProcessKey]) -> PathBuf {
+    /// Makes a run file for `wb_pid` that limits `name`. Gives its ledger.
+    fn create_ledger(state: &Path, name: &str, wb_pid: u32) -> Ledger {
         let record = RunRecord {
             wb: key(wb_pid, WB_STARTED),
             name: name.to_string(),
             limit: Cores::new(1.0).expect("one core is a limit"),
             run_started_micros: RUN_STARTED,
         };
-        let mut ledger = Ledger::create(state, record).expect("create");
+        Ledger::create(state, record).expect("create")
+    }
+
+    /// Makes a run file for `wb_pid` that limits `name`, with the stop line
+    /// of each key in `stops`. Gives the path of the file.
+    fn create_run(state: &Path, name: &str, wb_pid: u32, stops: &[ProcessKey]) -> PathBuf {
+        let mut ledger = create_ledger(state, name, wb_pid);
         for stop in stops {
             ledger.record_stop(*stop).expect("stop");
         }
@@ -1188,6 +1246,86 @@ mod tests {
         let result = live_run_of(directory.path(), &mut kernel, NAME, key(5001, WB_STARTED));
 
         assert_eq!(result.expect("read"), None);
+    }
+
+    #[test]
+    fn claim_refuses_when_another_live_wb_limits_the_name_and_deletes_its_own_run_file() {
+        let directory = TempDir::new().expect("temp dir");
+        let other = create_run(directory.path(), NAME, WB_PID, &[]);
+        let mut mine = create_ledger(directory.path(), NAME, 5001);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.insert(WB_PID, WB_STARTED);
+        kernel.tasks.insert(5001, WB_STARTED);
+
+        let result = claim(directory.path(), &mut kernel, &mut mine);
+
+        assert!(
+            matches!(
+                result,
+                Err(Refused {
+                    reason: Refusal::SecondRun(WB_PID),
+                    delete_error: None
+                })
+            ),
+            "got {result:?}"
+        );
+        assert!(!mine.path().exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn claim_lets_a_run_start_when_no_other_live_wb_limits_the_name() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), NAME, WB_PID, &[]);
+        create_run(directory.path(), "other", 5003, &[]);
+        let mut mine = create_ledger(directory.path(), NAME, 5001);
+        let mut kernel = FakeKernel::default();
+        // The run of `WB_PID` is orphaned, because its `wb` has no task.
+        kernel.tasks.insert(5001, WB_STARTED);
+        kernel.tasks.insert(5003, WB_STARTED);
+
+        let result = claim(directory.path(), &mut kernel, &mut mine);
+
+        assert!(result.is_ok(), "got {result:?}");
+        assert!(mine.path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claim_deletes_its_run_file_when_the_run_files_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = TempDir::new().expect("temp dir");
+        let mut mine = create_ledger(directory.path(), NAME, 5001);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.insert(5001, WB_STARTED);
+        // Write and search, but no read: the listing fails, the delete works.
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o300))
+            .expect("chmod");
+        let listable = std::fs::read_dir(directory.path()).is_ok();
+        let result = if listable {
+            None
+        } else {
+            Some(claim(directory.path(), &mut kernel, &mut mine))
+        };
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod back");
+        let Some(result) = result else {
+            eprintln!("skipped: the directory is readable at mode 0300 (running as root)");
+            return;
+        };
+
+        assert!(
+            matches!(
+                result,
+                Err(Refused {
+                    reason: Refusal::Unreadable(_),
+                    delete_error: None
+                })
+            ),
+            "got {result:?}"
+        );
+        assert!(!mine.path().exists());
     }
 
     #[test]

@@ -48,7 +48,7 @@ use crate::limiter::{Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
 use crate::meter::ProcessKey;
 use crate::name::ProcessName;
-use crate::release;
+use crate::release::{self, Refusal};
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 use crate::startup;
 
@@ -186,31 +186,22 @@ fn limit_until_end(
         ))
     })?;
     let run_file = ledger.path().to_path_buf();
-    // The check comes after the run file exists. Of two runs that start at the
-    // same moment, the run that checks last then sees the file of the other.
-    // Thus at least one refuses, both can refuse, and never both run.
-    let me_key = ProcessKey {
-        pid: me.pid,
-        started: wb_started,
-    };
-    if let Some(live_pid) = release::live_run_of(state_dir, &mut kernel, &name.to_string(), me_key)
-        .map_err(|error| {
-            io::Error::other(format!(
-                "cannot read the run files in {}: {error}",
-                state_dir.display()
-            ))
-        })?
-    {
-        if let Err(error) = ledger.finish() {
+    if let Err(refused) = release::claim(state_dir, &mut kernel, &mut ledger) {
+        if let Some(error) = refused.delete_error {
             eprintln!(
                 "wb: cannot delete the run file {}: {error}",
                 run_file.display()
             );
         }
-        return Err(RunError::SecondRun(startup::second_run_refusal(
-            &name.to_string(),
-            live_pid,
-        )));
+        return Err(match refused.reason {
+            Refusal::SecondRun(live_pid) => {
+                RunError::SecondRun(startup::second_run_refusal(&name.to_string(), live_pid))
+            }
+            Refusal::Unreadable(error) => RunError::Failed(io::Error::other(format!(
+                "cannot read the run files in {}: {error}",
+                state_dir.display()
+            ))),
+        });
     }
     let name_text = name.to_string();
     let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
