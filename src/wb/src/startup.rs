@@ -24,6 +24,9 @@ pub const EXIT_ROOT: u8 = 2;
 pub const NO_HOME_DIRECTORY: &str = "wb: wb cannot find the home directory of the user, thus it \
                                      cannot find its state directory.";
 
+/// The exit code when another live run limits the same name. It is the code of a usage error.
+pub const EXIT_SECOND_RUN: u8 = 2;
+
 /// The user ID of root.
 const ROOT_UID: u32 = 0;
 
@@ -52,9 +55,17 @@ pub fn limit_warning(limit: Cores, cores_of_this_mac: usize) -> Option<String> {
     })
 }
 
+/// Gives the text of the refusal of a second live run of `name`, whose `wb`
+/// has the pid `live_pid`.
+#[must_use]
+pub fn second_run_refusal(name: &str, live_pid: u32) -> String {
+    let _ = (name, live_pid);
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{limit_warning, refuses_root};
+    use super::{limit_warning, refuses_root, second_run_refusal};
     use crate::limit::Cores;
 
     /// The user ID of a normal user on macOS.
@@ -92,5 +103,21 @@ mod tests {
     fn a_limit_below_the_count_of_cores_gets_no_warning() {
         let below = Cores::new(13.5).expect("a limit");
         assert_eq!(limit_warning(below, 14), None);
+    }
+
+    #[test]
+    fn the_refusal_of_a_second_run_names_the_live_run_and_the_release_command() {
+        assert_eq!(
+            second_run_refusal("node", 4242),
+            "wb: wb pid 4242 already limits node. To stop that limit: wb --release node"
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_a_second_run_quotes_a_name_that_needs_quotes() {
+        assert_eq!(
+            second_run_refusal("my app", 7),
+            "wb: wb pid 7 already limits my app. To stop that limit: wb --release 'my app'"
+        );
     }
 }
