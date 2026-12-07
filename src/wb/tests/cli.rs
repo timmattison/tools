@@ -186,8 +186,10 @@ fn help_shows_status_and_hides_the_state_directory_flag() {
     );
 }
 
-/// With a state directory that does not exist, `wb --status` limits nothing.
-/// On macOS only, because another platform prints the macOS-only message.
+/// With a state directory and a system directory that do not exist,
+/// `wb --status` limits nothing. The test gives both directories, so that a
+/// run file in the real system directory does not change the result. On
+/// macOS only, because another platform prints the macOS-only message.
 #[cfg(target_os = "macos")]
 #[test]
 fn status_with_no_state_directory_says_that_wb_limits_nothing() {
@@ -197,6 +199,8 @@ fn status_with_no_state_directory_says_that_wb_limits_nothing() {
         .arg("--status")
         .arg("--state-dir")
         .arg(&missing)
+        .arg("--system-state-dir")
+        .arg(directory.path().join("system"))
         .env("COLUMNS", COLUMNS)
         .output()
         .expect("the wb binary starts");
