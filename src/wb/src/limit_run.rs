@@ -333,7 +333,8 @@ struct Announcing<J: Journal, W: Write> {
     writer: W,
     /// The name of the run.
     name: String,
-    /// The processes that already got their line.
+    /// The processes that already got their line. Each tidy removes the
+    /// processes that are gone.
     announced: BTreeSet<(u32, Option<StartTime>)>,
 }
 
@@ -371,7 +372,10 @@ impl<J: Journal, W: Write> Journal for Announcing<J, W> {
         self.inner.record_skip(pid, started, reason)
     }
 
+    /// Forgets each process that is gone, so that the set holds only the
+    /// processes that still exist, and then tidies the inner journal.
     fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()> {
+        self.announced.retain(|&(pid, started)| alive(pid, started));
         self.inner.tidy(alive)
     }
 
