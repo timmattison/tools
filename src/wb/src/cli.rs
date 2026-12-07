@@ -10,18 +10,17 @@ use crate::name::{parse_name, ProcessName};
 const ABOUT: &str =
     "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)";
 
-/// The usage lines: the limit, and the status.
-const USAGE: &str =
-    "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]\n       wb --status";
+/// The usage lines: the limit, the status, and the release.
+const USAGE: &str = "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]\n       wb --status\n       wb --release [NAME]";
 
-/// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`, or
-/// `wb --status`.
+/// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`,
+/// `wb --status`, or `wb --release [NAME]`.
 #[derive(Debug, Parser)]
 #[command(name = "wb", version = version_string!(), about = ABOUT, override_usage = USAGE)]
 pub struct Cli {
     /// The exact name of the processes, as `top` shows it. At most 31
     /// bytes, because macOS keeps no more of the name of a process.
-    #[arg(value_name = "NAME", value_parser = parse_name, required_unless_present = "status")]
+    #[arg(value_name = "NAME", value_parser = parse_name, required_unless_present_any = ["status", "release"])]
     pub name: Option<ProcessName>,
 
     /// The limit, in cores or in percent.
@@ -50,8 +49,12 @@ pub struct Cli {
     )]
     pub status: bool,
 
-    /// Stub: the real flag comes with the green commit.
-    #[arg(skip)]
+    /// Undo each limit of wb: stop each live run, and resume each process
+    /// that a gone wb left stopped. With a NAME, only the runs of that name.
+    #[arg(
+        long,
+        conflicts_with_all = ["dry_run", "cores", "percent", "exit_after", "status"]
+    )]
     pub release: bool,
 
     /// The directory of the run files, for the tests.
@@ -60,7 +63,7 @@ pub struct Cli {
 }
 
 /// The two ways to give the limit. Exactly one is necessary, except with
-/// `--status`.
+/// `--status` or `--release`.
 #[derive(Debug, Args)]
 #[group(multiple = false)]
 struct LimitArgs {
@@ -71,7 +74,7 @@ struct LimitArgs {
         value_name = "CORES",
         value_parser = parse_cores,
         allow_negative_numbers = true,
-        required_unless_present_any = ["status", "percent"]
+        required_unless_present_any = ["status", "release", "percent"]
     )]
     cores: Option<Cores>,
 
@@ -82,7 +85,7 @@ struct LimitArgs {
         value_name = "PERCENT",
         value_parser = parse_percent,
         allow_negative_numbers = true,
-        required_unless_present_any = ["status", "cores"]
+        required_unless_present_any = ["status", "release", "cores"]
     )]
     percent: Option<Cores>,
 }
@@ -108,8 +111,8 @@ impl Cli {
     /// Gives the limit that the command line gave.
     ///
     /// The two flags make exactly one of them necessary, except with
-    /// `--status`. Thus a command line that clap accepted gives `Some`
-    /// unless it is `--status`.
+    /// `--status` or `--release`. Thus a command line that clap accepted gives
+    /// `Some` unless it is `--status` or `--release`.
     #[must_use]
     pub fn limit(&self) -> Option<Cores> {
         self.limit.cores.or(self.limit.percent)
