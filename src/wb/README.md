@@ -299,9 +299,10 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
   the dry run stopped reading.
 - `1`: The platform is not macOS (`wb supports only macOS.`), or a read of the kernel failed. Or
   the kernel refused to resume a process that `wb` stopped: `wb` names each such pid. Or `wb`
-  cannot create or delete its run file. Or `--status` found an orphaned run with a stopped
-  process, or a run file that it cannot read. Or `--release` left a recorded process stopped,
-  found a run file that it cannot read, or cannot delete a run file.
+  cannot create, write, or delete its run file. Or the user has no home directory, thus the limit,
+  `--status`, and `--release` cannot find the state directory. Or `--status` found an orphaned run
+  with a stopped process, or a run file that it cannot read. Or `--release` left a recorded
+  process stopped, found a run file that it cannot read, or cannot delete a run file.
 - `2`: A usage error, or root runs the dry run, the limit, or `--release`. Or a `wb` that runs
   already limits the name of a new limit run.
 
