@@ -206,3 +206,74 @@ fn status_with_no_state_directory_says_that_wb_limits_nothing() {
     assert_eq!(stdout.trim_end(), wb::status::NOTHING_LIMITED);
     assert!(output.stderr.is_empty(), "no error text");
 }
+
+/// The refusal that `wb` gives for a name on the protected list.
+#[cfg(target_os = "macos")]
+const WINDOW_SERVER_REFUSAL: &str = "wb: WindowServer is a protected system process, thus wb does \
+                                     not limit it. To limit it anyway, give --allow-system. wb \
+                                     --help shows the protected list.\n";
+
+/// A name on the protected list gets exit 2 and the refusal. No run file is
+/// made, thus no limit starts and no signal goes out.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_protected_name_is_refused_before_wb_touches_anything() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let state = directory.path().join("state");
+    let output = childenv::fixture_command(BIN)
+        .args(["WindowServer", "-p", "1", "--exit-after", "3"])
+        .arg("--state-dir")
+        .arg(&state)
+        .output()
+        .expect("the wb binary starts");
+
+    assert_eq!(output.status.code(), Some(USAGE_ERROR));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        WINDOW_SERVER_REFUSAL
+    );
+    assert!(output.stdout.is_empty(), "no report");
+    assert!(!state.exists(), "no run file was made");
+}
+
+/// The dry run refuses a protected name too.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_dry_run_of_a_protected_name_is_refused() {
+    let output = childenv::fixture_command(BIN)
+        .args(["WindowServer", "-p", "1", "--dry-run", "--exit-after", "3"])
+        .output()
+        .expect("the wb binary starts");
+
+    assert_eq!(output.status.code(), Some(USAGE_ERROR));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        WINDOW_SERVER_REFUSAL
+    );
+    assert!(output.stdout.is_empty(), "no report");
+}
+
+/// `--allow-system` lifts the refusal.
+#[cfg(target_os = "macos")]
+#[test]
+fn allow_system_lifts_the_refusal_of_a_protected_name() {
+    let output = childenv::fixture_command(BIN)
+        .args([
+            "logd",
+            "-c",
+            "1",
+            "--dry-run",
+            "--allow-system",
+            "--exit-after",
+            "2",
+        ])
+        .output()
+        .expect("the wb binary starts");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

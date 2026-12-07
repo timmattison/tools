@@ -27,6 +27,10 @@ pub const NO_HOME_DIRECTORY: &str = "wb: wb cannot find the home directory of th
 /// The exit code when another live run limits the same name. It is the code of a usage error.
 pub const EXIT_SECOND_RUN: u8 = 2;
 
+/// The exit code when the name is on the protected list. It is the code of a
+/// usage error.
+pub const EXIT_PROTECTED: u8 = 2;
+
 /// The user ID of root.
 const ROOT_UID: u32 = 0;
 
@@ -53,6 +57,16 @@ pub fn limit_warning(limit: Cores, cores_of_this_mac: usize) -> Option<String> {
              this Mac, thus it has no effect."
         )
     })
+}
+
+/// Gives the text of the refusal of `name`, which is on the protected list.
+///
+/// `wb` gives it before it touches anything. It names `--allow-system`, which
+/// lifts the refusal.
+#[must_use]
+pub fn protected_name_refusal(name: &str) -> String {
+    let _ = name;
+    String::new()
 }
 
 /// Gives the text of the refusal of a second live run of `name`, whose `wb`
@@ -99,7 +113,8 @@ pub fn guardian_start_failure(error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        guardian_start_failure, limit_warning, refuses_root, second_run_refusal, unresumed_message,
+        guardian_start_failure, limit_warning, protected_name_refusal, refuses_root,
+        second_run_refusal, unresumed_message,
     };
     use crate::limit::Cores;
 
@@ -167,6 +182,15 @@ mod tests {
             unresumed_message("my app", 2),
             "2 processes that wb stopped can still be stopped. `wb --release 'my app'` resumes \
              them. `wb --status` shows them."
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_a_protected_name_says_why_and_names_the_flag() {
+        assert_eq!(
+            protected_name_refusal("WindowServer"),
+            "wb: WindowServer is a protected system process, thus wb does not limit it. To limit \
+             it anyway, give --allow-system. wb --help shows the protected list."
         );
     }
 

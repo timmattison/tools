@@ -10,8 +10,18 @@ use crate::name::{parse_name, ProcessName};
 const ABOUT: &str =
     "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)";
 
+/// The short help of `--allow-system`.
+const ALLOW_SYSTEM_HELP: &str = "Let wb limit a system process: an Apple platform binary, a process of a system account (uid below 500), or a process on the protected list. --help shows the list.";
+
+/// Builds the long help of `--allow-system`: the short text, the protected
+/// list, and the rules that the flag does not lift. The list comes from
+/// [`crate::rules::PROTECTED_NAMES`], thus the help and the rule cannot differ.
+fn allow_system_long_help() -> String {
+    String::new()
+}
+
 /// The usage lines: the limit, the status, and the release.
-const USAGE: &str = "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run]\n       wb --status\n       wb --release [NAME]";
+const USAGE: &str = "wb <NAME> <--cores <CORES>|--percent <PERCENT>> [--dry-run] [--allow-system]\n       wb --status\n       wb --release [NAME]";
 
 /// The command line: `wb <NAME> (-c <CORES> | -p <PERCENT>) [--dry-run]`,
 /// `wb --status`, or `wb --release [NAME]`.
@@ -40,6 +50,15 @@ pub struct Cli {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     exit_after: Option<u64>,
+
+    /// Lifts the three rules that protect system processes.
+    #[arg(
+        long,
+        conflicts_with_all = ["status", "release", "guardian"],
+        help = ALLOW_SYSTEM_HELP,
+        long_help = allow_system_long_help()
+    )]
+    pub allow_system: bool,
 
     /// Show each limit of wb: each run, the processes that it stopped, and
     /// the processes that it skipped.
@@ -409,6 +428,43 @@ mod tests {
         let help = Cli::command().render_long_help().to_string();
         assert!(help.contains("--release"), "{help}");
         assert!(!help.contains("guardian"), "{help}");
+    }
+
+    #[test]
+    fn allow_system_parses_with_a_name_and_a_limit() {
+        for args in [
+            &["node", "-c", "1", "--allow-system"][..],
+            &["node", "-c", "1", "--dry-run", "--allow-system"],
+        ] {
+            let cli = parse(args).expect("a valid command line");
+            assert!(cli.allow_system, "{args:?}");
+        }
+        let cli = parse(&["node", "-c", "1"]).expect("a valid command line");
+        assert!(!cli.allow_system);
+    }
+
+    #[test]
+    fn allow_system_refuses_status_release_and_guardian() {
+        for args in [
+            &["--allow-system", "--status"][..],
+            &["--allow-system", "--release"],
+            &["--allow-system", "--guardian", "/x"],
+        ] {
+            assert_eq!(error_kind(args), ErrorKind::ArgumentConflict, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_long_help_shows_the_protected_list_and_the_short_help_the_flag() {
+        use clap::CommandFactory;
+        let long = Cli::command().render_long_help().to_string();
+        assert!(long.contains("--allow-system"), "{long}");
+        assert!(long.contains("[--allow-system]"), "{long}");
+        for name in crate::rules::PROTECTED_NAMES {
+            assert!(long.contains(name), "the long help gives {name}: {long}");
+        }
+        let short = Cli::command().render_help().to_string();
+        assert!(short.contains("--allow-system"), "{short}");
     }
 
     #[cfg(target_os = "macos")]
