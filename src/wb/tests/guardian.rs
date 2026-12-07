@@ -278,6 +278,8 @@ fn start_wb(
         .args(["-p", "0.01"])
         .arg("--state-dir")
         .arg(state_dir)
+        .arg("--system-state-dir")
+        .arg(state_dir.with_file_name("system"))
         .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::from(File::create(stderr).expect("the stderr file")));
@@ -438,6 +440,8 @@ fn when_wb_cannot_start_its_guardian_it_exits_1_before_any_stop() {
         .args(["-p", "0.01"])
         .arg("--state-dir")
         .arg(&state_dir)
+        .arg("--system-state-dir")
+        .arg(state_dir.with_file_name("system"))
         .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::from(File::create(&stderr).expect("the stderr file")));

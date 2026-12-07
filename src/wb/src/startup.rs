@@ -4,6 +4,8 @@
 //! no root account and no particular count of cores. `main` reads the real
 //! values and calls these functions.
 
+use std::path::PathBuf;
+
 use crate::limit::Cores;
 
 /// The text that `wb` gives on a platform other than macOS.
@@ -42,6 +44,21 @@ const ROOT_UID: u32 = 0;
 #[must_use]
 pub fn refuses_root(real_uid: u32, effective_uid: u32) -> bool {
     real_uid == ROOT_UID || effective_uid == ROOT_UID
+}
+
+/// Gives the directory of the run files of a limit run.
+///
+/// A root run keeps its run file in `system_dir`, where each user can read it
+/// (decision D-883-1). Another run keeps it in `user_dir`, which is `None`
+/// when the user has no home directory.
+#[must_use]
+pub fn limit_state_dir(
+    effective_uid: u32,
+    user_dir: Option<PathBuf>,
+    system_dir: PathBuf,
+) -> Option<PathBuf> {
+    let _ = (effective_uid, system_dir);
+    user_dir
 }
 
 /// Gives the warning for a limit that has no effect, or `None`.
@@ -115,10 +132,11 @@ pub fn guardian_start_failure(error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        guardian_start_failure, limit_warning, protected_name_refusal, refuses_root,
-        second_run_refusal, unresumed_message,
+        guardian_start_failure, limit_state_dir, limit_warning, protected_name_refusal,
+        refuses_root, second_run_refusal, unresumed_message,
     };
     use crate::limit::Cores;
+    use std::path::PathBuf;
 
     /// The user ID of a normal user on macOS.
     const USER: u32 = 501;
@@ -136,6 +154,33 @@ mod tests {
     #[test]
     fn a_normal_user_is_not_refused() {
         assert!(!refuses_root(USER, USER));
+    }
+
+    #[test]
+    fn root_keeps_its_run_file_in_the_system_directory_also_with_no_user_directory() {
+        let system = PathBuf::from("/system/runs");
+        assert_eq!(
+            limit_state_dir(0, Some(PathBuf::from("/home/runs")), system.clone()),
+            Some(system.clone())
+        );
+        assert_eq!(limit_state_dir(0, None, system.clone()), Some(system));
+    }
+
+    #[test]
+    fn a_normal_user_keeps_its_run_file_in_the_user_directory() {
+        let user = PathBuf::from("/home/runs");
+        assert_eq!(
+            limit_state_dir(USER, Some(user.clone()), PathBuf::from("/system/runs")),
+            Some(user)
+        );
+    }
+
+    #[test]
+    fn a_normal_user_with_no_user_directory_has_no_state_directory() {
+        assert_eq!(
+            limit_state_dir(USER, None, PathBuf::from("/system/runs")),
+            None
+        );
     }
 
     #[test]

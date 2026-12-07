@@ -85,6 +85,10 @@ pub struct Cli {
     #[arg(long, hide = true, value_name = "DIR")]
     state_dir: Option<std::path::PathBuf>,
 
+    /// The directory of the run files of root, for the tests.
+    #[arg(long, hide = true, value_name = "DIR")]
+    system_state_dir: Option<std::path::PathBuf>,
+
     /// Run as the guardian of the run file `RUN_FILE`: wait for the end of
     /// standard input, then release that run file. `wb` starts the guardian
     /// with a pipe on its standard input, thus the end of input means that
@@ -93,7 +97,7 @@ pub struct Cli {
         long,
         hide = true,
         value_name = "RUN_FILE",
-        conflicts_with_all = ["name", "dry_run", "cores", "percent", "exit_after", "status", "release", "state_dir"]
+        conflicts_with_all = ["name", "dry_run", "cores", "percent", "exit_after", "status", "release", "state_dir", "system_state_dir"]
     )]
     guardian: Option<std::path::PathBuf>,
 }
@@ -142,6 +146,15 @@ impl Cli {
         self.state_dir
             .clone()
             .or_else(crate::ledger::default_state_dir)
+    }
+
+    /// Gives the directory of the run files of root: the value of the hidden
+    /// `--system-state-dir`, else the system directory.
+    #[must_use]
+    pub fn system_state_dir(&self) -> std::path::PathBuf {
+        self.system_state_dir
+            .clone()
+            .unwrap_or_else(crate::ledger::system_state_dir)
     }
 
     /// Gives the run file that the hidden `--guardian` names.
@@ -422,6 +435,7 @@ mod tests {
             &["--guardian", "/x", "--release"],
             &["--guardian", "/x", "--dry-run"],
             &["--guardian", "/x", "--state-dir", "/s"],
+            &["--guardian", "/x", "--system-state-dir", "/s"],
         ] {
             assert_eq!(error_kind(args), ErrorKind::ArgumentConflict, "{args:?}");
         }
@@ -478,5 +492,35 @@ mod tests {
         let cli = parse(&[crate::guardian::GUARDIAN_FLAG, "/x/y.jsonl"])
             .expect("the guardian flag of the module");
         assert!(cli.guardian().is_some());
+    }
+
+    #[test]
+    fn the_system_state_directory_goes_with_a_limit_status_and_release() {
+        let path = Some(std::path::PathBuf::from("/sys"));
+        for args in [
+            &["n", "-c", "1", "--system-state-dir", "/sys"][..],
+            &["--status", "--system-state-dir", "/sys"],
+            &["--release", "--system-state-dir", "/sys"],
+        ] {
+            let cli = parse(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            assert_eq!(cli.system_state_dir, path, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_system_state_directory_gives_the_value_or_the_default() {
+        let cli = parse(&["n", "-c", "1", "--system-state-dir", "/sys"]).expect("a limit");
+        assert_eq!(cli.system_state_dir(), std::path::PathBuf::from("/sys"));
+        let cli = parse(&["n", "-c", "1"]).expect("a limit");
+        assert_eq!(cli.system_state_dir(), crate::ledger::system_state_dir());
+    }
+
+    #[test]
+    fn the_help_does_not_show_the_system_state_directory() {
+        use clap::CommandFactory;
+        let long = Cli::command().render_long_help().to_string();
+        let short = Cli::command().render_help().to_string();
+        assert!(!long.contains("system-state-dir"), "{long}");
+        assert!(!short.contains("system-state-dir"), "{short}");
     }
 }

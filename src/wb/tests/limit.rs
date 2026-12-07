@@ -137,6 +137,12 @@ fn own_cpu() -> Duration {
     time_of(usage.ru_utime) + time_of(usage.ru_stime)
 }
 
+/// Gives the system directory of a run whose state directory is `state_dir`: a
+/// directory of its own beside it, so that no test reads the real one.
+fn system_state_dir_of(state_dir: &Path) -> PathBuf {
+    state_dir.with_file_name("system")
+}
+
 /// Starts `wb` with a limit of the processes of `name`, bound by
 /// [`EXIT_AFTER`]. The run file goes into `state_dir`.
 fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
@@ -146,10 +152,65 @@ fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
         .args(limit)
         .arg("--state-dir")
         .arg(state_dir)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(state_dir))
         .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     Watched::start(command)
+}
+
+/// The time that a test waits for a file to appear.
+const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The time between two reads while a test waits for a file.
+const FILE_POLL: Duration = Duration::from_millis(10);
+
+/// Gives the permission bits of `path`.
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .unwrap_or_else(|error| panic!("metadata of {}: {error}", path.display()))
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// The run file of a run under `umask 077` has the mode 644, and each
+/// directory that the run made has the mode 755, so that each user can read
+/// the run.
+#[test]
+fn a_run_under_a_private_umask_makes_a_readable_run_file_and_readable_directories() {
+    let directory = test_directory();
+    let root = directory.path();
+    let state = root.join("a").join("b").join("state");
+    let mut command = childenv::fixture_command("/bin/sh");
+    command
+        .args(["-c", "umask 077 && exec \"$0\" \"$@\"", BIN])
+        .arg(unique_name(false))
+        .args(["-c", "1"])
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("--system-state-dir")
+        .arg(root.join("system"))
+        .args(["--exit-after", "5"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let wb = Watched::start(command);
+
+    let deadline = Instant::now() + FILE_TIMEOUT;
+    let mut files = run_files(&state);
+    while files.is_empty() && Instant::now() < deadline {
+        thread::sleep(FILE_POLL);
+        files = run_files(&state);
+    }
+    let file = files.first().expect("wb made a run file in time");
+
+    assert_eq!(mode_of(file), 0o644, "the run file");
+    for made in [root.join("a"), root.join("a").join("b"), state] {
+        assert_eq!(mode_of(&made), 0o755, "{}", made.display());
+    }
+    assert_eq!(wb.wait_for_end(), Some(0));
 }
 
 /// Starts the helper test `helper` from `program`, a link of this test
@@ -763,6 +824,8 @@ fn run_limit(state_dir: &Path, name: &str, limit: &[&str], exit_after: &str) -> 
         .args(limit)
         .arg("--state-dir")
         .arg(state_dir)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(state_dir))
         .args(["--exit-after", exit_after])
         .env("COLUMNS", STATUS_COLUMNS)
         .output()

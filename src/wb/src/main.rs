@@ -28,8 +28,8 @@ fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
     use wb::startup::{
-        limit_warning, protected_name_refusal, refuses_root, EXIT_PROTECTED, EXIT_ROOT,
-        NO_HOME_DIRECTORY, ROOT_REFUSAL,
+        limit_state_dir, limit_warning, protected_name_refusal, refuses_root, EXIT_PROTECTED,
+        EXIT_ROOT, NO_HOME_DIRECTORY, ROOT_REFUSAL,
     };
 
     // The guardian comes first. A `wb` that runs a limit starts it, and it
@@ -97,7 +97,11 @@ fn run(cli: &Cli) -> ExitCode {
         // The dry run sends no signal and writes no run file.
         return wb::dry_run::run(name, limit, policy, cli.exit_after());
     }
-    let Some(state_dir) = cli.state_dir() else {
+    let Some(state_dir) = limit_state_dir(
+        policy.effective_uid,
+        cli.state_dir(),
+        cli.system_state_dir(),
+    ) else {
         eprintln!("{NO_HOME_DIRECTORY}");
         return ExitCode::FAILURE;
     };

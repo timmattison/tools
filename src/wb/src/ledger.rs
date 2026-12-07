@@ -178,6 +178,16 @@ pub fn default_state_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|data| data.join(STATE_DIR_APP).join(STATE_DIR_RUNS))
 }
 
+/// The directory of the run files of a root run. Each user can read it.
+pub const SYSTEM_STATE_DIR: &str = "/Library/Application Support/wb/runs";
+
+/// Gives the directory of the run files of a root run, which each user can
+/// read: [`SYSTEM_STATE_DIR`].
+#[must_use]
+pub fn system_state_dir() -> PathBuf {
+    PathBuf::from(SYSTEM_STATE_DIR)
+}
+
 /// Tells whether the process `pid` that the ledger recorded still exists.
 ///
 /// With a start time, the kernel must give the same start time for the pid.
@@ -1085,5 +1095,44 @@ mod tests {
             default_state_dir(),
             dirs::data_dir().map(|data| data.join("wb").join("runs"))
         );
+    }
+
+    /// Gives the permission bits of `path`.
+    #[cfg(unix)]
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_leaves_the_run_file_readable_by_each_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::new().expect("temp dir");
+        let path = directory.path().join("4242-1.jsonl");
+        std::fs::write(&path, "old\n").expect("write the old file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+
+        super::replace_file(&path, &[super::Line::from_run(&run_record())]).expect("replace");
+
+        assert_eq!(mode_of(&path), 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_directory_that_exists_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::new().expect("temp dir");
+        let state = directory.path().join("state");
+        std::fs::create_dir(&state).expect("create the directory");
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+
+        Ledger::create(&state, run_record()).expect("create");
+
+        assert_eq!(mode_of(&state), 0o700);
     }
 }
