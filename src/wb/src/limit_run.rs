@@ -291,8 +291,8 @@ fn limit_until_end(
             run_file.display()
         ))
     })?;
-    // Only now does the pipe close. A run file that stays for `wb --release`
-    // gets one more release by the guardian, after wb ends.
+    // Only now does the pipe close. A guardian that still runs then releases
+    // a run file that stays. After a failed restart, no guardian runs.
     drop(guardian);
     report(&failures);
     end_of_run(&name_text, guardian_failure.as_ref(), failures.len())
