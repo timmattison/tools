@@ -36,7 +36,7 @@ pub fn find_git_repo() -> Option<PathBuf> {
 /// `GIT_CEILING_DIRECTORIES` does for git: the climb always checks `dir`, and
 /// it never moves up into `ceiling` or past it. A `ceiling` that is not an
 /// ancestor of `dir` has no effect. Each production caller passes `None`.
-fn find_git_repo_at(dir: &Path, _ceiling: Option<&Path>) -> Option<PathBuf> {
+fn find_git_repo_at(dir: &Path, ceiling: Option<&Path>) -> Option<PathBuf> {
     let mut current_dir = dir.to_path_buf();
 
     loop {
@@ -45,6 +45,10 @@ fn find_git_repo_at(dir: &Path, _ceiling: Option<&Path>) -> Option<PathBuf> {
         }
 
         if !current_dir.pop() {
+            return None;
+        }
+
+        if ceiling == Some(current_dir.as_path()) {
             return None;
         }
     }
