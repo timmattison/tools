@@ -541,7 +541,10 @@ fn status_after_a_sigkill_of_wb_and_its_guardian_shows_the_orphaned_run_and_the_
     busy.wait_for(Event::Stopped);
 
     orphan_the_run(&wb);
-    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    assert!(
+        busy.is_stopped(),
+        "the process stays stopped after a SIGKILL of the guardian and of wb"
+    );
 
     let output = run_status(&state);
     let text = glyphs_of(&output);
@@ -666,7 +669,10 @@ fn release_resumes_each_stopped_process_of_an_orphaned_run_and_deletes_its_file(
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
     orphan_the_run(&wb);
-    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    assert!(
+        busy.is_stopped(),
+        "the process stays stopped after a SIGKILL of the guardian and of wb"
+    );
 
     let output = run_release(&state, None);
     let text = glyphs_of(&output);
@@ -814,7 +820,10 @@ fn make_orphan(directory: &Path, state_dir: &Path) -> (u32, String, Watched) {
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
     orphan_the_run(&wb);
-    assert!(busy.is_stopped(), "a SIGKILL leaves the process stopped");
+    assert!(
+        busy.is_stopped(),
+        "the process stays stopped after a SIGKILL of the guardian and of wb"
+    );
     (pid_of(&wb), name, busy)
 }
 

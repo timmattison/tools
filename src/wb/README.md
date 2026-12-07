@@ -36,10 +36,11 @@ cannot see. A layer deletes the run file only when each resume succeeded. Else t
 
    After a clean exit of `wb`, the run file is gone, and the guardian exits with no output.
 3. **`wb --status` and `wb --release`.** `SIGKILL` and each signal that the guardian does not
-   ignore end the guardian. If `wb` and its guardian are both gone, the run file stays.
-   `wb --status` shows the run as `ORPHANED`, with its stopped processes. `wb --release node`
-   resumes them, and the next limit run also resumes them at its start. See [Status](#status) and
-   [Release](#release).
+   ignore end the guardian. If the guardian ends first, `wb` has no guardian until `wb` starts a
+   new one. If a `SIGKILL`, a crash, or an abort ends `wb` in that time, the processes stay
+   stopped, and the run file stays. `wb --status` shows the run as `ORPHANED`, with its stopped
+   processes. `wb --release node` resumes them, and the next limit run also resumes them at its
+   start. See [Status](#status) and [Release](#release).
 
    If `wb` is not available, find each stopped process with `ps`:
 
