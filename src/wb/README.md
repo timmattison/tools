@@ -164,6 +164,9 @@ wb: pid 4250 (node) is still stopped. `kill -CONT 4250` resumes it.
 A run of root names `sudo kill -CONT`. If `wb` cannot read the process list, it says so, and it
 names a `ps` command that shows the state of each process.
 
+When an error stops the limit, for example a failed write of the run file, the run writes the same
+lines, and then the error.
+
 The run also writes a line when it starts a new guardian (see [Undo](#undo)), and a line when it
 skips a process for a rule of [System processes](#system-processes). It writes each warning and
 each error on the standard error too. At its start, it also writes what it released (see

@@ -486,14 +486,23 @@ fn a_tick_that_fails_writes_the_exit_summary_before_the_error() {
     first.wait_for(Event::Stopped);
     let second = start_busy(&program);
 
-    assert_eq!(wb.wait_for_end(), Some(1), "wb exits 1 after a failed write");
+    assert_eq!(
+        wb.wait_for_end(),
+        Some(1),
+        "wb exits 1 after a failed write"
+    );
     assert!(!first.is_stopped(), "wb resumed the first member");
     assert!(!second.is_stopped(), "wb never stopped the second member");
     let text = String::from_utf8(stderr.finish()).expect("wb writes UTF-8");
     let error = format!("wb: {}", io::Error::from_raw_os_error(libc::EFBIG));
     assert_lines_in_order(
         &text,
-        &[&start_line(&name), &resumed_line(&name), NONE_STOPPED, &error],
+        &[
+            &start_line(&name),
+            &resumed_line(&name),
+            NONE_STOPPED,
+            &error,
+        ],
     );
 }
 

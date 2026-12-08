@@ -61,6 +61,8 @@
 //! - At its end, the run erases the status line, and writes the exit summary:
 //!   the count of the processes that it resumed, and then each one that the
 //!   process list still shows as stopped, or a line that says that none is.
+//!   An end on an error of a tick, or of the stop of `wb` at Ctrl-Z, writes
+//!   the exit summary too, and the error after it.
 
 use std::collections::BTreeSet;
 use std::ffi::c_int;
@@ -135,6 +137,17 @@ impl From<io::Error> for RunError {
     fn from(error: io::Error) -> Self {
         Self::Failed(error)
     }
+}
+
+/// How the loop of a run ended.
+#[derive(Debug)]
+enum LoopEnd {
+    /// A signal of [`STOP_SIGNALS`] or `exit_after` stopped the loop.
+    Stopped,
+    /// The guardian is gone and cannot start again, or `wb` cannot check it.
+    Guardian(GuardianFailure),
+    /// A tick failed, or the stop of `wb` at Ctrl-Z failed.
+    Failed(io::Error),
 }
 
 /// The flags that the handlers of the signals set.
@@ -281,19 +294,22 @@ fn limit_until_end(
     let mut last_tick = started;
     let mut next_tick = started;
     let mut last_status = started;
-    let mut guardian_failure: Option<GuardianFailure> = None;
-    loop {
+    // No path leaves the run from inside the loop, thus each end of the loop
+    // gets the release and the exit summary below.
+    let ended = loop {
         if flags.stop.load(Ordering::SeqCst) {
-            break;
+            break LoopEnd::Stopped;
         }
         if exit_after.is_some_and(|bound| started.elapsed() >= bound) {
-            break;
+            break LoopEnd::Stopped;
         }
         if flags.suspend.swap(false, Ordering::SeqCst) {
             // The shell writes its own line when wb stops.
             console.clear_status();
             report(&mut out, &limiter.release().failures);
-            macos::stop_self()?;
+            if let Err(error) = macos::stop_self() {
+                break LoopEnd::Failed(error);
+            }
             limiter.restart();
             last_tick = Instant::now();
             next_tick = last_tick;
@@ -310,13 +326,12 @@ fn limit_until_end(
                 let _ = writeln!(out, "wb: {restart}");
             }
             Ok(None) => {}
-            Err(failure) => {
-                guardian_failure = Some(failure);
-                break;
-            }
+            Err(failure) => break LoopEnd::Guardian(failure),
         }
         let now = Instant::now();
-        limiter.tick(now.saturating_duration_since(last_tick))?;
+        if let Err(error) = limiter.tick(now.saturating_duration_since(last_tick)) {
+            break LoopEnd::Failed(error);
+        }
         last_tick = now;
         if now.saturating_duration_since(last_status) >= STATUS_PERIOD {
             let window = limiter.take_window();
@@ -333,7 +348,7 @@ fn limit_until_end(
             // The tick fell behind. The next period starts now.
             None => next_tick = now,
         }
-    }
+    };
     let released = limiter.release();
     let still_stopped = limiter.still_stopped(&released);
     // The release above lets each process go, thus the release of the finish
@@ -348,19 +363,20 @@ fn limit_until_end(
     for line in exit_summary(&name_text, owner, &released, &still_stopped) {
         let _ = writeln!(out, "{line}");
     }
-    finished.map_err(|error| {
-        io::Error::other(format!(
+    if let Err(error) = finished {
+        let text = format!(
             "wb resumed each process, but cannot delete its run file {}: {error}",
             run_file.display()
-        ))
-    })?;
-    end_of_run(
-        &name_text,
-        guardian_failure.as_ref(),
-        released.failures.len(),
-        owner,
-    )
-    .map_err(|text| RunError::Failed(io::Error::other(text)))
+        );
+        if !matches!(ended, LoopEnd::Failed(_)) {
+            return Err(RunError::Failed(io::Error::other(text)));
+        }
+        // The error of the loop is the reason for the end, and `run` writes
+        // it last.
+        let _ = writeln!(out, "wb: {text}");
+    }
+    end_of_run(&name_text, &ended, released.failures.len(), owner)
+        .map_err(|text| RunError::Failed(io::Error::other(text)))
 }
 
 /// A [`Journal`] that tells the person at the terminal about a skip.
@@ -427,25 +443,25 @@ impl<J: Journal, W: Write> Journal for Announcing<J, W> {
     }
 }
 
-/// Gives the end of a run of `name`. `guardian_failure` is the failure of
-/// the guardian that ended the loop, if one did. `unresumed` is the count of
-/// the processes that `wb` stopped and could not resume. `owner` is the owner
-/// of the run, which decides the command that the text names.
+/// Gives the end of a run of `name`. `ended` tells how the loop ended.
+/// `unresumed` is the count of the processes that `wb` stopped and could not
+/// resume. `owner` is the owner of the run, which decides the command that
+/// the text names.
 ///
 /// # Errors
 ///
-/// Gives the text that `wb` prints when the guardian failed or a process
-/// stays stopped.
-fn end_of_run(
-    name: &str,
-    guardian_failure: Option<&GuardianFailure>,
-    unresumed: usize,
-    owner: Owner,
-) -> Result<(), String> {
-    match guardian_failure {
-        Some(failure) => Err(failure.end_text(name, unresumed, owner)),
-        None if unresumed == 0 => Ok(()),
-        None => Err(startup::unresumed_message(name, unresumed, owner)),
+/// Gives the text that `wb` prints when the guardian failed, when the loop
+/// failed, or when a process stays stopped.
+fn end_of_run(name: &str, ended: &LoopEnd, unresumed: usize, owner: Owner) -> Result<(), String> {
+    match ended {
+        LoopEnd::Guardian(failure) => Err(failure.end_text(name, unresumed, owner)),
+        LoopEnd::Failed(error) if unresumed == 0 => Err(error.to_string()),
+        LoopEnd::Failed(error) => Err(format!(
+            "{error}. {}",
+            startup::unresumed_message(name, unresumed, owner)
+        )),
+        LoopEnd::Stopped if unresumed == 0 => Ok(()),
+        LoopEnd::Stopped => Err(startup::unresumed_message(name, unresumed, owner)),
     }
 }
 
@@ -471,7 +487,7 @@ fn report(out: &mut impl Write, failures: &[ResumeFailure]) {
 mod tests {
     use std::io;
 
-    use super::{end_of_run, Announcing};
+    use super::{end_of_run, Announcing, LoopEnd};
     use crate::guardian::GuardianFailure;
     use crate::ledger::Owner;
     use crate::limiter::Journal;
@@ -486,7 +502,7 @@ mod tests {
             error: io::Error::other("no process"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 2, Owner::User),
+            end_of_run("node", &LoopEnd::Guardian(failure), 2, Owner::User),
             Err(
                 "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. 2 \
                  processes that wb stopped can still be stopped. `wb --release node` resumes \
@@ -499,7 +515,7 @@ mod tests {
             error: io::Error::other("no answer"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 1, Owner::User),
+            end_of_run("node", &LoopEnd::Guardian(failure), 1, Owner::User),
             Err(
                 "wb cannot check its guardian pid 10: no answer. 1 process that wb stopped can \
                  still be stopped. `wb --release node` resumes it. `wb --status` shows it. Start \
@@ -516,7 +532,7 @@ mod tests {
             error: io::Error::other("no process"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 0, Owner::User),
+            end_of_run("node", &LoopEnd::Guardian(failure), 0, Owner::User),
             Err(
                 "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
                  resumed each process that it stopped, because without the guardian a SIGKILL of \
@@ -529,20 +545,39 @@ mod tests {
     #[test]
     fn the_end_of_a_root_run_names_the_release_command_with_sudo() {
         assert_eq!(
-            end_of_run("node", None, 1, Owner::Root),
+            end_of_run("node", &LoopEnd::Stopped, 1, Owner::Root),
             Err(startup::unresumed_message("node", 1, Owner::Root))
         );
-        assert!(end_of_run("node", None, 1, Owner::Root)
+        assert!(end_of_run("node", &LoopEnd::Stopped, 1, Owner::Root)
             .expect_err("a process stays stopped")
             .contains("`sudo wb --release node`"));
     }
 
     #[test]
     fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
-        assert_eq!(end_of_run("node", None, 0, Owner::User), Ok(()));
         assert_eq!(
-            end_of_run("node", None, 1, Owner::User),
+            end_of_run("node", &LoopEnd::Stopped, 0, Owner::User),
+            Ok(())
+        );
+        assert_eq!(
+            end_of_run("node", &LoopEnd::Stopped, 1, Owner::User),
             Err(startup::unresumed_message("node", 1, Owner::User))
+        );
+    }
+
+    #[test]
+    fn a_failed_loop_ends_on_its_error_and_names_each_process_that_stays_stopped() {
+        let failed = LoopEnd::Failed(io::Error::other("no space"));
+        assert_eq!(
+            end_of_run("node", &failed, 0, Owner::User),
+            Err("no space".to_owned())
+        );
+        assert_eq!(
+            end_of_run("node", &failed, 2, Owner::User),
+            Err(format!(
+                "no space. {}",
+                startup::unresumed_message("node", 2, Owner::User)
+            ))
         );
     }
 
