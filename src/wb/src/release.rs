@@ -7,15 +7,35 @@
 //! the release sends `SIGCONT` to each recorded process that is stopped, and
 //! deletes the run file.
 //!
+//! The release reads two directories: the state directory of the user, and
+//! the system directory of the runs of root. Each owner releases only its
+//! own directory. Only root releases a run of root. A release that does not
+//! run as root sends no signal for such a run. It says that the run needs
+//! root, names the command with `sudo`, and keeps the run file.
+//!
+//! Root does not release the state directory of the user, because each
+//! process of the user can write a run file there. A forged run file can
+//! make root send a signal to any process. Root sends no signal for such a
+//! run. It says that only the user can release it, names the command, and
+//! keeps the run file.
+//!
 //! The release never sends a signal to a pid whose start time differs from
 //! the start time in the run file, because that pid is another process now.
 //! It never sends a signal to the processes of a run whose `wb` ignores the
 //! `SIGTERM`. That `wb` is alive and still limits them.
 //!
+//! The two releases of one state: the `wb` of `node` (a user) and the `wb`
+//! of `other` (root) are gone.
+//!
 //! ```text
+//! $ wb --release
 //! node: wb pid 4242 is gone: ORPHANED
 //!   resumed pid 4250 (node)
-//!   resumed pid 4252 (node)
+//! other: root wb pid 4300: NOT RELEASED, because only root can release it. To release it: sudo wb --release other
+//! $ sudo wb --release
+//! node: wb pid 4242: NOT RELEASED, because only its user can release it. To release it: wb --release node
+//! other: root wb pid 4300 is gone: ORPHANED
+//!   resumed pid 4310 (other)
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +51,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ledger::{self, Ledger, RunFile, RunRecord, Unreadable};
+use crate::ledger::{self, Ledger, Owner, RunFile, RunRecord, Unreadable};
 use crate::limiter::{Control, Signal};
 #[cfg(target_os = "macos")]
 use crate::macos::MacKernel;
@@ -47,11 +67,12 @@ pub const RELEASE_WAIT: Duration = Duration::from_secs(5);
 /// The time between two checks of the wait.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 
-/// The exit code when no recorded process stays stopped.
+/// The exit code when no recorded process stays stopped, and no run stays
+/// because only the other owner can release it.
 pub const EXIT_RELEASED: u8 = 0;
 /// The exit code when a recorded process stays stopped, a run file is
-/// unreadable, a run file cannot be deleted, or the process list is
-/// unreadable.
+/// unreadable, a run file cannot be deleted, the process list is unreadable,
+/// or a run stays because only the other owner can release it.
 pub const EXIT_ATTENTION: u8 = 1;
 
 /// The line of an orphaned run that had no stopped process.
@@ -66,6 +87,8 @@ const KEEPS_BECAUSE: &str = "because a process of this run is still stopped";
 
 /// The start of the command that a person pastes to release the runs.
 const RELEASE_FLAG: &str = "wb --release";
+/// The start of the command that releases a run of root.
+const SUDO: &str = "sudo";
 
 /// What the release did with one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +99,13 @@ pub enum Outcome {
     Orphaned,
     /// The `wb` of the run still runs after the `SIGTERM`.
     NotReleased,
+    /// The run belongs to root, and the release does not run as root. The
+    /// release sent no signal and kept the run file.
+    NeedsRoot,
+    /// The run belongs to a user, and root runs the release. The release
+    /// sent no signal and kept the run file, because each process of the
+    /// user can write the directory of that run file.
+    NeedsUser,
 }
 
 /// The result of the release for one run file.
@@ -87,6 +117,8 @@ pub struct RunRelease {
     pub wb_pid: u32,
     /// The path of the run file.
     pub path: PathBuf,
+    /// Who runs the run.
+    pub owner: Owner,
     /// What the release did.
     pub outcome: Outcome,
     /// Each process that the release resumed with `SIGCONT`, in the order of
@@ -132,11 +164,15 @@ impl Release {
     /// Gives the exit code of `wb --release`: [`EXIT_ATTENTION`] when a run
     /// has a process that is still stopped, a run file that the release
     /// could not delete, or a process list that the release could not read,
-    /// or when a run file is unreadable, else [`EXIT_RELEASED`].
+    /// or when a run file is unreadable, or when a run of root needs root, or
+    /// when a run of a user stays because root ran the release, else [`EXIT_RELEASED`].
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         let attention = self.runs.iter().any(|run| {
-            !run.still_stopped.is_empty() || run.delete_error.is_some() || run.list_error.is_some()
+            !run.still_stopped.is_empty()
+                || run.delete_error.is_some()
+                || run.list_error.is_some()
+                || matches!(run.outcome, Outcome::NeedsRoot | Outcome::NeedsUser)
         });
         if attention || !self.unreadable.is_empty() {
             EXIT_ATTENTION
@@ -175,9 +211,10 @@ impl RunRelease {
     fn push_lines(&self, lines: &mut Vec<String>) {
         let name = &self.name;
         let pid = self.wb_pid;
+        let wb = self.owner.wb_label();
         match self.outcome {
             Outcome::Orphaned => {
-                lines.push(format!("{name}: wb pid {pid} {WB_GONE}"));
+                lines.push(format!("{name}: {wb} pid {pid} {WB_GONE}"));
                 for resumed in &self.resumed {
                     lines.push(format!("  resumed pid {resumed} ({name})"));
                 }
@@ -209,17 +246,27 @@ impl RunRelease {
                 }
             }
             Outcome::Stopped => lines.push(format!(
-                "{name}: wb pid {pid} stopped, and it resumed its processes"
+                "{name}: {wb} pid {pid} stopped, and it resumed its processes"
             )),
             Outcome::NotReleased => {
                 lines.push(format!(
-                    "{name}: wb pid {pid} still runs after SIGTERM: NOT RELEASED"
+                    "{name}: {wb} pid {pid} still runs after SIGTERM: NOT RELEASED"
                 ));
                 self.push_still_stopped(lines);
                 if let Some(error) = &self.list_error {
                     lines.push(format!("  {CANNOT_READ_LIST}: {error}"));
                 }
             }
+            Outcome::NeedsRoot => lines.push(format!(
+                "{name}: {wb} pid {pid}: NOT RELEASED, because only root can release it. To \
+                 release it: {}",
+                release_command(name, Owner::Root)
+            )),
+            Outcome::NeedsUser => lines.push(format!(
+                "{name}: {wb} pid {pid}: NOT RELEASED, because only its user can release it. \
+                 To release it: {}",
+                release_command(name, Owner::User)
+            )),
         }
     }
 
@@ -232,7 +279,9 @@ impl RunRelease {
 }
 
 /// Reads the real kernel, releases the runs of `name` (each run when `name`
-/// is `None`), prints the report on standard output, and gives the exit code
+/// is `None`) in the directory of `owner`, and reports each such run of the
+/// other directory, as [`release_dirs`] says. `owner` is the owner of this
+/// process. It prints the report on standard output, and gives the exit code
 /// of the release.
 ///
 /// An error prints its reason on standard error, and gives
@@ -240,10 +289,23 @@ impl RunRelease {
 /// exit code stays the code of the release.
 #[cfg(target_os = "macos")]
 #[must_use]
-pub fn run(state_dir: &Path, name: Option<&ProcessName>) -> ExitCode {
+pub fn run(
+    user_dir: &Path,
+    system_dir: &Path,
+    owner: Owner,
+    name: Option<&ProcessName>,
+) -> ExitCode {
     let name = name.map(ToString::to_string);
-    let report = MacKernel::new()
-        .and_then(|mut kernel| release(state_dir, &mut kernel, name.as_deref(), RELEASE_WAIT));
+    let report = MacKernel::new().and_then(|mut kernel| {
+        release_dirs(
+            user_dir,
+            system_dir,
+            owner,
+            &mut kernel,
+            name.as_deref(),
+            RELEASE_WAIT,
+        )
+    });
     match report {
         Ok(report) => match writeln!(io::stdout().lock(), "{report}") {
             Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
@@ -277,6 +339,97 @@ pub fn release(
 ) -> io::Result<Release> {
     let select = name.map_or(Select::All, Select::Name);
     release_selected(state_dir, kernel, &select, wait)
+}
+
+/// Releases each run of `name`, or each run when `name` is `None`, in the
+/// directory that `owner` can release. The report holds the runs of both
+/// directories in the order of the start of the run.
+///
+/// `owner` is the owner of the process that releases. Each owner releases
+/// only its own directory. For the other directory, the function sends no
+/// signal and changes no file. The report gives each run there that the name
+/// picks as [`Outcome::NeedsRoot`] for a user, or as [`Outcome::NeedsUser`]
+/// for root, and the run file stays.
+///
+/// Root does not release the user directory, because each process of the
+/// user can write a run file there. A forged run file can make root send a
+/// signal to any process.
+///
+/// When both paths are equal, the function reads that directory once. A user
+/// releases it as the directory of the user. Root releases it as the system
+/// directory.
+///
+/// # Errors
+///
+/// Returns the error of the file system when a directory exists and cannot
+/// be listed. Its text names the directory.
+pub fn release_dirs(
+    user_dir: &Path,
+    system_dir: &Path,
+    owner: Owner,
+    kernel: &mut impl Control,
+    name: Option<&str>,
+    wait: Duration,
+) -> io::Result<Release> {
+    let select = name.map_or(Select::All, Select::Name);
+    let (own_dir, other_dir) = match owner {
+        Owner::User => (user_dir, system_dir),
+        Owner::Root => (system_dir, user_dir),
+    };
+    let mut report = release_selected(own_dir, kernel, &select, wait)
+        .map_err(|error| ledger::listing_error(own_dir, &error))?;
+    for run in &mut report.runs {
+        run.owner = owner;
+    }
+    if other_dir == own_dir {
+        return Ok(report);
+    }
+    let kept = report_kept(other_dir, &select, other_owner(owner))
+        .map_err(|error| ledger::listing_error(other_dir, &error))?;
+    report.runs.extend(kept.runs);
+    report.unreadable.extend(kept.unreadable);
+    report.sort();
+    Ok(report)
+}
+
+/// Gives the owner that the release of `owner` leaves alone.
+fn other_owner(owner: Owner) -> Owner {
+    match owner {
+        Owner::User => Owner::Root,
+        Owner::Root => Owner::User,
+    }
+}
+
+/// Reports each run file of `dir` that `select` picks as a run that only
+/// `owner` can release. It sends no signal and changes no file. It lists
+/// each unreadable file that `select` lists.
+fn report_kept(dir: &Path, select: &Select<'_>, owner: Owner) -> io::Result<Release> {
+    let outcome = match owner {
+        Owner::Root => Outcome::NeedsRoot,
+        Owner::User => Outcome::NeedsUser,
+    };
+    let mut report = Release::default();
+    for result in ledger::read_runs(dir)? {
+        match result {
+            Err(unreadable) if select.lists_unreadable(&unreadable.path) => {
+                report.unreadable.push(unreadable);
+            }
+            Ok(file) if select.selects(&file) => report.runs.push(RunRelease {
+                name: file.run.name,
+                wb_pid: file.run.wb.pid,
+                path: file.path,
+                owner,
+                outcome,
+                resumed: Vec::new(),
+                still_stopped: Vec::new(),
+                delete_error: None,
+                list_error: None,
+                run_started_micros: file.run.run_started_micros,
+            }),
+            _ => {}
+        }
+    }
+    Ok(report)
 }
 
 /// Which run files of a directory a release acts on.
@@ -373,6 +526,7 @@ fn release_selected(
                 name: run.name,
                 wb_pid: run.wb.pid,
                 path,
+                owner: Owner::User,
                 outcome: Outcome::Stopped,
                 resumed: Vec::new(),
                 still_stopped: Vec::new(),
@@ -470,6 +624,7 @@ fn release_file(kernel: &mut impl Control, file: &RunFile) -> RunRelease {
         name: file.run.name.clone(),
         wb_pid: wb.pid,
         path: file.path.clone(),
+        owner: Owner::User,
         outcome: Outcome::NotReleased,
         resumed: Vec::new(),
         still_stopped: still_stopped.into_iter().collect(),
@@ -508,6 +663,7 @@ fn release_orphan(kernel: &mut impl Control, file: &RunFile) -> RunRelease {
         name: file.run.name.clone(),
         wb_pid: file.run.wb.pid,
         path: file.path.clone(),
+        owner: Owner::User,
         outcome: Outcome::Orphaned,
         resumed,
         still_stopped,
@@ -667,8 +823,9 @@ pub fn claim(
 }
 
 /// Gives the command that a person pastes to release the runs of `name`.
+/// Only root can release a run of root, thus that command starts with `sudo`.
 #[must_use]
-pub fn release_command(name: &str) -> String {
+pub fn release_command(name: &str, owner: Owner) -> String {
     let plain = !name.is_empty()
         && name
             .chars()
@@ -680,20 +837,24 @@ pub fn release_command(name: &str) -> String {
     };
     // A word that starts with `-` is an option for the parser of the
     // command line, thus `--` ends the options first.
-    if name.starts_with('-') {
+    let command = if name.starts_with('-') {
         format!("{RELEASE_FLAG} -- {word}")
     } else {
         format!("{RELEASE_FLAG} {word}")
+    };
+    match owner {
+        Owner::User => command,
+        Owner::Root => format!("{SUDO} {command}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        claim, live_run_of, release, release_command, release_orphans, release_run_file, Outcome,
-        Refusal, Refused, RELEASE_WAIT,
+        claim, live_run_of, release, release_command, release_dirs, release_orphans,
+        release_run_file, Outcome, Refusal, Refused, RELEASE_WAIT,
     };
-    use crate::ledger::{Ledger, RunRecord};
+    use crate::ledger::{Ledger, Owner, RunRecord};
     use crate::limit::Cores;
     use crate::limiter::{Control, Signal, SignalError};
     use crate::meter::{ProcessKey, StartTime};
@@ -766,6 +927,10 @@ mod tests {
 
         fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.tasks.contains_key(&pid).then(|| b"/bin/node".to_vec())
+        }
+
+        fn signature(&mut self, _pid: u32) -> crate::rules::Signature {
+            crate::rules::Signature::NotPlatform
         }
     }
 
@@ -1489,12 +1654,407 @@ mod tests {
 
     #[test]
     fn release_command_quotes_the_name_for_a_shell() {
-        assert_eq!(release_command("node"), "wb --release node");
-        assert_eq!(release_command("2.1.332"), "wb --release 2.1.332");
-        assert_eq!(release_command("my app"), "wb --release 'my app'");
-        assert_eq!(release_command("it's"), "wb --release 'it'\\''s'");
-        assert_eq!(release_command("-x"), "wb --release -- -x");
-        assert_eq!(release_command("-x y"), "wb --release -- '-x y'");
-        assert_eq!(release_command(""), "wb --release ''");
+        assert_eq!(release_command("node", Owner::User), "wb --release node");
+        assert_eq!(
+            release_command("2.1.332", Owner::User),
+            "wb --release 2.1.332"
+        );
+        assert_eq!(
+            release_command("my app", Owner::User),
+            "wb --release 'my app'"
+        );
+        assert_eq!(
+            release_command("it's", Owner::User),
+            "wb --release 'it'\\''s'"
+        );
+        assert_eq!(release_command("-x", Owner::User), "wb --release -- -x");
+        assert_eq!(
+            release_command("-x y", Owner::User),
+            "wb --release -- '-x y'"
+        );
+        assert_eq!(release_command("", Owner::User), "wb --release ''");
+    }
+
+    #[test]
+    fn release_command_of_root_starts_with_sudo_and_quotes_like_the_user_command() {
+        for name in ["node", "2.1.332", "my app", "it's", "-x", "-x y", ""] {
+            assert_eq!(
+                release_command(name, Owner::Root),
+                format!("sudo {}", release_command(name, Owner::User)),
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            release_command("node", Owner::Root),
+            "sudo wb --release node"
+        );
+        assert_eq!(
+            release_command("my app", Owner::Root),
+            "sudo wb --release 'my app'"
+        );
+    }
+
+    #[test]
+    fn the_owner_of_a_user_id_is_root_for_zero_and_a_user_for_each_other() {
+        assert_eq!(Owner::from_effective_uid(0), Owner::Root);
+        assert_eq!(Owner::from_effective_uid(501), Owner::User);
+    }
+
+    /// The line that a release as a user gives for a run of root.
+    fn needs_root_line(name: &str, pid: u32) -> String {
+        format!(
+            "{name}: root wb pid {pid}: NOT RELEASED, because only root can release it. To \
+             release it: sudo wb --release {name}"
+        )
+    }
+
+    #[test]
+    fn a_release_as_a_user_sends_no_signal_for_a_root_run_and_keeps_its_file() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let orphan = create_run(system.path(), "node", 5001, &[key(4250, 10)]);
+        let live = create_run(system.path(), "other", 5002, &[key(4260, 20)]);
+        let mine = create_run(user.path(), "mine", 5003, &[key(4270, 30)]);
+        let mut kernel = FakeKernel::default();
+        kernel
+            .tasks
+            .extend([(4250, 10), (4260, 20), (4270, 30), (5002, WB_STARTED)]);
+        kernel
+            .rows
+            .extend([(4250, true), (4260, true), (4270, true)]);
+        kernel
+            .on_term
+            .insert(5002, (OnTerm::Release, live.clone(), vec![4260]));
+
+        let report = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::User,
+            &mut kernel,
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(kernel.log, vec![(4270, Signal::Continue)]);
+        assert!(orphan.exists());
+        assert!(live.exists());
+        assert!(!mine.exists());
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "{}\n{}\nmine: wb pid 5003 is gone: ORPHANED\n  resumed pid 4270 (mine)",
+                needs_root_line("node", 5001),
+                needs_root_line("other", 5002)
+            )
+        );
+        assert_eq!(report.exit_code(), 1);
+        assert!(report
+            .runs()
+            .iter()
+            .any(|run| run.outcome == Outcome::NeedsRoot && run.owner == Owner::Root));
+    }
+
+    #[test]
+    fn a_release_as_a_user_with_a_name_reports_only_the_root_runs_of_that_name() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        create_run(system.path(), "node", 5001, &[key(4250, 10)]);
+        create_run(system.path(), "other", 5002, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+
+        let named = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::User,
+            &mut kernel,
+            Some("node"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+        let none = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::User,
+            &mut kernel,
+            Some("absent"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(named.to_string(), needs_root_line("node", 5001));
+        assert_eq!(named.exit_code(), 1);
+        assert_eq!(none.to_string(), "wb limits nothing named absent.");
+        assert_eq!(none.exit_code(), 0);
+        assert!(kernel.log.is_empty());
+    }
+
+    #[test]
+    fn a_release_as_a_user_lists_an_unreadable_file_of_the_system_directory() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let broken = system.path().join("1-1.jsonl");
+        std::fs::write(&broken, "not a run line\n").expect("write");
+        let mut kernel = FakeKernel::default();
+
+        for name in [None, Some("node")] {
+            let report = release_dirs(
+                user.path(),
+                system.path(),
+                Owner::User,
+                &mut kernel,
+                name,
+                RELEASE_WAIT,
+            )
+            .expect("release");
+            assert_eq!(
+                report.to_string(),
+                format!(
+                    "cannot read the run file {}: the first line is not a valid run line",
+                    broken.display()
+                )
+            );
+            assert_eq!(report.exit_code(), 1);
+        }
+        assert!(broken.exists());
+    }
+
+    /// The line that a release as root gives for a run of the user directory.
+    fn needs_user_line(name: &str, pid: u32) -> String {
+        format!(
+            "{name}: wb pid {pid}: NOT RELEASED, because only its user can release it. To \
+             release it: wb --release {name}"
+        )
+    }
+
+    #[test]
+    fn a_release_as_root_releases_only_the_system_directory_and_keeps_each_user_run() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let root_run = create_run(system.path(), "node", 5001, &[key(4250, 10)]);
+        let orphan = create_run(user.path(), "mine", 5002, &[key(4260, 20)]);
+        // A forged run file: its wb pid names a live process with the exact
+        // start time, for example a system daemon.
+        let forged = create_run(user.path(), "forged", WB_PID, &[key(4270, 30)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20), (4270, 30)]);
+        kernel
+            .rows
+            .extend([(4250, true), (4260, true), (4270, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &forged, &[4270]);
+
+        let report = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::Root,
+            &mut kernel,
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(kernel.log, vec![(4250, Signal::Continue)]);
+        assert!(!root_run.exists());
+        assert!(orphan.exists());
+        assert!(forged.exists());
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "{}\nnode: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)\n{}",
+                needs_user_line("forged", WB_PID),
+                needs_user_line("mine", 5002)
+            )
+        );
+        assert_eq!(report.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_release_as_root_with_a_name_reports_only_the_user_runs_of_that_name() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let mine = create_run(user.path(), "mine", 5001, &[key(4250, 10)]);
+        let other = create_run(user.path(), "other", WB_PID, &[key(4260, 20)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10), (4260, 20)]);
+        kernel.rows.extend([(4250, true), (4260, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &other, &[4260]);
+
+        let named = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::Root,
+            &mut kernel,
+            Some("mine"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+        let none = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::Root,
+            &mut kernel,
+            Some("absent"),
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(named.to_string(), needs_user_line("mine", 5001));
+        assert_eq!(named.exit_code(), 1);
+        assert_eq!(none.to_string(), "wb limits nothing named absent.");
+        assert_eq!(none.exit_code(), 0);
+        assert!(kernel.log.is_empty());
+        assert!(mine.exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn a_release_as_root_lists_an_unreadable_file_of_the_user_directory() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let broken = user.path().join("1-1.jsonl");
+        std::fs::write(&broken, "not a run line\n").expect("write");
+        let mut kernel = FakeKernel::default();
+
+        for name in [None, Some("node")] {
+            let report = release_dirs(
+                user.path(),
+                system.path(),
+                Owner::Root,
+                &mut kernel,
+                name,
+                RELEASE_WAIT,
+            )
+            .expect("release");
+            assert_eq!(
+                report.to_string(),
+                format!(
+                    "cannot read the run file {}: the first line is not a valid run line",
+                    broken.display()
+                )
+            );
+            assert_eq!(report.exit_code(), 1);
+        }
+        assert!(broken.exists());
+    }
+
+    #[test]
+    fn a_release_as_root_reads_one_directory_once_when_both_paths_are_equal() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), "node", 5001, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+
+        let report = release_dirs(
+            directory.path(),
+            directory.path(),
+            Owner::Root,
+            &mut kernel,
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(
+            report.to_string(),
+            "node: root wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)"
+        );
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn a_release_as_root_names_root_wb_for_a_live_run_of_the_system_directory() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let path = create_run(system.path(), "node", WB_PID, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+        live_wb(&mut kernel, OnTerm::Release, &path, &[4250]);
+
+        let report = release_dirs(
+            user.path(),
+            system.path(),
+            Owner::Root,
+            &mut kernel,
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(
+            report.to_string(),
+            "node: root wb pid 4242 stopped, and it resumed its processes"
+        );
+    }
+
+    #[test]
+    fn a_release_reads_one_directory_once_when_both_paths_are_equal() {
+        let directory = TempDir::new().expect("temp dir");
+        create_run(directory.path(), "node", 5001, &[key(4250, 10)]);
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+
+        let report = release_dirs(
+            directory.path(),
+            directory.path(),
+            Owner::User,
+            &mut kernel,
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(
+            report.to_string(),
+            "node: wb pid 5001 is gone: ORPHANED\n  resumed pid 4250 (node)"
+        );
+    }
+
+    #[test]
+    fn a_release_with_no_run_in_either_directory_limits_nothing() {
+        let directory = TempDir::new().expect("temp dir");
+        let report = release_dirs(
+            &directory.path().join("user"),
+            &directory.path().join("system"),
+            Owner::User,
+            &mut FakeKernel::default(),
+            None,
+            RELEASE_WAIT,
+        )
+        .expect("release");
+
+        assert_eq!(report.to_string(), "wb limits nothing.");
+        assert_eq!(report.exit_code(), 0);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_listed_is_an_error_that_names_the_directory() {
+        let directory = TempDir::new().expect("temp dir");
+        let not_a_directory = directory.path().join("file");
+        std::fs::write(&not_a_directory, "x").expect("write");
+
+        for owner in [Owner::User, Owner::Root] {
+            let error = release_dirs(
+                directory.path(),
+                &not_a_directory,
+                owner,
+                &mut FakeKernel::default(),
+                None,
+                RELEASE_WAIT,
+            )
+            .expect_err("a file is not a directory");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cannot read the run files in {}: {}",
+                    not_a_directory.display(),
+                    std::fs::read_dir(&not_a_directory).expect_err("an error")
+                )
+            );
+        }
     }
 }

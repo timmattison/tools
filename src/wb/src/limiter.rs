@@ -513,6 +513,10 @@ mod tests {
         fn path(&mut self, _pid: u32) -> Option<Vec<u8>> {
             None
         }
+
+        fn signature(&mut self, _pid: u32) -> crate::rules::Signature {
+            crate::rules::Signature::NotPlatform
+        }
     }
 
     impl Control for Fake {
@@ -694,6 +698,10 @@ mod tests {
                 ProcessName::new(NAME.as_bytes()).expect("a valid name"),
                 ME,
                 StartTime::from_unix_micros(WB_STARTED),
+                crate::rules::Policy {
+                    effective_uid: 501,
+                    allow_system: false,
+                },
             ),
             Cores::new(cores).expect("a limit"),
             FakeJournal(fake.clone()),
@@ -1351,6 +1359,10 @@ mod tests {
             fn path(&mut self, _pid: u32) -> Option<Vec<u8>> {
                 None
             }
+
+            fn signature(&mut self, _pid: u32) -> crate::rules::Signature {
+                crate::rules::Signature::NotPlatform
+            }
         }
         impl Control for NoList {
             fn signal(&mut self, pid: u32, signal: Signal) -> Result<(), SignalError> {
@@ -1365,6 +1377,10 @@ mod tests {
                 ProcessName::new(NAME.as_bytes()).expect("a valid name"),
                 ME,
                 StartTime::from_unix_micros(WB_STARTED),
+                crate::rules::Policy {
+                    effective_uid: 501,
+                    allow_system: false,
+                },
             ),
             Cores::new(1.0).expect("a limit"),
             FakeJournal(Fake::default()),

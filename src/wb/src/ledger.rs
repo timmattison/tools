@@ -178,6 +178,60 @@ pub fn default_state_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|data| data.join(STATE_DIR_APP).join(STATE_DIR_RUNS))
 }
 
+/// The directory of the run files of a root run. Each user can read it.
+pub const SYSTEM_STATE_DIR: &str = "/Library/Application Support/wb/runs";
+
+/// Gives the directory of the run files of a root run, which each user can
+/// read: [`SYSTEM_STATE_DIR`].
+#[must_use]
+pub fn system_state_dir() -> PathBuf {
+    PathBuf::from(SYSTEM_STATE_DIR)
+}
+
+/// Who runs a run of `wb`. The owner decides which directory holds the run
+/// file of the run, and which command releases it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// A normal user runs `wb`. The run file is in the directory of the user.
+    User,
+    /// Root runs `wb`. The run file is in the system directory, and only root
+    /// can release the run.
+    Root,
+}
+
+impl Owner {
+    /// Gives the owner of a run of `wb` whose effective user ID is
+    /// `effective_uid`: root for the user ID 0, else a user.
+    #[must_use]
+    pub fn from_effective_uid(effective_uid: u32) -> Self {
+        if effective_uid == crate::rules::ROOT_UID {
+            Self::Root
+        } else {
+            Self::User
+        }
+    }
+
+    /// Gives the words that name the `wb` of a run in a line of text:
+    /// `wb` for a user, `root wb` for root.
+    #[must_use]
+    pub fn wb_label(self) -> &'static str {
+        match self {
+            Self::User => "wb",
+            Self::Root => "root wb",
+        }
+    }
+}
+
+/// Gives the error of a command that cannot list the run files of `dir`.
+/// The text names the directory.
+#[must_use]
+pub fn listing_error(dir: &Path, error: &io::Error) -> io::Error {
+    io::Error::other(format!(
+        "cannot read the run files in {}: {error}",
+        dir.display()
+    ))
+}
+
 /// Tells whether the process `pid` that the ledger recorded still exists.
 ///
 /// With a start time, the kernel must give the same start time for the pid.
@@ -361,7 +415,7 @@ impl Ledger {
         run: RunRecord,
         compact_at: usize,
     ) -> io::Result<Self> {
-        fs::create_dir_all(state_dir)?;
+        create_state_dir(state_dir)?;
         let file_name = format!(
             "{}-{}.{RUN_FILE_EXTENSION}",
             run.wb.pid,
@@ -557,7 +611,9 @@ fn replace_file(path: &Path, lines: &[Line]) -> io::Result<()> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let temporary = path.with_file_name(format!(".{file_name}{TEMPORARY_SUFFIX}"));
-    let written = write_new_file(&temporary, lines).and_then(|()| fs::rename(&temporary, path));
+    let written = write_new_file(&temporary, lines)
+        .and_then(|()| make_readable(&temporary))
+        .and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
         // The first error is the one that matters. A leftover file is harmless
         // because a reader ignores names that start with a dot.
@@ -566,10 +622,105 @@ fn replace_file(path: &Path, lines: &[Line]) -> io::Result<()> {
     written
 }
 
+/// The mode of a run file: each user can read it, and only the owner can
+/// write it.
+#[cfg(unix)]
+const RUN_FILE_MODE: u32 = 0o644;
+
+/// The mode of a directory that `Ledger::create` makes: each user can read
+/// it.
+#[cfg(unix)]
+const STATE_DIR_MODE: u32 = 0o755;
+
+/// The mode that a new temporary file gets when it is made: only the owner can
+/// open it. The umask can only remove bits, thus no other user can open the
+/// file before [`make_readable`] gives it [`RUN_FILE_MODE`].
+#[cfg(unix)]
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// The mode that a new directory gets when it is made: only the owner can open
+/// it. The umask can only remove bits, thus no other user can open the
+/// directory before [`make_traversable`] gives it [`STATE_DIR_MODE`].
+#[cfg(unix)]
+const PRIVATE_DIR_MODE: u32 = 0o700;
+
+/// Gives the file `path` the mode [`RUN_FILE_MODE`], whatever the umask is.
+#[cfg(unix)]
+fn make_readable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(RUN_FILE_MODE))
+}
+
+/// Does nothing. Only Unix has file modes.
+#[cfg(not(unix))]
+fn make_readable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Gives the directory `path` the mode [`STATE_DIR_MODE`], whatever the umask
+/// is.
+#[cfg(unix)]
+fn make_traversable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(STATE_DIR_MODE))
+}
+
+/// Does nothing. Only Unix has directory modes.
+#[cfg(not(unix))]
+fn make_traversable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Makes `state_dir` and each missing parent, from the first directory that
+/// exists down. Each directory that this call makes is private when it is
+/// made, and then gets the mode 755, whatever the umask is, so that each user
+/// can read the run files in it. A directory that exists keeps its mode. A directory that another process
+/// makes at the same time is not an error, and this call leaves its mode
+/// alone.
+fn create_state_dir(state_dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut current = Some(state_dir);
+    while let Some(path) = current {
+        if path.as_os_str().is_empty() || path.is_dir() {
+            break;
+        }
+        missing.push(path);
+        current = path.parent();
+    }
+    for path in missing.into_iter().rev() {
+        match create_private_dir(path) {
+            Ok(()) => make_traversable(path)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Makes the directory `path` with the mode [`PRIVATE_DIR_MODE`], less the
+/// umask. Its parent must exist.
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(PRIVATE_DIR_MODE);
+    }
+    builder.create(path)
+}
+
 /// Writes a new file with `lines`, and makes sure that the data is on the
-/// disk.
+/// disk. A file that this call makes gets the mode [`PRIVATE_FILE_MODE`], less
+/// the umask.
 fn write_new_file(path: &Path, lines: &[Line]) -> io::Result<()> {
-    let mut file = File::create(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    let mut file = options.open(path)?;
     for line in lines {
         file.write_all(line.to_text()?.as_bytes())?;
     }
@@ -1053,6 +1204,10 @@ mod tests {
         fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.paths.contains(&pid).then(|| b"/bin/node".to_vec())
         }
+
+        fn signature(&mut self, _pid: u32) -> crate::rules::Signature {
+            crate::rules::Signature::NotPlatform
+        }
     }
 
     #[test]
@@ -1081,5 +1236,143 @@ mod tests {
             default_state_dir(),
             dirs::data_dir().map(|data| data.join("wb").join("runs"))
         );
+    }
+
+    /// Gives the permission bits of `path`.
+    #[cfg(unix)]
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_leaves_the_run_file_readable_by_each_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::new().expect("temp dir");
+        let path = directory.path().join("4242-1.jsonl");
+        std::fs::write(&path, "old\n").expect("write the old file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+
+        super::replace_file(&path, &[super::Line::from_run(&run_record())]).expect("replace");
+
+        assert_eq!(mode_of(&path), 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_directory_that_exists_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::new().expect("temp dir");
+        let state = directory.path().join("state");
+        std::fs::create_dir(&state).expect("create the directory");
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+
+        Ledger::create(&state, run_record()).expect("create");
+
+        assert_eq!(mode_of(&state), 0o700);
+    }
+
+    /// The variable that names the directory of [`umask_zero_helper`].
+    #[cfg(unix)]
+    const UMASK_ZERO_DIR_VARIABLE: &str = "WB_TEST_UMASK_ZERO_DIR";
+
+    /// The full name of [`umask_zero_helper`], for `--exact`.
+    #[cfg(unix)]
+    const UMASK_ZERO_HELPER: &str = "ledger::tests::umask_zero_helper";
+
+    /// The temporary file that [`umask_zero_helper`] writes, and does not
+    /// give a mode.
+    #[cfg(unix)]
+    const TEMPORARY_FILE: &str = ".4242-1.jsonl.tmp";
+
+    /// The directory that [`umask_zero_helper`] makes, and does not give a
+    /// mode.
+    #[cfg(unix)]
+    const NEW_DIRECTORY: &str = "new";
+
+    /// The run file that [`umask_zero_helper`] writes through
+    /// `replace_file`.
+    #[cfg(unix)]
+    const RUN_FILE: &str = "4242-2.jsonl";
+
+    /// The directory that [`umask_zero_helper`] makes through
+    /// `create_state_dir`, below the directory of the helper.
+    #[cfg(unix)]
+    const STATE_DIRECTORY: [&str; 2] = ["a", "state"];
+
+    /// The body of
+    /// `under_umask_0_no_other_user_can_open_a_new_file_or_directory_before_the_chmod`.
+    /// It runs in a copy of this test binary, because the umask belongs to the
+    /// whole process, and the tests of one binary run on parallel threads.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a helper: a test of this module runs it in a copy of this binary under umask 0"]
+    fn umask_zero_helper() {
+        let directory = std::path::PathBuf::from(
+            std::env::var_os(UMASK_ZERO_DIR_VARIABLE).expect("the directory of the helper"),
+        );
+        let lines = [super::Line::from_run(&run_record())];
+        super::write_new_file(&directory.join(TEMPORARY_FILE), &lines).expect("write the file");
+        super::create_private_dir(&directory.join(NEW_DIRECTORY)).expect("make the directory");
+        super::replace_file(&directory.join(RUN_FILE), &lines).expect("replace the run file");
+        super::create_state_dir(
+            &STATE_DIRECTORY
+                .iter()
+                .fold(directory, |path, name| path.join(name)),
+        )
+        .expect("make the state directory");
+    }
+
+    /// Under umask 0, the mode that a call gives to `open` or to `mkdir` is the
+    /// mode of the new file or directory. The temporary run file and each new
+    /// directory exist before the chmod that gives them 644 and 755. If another
+    /// user can open one of them in that window, that user can keep the
+    /// descriptor after the chmod and the rename, and change the run file.
+    #[cfg(unix)]
+    #[test]
+    fn under_umask_0_no_other_user_can_open_a_new_file_or_directory_before_the_chmod() {
+        let directory = TempDir::new().expect("temp dir");
+        let output = childenv::fixture_command("/bin/sh")
+            .args(["-c", "umask 0 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().expect("the path of this test binary"))
+            .args([
+                "--exact",
+                UMASK_ZERO_HELPER,
+                "--ignored",
+                "--nocapture",
+                "--color",
+                "never",
+            ])
+            .env(UMASK_ZERO_DIR_VARIABLE, directory.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("start the helper");
+        assert!(
+            output.status.success(),
+            "the helper failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        for made in [TEMPORARY_FILE, NEW_DIRECTORY] {
+            let mode = mode_of(&directory.path().join(made));
+            assert!(
+                mode & 0o077 == 0,
+                "another user can open {made}: its mode is {mode:04o}"
+            );
+        }
+        let run_file = mode_of(&directory.path().join(RUN_FILE));
+        assert_eq!(format!("{run_file:04o}"), "0644", "the run file");
+        let mut state = directory.path().to_path_buf();
+        for name in STATE_DIRECTORY {
+            state.push(name);
+            let mode = mode_of(&state);
+            assert_eq!(format!("{mode:04o}"), "0755", "{}", state.display());
+        }
     }
 }

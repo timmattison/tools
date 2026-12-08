@@ -43,9 +43,15 @@
 //! its run file only when each resume succeeded. Else the file stays, and the
 //! reason names `wb --release <NAME>`.
 //!
+//! The first time that `wb` skips a process for a protection rule (see
+//! [`Skip::is_protection`]), it prints one line on standard error: `wb:
+//! skipped pid <PID> (<NAME>): <reason>`. A process gets at most one such
+//! line in the life of the run. The run file gets each skip.
+//!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.
 
+use std::collections::BTreeSet;
 use std::ffi::c_int;
 use std::io::{self, Write};
 use std::path::Path;
@@ -58,13 +64,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
 use crate::guardian::{Guardian, GuardianFailure, Watch};
-use crate::ledger::{Ledger, RunRecord};
+use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
-use crate::limiter::{Limiter, ResumeFailure};
+use crate::limiter::{Journal, Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
-use crate::meter::ProcessKey;
+use crate::meter::{ProcessKey, StartTime};
 use crate::name::ProcessName;
 use crate::release::{self, Refusal};
+use crate::rules::{Policy, Skip};
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 use crate::startup;
 
@@ -84,10 +91,11 @@ pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
 pub fn run(
     name: ProcessName,
     limit: Cores,
+    policy: Policy,
     exit_after: Option<Duration>,
     state_dir: &Path,
 ) -> ExitCode {
-    match limit_until_end(name, limit, exit_after, state_dir) {
+    match limit_until_end(name, limit, policy, exit_after, state_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(RunError::SecondRun(text)) => {
             eprintln!("{text}");
@@ -156,6 +164,7 @@ impl Flags {
 fn limit_until_end(
     name: ProcessName,
     limit: Cores,
+    policy: Policy,
     exit_after: Option<Duration>,
     state_dir: &Path,
 ) -> Result<(), RunError> {
@@ -210,9 +219,11 @@ fn limit_until_end(
             );
         }
         return Err(match refused.reason {
-            Refusal::SecondRun(live_pid) => {
-                RunError::SecondRun(startup::second_run_refusal(&name.to_string(), live_pid))
-            }
+            Refusal::SecondRun(live_pid) => RunError::SecondRun(startup::second_run_refusal(
+                &name.to_string(),
+                live_pid,
+                Owner::from_effective_uid(policy.effective_uid),
+            )),
             Refusal::Unreadable(error) => RunError::Failed(io::Error::other(format!(
                 "cannot read the run files in {}: {error}",
                 state_dir.display()
@@ -238,7 +249,12 @@ fn limit_until_end(
     };
     let mut guardian = Watch::new(guardian, Instant::now());
     let name_text = name.to_string();
-    let mut limiter = Limiter::new(kernel, Scanner::new(name, me, wb_started), limit, ledger);
+    let mut limiter = Limiter::new(
+        kernel,
+        Scanner::new(name, me, wb_started, policy),
+        limit,
+        Announcing::new(ledger, name_text.clone(), io::stderr()),
+    );
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
@@ -295,13 +311,83 @@ fn limit_until_end(
     // a run file that stays. After a failed restart, no guardian runs.
     drop(guardian);
     report(&failures);
-    end_of_run(&name_text, guardian_failure.as_ref(), failures.len())
-        .map_err(|text| RunError::Failed(io::Error::other(text)))
+    end_of_run(
+        &name_text,
+        guardian_failure.as_ref(),
+        failures.len(),
+        Owner::from_effective_uid(policy.effective_uid),
+    )
+    .map_err(|text| RunError::Failed(io::Error::other(text)))
+}
+
+/// A [`Journal`] that tells the person at the terminal about a skip.
+///
+/// It prints `wb: skipped pid <PID> (<NAME>): <reason>` the first time that
+/// it sees a process skipped for a protection rule, and then it forwards each
+/// call to the inner journal. A process gets at most one line, also when its
+/// reason changes.
+struct Announcing<J: Journal, W: Write> {
+    /// The journal that gets each call.
+    inner: J,
+    /// Where the lines go.
+    writer: W,
+    /// The name of the run.
+    name: String,
+    /// The processes that already got their line. Each tidy removes the
+    /// processes that are gone.
+    announced: BTreeSet<(u32, Option<StartTime>)>,
+}
+
+impl<J: Journal, W: Write> Announcing<J, W> {
+    /// Wraps `inner`. The lines go to `writer`, and name the process `name`.
+    fn new(inner: J, name: String, writer: W) -> Self {
+        Self {
+            inner,
+            writer,
+            name,
+            announced: BTreeSet::new(),
+        }
+    }
+}
+
+impl<J: Journal, W: Write> Journal for Announcing<J, W> {
+    fn record_stop(&mut self, key: ProcessKey) -> io::Result<()> {
+        self.inner.record_stop(key)
+    }
+
+    fn record_skip(
+        &mut self,
+        pid: u32,
+        started: Option<StartTime>,
+        reason: &Skip,
+    ) -> io::Result<()> {
+        if reason.is_protection() && self.announced.insert((pid, started)) {
+            // The terminal can be gone, and `eprintln!` panics on a failed write.
+            let _ = writeln!(
+                self.writer,
+                "wb: skipped pid {pid} ({}): {reason}",
+                self.name
+            );
+        }
+        self.inner.record_skip(pid, started, reason)
+    }
+
+    /// Forgets each process that is gone, so that the set holds only the
+    /// processes that still exist, and then tidies the inner journal.
+    fn tidy(&mut self, alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool) -> io::Result<()> {
+        self.announced.retain(|&(pid, started)| alive(pid, started));
+        self.inner.tidy(alive)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.inner.finish()
+    }
 }
 
 /// Gives the end of a run of `name`. `guardian_failure` is the failure of
 /// the guardian that ended the loop, if one did. `unresumed` is the count of
-/// the processes that `wb` stopped and could not resume.
+/// the processes that `wb` stopped and could not resume. `owner` is the owner
+/// of the run, which decides the command that the text names.
 ///
 /// # Errors
 ///
@@ -311,11 +397,12 @@ fn end_of_run(
     name: &str,
     guardian_failure: Option<&GuardianFailure>,
     unresumed: usize,
+    owner: Owner,
 ) -> Result<(), String> {
     match guardian_failure {
-        Some(failure) => Err(failure.end_text(name, unresumed)),
+        Some(failure) => Err(failure.end_text(name, unresumed, owner)),
         None if unresumed == 0 => Ok(()),
-        None => Err(startup::unresumed_message(name, unresumed)),
+        None => Err(startup::unresumed_message(name, unresumed, owner)),
     }
 }
 
@@ -340,8 +427,12 @@ fn report(failures: &[ResumeFailure]) {
 mod tests {
     use std::io;
 
-    use super::end_of_run;
+    use super::{end_of_run, Announcing};
     use crate::guardian::GuardianFailure;
+    use crate::ledger::Owner;
+    use crate::limiter::Journal;
+    use crate::meter::{ProcessKey, StartTime};
+    use crate::rules::Skip;
     use crate::startup;
 
     #[test]
@@ -351,7 +442,7 @@ mod tests {
             error: io::Error::other("no process"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 2),
+            end_of_run("node", Some(&failure), 2, Owner::User),
             Err(
                 "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. 2 \
                  processes that wb stopped can still be stopped. `wb --release node` resumes \
@@ -364,7 +455,7 @@ mod tests {
             error: io::Error::other("no answer"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 1),
+            end_of_run("node", Some(&failure), 1, Owner::User),
             Err(
                 "wb cannot check its guardian pid 10: no answer. 1 process that wb stopped can \
                  still be stopped. `wb --release node` resumes it. `wb --status` shows it. Start \
@@ -381,7 +472,7 @@ mod tests {
             error: io::Error::other("no process"),
         };
         assert_eq!(
-            end_of_run("node", Some(&failure), 0),
+            end_of_run("node", Some(&failure), 0, Owner::User),
             Err(
                 "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
                  resumed each process that it stopped, because without the guardian a SIGKILL of \
@@ -392,11 +483,145 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
-        assert_eq!(end_of_run("node", None, 0), Ok(()));
+    fn the_end_of_a_root_run_names_the_release_command_with_sudo() {
         assert_eq!(
-            end_of_run("node", None, 1),
-            Err(startup::unresumed_message("node", 1))
+            end_of_run("node", None, 1, Owner::Root),
+            Err(startup::unresumed_message("node", 1, Owner::Root))
+        );
+        assert!(end_of_run("node", None, 1, Owner::Root)
+            .expect_err("a process stays stopped")
+            .contains("`sudo wb --release node`"));
+    }
+
+    #[test]
+    fn a_run_with_no_guardian_failure_ends_on_the_count_of_unresumed_processes() {
+        assert_eq!(end_of_run("node", None, 0, Owner::User), Ok(()));
+        assert_eq!(
+            end_of_run("node", None, 1, Owner::User),
+            Err(startup::unresumed_message("node", 1, Owner::User))
+        );
+    }
+
+    /// A journal that records the skips that it gets.
+    #[derive(Default)]
+    struct Recorder {
+        skips: Vec<(u32, Option<StartTime>, String)>,
+    }
+
+    impl Journal for Recorder {
+        fn record_stop(&mut self, _key: ProcessKey) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn record_skip(
+            &mut self,
+            pid: u32,
+            started: Option<StartTime>,
+            reason: &Skip,
+        ) -> io::Result<()> {
+            self.skips.push((pid, started, reason.to_string()));
+            Ok(())
+        }
+
+        fn tidy(
+            &mut self,
+            _alive: &mut dyn FnMut(u32, Option<StartTime>) -> bool,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn finish(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const PLATFORM_LINE: &str =
+        "an Apple platform binary, which wb limits only with --allow-system";
+
+    fn started() -> Option<StartTime> {
+        Some(StartTime::from_unix_micros(1_764_780_000_000_000))
+    }
+
+    #[test]
+    fn a_protection_skip_prints_one_line_also_when_it_is_recorded_again() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        {
+            let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+            journal
+                .record_skip(7, started(), &Skip::PlatformBinary)
+                .expect("record");
+            journal
+                .record_skip(7, started(), &Skip::PlatformBinary)
+                .expect("record again");
+            journal
+                .record_skip(7, started(), &Skip::ProtectedName)
+                .expect("record another reason");
+        }
+        assert_eq!(
+            String::from_utf8(output).expect("utf-8"),
+            format!("wb: skipped pid 7 (sleep): {PLATFORM_LINE}\n")
+        );
+        assert_eq!(recorder.skips.len(), 3);
+    }
+
+    #[test]
+    fn a_second_process_with_the_same_reason_gets_its_own_line() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        {
+            let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+            journal
+                .record_skip(7, started(), &Skip::PlatformBinary)
+                .expect("record");
+            journal
+                .record_skip(8, started(), &Skip::PlatformBinary)
+                .expect("record");
+        }
+        assert_eq!(
+            String::from_utf8(output).expect("utf-8"),
+            format!(
+                "wb: skipped pid 7 (sleep): {PLATFORM_LINE}\nwb: skipped pid 8 (sleep): \
+                 {PLATFORM_LINE}\n"
+            )
+        );
+    }
+
+    /// A long run over a name with many short-lived protected processes
+    /// must not keep one key for each process that ever was.
+    #[test]
+    fn tidy_forgets_each_gone_process_and_keeps_each_live_one() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+        for pid in [7, 8] {
+            journal
+                .record_skip(pid, started(), &Skip::PlatformBinary)
+                .expect("record");
+        }
+
+        journal.tidy(&mut |pid, _| pid == 8).expect("tidy");
+
+        assert_eq!(
+            journal.announced.iter().copied().collect::<Vec<_>>(),
+            vec![(8, started())]
+        );
+    }
+
+    #[test]
+    fn a_skip_for_another_reason_prints_nothing_and_reaches_the_inner_journal() {
+        let mut recorder = Recorder::default();
+        let mut output = Vec::new();
+        {
+            let mut journal = Announcing::new(&mut recorder, "sleep".to_owned(), &mut output);
+            journal
+                .record_skip(7, started(), &Skip::Stopped)
+                .expect("record");
+        }
+        assert!(output.is_empty(), "{output:?}");
+        assert_eq!(
+            recorder.skips,
+            vec![(7, started(), Skip::Stopped.to_string())]
         );
     }
 }

@@ -137,6 +137,12 @@ fn own_cpu() -> Duration {
     time_of(usage.ru_utime) + time_of(usage.ru_stime)
 }
 
+/// Gives the system directory of a run whose state directory is `state_dir`: a
+/// directory of its own beside it, so that no test reads the real one.
+fn system_state_dir_of(state_dir: &Path) -> PathBuf {
+    state_dir.with_file_name("system")
+}
+
 /// Starts `wb` with a limit of the processes of `name`, bound by
 /// [`EXIT_AFTER`]. The run file goes into `state_dir`.
 fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
@@ -146,10 +152,65 @@ fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
         .args(limit)
         .arg("--state-dir")
         .arg(state_dir)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(state_dir))
         .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     Watched::start(command)
+}
+
+/// The time that a test waits for a file to appear.
+const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The time between two reads while a test waits for a file.
+const FILE_POLL: Duration = Duration::from_millis(10);
+
+/// Gives the permission bits of `path`.
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .unwrap_or_else(|error| panic!("metadata of {}: {error}", path.display()))
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// The run file of a run under `umask 077` has the mode 644, and each
+/// directory that the run made has the mode 755, so that each user can read
+/// the run.
+#[test]
+fn a_run_under_a_private_umask_makes_a_readable_run_file_and_readable_directories() {
+    let directory = test_directory();
+    let root = directory.path();
+    let state = root.join("a").join("b").join("state");
+    let mut command = childenv::fixture_command("/bin/sh");
+    command
+        .args(["-c", "umask 077 && exec \"$0\" \"$@\"", BIN])
+        .arg(unique_name(false))
+        .args(["-c", "1"])
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("--system-state-dir")
+        .arg(root.join("system"))
+        .args(["--exit-after", "5"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let wb = Watched::start(command);
+
+    let deadline = Instant::now() + FILE_TIMEOUT;
+    let mut files = run_files(&state);
+    while files.is_empty() && Instant::now() < deadline {
+        thread::sleep(FILE_POLL);
+        files = run_files(&state);
+    }
+    let file = files.first().expect("wb made a run file in time");
+
+    assert_eq!(mode_of(file), 0o644, "the run file");
+    for made in [root.join("a"), root.join("a").join("b"), state] {
+        assert_eq!(mode_of(&made), 0o755, "{}", made.display());
+    }
+    assert_eq!(wb.wait_for_end(), Some(0));
 }
 
 /// Starts the helper test `helper` from `program`, a link of this test
@@ -417,10 +478,15 @@ const STATUS_ATTENTION: i32 = 1;
 /// The reason of the skip of a process that was stopped before `wb` found it.
 const STOPPED_BEFORE_WB: &str = "stopped when wb found it, and wb did not stop it";
 
-/// Makes the command of `wb --status`. It reads `state_dir` when it is given.
-fn status_command(state_dir: Option<&Path>) -> process::Command {
+/// Makes the command of `wb --status`. It reads `state_dir` when it is given,
+/// and it reads `system_dir` for the runs of root.
+fn status_command(state_dir: Option<&Path>, system_dir: &Path) -> process::Command {
     let mut command = childenv::fixture_command(BIN);
-    command.arg("--status").env("COLUMNS", STATUS_COLUMNS);
+    command
+        .arg("--status")
+        .arg("--system-state-dir")
+        .arg(system_dir)
+        .env("COLUMNS", STATUS_COLUMNS);
     if let Some(state_dir) = state_dir {
         command.arg("--state-dir").arg(state_dir);
     }
@@ -429,7 +495,7 @@ fn status_command(state_dir: Option<&Path>) -> process::Command {
 
 /// Runs `wb --status` for `state_dir`.
 fn run_status(state_dir: &Path) -> process::Output {
-    status_command(Some(state_dir))
+    status_command(Some(state_dir), &system_state_dir_of(state_dir))
         .output()
         .expect("the wb binary starts")
 }
@@ -600,7 +666,7 @@ fn status_reads_the_default_state_directory_below_home() {
     let wb_pid = 4_000_000_000;
     forge_run(&state, wb_pid, &name, &[]);
 
-    let output = status_command(None)
+    let output = status_command(None, &home.path().join("system"))
         .env("HOME", home.path())
         .output()
         .expect("the wb binary starts");
@@ -612,8 +678,60 @@ fn status_reads_the_default_state_directory_below_home() {
     );
 }
 
+/// `wb --status` reads the system directory too. A run of root in it shows
+/// `root wb pid`, and its orphan summary names the release command with
+/// `sudo`.
+#[test]
+fn status_shows_a_run_of_the_system_directory_with_root_wb_and_a_sudo_command() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let system = system_state_dir_of(&state);
+    let name = unique_name(false);
+    let wb_pid = 4_000_000_000;
+    forge_run(&system, wb_pid, &name, &[]);
+
+    let output = run_status(&state);
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    let expected =
+        format!("{name}: limit 1.00 cores (100%), root wb pid {wb_pid} is gone: ORPHANED");
+    assert!(
+        text.contains(&expected),
+        "the status gives {expected:?}: {text}"
+    );
+}
+
+/// An orphaned run of root that leaves a stopped process asks for `sudo` in
+/// the summary of `wb --status`, and the exit code is 1. The test makes the
+/// orphan as a user, and moves its run file into the system directory.
+#[test]
+fn status_names_the_sudo_release_command_for_an_orphaned_run_of_root() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let system = system_state_dir_of(&state);
+    let (_wb_pid, name, _busy) = make_orphan(directory.path(), &state);
+    std::fs::create_dir_all(&system).expect("create the system directory");
+    for file in run_files(&state) {
+        let target = system.join(file.file_name().expect("a file name"));
+        std::fs::rename(&file, target).expect("move the run file");
+    }
+
+    let output = run_status(&state);
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(STATUS_ATTENTION), "{text}");
+    for part in [
+        "root wb pid ".to_owned(),
+        "is gone: ORPHANED".to_owned(),
+        format!("To resume it: sudo wb --release {name}"),
+    ] {
+        assert!(text.contains(&part), "the status gives {part:?}: {text}");
+    }
+}
+
 /// Runs `wb --release` for `state_dir`, with the name `name` when it is
-/// given.
+/// given. The system directory is a directory of its own beside it.
 fn run_release(state_dir: &Path, name: Option<&str>) -> process::Output {
     let mut command = childenv::fixture_command(BIN);
     command.arg("--release");
@@ -623,6 +741,8 @@ fn run_release(state_dir: &Path, name: Option<&str>) -> process::Output {
     command
         .arg("--state-dir")
         .arg(state_dir)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(state_dir))
         .env("COLUMNS", STATUS_COLUMNS)
         .output()
         .expect("the wb binary starts")
@@ -763,6 +883,8 @@ fn run_limit(state_dir: &Path, name: &str, limit: &[&str], exit_after: &str) -> 
         .args(limit)
         .arg("--state-dir")
         .arg(state_dir)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(state_dir))
         .args(["--exit-after", exit_after])
         .env("COLUMNS", STATUS_COLUMNS)
         .output()
@@ -877,4 +999,99 @@ fn a_dry_run_is_never_refused_and_releases_no_orphaned_run() {
 
     wb_live.signal(libc::SIGTERM);
     assert_eq!(wb_live.wait_for_end(), Some(0));
+}
+
+/// `wb --release` as a user never releases a run of root. It says so, keeps
+/// the run file, and gives the exit code 1.
+#[test]
+fn release_as_a_user_does_not_release_a_run_of_root_and_keeps_its_file() {
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let system = system_state_dir_of(&state);
+    let name = unique_name(false);
+    forge_run(&system, 4_000_000_000, &name, &[]);
+    let files = run_files(&system);
+    assert_eq!(files.len(), 1, "the forged run file exists");
+
+    let output = run_release(&state, Some(&name));
+    let text = glyphs_of(&output);
+
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    let expected = format!(
+        "{name}: root wb pid 4000000000: NOT RELEASED, because only root can release it. To \
+         release it: sudo wb --release {name}"
+    );
+    assert!(
+        text.contains(&expected),
+        "the release gives {expected:?}: {text}"
+    );
+    assert_eq!(run_files(&system), files, "the run file stays");
+}
+
+/// The reason that the run file and the line of `wb` give for an Apple
+/// platform binary.
+const REASON_PLATFORM: &str = "an Apple platform binary, which wb limits only with --allow-system";
+
+/// Tells whether the run file `file` holds a skip line for `pid` with
+/// `reason`.
+fn holds_skip(file: &Path, pid: u32, reason: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .any(|line| line["kind"] == "skip" && line["pid"] == pid && line["reason"] == reason)
+}
+
+/// `/bin/sleep` is an Apple platform binary on each Mac. Other `sleep`
+/// processes can exist, thus the test reads only the lines of its own child.
+/// A limit of 1 core never stops an idle `sleep`.
+#[test]
+fn a_protection_skip_is_in_the_run_file_and_on_stderr_once() {
+    let mut sleeper_command = childenv::fixture_command("/bin/sleep");
+    sleeper_command
+        .arg("30")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let sleeper = Watched::start(sleeper_command);
+    let pid = pid_of(&sleeper);
+
+    let directory = test_directory();
+    let state = directory.path().join("state");
+    let mut command = childenv::fixture_command(BIN);
+    command
+        .args(["sleep", "-c", "1"])
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("--system-state-dir")
+        .arg(system_state_dir_of(&state))
+        .args(["--exit-after", "4"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut wb = command.spawn().expect("start wb");
+
+    let deadline = Instant::now() + FILE_TIMEOUT;
+    let mut in_file = false;
+    while !in_file && Instant::now() < deadline {
+        in_file = run_files(&state)
+            .iter()
+            .any(|file| holds_skip(file, pid, REASON_PLATFORM));
+        if !in_file {
+            thread::sleep(FILE_POLL);
+        }
+    }
+    if !in_file {
+        let _ = wb.kill();
+        let output = wb.wait_with_output().expect("reap wb");
+        panic!("the run file holds no skip line for pid {pid}: {output:?}");
+    }
+    let output = wb.wait_with_output().expect("wait for wb");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = format!("wb: skipped pid {pid} (sleep): {REASON_PLATFORM}");
+    let count = stderr.lines().filter(|text| *text == line).count();
+    assert_eq!(count, 1, "{stderr}");
+    drop(sleeper);
 }

@@ -4,20 +4,17 @@
 //! no root account and no particular count of cores. `main` reads the real
 //! values and calls these functions.
 
+use std::path::PathBuf;
+
+use crate::ledger::Owner;
 use crate::limit::Cores;
+use crate::rules::ROOT_UID;
 
 /// The text that `wb` gives on a platform other than macOS.
 pub const UNSUPPORTED_PLATFORM: &str = "wb supports only macOS.";
 
 /// The exit code on a platform other than macOS.
 pub const EXIT_UNSUPPORTED: u8 = 1;
-
-/// The text that `wb` gives when root runs it.
-pub const ROOT_REFUSAL: &str = "wb: wb does not run as root. This version limits only the \
-                                processes of the user that runs it.";
-
-/// The exit code when root runs `wb`. It is the code of a usage error.
-pub const EXIT_ROOT: u8 = 2;
 
 /// The text that `wb` gives when it needs its state directory and the user has
 /// no home directory.
@@ -27,17 +24,26 @@ pub const NO_HOME_DIRECTORY: &str = "wb: wb cannot find the home directory of th
 /// The exit code when another live run limits the same name. It is the code of a usage error.
 pub const EXIT_SECOND_RUN: u8 = 2;
 
-/// The user ID of root.
-const ROOT_UID: u32 = 0;
+/// The exit code when the name is on the protected list. It is the code of a
+/// usage error.
+pub const EXIT_PROTECTED: u8 = 2;
 
-/// Tells whether `wb` must refuse to run, because root runs it.
+/// Gives the directory of the run files of a limit run.
 ///
-/// `real_uid` and `effective_uid` are the user IDs of the process of `wb`.
-/// `wb` refuses when either one is root, because `sudo` and a set-user-ID
-/// file each make one of them root.
+/// A root run keeps its run file in `system_dir`, where each user can read it
+/// (decision D-883-1). Another run keeps it in `user_dir`, which is `None`
+/// when the user has no home directory.
 #[must_use]
-pub fn refuses_root(real_uid: u32, effective_uid: u32) -> bool {
-    real_uid == ROOT_UID || effective_uid == ROOT_UID
+pub fn limit_state_dir(
+    effective_uid: u32,
+    user_dir: Option<PathBuf>,
+    system_dir: PathBuf,
+) -> Option<PathBuf> {
+    if effective_uid == ROOT_UID {
+        Some(system_dir)
+    } else {
+        user_dir
+    }
 }
 
 /// Gives the warning for a limit that has no effect, or `None`.
@@ -55,20 +61,34 @@ pub fn limit_warning(limit: Cores, cores_of_this_mac: usize) -> Option<String> {
     })
 }
 
-/// Gives the text of the refusal of a second live run of `name`, whose `wb`
-/// has the pid `live_pid`.
+/// Gives the text of the refusal of `name`, which is on the protected list.
+///
+/// `wb` gives it before it touches anything. It names `--allow-system`, which
+/// lifts the refusal.
 #[must_use]
-pub fn second_run_refusal(name: &str, live_pid: u32) -> String {
+pub fn protected_name_refusal(name: &str) -> String {
+    format!(
+        "wb: {name} is a protected system process, thus wb does not limit it. To limit it \
+         anyway, give --allow-system. wb --help shows the protected list."
+    )
+}
+
+/// Gives the text of the refusal of a second live run of `name`, whose `wb`
+/// has the pid `live_pid`. `owner` is the owner of the run that refuses. A
+/// root run names the command with `sudo`.
+#[must_use]
+pub fn second_run_refusal(name: &str, live_pid: u32, owner: Owner) -> String {
     format!(
         "wb: wb pid {live_pid} already limits {name}. To stop that limit: {}",
-        crate::release::release_command(name)
+        crate::release::release_command(name, owner)
     )
 }
 
 /// Gives the text of the end of a run of `name` that left `count` processes
-/// stopped, because the kernel refused to resume them.
+/// stopped, because the kernel refused to resume them. `owner` is the owner of
+/// the run. A root run names the command with `sudo`.
 #[must_use]
-pub fn unresumed_message(name: &str, count: usize) -> String {
+pub fn unresumed_message(name: &str, count: usize, owner: Owner) -> String {
     let (noun, pronoun) = if count == 1 {
         ("process", "it")
     } else {
@@ -77,7 +97,7 @@ pub fn unresumed_message(name: &str, count: usize) -> String {
     format!(
         "{count} {noun} that wb stopped can still be stopped. `{}` resumes {pronoun}. \
          `wb --status` shows {pronoun}.",
-        crate::release::release_command(name)
+        crate::release::release_command(name, owner)
     )
 }
 
@@ -99,26 +119,41 @@ pub fn guardian_start_failure(error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        guardian_start_failure, limit_warning, refuses_root, second_run_refusal, unresumed_message,
+        guardian_start_failure, limit_state_dir, limit_warning, protected_name_refusal,
+        second_run_refusal, unresumed_message,
     };
+    use crate::ledger::Owner;
     use crate::limit::Cores;
+    use std::path::PathBuf;
 
     /// The user ID of a normal user on macOS.
     const USER: u32 = 501;
 
     #[test]
-    fn root_is_refused_by_its_real_or_its_effective_user_id() {
-        assert!(refuses_root(0, 0));
-        assert!(refuses_root(USER, 0), "a set-user-ID root file");
-        assert!(
-            refuses_root(0, USER),
-            "root that changed its effective user"
+    fn root_keeps_its_run_file_in_the_system_directory_also_with_no_user_directory() {
+        let system = PathBuf::from("/system/runs");
+        assert_eq!(
+            limit_state_dir(0, Some(PathBuf::from("/home/runs")), system.clone()),
+            Some(system.clone())
+        );
+        assert_eq!(limit_state_dir(0, None, system.clone()), Some(system));
+    }
+
+    #[test]
+    fn a_normal_user_keeps_its_run_file_in_the_user_directory() {
+        let user = PathBuf::from("/home/runs");
+        assert_eq!(
+            limit_state_dir(USER, Some(user.clone()), PathBuf::from("/system/runs")),
+            Some(user)
         );
     }
 
     #[test]
-    fn a_normal_user_is_not_refused() {
-        assert!(!refuses_root(USER, USER));
+    fn a_normal_user_with_no_user_directory_has_no_state_directory() {
+        assert_eq!(
+            limit_state_dir(USER, None, PathBuf::from("/system/runs")),
+            None
+        );
     }
 
     #[test]
@@ -143,7 +178,7 @@ mod tests {
     #[test]
     fn the_refusal_of_a_second_run_names_the_live_run_and_the_release_command() {
         assert_eq!(
-            second_run_refusal("node", 4242),
+            second_run_refusal("node", 4242, Owner::User),
             "wb: wb pid 4242 already limits node. To stop that limit: wb --release node"
         );
     }
@@ -151,7 +186,7 @@ mod tests {
     #[test]
     fn the_refusal_of_a_second_run_quotes_a_name_that_needs_quotes() {
         assert_eq!(
-            second_run_refusal("my app", 7),
+            second_run_refusal("my app", 7, Owner::User),
             "wb: wb pid 7 already limits my app. To stop that limit: wb --release 'my app'"
         );
     }
@@ -159,14 +194,49 @@ mod tests {
     #[test]
     fn the_end_of_a_run_that_left_processes_stopped_names_the_release_command() {
         assert_eq!(
-            unresumed_message("node", 1),
+            unresumed_message("node", 1, Owner::User),
             "1 process that wb stopped can still be stopped. `wb --release node` resumes it. \
              `wb --status` shows it."
         );
         assert_eq!(
-            unresumed_message("my app", 2),
+            unresumed_message("my app", 2, Owner::User),
             "2 processes that wb stopped can still be stopped. `wb --release 'my app'` resumes \
              them. `wb --status` shows them."
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_a_second_run_of_root_names_the_release_command_with_sudo() {
+        assert_eq!(
+            second_run_refusal("node", 4242, Owner::Root),
+            "wb: wb pid 4242 already limits node. To stop that limit: sudo wb --release node"
+        );
+        assert_eq!(
+            second_run_refusal("my app", 7, Owner::Root),
+            "wb: wb pid 7 already limits my app. To stop that limit: sudo wb --release 'my app'"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_root_run_that_left_processes_stopped_names_the_release_command_with_sudo() {
+        assert_eq!(
+            unresumed_message("node", 1, Owner::Root),
+            "1 process that wb stopped can still be stopped. `sudo wb --release node` resumes \
+             it. `wb --status` shows it."
+        );
+        assert_eq!(
+            unresumed_message("node", 2, Owner::Root),
+            "2 processes that wb stopped can still be stopped. `sudo wb --release node` resumes \
+             them. `wb --status` shows them."
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_a_protected_name_says_why_and_names_the_flag() {
+        assert_eq!(
+            protected_name_refusal("WindowServer"),
+            "wb: WindowServer is a protected system process, thus wb does not limit it. To limit \
+             it anyway, give --allow-system. wb --help shows the protected list."
         );
     }
 

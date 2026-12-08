@@ -1,7 +1,10 @@
 //! The status of each run of `wb`: what `wb --status` shows.
 //!
-//! The status reads each run file of the state directory ([`crate::ledger`]),
-//! and asks the kernel which recorded processes still exist. A recorded
+//! The status reads each run file of two directories ([`crate::ledger`]): the
+//! state directory of the user, and the system directory of the runs of root.
+//! Each user can read the system directory. A run of root shows `root wb pid`
+//! where a run of the user shows `wb pid`. The status asks the kernel which
+//! recorded processes still exist. A recorded
 //! process whose pid has another start time is gone. The status never shows
 //! it as a process of the run.
 //!
@@ -12,6 +15,14 @@
 //!   pid 4252 (node): stopped
 //!   2 processes of this run are still stopped. To resume them: wb --release node
 //! ```
+//!
+//! An orphaned run of root names the command with `sudo`:
+//!
+//! ```text
+//! node: limit 1.00 cores (100%), root wb pid 4242 is gone: ORPHANED
+//!   pid 4250 (node): stopped
+//!   1 process of this run is still stopped. To resume it: sudo wb --release node
+//! ```
 
 use std::fmt;
 use std::io;
@@ -21,12 +32,13 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::ExitCode;
 
-use crate::ledger::{self, SkipRecord, Unreadable};
+use crate::ledger::{self, Owner, SkipRecord, Unreadable};
 use crate::limit::Cores;
 #[cfg(target_os = "macos")]
 use crate::macos::MacKernel;
 use crate::release::release_command;
 use crate::scan::Kernel;
+use crate::snapshot::Snapshot;
 
 /// The text when no run file exists.
 pub const NOTHING_LIMITED: &str = "wb limits nothing.";
@@ -68,6 +80,8 @@ pub struct RunStatus {
     pub limit: Cores,
     /// The process ID of `wb`.
     pub wb_pid: u32,
+    /// Who runs the run.
+    pub owner: Owner,
     /// Whether the kernel gives the recorded start time for the pid of `wb`.
     pub wb_runs: bool,
     /// Each recorded process that `wb` stopped and that still exists, in the
@@ -89,79 +103,103 @@ pub struct ProcessState {
     pub stopped: bool,
 }
 
-/// Reads each run file of `state_dir`, and asks `kernel` which recorded
-/// processes still exist.
+/// Reads each run file of `user_dir` and of `system_dir`, and asks `kernel`
+/// which recorded processes still exist.
+///
+/// A run file of `system_dir` belongs to a run of root. When both paths are
+/// equal, the function reads that directory once, as `user_dir`. The runs of
+/// both directories come in the order of the start of the run.
 ///
 /// # Errors
 ///
 /// Returns the error of the kernel when it gives no process list, and the
-/// error of the file system when the state directory cannot be listed.
-pub fn gather(state_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> {
+/// error of the file system when a directory exists and cannot be listed. The
+/// text of that error names the directory.
+pub fn gather(user_dir: &Path, system_dir: &Path, kernel: &mut impl Kernel) -> io::Result<Status> {
     let snapshot = kernel.snapshot()?;
     let mut status = Status::default();
     // Each run with its start time, so that the sort does not need a field
     // that the caller never reads.
     let mut runs: Vec<(u64, RunStatus)> = Vec::new();
-    for result in ledger::read_runs(state_dir)? {
-        let file = match result {
-            Ok(file) => file,
-            Err(unreadable) => {
-                status.unreadable.push(unreadable);
-                continue;
-            }
-        };
-        let wb_runs = kernel
-            .task(file.run.wb.pid)
-            .is_some_and(|task| task.started == file.run.wb.started);
-        let mut processes = Vec::new();
-        for stop in &file.stops {
-            let key = stop.key;
-            if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
-                continue;
-            }
-            if let Some(row) = snapshot.get(key.pid) {
-                processes.push(ProcessState {
-                    pid: key.pid,
-                    name: stop.name.clone(),
-                    stopped: row.stopped,
-                });
-            }
+    let mut directories = vec![(user_dir, Owner::User)];
+    if system_dir != user_dir {
+        directories.push((system_dir, Owner::Root));
+    }
+    for (directory, owner) in directories {
+        let files = ledger::read_runs(directory)
+            .map_err(|error| ledger::listing_error(directory, &error))?;
+        for result in files {
+            let file = match result {
+                Ok(file) => file,
+                Err(unreadable) => {
+                    status.unreadable.push(unreadable);
+                    continue;
+                }
+            };
+            runs.push(run_status(file, owner, &snapshot, kernel));
         }
-        processes.sort_by_key(|process| process.pid);
-        let mut skipped: Vec<SkipRecord> = file
-            .skips
-            .iter()
-            .filter(|skip| ledger::still_exists(kernel, skip.pid, skip.started))
-            .cloned()
-            .collect();
-        skipped.sort_by_key(|skip| skip.pid);
-        runs.push((
-            file.run.run_started_micros,
-            RunStatus {
-                name: file.run.name,
-                limit: file.run.limit,
-                wb_pid: file.run.wb.pid,
-                wb_runs,
-                processes,
-                skipped,
-            },
-        ));
     }
     runs.sort_by_key(|(started, run)| (*started, run.wb_pid));
     status.runs = runs.into_iter().map(|(_, run)| run).collect();
     Ok(status)
 }
 
-/// Reads the real kernel, prints the status on standard output, and gives
-/// the exit code of the status.
+/// Makes the status of one run file, with the start time of the run.
+fn run_status(
+    file: ledger::RunFile,
+    owner: Owner,
+    snapshot: &Snapshot,
+    kernel: &mut impl Kernel,
+) -> (u64, RunStatus) {
+    let wb_runs = kernel
+        .task(file.run.wb.pid)
+        .is_some_and(|task| task.started == file.run.wb.started);
+    let mut processes = Vec::new();
+    for stop in &file.stops {
+        let key = stop.key;
+        if !ledger::still_exists(kernel, key.pid, Some(key.started)) {
+            continue;
+        }
+        if let Some(row) = snapshot.get(key.pid) {
+            processes.push(ProcessState {
+                pid: key.pid,
+                name: stop.name.clone(),
+                stopped: row.stopped,
+            });
+        }
+    }
+    processes.sort_by_key(|process| process.pid);
+    let mut skipped: Vec<SkipRecord> = file
+        .skips
+        .iter()
+        .filter(|skip| ledger::still_exists(kernel, skip.pid, skip.started))
+        .cloned()
+        .collect();
+    skipped.sort_by_key(|skip| skip.pid);
+    (
+        file.run.run_started_micros,
+        RunStatus {
+            name: file.run.name,
+            limit: file.run.limit,
+            wb_pid: file.run.wb.pid,
+            owner,
+            wb_runs,
+            processes,
+            skipped,
+        },
+    )
+}
+
+/// Reads the real kernel, prints the status of the runs of `user_dir` and of
+/// `system_dir` on standard output, and gives the exit code of the status.
 ///
 /// An error prints its reason on standard error, and gives the exit code 1.
 /// A standard output with no reader is not an error: the exit code stays the
 /// code of the status.
 #[cfg(target_os = "macos")]
 #[must_use]
-pub fn run(state_dir: &Path) -> ExitCode {
-    let status = MacKernel::new().and_then(|mut kernel| gather(state_dir, &mut kernel));
+pub fn run(user_dir: &Path, system_dir: &Path) -> ExitCode {
+    let status = MacKernel::new().and_then(|mut kernel| gather(user_dir, system_dir, &mut kernel));
     match status {
         Ok(status) => match writeln!(io::stdout().lock(), "{status}") {
             Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
@@ -182,8 +220,11 @@ impl RunStatus {
     fn push_lines(&self, lines: &mut Vec<String>) {
         let wb_state = if self.wb_runs { WB_RUNS } else { WB_GONE };
         lines.push(format!(
-            "{}: limit {}, wb pid {} {wb_state}",
-            self.name, self.limit, self.wb_pid
+            "{}: limit {}, {} pid {} {wb_state}",
+            self.name,
+            self.limit,
+            self.owner.wb_label(),
+            self.wb_pid
         ));
         for process in &self.processes {
             let state = if process.stopped { STOPPED } else { RUNNING };
@@ -212,7 +253,7 @@ impl RunStatus {
     /// The last line of an orphaned run: how many processes are still
     /// stopped, and the command that resumes them.
     fn orphan_summary(&self) -> String {
-        let command = release_command(&self.name);
+        let command = release_command(&self.name, self.owner);
         match self.stopped_pids().len() {
             0 => NONE_STOPPED.to_string(),
             1 => format!("  1 process of this run is still stopped. To resume it: {command}"),
@@ -264,7 +305,7 @@ impl fmt::Display for Status {
 
 #[cfg(test)]
 mod tests {
-    use super::{gather, NOTHING_LIMITED};
+    use super::{gather, Status, NOTHING_LIMITED};
     use crate::ledger::{Ledger, RunRecord};
     use crate::limit::Cores;
     use crate::meter::{ProcessKey, StartTime};
@@ -313,6 +354,10 @@ mod tests {
         fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.paths.contains(&pid).then(|| b"/bin/node".to_vec())
         }
+
+        fn signature(&mut self, _pid: u32) -> crate::rules::Signature {
+            crate::rules::Signature::NotPlatform
+        }
     }
 
     /// The pid of `wb` in these tests.
@@ -348,6 +393,12 @@ mod tests {
         Ledger::create(state, run_record(WB_PID, WB_STARTED, RUN_STARTED)).expect("create")
     }
 
+    /// Gathers the status of `user_dir` with a system directory that does
+    /// not exist.
+    fn user_only(user_dir: &std::path::Path, kernel: &mut FakeKernel) -> Status {
+        gather(user_dir, &user_dir.join("no-system-directory"), kernel).expect("gather")
+    }
+
     /// Makes the shell job skip of the examples.
     fn shell_job() -> Skip {
         Skip::ShellJob {
@@ -371,7 +422,7 @@ mod tests {
             .extend([(WB_PID, WB_STARTED), (4250, 10), (4251, 20), (812, 30)]);
         kernel.rows.extend([(4250, true), (4251, false)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -395,7 +446,7 @@ mod tests {
             .rows
             .extend([(4250, true), (4251, false), (4252, true)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -415,7 +466,7 @@ mod tests {
         kernel.tasks.extend([(WB_PID, WB_STARTED + 1), (4250, 10)]);
         kernel.rows.extend([(4250, true)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -434,7 +485,7 @@ mod tests {
         kernel.tasks.extend([(4251, 20)]);
         kernel.rows.extend([(4251, false)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -456,7 +507,7 @@ mod tests {
         kernel.tasks.extend([(4250, 11)]);
         kernel.rows.extend([(4250, true), (4251, true)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -476,7 +527,7 @@ mod tests {
         let mut kernel = FakeKernel::default();
         kernel.tasks.extend([(WB_PID, WB_STARTED), (812, 31)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -493,7 +544,7 @@ mod tests {
         let mut kernel = FakeKernel::default();
         kernel.tasks.extend([(WB_PID, WB_STARTED)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -515,7 +566,7 @@ mod tests {
         let mut kernel = FakeKernel::default();
         kernel.tasks.extend([(4242, 1), (5000, 2)]);
 
-        let status = gather(directory.path(), &mut kernel).expect("gather");
+        let status = user_only(directory.path(), &mut kernel);
 
         assert_eq!(
             status.to_string(),
@@ -529,6 +580,7 @@ mod tests {
         let directory = TempDir::new().expect("temp dir");
         let status = gather(
             &directory.path().join("missing"),
+            &directory.path().join("also-missing"),
             &mut FakeKernel::default(),
         )
         .expect("gather");
@@ -540,9 +592,103 @@ mod tests {
     #[test]
     fn an_empty_state_directory_limits_nothing() {
         let directory = TempDir::new().expect("temp dir");
-        let status = gather(directory.path(), &mut FakeKernel::default()).expect("gather");
+        let status = user_only(directory.path(), &mut FakeKernel::default());
 
         assert_eq!(status.to_string(), "wb limits nothing.");
         assert_eq!(status.exit_code(), 0);
+    }
+
+    #[test]
+    fn a_run_of_the_system_directory_shows_root_wb_and_a_live_run_needs_no_action() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let _ledger = create_run(system.path());
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(WB_PID, WB_STARTED)]);
+
+        let status = gather(user.path(), system.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), root wb pid 4242 runs"
+        );
+        assert_eq!(status.exit_code(), 0);
+    }
+
+    #[test]
+    fn an_orphaned_run_of_the_system_directory_names_the_release_command_with_sudo() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let mut ledger = create_run(system.path());
+        ledger.record_stop(key(4250, 10)).expect("stop");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4250, 10)]);
+        kernel.rows.extend([(4250, true)]);
+
+        let status = gather(user.path(), system.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), root wb pid 4242 is gone: ORPHANED\n  pid 4250 \
+             (node): stopped\n  1 process of this run is still stopped. To resume it: sudo wb \
+             --release node"
+        );
+        assert_eq!(status.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_user_run_beside_a_root_run_keeps_its_text_and_the_order_is_the_order_of_the_start() {
+        let user = TempDir::new().expect("temp dir");
+        let system = TempDir::new().expect("temp dir");
+        let _root = Ledger::create(system.path(), run_record(4242, 1, 100)).expect("create");
+        let _mine = Ledger::create(user.path(), run_record(5000, 2, 200)).expect("create");
+        let _root_later = Ledger::create(system.path(), run_record(6000, 3, 300)).expect("create");
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(4242, 1), (5000, 2), (6000, 3)]);
+
+        let status = gather(user.path(), system.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), root wb pid 4242 runs\nnode: limit 1.00 cores \
+             (100%), wb pid 5000 runs\nnode: limit 1.00 cores (100%), root wb pid 6000 runs"
+        );
+    }
+
+    #[test]
+    fn the_same_path_as_both_directories_is_read_once_as_the_user_directory() {
+        let directory = TempDir::new().expect("temp dir");
+        let _ledger = create_run(directory.path());
+        let mut kernel = FakeKernel::default();
+        kernel.tasks.extend([(WB_PID, WB_STARTED)]);
+
+        let status = gather(directory.path(), directory.path(), &mut kernel).expect("gather");
+
+        assert_eq!(
+            status.to_string(),
+            "node: limit 1.00 cores (100%), wb pid 4242 runs"
+        );
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_listed_is_an_error_that_names_the_directory() {
+        let directory = TempDir::new().expect("temp dir");
+        let not_a_directory = directory.path().join("file");
+        std::fs::write(&not_a_directory, "x").expect("write");
+
+        let error = gather(
+            directory.path(),
+            &not_a_directory,
+            &mut FakeKernel::default(),
+        )
+        .expect_err("a file is not a directory");
+
+        assert!(
+            error.to_string().starts_with(&format!(
+                "cannot read the run files in {}: ",
+                not_a_directory.display()
+            )),
+            "{error}"
+        );
     }
 }
