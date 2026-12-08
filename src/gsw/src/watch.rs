@@ -266,7 +266,12 @@ impl From<Gitignore> for LiveIgnore {
     }
 }
 
-/// Whether a filesystem event at `path` should wake the render loop.
+/// Whether a filesystem event at `path` should wake the render loop, as far as
+/// its path can tell.
+///
+/// This function decides about the path alone. [`wakes_the_loop`] asks it
+/// only about an event whose kind is a change ([`is_a_change`]). A read is not
+/// a change, so a read wakes nothing, whatever its path.
 ///
 /// `gsw` watches the worktree root *and* the git directory recursively — a
 /// linked worktree splits the two (its `.git` is a file pointing at
@@ -425,9 +430,17 @@ pub(crate) fn next_tick(freshest_age: Duration) -> Option<Duration> {
 /// commit` touching many `.git/` files, an editor's save-and-rename dance)
 /// arrives inside this window and collapses into a single repaint.
 ///
+/// A read is not a change, so it is not part of a burst: [`is_a_change`] drops
+/// each read before it reaches the channel.
+///
 /// A quiet channel is the only thing that ends the drain for every event but
-/// one. [`Event::RunOutput`] is the exception, and [`RUN_DRAIN_BUDGET`] says
-/// why.
+/// two:
+///
+/// - [`Event::RunOutput`] gets a deadline, and [`RUN_DRAIN_BUDGET`] says why.
+/// - [`Event::Key`] ends the wait. After a key, the drain takes only the events
+///   that are already on the channel, and the wake paints at once. An editor,
+///   a build, or Claude Code can write in the worktree more often than once in
+///   each window, and the user must see what each key did.
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// How long the drain goes on absorbing the output of a running command before
@@ -717,9 +730,10 @@ fn wait_window(deadlines: &[Option<Duration>]) -> Option<Duration> {
 /// [`event_loop`] and [`next_tick`]).
 enum Event {
     /// A non-ignored filesystem path under the worktree or git dir changed.
-    /// The path was already classified by [`should_react`] before the event
-    /// was sent, so the loop only needs to know that *something* relevant
-    /// moved — it recomputes the whole render regardless of which path it was.
+    /// The event was already classified by [`wakes_the_loop`] before it was
+    /// sent, so a read never arrives here, and the loop only needs to know
+    /// that *something* relevant moved — it recomputes the whole render
+    /// regardless of which path it was.
     FsChanged,
     /// The terminal was resized — repaint at the new dimensions.
     Resize,
@@ -2643,9 +2657,15 @@ mod probe_tests {
 ///
 /// The watcher covers the worktree root and — for a linked worktree, whose
 /// `.git` lives outside the worktree — the git dir and shared common dir too,
-/// so commits (which write only under those) still register. Every event path
-/// is run through [`should_react`] *before* a wake-up is sent, so ignored
+/// so commits (which write only under those) still register. Every event is
+/// run through [`wakes_the_loop`] *before* a wake-up is sent, so ignored
 /// build churn (`target/`, `node_modules/`) never even reaches the channel.
+///
+/// A read is not a change, and it wakes nothing. On Linux, `notify` asks
+/// inotify for each open of a file, so each read under a watched path is an
+/// event: an editor that reads a file, a build, and each walk of gsw itself.
+/// [`is_a_change`] drops those events, so gsw does not walk again because of
+/// its own walk.
 ///
 /// `ignore` is the caller's [`LiveIgnore`], not one built here: the callback
 /// thread only ever *reads* the matcher, while the render loop rebuilds it on
@@ -3743,6 +3763,10 @@ where
 ///
 /// - a burst of filesystem events between renders collapses into **one** collect
 ///   (re-seeding the cache) and at most one paint (coalescing);
+/// - a key paints at once: after a key, the drain takes only the events that
+///   are already on the channel and does not wait for a quiet [`DEBOUNCE`]. A
+///   stream of filesystem events that never goes quiet thus cannot hold back
+///   the frame of a key;
 /// - a decay tick re-renders from cache with **no** collect, advancing every age
 ///   by `clock() - collected_at`, and repaints only if the frame changed;
 /// - a resize re-renders the cached snapshot at the new dimensions with **no**
@@ -6513,8 +6537,8 @@ mod tests {
         // `notify` could not name, so they wake the loop: a redundant walk
         // costs one walk, and a lost change costs a wrong screen.
         use notify::event::{
-            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind,
-            RemoveKind, RenameMode,
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
+            RenameMode,
         };
         use notify::EventKind;
         let changes = [
@@ -12406,9 +12430,7 @@ mod push_loop_tests {
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
-                render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| {
-                    frame("FRAME")
-                },
+                render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("FRAME"),
                 dimensions: || TEST_DIMS,
                 paint: |output: &str| {
                     if output.contains(
