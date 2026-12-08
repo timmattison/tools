@@ -1019,6 +1019,49 @@ mod tests {
         assert_eq!(window.members, 1);
     }
 
+    /// After Ctrl-Z, the loop ticks again with the wall time since `fg`, but
+    /// the scan gives the CPU time of the whole stop. The window must not
+    /// show that use against 10 ms of wall time.
+    #[test]
+    fn a_tick_after_a_restart_adds_no_time_to_the_window() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+        assert!(limiter.release().failures.is_empty());
+        let _ = limiter.take_window();
+
+        // wb was stopped for 10 s, and the group ran with no limit.
+        fake.pass(Duration::from_secs(10));
+        limiter.restart();
+        tick(&fake, &mut limiter);
+        let window = limiter.take_window();
+        assert_eq!(window.wall, Duration::ZERO);
+        assert_eq!(window.used, Duration::ZERO);
+        assert_eq!(window.stopped, Duration::ZERO);
+        assert_eq!(window.members, 1);
+
+        tick(&fake, &mut limiter);
+        let window = limiter.take_window();
+        assert_eq!(window.wall, TICK);
+        assert_eq!(window.used, TICK);
+    }
+
+    /// A debugger on macOS resumes wb with no `SIGCONT`. The tick after the
+    /// gap forgets the use of the gap, thus the window does not count it.
+    #[test]
+    fn a_tick_after_a_gap_of_seconds_adds_no_time_to_the_window() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+        let _ = limiter.take_window();
+
+        fake.pass(Duration::from_secs(2));
+        limiter.tick(Duration::from_secs(2)).expect("a tick");
+        let window = limiter.take_window();
+        assert_eq!(window.wall, Duration::ZERO);
+        assert_eq!(window.used, Duration::ZERO);
+        assert_eq!(window.stopped, Duration::ZERO);
+        assert_eq!(window.members, 1);
+    }
+
     #[test]
     fn release_gives_each_resumed_process_and_each_failure() {
         let fake = Fake::terminal();
