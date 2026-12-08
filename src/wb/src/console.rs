@@ -19,6 +19,9 @@ use crate::limiter::Window;
 /// The percent of the wall time that a process is stopped for all of the time.
 const PERCENT_OF_ALL: f64 = 100.0;
 
+/// The character that marks a cut text.
+const ELLIPSIS: char = '…';
+
 /// The end of the start line: how to stop `wb`.
 const STOP_HINT: &str = "Press Ctrl-C to stop wb and resume each process that it stopped.";
 
@@ -53,8 +56,28 @@ pub fn status_text(name: &str, limit: Cores, window: &Window) -> String {
 /// Cuts `text` to fit a terminal of `columns` columns.
 #[must_use]
 pub fn fit(text: &str, columns: u16) -> String {
-    let _ = (text, columns);
-    String::new()
+    let budget = columns.saturating_sub(1);
+    if budget == 0 {
+        return String::new();
+    }
+    if termbar::str_display_width_as_u16(text) <= budget {
+        return text.to_string();
+    }
+    let mut best = String::new();
+    let mut prefix = String::new();
+    for character in text.chars() {
+        prefix.push(character);
+        let mut candidate = prefix.clone();
+        candidate.push(ELLIPSIS);
+        if termbar::str_display_width_as_u16(&candidate) > budget {
+            break;
+        }
+        best = candidate;
+    }
+    if best.is_empty() {
+        best.push(ELLIPSIS);
+    }
+    best
 }
 
 /// Gives `process` for a count of 1, and `processes` for each other count.
