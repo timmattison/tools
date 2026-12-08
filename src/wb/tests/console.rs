@@ -16,9 +16,10 @@
 
 mod support;
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -30,6 +31,9 @@ use support::{
     DEADLINE_VARIABLE, EVENT_TIMEOUT,
 };
 use wb::console::STATUS_PERIOD;
+use wb::ledger::{Ledger, RunRecord};
+use wb::limit::parse_percent;
+use wb::meter::{ProcessKey, StartTime};
 
 /// A limit so small that a busy member that ran for one scan stays stopped
 /// for many seconds: 0.01% is 0.0001 cores, thus 1 ms of CPU time is a stop of
@@ -64,6 +68,13 @@ const STATUS_LINES: usize = 2;
 /// The character that marks a cut status line.
 const ELLIPSIS: char = '…';
 
+/// A time of 16 digits in microseconds since the Unix epoch. Each time
+/// until the year 2286 has 16 digits, and this one is the largest of them.
+const LONGEST_MICROS: u64 = 9_999_999_999_999_999;
+
+/// The smallest time of 16 digits in microseconds since the Unix epoch.
+const SHORTEST_MICROS: u64 = 1_000_000_000_000_000;
+
 /// Gives the start line of a run of `name` under [`TINY_LIMIT`].
 fn start_line(name: &str) -> String {
     format!(
@@ -97,6 +108,57 @@ fn limit_command(directory: &Path, name: &str, stderr: Stdio) -> Command {
         .stdout(Stdio::null())
         .stderr(stderr);
     command
+}
+
+/// Gives the size of a run file of `name` under [`TINY_LIMIT`] that holds
+/// its first line and one stop line for each pid of `stopped`. `wb` is the
+/// pid of `wb`, and `micros` is each time in the file.
+fn run_file_size(directory: &Path, name: &str, wb: u32, stopped: &[u32], micros: u64) -> u64 {
+    let key = |pid| ProcessKey {
+        pid,
+        started: StartTime::from_unix_micros(micros),
+    };
+    let mut ledger = Ledger::create(
+        &directory.join(format!("size-{wb}-{}", stopped.len())),
+        RunRecord {
+            wb: key(wb),
+            name: name.to_owned(),
+            limit: parse_percent(TINY_LIMIT[1]).expect("the tiny limit"),
+            run_started_micros: micros,
+        },
+    )
+    .expect("a run file");
+    for pid in stopped {
+        ledger.record_stop(key(*pid)).expect("a stop line");
+    }
+    fs::metadata(ledger.path())
+        .expect("the size of the run file")
+        .len()
+}
+
+/// Makes the process of `command` refuse a write of a file past `bytes`
+/// with `EFBIG`. The process ignores `SIGXFSZ`, thus such a write fails, and
+/// the signal does not end the process. Each child of the process, the
+/// guardian too, gets the same limit.
+fn limit_file_size(command: &mut Command, bytes: u64) {
+    let limit = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    // SAFETY: the closure runs in the child between the fork and the exec.
+    // It calls `setrlimit` and `signal`, each a wrapper of one system call,
+    // and reads `errno` when one fails. It allocates nothing, and it takes
+    // no lock.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
+                || libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 /// Starts a busy helper from `program`, a link of this test binary.
@@ -387,6 +449,51 @@ fn through_a_pipe_wb_writes_the_start_line_and_the_exit_summary_and_no_status_li
         status_lines(&text, &name),
         Vec::<&str>::new(),
         "no status line through a pipe"
+    );
+}
+
+/// A tick that fails ends the run with an error. The run must still resume
+/// each process that it stopped, and write the exit summary before the error.
+///
+/// `wb` runs under a limit on the size of each file that it writes. Its run
+/// file then holds its first line and the stop line of the first member. The
+/// stop line of the second member does not fit, and the write fails.
+#[test]
+fn a_tick_that_fails_writes_the_exit_summary_before_the_error() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let one_stop = run_file_size(
+        directory.path(),
+        &name,
+        u32::MAX,
+        &[u32::MAX],
+        LONGEST_MICROS,
+    );
+    let two_stops = run_file_size(directory.path(), &name, 1, &[1, 2], SHORTEST_MICROS);
+    assert!(
+        one_stop < two_stops,
+        "one stop line of the longest pid fits, and a second stop line does not: {one_stop} \
+         bytes, {two_stops} bytes"
+    );
+    let (reader, writer) = io::pipe().expect("a pipe");
+    let mut command = limit_command(directory.path(), &name, Stdio::from(writer));
+    limit_file_size(&mut command, one_stop);
+    let wb = Watched::start(command);
+    let mut stderr = Captured::start(reader);
+    stderr.wait_for("start line", |glyphs| glyphs.contains(&start_line(&name)));
+    let first = start_busy(&program);
+    first.wait_for(Event::Stopped);
+    let second = start_busy(&program);
+
+    assert_eq!(wb.wait_for_end(), Some(1), "wb exits 1 after a failed write");
+    assert!(!first.is_stopped(), "wb resumed the first member");
+    assert!(!second.is_stopped(), "wb never stopped the second member");
+    let text = String::from_utf8(stderr.finish()).expect("wb writes UTF-8");
+    let error = format!("wb: {}", io::Error::from_raw_os_error(libc::EFBIG));
+    assert_lines_in_order(
+        &text,
+        &[&start_line(&name), &resumed_line(&name), NONE_STOPPED, &error],
     );
 }
 
