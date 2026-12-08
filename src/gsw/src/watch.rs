@@ -5,7 +5,7 @@
 //! `std::sync::mpsc` channel. Every *decision* — which terminal dimensions to
 //! render for, which filesystem events matter, and how fast the decay timer
 //! should tick — lives in a pure, terminal-free function here
-//! ([`resolve_dimensions`], [`should_react`], [`next_tick`]) so it can be
+//! ([`resolve_dimensions`], [`wakes_the_loop`], [`next_tick`]) so it can be
 //! unit-tested without a pty.
 
 use std::cell::RefCell;
