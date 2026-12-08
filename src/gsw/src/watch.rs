@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -3939,26 +3939,23 @@ where
             state.schedule.interval.map(|_| CLOCK_CADENCE),
             state.ui.next_tick(&hooks.clock),
         ]);
-        let woke_for_timeout = match wait {
-            Some(interval) => match rx.recv_timeout(interval) {
-                Ok(event) => {
-                    if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
-                        break;
-                    }
-                    false
+        let first = match wait {
+            Some(interval) => rx.recv_timeout(interval),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        // Whether this wake absorbed a key. A key ends the wait of the drain
+        // below.
+        let mut key_pressed = false;
+        let woke_for_timeout = match first {
+            Ok(event) => {
+                key_pressed = matches!(event, Event::Key(_));
+                if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
+                    break;
                 }
-                Err(RecvTimeoutError::Timeout) => true,
-                Err(RecvTimeoutError::Disconnected) => break,
-            },
-            None => match rx.recv() {
-                Ok(event) => {
-                    if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
-                        break;
-                    }
-                    false
-                }
-                Err(_) => break,
-            },
+                false
+            }
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         // Coalesce a filesystem burst: keep draining until the channel stays
@@ -3967,6 +3964,12 @@ where
         // did. A burst ends on its own, so a quiet channel is the signal that
         // it has; the output of such a run need not end for minutes, so it gets
         // a deadline instead of a signal. A tick has no burst behind it.
+        //
+        // A key ends the wait. After a key, the drain takes only the events
+        // that are already on the channel, and the wake paints at once. A
+        // stream of filesystem events can keep the channel busy for as long
+        // as an editor or a build runs, and the user must see what each key
+        // did. A burst that holds no key coalesces as before.
         let mut quitting = false;
         if !woke_for_timeout {
             // Armed by the first line of run output this drain sees, and left
@@ -3975,10 +3978,19 @@ where
             // existed, and filesystem coalescing is unchanged.
             let mut drain_until: Option<Instant> = None;
             loop {
-                match rx.recv_timeout(debounce) {
+                let next = if key_pressed {
+                    rx.try_recv().map_err(|error| match error {
+                        TryRecvError::Empty => RecvTimeoutError::Timeout,
+                        TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                    })
+                } else {
+                    rx.recv_timeout(debounce)
+                };
+                match next {
                     Ok(event) => {
                         // Asked before `absorb`, which takes the event by value.
                         let streamed = matches!(event, Event::RunOutput(_));
+                        key_pressed |= matches!(event, Event::Key(_));
                         if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
                             // Unlike the first wake, a quit that arrives inside
                             // the drain still paints: the events ahead of it in
