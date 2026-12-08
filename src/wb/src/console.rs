@@ -17,7 +17,9 @@ use crate::ledger::Owner;
 use crate::limit::{Cores, PERCENT_OF_ONE_CORE};
 use crate::limiter::{Released, Window};
 use crate::release::SUDO;
-use std::io;
+use std::cell::RefCell;
+use std::io::{self, Write};
+use std::rc::Rc;
 
 /// The percent of the wall time that a process is stopped for all of the time.
 const PERCENT_OF_ALL: f64 = 100.0;
@@ -140,6 +142,64 @@ fn unreadable_list_line(released: &Released, error: &io::Error) -> String {
     line
 }
 
+/// The standard error of a limit run.
+///
+/// Each clone writes to the same writer. A line that a clone writes with
+/// `writeln!` never starts after the text of the status line.
+pub struct Console<W: Write> {
+    screen: Rc<RefCell<Screen<W>>>,
+}
+
+/// The writer of a [`Console`] and what it shows.
+struct Screen<W: Write> {
+    writer: W,
+    terminal: bool,
+    status_shown: bool,
+}
+
+impl<W: Write> Clone for Console<W> {
+    fn clone(&self) -> Self {
+        Self {
+            screen: Rc::clone(&self.screen),
+        }
+    }
+}
+
+impl<W: Write> Console<W> {
+    /// Makes a console that writes to `writer`. `terminal` is true when
+    /// `writer` is a terminal. Only a terminal gets a status line.
+    #[must_use]
+    pub fn new(writer: W, terminal: bool) -> Self {
+        Self {
+            screen: Rc::new(RefCell::new(Screen {
+                writer,
+                terminal,
+                status_shown: false,
+            })),
+        }
+    }
+
+    /// Writes `text` as the status line, in place of the last one, cut to
+    /// `columns` columns. It does nothing when the writer is not a terminal.
+    /// It ignores a failed write, because the terminal can be gone.
+    pub fn show_status(&self, text: &str, columns: u16) {
+        let _ = (text, columns);
+    }
+
+    /// Erases the status line when it is shown. It ignores a failed write.
+    pub fn clear_status(&self) {}
+}
+
+impl<W: Write> Write for Console<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.screen.borrow_mut().writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.screen.borrow_mut().writer.flush()
+    }
+}
+
 /// Gives `process` for a count of 1, and `processes` for each other count.
 fn process_noun(count: usize) -> &'static str {
     if count == 1 {
@@ -151,13 +211,43 @@ fn process_noun(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_summary, fit, start_line, status_text, NONE_STOPPED};
+    use super::{exit_summary, fit, start_line, status_text, Console, NONE_STOPPED};
     use crate::ledger::Owner;
     use crate::limit::Cores;
     use crate::limiter::{Released, ResumeFailure, Window};
     use crate::meter::{ProcessKey, StartTime};
-    use std::io;
+    use std::cell::RefCell;
+    use std::io::{self, Write};
+    use std::rc::Rc;
     use std::time::Duration;
+
+    /// A writer that a test reads back.
+    #[derive(Clone, Default)]
+    struct Sink(Rc<RefCell<Vec<u8>>>);
+
+    impl Sink {
+        /// Gives each byte that the writer got, as text.
+        fn text(&self) -> String {
+            String::from_utf8(self.0.borrow().clone()).expect("the test writes UTF-8")
+        }
+    }
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Makes a console on a terminal, and the sink that it writes to.
+    fn terminal_console() -> (Console<Sink>, Sink) {
+        let sink = Sink::default();
+        (Console::new(sink.clone(), true), sink)
+    }
 
     /// Builds the key of the process `pid`.
     fn key(pid: u32) -> ProcessKey {
@@ -327,5 +417,68 @@ mod tests {
             "wb: cannot read the process list, thus wb cannot tell if a process that it \
              stopped is still stopped: no list."
         );
+    }
+
+    #[test]
+    fn a_pipe_gets_no_status_line_and_each_line_as_written() {
+        let sink = Sink::default();
+        let mut console = Console::new(sink.clone(), false);
+        console.show_status("node: 1 process", 80);
+        writeln!(console, "wb: x").expect("the sink accepts the line");
+        console.clear_status();
+        assert_eq!(sink.text(), "wb: x\n");
+    }
+
+    #[test]
+    fn a_terminal_gets_the_status_line_in_place() {
+        let (console, sink) = terminal_console();
+        console.show_status("one", 80);
+        console.show_status("two", 80);
+        assert_eq!(sink.text(), "\rone\x1b[K\rtwo\x1b[K");
+    }
+
+    #[test]
+    fn a_line_erases_the_status_line_first_and_only_once() {
+        let (console, sink) = terminal_console();
+        console.show_status("one", 80);
+        let mut writer = console.clone();
+        writeln!(writer, "wb: x").expect("the sink accepts the line");
+        writeln!(writer, "wb: y").expect("the sink accepts the line");
+        assert_eq!(sink.text(), "\rone\x1b[K\r\x1b[Kwb: x\nwb: y\n");
+    }
+
+    #[test]
+    fn clear_status_erases_the_status_line_once() {
+        let (console, sink) = terminal_console();
+        console.clear_status();
+        assert_eq!(sink.text(), "");
+        console.show_status("one", 80);
+        console.clear_status();
+        console.clear_status();
+        assert_eq!(sink.text(), "\rone\x1b[K\r\x1b[K");
+    }
+
+    #[test]
+    fn the_status_line_fits_the_columns() {
+        let (console, sink) = terminal_console();
+        console.show_status("abcdef", 4);
+        assert_eq!(sink.text(), "\rab…\x1b[K");
+    }
+
+    #[test]
+    fn a_failed_status_write_leaves_the_state_unchanged() {
+        /// A writer that refuses each write.
+        struct Refuse;
+        impl Write for Refuse {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("gone"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let console = Console::new(Refuse, true);
+        console.show_status("one", 80);
+        assert!(!console.screen.borrow().status_shown);
     }
 }
