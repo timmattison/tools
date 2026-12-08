@@ -30,6 +30,15 @@ const ELLIPSIS: char = '…';
 /// The line that an empty list of stopped processes gives.
 const NONE_STOPPED: &str = "wb: no process that wb stopped is still stopped.";
 
+/// Moves the cursor to the first column.
+const RETURN: &str = "\r";
+
+/// Erases the line from the cursor to its end.
+const ERASE_TO_END: &str = "\x1b[K";
+
+/// Moves the cursor to the first column and erases the line.
+const ERASE_LINE: &str = "\r\x1b[K";
+
 /// The end of the start line: how to stop `wb`.
 const STOP_HINT: &str = "Press Ctrl-C to stop wb and resume each process that it stopped.";
 
@@ -183,16 +192,36 @@ impl<W: Write> Console<W> {
     /// `columns` columns. It does nothing when the writer is not a terminal.
     /// It ignores a failed write, because the terminal can be gone.
     pub fn show_status(&self, text: &str, columns: u16) {
-        let _ = (text, columns);
+        let mut screen = self.screen.borrow_mut();
+        if !screen.terminal {
+            return;
+        }
+        let line = format!("{RETURN}{}{ERASE_TO_END}", fit(text, columns));
+        if screen.writer.write_all(line.as_bytes()).is_ok() {
+            let _ = screen.writer.flush();
+            screen.status_shown = true;
+        }
     }
 
     /// Erases the status line when it is shown. It ignores a failed write.
-    pub fn clear_status(&self) {}
+    pub fn clear_status(&self) {
+        let mut screen = self.screen.borrow_mut();
+        if screen.status_shown {
+            let _ = screen.writer.write_all(ERASE_LINE.as_bytes());
+            let _ = screen.writer.flush();
+            screen.status_shown = false;
+        }
+    }
 }
 
 impl<W: Write> Write for Console<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.screen.borrow_mut().writer.write(buf)
+        let mut screen = self.screen.borrow_mut();
+        if screen.status_shown {
+            screen.writer.write_all(ERASE_LINE.as_bytes())?;
+            screen.status_shown = false;
+        }
+        screen.writer.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -444,6 +473,7 @@ mod tests {
         let mut writer = console.clone();
         writeln!(writer, "wb: x").expect("the sink accepts the line");
         writeln!(writer, "wb: y").expect("the sink accepts the line");
+        console.clear_status();
         assert_eq!(sink.text(), "\rone\x1b[K\r\x1b[Kwb: x\nwb: y\n");
     }
 
