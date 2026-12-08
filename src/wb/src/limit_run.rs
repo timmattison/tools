@@ -50,10 +50,21 @@
 //!
 //! `wb` registers its handlers before its first scan, thus no signal of the
 //! list can end `wb` with its default action while `wb` holds a process.
+//!
+//! Each line goes to standard error through a [`Console`]:
+//!
+//! - Before its first tick, the run writes the start line: the name, the
+//!   limit, and how to stop `wb`.
+//! - When standard error is a terminal, the run writes the status line again
+//!   in place each [`STATUS_PERIOD`], cut to the width of the terminal. Each
+//!   other line erases the status line first. A pipe gets no status line.
+//! - At its end, the run erases the status line, and writes the exit summary:
+//!   the count of the processes that it resumed, and then each one that the
+//!   process list still shows as stopped, or a line that says that none is.
 
 use std::collections::BTreeSet;
 use std::ffi::c_int;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +73,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+use termbar::TerminalWidth;
 
+use crate::console::{exit_summary, start_line, status_text, Console, STATUS_PERIOD};
 use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
@@ -249,15 +262,25 @@ fn limit_until_end(
     };
     let mut guardian = Watch::new(guardian, Instant::now());
     let name_text = name.to_string();
+    let owner = Owner::from_effective_uid(policy.effective_uid);
+    let console = Console::new(io::stderr(), io::stderr().is_terminal());
+    let mut out = console.clone();
     let mut limiter = Limiter::new(
         kernel,
         Scanner::new(name, me, wb_started, policy),
         limit,
-        Announcing::new(ledger, name_text.clone(), io::stderr()),
+        Announcing::new(ledger, name_text.clone(), console.clone()),
     );
+    // The eraser binding comes after the limiter, thus it drops first. On each
+    // path out of the run, the status line goes away before the drop of the
+    // limiter writes a line, and before `run` prints an error.
+    let _eraser = console.eraser();
+    // A failed write is ignored: the terminal can be gone.
+    let _ = writeln!(out, "{}", start_line(&name_text, limit));
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;
+    let mut last_status = started;
     let mut guardian_failure: Option<GuardianFailure> = None;
     loop {
         if flags.stop.load(Ordering::SeqCst) {
@@ -267,7 +290,9 @@ fn limit_until_end(
             break;
         }
         if flags.suspend.swap(false, Ordering::SeqCst) {
-            report(&limiter.release().failures);
+            // The shell writes its own line when wb stops.
+            console.clear_status();
+            report(&mut out, &limiter.release().failures);
             macos::stop_self()?;
             limiter.restart();
             last_tick = Instant::now();
@@ -282,7 +307,7 @@ fn limit_until_end(
         match guardian.check(Instant::now(), || Guardian::start(&run_file)) {
             Ok(Some(restart)) => {
                 // The terminal can be gone, and `eprintln!` panics on a failed write.
-                let _ = writeln!(io::stderr().lock(), "wb: {restart}");
+                let _ = writeln!(out, "wb: {restart}");
             }
             Ok(None) => {}
             Err(failure) => {
@@ -293,6 +318,14 @@ fn limit_until_end(
         let now = Instant::now();
         limiter.tick(now.saturating_duration_since(last_tick))?;
         last_tick = now;
+        if now.saturating_duration_since(last_status) >= STATUS_PERIOD {
+            let window = limiter.take_window();
+            console.show_status(
+                &status_text(&name_text, limit, &window),
+                TerminalWidth::get_or_default(),
+            );
+            last_status = now;
+        }
         next_tick = next_tick.checked_add(SCAN_PERIOD).unwrap_or(now);
         let now = Instant::now();
         match next_tick.checked_duration_since(now) {
@@ -301,24 +334,31 @@ fn limit_until_end(
             None => next_tick = now,
         }
     }
-    let failures = limiter
-        .finish()
-        .map_err(|error| {
-            io::Error::other(format!(
-                "wb resumed each process, but cannot delete its run file {}: {error}",
-                run_file.display()
-            ))
-        })?
-        .failures;
+    let released = limiter.release();
+    let still_stopped = limiter.still_stopped(&released);
+    // The release above lets each process go, thus the release of the finish
+    // finds none. The finish then only ends the journal, and only when each
+    // resume succeeded.
+    let finished = limiter.finish();
     // Only now does the pipe close. A guardian that still runs then releases
     // a run file that stays. After a failed restart, no guardian runs.
     drop(guardian);
-    report(&failures);
+    console.clear_status();
+    report(&mut out, &released.failures);
+    for line in exit_summary(&name_text, owner, &released, &still_stopped) {
+        let _ = writeln!(out, "{line}");
+    }
+    finished.map_err(|error| {
+        io::Error::other(format!(
+            "wb resumed each process, but cannot delete its run file {}: {error}",
+            run_file.display()
+        ))
+    })?;
     end_of_run(
         &name_text,
         guardian_failure.as_ref(),
-        failures.len(),
-        Owner::from_effective_uid(policy.effective_uid),
+        released.failures.len(),
+        owner,
     )
     .map_err(|text| RunError::Failed(io::Error::other(text)))
 }
@@ -419,10 +459,11 @@ fn run_started_micros() -> u64 {
         .unwrap_or(0)
 }
 
-/// Prints one line for each process that `wb` could not resume.
-fn report(failures: &[ResumeFailure]) {
+/// Writes one line to `out` for each process that `wb` could not resume. A
+/// failed write is ignored: the terminal can be gone.
+fn report(out: &mut impl Write, failures: &[ResumeFailure]) {
     for failure in failures {
-        eprintln!("wb: {failure}");
+        let _ = writeln!(out, "wb: {failure}");
     }
 }
 
