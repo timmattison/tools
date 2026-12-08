@@ -120,6 +120,23 @@ impl fmt::Display for ResumeFailure {
     }
 }
 
+/// What the limit did in one window, for the status line that `wb` shows
+/// each second on a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Window {
+    /// The wall time of the window: the sum of the `elapsed` of each tick.
+    pub wall: Duration,
+    /// The CPU time that the members used in the window.
+    pub used: Duration,
+    /// The wall time of the window during which `wb` held at least one
+    /// process stopped.
+    pub stopped: Duration,
+    /// The count of the members at the last tick of the window.
+    pub members: usize,
+    /// The count of the processes that the last tick of the window skipped.
+    pub skipped: usize,
+}
+
 /// The record of what the limit does, so that a user can find each process
 /// that `wb` stopped.
 pub trait Journal {
@@ -201,6 +218,9 @@ pub struct Limiter<K: Control, J: Journal> {
     /// Whether a resume failed. The journal then stays, also when a later
     /// call of [`release`](Self::release) finds nothing to resume.
     keep_journal: bool,
+    /// What the limit did since the last call of
+    /// [`take_window`](Self::take_window).
+    window: Window,
 }
 
 impl<K: Control, J: Journal> Limiter<K, J> {
@@ -216,6 +236,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
             forget_use: false,
             journal,
             keep_journal: false,
+            window: Window::default(),
         }
     }
 
@@ -280,6 +301,12 @@ impl<K: Control, J: Journal> Limiter<K, J> {
                 || still_exists(kernel, pid, started)
         })?;
         Ok(verdict)
+    }
+
+    /// Gives what the limit did since the last call, and starts a new window.
+    /// The status line of `wb` calls it each second.
+    pub fn take_window(&mut self) -> Window {
+        std::mem::take(&mut self.window)
     }
 
     /// Sends `SIGCONT` to each process that `wb` stopped, and gives each
@@ -410,7 +437,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{Control, Journal, Limiter, ResumeFailure, Signal, SignalError};
+    use super::{Control, Journal, Limiter, ResumeFailure, Signal, SignalError, Window};
     use crate::budget::Verdict;
     use crate::limit::Cores;
     use crate::meter::{ProcessKey, StartTime};
@@ -482,6 +509,8 @@ mod tests {
         log: Vec<(u32, Signal)>,
         /// The pids whose signals the kernel refuses.
         refused: BTreeSet<u32>,
+        /// Whether the process list fails.
+        refuse_list: bool,
     }
 
     /// A fake kernel. Each clone shares one state, thus a test reads the
@@ -491,6 +520,9 @@ mod tests {
 
     impl Kernel for Fake {
         fn snapshot(&mut self) -> io::Result<Snapshot> {
+            if self.0.borrow().refuse_list {
+                return Err(io::Error::other("no list"));
+            }
             Ok(self
                 .0
                 .borrow()
@@ -670,6 +702,11 @@ mod tests {
             }
         }
 
+        /// Makes the process list fail, or work again.
+        fn set_refuse_list(&self, refuse: bool) {
+            self.0.borrow_mut().refuse_list = refuse;
+        }
+
         /// Gives each signal that arrived, and forgets them.
         fn take_log(&self) -> Vec<(u32, Signal)> {
             std::mem::take(&mut self.0.borrow_mut().log)
@@ -814,6 +851,76 @@ mod tests {
         tick_until(fake, &mut limiter, Verdict::Stop, 50);
         fake.0.borrow_mut().events.clear();
         limiter
+    }
+
+    #[test]
+    fn the_window_counts_the_wall_time_the_cpu_time_and_the_members_of_each_tick() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_idle(401);
+        let mut limiter = limiter(&fake, 4.0);
+        for _ in 0..5 {
+            tick(&fake, &mut limiter);
+        }
+
+        let window = limiter.take_window();
+
+        assert_eq!(window.wall, TICK * 5);
+        assert_eq!(window.used, TICK * 5);
+        assert_eq!(window.stopped, Duration::ZERO);
+        assert_eq!(window.members, 2);
+        assert_eq!(window.skipped, 0);
+        assert_eq!(limiter.take_window(), Window::default());
+    }
+
+    #[test]
+    fn the_window_counts_the_time_after_a_stop_as_stopped() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+        let _ = limiter.take_window();
+        for _ in 0..3 {
+            tick(&fake, &mut limiter);
+        }
+        assert!(fake.is_stopped(400));
+
+        let window = limiter.take_window();
+
+        assert_eq!(window.wall, TICK * 3);
+        assert_eq!(window.stopped, TICK * 3);
+        assert_eq!(window.used, Duration::ZERO);
+        assert_eq!(window.members, 1);
+    }
+
+    #[test]
+    fn the_window_counts_each_skipped_process_of_the_last_tick() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        fake.add_idle(401);
+        fake.set_stopped(401, true);
+        let mut limiter = limiter(&fake, 1.0);
+
+        tick(&fake, &mut limiter);
+
+        let window = limiter.take_window();
+        assert_eq!(window.members, 1);
+        assert_eq!(window.skipped, 1);
+    }
+
+    #[test]
+    fn a_tick_whose_process_list_fails_adds_nothing_to_the_window() {
+        let fake = Fake::terminal();
+        fake.add_busy(400);
+        let mut limiter = limiter(&fake, 4.0);
+        tick(&fake, &mut limiter);
+        fake.set_refuse_list(true);
+
+        assert!(limiter.tick(TICK).is_err());
+
+        let window = limiter.take_window();
+        assert_eq!(window.wall, TICK);
+        assert_eq!(window.used, TICK);
+        assert_eq!(window.stopped, Duration::ZERO);
+        assert_eq!(window.members, 1);
     }
 
     #[test]
