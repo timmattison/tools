@@ -1520,8 +1520,11 @@ name = "cdknuke"
 version = "0.1.0"
 dependencies = [
  "buildinfo",
+ "childenv",
  "clap",
  "repowalker",
+ "tempfile",
+ "testcolor",
 ]
 
 [[package]]
@@ -6848,9 +6851,11 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "gitscratch",
  "libc",
  "serde",
  "serde_json",
+ "shellquote",
  "unicode-width",
 ]
 
@@ -7704,6 +7709,8 @@ dependencies = [
  "clap",
  "gitscratch",
  "repowalker",
+ "tempfile",
+ "testcolor",
 ]
 
 [[package]]
@@ -9965,8 +9972,10 @@ name = "repowalker"
 version = "0.1.0"
 dependencies = [
  "childenv",
+ "clap",
  "gitscratch",
  "ignore",
+ "repowalker",
  "tempfile",
  "walkdir",
 ]
@@ -10121,6 +10130,8 @@ dependencies = [
  "childenv",
  "clap",
  "repowalker",
+ "tempfile",
+ "testcolor",
  "walkdir",
 ]
 

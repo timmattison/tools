@@ -12,6 +12,11 @@ use crate::ids::{Pid, StartTime, Uid};
 /// (field 22) in `/proc/<pid>/stat`.
 const START_TICKS_SKIP: usize = 18;
 
+/// The size of the buffer for the path of an executable, in bytes. It is
+/// `PROC_PIDPATHINFO_MAXSIZE` of `<libproc.h>`.
+#[cfg(target_os = "macos")]
+const PATH_BUFFER_BYTES: usize = 4096;
+
 /// The fields of `/proc/<pid>/stat` that lg reads.
 ///
 /// The parser is pure and compiles on each unix platform, so its tests run
@@ -22,6 +27,33 @@ pub struct ProcStat {
     pub state: char,
     /// The start time of the process, in clock ticks since boot.
     pub start_ticks: u64,
+}
+
+/// Tells if a read of a file under `/proc/<pid>` failed because the process
+/// does not run. The file is missing when the process ended before the open.
+/// The kernel gives `ESRCH` when the process ended between the open and the
+/// read, and the standard library maps `ESRCH` to no named kind.
+///
+/// The function is pure and compiles for the tests on each platform, so its
+/// tests run on macOS too.
+#[cfg(any(target_os = "linux", test))]
+fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// The count of bytes of a command name that Linux keeps: `TASK_COMM_LEN`
+/// less the closing NUL.
+#[cfg(any(target_os = "linux", test))]
+const COMM_BYTES: usize = 15;
+
+/// Gives the part of a file name that Linux keeps as the command name of a
+/// process: the first 15 bytes, or the whole name when it is shorter.
+///
+/// The function is pure and compiles for the tests on each platform, so its
+/// tests run on macOS too.
+#[cfg(any(target_os = "linux", test))]
+fn comm_of(file_name: &[u8]) -> &[u8] {
+    file_name.get(..COMM_BYTES).unwrap_or(file_name)
 }
 
 /// Reads the state and the start time from the text of `/proc/<pid>/stat`.
@@ -61,6 +93,21 @@ pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
 /// than a missing process.
 pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
     platform::uid_of(pid)
+}
+
+/// Gives the command name of a process, or `None` when the process does not
+/// run.
+///
+/// On macOS, the name is the file name of the executable, from
+/// `proc_pidpath`. On Linux, it is `/proc/<pid>/comm`, which the kernel cuts
+/// to 15 bytes. Both reads work for a process of a different user.
+///
+/// # Errors
+///
+/// Returns the error of the kernel when the read fails for a cause other
+/// than a missing process.
+pub fn command_name(pid: Pid) -> io::Result<Option<String>> {
+    platform::command_name(pid)
 }
 
 #[cfg(target_os = "macos")]
@@ -184,6 +231,36 @@ mod platform {
         Ok(Some(Uid::new(info.pbsi_uid)))
     }
 
+    /// Reads the path of the executable of a process with `proc_pidpath`,
+    /// and gives its file name. This flavor of `proc_pidinfo` needs no
+    /// privilege for a process of another user.
+    pub fn command_name(pid: Pid) -> io::Result<Option<String>> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        let mut buffer = vec![0_u8; super::PATH_BUFFER_BYTES];
+        let size = u32::try_from(buffer.len())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: `buffer` has `size` bytes. The kernel writes at most `size`
+        // bytes into it and gives the count of bytes it wrote.
+        let written = unsafe { libc::proc_pidpath(pid.get(), buffer.as_mut_ptr().cast(), size) };
+        let Ok(length @ 1..) = usize::try_from(written) else {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        };
+        buffer.truncate(length);
+        let name = Path::new(OsStr::from_bytes(&buffer))
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(Some(name))
+    }
+
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let record = kinfo_proc(pid)?;
         if record.is_empty() {
@@ -215,12 +292,23 @@ mod platform {
 
     use crate::ids::{Pid, StartTime, Uid};
 
-    use super::parse_proc_stat;
+    use super::{is_gone, parse_proc_stat};
 
     pub fn uid_of(pid: Pid) -> io::Result<Option<Uid>> {
         match fs::metadata(format!("/proc/{pid}")) {
             Ok(metadata) => Ok(Some(Uid::new(metadata.uid()))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if is_gone(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn command_name(pid: Pid) -> io::Result<Option<String>> {
+        match fs::read(format!("/proc/{pid}/comm")) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                Ok(Some(text.strip_suffix('\n').unwrap_or(&text).to_owned()))
+            }
+            Err(error) if is_gone(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -228,7 +316,7 @@ mod platform {
     pub fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
         let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if is_gone(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
         let stat = parse_proc_stat(&text).ok_or_else(|| {
@@ -254,6 +342,30 @@ mod platform {
     pub fn uid_of(_pid: Pid) -> io::Result<Option<Uid>> {
         Err(io::ErrorKind::Unsupported.into())
     }
+
+    pub fn command_name(_pid: Pid) -> io::Result<Option<String>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Gives the command name that the kernel gives to a daemon that this
+/// process starts, or `None` when lg cannot read it.
+///
+/// The client starts the daemon from `std::env::current_exe`, thus the
+/// daemon has the file name of that binary. A copy of lg with another file
+/// name makes a daemon with that name. On Linux, the name is cut to 15 bytes,
+/// as the kernel cuts it. The path is the resolved path, because the client
+/// starts the daemon from the resolved path.
+#[must_use]
+pub fn daemon_command_name() -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let bytes = path.file_name()?.as_bytes();
+    #[cfg(target_os = "linux")]
+    let bytes = comm_of(bytes);
+    let name = String::from_utf8_lossy(bytes).into_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 /// Gives the parent of this process, or `None` when the parent is not a
@@ -418,5 +530,70 @@ mod tests {
         let pid = child.pid();
         drop(child);
         assert_eq!(uid_of(pid).unwrap(), None);
+    }
+
+    #[test]
+    fn the_command_name_of_a_child_is_the_name_of_its_program() {
+        let child = Sleeper::start();
+        assert_eq!(command_name(child.pid()).unwrap().as_deref(), Some("sleep"));
+    }
+
+    /// Linux cuts the name to 15 bytes, thus the name is the start of the
+    /// file name, and on macOS it is the whole file name.
+    #[test]
+    fn the_command_name_of_this_process_starts_the_file_name_of_its_executable() {
+        let exe = std::env::current_exe().unwrap();
+        let file_name = exe.file_name().unwrap().to_string_lossy().into_owned();
+        let name = command_name(this_process())
+            .unwrap()
+            .expect("this process runs");
+        assert!(!name.is_empty());
+        assert!(
+            file_name.starts_with(&name),
+            "{name:?} does not start {file_name:?}"
+        );
+    }
+
+    #[test]
+    fn linux_keeps_15_bytes_of_a_file_name() {
+        assert_eq!(comm_of(b"lg-0123456789abcdef"), b"lg-0123456789ab");
+        assert_eq!(comm_of(b"lg-dev"), b"lg-dev");
+        assert_eq!(comm_of(b"lg-0123456789ab"), b"lg-0123456789ab");
+    }
+
+    #[test]
+    fn the_daemon_command_name_is_the_command_name_of_this_process() {
+        assert_eq!(
+            daemon_command_name(),
+            Some(command_name(this_process()).unwrap().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_process_of_another_user_has_a_command_name() {
+        let init = Pid::new(1).unwrap();
+        let name = command_name(init).unwrap();
+        assert!(
+            name.as_deref().is_some_and(|name| !name.is_empty()),
+            "{name:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_that_ended_has_no_command_name() {
+        let child = Sleeper::start();
+        let pid = child.pid();
+        drop(child);
+        assert_eq!(command_name(pid).unwrap(), None);
+    }
+
+    /// Linux gives `ESRCH` for a read of `/proc/<pid>/comm` or
+    /// `/proc/<pid>/stat` when the process ends between the open and the
+    /// read. That process does not run, as a missing file says.
+    #[test]
+    fn a_missing_file_and_esrch_both_mean_that_the_process_is_gone() {
+        assert!(is_gone(&io::Error::from(io::ErrorKind::NotFound)));
+        assert!(is_gone(&io::Error::from_raw_os_error(libc::ESRCH)));
+        assert!(!is_gone(&io::Error::from_raw_os_error(libc::EACCES)));
     }
 }

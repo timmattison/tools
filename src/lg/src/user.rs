@@ -44,9 +44,16 @@ pub fn user_name(uid: Uid) -> Option<String> {
     }
 }
 
+/// Gives the login name of the user with this id, or the id as a number when
+/// [`user_name`] gives no name.
+#[must_use]
+pub fn name_or_number(uid: Uid) -> String {
+    user_name(uid).unwrap_or_else(|| uid.to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::user_name;
+    use super::{name_or_number, user_name};
     use crate::ids::Uid;
     use crate::process;
 
@@ -69,5 +76,11 @@ mod tests {
     #[test]
     fn a_uid_that_no_user_has_gives_none() {
         assert_eq!(user_name(Uid::new(4_000_000_000)), None);
+    }
+
+    #[test]
+    fn a_uid_that_no_user_has_prints_as_its_number_and_root_as_its_name() {
+        assert_eq!(name_or_number(Uid::new(4_000_000_000)), "4000000000");
+        assert_eq!(name_or_number(Uid::new(0)), "root");
     }
 }

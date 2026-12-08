@@ -1,104 +1,114 @@
 use buildinfo::version_string;
 use clap::Parser;
-use repowalker::{find_git_repo, RepoWalker};
-use std::env;
-use std::fs;
+use repowalker::cleanup::{CleanupArgs, Removals, StartDir, DRY_RUN_END, DRY_RUN_START};
+use repowalker::RepoWalker;
+use std::ffi::OsStr;
+use std::io;
+use std::path::Path;
 use std::process::exit;
+
+/// The directories that a run removes, with all that they hold.
+const TARGET_DIRS: [&str; 4] = ["node_modules", ".next", ".open-next", ".turbo"];
+
+/// The files that a run removes.
+const TARGET_FILES: [&str; 2] = ["pnpm-lock.yaml", "package-lock.json"];
 
 #[derive(Parser)]
 #[command(name = "nodenuke")]
 #[command(version = version_string!())]
 #[command(about = "Remove node_modules directories and lock files")]
 struct Cli {
-    #[arg(long, help = "Don't go to the git repository root before running")]
-    no_root: bool,
+    /// The options that nodenuke shares with rr and cdknuke.
+    #[command(flatten)]
+    cleanup: CleanupArgs,
+
     #[arg(long, help = "Include hidden directories in the search")]
     hidden: bool,
-    #[arg(long, help = "Include git worktrees in the search")]
-    worktrees: bool,
 }
 
 fn main() {
     let cli = Cli::parse();
+    let cleanup = &cli.cleanup;
 
-    let target_dirs = vec!["node_modules", ".next", ".open-next", ".turbo"];
-    let target_files = vec!["pnpm-lock.yaml", "package-lock.json"];
-
-    let start_dir = if cli.no_root {
-        env::current_dir().unwrap_or_else(|e| {
-            eprintln!("Error getting current directory: {}", e);
-            exit(1);
-        })
-    } else {
-        match find_git_repo() {
-            Some(repo_root) => {
-                println!(
-                    "Found git repository, changing to root: {}",
-                    repo_root.display()
-                );
-                repo_root
-            }
-            None => env::current_dir().unwrap_or_else(|e| {
-                eprintln!("Error getting current directory: {}", e);
-                exit(1);
-            }),
-        }
-    };
+    let start_dir = cleanup.start_dir().unwrap_or_else(|e| {
+        eprintln!("Error getting current directory: {}", e);
+        exit(1);
+    });
+    if let StartDir::RepositoryRoot(repo_root) = &start_dir {
+        println!(
+            "Found git repository, changing to root: {}",
+            repo_root.display()
+        );
+    }
+    let start_dir = start_dir.into_path();
 
     println!("Starting to scan from: {}", start_dir.display());
-    println!("Will delete directories: {:?}", target_dirs);
-    println!("Will delete files: {:?}", target_files);
+    println!("Will delete directories: {:?}", TARGET_DIRS);
+    println!("Will delete files: {:?}", TARGET_FILES);
+    if cleanup.dry_run {
+        println!("{DRY_RUN_START}");
+    }
 
-    // First pass: Find and remove target directories without respecting gitignore
-    // This ensures we always find and delete node_modules/.next even if they're gitignored
-    // We need to include hidden directories to find .next and .open-next
-    let dir_walker = RepoWalker::new(start_dir.clone())
-        .respect_gitignore(false) // Don't respect gitignore for target directories
-        .skip_node_modules(false) // We want to find and delete them
-        .skip_worktrees(!cli.worktrees)
-        .include_hidden(true); // Always include hidden dirs to find .next and .open-next
+    let removals = collect_removals(&start_dir, cleanup.worktrees, cli.hidden);
+    if let Err(e) = removals.apply(cleanup.dry_run, &mut io::stdout(), &mut io::stderr()) {
+        eprintln!("Error writing the output: {e}");
+        exit(1);
+    }
+
+    if cleanup.dry_run {
+        println!("{DRY_RUN_END}");
+    } else {
+        println!("Cleanup complete!");
+    }
+}
+
+/// Walks `start_dir`, and lists each target directory and each target file.
+///
+/// The walk removes nothing. A dry run and a real run read the list that it
+/// makes, thus a dry run names exactly the paths that a real run removes.
+fn collect_removals(start_dir: &Path, worktrees: bool, hidden: bool) -> Removals {
+    let mut removals = Removals::new();
+
+    // First pass: the target directories. The walk does not respect
+    // gitignore, because a gitignored node_modules or .next is the usual case.
+    // It always goes into hidden directories, to find .next, .open-next and
+    // .turbo, thus --hidden changes only the second pass. The walk goes into
+    // each node_modules that it finds, and the list keeps out each path inside
+    // a listed directory.
+    let dir_walker = RepoWalker::new(start_dir.to_path_buf())
+        .respect_gitignore(false)
+        .skip_node_modules(false)
+        .skip_worktrees(!worktrees)
+        .include_hidden(true);
 
     for entry in dir_walker.walk_with_ignore() {
-        let entry_name = entry.file_name().to_string_lossy();
-
-        // Skip hidden directories that are not our targets when --hidden is not set
-        if !cli.hidden && entry_name.starts_with('.') && !target_dirs.contains(&entry_name.as_ref())
-        {
-            continue;
-        }
-
-        // Check for target directories
         if entry.file_type().is_some_and(|ft| ft.is_dir())
-            && target_dirs.contains(&entry_name.as_ref())
+            && is_one_of(entry.file_name(), &TARGET_DIRS)
         {
-            println!("Removing directory: {}", entry.path().display());
-            if let Err(e) = fs::remove_dir_all(entry.path()) {
-                eprintln!("Error removing {}: {}", entry.path().display(), e);
-            }
+            removals.add_directory(entry.path());
         }
     }
 
-    // Second pass: Find and remove target files
-    // Only search in hidden directories if --hidden flag is set
-    let file_walker = RepoWalker::new(start_dir)
-        .respect_gitignore(false) // Don't respect gitignore to find lock files everywhere
-        .skip_node_modules(true) // Skip node_modules since we just deleted them
-        .skip_worktrees(!cli.worktrees)
-        .include_hidden(cli.hidden); // Only traverse hidden dirs if --hidden flag is set
+    // Second pass: the target files. The walk goes into hidden directories
+    // only with --hidden.
+    let file_walker = RepoWalker::new(start_dir.to_path_buf())
+        .respect_gitignore(false)
+        .skip_node_modules(true)
+        .skip_worktrees(!worktrees)
+        .include_hidden(hidden);
 
     for entry in file_walker.walk_with_ignore() {
-        let entry_name = entry.file_name().to_string_lossy();
-
-        // Check for target files
         if entry.file_type().is_some_and(|ft| ft.is_file())
-            && target_files.contains(&entry_name.as_ref())
+            && is_one_of(entry.file_name(), &TARGET_FILES)
         {
-            println!("Removing file: {}", entry.path().display());
-            if let Err(e) = fs::remove_file(entry.path()) {
-                eprintln!("Error removing {}: {}", entry.path().display(), e);
-            }
+            removals.add_file(entry.path());
         }
     }
 
-    println!("Cleanup complete!");
+    removals
+}
+
+/// Tells if `file_name` is one of `names`.
+fn is_one_of(file_name: &OsStr, names: &[&str]) -> bool {
+    file_name.to_str().is_some_and(|name| names.contains(&name))
 }

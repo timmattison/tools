@@ -238,6 +238,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 
 ### Crates Currently Using testcolor
 
+- `cdknuke` - the help test of the options that it shares with `rr` and
+  `nodenuke`, and the end-to-end tests of a dry run and a real run
 - `cdva` - the help tests: the long help of `--strict`, and the long name of
   the tool
 - `crap` - the tests of the `--expand` notes
@@ -249,10 +251,14 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `grime` - `--diff` paint tests, through a pipe and on a terminal
 - `grind` - `--diff` paint tests, through a pipe and on a terminal
 - `gsw` - render, watch, push, and update run tests
+- `nodenuke` - the help test of the options that it shares with `rr` and
+  `cdknuke`, and the end-to-end tests of a dry run and a real run
 - `nwt` - the usage error that clap gives for the removed `--tmux` flag
 - `prcp` - the `--shell-setup` refusal and help tests, and the end-to-end tests of
   `-R`, the landing preview, and the final check
 - `prgz` - render tests of the closing report
+- `rr` - the help test of the options that it shares with `nodenuke` and
+  `cdknuke`, and the dry-run test
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
 - `wb` - the help and usage-error tests of the binary
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
@@ -307,6 +313,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   Mac. A leading `~/` stays outside the quotes, so the remote shell expands it
 - `gsw` - the command it asks an interactive shell to run
 - `ha` - the paths of the scripts that the browser tests put into `BROWSER`
+- `lg` - the lock path in the `rm` command of the text that `lg` gives when it
+  refuses its lock file
 - `nwt` - the worktree path and the branch in the cleanup commands it prints
   when it cannot remove a broken sparse worktree
 - `popstop` - the state directory in the stop command that a refusal prints

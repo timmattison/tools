@@ -11,8 +11,14 @@ path = "src/main.rs"
 buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true
-repowalker.workspace = true
+# `cli` gives the options that rr shares with nodenuke and cdknuke.
+repowalker = { workspace = true, features = ["cli"] }
 walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# The help test forces the paint of clap on, and compares the visible glyphs.
+testcolor.workspace = true
 
 [lints]
 workspace = true

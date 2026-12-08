@@ -10,13 +10,18 @@ path = "src/main.rs"
 [dependencies]
 buildinfo.workspace = true
 clap.workspace = true
-repowalker.workspace = true
+# `cli` gives the options that nodenuke shares with rr and cdknuke, and the
+# list of the paths that a run removes.
+repowalker = { workspace = true, features = ["cli"] }
 
 [dev-dependencies]
 childenv.workspace = true
 # The `testing` feature carries the shared git fixture builders, and
 # `tests/detached-git-dir.rs` builds its repositories with `DetachedGitDirRepo`.
 gitscratch = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+# The help test forces the paint of clap on, and compares the visible glyphs.
+testcolor.workspace = true
 
 [lints]
 workspace = true
