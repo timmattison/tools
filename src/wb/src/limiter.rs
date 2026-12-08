@@ -388,6 +388,12 @@ impl<K: Control, J: Journal> Limiter<K, J> {
         released
     }
 
+    /// The release at Ctrl-Z. This stub keeps the old behavior: it lets go
+    /// of each process, also of each process that refused its `SIGCONT`.
+    pub fn pause(&mut self) -> Released {
+        self.release()
+    }
+
     /// Reads the state of each process of `released`, each resumed process
     /// and each failure, after the release. Gives the pid of each one that
     /// still exists and is stopped, in the order of the pid. A process that
@@ -1101,6 +1107,35 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![401]
         );
+    }
+
+    /// At Ctrl-Z, wb resumes the group and stops itself, and `fg` continues
+    /// the limit. A process that refused its `SIGCONT` stays stopped, and the
+    /// scan skips a stopped process that wb does not hold. Thus wb must still
+    /// hold that process, so that the release at the end of the run names it.
+    #[test]
+    fn a_process_that_refuses_its_sigcont_at_ctrl_z_is_a_failure_of_the_final_release() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+
+        let paused = limiter.pause();
+        // fg: wb continues, and the limit continues with a full budget.
+        limiter.restart();
+        tick(&fake, &mut limiter);
+        let released = limiter.release();
+
+        assert_eq!(paused.resumed, vec![key_of(400)]);
+        assert_eq!(
+            released
+                .failures
+                .iter()
+                .map(|failure| failure.key.pid)
+                .collect::<Vec<_>>(),
+            vec![401]
+        );
+        assert_eq!(limiter.still_stopped(&released).expect("a list"), vec![401]);
+        assert_eq!(limiter.held().count(), 0);
     }
 
     #[test]
