@@ -20,6 +20,10 @@ use crate::release::SUDO;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
+use std::time::Duration;
+
+/// The time between two status lines on a terminal.
+pub const STATUS_PERIOD: Duration = Duration::from_secs(1);
 
 /// The percent of the wall time that a process is stopped for all of the time.
 const PERCENT_OF_ALL: f64 = 100.0;
