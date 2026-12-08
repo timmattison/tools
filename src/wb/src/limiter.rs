@@ -44,7 +44,9 @@
 //! - A drop ends the journal after it resumed each process.
 //!
 //! Each tick that scans adds to a [`Window`]. [`Limiter::take_window`] gives
-//! it to the status line.
+//! it to the status line. A tick that forgets the use of the group adds only
+//! the counts of the members and of the skips: the CPU time of a stop of `wb`
+//! is not the use of the group in the window.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -152,9 +154,10 @@ enum Resume {
 /// each second on a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Window {
-    /// The wall time of the window: the sum of the `elapsed` of each tick.
+    /// The wall time of the window: the sum of the `elapsed` of each tick
+    /// that did not forget the use of the group.
     pub wall: Duration,
-    /// The CPU time that the members used in the window.
+    /// The CPU time that the members used in the window, from the same ticks.
     pub used: Duration,
     /// The wall time of the window during which `wb` held at least one
     /// process stopped.
@@ -275,8 +278,10 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// [`STOP_GAP`], the tick forgets the CPU time of the group since the last
     /// tick, and starts from a full budget.
     ///
-    /// A tick whose scan succeeds adds to the [`Window`]. The interval of
-    /// `elapsed` counts as stopped when `wb` held a process at its start.
+    /// A tick whose scan succeeds sets the counts of the [`Window`]. It adds
+    /// `elapsed` and the CPU time of the scan to the window only when it does
+    /// not forget that use. The interval of `elapsed` counts as stopped when
+    /// `wb` held a process at its start.
     ///
     /// A resume that the kernel refuses keeps the process in the set, and the
     /// next tick tries it again.
@@ -296,10 +301,13 @@ impl<K: Control, J: Journal> Limiter<K, J> {
         let scan = self
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
-        self.window.wall = self.window.wall.saturating_add(elapsed);
-        self.window.used = self.window.used.saturating_add(scan.used);
-        if held_at_start {
-            self.window.stopped = self.window.stopped.saturating_add(elapsed);
+        let forget = self.forget_use || elapsed > STOP_GAP;
+        if !forget {
+            self.window.wall = self.window.wall.saturating_add(elapsed);
+            self.window.used = self.window.used.saturating_add(scan.used);
+            if held_at_start {
+                self.window.stopped = self.window.stopped.saturating_add(elapsed);
+            }
         }
         self.window.members = scan.members.len();
         self.window.skipped = scan.skipped.len();
@@ -308,8 +316,8 @@ impl<K: Control, J: Journal> Limiter<K, J> {
             self.journal
                 .record_skip(skipped.pid, skipped.started, &skipped.reason)?;
         }
-        let restarted = std::mem::take(&mut self.forget_use);
-        let verdict = if restarted || elapsed > STOP_GAP {
+        self.forget_use = false;
+        let verdict = if forget {
             self.budget.refill();
             Verdict::Run
         } else {
