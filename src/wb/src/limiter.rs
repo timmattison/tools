@@ -42,6 +42,9 @@
 //!   resume fails, the journal stays. [`Limiter::release`] never ends the
 //!   journal, because the run continues after Ctrl-Z.
 //! - A drop ends the journal after it resumed each process.
+//!
+//! Each tick that scans adds to a [`Window`]. [`Limiter::take_window`] gives
+//! it to the status line.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -247,6 +250,9 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// [`STOP_GAP`], the tick forgets the CPU time of the group since the last
     /// tick, and starts from a full budget.
     ///
+    /// A tick whose scan succeeds adds to the [`Window`]. The interval of
+    /// `elapsed` counts as stopped when `wb` held a process at its start.
+    ///
     /// A resume that the kernel refuses keeps the process in the set, and the
     /// next tick tries it again.
     ///
@@ -260,10 +266,18 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// once: the caller ends the run, and the drop resumes each process that
     /// `wb` holds.
     pub fn tick(&mut self, elapsed: Duration) -> io::Result<Verdict> {
+        let held_at_start = !self.held.is_empty();
         let held = &self.held;
         let scan = self
             .scanner
             .scan_group(&mut self.kernel, |key| held.contains(&key))?;
+        self.window.wall = self.window.wall.saturating_add(elapsed);
+        self.window.used = self.window.used.saturating_add(scan.used);
+        if held_at_start {
+            self.window.stopped = self.window.stopped.saturating_add(elapsed);
+        }
+        self.window.members = scan.members.len();
+        self.window.skipped = scan.skipped.len();
         self.scanner.discard_window();
         for skipped in &scan.skipped {
             self.journal
