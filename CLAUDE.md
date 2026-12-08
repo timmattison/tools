@@ -165,6 +165,8 @@ Benefits of the channel-based shutdown:
 - `prhash` - Progress Hash (custom template with dynamic width)
 - `grind` - the progress bar of the replay, through `gitscratch`'s `Console` (feature `progress`)
 - `grime` - the spinner of the merge phases, through the same `Console`
+- `wb` - the width of the status line of a limit run (`TerminalWidth` and
+  `str_display_width_as_u16`)
 
 ## Colored Output in Tests
 
@@ -260,7 +262,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
-- `wb` - the help and usage-error tests of the binary
+- `wb` - the help and usage-error tests of the binary, and the end-to-end
+  tests that read the status line of a limit run on a pseudo-terminal
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
