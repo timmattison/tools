@@ -16,6 +16,7 @@
 use crate::ledger::Owner;
 use crate::limit::{Cores, PERCENT_OF_ONE_CORE};
 use crate::limiter::{Released, Window};
+use crate::release::SUDO;
 use std::io;
 
 /// The percent of the wall time that a process is stopped for all of the time.
@@ -23,6 +24,9 @@ const PERCENT_OF_ALL: f64 = 100.0;
 
 /// The character that marks a cut text.
 const ELLIPSIS: char = '…';
+
+/// The line that an empty list of stopped processes gives.
+const NONE_STOPPED: &str = "wb: no process that wb stopped is still stopped.";
 
 /// The end of the start line: how to stop `wb`.
 const STOP_HINT: &str = "Press Ctrl-C to stop wb and resume each process that it stopped.";
@@ -94,8 +98,46 @@ pub fn exit_summary(
     released: &Released,
     still_stopped: &io::Result<Vec<u32>>,
 ) -> Vec<String> {
-    let _ = (name, owner, released, still_stopped);
-    Vec::new()
+    let resumed = released.resumed.len();
+    let noun = process_noun(resumed);
+    let mut lines = vec![format!("wb: resumed {resumed} {noun} of {name}.")];
+    match still_stopped {
+        Ok(pids) if pids.is_empty() => lines.push(NONE_STOPPED.to_string()),
+        Ok(pids) => lines.extend(pids.iter().map(|pid| {
+            let command = match owner {
+                Owner::User => format!("kill -CONT {pid}"),
+                Owner::Root => format!("{SUDO} kill -CONT {pid}"),
+            };
+            format!("wb: pid {pid} ({name}) is still stopped. `{command}` resumes it.")
+        })),
+        Err(error) => lines.push(unreadable_list_line(released, error)),
+    }
+    lines
+}
+
+/// Gives the line for a process list that `wb` could not read.
+fn unreadable_list_line(released: &Released, error: &io::Error) -> String {
+    let mut pids: Vec<u32> = released
+        .resumed
+        .iter()
+        .chain(released.failures.iter().map(|failure| &failure.key))
+        .map(|key| key.pid)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let mut line = format!(
+        "wb: cannot read the process list, thus wb cannot tell if a process that it stopped is \
+         still stopped: {error}."
+    );
+    if !pids.is_empty() {
+        let list: Vec<String> = pids.iter().map(u32::to_string).collect();
+        let list = list.join(",");
+        line.push_str(&format!(
+            " `ps -o pid,stat -p {list}` shows the state of each one. A T in the STAT column \
+             means stopped."
+        ));
+    }
+    line
 }
 
 /// Gives `process` for a count of 1, and `processes` for each other count.
@@ -109,7 +151,7 @@ fn process_noun(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_summary, fit, start_line, status_text};
+    use super::{exit_summary, fit, start_line, status_text, NONE_STOPPED};
     use crate::ledger::Owner;
     use crate::limit::Cores;
     use crate::limiter::{Released, ResumeFailure, Window};
@@ -135,9 +177,6 @@ mod tests {
 
     /// The line that a release of three processes gives.
     const THREE_RESUMED: &str = "wb: resumed 3 processes of node.";
-
-    /// The line that an empty list of stopped processes gives.
-    const NONE_STOPPED: &str = "wb: no process that wb stopped is still stopped.";
 
     #[test]
     fn the_start_line_names_the_name_the_limit_and_how_to_stop_wb() {
