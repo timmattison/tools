@@ -88,7 +88,7 @@ const KEEPS_BECAUSE: &str = "because a process of this run is still stopped";
 /// The start of the command that a person pastes to release the runs.
 const RELEASE_FLAG: &str = "wb --release";
 /// The start of the command that releases a run of root.
-const SUDO: &str = "sudo";
+pub(crate) const SUDO: &str = "sudo";
 
 /// What the release did with one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

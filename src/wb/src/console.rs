@@ -13,8 +13,10 @@
 //! wb: no process that wb stopped is still stopped.
 //! ```
 
+use crate::ledger::Owner;
 use crate::limit::{Cores, PERCENT_OF_ONE_CORE};
-use crate::limiter::Window;
+use crate::limiter::{Released, Window};
+use std::io;
 
 /// The percent of the wall time that a process is stopped for all of the time.
 const PERCENT_OF_ALL: f64 = 100.0;
@@ -80,6 +82,22 @@ pub fn fit(text: &str, columns: u16) -> String {
     best
 }
 
+/// Gives the lines of the exit summary, each one a complete line.
+///
+/// `released` is what the release of the group did. `still_stopped` is the
+/// answer of the process list: each process that `wb` stopped and that is
+/// still stopped, or the error of the read.
+#[must_use]
+pub fn exit_summary(
+    name: &str,
+    owner: Owner,
+    released: &Released,
+    still_stopped: &io::Result<Vec<u32>>,
+) -> Vec<String> {
+    let _ = (name, owner, released, still_stopped);
+    Vec::new()
+}
+
 /// Gives `process` for a count of 1, and `processes` for each other count.
 fn process_noun(count: usize) -> &'static str {
     if count == 1 {
@@ -91,10 +109,35 @@ fn process_noun(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, start_line, status_text};
+    use super::{exit_summary, fit, start_line, status_text};
+    use crate::ledger::Owner;
     use crate::limit::Cores;
-    use crate::limiter::Window;
+    use crate::limiter::{Released, ResumeFailure, Window};
+    use crate::meter::{ProcessKey, StartTime};
+    use std::io;
     use std::time::Duration;
+
+    /// Builds the key of the process `pid`.
+    fn key(pid: u32) -> ProcessKey {
+        ProcessKey {
+            pid,
+            started: StartTime::from_unix_micros(1_764_780_000_000_000),
+        }
+    }
+
+    /// Builds the result of a release that resumed each process of `pids`.
+    fn resumed(pids: &[u32]) -> Released {
+        Released {
+            resumed: pids.iter().map(|pid| key(*pid)).collect(),
+            failures: Vec::new(),
+        }
+    }
+
+    /// The line that a release of three processes gives.
+    const THREE_RESUMED: &str = "wb: resumed 3 processes of node.";
+
+    /// The line that an empty list of stopped processes gives.
+    const NONE_STOPPED: &str = "wb: no process that wb stopped is still stopped.";
 
     #[test]
     fn the_start_line_names_the_name_the_limit_and_how_to_stop_wb() {
@@ -163,5 +206,87 @@ mod tests {
                 "width {width} at {columns} columns"
             );
         }
+    }
+
+    #[test]
+    fn an_empty_list_of_stopped_processes_gives_the_no_process_line() {
+        let lines = exit_summary("node", Owner::User, &resumed(&[1, 2, 3]), &Ok(vec![]));
+        assert_eq!(lines, [THREE_RESUMED, NONE_STOPPED]);
+    }
+
+    #[test]
+    fn the_resumed_line_counts_the_processes_and_reads_singular_for_one() {
+        let one = exit_summary("node", Owner::User, &resumed(&[1]), &Ok(vec![]));
+        assert_eq!(one[0], "wb: resumed 1 process of node.");
+        let none = exit_summary("node", Owner::User, &Released::default(), &Ok(vec![]));
+        assert_eq!(none, ["wb: resumed 0 processes of node.", NONE_STOPPED]);
+    }
+
+    #[test]
+    fn each_process_that_is_still_stopped_gets_a_line_with_its_command() {
+        let lines = exit_summary(
+            "node",
+            Owner::User,
+            &resumed(&[1, 2, 3]),
+            &Ok(vec![401, 402]),
+        );
+        assert_eq!(
+            lines,
+            [
+                THREE_RESUMED,
+                "wb: pid 401 (node) is still stopped. `kill -CONT 401` resumes it.",
+                "wb: pid 402 (node) is still stopped. `kill -CONT 402` resumes it.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_root_run_names_sudo_in_the_command() {
+        let lines = exit_summary("node", Owner::Root, &resumed(&[1, 2, 3]), &Ok(vec![401]));
+        assert_eq!(
+            lines[1],
+            "wb: pid 401 (node) is still stopped. `sudo kill -CONT 401` resumes it."
+        );
+    }
+
+    #[test]
+    fn an_unreadable_process_list_names_the_pids_to_check_with_ps() {
+        let released = Released {
+            resumed: vec![key(400)],
+            failures: vec![ResumeFailure {
+                key: key(401),
+                error: io::Error::other("refused"),
+            }],
+        };
+        let lines = exit_summary(
+            "node",
+            Owner::User,
+            &released,
+            &Err(io::Error::other("no list")),
+        );
+        assert_eq!(
+            lines,
+            [
+                "wb: resumed 1 process of node.",
+                "wb: cannot read the process list, thus wb cannot tell if a process that it \
+                 stopped is still stopped: no list. `ps -o pid,stat -p 400,401` shows the state \
+                 of each one. A T in the STAT column means stopped.",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_process_list_with_no_pid_gives_no_ps_sentence() {
+        let lines = exit_summary(
+            "node",
+            Owner::User,
+            &Released::default(),
+            &Err(io::Error::other("no list")),
+        );
+        assert_eq!(
+            lines[1],
+            "wb: cannot read the process list, thus wb cannot tell if a process that it \
+             stopped is still stopped: no list."
+        );
     }
 }
