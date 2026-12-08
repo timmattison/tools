@@ -56,8 +56,9 @@ const WIDE_COLUMNS: u16 = 200;
 /// above zero, because a terminal of zero rows carries no window.
 const TERMINAL_ROWS: u16 = 24;
 
-/// The count of status lines that a terminal test waits for before it stops
-/// `wb`. Two lines prove that `wb` writes the line again.
+/// The count of status lines that a terminal test waits for after `wb`
+/// stopped the busy member, before it stops `wb`. Two lines prove that `wb`
+/// writes the line again, and the last of them comes after the stop.
 const STATUS_LINES: usize = 2;
 
 /// The character that marks a cut status line.
@@ -148,6 +149,13 @@ impl Captured {
     /// taken out.
     fn glyphs(&self) -> String {
         testcolor::strip_ansi(&String::from_utf8_lossy(&self.bytes))
+    }
+
+    /// Takes each piece that the thread read up to now, without a wait.
+    fn drain(&mut self) {
+        while let Ok(chunk) = self.chunks.try_recv() {
+            self.bytes.extend(chunk);
+        }
     }
 
     /// Waits until `done` accepts the visible text.
@@ -297,8 +305,12 @@ struct TerminalRun {
 }
 
 /// Runs `wb` with its standard error on a terminal `columns` columns wide,
-/// waits for [`STATUS_LINES`] status lines while `wb` holds a busy member,
-/// stops `wb` with `SIGTERM`, and gives what `wb` wrote.
+/// waits for [`STATUS_LINES`] more status lines after `wb` stopped a busy
+/// member, stops `wb` with `SIGTERM`, and gives what `wb` wrote.
+///
+/// A status line from before the start of the member counts no member, thus
+/// the wait counts only the lines after the stop. The last status line then
+/// comes from a window whose last tick saw the member.
 fn run_on_terminal(columns: u16) -> TerminalRun {
     let directory = test_directory();
     let name = unique_name(false);
@@ -314,8 +326,10 @@ fn run_on_terminal(columns: u16) -> TerminalRun {
     stderr.wait_for("start line", |glyphs| glyphs.contains(&start_line(&name)));
     let busy = start_busy(&program);
     busy.wait_for(Event::Stopped);
+    stderr.drain();
+    let before = status_lines(&stderr.glyphs(), &name).len();
     stderr.wait_for("status lines", |glyphs| {
-        status_lines(glyphs, &name).len() >= STATUS_LINES
+        status_lines(glyphs, &name).len() >= before + STATUS_LINES
     });
 
     wb.signal(libc::SIGTERM);
@@ -402,6 +416,11 @@ fn on_a_wide_terminal_the_status_line_gives_the_members_the_use_the_limit_and_th
     let lines = status_lines(&run.glyphs, &run.name);
     assert!(lines.len() >= STATUS_LINES, "{:?}", run.glyphs);
     let name = &run.name;
+    let last = lines.last().expect("a status line");
+    assert!(
+        last.starts_with(&format!("{name}: 1 process, ")),
+        "the count of members after the stop: {last:?}"
+    );
     for line in lines {
         assert!(
             line.chars().count() < usize::from(WIDE_COLUMNS),
@@ -409,7 +428,7 @@ fn on_a_wide_terminal_the_status_line_gives_the_members_the_use_the_limit_and_th
         );
         assert!(!line.contains(ELLIPSIS), "the whole line fits: {line:?}");
         assert!(
-            line.starts_with(&format!("{name}: 1 process, ")),
+            line.starts_with(&format!("{name}: ")) && line.contains(" process"),
             "the count of members: {line:?}"
         );
         assert!(
