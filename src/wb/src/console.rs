@@ -233,7 +233,7 @@ pub struct StatusEraser<W: Write> {
 
 impl<W: Write> Drop for StatusEraser<W> {
     fn drop(&mut self) {
-        let _ = &self.console;
+        self.console.clear_status();
     }
 }
 
