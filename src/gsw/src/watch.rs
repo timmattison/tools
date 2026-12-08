@@ -325,6 +325,26 @@ pub(crate) fn should_react(
     true
 }
 
+/// Whether one event of the filesystem watcher wakes the render loop.
+///
+/// The watcher callback of [`spawn_fs_watcher`] asks this function about each
+/// event, and sends one [`Event::FsChanged`] when the answer is yes. An event
+/// wakes the loop when one of its paths passes [`should_react`].
+///
+/// This function is pure: it takes the whole `notify::Event`, so a unit test
+/// can give it each kind of event on each kind of path.
+pub(crate) fn wakes_the_loop(
+    event: &notify::Event,
+    ignore: &LiveIgnore,
+    workdir: &Path,
+    git_dirs: &[PathBuf],
+) -> bool {
+    event
+        .paths
+        .iter()
+        .any(|path| should_react(path, ignore, workdir, git_dirs))
+}
+
 /// Whether freshly-computed output warrants a repaint, i.e. it differs from
 /// what is already on screen.
 ///
@@ -2626,11 +2646,7 @@ fn spawn_fs_watcher(
         // One wake-up per relevant event; the loop coalesces bursts anyway, so
         // there's no value in sending once per path. A send error means the
         // receiver is gone (loop ended) — nothing left to do.
-        let relevant = event
-            .paths
-            .iter()
-            .any(|path| should_react(path, &ignore, &filter_workdir, &filter_git_dirs));
-        if relevant {
+        if wakes_the_loop(&event, &ignore, &filter_workdir, &filter_git_dirs) {
             let _ = tx.send(Event::FsChanged);
         }
     })?;
