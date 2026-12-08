@@ -12334,8 +12334,8 @@ mod push_loop_tests {
         assert!(pushes.is_empty(), "ctrl-c must not push");
     }
 
-    /// The gap between two filesystem events of the stream in
-    /// [`a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops`].
+    /// The gap between two filesystem events of the stream of
+    /// [`paints_the_key_while_a_stream_runs`].
     /// It is shorter than [`DEBOUNCE`], so the channel never stays quiet for
     /// a full debounce window while the stream runs.
     const STREAM_GAP: Duration = Duration::from_millis(50);
@@ -12345,28 +12345,22 @@ mod push_loop_tests {
     /// before this bound.
     const STREAM_BOUND: Duration = Duration::from_secs(5);
 
-    /// How many filesystem events of that stream go before its key, so the
-    /// key arrives inside a drain that is already open.
-    const EVENTS_BEFORE_THE_KEY: usize = 3;
-
-    #[test]
-    fn a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops() {
-        // An editor, a build, or Claude Code can touch the worktree more often
-        // than once in each `DEBOUNCE`. Such a stream never lets the drain see
-        // a quiet channel. A key that the drain absorbs must still paint at
-        // once: a `P` that the user does not see puts the loop in confirm
-        // mode, where the next `q` is the answer "no" and not a quit.
-        //
-        // A thread sends `FsChanged` each `STREAM_GAP`, and `P` after the
-        // first few. It stops when the question of `P` is painted, or at
-        // `STREAM_BOUND`. Then it sends `Quit`, so the loop ends in each case.
+    /// Whether the question of `P` is painted while a stream of filesystem
+    /// events runs.
+    ///
+    /// A thread sends [`Event::FsChanged`] each [`STREAM_GAP`], and `P` after
+    /// the first `events_before_the_key` of them. The loop drains with the real
+    /// [`DEBOUNCE`]. The thread stops when the question of `P` is painted, or
+    /// at [`STREAM_BOUND`]. Then it sends [`Event::Quit`], so the loop ends in
+    /// each case.
+    fn paints_the_key_while_a_stream_runs(events_before_the_key: usize) -> bool {
         let (tx, rx) = mpsc::channel();
         let (painted_tx, painted_rx) = mpsc::channel::<()>();
         let streamer = std::thread::spawn(move || {
             let give_up_at = Instant::now() + STREAM_BOUND;
             let mut sent = 0_usize;
             let painted_in_the_stream = loop {
-                if sent == EVENTS_BEFORE_THE_KEY {
+                if sent == events_before_the_key {
                     tx.send(key(KeyCode::Char('P'))).expect("send P");
                 }
                 tx.send(Event::FsChanged).expect("send a filesystem event");
@@ -12436,9 +12430,29 @@ mod push_loop_tests {
         )
         .expect("loop");
 
-        let painted_in_the_stream = streamer.join().expect("the streamer thread");
+        streamer.join().expect("the streamer thread")
+    }
+
+    #[test]
+    fn a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops() {
+        // An editor, a build, or Claude Code can touch the worktree more often
+        // than once in each `DEBOUNCE`. Such a stream never lets the drain see
+        // a quiet channel. A key that the drain absorbs must still paint at
+        // once: a `P` that the user does not see puts the loop in confirm
+        // mode, where the next `q` is the answer "no" and not a quit.
         assert!(
-            painted_in_the_stream,
+            paints_the_key_while_a_stream_runs(3),
+            "the question of P must be painted while the stream of filesystem events runs, \
+             not after it stops",
+        );
+    }
+
+    #[test]
+    fn a_key_that_starts_a_wake_paints_before_a_stream_of_filesystem_events_stops() {
+        // The same rule when the key is the first event of a wake: the stream
+        // that comes after the key must not hold its frame back.
+        assert!(
+            paints_the_key_while_a_stream_runs(0),
             "the question of P must be painted while the stream of filesystem events runs, \
              not after it stops",
         );
