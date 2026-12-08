@@ -632,6 +632,18 @@ const RUN_FILE_MODE: u32 = 0o644;
 #[cfg(unix)]
 const STATE_DIR_MODE: u32 = 0o755;
 
+/// The mode that a new temporary file gets when it is made: only the owner can
+/// open it. The umask can only remove bits, thus no other user can open the
+/// file before [`make_readable`] gives it [`RUN_FILE_MODE`].
+#[cfg(unix)]
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// The mode that a new directory gets when it is made: only the owner can open
+/// it. The umask can only remove bits, thus no other user can open the
+/// directory before [`make_traversable`] gives it [`STATE_DIR_MODE`].
+#[cfg(unix)]
+const PRIVATE_DIR_MODE: u32 = 0o700;
+
 /// Gives the file `path` the mode [`RUN_FILE_MODE`], whatever the umask is.
 #[cfg(unix)]
 fn make_readable(path: &Path) -> io::Result<()> {
@@ -660,9 +672,9 @@ fn make_traversable(_path: &Path) -> io::Result<()> {
 }
 
 /// Makes `state_dir` and each missing parent, from the first directory that
-/// exists down. Each directory that this call makes gets the mode 755,
-/// whatever the umask is, so that each user can read the run files in it. A
-/// directory that exists keeps its mode. A directory that another process
+/// exists down. Each directory that this call makes is private when it is
+/// made, and then gets the mode 755, whatever the umask is, so that each user
+/// can read the run files in it. A directory that exists keeps its mode. A directory that another process
 /// makes at the same time is not an error, and this call leaves its mode
 /// alone.
 fn create_state_dir(state_dir: &Path) -> io::Result<()> {
@@ -685,15 +697,30 @@ fn create_state_dir(state_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes the directory `path`. Its parent must exist.
+/// Makes the directory `path` with the mode [`PRIVATE_DIR_MODE`], less the
+/// umask. Its parent must exist.
 fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(PRIVATE_DIR_MODE);
+    }
+    builder.create(path)
 }
 
 /// Writes a new file with `lines`, and makes sure that the data is on the
-/// disk.
+/// disk. A file that this call makes gets the mode [`PRIVATE_FILE_MODE`], less
+/// the umask.
 fn write_new_file(path: &Path, lines: &[Line]) -> io::Result<()> {
-    let mut file = File::create(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    let mut file = options.open(path)?;
     for line in lines {
         file.write_all(line.to_text()?.as_bytes())?;
     }

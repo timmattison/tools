@@ -158,7 +158,8 @@ sends no signal, thus it writes no run file.
 - **Where.** `~/Library/Application Support/wb/runs/<wb pid>-<start time>.jsonl`. The start time is
   the start time of `wb` in microseconds since the Unix epoch. A run of root keeps its file in
   `/Library/Application Support/wb/runs/`, so that each user can find it. Each run file has mode
-  `0644`, and each directory that `wb` makes for it has mode `0755`.
+  `0644`, and each directory that `wb` makes for it has mode `0755`. Before `wb` gives a new file
+  or a new directory that mode, only its owner can open it, whatever the umask is.
 - **When.** `wb` creates the file before its first signal. Before it stops a process for the first
   time, it appends the pid, the start time, and the name of that process. When it skips a process
   for the first time, it appends the pid and the reason. A clean exit deletes the file after `wb`
