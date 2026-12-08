@@ -50,6 +50,13 @@ pub fn status_text(name: &str, limit: Cores, window: &Window) -> String {
     )
 }
 
+/// Cuts `text` to fit a terminal of `columns` columns.
+#[must_use]
+pub fn fit(text: &str, columns: u16) -> String {
+    let _ = (text, columns);
+    String::new()
+}
+
 /// Gives `process` for a count of 1, and `processes` for each other count.
 fn process_noun(count: usize) -> &'static str {
     if count == 1 {
@@ -61,7 +68,7 @@ fn process_noun(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{start_line, status_text};
+    use super::{fit, start_line, status_text};
     use crate::limit::Cores;
     use crate::limiter::Window;
     use std::time::Duration;
@@ -106,5 +113,32 @@ mod tests {
             "node: 0 processes, 0.00 cores (0%), limit 1.00 cores (100%), stopped 0% of the \
              time, 0 skipped"
         );
+    }
+
+    #[test]
+    fn fit_keeps_a_text_that_fits_and_leaves_the_last_column_empty() {
+        assert_eq!(fit("abc", 4), "abc");
+        assert_eq!(fit("abcd", 4), "ab…");
+    }
+
+    #[test]
+    fn fit_gives_an_empty_text_for_zero_or_one_column() {
+        assert_eq!(fit("abc", 0), "");
+        assert_eq!(fit("abc", 1), "");
+    }
+
+    #[test]
+    fn fit_measures_the_final_string_of_wide_characters() {
+        assert_eq!(fit("日本語テスト", 8), "日本語…");
+        assert_eq!(fit("🎉🎊🎁", 5), "🎉…");
+        assert_eq!(fit("café au lait", 8), "café a…");
+        let text = "café 日本語 🎉 node: 3 processes, 0.98 cores";
+        for columns in 0..=40_u16 {
+            let width = termbar::str_display_width_as_u16(&fit(text, columns));
+            assert!(
+                width <= columns.saturating_sub(1),
+                "width {width} at {columns} columns"
+            );
+        }
     }
 }
