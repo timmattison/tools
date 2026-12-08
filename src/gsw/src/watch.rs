@@ -328,8 +328,12 @@ pub(crate) fn should_react(
 /// Whether one event of the filesystem watcher wakes the render loop.
 ///
 /// The watcher callback of [`spawn_fs_watcher`] asks this function about each
-/// event, and sends one [`Event::FsChanged`] when the answer is yes. An event
-/// wakes the loop when one of its paths passes [`should_react`].
+/// event, and sends one [`Event::FsChanged`] when the answer is yes. Two
+/// conditions must both be true:
+///
+/// - **The kind is a change** ([`is_a_change`]). A read is not a change.
+/// - **One of the paths passes [`should_react`]**, which decides about the
+///   paths alone.
 ///
 /// This function is pure: it takes the whole `notify::Event`, so a unit test
 /// can give it each kind of event on each kind of path.
@@ -339,10 +343,37 @@ pub(crate) fn wakes_the_loop(
     workdir: &Path,
     git_dirs: &[PathBuf],
 ) -> bool {
-    event
-        .paths
-        .iter()
-        .any(|path| should_react(path, ignore, workdir, git_dirs))
+    is_a_change(event.kind)
+        && event
+            .paths
+            .iter()
+            .any(|path| should_react(path, ignore, workdir, git_dirs))
+}
+
+/// Whether an event of this kind can follow a change of the files that gsw
+/// shows.
+///
+/// Each [`notify::EventKind::Access`] kind is a read, and a read changes
+/// nothing, with one exception: `Access(Close(Write))` is the close of a
+/// file that was open for a write, so it is a write.
+///
+/// The reads matter on Linux. `notify` asks inotify for each open of a file,
+/// so each read under a watched path is an event. An editor, rust-analyzer, a
+/// build, Claude Code, and each walk of gsw itself read files in the worktree
+/// more often than once in each [`DEBOUNCE`]. When those reads wake the loop,
+/// the drain never sees a quiet channel, and the screen freezes. macOS
+/// FSEvents reports no reads.
+///
+/// Every other kind is a change. `Any` and `Other` are kinds that `notify`
+/// cannot name, and they are changes too: a redundant wake costs one walk,
+/// but a lost change leaves a wrong screen.
+fn is_a_change(kind: notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+    match kind {
+        notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        notify::EventKind::Access(_) => false,
+        _ => true,
+    }
 }
 
 /// Whether freshly-computed output warrants a repaint, i.e. it differs from
