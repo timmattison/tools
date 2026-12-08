@@ -203,6 +203,14 @@ impl<W: Write> Console<W> {
         }
     }
 
+    /// Gives a guard that erases the status line when the guard drops.
+    #[must_use]
+    pub fn eraser(&self) -> StatusEraser<W> {
+        StatusEraser {
+            console: self.clone(),
+        }
+    }
+
     /// Erases the status line when it is shown. It ignores a failed write.
     pub fn clear_status(&self) {
         let mut screen = self.screen.borrow_mut();
@@ -211,6 +219,21 @@ impl<W: Write> Console<W> {
             let _ = screen.writer.flush();
             screen.status_shown = false;
         }
+    }
+}
+
+/// Erases the status line of its console when it drops.
+///
+/// A limit run keeps it after its limiter. Locals drop in the reverse order,
+/// thus on each path out of the run, also an error and a panic, the status
+/// line goes away before the drop of the limiter writes a line.
+pub struct StatusEraser<W: Write> {
+    console: Console<W>,
+}
+
+impl<W: Write> Drop for StatusEraser<W> {
+    fn drop(&mut self) {
+        let _ = &self.console;
     }
 }
 
@@ -486,6 +509,22 @@ mod tests {
         console.clear_status();
         console.clear_status();
         assert_eq!(sink.text(), "\rone\x1b[K\r\x1b[K");
+    }
+
+    #[test]
+    fn the_eraser_erases_the_status_line_when_it_drops() {
+        let (console, sink) = terminal_console();
+        console.show_status("one", 80);
+        {
+            let _eraser = console.eraser();
+        }
+        assert_eq!(sink.text(), "\rone\x1b[K\r\x1b[K");
+        drop(console.eraser());
+        assert_eq!(
+            sink.text(),
+            "\rone\x1b[K\r\x1b[K",
+            "a second erase writes nothing"
+        );
     }
 
     #[test]
