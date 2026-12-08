@@ -13525,6 +13525,7 @@ dependencies = [
  "shellquote",
  "signal-hook 0.3.18",
  "tempfile",
+ "termbar",
  "testcolor",
  "thiserror 2.0.21",
 ]

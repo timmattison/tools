@@ -6,7 +6,7 @@
 use std::fmt;
 
 /// The percent that `top` shows for one core that is busy all of the time.
-const PERCENT_OF_ONE_CORE: f64 = 100.0;
+pub const PERCENT_OF_ONE_CORE: f64 = 100.0;
 
 /// A limit of CPU use, in cores.
 ///

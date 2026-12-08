@@ -35,9 +35,13 @@
 //! ([`ledger::SYSTEM_STATE_DIR`]). `wb --status` reads that directory too, and
 //! `wb --release` of a user names `sudo` for each run of root. `wb --release`
 //! of root sends no signal for a run in the directory of a user.
+//!
+//! [`console`] holds the lines that the limit run writes on standard error: the
+//! start line, the status line, and the exit summary.
 
 pub mod budget;
 pub mod cli;
+pub mod console;
 #[cfg(target_os = "macos")]
 pub mod dry_run;
 #[cfg(target_os = "macos")]

@@ -123,12 +123,54 @@ continues.
 
 ## Output
 
-The limit prints nothing while it runs, except a line when it starts a new guardian (see
-[Undo](#undo)), and a line when it skips a process for a rule of
-[System processes](#system-processes). It prints a warning or an error on the standard error.
-At its start, it also prints there what it released (see
-[The start of a limit run](#the-start-of-a-limit-run)). Issue #884 makes it show the limit while
-it runs.
+A limit run writes each line on the standard error. Before its first scan, it writes the start
+line:
+
+```
+wb: holds node to 1.00 cores (100%). Press Ctrl-C to stop wb and resume each process that it stopped.
+```
+
+If the standard error is a terminal, the run writes one status line each second, in place of the
+last one:
+
+```
+node: 3 processes, 0.98 cores (98%), limit 1.00 cores (100%), stopped 86% of the time, 1 skipped
+```
+
+- The status line gives the count of the members, the combined CPU use of the group in the last
+  second in cores and in percent, the limit, the part of that second during which `wb` held the
+  group stopped, and the count of the processes that the last scan skipped.
+- The status line fits the width of the terminal. `wb` reads the width from `COLUMNS`, or else from
+  the terminal, and it keeps the last column empty. A line that is too long ends in `…`.
+- Each other line erases the status line first. The next second writes the status line again.
+- If the standard error is not a terminal, for example a pipe or a file, the run writes no status
+  line.
+
+At its exit, the run writes what it undid:
+
+```
+wb: resumed 3 processes of node.
+wb: no process that wb stopped is still stopped.
+```
+
+The first line gives the count of the processes that `wb` resumed at its exit. `wb` then reads the
+state of each one from the process list. If a process is still stopped, `wb` names it in place of
+the second line:
+
+```
+wb: pid 4250 (node) is still stopped. `kill -CONT 4250` resumes it.
+```
+
+A run of root names `sudo kill -CONT`. If `wb` cannot read the process list, it says so, and it
+names a `ps` command that shows the state of each process.
+
+When an error stops the limit, for example a failed write of the run file, the run writes the same
+lines, and then the error.
+
+The run also writes a line when it starts a new guardian (see [Undo](#undo)), and a line when it
+skips a process for a rule of [System processes](#system-processes). It writes each warning and
+each error on the standard error too. At its start, it also writes what it released (see
+[The start of a limit run](#the-start-of-a-limit-run)).
 
 Each second, the dry run prints one report. Ctrl-C stops it.
 
@@ -403,10 +445,12 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **The exit.** On `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` sends `SIGCONT` to
   each process that it stopped, then exits. After a `SIGKILL`, a crash, or an abort, the guardian
   sends these signals (see [Undo](#undo)). On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
-  stops itself with `SIGSTOP`. When `wb` continues after a stop, the limit continues with a full
-  budget: the CPU time that the group used while `wb` was stopped is not a debt. `wb` sees the end
-  of a stop in one of two ways: a `SIGCONT`, or a gap of more than 1 s between two scans. A
-  debugger on macOS resumes a process with no `SIGCONT`, thus only the gap shows that stop.
+  stops itself with `SIGSTOP`. A process that refuses its `SIGCONT` stays held: `wb` tries it
+  again after `fg` and at the exit, and the exit summary names it while it stays stopped. When
+  `wb` continues after a stop, the limit continues with a full budget: the CPU time that the group
+  used while `wb` was stopped is not a debt. `wb` sees the end of a stop in one of two ways: a
+  `SIGCONT`, or a gap of more than 1 s between two scans. A debugger on macOS resumes a process
+  with no `SIGCONT`, thus only the gap shows that stop.
 - **The scheduling.** The control loop runs in the `QOS_CLASS_USER_INTERACTIVE` class, so that it
   keeps its rhythm of 10 ms on a busy machine.
 
