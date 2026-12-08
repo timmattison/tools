@@ -267,7 +267,7 @@ fn limit_until_end(
             break;
         }
         if flags.suspend.swap(false, Ordering::SeqCst) {
-            report(&limiter.release());
+            report(&limiter.release().failures);
             macos::stop_self()?;
             limiter.restart();
             last_tick = Instant::now();
@@ -301,12 +301,15 @@ fn limit_until_end(
             None => next_tick = now,
         }
     }
-    let failures = limiter.finish().map_err(|error| {
-        io::Error::other(format!(
-            "wb resumed each process, but cannot delete its run file {}: {error}",
-            run_file.display()
-        ))
-    })?;
+    let failures = limiter
+        .finish()
+        .map_err(|error| {
+            io::Error::other(format!(
+                "wb resumed each process, but cannot delete its run file {}: {error}",
+                run_file.display()
+            ))
+        })?
+        .failures;
     // Only now does the pipe close. A guardian that still runs then releases
     // a run file that stays. After a failed restart, no guardian runs.
     drop(guardian);

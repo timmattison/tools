@@ -109,8 +109,8 @@ impl<C: Control + ?Sized> Control for &mut C {
 /// A process that `wb` stopped and could not resume.
 #[derive(Debug)]
 pub struct ResumeFailure {
-    /// The process ID.
-    pub pid: u32,
+    /// The process.
+    pub key: ProcessKey,
     /// The reason that the kernel gave.
     pub error: io::Error,
 }
@@ -119,8 +119,23 @@ impl fmt::Display for ResumeFailure {
     /// Shows the failure as `cannot resume pid <pid>: <reason>`. Each line
     /// that `wb` prints for a failure writes it after the `wb: ` prefix.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "cannot resume pid {}: {}", self.pid, self.error)
+        write!(
+            formatter,
+            "cannot resume pid {}: {}",
+            self.key.pid, self.error
+        )
     }
+}
+
+/// What a release of the group did.
+#[derive(Debug, Default)]
+pub struct Released {
+    /// Each process that accepted its `SIGCONT`, in the order of the process
+    /// ID.
+    pub resumed: Vec<ProcessKey>,
+    /// Each process that `wb` could not resume, in the order of the process
+    /// ID.
+    pub failures: Vec<ResumeFailure>,
 }
 
 /// What the limit did in one window, for the status line that `wb` shows
@@ -327,7 +342,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// process that it could not resume. After the call, `wb` holds no
     /// process: the caller owns the report of each failure. A failure makes
     /// the limiter keep its journal until the end of its life.
-    pub fn release(&mut self) -> Vec<ResumeFailure> {
+    pub fn release(&mut self) -> Released {
         let held: Vec<ProcessKey> = self.held.iter().copied().collect();
         let failures = held
             .into_iter()
@@ -335,7 +350,24 @@ impl<K: Control, J: Journal> Limiter<K, J> {
             .collect::<Vec<_>>();
         self.held.clear();
         self.keep_journal |= !failures.is_empty();
-        failures
+        Released {
+            resumed: Vec::new(),
+            failures,
+        }
+    }
+
+    /// Reads the state of each process of `released`, each resumed process
+    /// and each failure, after the release. Gives the pid of each one that
+    /// still exists and is stopped, in the order of the pid. A process that
+    /// accepted its `SIGCONT` can stop again at once, thus the state is the
+    /// proof, not the signal. With no process in `released`, it reads nothing
+    /// and gives an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Kernel::snapshot`].
+    pub fn still_stopped(&mut self, _released: &Released) -> io::Result<Vec<u32>> {
+        Ok(Vec::new())
     }
 
     /// Ends the run: resumes each process that `wb` stopped, and gives each
@@ -349,12 +381,12 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// # Errors
     ///
     /// Returns the error of [`Journal::finish`].
-    pub fn finish(&mut self) -> io::Result<Vec<ResumeFailure>> {
-        let failures = self.release();
+    pub fn finish(&mut self) -> io::Result<Released> {
+        let released = self.release();
         if !self.keep_journal {
             self.journal.finish()?;
         }
-        Ok(failures)
+        Ok(released)
     }
 
     /// Tells the next tick to forget the CPU time of the group since the last
@@ -413,10 +445,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
                 self.held.remove(&key);
                 None
             }
-            Err(SignalError::Refused(error)) => Some(ResumeFailure {
-                pid: key.pid,
-                error,
-            }),
+            Err(SignalError::Refused(error)) => Some(ResumeFailure { key, error }),
         }
     }
 }
@@ -431,7 +460,7 @@ impl<K: Control, J: Journal> Drop for Limiter<K, J> {
     /// The lines go out after the last `SIGCONT`, and a failed write is
     /// ignored: a panic in a drop during an unwind aborts the process.
     fn drop(&mut self) {
-        let failures = self.release();
+        let failures = self.release().failures;
         let mut stderr = io::stderr().lock();
         for failure in failures {
             let _ = writeln!(stderr, "wb: {failure}");
@@ -451,6 +480,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use super::Released;
     use super::{Control, Journal, Limiter, ResumeFailure, Signal, SignalError, Window};
     use crate::budget::Verdict;
     use crate::limit::Cores;
@@ -525,6 +555,9 @@ mod tests {
         refused: BTreeSet<u32>,
         /// Whether the process list fails.
         refuse_list: bool,
+        /// The pids that accept `SIGCONT` and stay stopped: something else
+        /// stops them again at once.
+        sticky: BTreeSet<u32>,
     }
 
     /// A fake kernel. Each clone shares one state, thus a test reads the
@@ -571,8 +604,10 @@ mod tests {
             if state.refused.contains(&pid) {
                 return Err(SignalError::Refused(io::Error::other("refused")));
             }
+            let sticky = state.sticky.contains(&pid);
+            let sticky = signal == Signal::Continue && sticky;
             let process = state.processes.get_mut(&pid).ok_or(SignalError::Gone)?;
-            process.row.stopped = signal == Signal::Stop;
+            process.row.stopped = signal == Signal::Stop || sticky;
             state.log.push((pid, signal));
             state.events.push(Event::Signal(pid, signal));
             Ok(())
@@ -716,6 +751,11 @@ mod tests {
             }
         }
 
+        /// Makes the process `pid` accept `SIGCONT` and stay stopped.
+        fn set_sticky(&self, pid: u32) {
+            self.0.borrow_mut().sticky.insert(pid);
+        }
+
         /// Makes the process list fail, or work again.
         fn set_refuse_list(&self, refuse: bool) {
             self.0.borrow_mut().refuse_list = refuse;
@@ -778,6 +818,14 @@ mod tests {
             }
         }
         panic!("no {verdict:?} in {most} ticks");
+    }
+
+    /// Gives the key of the process `pid` in these tests.
+    fn key_of(pid: u32) -> ProcessKey {
+        ProcessKey {
+            pid,
+            started: StartTime::from_unix_micros(WB_STARTED + u64::from(pid)),
+        }
     }
 
     /// Gives each pid of `log` that got `signal`, in order.
@@ -938,13 +986,93 @@ mod tests {
     }
 
     #[test]
+    fn release_gives_each_resumed_process_and_each_failure() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401, 402]);
+        fake.refuse(401, true);
+        fake.remove(402);
+
+        let released = limiter.release();
+
+        assert_eq!(released.resumed, vec![key_of(400)]);
+        assert_eq!(
+            released
+                .failures
+                .iter()
+                .map(|failure| failure.key.pid)
+                .collect::<Vec<_>>(),
+            vec![401]
+        );
+    }
+
+    #[test]
+    fn still_stopped_reads_the_state_after_the_release() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401, 402]);
+        fake.refuse(401, true);
+        fake.set_sticky(402);
+
+        let released = limiter.release();
+
+        assert!(released.resumed.contains(&key_of(402)));
+        assert_eq!(
+            limiter.still_stopped(&released).expect("a list"),
+            vec![401, 402]
+        );
+    }
+
+    #[test]
+    fn still_stopped_gives_an_empty_list_when_each_process_runs() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+
+        let released = limiter.release();
+
+        assert_eq!(
+            limiter.still_stopped(&released).expect("a list"),
+            Vec::<u32>::new()
+        );
+    }
+
+    #[test]
+    fn still_stopped_reads_nothing_when_the_release_resumed_nothing() {
+        let fake = Fake::terminal();
+        let mut limiter = limiter(&fake, 1.0);
+        fake.set_refuse_list(true);
+
+        let still = limiter.still_stopped(&Released::default());
+
+        assert_eq!(still.expect("no read"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn still_stopped_gives_the_error_of_the_process_list() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400]);
+        let released = limiter.release();
+        fake.set_refuse_list(true);
+
+        let error = limiter.still_stopped(&released).expect_err("an error");
+
+        assert_eq!(error.to_string(), "no list");
+    }
+
+    #[test]
     fn finish_resumes_each_process_and_ends_the_journal() {
         let fake = Fake::terminal();
         let mut limiter = stopped_group(&fake, &[400, 401]);
 
-        let failures = limiter.finish().expect("an end");
+        let released = limiter.finish().expect("an end");
 
-        assert!(failures.is_empty());
+        assert!(released.failures.is_empty());
+        assert_eq!(
+            released
+                .resumed
+                .iter()
+                .map(|key| key.pid)
+                .collect::<Vec<_>>(),
+            vec![400, 401]
+        );
         assert_eq!(
             fake.events(),
             vec![
@@ -961,12 +1089,12 @@ mod tests {
         let mut limiter = stopped_group(&fake, &[400, 401]);
         fake.refuse(401, true);
 
-        let failures = limiter.finish().expect("an end");
+        let failures = limiter.finish().expect("an end").failures;
 
         assert_eq!(
             failures
                 .iter()
-                .map(|failure| failure.pid)
+                .map(|failure| failure.key.pid)
                 .collect::<Vec<_>>(),
             vec![401]
         );
@@ -978,7 +1106,7 @@ mod tests {
         let fake = Fake::terminal();
         let mut limiter = stopped_group(&fake, &[400, 401]);
         fake.refuse(401, true);
-        assert_eq!(limiter.finish().expect("an end").len(), 1);
+        assert_eq!(limiter.finish().expect("an end").failures.len(), 1);
 
         drop(limiter);
 
@@ -990,7 +1118,7 @@ mod tests {
         let fake = Fake::terminal();
         let mut limiter = stopped_group(&fake, &[400]);
 
-        assert!(limiter.release().is_empty());
+        assert!(limiter.release().failures.is_empty());
 
         assert!(!fake.events().contains(&Event::Finish));
     }
@@ -1285,7 +1413,7 @@ mod tests {
         tick_until(&fake, &mut limiter, Verdict::Stop, 50);
         fake.take_log();
 
-        assert!(limiter.release().is_empty());
+        assert!(limiter.release().failures.is_empty());
         assert_eq!(
             pids_of(&fake.take_log(), Signal::Continue),
             vec![400, 401, 402]
@@ -1349,11 +1477,11 @@ mod tests {
         fake.take_log();
 
         fake.refuse(401, true);
-        let failures = limiter.release();
+        let failures = limiter.release().failures;
         assert_eq!(
             failures
                 .iter()
-                .map(|failure| failure.pid)
+                .map(|failure| failure.key.pid)
                 .collect::<Vec<_>>(),
             vec![401]
         );
@@ -1364,7 +1492,7 @@ mod tests {
     #[test]
     fn a_resume_failure_shows_the_pid_and_the_reason() {
         let failure = ResumeFailure {
-            pid: 401,
+            key: key_of(401),
             error: io::Error::other("refused"),
         };
         assert_eq!(failure.to_string(), "cannot resume pid 401: refused");
@@ -1411,7 +1539,7 @@ mod tests {
         fake.add_busy(401);
         let mut limiter = limiter(&fake, 1.0);
         tick_until(&fake, &mut limiter, Verdict::Stop, 50);
-        assert!(limiter.release().is_empty());
+        assert!(limiter.release().failures.is_empty());
         fake.take_log();
 
         // wb was stopped for 10 s, and the group ran with no limit.
