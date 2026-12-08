@@ -138,6 +138,16 @@ pub struct Released {
     pub failures: Vec<ResumeFailure>,
 }
 
+/// The result of one resume.
+enum Resume {
+    /// The process accepted `SIGCONT`.
+    Resumed,
+    /// The process is gone: `wb` let it go and sent no `SIGCONT`.
+    Gone,
+    /// The kernel refused the signal. `wb` still holds the process.
+    Failed(ResumeFailure),
+}
+
 /// What the limit did in one window, for the status line that `wb` shows
 /// each second on a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -344,16 +354,17 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// the limiter keep its journal until the end of its life.
     pub fn release(&mut self) -> Released {
         let held: Vec<ProcessKey> = self.held.iter().copied().collect();
-        let failures = held
-            .into_iter()
-            .filter_map(|key| self.resume(key))
-            .collect::<Vec<_>>();
-        self.held.clear();
-        self.keep_journal |= !failures.is_empty();
-        Released {
-            resumed: Vec::new(),
-            failures,
+        let mut released = Released::default();
+        for key in held {
+            match self.resume(key) {
+                Resume::Resumed => released.resumed.push(key),
+                Resume::Gone => {}
+                Resume::Failed(failure) => released.failures.push(failure),
+            }
         }
+        self.held.clear();
+        self.keep_journal |= !released.failures.is_empty();
+        released
     }
 
     /// Reads the state of each process of `released`, each resumed process
@@ -366,8 +377,26 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// # Errors
     ///
     /// Returns the error of [`Kernel::snapshot`].
-    pub fn still_stopped(&mut self, _released: &Released) -> io::Result<Vec<u32>> {
-        Ok(Vec::new())
+    pub fn still_stopped(&mut self, released: &Released) -> io::Result<Vec<u32>> {
+        if released.resumed.is_empty() && released.failures.is_empty() {
+            return Ok(Vec::new());
+        }
+        let snapshot = self.kernel.snapshot()?;
+        let keys: BTreeSet<ProcessKey> = released
+            .resumed
+            .iter()
+            .copied()
+            .chain(released.failures.iter().map(|failure| failure.key))
+            .collect();
+        let mut stopped = Vec::new();
+        for key in keys {
+            if still_exists(&mut self.kernel, key.pid, Some(key.started))
+                && snapshot.get(key.pid).is_some_and(|row| row.stopped)
+            {
+                stopped.push(key.pid);
+            }
+        }
+        Ok(stopped)
     }
 
     /// Ends the run: resumes each process that `wb` stopped, and gives each
@@ -430,22 +459,27 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// The kernel must still give the start time of `key` for its pid. A
     /// process that exited, or a pid that a new process got, gets no signal,
     /// and `wb` lets it go. A signal that the kernel refuses keeps the process
-    /// held, and gives the failure.
-    fn resume(&mut self, key: ProcessKey) -> Option<ResumeFailure> {
+    /// held, and gives the failure. The result tells a resumed process from
+    /// a process that is gone.
+    fn resume(&mut self, key: ProcessKey) -> Resume {
         let same = self
             .kernel
             .task(key.pid)
             .is_some_and(|task| task.started == key.started);
         if !same {
             self.held.remove(&key);
-            return None;
+            return Resume::Gone;
         }
         match self.kernel.signal(key.pid, Signal::Continue) {
-            Ok(()) | Err(SignalError::Gone) => {
+            Ok(()) => {
                 self.held.remove(&key);
-                None
+                Resume::Resumed
             }
-            Err(SignalError::Refused(error)) => Some(ResumeFailure { key, error }),
+            Err(SignalError::Gone) => {
+                self.held.remove(&key);
+                Resume::Gone
+            }
+            Err(SignalError::Refused(error)) => Resume::Failed(ResumeFailure { key, error }),
         }
     }
 }
