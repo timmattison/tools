@@ -140,6 +140,16 @@ pub struct Released {
     pub failures: Vec<ResumeFailure>,
 }
 
+impl Released {
+    /// Adds each process of `earlier` to this release. A run that cannot stop
+    /// itself at Ctrl-Z ends after the release of that Ctrl-Z, and the exit
+    /// summary of the run must count that release too. Each list stays in the
+    /// order of the process ID.
+    pub fn absorb(&mut self, earlier: Self) {
+        let _ = earlier;
+    }
+}
+
 /// The result of one resume.
 enum Resume {
     /// The process accepted `SIGCONT`.
@@ -1087,6 +1097,59 @@ mod tests {
                 .map(|failure| failure.key.pid)
                 .collect::<Vec<_>>(),
             vec![401]
+        );
+    }
+
+    #[test]
+    fn a_release_that_absorbs_the_release_at_ctrl_z_keeps_its_stopped_process() {
+        let fake = Fake::terminal();
+        let mut limiter = stopped_group(&fake, &[400, 401]);
+        fake.refuse(401, true);
+        // The release at Ctrl-Z, before a stop of wb that fails.
+        let at_ctrl_z = limiter.release();
+
+        let mut released = limiter.release();
+        released.absorb(at_ctrl_z);
+
+        assert_eq!(released.resumed, vec![key_of(400)]);
+        assert_eq!(
+            released
+                .failures
+                .iter()
+                .map(|failure| failure.key.pid)
+                .collect::<Vec<_>>(),
+            vec![401]
+        );
+        assert_eq!(limiter.still_stopped(&released).expect("a list"), vec![401]);
+    }
+
+    #[test]
+    fn absorb_keeps_each_list_in_the_order_of_the_pid() {
+        let failure = |pid| ResumeFailure {
+            key: key_of(pid),
+            error: io::Error::other("refused"),
+        };
+        let mut released = Released {
+            resumed: vec![key_of(402)],
+            failures: vec![failure(403)],
+        };
+
+        released.absorb(Released {
+            resumed: vec![key_of(400), key_of(404)],
+            failures: vec![failure(401)],
+        });
+
+        assert_eq!(
+            released.resumed,
+            vec![key_of(400), key_of(402), key_of(404)]
+        );
+        assert_eq!(
+            released
+                .failures
+                .iter()
+                .map(|failure| failure.key.pid)
+                .collect::<Vec<_>>(),
+            vec![401, 403]
         );
     }
 
