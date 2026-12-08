@@ -15,11 +15,13 @@
 
 use crate::limit::Cores;
 
+/// The end of the start line: how to stop `wb`.
+const STOP_HINT: &str = "Press Ctrl-C to stop wb and resume each process that it stopped.";
+
 /// Gives the start line of a limit run of the processes named `name`.
 #[must_use]
 pub fn start_line(name: &str, limit: Cores) -> String {
-    let _ = (name, limit);
-    String::new()
+    format!("wb: holds {name} to {limit}. {STOP_HINT}")
 }
 
 #[cfg(test)]
