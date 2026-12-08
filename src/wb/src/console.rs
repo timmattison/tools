@@ -13,8 +13,11 @@
 //! wb: no process that wb stopped is still stopped.
 //! ```
 
-use crate::limit::Cores;
+use crate::limit::{Cores, PERCENT_OF_ONE_CORE};
 use crate::limiter::Window;
+
+/// The percent of the wall time that a process is stopped for all of the time.
+const PERCENT_OF_ALL: f64 = 100.0;
 
 /// The end of the start line: how to stop `wb`.
 const STOP_HINT: &str = "Press Ctrl-C to stop wb and resume each process that it stopped.";
@@ -28,8 +31,32 @@ pub fn start_line(name: &str, limit: Cores) -> String {
 /// Gives the status line of the last window of the limit.
 #[must_use]
 pub fn status_text(name: &str, limit: Cores, window: &Window) -> String {
-    let _ = (name, limit, window);
-    String::new()
+    let wall = window.wall.as_secs_f64();
+    let (cores, stopped) = if wall > 0.0 {
+        (
+            window.used.as_secs_f64() / wall,
+            (window.stopped.as_secs_f64() / wall * PERCENT_OF_ALL).clamp(0.0, PERCENT_OF_ALL),
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let percent = cores * PERCENT_OF_ONE_CORE;
+    let members = window.members;
+    let noun = process_noun(members);
+    let skipped = window.skipped;
+    format!(
+        "{name}: {members} {noun}, {cores:.2} cores ({percent:.0}%), limit {limit}, stopped \
+         {stopped:.0}% of the time, {skipped} skipped"
+    )
+}
+
+/// Gives `process` for a count of 1, and `processes` for each other count.
+fn process_noun(count: usize) -> &'static str {
+    if count == 1 {
+        "process"
+    } else {
+        "processes"
+    }
 }
 
 #[cfg(test)]
