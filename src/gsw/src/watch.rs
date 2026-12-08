@@ -12334,6 +12334,116 @@ mod push_loop_tests {
         assert!(pushes.is_empty(), "ctrl-c must not push");
     }
 
+    /// The gap between two filesystem events of the stream in
+    /// [`a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops`].
+    /// It is shorter than [`DEBOUNCE`], so the channel never stays quiet for
+    /// a full debounce window while the stream runs.
+    const STREAM_GAP: Duration = Duration::from_millis(50);
+
+    /// How long that stream runs at most when the frame of its key does not
+    /// appear. A loop that paints the key at once stops the stream long
+    /// before this bound.
+    const STREAM_BOUND: Duration = Duration::from_secs(5);
+
+    /// How many filesystem events of that stream go before its key, so the
+    /// key arrives inside a drain that is already open.
+    const EVENTS_BEFORE_THE_KEY: usize = 3;
+
+    #[test]
+    fn a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops() {
+        // An editor, a build, or Claude Code can touch the worktree more often
+        // than once in each `DEBOUNCE`. Such a stream never lets the drain see
+        // a quiet channel. A key that the drain absorbs must still paint at
+        // once: a `P` that the user does not see puts the loop in confirm
+        // mode, where the next `q` is the answer "no" and not a quit.
+        //
+        // A thread sends `FsChanged` each `STREAM_GAP`, and `P` after the
+        // first few. It stops when the question of `P` is painted, or at
+        // `STREAM_BOUND`. Then it sends `Quit`, so the loop ends in each case.
+        let (tx, rx) = mpsc::channel();
+        let (painted_tx, painted_rx) = mpsc::channel::<()>();
+        let streamer = std::thread::spawn(move || {
+            let give_up_at = Instant::now() + STREAM_BOUND;
+            let mut sent = 0_usize;
+            let painted_in_the_stream = loop {
+                if sent == EVENTS_BEFORE_THE_KEY {
+                    tx.send(key(KeyCode::Char('P'))).expect("send P");
+                }
+                tx.send(Event::FsChanged).expect("send a filesystem event");
+                sent += 1;
+                match painted_rx.recv_timeout(STREAM_GAP) {
+                    Ok(()) => break true,
+                    Err(RecvTimeoutError::Timeout) if Instant::now() < give_up_at => {}
+                    Err(_) => break false,
+                }
+            };
+            let _ = tx.send(Event::Quit);
+            painted_in_the_stream
+        });
+
+        let mut displayed = String::new();
+        let base = Instant::now();
+        event_loop(
+            &rx,
+            DEBOUNCE,
+            &mut displayed,
+            LoopStart {
+                cache: cache_at(base),
+                freshest: None,
+                schedule: no_timed_refresh_for_push(),
+                ui: PushUi::new(false),
+                session: crate::remote::Session::Local,
+                home: loop_home(),
+                log: LogDemand::Off,
+                start_branch: None,
+                pulls: PullWatch::disabled(),
+            },
+            LoopHooks {
+                collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
+                render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| {
+                    frame("FRAME")
+                },
+                dimensions: || TEST_DIMS,
+                paint: |output: &str| {
+                    if output.contains(
+                        "Create new remote branch origin/gsw-push without the pre-push hook?",
+                    ) {
+                        // The streamer stops at the first of these signals,
+                        // so a later send finds no receiver.
+                        let _ = painted_tx.send(());
+                    }
+                    Ok(())
+                },
+                clock: move || base,
+                next_tick: timer_off,
+                start_push: |_command: PushCommand, _current: &WorktreePath| {},
+                start_base_update: |_command: crate::update::BaseUpdateCommand,
+                                    _current: &WorktreePath| {},
+                start_tab: no_tab,
+                start_issue: |_steps: crate::issue::Steps,
+                              _current: &WorktreePath,
+                              _generation: Generation| {},
+                start_conflicts: |_current: &WorktreePath, _generation: Generation| {},
+                worktrees: Vec::new,
+                worktree_paths: Vec::new,
+                switch: no_switch,
+                on_start_branch: no_start_branch,
+                start_pull: no_pull,
+                start_return: no_return,
+                fetch_log: no_fetch,
+                render_list: no_list,
+            },
+        )
+        .expect("loop");
+
+        let painted_in_the_stream = streamer.join().expect("the streamer thread");
+        assert!(
+            painted_in_the_stream,
+            "the question of P must be painted while the stream of filesystem events runs, \
+             not after it stops",
+        );
+    }
+
     /// A frame that names the branch of its snapshot, so a test reads which
     /// worktree the frame shows.
     fn frame_of(snapshot: &Snapshot, _frame_dims: Dimensions) -> String {
