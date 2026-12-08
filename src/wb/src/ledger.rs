@@ -676,13 +676,18 @@ fn create_state_dir(state_dir: &Path) -> io::Result<()> {
         current = path.parent();
     }
     for path in missing.into_iter().rev() {
-        match fs::create_dir(path) {
+        match create_private_dir(path) {
             Ok(()) => make_traversable(path)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+/// Makes the directory `path`. Its parent must exist.
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
 }
 
 /// Writes a new file with `lines`, and makes sure that the data is on the
@@ -1243,5 +1248,104 @@ mod tests {
         Ledger::create(&state, run_record()).expect("create");
 
         assert_eq!(mode_of(&state), 0o700);
+    }
+
+    /// The variable that names the directory of [`umask_zero_helper`].
+    #[cfg(unix)]
+    const UMASK_ZERO_DIR_VARIABLE: &str = "WB_TEST_UMASK_ZERO_DIR";
+
+    /// The full name of [`umask_zero_helper`], for `--exact`.
+    #[cfg(unix)]
+    const UMASK_ZERO_HELPER: &str = "ledger::tests::umask_zero_helper";
+
+    /// The temporary file that [`umask_zero_helper`] writes, and does not
+    /// give a mode.
+    #[cfg(unix)]
+    const TEMPORARY_FILE: &str = ".4242-1.jsonl.tmp";
+
+    /// The directory that [`umask_zero_helper`] makes, and does not give a
+    /// mode.
+    #[cfg(unix)]
+    const NEW_DIRECTORY: &str = "new";
+
+    /// The run file that [`umask_zero_helper`] writes through
+    /// `replace_file`.
+    #[cfg(unix)]
+    const RUN_FILE: &str = "4242-2.jsonl";
+
+    /// The directory that [`umask_zero_helper`] makes through
+    /// `create_state_dir`, below the directory of the helper.
+    #[cfg(unix)]
+    const STATE_DIRECTORY: [&str; 2] = ["a", "state"];
+
+    /// The body of
+    /// `under_umask_0_no_other_user_can_open_a_new_file_or_directory_before_the_chmod`.
+    /// It runs in a copy of this test binary, because the umask belongs to the
+    /// whole process, and the tests of one binary run on parallel threads.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a helper: a test of this module runs it in a copy of this binary under umask 0"]
+    fn umask_zero_helper() {
+        let directory = std::path::PathBuf::from(
+            std::env::var_os(UMASK_ZERO_DIR_VARIABLE).expect("the directory of the helper"),
+        );
+        let lines = [super::Line::from_run(&run_record())];
+        super::write_new_file(&directory.join(TEMPORARY_FILE), &lines).expect("write the file");
+        super::create_private_dir(&directory.join(NEW_DIRECTORY)).expect("make the directory");
+        super::replace_file(&directory.join(RUN_FILE), &lines).expect("replace the run file");
+        super::create_state_dir(
+            &STATE_DIRECTORY
+                .iter()
+                .fold(directory, |path, name| path.join(name)),
+        )
+        .expect("make the state directory");
+    }
+
+    /// Under umask 0, the mode that a call gives to `open` or to `mkdir` is the
+    /// mode of the new file or directory. The temporary run file and each new
+    /// directory exist before the chmod that gives them 644 and 755. If another
+    /// user can open one of them in that window, that user can keep the
+    /// descriptor after the chmod and the rename, and change the run file.
+    #[cfg(unix)]
+    #[test]
+    fn under_umask_0_no_other_user_can_open_a_new_file_or_directory_before_the_chmod() {
+        let directory = TempDir::new().expect("temp dir");
+        let output = childenv::fixture_command("/bin/sh")
+            .args(["-c", "umask 0 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().expect("the path of this test binary"))
+            .args([
+                "--exact",
+                UMASK_ZERO_HELPER,
+                "--ignored",
+                "--nocapture",
+                "--color",
+                "never",
+            ])
+            .env(UMASK_ZERO_DIR_VARIABLE, directory.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("start the helper");
+        assert!(
+            output.status.success(),
+            "the helper failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        for made in [TEMPORARY_FILE, NEW_DIRECTORY] {
+            let mode = mode_of(&directory.path().join(made));
+            assert!(
+                mode & 0o077 == 0,
+                "another user can open {made}: its mode is {mode:04o}"
+            );
+        }
+        let run_file = mode_of(&directory.path().join(RUN_FILE));
+        assert_eq!(format!("{run_file:04o}"), "0644", "the run file");
+        let mut state = directory.path().to_path_buf();
+        for name in STATE_DIRECTORY {
+            state.push(name);
+            let mode = mode_of(&state);
+            assert_eq!(format!("{mode:04o}"), "0755", "{}", state.display());
+        }
     }
 }
