@@ -81,7 +81,7 @@ use crate::console::{exit_summary, start_line, status_text, Console, STATUS_PERI
 use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
-use crate::limiter::{Journal, Limiter, ResumeFailure};
+use crate::limiter::{Journal, Limiter, Released, ResumeFailure};
 use crate::macos::{self, MacKernel};
 use crate::meter::{ProcessKey, StartTime};
 use crate::name::ProcessName;
@@ -294,6 +294,10 @@ fn limit_until_end(
     let mut last_tick = started;
     let mut next_tick = started;
     let mut last_status = started;
+    // The release at Ctrl-Z, when the stop of wb after it fails. The exit
+    // summary counts it, because the release after the loop then finds
+    // nothing.
+    let mut at_ctrl_z = Released::default();
     // No path leaves the run from inside the loop, thus each end of the loop
     // gets the release and the exit summary below.
     let ended = loop {
@@ -306,8 +310,10 @@ fn limit_until_end(
         if flags.suspend.swap(false, Ordering::SeqCst) {
             // The shell writes its own line when wb stops.
             console.clear_status();
-            report(&mut out, &limiter.release().failures);
+            let released = limiter.release();
+            report(&mut out, &released.failures);
             if let Err(error) = macos::stop_self() {
+                at_ctrl_z = released;
                 break LoopEnd::Failed(error);
             }
             limiter.restart();
@@ -349,7 +355,12 @@ fn limit_until_end(
             None => next_tick = now,
         }
     };
-    let released = limiter.release();
+    let mut released = limiter.release();
+    console.clear_status();
+    // The release at Ctrl-Z wrote its own failures, thus only the failures
+    // of this release get a line here.
+    report(&mut out, &released.failures);
+    released.absorb(at_ctrl_z);
     let still_stopped = limiter.still_stopped(&released);
     // The release above lets each process go, thus the release of the finish
     // finds none. The finish then only ends the journal, and only when each
@@ -358,8 +369,6 @@ fn limit_until_end(
     // Only now does the pipe close. A guardian that still runs then releases
     // a run file that stays. After a failed restart, no guardian runs.
     drop(guardian);
-    console.clear_status();
-    report(&mut out, &released.failures);
     for line in exit_summary(&name_text, owner, &released, &still_stopped) {
         let _ = writeln!(out, "{line}");
     }

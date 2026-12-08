@@ -146,7 +146,10 @@ impl Released {
     /// summary of the run must count that release too. Each list stays in the
     /// order of the process ID.
     pub fn absorb(&mut self, earlier: Self) {
-        let _ = earlier;
+        self.resumed.extend(earlier.resumed);
+        self.resumed.sort_unstable();
+        self.failures.extend(earlier.failures);
+        self.failures.sort_unstable_by_key(|failure| failure.key);
     }
 }
 
