@@ -6411,6 +6411,96 @@ mod tests {
         ));
     }
 
+    /// Each mode that `notify` puts on an open or a close.
+    const EVERY_ACCESS_MODE: [notify::event::AccessMode; 5] = [
+        notify::event::AccessMode::Any,
+        notify::event::AccessMode::Execute,
+        notify::event::AccessMode::Read,
+        notify::event::AccessMode::Write,
+        notify::event::AccessMode::Other,
+    ];
+
+    /// The paths that the tests of [`wakes_the_loop`] put on each event: a
+    /// tracked file of the worktree, and a file of the git directory. Both
+    /// pass [`should_react`], so only the kind of the event decides.
+    const WAKE_TEST_PATHS: [&str; 2] = ["/repo/src/main.rs", "/repo/.git/index"];
+
+    /// Ask [`wakes_the_loop`] about an event of `kind` at `path`, in a
+    /// repository at `/repo` that ignores `target/`.
+    fn wakes_at(kind: notify::EventKind, path: &str) -> bool {
+        let ignore = matcher("/repo", &["target/"]);
+        let git_dirs = [PathBuf::from("/repo/.git")];
+        let event = notify::Event::new(kind).add_path(PathBuf::from(path));
+        wakes_the_loop(&event, &ignore, Path::new("/repo"), &git_dirs)
+    }
+
+    #[test]
+    fn wakes_the_loop_ignores_each_kind_of_read() {
+        // On Linux, `notify` asks inotify for each open of a file, so a read
+        // by an editor, a build, or a walk of gsw itself is an event. A read
+        // changes nothing that gsw shows. A stream of reads that wakes the
+        // loop keeps the drain open, and the screen freezes.
+        use notify::event::{AccessKind, AccessMode};
+        use notify::EventKind;
+        let mut reads = vec![
+            EventKind::Access(AccessKind::Any),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Other),
+        ];
+        for mode in EVERY_ACCESS_MODE {
+            reads.push(EventKind::Access(AccessKind::Open(mode)));
+            if mode != AccessMode::Write {
+                reads.push(EventKind::Access(AccessKind::Close(mode)));
+            }
+        }
+        for kind in reads {
+            for path in WAKE_TEST_PATHS {
+                assert!(
+                    !wakes_at(kind, path),
+                    "{kind:?} at {path} is a read, and a read must wake nothing",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wakes_the_loop_wakes_for_each_kind_of_change() {
+        // Each kind that can follow a change of the tree wakes the loop. A
+        // close after a write is a write. `Any` and `Other` are kinds that
+        // `notify` could not name, so they wake the loop: a redundant walk
+        // costs one walk, and a lost change costs a wrong screen.
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind,
+            RemoveKind, RenameMode,
+        };
+        use notify::EventKind;
+        let changes = [
+            EventKind::Any,
+            EventKind::Other,
+            EventKind::Create(CreateKind::Any),
+            EventKind::Create(CreateKind::File),
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ];
+        for kind in changes {
+            for path in WAKE_TEST_PATHS {
+                assert!(
+                    wakes_at(kind, path),
+                    "{kind:?} at {path} can follow a change, and must wake the loop",
+                );
+            }
+        }
+    }
+
     /// A short debounce keeps the loop tests fast. The events are pre-queued
     /// before the loop runs, so they drain immediately and never actually wait
     /// out the window — only the final disconnect costs nothing — which makes
@@ -15463,6 +15553,59 @@ mod watched_tests {
                 return;
             }
         }
+    }
+
+    /// How long a test of the real watcher waits for an event that must not
+    /// arrive. inotify reports an open some milliseconds after it occurs, so
+    /// a watcher that reacts to a read sends its event well inside this
+    /// bound.
+    #[cfg(target_os = "linux")]
+    const NO_EVENT_BOUND: Duration = Duration::from_secs(1);
+
+    /// A read under the real watcher wakes nothing, and a write wakes the
+    /// loop. On Linux, `notify` asks inotify for each open of a file, so this
+    /// test runs only there: macOS reports no reads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_under_the_real_watcher_sends_no_change_and_a_write_sends_one() {
+        let dir = init_repo();
+        let (tx, rx) = mpsc::channel();
+        let _watched = seeded(dir.path(), tx);
+        drain(&rx, WATCHER_DEADLINE);
+
+        std::fs::read(dir.path().join("a.txt")).expect("read a tracked file");
+        std::fs::read(dir.path().join(".git").join("HEAD")).expect("read a file under .git");
+        assert!(
+            !wakes(&rx, NO_EVENT_BOUND),
+            "a read is not a change, and must send no FsChanged",
+        );
+
+        std::fs::write(dir.path().join("a.txt"), "changed\n").expect("write a tracked file");
+        assert!(
+            wakes(&rx, WATCHER_DEADLINE),
+            "a write to a tracked file must send FsChanged",
+        );
+    }
+
+    /// A walk of an unchanged repository under the real watcher wakes
+    /// nothing. Each walk opens `.git/index` and other files, so a watcher
+    /// that reacts to a read makes gsw react to its own walk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_walk_of_an_unchanged_repository_under_the_real_watcher_sends_no_change() {
+        let dir = init_repo();
+        let home = start_at(dir.path());
+        let (tx, rx) = mpsc::channel();
+        let mut watched = seeded(dir.path(), tx);
+        drain(&rx, WATCHER_DEADLINE);
+
+        watched
+            .walk(&walk_config(), &home, WALK_LOG_LIMIT, None)
+            .expect("walk the unchanged repository");
+        assert!(
+            !wakes(&rx, NO_EVENT_BOUND),
+            "a walk reads the repository and changes nothing, so it must send no FsChanged",
+        );
     }
 
     /// A switch that works moves every later walk to the new worktree. The
