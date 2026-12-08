@@ -445,10 +445,12 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **The exit.** On `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` sends `SIGCONT` to
   each process that it stopped, then exits. After a `SIGKILL`, a crash, or an abort, the guardian
   sends these signals (see [Undo](#undo)). On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
-  stops itself with `SIGSTOP`. When `wb` continues after a stop, the limit continues with a full
-  budget: the CPU time that the group used while `wb` was stopped is not a debt. `wb` sees the end
-  of a stop in one of two ways: a `SIGCONT`, or a gap of more than 1 s between two scans. A
-  debugger on macOS resumes a process with no `SIGCONT`, thus only the gap shows that stop.
+  stops itself with `SIGSTOP`. A process that refuses its `SIGCONT` stays held: `wb` tries it
+  again after `fg` and at the exit, and the exit summary names it while it stays stopped. When
+  `wb` continues after a stop, the limit continues with a full budget: the CPU time that the group
+  used while `wb` was stopped is not a debt. `wb` sees the end of a stop in one of two ways: a
+  `SIGCONT`, or a gap of more than 1 s between two scans. A debugger on macOS resumes a process
+  with no `SIGCONT`, thus only the gap shows that stop.
 - **The scheduling.** The control loop runs in the `QOS_CLASS_USER_INTERACTIVE` class, so that it
   keeps its rhythm of 10 ms on a busy machine.
 

@@ -39,8 +39,9 @@
 //! - Each tick asks the journal to drop the records of the processes that are
 //!   gone. A process that `wb` holds is never gone.
 //! - [`Limiter::finish`] resumes each process, then ends the journal. When a
-//!   resume fails, the journal stays. [`Limiter::release`] never ends the
-//!   journal, because the run continues after Ctrl-Z.
+//!   resume fails, the journal stays. [`Limiter::release`] and
+//!   [`Limiter::pause`] never end the journal, because the run continues
+//!   after Ctrl-Z.
 //! - A drop ends the journal after it resumed each process.
 //!
 //! Each tick that scans adds to a [`Window`]. [`Limiter::take_window`] gives
@@ -141,15 +142,17 @@ pub struct Released {
 }
 
 impl Released {
-    /// Adds each process of `earlier` to this release. A run that cannot stop
-    /// itself at Ctrl-Z ends after the release of that Ctrl-Z, and the exit
-    /// summary of the run must count that release too. Each list stays in the
-    /// order of the process ID.
-    pub fn absorb(&mut self, earlier: Self) {
-        self.resumed.extend(earlier.resumed);
+    /// Adds each process of `resumed` to the resumed list of this release,
+    /// which stays in the order of the process ID.
+    ///
+    /// A run that cannot stop itself at Ctrl-Z ends after the
+    /// [`pause`](Limiter::pause) of that Ctrl-Z, and the exit summary of the
+    /// run must count the processes that the pause resumed. The failures of
+    /// the pause need no merge: each such process stays held, thus the
+    /// release at the end of the run gives its failure.
+    pub fn absorb_resumed(&mut self, resumed: Vec<ProcessKey>) {
+        self.resumed.extend(resumed);
         self.resumed.sort_unstable();
-        self.failures.extend(earlier.failures);
-        self.failures.sort_unstable_by_key(|failure| failure.key);
     }
 }
 
@@ -374,6 +377,21 @@ impl<K: Control, J: Journal> Limiter<K, J> {
     /// process: the caller owns the report of each failure. A failure makes
     /// the limiter keep its journal until the end of its life.
     pub fn release(&mut self) -> Released {
+        let released = self.pause();
+        self.held.clear();
+        self.keep_journal |= !released.failures.is_empty();
+        released
+    }
+
+    /// The release at Ctrl-Z: sends `SIGCONT` to each process that `wb`
+    /// stopped, so that the group runs while `wb` is stopped, and gives each
+    /// process that it could not resume.
+    ///
+    /// A process that the kernel refuses stays held. The scan skips a stopped
+    /// process that `wb` does not hold, thus only the set keeps it. The ticks
+    /// after `fg` and the [`release`](Self::release) at the end of the run try
+    /// it again, and that release gives its failure while it stays refused.
+    pub fn pause(&mut self) -> Released {
         let held: Vec<ProcessKey> = self.held.iter().copied().collect();
         let mut released = Released::default();
         for key in held {
@@ -383,15 +401,7 @@ impl<K: Control, J: Journal> Limiter<K, J> {
                 Resume::Failed(failure) => released.failures.push(failure),
             }
         }
-        self.held.clear();
-        self.keep_journal |= !released.failures.is_empty();
         released
-    }
-
-    /// The release at Ctrl-Z. This stub keeps the old behavior: it lets go
-    /// of each process, also of each process that refused its `SIGCONT`.
-    pub fn pause(&mut self) -> Released {
-        self.release()
     }
 
     /// Reads the state of each process of `released`, each resumed process
@@ -1139,15 +1149,15 @@ mod tests {
     }
 
     #[test]
-    fn a_release_that_absorbs_the_release_at_ctrl_z_keeps_its_stopped_process() {
+    fn a_release_that_absorbs_the_pause_at_ctrl_z_counts_each_process_once() {
         let fake = Fake::terminal();
         let mut limiter = stopped_group(&fake, &[400, 401]);
         fake.refuse(401, true);
-        // The release at Ctrl-Z, before a stop of wb that fails.
-        let at_ctrl_z = limiter.release();
+        // The pause at Ctrl-Z, before a stop of wb that fails.
+        let paused = limiter.pause();
 
         let mut released = limiter.release();
-        released.absorb(at_ctrl_z);
+        released.absorb_resumed(paused.resumed);
 
         assert_eq!(released.resumed, vec![key_of(400)]);
         assert_eq!(
@@ -1162,33 +1172,22 @@ mod tests {
     }
 
     #[test]
-    fn absorb_keeps_each_list_in_the_order_of_the_pid() {
-        let failure = |pid| ResumeFailure {
-            key: key_of(pid),
-            error: io::Error::other("refused"),
-        };
+    fn absorb_resumed_keeps_the_list_in_the_order_of_the_pid() {
         let mut released = Released {
             resumed: vec![key_of(402)],
-            failures: vec![failure(403)],
+            failures: vec![ResumeFailure {
+                key: key_of(403),
+                error: io::Error::other("refused"),
+            }],
         };
 
-        released.absorb(Released {
-            resumed: vec![key_of(400), key_of(404)],
-            failures: vec![failure(401)],
-        });
+        released.absorb_resumed(vec![key_of(400), key_of(404)]);
 
         assert_eq!(
             released.resumed,
             vec![key_of(400), key_of(402), key_of(404)]
         );
-        assert_eq!(
-            released
-                .failures
-                .iter()
-                .map(|failure| failure.key.pid)
-                .collect::<Vec<_>>(),
-            vec![401, 403]
-        );
+        assert_eq!(released.failures.len(), 1);
     }
 
     #[test]

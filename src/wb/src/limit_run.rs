@@ -4,7 +4,10 @@
 //! - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` stop the loop. `wb` sends
 //!   `SIGCONT` to each process that it stopped, then exits 0.
 //! - `SIGTSTP` (Ctrl-Z) makes `wb` resume the group, then stop itself. When
-//!   `wb` continues, the limit continues with a full budget.
+//!   `wb` continues, the limit continues with a full budget. A process that
+//!   refuses its `SIGCONT` stays held: the ticks after `fg` and the release
+//!   at the end of the run try it again, and the exit summary names it while
+//!   it stays stopped.
 //! - After a stop that `wb` cannot catch, the limit also continues with a
 //!   full budget. `wb` sees the end of such a stop in one of two ways: a
 //!   `SIGCONT` (`kill -STOP`, then `kill -CONT`), or a gap of more than
@@ -81,7 +84,7 @@ use crate::console::{exit_summary, start_line, status_text, Console, STATUS_PERI
 use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
-use crate::limiter::{Journal, Limiter, Released, ResumeFailure};
+use crate::limiter::{Journal, Limiter, ResumeFailure};
 use crate::macos::{self, MacKernel};
 use crate::meter::{ProcessKey, StartTime};
 use crate::name::ProcessName;
@@ -294,10 +297,10 @@ fn limit_until_end(
     let mut last_tick = started;
     let mut next_tick = started;
     let mut last_status = started;
-    // The release at Ctrl-Z, when the stop of wb after it fails. The exit
-    // summary counts it, because the release after the loop then finds
-    // nothing.
-    let mut at_ctrl_z = Released::default();
+    // The processes that the pause at Ctrl-Z resumed, when the stop of wb
+    // after it fails. The exit summary counts them, because the release after
+    // the loop does not see them.
+    let mut resumed_at_ctrl_z = Vec::new();
     // No path leaves the run from inside the loop, thus each end of the loop
     // gets the release and the exit summary below.
     let ended = loop {
@@ -310,10 +313,12 @@ fn limit_until_end(
         if flags.suspend.swap(false, Ordering::SeqCst) {
             // The shell writes its own line when wb stops.
             console.clear_status();
-            let released = limiter.release();
-            report(&mut out, &released.failures);
+            // A process that refuses its SIGCONT stays held, thus the ticks
+            // after fg and the release after the loop try it again.
+            let paused = limiter.pause();
+            report(&mut out, &paused.failures);
             if let Err(error) = macos::stop_self() {
-                at_ctrl_z = released;
+                resumed_at_ctrl_z = paused.resumed;
                 break LoopEnd::Failed(error);
             }
             limiter.restart();
@@ -357,10 +362,10 @@ fn limit_until_end(
     };
     let mut released = limiter.release();
     console.clear_status();
-    // The release at Ctrl-Z wrote its own failures, thus only the failures
-    // of this release get a line here.
+    // A process that refused its SIGCONT at Ctrl-Z is still held, thus this
+    // release tried it again, and a second refusal gets its own line.
     report(&mut out, &released.failures);
-    released.absorb(at_ctrl_z);
+    released.absorb_resumed(resumed_at_ctrl_z);
     let still_stopped = limiter.still_stopped(&released);
     // The release above lets each process go, thus the release of the finish
     // finds none. The finish then only ends the journal, and only when each
