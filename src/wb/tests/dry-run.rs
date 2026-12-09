@@ -62,6 +62,9 @@ const REASON_ANCESTOR: &str = "an ancestor of wb, and a stop of it can freeze th
 /// The reason that a report gives for a process of another user.
 const REASON_ANOTHER_USER: &str = "a process of another user";
 
+/// The reason that a report gives for an Apple platform binary.
+const REASON_PLATFORM: &str = "an Apple platform binary, which wb limits only with --allow-system";
+
 /// The reason that a report gives for a stopped process.
 const REASON_STOPPED: &str = "stopped when wb found it, and wb did not stop it";
 
@@ -197,6 +200,11 @@ fn start_wb(program: &Path, name: &str, limit: &[&str]) -> (Running, Reports) {
 /// core.
 fn dry_run(name: &str) -> (Running, Reports) {
     start_wb(Path::new(BIN), name, &["-c", "1"])
+}
+
+/// Like [`dry_run`], with `--allow-system`.
+fn dry_run_allow_system(name: &str) -> (Running, Reports) {
+    start_wb(Path::new(BIN), name, &["-c", "1", "--allow-system"])
 }
 
 /// One report, as a test reads it.
@@ -491,7 +499,7 @@ fn a_long_name_matches_only_the_processes_of_that_name() {
 #[test]
 fn pid_0_and_pid_1_are_skipped() {
     for (name, pid) in [("kernel_task", 0), ("launchd", 1)] {
-        let (_wb, mut reports) = dry_run(name);
+        let (_wb, mut reports) = dry_run_allow_system(name);
         let report = reports.next();
         assert!(
             report.skipped.contains(&(pid, REASON_SYSTEM.to_owned())),
@@ -504,13 +512,52 @@ fn pid_0_and_pid_1_are_skipped() {
 /// `logd` runs as root on each Mac.
 #[test]
 fn a_process_of_another_user_is_skipped() {
-    let (_wb, mut reports) = dry_run("logd");
+    let (_wb, mut reports) = dry_run_allow_system("logd");
     let report = reports.next();
     assert!(!report.skipped.is_empty(), "{report:?}");
     for (pid, reason) in &report.skipped {
         assert_eq!(reason, REASON_ANOTHER_USER, "pid {pid}: {report:?}");
     }
     assert_eq!(report.processes, 0, "{report:?}");
+}
+
+/// `/bin/sleep` is an Apple platform binary on each Mac. Other `sleep`
+/// processes can exist, thus the test reads only the pid of its own child.
+#[test]
+fn an_apple_platform_binary_is_skipped_without_allow_system() {
+    let mut command = childenv::fixture_command("/bin/sleep");
+    command
+        .arg("30")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let sleeper = Running::start(command);
+
+    let (_wb, mut reports) = dry_run("sleep");
+    let report = reports.second();
+    assert!(
+        report
+            .skipped
+            .contains(&(sleeper.pid(), REASON_PLATFORM.to_owned())),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn allow_system_lifts_the_platform_rule() {
+    let mut command = childenv::fixture_command("/bin/sleep");
+    command
+        .arg("30")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let sleeper = Running::start(command);
+
+    let (_wb, mut reports) = dry_run_allow_system("sleep");
+    let report = reports.second();
+    assert!(
+        report.skipped.iter().all(|(pid, _)| *pid != sleeper.pid()),
+        "{report:?}"
+    );
+    assert!(report.processes >= 1, "{report:?}");
 }
 
 #[test]

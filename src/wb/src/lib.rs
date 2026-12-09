@@ -25,9 +25,23 @@
 //! run, and it refuses to start when another `wb` limits its name. The dry
 //! run obeys neither rule. The dry run finds the processes, measures their
 //! CPU use, and shows each process that it never touches, with the reason.
+//!
+//! `wb` does not limit a system process ([`rules`]): an Apple platform binary,
+//! a process of a system account, or a name on a protected list. `wb <NAME>`
+//! for a name on that list exits 2 before it touches anything.
+//! `--allow-system` lifts these three rules, and no other rule. Root can run
+//! `wb`, and a root `wb` limits the processes of each user. A run of root keeps
+//! its run file in a directory that each user can read
+//! ([`ledger::SYSTEM_STATE_DIR`]). `wb --status` reads that directory too, and
+//! `wb --release` of a user names `sudo` for each run of root. `wb --release`
+//! of root sends no signal for a run in the directory of a user.
+//!
+//! [`console`] holds the lines that the limit run writes on standard error: the
+//! start line, the status line, and the exit summary.
 
 pub mod budget;
 pub mod cli;
+pub mod console;
 #[cfg(target_os = "macos")]
 pub mod dry_run;
 #[cfg(target_os = "macos")]

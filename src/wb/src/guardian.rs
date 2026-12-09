@@ -35,6 +35,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::ledger::Owner;
 use crate::macos::{self, MacKernel};
 use crate::release::{self, release_run_file};
 use crate::startup;
@@ -187,18 +188,19 @@ pub enum GuardianFailure {
 impl GuardianFailure {
     /// Gives the text of the end of a run of `name` that this failure
     /// ended. `unresumed` is the count of the processes that `wb` stopped
-    /// and could not resume.
+    /// and could not resume. `owner` is the owner of the run, which decides
+    /// the command that the text names.
     ///
     /// With 0, the text says that `wb` resumed each process. Else it gives
     /// [`unresumed_message`](startup::unresumed_message), which names the
     /// command that resumes them. After a failed restart, no guardian runs
     /// to resume them.
     #[must_use]
-    pub fn end_text(&self, name: &str, unresumed: usize) -> String {
+    pub fn end_text(&self, name: &str, unresumed: usize, owner: Owner) -> String {
         let outcome = if unresumed == 0 {
             RESUMED_TEXT.to_owned()
         } else {
-            startup::unresumed_message(name, unresumed)
+            startup::unresumed_message(name, unresumed, owner)
         };
         match self {
             Self::Restart { gone, error } => format!(
@@ -359,6 +361,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{GuardianFailure, Restart, Ward, Watch, CHECK_PERIOD, IGNORED_SIGNALS};
+    use crate::ledger::Owner;
     use crate::limit_run::STOP_SIGNALS;
 
     #[test]
@@ -497,6 +500,20 @@ mod tests {
     }
 
     #[test]
+    fn the_end_text_of_a_root_run_names_the_release_command_with_sudo() {
+        assert_eq!(
+            GuardianFailure::Check {
+                pid: 10,
+                error: io::Error::other("no answer")
+            }
+            .end_text("node", 1, Owner::Root),
+            "wb cannot check its guardian pid 10: no answer. 1 process that wb stopped can still \
+             be stopped. `sudo wb --release node` resumes it. `wb --status` shows it. Start wb \
+             again."
+        );
+    }
+
+    #[test]
     fn the_texts_of_the_restart_and_of_each_failure_are_exact() {
         assert_eq!(
             Restart {
@@ -511,7 +528,7 @@ mod tests {
                 gone: 10,
                 error: io::Error::other("no process")
             }
-            .end_text("node", 0),
+            .end_text("node", 0, Owner::User),
             "the guardian pid 10 is gone, and wb cannot start a new guardian: no process. wb \
              resumed each process that it stopped, because without the guardian a SIGKILL of wb \
              leaves them stopped. Start wb again when a new process can start."
@@ -521,7 +538,7 @@ mod tests {
                 pid: 10,
                 error: io::Error::other("no answer")
             }
-            .end_text("node", 0),
+            .end_text("node", 0, Owner::User),
             "wb cannot check its guardian pid 10: no answer. wb resumed each process that it \
              stopped, because without the guardian a SIGKILL of wb leaves them stopped. Start wb \
              again."

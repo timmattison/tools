@@ -12,6 +12,9 @@
 //!   user.
 //! - `proc_pidpath` reads the path of the executable file, also for a process
 //!   of another user.
+//! - `csops(CS_OPS_STATUS)` reads the code-signing flags. A normal user can
+//!   read them for each process. The flag `CS_PLATFORM_BINARY` marks a program
+//!   that Apple made.
 //!
 //! [`MacKernel`] also sends the signals of the limit with `kill`, and
 //! [`set_interactive_qos`] keeps the control loop on time on a busy machine.
@@ -26,7 +29,7 @@ use std::time::Duration;
 use crate::limiter::{Control, Signal, SignalError};
 use crate::meter::StartTime;
 use crate::name::long_name;
-use crate::rules::Me;
+use crate::rules::{Me, Signature};
 use crate::scan::{Kernel, Task};
 use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
@@ -219,6 +222,57 @@ impl Kernel for MacKernel {
         buffer.truncate(length);
         Some(buffer)
     }
+
+    fn signature(&mut self, pid: u32) -> Signature {
+        signature_of(pid)
+    }
+}
+
+extern "C" {
+    /// The code-signing call of the kernel, from `<libc/sys/codesign.h>`. The
+    /// `libc` crate does not declare it.
+    fn csops(
+        pid: libc::pid_t,
+        ops: libc::c_uint,
+        useraddr: *mut c_void,
+        usersize: libc::size_t,
+    ) -> c_int;
+}
+
+/// The operation of `csops` that reads the code-signing flags.
+const CS_OPS_STATUS: libc::c_uint = 0;
+
+/// The flag that says the program is a platform binary: Apple made it.
+const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
+
+/// Reads the code-signing status of the process `pid` with
+/// `csops(CS_OPS_STATUS)`. A normal user can read it for each process.
+///
+/// Gives [`Signature::Unreadable`] when the read fails, or when `pid` does not
+/// fit a `pid_t`.
+#[must_use]
+pub fn signature_of(pid: u32) -> Signature {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return Signature::Unreadable;
+    };
+    let mut flags: u32 = 0;
+    // SAFETY: `flags` is valid for writes of 4 bytes, and the size that the
+    // call gets is the size of `flags`.
+    let status = unsafe {
+        csops(
+            pid,
+            CS_OPS_STATUS,
+            ptr::from_mut(&mut flags).cast::<c_void>(),
+            mem::size_of::<u32>(),
+        )
+    };
+    if status != 0 {
+        Signature::Unreadable
+    } else if flags & CS_PLATFORM_BINARY != 0 {
+        Signature::Platform
+    } else {
+        Signature::NotPlatform
+    }
 }
 
 impl Control for MacKernel {
@@ -408,11 +462,12 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::{
-        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target, MacKernel,
-        Timebase, LIST_SLACK, LIST_TRIES,
+        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target,
+        signature_of, MacKernel, Timebase, LIST_SLACK, LIST_TRIES,
     };
     use crate::limiter::{Control, Signal, SignalError};
     use crate::name::COMM_BYTES;
+    use crate::rules::Signature;
     use crate::scan::Kernel;
     use crate::snapshot::Uids;
 
@@ -585,7 +640,12 @@ mod tests {
     impl Sleeper {
         /// Starts `sleep 30`.
         fn start() -> Self {
-            let child = childenv::fixture_command("sleep")
+            Self::start_program("sleep")
+        }
+
+        /// Starts `program 30`, a program that sleeps for 30 s.
+        fn start_program(program: &str) -> Self {
+            let child = childenv::fixture_command(program)
                 .arg("30")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -658,6 +718,26 @@ mod tests {
             ),
             "the kernel has no such process"
         );
+    }
+
+    #[test]
+    fn a_platform_binary_reads_as_platform() {
+        let sleeper = Sleeper::start_program("/bin/sleep");
+        assert_eq!(signature_of(sleeper.pid()), Signature::Platform);
+        let mut kernel = MacKernel::new().expect("the timebase of this Mac");
+        assert_eq!(kernel.signature(sleeper.pid()), Signature::Platform);
+    }
+
+    #[test]
+    fn this_test_binary_reads_as_not_platform() {
+        assert_eq!(signature_of(std::process::id()), Signature::NotPlatform);
+    }
+
+    #[test]
+    fn a_pid_that_cannot_exist_has_an_unreadable_signature() {
+        // macOS gives each process a pid below 100000.
+        assert_eq!(signature_of(100_000), Signature::Unreadable);
+        assert_eq!(signature_of(u32::MAX), Signature::Unreadable);
     }
 
     #[test]
