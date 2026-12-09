@@ -284,9 +284,9 @@ struct Cli {
     no_truecolor: bool,
 
     /// Seconds between watch-mode refreshes when nothing on disk changes.
-    /// Filesystem events still refresh immediately; this is the floor under
-    /// them, and it is what the "next refresh" countdown in the separator
-    /// counts down to. `0` turns the timed refresh off, which also removes the
+    /// A change of a file still refreshes immediately, but a read of a file
+    /// refreshes nothing. This interval is the floor under the changes, and it
+    /// is what the "next refresh" countdown in the separator counts down to. `0` turns the timed refresh off, which also removes the
     /// countdown and leaves gsw purely event-driven. Accepts up to a year.
     #[arg(
         long,

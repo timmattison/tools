@@ -5,14 +5,14 @@
 //! `std::sync::mpsc` channel. Every *decision* — which terminal dimensions to
 //! render for, which filesystem events matter, and how fast the decay timer
 //! should tick — lives in a pure, terminal-free function here
-//! ([`resolve_dimensions`], [`should_react`], [`next_tick`]) so it can be
+//! ([`resolve_dimensions`], [`wakes_the_loop`], [`next_tick`]) so it can be
 //! unit-tested without a pty.
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -266,7 +266,12 @@ impl From<Gitignore> for LiveIgnore {
     }
 }
 
-/// Whether a filesystem event at `path` should wake the render loop.
+/// Whether a filesystem event at `path` should wake the render loop, as far as
+/// its path can tell.
+///
+/// This function decides about the path alone. [`wakes_the_loop`] asks it
+/// only about an event whose kind is a change ([`is_a_change`]). A read is not
+/// a change, so a read wakes nothing, whatever its path.
 ///
 /// `gsw` watches the worktree root *and* the git directory recursively — a
 /// linked worktree splits the two (its `.git` is a file pointing at
@@ -325,6 +330,57 @@ pub(crate) fn should_react(
     true
 }
 
+/// Whether one event of the filesystem watcher wakes the render loop.
+///
+/// The watcher callback of [`spawn_fs_watcher`] asks this function about each
+/// event, and sends one [`Event::FsChanged`] when the answer is yes. Two
+/// conditions must both be true:
+///
+/// - **The kind is a change** ([`is_a_change`]). A read is not a change.
+/// - **One of the paths passes [`should_react`]**, which decides about the
+///   paths alone.
+///
+/// This function is pure: it takes the whole `notify::Event`, so a unit test
+/// can give it each kind of event on each kind of path.
+pub(crate) fn wakes_the_loop(
+    event: &notify::Event,
+    ignore: &LiveIgnore,
+    workdir: &Path,
+    git_dirs: &[PathBuf],
+) -> bool {
+    is_a_change(event.kind)
+        && event
+            .paths
+            .iter()
+            .any(|path| should_react(path, ignore, workdir, git_dirs))
+}
+
+/// Whether an event of this kind can follow a change of the files that gsw
+/// shows.
+///
+/// Each [`notify::EventKind::Access`] kind is a read, and a read changes
+/// nothing, with one exception: `Access(Close(Write))` is the close of a
+/// file that was open for a write, so it is a write.
+///
+/// The reads matter on Linux. `notify` asks inotify for each open of a file,
+/// so each read under a watched path is an event. An editor, rust-analyzer, a
+/// build, Claude Code, and each walk of gsw itself read files in the worktree
+/// more often than once in each [`DEBOUNCE`]. When those reads wake the loop,
+/// the drain never sees a quiet channel, and the screen freezes. macOS
+/// FSEvents reports no reads.
+///
+/// Every other kind is a change. `Any` and `Other` are kinds that `notify`
+/// cannot name, and they are changes too: a redundant wake costs one walk,
+/// but a lost change leaves a wrong screen.
+fn is_a_change(kind: notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+    match kind {
+        notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        notify::EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
 /// Whether freshly-computed output warrants a repaint, i.e. it differs from
 /// what is already on screen.
 ///
@@ -374,9 +430,17 @@ pub(crate) fn next_tick(freshest_age: Duration) -> Option<Duration> {
 /// commit` touching many `.git/` files, an editor's save-and-rename dance)
 /// arrives inside this window and collapses into a single repaint.
 ///
+/// A read is not a change, so it is not part of a burst: [`is_a_change`] drops
+/// each read before it reaches the channel.
+///
 /// A quiet channel is the only thing that ends the drain for every event but
-/// one. [`Event::RunOutput`] is the exception, and [`RUN_DRAIN_BUDGET`] says
-/// why.
+/// two:
+///
+/// - [`Event::RunOutput`] gets a deadline, and [`RUN_DRAIN_BUDGET`] says why.
+/// - [`Event::Key`] ends the wait. After a key, the drain takes only the events
+///   that are already on the channel, and the wake paints at once. An editor,
+///   a build, or Claude Code can write in the worktree more often than once in
+///   each window, and the user must see what each key did.
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// How long the drain goes on absorbing the output of a running command before
@@ -666,9 +730,10 @@ fn wait_window(deadlines: &[Option<Duration>]) -> Option<Duration> {
 /// [`event_loop`] and [`next_tick`]).
 enum Event {
     /// A non-ignored filesystem path under the worktree or git dir changed.
-    /// The path was already classified by [`should_react`] before the event
-    /// was sent, so the loop only needs to know that *something* relevant
-    /// moved — it recomputes the whole render regardless of which path it was.
+    /// The event was already classified by [`wakes_the_loop`] before it was
+    /// sent, so a read never arrives here, and the loop only needs to know
+    /// that *something* relevant moved — it recomputes the whole render
+    /// regardless of which path it was.
     FsChanged,
     /// The terminal was resized — repaint at the new dimensions.
     Resize,
@@ -2592,9 +2657,15 @@ mod probe_tests {
 ///
 /// The watcher covers the worktree root and — for a linked worktree, whose
 /// `.git` lives outside the worktree — the git dir and shared common dir too,
-/// so commits (which write only under those) still register. Every event path
-/// is run through [`should_react`] *before* a wake-up is sent, so ignored
+/// so commits (which write only under those) still register. Every event is
+/// run through [`wakes_the_loop`] *before* a wake-up is sent, so ignored
 /// build churn (`target/`, `node_modules/`) never even reaches the channel.
+///
+/// A read is not a change, and it wakes nothing. On Linux, `notify` asks
+/// inotify for each open of a file, so each read under a watched path is an
+/// event: an editor that reads a file, a build, and each walk of gsw itself.
+/// [`is_a_change`] drops those events, so gsw does not walk again because of
+/// its own walk.
 ///
 /// `ignore` is the caller's [`LiveIgnore`], not one built here: the callback
 /// thread only ever *reads* the matcher, while the render loop rebuilds it on
@@ -2626,11 +2697,7 @@ fn spawn_fs_watcher(
         // One wake-up per relevant event; the loop coalesces bursts anyway, so
         // there's no value in sending once per path. A send error means the
         // receiver is gone (loop ended) — nothing left to do.
-        let relevant = event
-            .paths
-            .iter()
-            .any(|path| should_react(path, &ignore, &filter_workdir, &filter_git_dirs));
-        if relevant {
+        if wakes_the_loop(&event, &ignore, &filter_workdir, &filter_git_dirs) {
             let _ = tx.send(Event::FsChanged);
         }
     })?;
@@ -3696,6 +3763,10 @@ where
 ///
 /// - a burst of filesystem events between renders collapses into **one** collect
 ///   (re-seeding the cache) and at most one paint (coalescing);
+/// - a key paints at once: after a key, the drain takes only the events that
+///   are already on the channel and does not wait for a quiet [`DEBOUNCE`]. A
+///   stream of filesystem events that never goes quiet thus cannot hold back
+///   the frame of a key;
 /// - a decay tick re-renders from cache with **no** collect, advancing every age
 ///   by `clock() - collected_at`, and repaints only if the frame changed;
 /// - a resize re-renders the cached snapshot at the new dimensions with **no**
@@ -3892,26 +3963,23 @@ where
             state.schedule.interval.map(|_| CLOCK_CADENCE),
             state.ui.next_tick(&hooks.clock),
         ]);
-        let woke_for_timeout = match wait {
-            Some(interval) => match rx.recv_timeout(interval) {
-                Ok(event) => {
-                    if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
-                        break;
-                    }
-                    false
+        let first = match wait {
+            Some(interval) => rx.recv_timeout(interval),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        // Whether this wake absorbed a key. A key ends the wait of the drain
+        // below.
+        let mut key_pressed = false;
+        let woke_for_timeout = match first {
+            Ok(event) => {
+                key_pressed = matches!(event, Event::Key(_));
+                if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
+                    break;
                 }
-                Err(RecvTimeoutError::Timeout) => true,
-                Err(RecvTimeoutError::Disconnected) => break,
-            },
-            None => match rx.recv() {
-                Ok(event) => {
-                    if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
-                        break;
-                    }
-                    false
-                }
-                Err(_) => break,
-            },
+                false
+            }
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         // Coalesce a filesystem burst: keep draining until the channel stays
@@ -3920,6 +3988,12 @@ where
         // did. A burst ends on its own, so a quiet channel is the signal that
         // it has; the output of such a run need not end for minutes, so it gets
         // a deadline instead of a signal. A tick has no burst behind it.
+        //
+        // A key ends the wait. After a key, the drain takes only the events
+        // that are already on the channel, and the wake paints at once. A
+        // stream of filesystem events can keep the channel busy for as long
+        // as an editor or a build runs, and the user must see what each key
+        // did. A burst that holds no key coalesces as before.
         let mut quitting = false;
         if !woke_for_timeout {
             // Armed by the first line of run output this drain sees, and left
@@ -3928,10 +4002,19 @@ where
             // existed, and filesystem coalescing is unchanged.
             let mut drain_until: Option<Instant> = None;
             loop {
-                match rx.recv_timeout(debounce) {
+                let next = if key_pressed {
+                    rx.try_recv().map_err(|error| match error {
+                        TryRecvError::Empty => RecvTimeoutError::Timeout,
+                        TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                    })
+                } else {
+                    rx.recv_timeout(debounce)
+                };
+                match next {
                     Ok(event) => {
                         // Asked before `absorb`, which takes the event by value.
                         let streamed = matches!(event, Event::RunOutput(_));
+                        key_pressed |= matches!(event, Event::Key(_));
                         if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
                             // Unlike the first wake, a quit that arrives inside
                             // the drain still paints: the events ahead of it in
@@ -6393,6 +6476,96 @@ mod tests {
             Path::new("/main/wt"),
             &git_dirs,
         ));
+    }
+
+    /// Each mode that `notify` puts on an open or a close.
+    const EVERY_ACCESS_MODE: [notify::event::AccessMode; 5] = [
+        notify::event::AccessMode::Any,
+        notify::event::AccessMode::Execute,
+        notify::event::AccessMode::Read,
+        notify::event::AccessMode::Write,
+        notify::event::AccessMode::Other,
+    ];
+
+    /// The paths that the tests of [`wakes_the_loop`] put on each event: a
+    /// tracked file of the worktree, and a file of the git directory. Both
+    /// pass [`should_react`], so only the kind of the event decides.
+    const WAKE_TEST_PATHS: [&str; 2] = ["/repo/src/main.rs", "/repo/.git/index"];
+
+    /// Ask [`wakes_the_loop`] about an event of `kind` at `path`, in a
+    /// repository at `/repo` that ignores `target/`.
+    fn wakes_at(kind: notify::EventKind, path: &str) -> bool {
+        let ignore = matcher("/repo", &["target/"]);
+        let git_dirs = [PathBuf::from("/repo/.git")];
+        let event = notify::Event::new(kind).add_path(PathBuf::from(path));
+        wakes_the_loop(&event, &ignore, Path::new("/repo"), &git_dirs)
+    }
+
+    #[test]
+    fn wakes_the_loop_ignores_each_kind_of_read() {
+        // On Linux, `notify` asks inotify for each open of a file, so a read
+        // by an editor, a build, or a walk of gsw itself is an event. A read
+        // changes nothing that gsw shows. A stream of reads that wakes the
+        // loop keeps the drain open, and the screen freezes.
+        use notify::event::{AccessKind, AccessMode};
+        use notify::EventKind;
+        let mut reads = vec![
+            EventKind::Access(AccessKind::Any),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Other),
+        ];
+        for mode in EVERY_ACCESS_MODE {
+            reads.push(EventKind::Access(AccessKind::Open(mode)));
+            if mode != AccessMode::Write {
+                reads.push(EventKind::Access(AccessKind::Close(mode)));
+            }
+        }
+        for kind in reads {
+            for path in WAKE_TEST_PATHS {
+                assert!(
+                    !wakes_at(kind, path),
+                    "{kind:?} at {path} is a read, and a read must wake nothing",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wakes_the_loop_wakes_for_each_kind_of_change() {
+        // Each kind that can follow a change of the tree wakes the loop. A
+        // close after a write is a write. `Any` and `Other` are kinds that
+        // `notify` could not name, so they wake the loop: a redundant walk
+        // costs one walk, and a lost change costs a wrong screen.
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
+            RenameMode,
+        };
+        use notify::EventKind;
+        let changes = [
+            EventKind::Any,
+            EventKind::Other,
+            EventKind::Create(CreateKind::Any),
+            EventKind::Create(CreateKind::File),
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ];
+        for kind in changes {
+            for path in WAKE_TEST_PATHS {
+                assert!(
+                    wakes_at(kind, path),
+                    "{kind:?} at {path} can follow a change, and must wake the loop",
+                );
+            }
+        }
     }
 
     /// A short debounce keeps the loop tests fast. The events are pre-queued
@@ -12197,6 +12370,128 @@ mod push_loop_tests {
         assert!(pushes.is_empty(), "ctrl-c must not push");
     }
 
+    /// The gap between two filesystem events of the stream of
+    /// [`paints_the_key_while_a_stream_runs`].
+    /// It is shorter than [`DEBOUNCE`], so the channel never stays quiet for
+    /// a full debounce window while the stream runs.
+    const STREAM_GAP: Duration = Duration::from_millis(50);
+
+    /// How long that stream runs at most when the frame of its key does not
+    /// appear. A loop that paints the key at once stops the stream long
+    /// before this bound.
+    const STREAM_BOUND: Duration = Duration::from_secs(5);
+
+    /// Whether the question of `P` is painted while a stream of filesystem
+    /// events runs.
+    ///
+    /// A thread sends [`Event::FsChanged`] each [`STREAM_GAP`], and `P` after
+    /// the first `events_before_the_key` of them. The loop drains with the real
+    /// [`DEBOUNCE`]. The thread stops when the question of `P` is painted, or
+    /// at [`STREAM_BOUND`]. Then it sends [`Event::Quit`], so the loop ends in
+    /// each case.
+    fn paints_the_key_while_a_stream_runs(events_before_the_key: usize) -> bool {
+        let (tx, rx) = mpsc::channel();
+        let (painted_tx, painted_rx) = mpsc::channel::<()>();
+        let streamer = std::thread::spawn(move || {
+            let give_up_at = Instant::now() + STREAM_BOUND;
+            let mut sent = 0_usize;
+            let painted_in_the_stream = loop {
+                if sent == events_before_the_key {
+                    tx.send(key(KeyCode::Char('P'))).expect("send P");
+                }
+                tx.send(Event::FsChanged).expect("send a filesystem event");
+                sent += 1;
+                match painted_rx.recv_timeout(STREAM_GAP) {
+                    Ok(()) => break true,
+                    Err(RecvTimeoutError::Timeout) if Instant::now() < give_up_at => {}
+                    Err(_) => break false,
+                }
+            };
+            let _ = tx.send(Event::Quit);
+            painted_in_the_stream
+        });
+
+        let mut displayed = String::new();
+        let base = Instant::now();
+        event_loop(
+            &rx,
+            DEBOUNCE,
+            &mut displayed,
+            LoopStart {
+                cache: cache_at(base),
+                freshest: None,
+                schedule: no_timed_refresh_for_push(),
+                ui: PushUi::new(false),
+                session: crate::remote::Session::Local,
+                home: loop_home(),
+                log: LogDemand::Off,
+                start_branch: None,
+                pulls: PullWatch::disabled(),
+            },
+            LoopHooks {
+                collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
+                render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("FRAME"),
+                dimensions: || TEST_DIMS,
+                paint: |output: &str| {
+                    if output.contains(
+                        "Create new remote branch origin/gsw-push without the pre-push hook?",
+                    ) {
+                        // The streamer stops at the first of these signals,
+                        // so a later send finds no receiver.
+                        let _ = painted_tx.send(());
+                    }
+                    Ok(())
+                },
+                clock: move || base,
+                next_tick: timer_off,
+                start_push: |_command: PushCommand, _current: &WorktreePath| {},
+                start_base_update: |_command: crate::update::BaseUpdateCommand,
+                                    _current: &WorktreePath| {},
+                start_tab: no_tab,
+                start_issue: |_steps: crate::issue::Steps,
+                              _current: &WorktreePath,
+                              _generation: Generation| {},
+                start_conflicts: |_current: &WorktreePath, _generation: Generation| {},
+                worktrees: Vec::new,
+                worktree_paths: Vec::new,
+                switch: no_switch,
+                on_start_branch: no_start_branch,
+                start_pull: no_pull,
+                start_return: no_return,
+                fetch_log: no_fetch,
+                render_list: no_list,
+            },
+        )
+        .expect("loop");
+
+        streamer.join().expect("the streamer thread")
+    }
+
+    #[test]
+    fn a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops() {
+        // An editor, a build, or Claude Code can touch the worktree more often
+        // than once in each `DEBOUNCE`. Such a stream never lets the drain see
+        // a quiet channel. A key that the drain absorbs must still paint at
+        // once: a `P` that the user does not see puts the loop in confirm
+        // mode, where the next `q` is the answer "no" and not a quit.
+        assert!(
+            paints_the_key_while_a_stream_runs(3),
+            "the question of P must be painted while the stream of filesystem events runs, \
+             not after it stops",
+        );
+    }
+
+    #[test]
+    fn a_key_that_starts_a_wake_paints_before_a_stream_of_filesystem_events_stops() {
+        // The same rule when the key is the first event of a wake: the stream
+        // that comes after the key must not hold its frame back.
+        assert!(
+            paints_the_key_while_a_stream_runs(0),
+            "the question of P must be painted while the stream of filesystem events runs, \
+             not after it stops",
+        );
+    }
+
     /// A frame that names the branch of its snapshot, so a test reads which
     /// worktree the frame shows.
     fn frame_of(snapshot: &Snapshot, _frame_dims: Dimensions) -> String {
@@ -15447,6 +15742,59 @@ mod watched_tests {
                 return;
             }
         }
+    }
+
+    /// How long a test of the real watcher waits for an event that must not
+    /// arrive. inotify reports an open some milliseconds after it occurs, so
+    /// a watcher that reacts to a read sends its event well inside this
+    /// bound.
+    #[cfg(target_os = "linux")]
+    const NO_EVENT_BOUND: Duration = Duration::from_secs(1);
+
+    /// A read under the real watcher wakes nothing, and a write wakes the
+    /// loop. On Linux, `notify` asks inotify for each open of a file, so this
+    /// test runs only there: macOS reports no reads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_under_the_real_watcher_sends_no_change_and_a_write_sends_one() {
+        let dir = init_repo();
+        let (tx, rx) = mpsc::channel();
+        let _watched = seeded(dir.path(), tx);
+        drain(&rx, WATCHER_DEADLINE);
+
+        std::fs::read(dir.path().join("a.txt")).expect("read a tracked file");
+        std::fs::read(dir.path().join(".git").join("HEAD")).expect("read a file under .git");
+        assert!(
+            !wakes(&rx, NO_EVENT_BOUND),
+            "a read is not a change, and must send no FsChanged",
+        );
+
+        std::fs::write(dir.path().join("a.txt"), "changed\n").expect("write a tracked file");
+        assert!(
+            wakes(&rx, WATCHER_DEADLINE),
+            "a write to a tracked file must send FsChanged",
+        );
+    }
+
+    /// A walk of an unchanged repository under the real watcher wakes
+    /// nothing. Each walk opens `.git/index` and other files, so a watcher
+    /// that reacts to a read makes gsw react to its own walk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_walk_of_an_unchanged_repository_under_the_real_watcher_sends_no_change() {
+        let dir = init_repo();
+        let home = start_at(dir.path());
+        let (tx, rx) = mpsc::channel();
+        let mut watched = seeded(dir.path(), tx);
+        drain(&rx, WATCHER_DEADLINE);
+
+        watched
+            .walk(&walk_config(), &home, WALK_LOG_LIMIT, None)
+            .expect("walk the unchanged repository");
+        assert!(
+            !wakes(&rx, NO_EVENT_BOUND),
+            "a walk reads the repository and changes nothing, so it must send no FsChanged",
+        );
     }
 
     /// A switch that works moves every later walk to the new worktree. The
