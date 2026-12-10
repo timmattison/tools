@@ -1,13 +1,21 @@
 //! The memory pressure of the host.
 //!
-//! The kernel gives two values. One is the pressure level, and the other is the
-//! percentage of the memory that is free.
+//! The reader gives two raw values. One is the pressure level, and the other is
+//! the percentage of the memory that is free. On macOS, they are
+//! `kern.memorystatus_vm_pressure_level` and `kern.memorystatus_level`. On
+//! Linux, `procfs::pressure_level` and `procfs::free_percent` give them.
 
-/// The kernel value of `kern.memorystatus_vm_pressure_level` for normal pressure.
+/// The raw level of normal pressure: the value of
+/// `kern.memorystatus_vm_pressure_level` on macOS, and of
+/// `procfs::pressure_level` on Linux.
 pub const RAW_NORMAL: i32 = 1;
-/// The kernel value of `kern.memorystatus_vm_pressure_level` for warn pressure.
+/// The raw level of warn pressure: the value of
+/// `kern.memorystatus_vm_pressure_level` on macOS, and of
+/// `procfs::pressure_level` on Linux.
 pub const RAW_WARN: i32 = 2;
-/// The kernel value of `kern.memorystatus_vm_pressure_level` for critical pressure.
+/// The raw level of critical pressure: the value of
+/// `kern.memorystatus_vm_pressure_level` on macOS, and of
+/// `procfs::pressure_level` on Linux.
 pub const RAW_CRITICAL: i32 = 4;
 
 /// The name of the normal level.
@@ -16,7 +24,9 @@ pub const NAME_NORMAL: &str = "normal";
 pub const NAME_WARN: &str = "warn";
 /// The name of the critical level.
 pub const NAME_CRITICAL: &str = "critical";
-/// The name of a level that the kernel gave and this tool does not know.
+/// The name of a raw level that this tool does not know. On macOS, it is a
+/// level that the kernel gave. On Linux, it is `procfs::RAW_UNKNOWN`, which
+/// glance gives when the kernel gives no pressure value.
 pub const NAME_UNKNOWN: &str = "unknown";
 
 /// The largest percentage.
@@ -38,7 +48,7 @@ pub enum Level {
 }
 
 impl Level {
-    /// Converts the kernel value into a level.
+    /// Converts the raw level into a level.
     #[must_use]
     pub fn from_raw(raw: i32) -> Level {
         match raw {
@@ -49,7 +59,7 @@ impl Level {
         }
     }
 
-    /// Gives the kernel value back.
+    /// Gives the raw level back.
     #[must_use]
     pub fn raw(self) -> i32 {
         match self {
@@ -80,10 +90,13 @@ pub struct Pressure {
 }
 
 impl Pressure {
-    /// Builds the pressure from the two kernel values.
+    /// Builds the pressure from the two raw values.
     ///
-    /// `level_raw` is `kern.memorystatus_vm_pressure_level`. `free_percent_raw`
-    /// is `kern.memorystatus_level`. A free value outside 0 to 100 clamps.
+    /// `level_raw` is the raw level: `kern.memorystatus_vm_pressure_level` on
+    /// macOS, and `procfs::pressure_level` on Linux. `free_percent_raw` is the
+    /// percentage of the memory that is free: `kern.memorystatus_level` on
+    /// macOS, and `procfs::free_percent` on Linux. A free value outside 0 to
+    /// 100 clamps.
     #[must_use]
     pub fn from_raw(level_raw: i32, free_percent_raw: i32) -> Pressure {
         let free = free_percent_raw.clamp(0, PERCENT_MAX);
