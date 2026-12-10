@@ -135,6 +135,17 @@ pub fn ticks(stat: &str) -> Result<Ticks, ParseError> {
     })
 }
 
+/// The percentage of the memory that is available, from `/proc/meminfo`.
+///
+/// # Errors
+///
+/// Gives a [`ParseError`] if the text has no `MemTotal` or no `MemAvailable`
+/// line, if a value is not a count, or if `MemTotal` is 0.
+pub fn free_percent(meminfo: &str) -> Result<i32, ParseError> {
+    let _ = meminfo;
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +244,53 @@ btime 1700000000
         assert!((share.user() - 0.5).abs() < TOLERANCE, "{share:?}");
         assert!((share.system() - 0.5).abs() < TOLERANCE, "{share:?}");
         assert!(share.idle().abs() < TOLERANCE, "{share:?}");
+    }
+
+    /// A `/proc/meminfo` with the size of the memory and the memory that is
+    /// available, in kB.
+    fn meminfo_with(total: &str, available: &str) -> String {
+        format!(
+            "MemTotal:       {total} kB\nMemFree:          612364 kB\nMemAvailable:   {available} kB\nBuffers:          1024 kB\n"
+        )
+    }
+
+    #[test]
+    fn a_normal_meminfo_file_gives_the_available_share_as_the_free_percentage() {
+        // The test host: 8138256 of 62258444 kB is 13.07% available.
+        assert_eq!(free_percent(&meminfo_with("62258444", "8138256")), Ok(13));
+        assert_eq!(free_percent(&meminfo_with("1000", "1000")), Ok(100));
+        assert_eq!(free_percent(&meminfo_with("1000", "0")), Ok(0));
+    }
+
+    #[test]
+    fn the_free_percentage_rounds_to_the_nearest_whole_percentage() {
+        assert_eq!(free_percent(&meminfo_with("1000", "134")), Ok(13));
+        assert_eq!(free_percent(&meminfo_with("1000", "135")), Ok(14));
+        assert_eq!(free_percent(&meminfo_with("1000", "996")), Ok(100));
+    }
+
+    #[test]
+    fn more_available_memory_than_total_memory_is_100_percent_free() {
+        assert_eq!(free_percent(&meminfo_with("1000", "2000")), Ok(100));
+        let largest = u64::MAX.to_string();
+        assert_eq!(free_percent(&meminfo_with(&largest, &largest)), Ok(100));
+    }
+
+    #[test]
+    fn a_meminfo_file_that_does_not_parse_names_the_file() {
+        let texts = [
+            String::new(),
+            // No MemAvailable line, as before Linux 3.14.
+            "MemTotal:       1000 kB\nMemFree:         500 kB\n".to_owned(),
+            "MemAvailable:   500 kB\n".to_owned(),
+            meminfo_with("0", "0"),
+            meminfo_with("x", "500"),
+            meminfo_with("1000", "-1"),
+            meminfo_with("1000", ""),
+        ];
+        for text in texts {
+            let error = free_percent(&text).expect_err(&text);
+            assert_eq!(error.file(), MEMINFO_PATH, "{text:?}");
+        }
     }
 }
