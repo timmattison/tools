@@ -10031,7 +10031,8 @@ mod push_loop_tests {
     /// `worktree_paths` hook gives the paths of those worktrees. Each read of
     /// either hook moves the clock of the loop on by [`World::list_cost`].
     /// The fake `switch` hook gives [`snapshot_of`] its target, or refuses a
-    /// target in [`World::refused`] with [`REFUSED`].
+    /// target in [`World::refused`] with [`REFUSED`]. The registration of the
+    /// watcher of each worktree comes from [`World::registrations`].
     struct World {
         /// The worktree where gsw started.
         home: WorktreePath,
@@ -10082,6 +10083,11 @@ mod push_loop_tests {
         /// first frame and a switch to the worktree show the old branch,
         /// because they come before that walk.
         branch_switched: Vec<(WorktreePath, String)>,
+        /// The registrations of the watchers, with the worktree of each. The
+        /// start of the loop takes the registration of the home worktree, and
+        /// each switch that works takes the registration of its target. A
+        /// worktree with no registration here gets [`Registration::idle`].
+        registrations: RefCell<Vec<(WorktreePath, Registration)>>,
     }
 
     impl World {
@@ -10117,6 +10123,27 @@ mod push_loop_tests {
                 reddened: Vec::new(),
                 pull_targets: false,
                 branch_switched: Vec::new(),
+                registrations: RefCell::new(Vec::new()),
+            }
+        }
+
+        /// This world, where the next registration of the watcher of the
+        /// worktree `name` is `registration`. See [`World::registrations`].
+        fn registering(self, name: &str, registration: Registration) -> Self {
+            self.registrations
+                .borrow_mut()
+                .push((worktree(name), registration));
+            self
+        }
+
+        /// Take the first registration of the watcher of `path` out of
+        /// [`World::registrations`], or [`Registration::idle`] when none is
+        /// there.
+        fn registration_of(&self, path: &WorktreePath) -> Registration {
+            let mut registrations = self.registrations.borrow_mut();
+            match registrations.iter().position(|(owner, _)| owner == path) {
+                Some(index) => registrations.remove(index).1,
+                None => Registration::idle(),
             }
         }
 
@@ -10321,7 +10348,7 @@ mod push_loop_tests {
                 log: LogDemand::Off,
                 start_branch,
                 pulls,
-                registration: Registration::idle(),
+                registration: world.registration_of(&world.home),
             },
             LoopHooks {
                 collect: |current: &WorktreePath, _limit: usize| {
@@ -10417,7 +10444,10 @@ mod push_loop_tests {
                     if world.vanishing.contains(target) {
                         removed.borrow_mut().push(target.clone());
                     }
-                    Ok(opened_idle(snapshot_here(target)))
+                    Ok(Opened {
+                        snapshot: snapshot_here(target),
+                        registration: world.registration_of(target),
+                    })
                 },
                 on_start_branch: |_branch: &StartBranch, path: &WorktreePath| {
                     seen.borrow_mut().start_branch_probes.push(path.clone());
@@ -15049,6 +15079,117 @@ mod push_loop_tests {
             strip_ansi(&displayed).contains(MEASURED_CLEAN),
             "the next measurement must report, got {displayed:?}",
         );
+    }
+
+    // ---- The registration of the watcher ----
+
+    /// How long a held registration waits for its release before it ends on
+    /// its own. A loop that waits for the registration ends only after this
+    /// bound, so the test fails rather than blocks. A loop that does not wait
+    /// ends long before it.
+    const HOLD_BOUND: Duration = Duration::from_secs(10);
+
+    /// How a held registration ended.
+    #[derive(Debug, PartialEq, Eq)]
+    enum HoldEnd {
+        /// The test released it, or let it go.
+        Released,
+        /// Nobody released it within [`HOLD_BOUND`].
+        TimedOut,
+    }
+
+    /// A registration that the test holds open, as the walk of `notify` holds
+    /// the registration of a large worktree open. The registration ends when
+    /// the test releases it, or after [`HOLD_BOUND`]. It sends no watcher.
+    struct Hold {
+        /// Says that the registration started to run.
+        started: Receiver<()>,
+        /// Releases the registration.
+        release: Sender<()>,
+        /// Says how the registration ended.
+        ended: Receiver<HoldEnd>,
+    }
+
+    impl Hold {
+        /// A held registration, and the hold that releases it.
+        fn new() -> (Self, Registration) {
+            let (started_tx, started) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel::<()>();
+            let (ended_tx, ended) = mpsc::channel();
+            let registration = Registration::new(move |_generation| {
+                let _ = started_tx.send(());
+                let end = match release_rx.recv_timeout(HOLD_BOUND) {
+                    Err(RecvTimeoutError::Timeout) => HoldEnd::TimedOut,
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => HoldEnd::Released,
+                };
+                let _ = ended_tx.send(end);
+            });
+            (
+                Self {
+                    started,
+                    release,
+                    ended,
+                },
+                registration,
+            )
+        }
+
+        /// Wait until the registration started, for at most [`HOLD_BOUND`],
+        /// and say whether it still waits for its release.
+        ///
+        /// # Panics
+        ///
+        /// Panics when the registration does not start within the bound.
+        fn still_held(&self) -> bool {
+            self.started
+                .recv_timeout(HOLD_BOUND)
+                .expect("the loop must run the registration of the watcher");
+            matches!(self.ended.try_recv(), Err(TryRecvError::Empty))
+        }
+
+        /// Release the registration, and wait for its end, for at most
+        /// [`HOLD_BOUND`]. Gives how it ended, or `None` when it did not end.
+        fn release(self) -> Option<HoldEnd> {
+            let _ = self.release.send(());
+            self.ended.recv_timeout(HOLD_BOUND).ok()
+        }
+    }
+
+    #[test]
+    fn a_quit_and_the_first_lookup_do_not_wait_for_the_registration_of_the_watcher() {
+        // On Linux, the registration of the watcher walks the whole tree. A
+        // `q` or a Ctrl-C that arrives after the first frame must end the loop
+        // at once, and the first lookup must start at once, while the
+        // registration still runs.
+        let quits = [
+            ("q", key(KeyCode::Char('q'))),
+            (
+                "Ctrl-C",
+                Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            ),
+        ];
+        for (name, quit) in quits {
+            let (hold, registration) = Hold::new();
+            let seen = pull_run(
+                pull_setup(World::alone().registering(ALONE, registration)),
+                vec![vec![quit]],
+            );
+
+            assert!(
+                hold.still_held(),
+                "a {name} must end the loop while the registration of the watcher still runs",
+            );
+            assert_eq!(
+                lookup_targets(&seen),
+                vec![pull_target_of(&worktree(ALONE))],
+                "the first lookup must start while the registration still runs ({name})",
+            );
+            assert_eq!(
+                hold.release(),
+                Some(HoldEnd::Released),
+                "the registration must end at its release ({name})",
+            );
+        }
     }
 
     // ---- The pull-request lookups ----
