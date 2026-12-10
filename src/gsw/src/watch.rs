@@ -15313,8 +15313,11 @@ mod push_loop_tests {
         // registration of charlie ends after the registration of alpha. The
         // watcher of alpha must stay, and the late watcher of charlie must go
         // at once, so a change in charlie wakes nothing. Its arrival must
-        // walk nothing either. The clock moves one hour at each read, so no
-        // cooldown holds a walk back.
+        // walk nothing either.
+        //
+        // Each read of a list of the worktrees moves the clock one hour. Down
+        // and Esc read the list and switch nothing, so they let the cooldown
+        // of the last walk end before the next arrival.
         let drops = Arc::new(std::sync::Mutex::new(Vec::new()));
         let watcher_of = |generation: Generation, name: &'static str| Event::WatcherRegistered {
             generation,
@@ -15326,16 +15329,18 @@ mod push_loop_tests {
         let at_bravo = Generation::default();
         let at_charlie = at_bravo.next();
         let at_alpha = at_charlie.next();
-        let (_screen, seen) = drive_bursts(
+        let pass_time = || vec![key(KeyCode::Down), key(KeyCode::Esc)];
+        let (_paints, seen) = paints_of(
+            in_world(World::three().slow_list(Duration::from_secs(3600))),
             vec![
                 vec![watcher_of(at_bravo, BRAVO)],
                 vec![key(KeyCode::Right), key(KeyCode::Right)],
+                pass_time(),
                 vec![watcher_of(at_alpha, ALPHA)],
+                pass_time(),
                 vec![watcher_of(at_charlie, CHARLIE)],
                 vec![Event::Quit],
             ],
-            in_world(World::three()),
-            stepping_clock(Instant::now(), Duration::from_secs(3600)),
         );
 
         assert_eq!(
