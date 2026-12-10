@@ -296,11 +296,10 @@ pub fn host_name(hostname: &[u8]) -> HostName {
 ///
 /// Gives the [`ParseError`] of the first file whose text does not parse.
 pub fn reading(stat: &str, meminfo: &str, pressure: Option<&str>) -> Result<Reading, ParseError> {
-    let _ = (stat, meminfo, pressure);
     Ok(Reading {
-        ticks: Ticks::default(),
-        pressure_level: RAW_UNKNOWN,
-        free_percent: 0,
+        ticks: ticks(stat)?,
+        pressure_level: pressure_level(pressure)?,
+        free_percent: free_percent(meminfo)?,
     })
 }
 
