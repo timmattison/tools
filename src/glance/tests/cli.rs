@@ -276,3 +276,16 @@ fn a_run_that_needs_the_status_item_on_linux_names_the_modes_that_work() {
         }
     }
 }
+
+#[test]
+fn help_says_that_the_host_of_host_can_be_a_mac_or_a_linux_host() {
+    let output = run(&["--help"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    // One space between each two words, so a wrap of the help text does not
+    // change the result.
+    let words = glyphs(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(words.contains("a Mac or a Linux host"), "{words}");
+}
