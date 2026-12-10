@@ -74,7 +74,7 @@ const USAGE_ERROR: i32 = 2;
 const ALPHA: &str = "alpha";
 const BETA: &str = "tim@beta";
 
-/// The flag that shows the name that the second Mac reports.
+/// The flag that shows the name that the second host reports.
 const RESOLVE: &str = "--resolve";
 
 /// The flag that keeps the status item in the process of the run.

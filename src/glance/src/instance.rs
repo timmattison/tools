@@ -73,7 +73,7 @@ const STOP_POLL: Duration = Duration::from_millis(10);
 pub enum Target {
     /// This Mac.
     Local,
-    /// The second Mac at this `--host` destination, as the user typed it.
+    /// The second host at this `--host` destination, as the user typed it.
     Host(Destination),
 }
 

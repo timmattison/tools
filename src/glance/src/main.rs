@@ -135,7 +135,7 @@ struct Cli {
 
 #[cfg(target_os = "macos")]
 impl Cli {
-    /// The second Mac of this command line, or `None` for this Mac.
+    /// The second host of this command line, or `None` for this Mac.
     fn remote(&self) -> Option<Remote> {
         self.host.clone().map(|destination| Remote {
             destination,

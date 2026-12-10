@@ -121,7 +121,7 @@ enum Source {
         /// The rules that turn each reading into a sample.
         input: KernelInput,
     },
-    /// A second Mac, through one `ssh` connection at a time.
+    /// A second host, through one `ssh` connection at a time.
     Remote {
         /// The connection that starts again after each end.
         feed: Feed,
@@ -672,7 +672,7 @@ fn register_observers(monitor: &Monitor) {
 /// Starts the status item and runs until the user quits.
 ///
 /// With no `remote`, the status item shows the kernel of this Mac. With a
-/// `remote`, it shows the second Mac through `ssh`.
+/// `remote`, it shows the second host through `ssh`.
 ///
 /// The function does the first update before the run loop starts, so the
 /// status item has its frames and its width from the start. In remote mode,

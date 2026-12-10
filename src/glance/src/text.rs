@@ -149,16 +149,16 @@ pub fn error_json(host: &HostName, reason: &str) -> String {
 /// One line of the stream, read back.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamLine {
-    /// A sample that a Mac read.
+    /// A sample that a host read.
     Sample {
-        /// The short name of the Mac that read the kernel.
+        /// The short name of the host that read the kernel.
         host: HostName,
         /// The sample.
         sample: Sample,
     },
-    /// A failed read on a Mac.
+    /// A failed read on a host.
     Error {
-        /// The short name of the Mac that failed to read.
+        /// The short name of the host that failed to read.
         host: HostName,
         /// The reason of the failure.
         reason: String,
@@ -317,9 +317,9 @@ fn sample_of(object: &Map<String, Value>) -> Result<Sample, LineError> {
 /// Where the values of the menu come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Origin<'a> {
-    /// The name that the status item shows for the Mac whose kernel gave the values.
+    /// The name that the status item shows for the host whose kernel gave the values.
     /// In remote mode, it is the destination, or with `--resolve` the name that the
-    /// second Mac reports.
+    /// second host reports.
     pub host: &'a str,
     /// The SSH destination in remote mode, as the user typed it. `None` in local mode.
     pub destination: Option<&'a str>,
