@@ -199,7 +199,62 @@ pub fn free_percent(meminfo: &str) -> Result<i32, ParseError> {
 /// normal. The levels that the kernel gives stay 1, 2, and 4, as on macOS.
 pub const RAW_UNKNOWN: i32 = 0;
 
+/// The `avg10` of the `some` line from which the level is warn: the
+/// percentage of the last 10 seconds in which at least one task waited for
+/// memory.
+///
+/// This value is a first choice, not a measurement.
+const WARN_SOME_AVG10: f64 = 10.0;
+
+/// The `avg10` of the `full` line from which the level is critical: the
+/// percentage of the last 10 seconds in which all tasks that were not idle
+/// waited for memory.
+///
+/// This value is a first choice, not a measurement.
+const CRITICAL_FULL_AVG10: f64 = 10.0;
+
+/// The first word of the line of the stalls of at least one task.
+const SOME_LABEL: &str = "some";
+
+/// The first word of the line of the stalls of all tasks that are not idle.
+const FULL_LABEL: &str = "full";
+
+/// The start of the word that holds the average of the last 10 seconds.
+const AVG10_PREFIX: &str = "avg10=";
+
+/// The largest `avg10`, a percentage.
+const AVG10_MAX: f64 = 100.0;
+
+/// The `avg10` value of the line `label` of a pressure file.
+fn avg10(pressure: &str, label: &str) -> Result<f64, ParseError> {
+    let error = |reason: String| ParseError {
+        file: PRESSURE_PATH,
+        reason,
+    };
+    let line = line_with_label(pressure, label).ok_or_else(|| {
+        error(format!(
+            "the file has no line that starts with \"{label} \""
+        ))
+    })?;
+    let word = line
+        .split_ascii_whitespace()
+        .find_map(|word| word.strip_prefix(AVG10_PREFIX))
+        .ok_or_else(|| error(format!("the {label} line has no {AVG10_PREFIX}")))?;
+    word.parse::<f64>()
+        .ok()
+        .filter(|value| (0.0..=AVG10_MAX).contains(value))
+        .ok_or_else(|| {
+            error(format!(
+                "the {label} line holds {AVG10_PREFIX}{word}, which is not a percentage"
+            ))
+        })
+}
+
 /// The raw pressure level of `/proc/pressure/memory`.
+///
+/// The level is critical if `avg10` of the `full` line is 10 or more. Else it
+/// is warn if `avg10` of the `some` line is 10 or more. Else it is normal. The
+/// raw levels are the levels of macOS: 1, 2, and 4.
 ///
 /// `None` is a kernel that gives no such file, and gives [`RAW_UNKNOWN`].
 ///
@@ -208,9 +263,18 @@ pub const RAW_UNKNOWN: i32 = 0;
 /// Gives a [`ParseError`] if the text has no `some` or no `full` line, or if
 /// the `avg10` value of one of them is absent or is not a percentage.
 pub fn pressure_level(pressure: Option<&str>) -> Result<i32, ParseError> {
-    let _ = pressure;
-    let _ = (RAW_NORMAL, RAW_WARN, RAW_CRITICAL);
-    Ok(-1)
+    let Some(pressure) = pressure else {
+        return Ok(RAW_UNKNOWN);
+    };
+    let some = avg10(pressure, SOME_LABEL)?;
+    let full = avg10(pressure, FULL_LABEL)?;
+    Ok(if full >= CRITICAL_FULL_AVG10 {
+        RAW_CRITICAL
+    } else if some >= WARN_SOME_AVG10 {
+        RAW_WARN
+    } else {
+        RAW_NORMAL
+    })
 }
 
 #[cfg(test)]
