@@ -74,7 +74,7 @@ glance                    # glance: stopped the status item that ran as PID 4242
 
 In `--stream`, a failed read gives the line `{"host":"<name>","error":"<reason>"}`, and the stream continues.
 
-A Linux host prints the same seven keys, and its raw levels are the levels of macOS. A Linux kernel with no `/proc/pressure/memory` gives `"pressure_level":"unknown"` and `"pressure_level_raw":0` (see [A Linux host](#a-linux-host)).
+A Linux host prints the same seven keys, and its raw levels are the levels of macOS. A Linux kernel that gives no memory pressure gives `"pressure_level":"unknown"` and `"pressure_level_raw":0` (see [A Linux host](#a-linux-host)).
 
 ## Show a second host
 
@@ -121,7 +121,7 @@ The reader of Linux reads four files. It needs no unsafe code and starts no chil
 
 - **The raw levels are the levels of macOS**: 1 is normal, 2 is warn, and 4 is critical. Thus the Mac reads a line of a Linux host as it reads a line of a Mac.
 - **The two thresholds of 10 are a first choice, not a measurement.** `avg10` of `some` is the percentage of the last 10 seconds in which at least one task waited for memory. `avg10` of `full` is the percentage in which all tasks that were not idle waited for memory.
-- **A kernel with no `/proc/pressure/memory` gives the unknown level**, which shows gray, never green. The read does not fail. A kernel without pressure stall information, or one that starts with `psi=0`, gives no such file.
+- **A kernel that gives no memory pressure gives the unknown level**, which shows gray, never green. The read does not fail. A kernel without pressure stall information gives no `/proc/pressure/memory`. A kernel that starts with it off, for example with `psi=0`, can keep the file and refuse its read with `EOPNOTSUPP`.
 - **A file that does not parse gives an error line**, for example `cannot read /proc/stat: the file has no line that starts with "cpu "`, and the stream continues.
 
 ## Start at login

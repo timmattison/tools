@@ -268,8 +268,9 @@ mod linux {
 
         /// Reads the CPU tick counters and the memory pressure.
         ///
-        /// A kernel with no `/proc/pressure/memory` gives the unknown level, and
-        /// the read does not fail.
+        /// A kernel that gives no pressure value gives the unknown level, and
+        /// the read does not fail. Such a kernel has no `/proc/pressure/memory`,
+        /// or it refuses the read of that file with `EOPNOTSUPP`.
         ///
         /// # Errors
         ///
@@ -285,7 +286,9 @@ mod linux {
 
     /// The pressure text, from the result of the read of `PRESSURE_PATH`.
     ///
-    /// `Ok(None)` is a kernel that gives no pressure value.
+    /// `Ok(None)` is a kernel that gives no pressure value. A kernel without
+    /// pressure stall information has no file. A kernel that starts with it
+    /// off can keep the file, and refuse its read with `EOPNOTSUPP`.
     ///
     /// # Errors
     ///
@@ -293,7 +296,12 @@ mod linux {
     fn pressure_text(read: io::Result<String>) -> Result<Option<String>, ReadError> {
         match read {
             Ok(text) => Ok(Some(text)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::EOPNOTSUPP) =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(io_error(PRESSURE_PATH, &error)),
         }
     }

@@ -27,7 +27,8 @@ pub const STAT_PATH: &str = "/proc/stat";
 pub const MEMINFO_PATH: &str = "/proc/meminfo";
 
 /// The file that holds the pressure stall information of the memory. A
-/// kernel with no pressure stall information gives no such file.
+/// kernel with no pressure stall information gives no such file. A kernel that
+/// starts with it off can keep the file, and refuse its read.
 pub const PRESSURE_PATH: &str = "/proc/pressure/memory";
 
 /// The file that holds the name of this host.
@@ -195,7 +196,8 @@ pub fn free_percent(meminfo: &str) -> Result<i32, ParseError> {
     Ok(i32::from(u8::try_from(percent).unwrap_or(PERCENT_MAX)))
 }
 
-/// The raw level when the kernel gives no [`PRESSURE_PATH`].
+/// The raw level when the kernel gives no pressure value: it has no
+/// [`PRESSURE_PATH`], or it refuses the read of that file.
 ///
 /// `Level::from_raw` reads it as unknown, which shows gray and never reads as
 /// normal. The levels that the kernel gives stay 1, 2, and 4, as on macOS.
@@ -258,7 +260,7 @@ fn avg10(pressure: &str, label: &str) -> Result<f64, ParseError> {
 /// is warn if `avg10` of the `some` line is 10 or more. Else it is normal. The
 /// raw levels are the levels of macOS: 1, 2, and 4.
 ///
-/// `None` is a kernel that gives no such file, and gives [`RAW_UNKNOWN`].
+/// `None` is a kernel that gives no pressure value, and gives [`RAW_UNKNOWN`].
 ///
 /// # Errors
 ///
@@ -290,7 +292,7 @@ pub fn host_name(hostname: &[u8]) -> HostName {
 
 /// One reading of the kernel, from the text of the three files of the values.
 ///
-/// `pressure` is `None` when the kernel gives no [`PRESSURE_PATH`].
+/// `pressure` is `None` when the kernel gives no pressure value.
 ///
 /// # Errors
 ///
