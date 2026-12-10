@@ -34,7 +34,9 @@ When the status item of the target runs already, glance stops it and starts
 no new one. Thus a second run of the same command closes the status item.
 A new status item runs in the background, and glance returns to the shell
 when it is up. -f keeps the status item in the foreground.
---sample and --stream never stop a status item.";
+--sample and --stream never stop a status item.
+On Linux, only --sample and --stream work. A Mac shows the charts of a
+Linux host with --host.";
 
 /// The text that `glance` gives on a platform other than macOS and Linux.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -83,9 +85,9 @@ struct Cli {
     #[arg(long, value_name = "N", requires = "stream")]
     count: Option<u64>,
 
-    /// Show the charts of a second Mac. glance opens one ssh connection to
-    /// DESTINATION and runs `glance --stream` there. The status item names
-    /// the Mac DESTINATION, as you typed it.
+    /// Show the charts of a second host: a Mac or a Linux host. glance opens
+    /// one ssh connection to DESTINATION and runs `glance --stream` there.
+    /// The status item names the host DESTINATION, as you typed it.
     #[arg(
         long = flags::HOST,
         value_name = "DESTINATION",
@@ -93,7 +95,7 @@ struct Cli {
     )]
     host: Option<Destination>,
 
-    /// The path of glance on the second Mac. A leading ~/ names the home
+    /// The path of glance on the second host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
     #[arg(
         long = flags::REMOTE_BINARY,
@@ -103,7 +105,7 @@ struct Cli {
     )]
     remote_binary: RemoteBinary,
 
-    /// Show the name that the second Mac reports, as `hostname -s` gives it
+    /// Show the name that the second host reports, as `hostname -s` gives it
     /// there, in place of DESTINATION. Before the first line arrives, the
     /// status item shows DESTINATION. Needs --host.
     #[arg(long = flags::RESOLVE, requires = "host")]
