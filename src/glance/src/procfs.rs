@@ -135,15 +135,61 @@ pub fn ticks(stat: &str) -> Result<Ticks, ParseError> {
     })
 }
 
+/// The name of the line of `/proc/meminfo` that holds the size of the memory.
+const TOTAL_KEY: &str = "MemTotal";
+
+/// The name of the line of `/proc/meminfo` that holds the memory that new
+/// work can get without a swap. Linux 3.14 and later give it.
+const AVAILABLE_KEY: &str = "MemAvailable";
+
+/// The largest percentage.
+const PERCENT_MAX: u8 = 100;
+
+/// The value of the line `key:` of `/proc/meminfo`, in kB.
+fn meminfo_value(meminfo: &str, key: &str) -> Result<u64, ParseError> {
+    let error = |reason: String| ParseError {
+        file: MEMINFO_PATH,
+        reason,
+    };
+    let rest = meminfo
+        .lines()
+        .find_map(|line| {
+            line.split_once(':')
+                .and_then(|(name, rest)| (name == key).then_some(rest))
+        })
+        .ok_or_else(|| error(format!("the file has no line {key}")))?;
+    let word = rest.split_ascii_whitespace().next().unwrap_or_default();
+    word.parse().map_err(|_| {
+        error(format!(
+            "the line {key} holds \"{word}\", which is not a size"
+        ))
+    })
+}
+
 /// The percentage of the memory that is available, from `/proc/meminfo`.
+///
+/// The percentage is `MemAvailable` / `MemTotal`, rounded to the nearest
+/// whole percentage. More available memory than total memory gives 100.
 ///
 /// # Errors
 ///
 /// Gives a [`ParseError`] if the text has no `MemTotal` or no `MemAvailable`
 /// line, if a value is not a count, or if `MemTotal` is 0.
 pub fn free_percent(meminfo: &str) -> Result<i32, ParseError> {
-    let _ = meminfo;
-    Ok(0)
+    let total = meminfo_value(meminfo, TOTAL_KEY)?;
+    let available = meminfo_value(meminfo, AVAILABLE_KEY)?;
+    if total == 0 {
+        return Err(ParseError {
+            file: MEMINFO_PATH,
+            reason: format!("the line {TOTAL_KEY} holds 0"),
+        });
+    }
+    // In 128 bits, the product of a 64-bit size and 100 cannot overflow.
+    let total = u128::from(total);
+    let available = u128::from(available).min(total);
+    let percent = (available * u128::from(PERCENT_MAX) + total / 2) / total;
+    // `available` is at most `total`, thus the percentage is at most 100.
+    Ok(i32::from(u8::try_from(percent).unwrap_or(PERCENT_MAX)))
 }
 
 #[cfg(test)]
