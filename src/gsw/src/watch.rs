@@ -15289,6 +15289,68 @@ mod push_loop_tests {
         );
     }
 
+    /// A stand-in for a watcher. Its drop writes its name into a log that
+    /// the test reads, so the test sees when the loop dropped each watcher.
+    struct WatcherStandIn {
+        /// The name of the worktree of the watcher.
+        name: &'static str,
+        /// The names of the watchers that were dropped, in order.
+        drops: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl Drop for WatcherStandIn {
+        fn drop(&mut self) {
+            self.drops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(self.name);
+        }
+    }
+
+    #[test]
+    fn a_late_registration_of_an_earlier_switch_does_not_replace_the_watcher_on_the_screen() {
+        // Right goes from bravo to charlie, and Right again goes to alpha. The
+        // registration of charlie ends after the registration of alpha. The
+        // watcher of alpha must stay, and the late watcher of charlie must go
+        // at once, so a change in charlie wakes nothing. Its arrival must
+        // walk nothing either. The clock moves one hour at each read, so no
+        // cooldown holds a walk back.
+        let drops = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let watcher_of = |generation: Generation, name: &'static str| Event::WatcherRegistered {
+            generation,
+            watcher: LiveWatcher::new(WatcherStandIn {
+                name,
+                drops: Arc::clone(&drops),
+            }),
+        };
+        let at_bravo = Generation::default();
+        let at_charlie = at_bravo.next();
+        let at_alpha = at_charlie.next();
+        let (_screen, seen) = drive_bursts(
+            vec![
+                vec![watcher_of(at_bravo, BRAVO)],
+                vec![key(KeyCode::Right), key(KeyCode::Right)],
+                vec![watcher_of(at_alpha, ALPHA)],
+                vec![watcher_of(at_charlie, CHARLIE)],
+                vec![Event::Quit],
+            ],
+            in_world(World::three()),
+            stepping_clock(Instant::now(), Duration::from_secs(3600)),
+        );
+
+        assert_eq!(
+            *drops.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![BRAVO, CHARLIE, ALPHA],
+            "the switch must drop the watcher of bravo, the late watcher of charlie must go at \
+             its arrival, and the watcher of alpha must stay until the loop ends",
+        );
+        assert_eq!(
+            seen.collected_from,
+            vec![worktree(BRAVO), worktree(ALPHA)],
+            "only the arrival of a watcher of the worktree on the screen must walk",
+        );
+    }
+
     // ---- The pull-request lookups ----
 
     /// The frame text of the pull-request tests: the branch of the snapshot,
