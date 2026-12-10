@@ -10,7 +10,8 @@ pub struct Reading {
     pub ticks: Ticks,
     /// The raw pressure level: 1 is normal, 2 is warn, and 4 is critical. On
     /// macOS, it is `kern.memorystatus_vm_pressure_level`. On Linux,
-    /// `procfs::pressure_level` gives it, and 0 is a kernel with no pressure
+    /// `procfs::pressure_level` gives it, and 0 is a kernel that gives no
+    /// pressure value: it has no pressure file, or it refuses the read of that
     /// file.
     pub pressure_level: i32,
     /// The percentage of the memory that is free. On macOS, it is
