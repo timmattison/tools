@@ -135,7 +135,7 @@ impl RemoteInput {
         }
     }
 
-    /// The Mac that the values come from.
+    /// The host that the values come from.
     ///
     /// With [`HostNaming::Destination`], the host is the destination. With
     /// [`HostNaming::Reported`], the host is the host of the newest line, or

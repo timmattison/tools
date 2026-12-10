@@ -4,9 +4,9 @@
 //! One status item in the menu bar shows two small charts, each as high as the
 //! menu bar. The left chart shows the share of the CPU time that the
 //! system and the user processes use. The right chart shows the memory in use,
-//! in the color of the pressure level of the kernel. The name of the Mac is in
+//! in the color of the pressure level of the kernel. The name of the host is in
 //! small text at the top of the charts. In local mode, it is the short name of
-//! the Mac, as `hostname -s` gives it.
+//! this Mac, as `hostname -s` gives it.
 //!
 //! The monitors that this tool replaces use much memory and much CPU time. The
 //! kernel gives each value in one cheap call, and two charts of 32 columns

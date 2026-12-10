@@ -161,7 +161,7 @@ impl State {
         }
     }
 
-    /// The Mac that the values come from, for the menu and the label.
+    /// The host that the values come from, for the menu and the label.
     fn origin(&self) -> Origin<'_> {
         match &self.source {
             Source::Kernel { reader, .. } => Origin {

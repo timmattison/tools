@@ -68,7 +68,7 @@ pub const STOP_BOUND: Duration = Duration::from_secs(10);
 /// The time between two looks at the lock while [`stop`] waits.
 const STOP_POLL: Duration = Duration::from_millis(10);
 
-/// The Mac whose values a status item shows.
+/// The host whose values a status item shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// This Mac.
