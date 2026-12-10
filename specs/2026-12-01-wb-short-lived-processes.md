@@ -368,8 +368,19 @@ did not do a test of the child times.
    pnpm install --prefer-offline --frozen-lockfile --filter "@megarepo/review-tools..."
    ```
 
-6. If `langchainjs` is not at `~/code/langchainjs`, change `JEST_DIR` in
-   `run.zsh`.
+6. Clone `langchainjs` into `$W/langchainjs` at `06f4de8a37`. Its lock file
+   gives jest 29.7.0 and `@swc/jest` 0.2.29. The copy of the spike was at that
+   commit, with local changes to `examples/package.json` and `yarn.lock`. The
+   repository holds its own Yarn 3.5.1, thus no global `yarn` is necessary.
+   Install the packages of `langchain-core`, then point `JEST_DIR` in `run.zsh`
+   at the copy:
+
+   ```bash
+   git clone https://github.com/langchain-ai/langchainjs $W/langchainjs
+   git -C $W/langchainjs checkout 06f4de8a37
+   (cd $W/langchainjs && node .yarn/releases/yarn-3.5.1.cjs workspaces focus @langchain/core)
+   sed -i '' "s|^JEST_DIR=.*|JEST_DIR=$W/langchainjs/langchain-core|" $W/run.zsh
+   ```
 7. Run each case. All of the cases take about 20 minutes. wb limits only the
    processes with the name `wbnode`, and each wb ends by itself after its
    `--exit-after`.
