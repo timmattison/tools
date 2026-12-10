@@ -139,7 +139,8 @@ The analysis uses these values:
   ratio below gives the range for a window of 1.00 s to 1.01 s.
 - **The true CPU of the group** has three values. The low value is the sum of
   the final CPU time of each member that the scanner read. The high value is
-  the total of `time -l`, minus the CPU of each process that is not a member.
+  the total of `time -l`, minus the CPU of each named process that is not a
+  member, and minus the CPU of each process with no name.
   The best value adds two parts to the low value:
   - for each member with no zombie read, the mean tail of the zombie reads of
     its name
