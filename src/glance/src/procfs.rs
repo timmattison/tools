@@ -16,6 +16,7 @@
 use std::fmt;
 
 use crate::cpu::Ticks;
+use crate::pressure::{RAW_CRITICAL, RAW_NORMAL, RAW_WARN};
 
 /// The file that holds the CPU tick counters.
 pub const STAT_PATH: &str = "/proc/stat";
@@ -192,10 +193,31 @@ pub fn free_percent(meminfo: &str) -> Result<i32, ParseError> {
     Ok(i32::from(u8::try_from(percent).unwrap_or(PERCENT_MAX)))
 }
 
+/// The raw level when the kernel gives no [`PRESSURE_PATH`].
+///
+/// `Level::from_raw` reads it as unknown, which shows gray and never reads as
+/// normal. The levels that the kernel gives stay 1, 2, and 4, as on macOS.
+pub const RAW_UNKNOWN: i32 = 0;
+
+/// The raw pressure level of `/proc/pressure/memory`.
+///
+/// `None` is a kernel that gives no such file, and gives [`RAW_UNKNOWN`].
+///
+/// # Errors
+///
+/// Gives a [`ParseError`] if the text has no `some` or no `full` line, or if
+/// the `avg10` value of one of them is absent or is not a percentage.
+pub fn pressure_level(pressure: Option<&str>) -> Result<i32, ParseError> {
+    let _ = pressure;
+    let _ = (RAW_NORMAL, RAW_WARN, RAW_CRITICAL);
+    Ok(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cpu::CpuShare;
+    use crate::pressure::Level;
 
     const TOLERANCE: f64 = 1e-12;
 
@@ -337,6 +359,71 @@ btime 1700000000
         for text in texts {
             let error = free_percent(&text).expect_err(&text);
             assert_eq!(error.file(), MEMINFO_PATH, "{text:?}");
+        }
+    }
+
+    /// A `/proc/pressure/memory` with the `avg10` values of its two lines.
+    fn pressure_with(some: &str, full: &str) -> String {
+        format!(
+            "some avg10={some} avg60=1.00 avg300=0.50 total=1734069489\nfull avg10={full} avg60=0.50 avg300=0.25 total=1357306183\n"
+        )
+    }
+
+    /// The raw level of a pressure file with these `avg10` values.
+    fn level_of(some: &str, full: &str) -> Result<i32, ParseError> {
+        pressure_level(Some(&pressure_with(some, full)))
+    }
+
+    #[test]
+    fn a_pressure_file_below_both_thresholds_is_normal() {
+        assert_eq!(level_of("0.00", "0.00"), Ok(RAW_NORMAL));
+        assert_eq!(level_of("9.99", "9.99"), Ok(RAW_NORMAL));
+    }
+
+    #[test]
+    fn a_some_value_of_10_or_more_is_warn() {
+        assert_eq!(level_of("10.00", "0.00"), Ok(RAW_WARN));
+        assert_eq!(level_of("55.10", "9.99"), Ok(RAW_WARN));
+    }
+
+    #[test]
+    fn a_full_value_of_10_or_more_is_critical() {
+        assert_eq!(level_of("10.00", "10.00"), Ok(RAW_CRITICAL));
+        assert_eq!(level_of("83.03", "78.62"), Ok(RAW_CRITICAL));
+        assert_eq!(level_of("100.00", "100.00"), Ok(RAW_CRITICAL));
+    }
+
+    #[test]
+    fn the_lines_can_come_in_each_order() {
+        let text = "full avg10=12.00 avg60=0 avg300=0 total=0\nsome avg10=20.00 avg60=0 avg300=0 total=0\n";
+        assert_eq!(pressure_level(Some(text)), Ok(RAW_CRITICAL));
+    }
+
+    #[test]
+    fn a_missing_pressure_file_is_an_unknown_level_and_not_a_failure() {
+        let raw = pressure_level(None).expect("no file is not a failure");
+        assert_eq!(raw, RAW_UNKNOWN);
+        assert_eq!(Level::from_raw(raw), Level::Unknown(RAW_UNKNOWN));
+        assert_ne!(Level::from_raw(raw), Level::Normal);
+    }
+
+    #[test]
+    fn a_pressure_file_that_does_not_parse_names_the_file() {
+        let texts = [
+            String::new(),
+            "some avg10=1.00 avg60=0 avg300=0 total=0\n".to_owned(),
+            "full avg10=1.00 avg60=0 avg300=0 total=0\n".to_owned(),
+            "some avg60=0 avg300=0 total=0\nfull avg10=1.00 avg60=0 avg300=0 total=0\n".to_owned(),
+            pressure_with("x", "0.00"),
+            pressure_with("0.00", ""),
+            pressure_with("-0.01", "0.00"),
+            pressure_with("0.00", "100.01"),
+            pressure_with("NaN", "0.00"),
+            pressure_with("0.00", "inf"),
+        ];
+        for text in texts {
+            let error = pressure_level(Some(&text)).expect_err(&text);
+            assert_eq!(error.file(), PRESSURE_PATH, "{text:?}");
         }
     }
 }
