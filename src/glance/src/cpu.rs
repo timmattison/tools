@@ -201,4 +201,24 @@ mod tests {
         };
         assert_share(CpuShare::between(earlier, later), 0.5, 0.25, 0.25);
     }
+
+    #[test]
+    fn a_counter_that_decreases_counts_as_no_ticks() {
+        // `proc_stat(5)` says that `iowait` can decrease. A wrapping
+        // subtraction turns a decrease of 1 tick into about 4 billion ticks,
+        // and the sample then shows a false idle of 100%.
+        let earlier = Ticks {
+            user: 0,
+            system: 0,
+            idle: 100,
+            nice: 0,
+        };
+        let later = Ticks {
+            user: 50,
+            system: 50,
+            idle: 99,
+            nice: 0,
+        };
+        assert_share(CpuShare::between(earlier, later), 0.5, 0.5, 0.0);
+    }
 }
