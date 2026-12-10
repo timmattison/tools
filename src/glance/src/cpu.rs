@@ -8,6 +8,27 @@ const SHARE_MIN: f64 = 0.0;
 /// The largest share.
 const SHARE_MAX: f64 = 1.0;
 
+/// The largest difference of one counter that counts as ticks, 2^31.
+///
+/// A larger difference is a counter that decreased, and it counts as 0.
+/// `proc_stat(5)` says that `iowait` of Linux can decrease. A wrapping
+/// subtraction turns such a decrease into about 4 billion ticks. A real
+/// advance of 2^31 ticks in one interval needs weeks on a host with 16 CPUs.
+const MAX_ADVANCE: u32 = 1 << 31;
+
+/// The ticks of one counter between two readings.
+///
+/// The difference wraps, because the counters have 32 bits. A difference
+/// above [`MAX_ADVANCE`] is a decrease, and it gives 0.
+fn advance(earlier: u32, later: u32) -> u32 {
+    let difference = later.wrapping_sub(earlier);
+    if difference > MAX_ADVANCE {
+        0
+    } else {
+        difference
+    }
+}
+
 /// The CPU tick counters of the host, as the kernel gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ticks {
@@ -33,13 +54,14 @@ impl CpuShare {
     /// Computes the shares of the CPU time between two readings.
     ///
     /// The nice ticks count as user ticks. Each difference wraps, because the
-    /// counters have 32 bits. If no ticks occurred, the share is all idle.
+    /// counters have 32 bits. A counter that decreased counts as no ticks. If
+    /// no ticks occurred, the share is all idle.
     #[must_use]
     pub fn between(earlier: Ticks, later: Ticks) -> CpuShare {
-        let user = f64::from(later.user.wrapping_sub(earlier.user))
-            + f64::from(later.nice.wrapping_sub(earlier.nice));
-        let system = f64::from(later.system.wrapping_sub(earlier.system));
-        let idle = f64::from(later.idle.wrapping_sub(earlier.idle));
+        let user = f64::from(advance(earlier.user, later.user))
+            + f64::from(advance(earlier.nice, later.nice));
+        let system = f64::from(advance(earlier.system, later.system));
+        let idle = f64::from(advance(earlier.idle, later.idle));
         let total = user + system + idle;
         if total == 0.0 {
             return CpuShare {
