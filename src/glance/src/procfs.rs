@@ -61,15 +61,78 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// The first word of the line of `/proc/stat` that holds the sum of all CPUs.
+const CPU_LABEL: &str = "cpu";
+
+/// The number of values of the `cpu` line that the parse needs: `user`,
+/// `nice`, `system`, `idle`, `iowait`, `irq`, `softirq`, and `steal`. The
+/// parse ignores `guest` and `guest_nice`, which are already in `user` and
+/// `nice`.
+const CPU_VALUES: usize = 8;
+
+/// The first line of `text` whose first word is `label`.
+fn line_with_label<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    text.lines()
+        .find(|line| line.split_ascii_whitespace().next() == Some(label))
+}
+
+/// The low 32 bits of a counter.
+///
+/// `/proc/stat` gives 64 bits, and [`Ticks`] holds 32. The low bits wrap like
+/// the counters of macOS, and `CpuShare::between` takes a wrap. A saturated
+/// value stops the CPU chart after about 31 days on a host with 16 CPUs.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the truncation is the purpose: Ticks holds the low 32 bits of each counter"
+)]
+fn low_32_bits(counter: u64) -> u32 {
+    counter as u32
+}
+
 /// The CPU tick counters of the `cpu` line of `/proc/stat`.
+///
+/// Each counter keeps its low 32 bits. A sum of counters wraps.
 ///
 /// # Errors
 ///
 /// Gives a [`ParseError`] if the text has no `cpu` line, or if that line has
 /// fewer than 8 values or a value that is not a count.
 pub fn ticks(stat: &str) -> Result<Ticks, ParseError> {
-    let _ = stat;
-    Ok(Ticks::default())
+    let error = |reason: String| ParseError {
+        file: STAT_PATH,
+        reason,
+    };
+    let line = line_with_label(stat, CPU_LABEL).ok_or_else(|| {
+        error(format!(
+            "the file has no line that starts with \"{CPU_LABEL} \""
+        ))
+    })?;
+    let mut words = line.split_ascii_whitespace().skip(1);
+    let mut values = [0_u64; CPU_VALUES];
+    for (index, value) in values.iter_mut().enumerate() {
+        let word = words.next().ok_or_else(|| {
+            error(format!(
+                "the {CPU_LABEL} line has {index} values, and glance needs {CPU_VALUES}"
+            ))
+        })?;
+        *value = word.parse().map_err(|_| {
+            error(format!(
+                "the {CPU_LABEL} line holds \"{word}\", which is not a count of ticks"
+            ))
+        })?;
+    }
+    let [user, nice, system, idle, iowait, irq, softirq, steal] = values;
+    Ok(Ticks {
+        user: low_32_bits(user),
+        nice: low_32_bits(nice),
+        system: low_32_bits(
+            system
+                .wrapping_add(irq)
+                .wrapping_add(softirq)
+                .wrapping_add(steal),
+        ),
+        idle: low_32_bits(idle.wrapping_add(iowait)),
+    })
 }
 
 #[cfg(test)]
