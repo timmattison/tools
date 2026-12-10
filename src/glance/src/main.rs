@@ -36,13 +36,24 @@ A new status item runs in the background, and glance returns to the shell
 when it is up. -f keeps the status item in the foreground.
 --sample and --stream never stop a status item.";
 
-/// The text that `glance` gives on a platform other than macOS.
-#[cfg(not(target_os = "macos"))]
+/// The text that `glance` gives on a platform other than macOS and Linux.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const UNSUPPORTED_PLATFORM: &str = "glance supports macOS only.";
 
-/// The exit code on a platform other than macOS.
-#[cfg(not(target_os = "macos"))]
+/// The exit code on a platform other than macOS and Linux.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const EXIT_UNSUPPORTED: u8 = 1;
+
+/// The text of a run on Linux that needs the status item: a run with no
+/// `--sample` and no `--stream`, also with `--host`.
+#[cfg(target_os = "linux")]
+const STATUS_ITEM_NEEDS_MACOS: &str = "glance: the status item needs macOS. \
+On Linux, glance --sample and glance --stream work. \
+To see the charts of this host, run glance --host with its SSH destination on a Mac.";
+
+/// The exit code of a run on Linux that needs the status item.
+#[cfg(target_os = "linux")]
+const EXIT_STATUS_ITEM_NEEDS_MACOS: u8 = 1;
 
 /// The exit code of a failed read of the kernel.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -268,8 +279,8 @@ fn run(cli: Cli) -> ExitCode {
     if cli.stream {
         return stream(cli.interval, cli.count);
     }
-    eprintln!("{UNSUPPORTED_PLATFORM}");
-    ExitCode::from(EXIT_UNSUPPORTED)
+    eprintln!("{STATUS_ITEM_NEEDS_MACOS}");
+    ExitCode::from(EXIT_STATUS_ITEM_NEEDS_MACOS)
 }
 
 /// Refuses to run on a platform other than macOS and Linux.
