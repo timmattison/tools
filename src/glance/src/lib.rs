@@ -14,12 +14,17 @@
 //! charts into a pixel buffer itself. In local mode, the status item starts no
 //! child process and no thread.
 //!
-//! In remote mode (`--host`), the values come from a second Mac. `glance`
-//! keeps one `ssh` child open, which runs `glance --stream` on the second Mac,
-//! and two threads read the pipes of that child. Each sample then costs one
-//! line of text, not one SSH handshake. The name at the top of the charts is
-//! the destination of `--host` as the user typed it. With `--resolve`, it is
-//! the name that the second Mac reports.
+//! In remote mode (`--host`), the values come from a second host, a Mac or a
+//! Linux host. `glance` keeps one `ssh` child open, which runs
+//! `glance --stream` on the second host, and two threads read the pipes of
+//! that child. Each sample then costs one line of text, not one SSH handshake.
+//! The name at the top of the charts is the destination of `--host` as the
+//! user typed it. With `--resolve`, it is the name that the second host
+//! reports.
+//!
+//! On Linux, only `--sample` and `--stream` work. They print the same JSON
+//! lines as on macOS, so a Mac shows a Linux host with no change to the
+//! status item.
 //!
 //! # The modules
 //!
@@ -35,7 +40,7 @@
 //! - [`history`] — the ring buffer of the last samples. It allocates once.
 //! - [`chart`] — the layout and the colors of the two charts, drawn into an
 //!   RGBA pixel buffer.
-//! - [`connection`] — the `ssh` connection to a second Mac, which runs
+//! - [`connection`] — the `ssh` connection to a second host, which runs
 //!   `glance --stream` there and sends one event for each line.
 //! - [`host`] — the short name of this host, as `hostname -s` gives it.
 //! - [`interval`] — the time between two samples, from the command line.
@@ -45,7 +50,10 @@
 //!   `--stream`, with its parse.
 //! - [`view`] — the samples and the last error that the status item shows, and
 //!   the rules of each mode that change them.
-//! - `reader` (macOS only) — the one module that calls the kernel.
+//! - [`procfs`] — the parse of the four files of `/proc` that the reader of
+//!   Linux reads. It reads no file, so its tests run on each platform.
+//! - `reader` (macOS and Linux) — the one module that calls the kernel. On
+//!   Linux, it reads the files that [`procfs`] parses.
 //! - `shell` (macOS only) — the status item, its menu, and its timer, through
 //!   AppKit.
 //! - `instance` (macOS only) — the one status item of each target: the lock
@@ -66,10 +74,12 @@
 //!
 //! # Unsafe code
 //!
-//! The modules `reader`, `shell`, `instance`, and `launch` are specific to
-//! macOS. Only `reader`, `shell`, and `instance` can hold unsafe code. The
-//! crate denies `unsafe_code`, and only their three declarations expect it,
-//! so a review of those three files covers all of the unsafe code.
+//! The modules `shell`, `instance`, and `launch` are specific to macOS, and
+//! `reader` compiles on macOS and Linux. Only `reader`, `shell`, and
+//! `instance` can hold unsafe code, and in `reader`, only the reader of macOS
+//! does. The crate denies `unsafe_code`, and only their three declarations
+//! expect it on macOS, so a review of those three files covers all of the
+//! unsafe code. On Linux, the crate holds no unsafe code.
 
 #![deny(unsafe_code)]
 
