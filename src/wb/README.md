@@ -513,7 +513,11 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **A stop while `wb` holds a process.** A process has one stop state. If something else stops a
   process while `wb` holds it stopped, `wb` cannot see that stop, and its `SIGCONT` ends it.
 - **A short-lived process.** `wb` reads the CPU time of each member at each scan. A process that
-  ends between two scans uses CPU time that `wb` does not see. Issue #885 measures how much.
+  ends between two scans uses CPU time that `wb` does not see. In the test runs of
+  [the spike of issue #885](../../specs/2026-12-01-wb-short-lived-processes.md), the true use was
+  at most 8% above the limit when `wb` held the group at the limit. A group that only starts and
+  ends `node` got 9% above the limit. The error is at most the CPU that a member uses after the
+  last scan, about 6 ms, divided by the CPU of each member.
 - **A run of root and a run of a user.** A limit run looks for another run of its name only in its
   own directory of run files. Thus a run of root and a run of a user can limit one name at the same
   time. Each one resumes only the processes that it stopped.
