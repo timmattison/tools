@@ -15205,6 +15205,58 @@ mod push_loop_tests {
         }
     }
 
+    /// The event that the registration of the watcher of `generation` sends,
+    /// with a watcher that holds nothing.
+    fn registered_at(generation: Generation) -> Event {
+        Event::WatcherRegistered {
+            generation,
+            watcher: LiveWatcher::new(()),
+        }
+    }
+
+    #[test]
+    fn the_arrival_of_the_watcher_walks_once_through_the_throttle() {
+        // Before the registration ends, the watcher sends no event, so a
+        // change made in that time wakes nothing. The arrival of the watcher
+        // must walk, so the change shows at once and not at the timed
+        // refresh. Another pane switched the branch here, so the walk finds
+        // `moved`, and the first frame still says `gsw-push`.
+        const MOVED: &str = "moved";
+        let (paints, seen) = paints_of(
+            in_world(World::alone().switching_branch(ALONE, MOVED)),
+            vec![
+                vec![registered_at(Generation::default())],
+                vec![Event::Quit],
+            ],
+        );
+        assert_eq!(
+            seen.collected_from,
+            vec![worktree(ALONE)],
+            "the arrival of the watcher must walk the worktree on the screen once",
+        );
+        assert_eq!(
+            paints,
+            vec![format!("FRAME {MOVED}")],
+            "the frame after the arrival must show the change",
+        );
+
+        // The walk obeys the throttle, as the walk of a filesystem event does.
+        // The walk of the switch to charlie arms the cooldown, and the clock is
+        // frozen inside it, so the arrival walks nothing.
+        let (_screen, seen) = run_in(
+            World::three(),
+            vec![
+                key(KeyCode::Right),
+                registered_at(Generation::default().next()),
+                Event::Quit,
+            ],
+        );
+        assert_eq!(
+            seen.collects, 0,
+            "an arrival inside the cooldown of the last walk must wait for its end",
+        );
+    }
+
     // ---- The pull-request lookups ----
 
     /// The frame text of the pull-request tests: the branch of the snapshot,
