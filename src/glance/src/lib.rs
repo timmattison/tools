@@ -89,6 +89,7 @@ pub mod interval;
 #[cfg(target_os = "macos")]
 pub mod launch;
 pub mod pressure;
+pub mod procfs;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
