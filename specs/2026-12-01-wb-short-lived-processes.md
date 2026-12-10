@@ -390,8 +390,20 @@ did not do a test of the child times.
      jest-limit storm-base storm-limit storm-allow
    ```
 
+   The table of the CPU use of wb gives 3 idle runs. Each idle run writes over
+   `runs/idle.wb.log`, thus keep the file before each of the 2 more runs:
+
+   ```bash
+   for i in 1 2; do
+     mv $W/runs/idle.wb.log $W/runs/idle-$i.wb.log
+     zsh -f $W/run.zsh idle
+   done
+   ```
+
 8. Analyze each case with node 22.18 or later. Give the `.wb.log` file only for
-   a case under wb.
+   a case under wb. An idle run has no scanner record. The end of its
+   `.wb.log` holds the output of `/usr/bin/time -l` for wb: the CPU time, the
+   `instructions retired`, and the `cycles elapsed`.
 
    ```bash
    cd $W/runs
