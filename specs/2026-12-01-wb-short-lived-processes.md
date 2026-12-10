@@ -15,7 +15,7 @@ The spike adds no code to the workspace. Its scripts are in the
 ## Summary
 
 - **Issue #886 is not necessary.** When wb held the group at its limit, the
-  true use was 1.02 to 1.05 times the limit in a vitest run, and 1.00 to 1.01
+  true use was at most 1.08 times the limit in a vitest run, and at most 1.01
   times the limit in a jest run. Issue #885 makes the fix necessary above 1.10
   times the limit.
 - **A vitest run starts many short node processes. A jest run does not.** The
@@ -224,8 +224,18 @@ together.
 | jest under wb | 21.2 s | 14.2 s | 14.1 s | 1.00 to 1.01 | 0.67 cores | 0.992 cores, in 14 of 23 windows |
 
 - **In the windows where wb stopped the group, wb held its measured use at the
-  limit.** The true use in those windows was thus 1.02 to 1.05 times the limit
-  for vitest, and 1.00 to 1.01 times the limit for jest.
+  limit.** No measurement gives the true use in those windows alone, because
+  the spike did not map the exit of each member onto the windows of wb. Two
+  values bound it:
+  - **At most 1.08 times the limit for vitest, and 1.01 for jest.** This bound
+    puts all the CPU that wb missed in the run into those windows: up to 21.3 s
+    in 279 windows for vitest, and 0.16 s in 14 windows for jest. It needs no
+    assumption about when the members ended. With the best value of the true
+    CPU, the bound for vitest is 1.05.
+  - **1.02 to 1.05 times the limit for vitest, and 0.99 to 1.00 for jest,** if
+    members ended and lost CPU at the same rate in those windows as over the
+    whole run. These values apply the ratio of true to measured of the whole
+    run to the use that wb measured in those windows.
 - With no wb, the vitest group used 1.74 cores (the best value, 451.8 s in
   259.9 s), thus its use was above the limit of 1 core. Over the whole run
   under wb, the true use was below the limit, because the group often waited
@@ -285,10 +295,11 @@ a median life of 62.9 ms and 61 ms of CPU.
 Issue #885 makes issue #886 necessary when the true use is more than 10% above
 the limit.
 
-- In the real test runs, the true use was 2% to 5% above the limit for vitest,
-  and 0% to 1% above the limit for jest. These values are for the windows where
-  wb held the group at the limit. Over the whole runs, the true use was below
-  the limit.
+- In the real test runs, the true use in the windows where wb held the group
+  at the limit was at most 8% above the limit for vitest, and at most 1% above
+  the limit for jest. If members ended at the same rate in those windows as
+  over the whole run, it was 2% to 5% above the limit for vitest. Over the
+  whole runs, the true use was below the limit.
 - Only a group that does nothing but start node gets near 10%. Its true use
   was 1.085 to 1.094 times the limit, which is 8.5% to 9.4% above the limit.
   Against the use that wb measured, the ratio was 1.09 to 1.11, but the
