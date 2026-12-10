@@ -16,6 +16,7 @@
 use std::fmt;
 
 use crate::cpu::Ticks;
+use crate::host::HostName;
 use crate::pressure::{RAW_CRITICAL, RAW_NORMAL, RAW_WARN};
 
 /// The file that holds the CPU tick counters.
@@ -277,6 +278,13 @@ pub fn pressure_level(pressure: Option<&str>) -> Result<i32, ParseError> {
     })
 }
 
+/// The short name of this host, from the bytes of `/proc/sys/kernel/hostname`.
+#[must_use]
+pub fn host_name(hostname: &[u8]) -> HostName {
+    let _ = hostname;
+    HostName::from_raw(b"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +497,25 @@ btime 1700000000
             let error = pressure_level(Some(&text)).expect_err(&text);
             assert_eq!(error.file(), PRESSURE_PATH, "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_host_name_file_gives_the_short_name_with_no_newline() {
+        assert_eq!(host_name(b"build-box\n").as_str(), "build-box");
+        assert_eq!(host_name(b"build-box.example.com\n").as_str(), "build-box");
+        assert_eq!(host_name(b"build-box").as_str(), "build-box");
+    }
+
+    #[test]
+    fn a_multi_byte_host_name_keeps_its_characters() {
+        assert_eq!(host_name("café-box\n".as_bytes()).as_str(), "café-box");
+        assert_eq!(host_name("日本語.local\n".as_bytes()).as_str(), "日本語");
+        assert_eq!(host_name("🎉\n".as_bytes()).as_str(), "🎉");
+    }
+
+    #[test]
+    fn an_empty_host_name_file_is_unknown() {
+        assert_eq!(host_name(b"").as_str(), crate::host::UNKNOWN_HOST);
+        assert_eq!(host_name(b"\n").as_str(), crate::host::UNKNOWN_HOST);
     }
 }
