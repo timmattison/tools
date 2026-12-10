@@ -3503,6 +3503,10 @@ where
     match event {
         Event::Quit => return Flow::Quit,
         Event::FsChanged => pending.fs = true,
+        // A registration that started before the last switch watches a
+        // worktree that the frame no longer shows. Its watcher goes here, and
+        // the drop stops it, so a change in that worktree wakes nothing.
+        Event::WatcherRegistered { generation, .. } if state.is_stale(generation) => {}
         // The watcher of the current worktree is registered, and the loop
         // keeps it until the next switch or the end of the loop. A change
         // made while it registered sent no event, so the arrival walks once,
