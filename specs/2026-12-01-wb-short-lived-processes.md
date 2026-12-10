@@ -95,9 +95,13 @@ The `wbnode` group differs from the `node` group of `wb node -c 1` in two ways:
    The vitest run started no process with the name `node`, thus its `wbnode`
    group held each node process of the run.
 
-The loss for each member that ends is the same in both groups. The error of the
-`node` group is thus at most the error of the `wbnode` group, for the same test
-run.
+The loss for each member that ends is the same in both groups. For a run that
+starts no process with the name `node`, such as this vitest run, the error of
+the `node` group is thus at most the error of the `wbnode` group. A run that
+starts `node` by name has members that end only in the `node` group, thus that
+group can have the larger error. The bound in
+[How wb misses CPU](#how-wb-misses-cpu) covers the `node` group in each case,
+because a node process uses at least 61 ms of CPU, whatever its name.
 
 ## Method
 
