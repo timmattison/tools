@@ -16506,8 +16506,8 @@ mod watched_tests {
     ///
     /// The positive half first waits for the channel of the new watcher to go
     /// quiet, so the event that it waits for comes from the write of the test.
-    /// Every wait has a deadline. The drop of the new watcher at the end stops
-    /// it and joins its thread, so nothing of the test outlives it.
+    /// Every wait has a deadline. The drop of the new watcher at the end tells
+    /// its thread to stop. On macOS, the drop also waits for that thread.
     #[test]
     fn after_a_switch_a_change_in_the_new_worktree_wakes_the_loop_and_one_in_the_old_does_not() {
         let dir = siblings();
