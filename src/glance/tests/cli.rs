@@ -248,3 +248,31 @@ fn another_platform_refuses_sample() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(glyphs(&output.stderr), "glance supports macOS only.\n");
 }
+
+/// The exit code of a run that needs the status item on Linux.
+#[cfg(target_os = "linux")]
+const STATUS_ITEM_REFUSED: i32 = 1;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_needs_the_status_item_on_linux_names_the_modes_that_work() {
+    let runs: [&[&str]; 4] = [
+        &[],
+        &["--foreground"],
+        &["--host", DESTINATION],
+        &["--host", DESTINATION, "--resolve"],
+    ];
+    for args in runs {
+        let output = run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(STATUS_ITEM_REFUSED),
+            "{args:?} {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?} {output:?}");
+        let stderr = glyphs(&output.stderr);
+        for words in ["the status item needs macOS", "--sample", "--stream"] {
+            assert!(stderr.contains(words), "{args:?} {words} {stderr}");
+        }
+    }
+}
