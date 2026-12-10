@@ -251,9 +251,10 @@ together.
 - With no wb, the jest group used 0.94 cores, thus wb stopped it in only 14
   windows. The jest members end only at the end of the run, thus jest has
   almost no loss. Its ratio is inside the error of the method.
-- In the vitest run under wb, 3,071 members ended in 427.5 s, which is 7.2 each
-  second. The loss for each was 2.2 to 6.9 ms, with a best value of 3.1 to
-  4.3 ms. The 10 ms grid of the scanner saw 1.50% of the member CPU after the
+- In the vitest run under wb, 3,065 members ended in 427.5 s, which is 7.2 each
+  second. These are the 54 children of the runner and the 3,017 processes that
+  the tests started, less the 6 that are not members. The loss for each was
+  2.2 to 7.0 ms, with a best value of 3.1 to 4.3 ms. The 10 ms grid of the scanner saw 1.50% of the member CPU after the
   last grid read. With the factor 1.5 of the burst model, that is 2.3%. The
   best measured value is 2.4% to 3.4%.
 
