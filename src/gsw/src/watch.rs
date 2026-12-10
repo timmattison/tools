@@ -1581,6 +1581,15 @@ impl Registration {
         (self.0)(generation);
     }
 
+    /// Run the registration on a thread of its own, with `generation`.
+    ///
+    /// Nobody joins the thread, so the loop never waits for the walk of
+    /// `notify`. A quit during the registration ends the loop, and the
+    /// watcher that the thread sends later has no reader.
+    fn start(self, generation: Generation) {
+        thread::spawn(move || self.run(generation));
+    }
+
     /// A registration that sends nothing, as a registration that never ends.
     /// The loop tests that are not about the watcher give the loop this one.
     #[cfg(test)]
@@ -4078,7 +4087,6 @@ where
         // The registration below sends the watcher of the home worktree.
         watcher: None,
     };
-    registration.run(state.generation);
     // The lookup of the first frame. The first frame is on the screen already,
     // so the lookup delays nothing. The instant is the start of the walk that
     // seeded the cache, and no clock is read for it.
@@ -4089,6 +4097,11 @@ where
     ) {
         (hooks.start_pull)(request);
     }
+    // The registration of the watcher of the home worktree runs on a thread
+    // of its own, so the keys act while `notify` walks the tree. Until the
+    // watcher arrives, the loop gets no filesystem event, but the timed
+    // refresh and `r` still walk.
+    registration.start(state.generation);
     loop {
         // Wait for the first event, or — when the decay timer is enabled — wake
         // after `interval` of quiet for a tick.
