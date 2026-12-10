@@ -15262,6 +15262,35 @@ mod push_loop_tests {
         );
     }
 
+    #[test]
+    fn a_switch_and_a_quit_do_not_wait_for_the_registration_of_the_new_watcher() {
+        // A switch opens the new worktree and walks it on the thread of the
+        // loop, so the frame of the new worktree shows at once. The
+        // registration of its watcher walks the whole tree, and a `q` after
+        // the switch must end the loop while that registration still runs.
+        let (hold, registration) = Hold::new();
+        let (paints, _seen) = paints_of(
+            in_world(World::three().registering(CHARLIE, registration)),
+            vec![vec![key(KeyCode::Right)], vec![key(KeyCode::Char('q'))]],
+        );
+
+        assert!(
+            hold.still_held(),
+            "a q after the switch must end the loop while the registration of the new watcher \
+             still runs",
+        );
+        assert_eq!(
+            paints,
+            vec![format!("FRAME {CHARLIE}")],
+            "the switch must show the frame of the new worktree",
+        );
+        assert_eq!(
+            hold.release(),
+            Some(HoldEnd::Released),
+            "the registration must end at its release",
+        );
+    }
+
     // ---- The pull-request lookups ----
 
     /// The frame text of the pull-request tests: the branch of the snapshot,
