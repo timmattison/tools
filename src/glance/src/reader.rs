@@ -278,12 +278,23 @@ mod linux {
         pub fn read(&self) -> Result<Reading, ReadError> {
             let stat = read_text(STAT_PATH)?;
             let meminfo = read_text(MEMINFO_PATH)?;
-            let pressure = match fs::read_to_string(PRESSURE_PATH) {
-                Ok(text) => Some(text),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(io_error(PRESSURE_PATH, &error)),
-            };
+            let pressure = pressure_text(fs::read_to_string(PRESSURE_PATH))?;
             Ok(procfs::reading(&stat, &meminfo, pressure.as_deref())?)
+        }
+    }
+
+    /// The pressure text, from the result of the read of `PRESSURE_PATH`.
+    ///
+    /// `Ok(None)` is a kernel that gives no pressure value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for each other failed read.
+    fn pressure_text(read: io::Result<String>) -> Result<Option<String>, ReadError> {
+        match read {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_error(PRESSURE_PATH, &error)),
         }
     }
 
@@ -299,6 +310,42 @@ mod linux {
             reason: error.to_string(),
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io;
+
+        use super::pressure_text;
+        use crate::procfs::PRESSURE_PATH;
+
+        #[test]
+        fn the_text_of_the_pressure_file_is_the_pressure_value() {
+            let text = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".to_owned();
+            assert_eq!(pressure_text(Ok(text.clone())), Ok(Some(text)));
+        }
+
+        #[test]
+        fn a_kernel_with_no_pressure_file_gives_no_pressure_value() {
+            let missing = io::Error::from_raw_os_error(libc::ENOENT);
+            assert_eq!(pressure_text(Err(missing)), Ok(None));
+        }
+
+        /// A kernel that starts with pressure stall information off can keep
+        /// the file, and refuse its read.
+        #[test]
+        fn a_kernel_that_refuses_the_read_gives_no_pressure_value() {
+            let refused = io::Error::from_raw_os_error(libc::EOPNOTSUPP);
+            assert_eq!(pressure_text(Err(refused)), Ok(None));
+        }
+
+        #[test]
+        fn each_other_failed_read_of_the_pressure_file_is_an_error() {
+            let denied = io::Error::from_raw_os_error(libc::EACCES);
+            let error = pressure_text(Err(denied)).expect_err("a denied read fails");
+            let start = format!("cannot read {PRESSURE_PATH}: ");
+            assert!(error.to_string().starts_with(&start), "{error}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -307,14 +354,14 @@ mod tests {
 
     /// The raw pressure levels that a read of this host can give.
     ///
-    /// A Linux kernel with no pressure file gives the unknown level.
+    /// A Linux kernel that gives no pressure text gives the unknown level.
     fn levels() -> Vec<i32> {
         let known = [1, 2, 4];
-        let no_pressure_file = cfg!(target_os = "linux")
-            && !std::path::Path::new(crate::procfs::PRESSURE_PATH).exists();
+        let no_pressure_text = cfg!(target_os = "linux")
+            && std::fs::read_to_string(crate::procfs::PRESSURE_PATH).is_err();
         known
             .into_iter()
-            .chain(no_pressure_file.then_some(crate::procfs::RAW_UNKNOWN))
+            .chain(no_pressure_text.then_some(crate::procfs::RAW_UNKNOWN))
             .collect()
     }
 

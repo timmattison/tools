@@ -45,16 +45,16 @@ fn run(args: &[&str]) -> Output {
 /// Each pair of a level name and a raw level that a sample of this host can
 /// give.
 ///
-/// A Linux kernel with no pressure file gives the unknown level, raw 0.
+/// A Linux kernel that gives no pressure text gives the unknown level, raw 0.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn expected_levels() -> Vec<(&'static str, i64)> {
     let known = [("normal", 1), ("warn", 2), ("critical", 4)];
-    let no_pressure_file =
-        cfg!(target_os = "linux") && !std::path::Path::new(glance::procfs::PRESSURE_PATH).exists();
+    let no_pressure_text = cfg!(target_os = "linux")
+        && std::fs::read_to_string(glance::procfs::PRESSURE_PATH).is_err();
     let unknown = ("unknown", i64::from(glance::procfs::RAW_UNKNOWN));
     known
         .into_iter()
-        .chain(no_pressure_file.then_some(unknown))
+        .chain(no_pressure_text.then_some(unknown))
         .collect()
 }
 
