@@ -21,8 +21,8 @@ The spike adds no code to the workspace. Its scripts are in the
 - **A vitest run starts many short node processes. A jest run does not.** The
   vitest run of `@megarepo/review-tools` started 3,101 node processes in
   260 s. The tests started 3,046 of them, with a median life of 151 ms. The
-  jest run of `langchain-core` started 8 node processes, and each one lived for
-  the whole run.
+  jest run of `langchain-core` started 8 node processes with no wb, and 9 under
+  wb. Each one lived for the whole run.
 - **wb loses about 3 to 7 ms of CPU for each member that ends while wb limits
   the group.** The error is thus the count of members that end each second,
   times that loss. In the vitest run under the limit, 7.2 members ended each
@@ -206,6 +206,10 @@ together.
 - The children of the vitest runner are its forks: one for each of the 54 test
   files. The tests started the other `wbnode` processes with
   `process.execPath`.
+- The jest runner had 7 children with no wb, which `--maxWorkers=50%` gives
+  on 14 cores. Under wb, it had 8. Each of the 8 lived for the whole run, thus
+  none of them replaced a child that ended. The spike did not find the cause
+  of the eighth child.
 - A spawn transient is a child between `posix_spawn` and the end of its
   `exec`. It still has the name of its parent, and it lives less than 10 ms.
   The transients used 5 ms of CPU together. Most of them became `git`.
