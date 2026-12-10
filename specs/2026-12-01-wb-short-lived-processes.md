@@ -16,7 +16,8 @@ The spike adds no code to the workspace. Its scripts are in the
 
 - **Issue #886 is not necessary.** When wb held the group at its limit, the
   true use was 1.02 to 1.05 times the limit in a vitest run, and 1.00 to 1.01
-  times the limit in a jest run. Issue #885 makes the fix necessary above 1.10.
+  times the limit in a jest run. Issue #885 makes the fix necessary above 1.10
+  times the limit.
 - **A vitest run starts many short node processes. A jest run does not.** The
   vitest run of `@megarepo/review-tools` started 3,101 node processes in
   260 s. The tests started 3,046 of them, with a median life of 151 ms. The
@@ -30,7 +31,8 @@ The spike adds no code to the workspace. Its scripts are in the
   limit lets them use their CPU. Thus the error is at most the loss for each
   member, divided by the CPU of each member. A node process uses at least
   61 ms of CPU on this Mac. A synthetic group that only started and ended node
-  got 1.09 to 1.11 times the limit.
+  used 1.085 to 1.094 times the limit over the whole run. That is 1.09 to 1.11
+  times the use that wb measured.
 - **wb itself uses about 6 million instructions for each scan.** With 1,400
   processes on the Mac, that is 7% of one core at 3.8 GHz, and about 20% of one
   core when macOS runs wb at 1.7 GHz. In the vitest run, wb used more CPU (31 s)
@@ -287,7 +289,10 @@ the limit.
   and 0% to 1% above the limit for jest. These values are for the windows where
   wb held the group at the limit. Over the whole runs, the true use was below
   the limit.
-- Only a group that does nothing but start node gets near 10%. The bound in
+- Only a group that does nothing but start node gets near 10%. Its true use
+  was 1.085 to 1.094 times the limit, which is 8.5% to 9.4% above the limit.
+  Against the use that wb measured, the ratio was 1.09 to 1.11, but the
+  threshold is against the limit. The bound in
   [How wb misses CPU](#how-wb-misses-cpu) shows that a group of node processes
   cannot get much higher, at any limit.
 - In the vitest run, the CPU that wb missed was smaller than the CPU of wb
