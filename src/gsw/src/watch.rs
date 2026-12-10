@@ -1576,18 +1576,14 @@ impl Registration {
         Self(Box::new(register))
     }
 
-    /// Run the registration on this thread, with `generation`.
-    fn run(self, generation: Generation) {
-        (self.0)(generation);
-    }
-
     /// Run the registration on a thread of its own, with `generation`.
     ///
     /// Nobody joins the thread, so the loop never waits for the walk of
     /// `notify`. A quit during the registration ends the loop, and the
     /// watcher that the thread sends later has no reader.
     fn start(self, generation: Generation) {
-        thread::spawn(move || self.run(generation));
+        let Self(register) = self;
+        thread::spawn(move || register(generation));
     }
 
     /// A registration that sends nothing, as a registration that never ends.
@@ -3125,7 +3121,9 @@ impl LoopState {
     ///    needs no call, because its hint is one of those messages.
     /// 3. On `Ok`, the watcher of the old worktree goes too, so a change there
     ///    wakes the loop no more. The registration of the watcher of `target`
-    ///    then runs with the new generation.
+    ///    then starts on a thread of its own, with the new generation, so the
+    ///    keys act while `notify` walks the new tree. The open and the walk
+    ///    stay on this thread, because the frame of `target` needs them.
     /// 4. On `Err`, nothing changes, and the reason comes back. The caller
     ///    decides whether the reason goes on the row.
     fn enter(
@@ -3149,7 +3147,7 @@ impl LoopState {
         self.ui.clear();
         self.issue.disarm();
         self.watcher = None;
-        registration.run(self.generation);
+        registration.start(self.generation);
         Ok(())
     }
 
@@ -15770,11 +15768,11 @@ mod watched_tests {
         Watched::from_handle(handle, resolved(path), tx).expect("watch the fixture")
     }
 
-    /// Run `registration` with the generation of the home worktree, as the
-    /// loop runs it, and take its watcher off `rx`. Each event that arrives
+    /// Start `registration` with the generation of the home worktree, as the
+    /// loop starts it, and take its watcher off `rx`. Each event that arrives
     /// before the watcher is read and dropped.
     fn registered(registration: Registration, rx: &Receiver<Event>) -> LiveWatcher {
-        registration.run(Generation::default());
+        registration.start(Generation::default());
         let give_up_at = Instant::now() + WATCHER_DEADLINE;
         while let Some(left) = give_up_at.checked_duration_since(Instant::now()) {
             match rx.recv_timeout(left) {
