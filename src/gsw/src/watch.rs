@@ -1415,6 +1415,10 @@ impl ConflictsRun {
 /// and the loop compares it with its own. An outcome with an old generation
 /// frees its key and posts nothing.
 ///
+/// The registration of a filesystem watcher carries the generation of its
+/// switch too. The loop drops a watcher with an old generation, so the watcher
+/// of the worktree in the frame stays.
+///
 /// A push carries no generation, because no switch happens while a push runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Generation(u64);
@@ -1886,6 +1890,12 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// `worktrees` and `worktree_paths` hooks read the worktrees of its repository
 /// through [`listed`] and [`listed_paths`], and the `switch` hook replaces it
 /// through [`switch_watched`].
+///
+/// The filesystem watcher of the home worktree starts here, before the loop,
+/// so a watcher that cannot start stops watch mode with its reason. The
+/// registration of its paths runs on a thread of its own after the first frame
+/// ([`Registration`]), so `q`, Ctrl-C, and each other key act at once, and the
+/// first pull-request lookup starts at once.
 pub(crate) fn run(
     handle: RepoHandle,
     cfg: &RenderConfig,
@@ -3380,7 +3390,9 @@ struct LoopHooks<
 /// compares after the walk. A filesystem event starts no lookup.
 #[derive(Default)]
 struct Pending {
-    /// A relevant filesystem path changed.
+    /// A relevant filesystem path changed, or the watcher of the current
+    /// worktree arrived. A change made while that watcher registered sent no
+    /// event, so the arrival counts as a change.
     fs: bool,
     /// The terminal was resized.
     resize: bool,
@@ -3965,6 +3977,13 @@ where
 ///   many requests. The answer arrives as [`Event::PullAnswered`] on the same
 ///   channel, so the loop never waits for the network. Each frame takes its
 ///   indicator from the cache of its own target ([`show_pull_indicator`]);
+/// - the loop starts the registration of each filesystem watcher on a thread
+///   of its own ([`Registration::start`]): the watcher of the home worktree
+///   when the loop starts, and the watcher of the new worktree at each switch.
+///   No key waits for a registration. The loop keeps a watcher only when its
+///   generation is the current generation, and the arrival of such a watcher
+///   walks once, through the throttle. A watcher of an earlier switch goes at
+///   its arrival, and walks nothing;
 /// - [`Event::Quit`] ends the loop, as does every sender hanging up.
 ///
 /// A failed collect is absorbed rather than propagated because the failures are
