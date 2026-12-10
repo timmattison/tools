@@ -18,6 +18,7 @@ use std::fmt;
 use crate::cpu::Ticks;
 use crate::host::HostName;
 use crate::pressure::{RAW_CRITICAL, RAW_NORMAL, RAW_WARN};
+use crate::sample::Reading;
 
 /// The file that holds the CPU tick counters.
 pub const STAT_PATH: &str = "/proc/stat";
@@ -287,11 +288,29 @@ pub fn host_name(hostname: &[u8]) -> HostName {
     HostName::from_raw(hostname.trim_ascii_end())
 }
 
+/// One reading of the kernel, from the text of the three files of the values.
+///
+/// `pressure` is `None` when the kernel gives no [`PRESSURE_PATH`].
+///
+/// # Errors
+///
+/// Gives the [`ParseError`] of the first file whose text does not parse.
+pub fn reading(stat: &str, meminfo: &str, pressure: Option<&str>) -> Result<Reading, ParseError> {
+    let _ = (stat, meminfo, pressure);
+    Ok(Reading {
+        ticks: Ticks::default(),
+        pressure_level: RAW_UNKNOWN,
+        free_percent: 0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cpu::CpuShare;
     use crate::pressure::Level;
+    use crate::sample::Sample;
+    use crate::text::{parse_line, sample_json, StreamLine};
 
     const TOLERANCE: f64 = 1e-12;
 
@@ -519,5 +538,75 @@ btime 1700000000
     fn an_empty_host_name_file_is_unknown() {
         assert_eq!(host_name(b"").as_str(), crate::host::UNKNOWN_HOST);
         assert_eq!(host_name(b"\n").as_str(), crate::host::UNKNOWN_HOST);
+    }
+
+    /// The `/proc/stat` of an idle host at the start of an interval.
+    const IDLE_EARLIER: &str = "cpu  1000 0 1000 10000 0 0 0 0 0 0\n";
+
+    /// The same host 1000 ticks later: 55 user ticks, 7 system ticks (5
+    /// system, 1 irq, 1 softirq), and 938 idle ticks (930 idle, 8 iowait).
+    const IDLE_LATER: &str = "cpu  1055 0 1005 10930 8 1 1 0 0 0\n";
+
+    /// A `/proc/meminfo` with 11% of the memory in use.
+    const MEMINFO_11_IN_USE: &str = "MemTotal: 1000 kB\nMemAvailable: 890 kB\n";
+
+    #[test]
+    fn the_files_of_an_idle_host_give_its_sample() {
+        let pressure = pressure_with("0.50", "0.00");
+        let earlier = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, Some(&pressure)).expect("parses");
+        let later = reading(IDLE_LATER, MEMINFO_11_IN_USE, Some(&pressure)).expect("parses");
+        let sample = Sample::between(&earlier, &later);
+        assert!((sample.cpu.user() - 0.055).abs() < TOLERANCE, "{sample:?}");
+        assert!(
+            (sample.cpu.system() - 0.007).abs() < TOLERANCE,
+            "{sample:?}"
+        );
+        assert!((sample.cpu.idle() - 0.938).abs() < TOLERANCE, "{sample:?}");
+        assert_eq!(sample.pressure.percent_in_use(), 11);
+        assert_eq!(sample.pressure.level(), Level::Normal);
+    }
+
+    #[test]
+    fn each_level_of_a_linux_host_reaches_the_mac_as_the_same_level() {
+        // The Mac parses each line with `parse_line`, which refuses a level
+        // name that does not fit its raw level.
+        let host = host_name(b"build-box\n");
+        let files = [
+            (Some(pressure_with("0.00", "0.00")), Level::Normal),
+            (Some(pressure_with("20.00", "0.00")), Level::Warn),
+            (Some(pressure_with("20.00", "15.00")), Level::Critical),
+            (None, Level::Unknown(RAW_UNKNOWN)),
+        ];
+        for (pressure, level) in files {
+            let earlier =
+                reading(IDLE_EARLIER, MEMINFO_11_IN_USE, pressure.as_deref()).expect("parses");
+            let later =
+                reading(IDLE_LATER, MEMINFO_11_IN_USE, pressure.as_deref()).expect("parses");
+            let sample = Sample::between(&earlier, &later);
+            assert_eq!(sample.pressure.level(), level, "{pressure:?}");
+            let line = sample_json(&host, &sample);
+            assert_eq!(
+                parse_line(&line),
+                Ok(StreamLine::Sample {
+                    host: host.clone(),
+                    sample
+                }),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reading_with_a_file_that_does_not_parse_names_that_file() {
+        let pressure = pressure_with("0.00", "0.00");
+        let bad_stat = reading("intr 1\n", MEMINFO_11_IN_USE, Some(&pressure));
+        assert_eq!(bad_stat.map_err(|error| error.file()), Err(STAT_PATH));
+        let bad_meminfo = reading(IDLE_EARLIER, "MemTotal: 1000 kB\n", Some(&pressure));
+        assert_eq!(bad_meminfo.map_err(|error| error.file()), Err(MEMINFO_PATH));
+        let bad_pressure = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, Some(""));
+        assert_eq!(
+            bad_pressure.map_err(|error| error.file()),
+            Err(PRESSURE_PATH)
+        );
     }
 }
