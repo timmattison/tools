@@ -279,10 +279,12 @@ pub fn pressure_level(pressure: Option<&str>) -> Result<i32, ParseError> {
 }
 
 /// The short name of this host, from the bytes of `/proc/sys/kernel/hostname`.
+///
+/// The kernel ends the name with a newline, and the short name does not hold
+/// it. An empty file gives `unknown`, as `HostName::from_raw` does.
 #[must_use]
 pub fn host_name(hostname: &[u8]) -> HostName {
-    let _ = hostname;
-    HostName::from_raw(b"")
+    HostName::from_raw(hostname.trim_ascii_end())
 }
 
 #[cfg(test)]
