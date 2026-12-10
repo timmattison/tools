@@ -3506,8 +3506,13 @@ where
         Event::Quit => return Flow::Quit,
         Event::FsChanged => pending.fs = true,
         // The watcher of the current worktree is registered, and the loop
-        // keeps it until the next switch or the end of the loop.
-        Event::WatcherRegistered { watcher, .. } => state.watcher = Some(watcher),
+        // keeps it until the next switch or the end of the loop. A change
+        // made while it registered sent no event, so the arrival walks once,
+        // through the throttle, as a filesystem event does.
+        Event::WatcherRegistered { watcher, .. } => {
+            state.watcher = Some(watcher);
+            pending.fs = true;
+        }
         Event::Resize => pending.resize = true,
         // The answer goes into the cache of its own target, whatever the
         // frame shows now. A lookup that waited for this one starts here.
