@@ -255,9 +255,10 @@ together.
 - In the vitest run under wb, 3,065 members ended in 427.5 s, which is 7.2 each
   second. These are the 54 children of the runner and the 3,017 processes that
   the tests started, less the 6 that are not members. The loss for each was
-  2.2 to 7.0 ms, with a best value of 3.1 to 4.3 ms. The 10 ms grid of the scanner saw 1.50% of the member CPU after the
-  last grid read. With the factor 1.5 of the burst model, that is 2.3%. The
-  best measured value is 2.4% to 3.4%.
+  2.2 to 7.0 ms, with a best value of 3.1 to 4.3 ms. The 10 ms grid of the
+  scanner saw 1.50% of the member CPU after the last grid read. With the
+  factor 1.5 of the burst model, that is 2.3%. The best measured value is 2.4%
+  to 3.4%.
 
 ### Worst case: a group that only starts node
 
@@ -387,6 +388,7 @@ did not do a test of the child times.
    (cd $W/langchainjs && node .yarn/releases/yarn-3.5.1.cjs workspaces focus @langchain/core)
    sed -i '' "s|^JEST_DIR=.*|JEST_DIR=$W/langchainjs/langchain-core|" $W/run.zsh
    ```
+
 7. Run each case. All of the cases take about 20 minutes. wb limits only the
    processes with the name `wbnode`, and each wb ends by itself after its
    `--exit-after`.
