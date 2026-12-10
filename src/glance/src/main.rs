@@ -3,7 +3,7 @@
 
 #![deny(unsafe_code)]
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::process::ExitCode;
@@ -17,11 +17,11 @@ use glance::flags;
 use glance::interval::Interval;
 #[cfg(target_os = "macos")]
 use glance::launch::{self, Mode, Settings};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::reader::Reader;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::text::{error_json, sample_json};
 
 /// The one-line description that `--help` shows.
@@ -45,11 +45,11 @@ const UNSUPPORTED_PLATFORM: &str = "glance supports macOS only.";
 const EXIT_UNSUPPORTED: u8 = 1;
 
 /// The exit code of a failed read of the kernel.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const EXIT_READ_FAILED: u8 = 1;
 
 /// The exit code of a failed write of the stream.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const EXIT_WRITE_FAILED: u8 = 1;
 
 /// The command line of `glance`.
@@ -168,7 +168,7 @@ fn run(cli: Cli) -> ExitCode {
 }
 
 /// Takes two readings one interval apart and prints the sample as JSON.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sample(interval: Interval) -> ExitCode {
     let reader = Reader::new();
     let readings = reader.read().and_then(|first| {
@@ -194,7 +194,7 @@ fn sample(interval: Interval) -> ExitCode {
 /// reading again and prints the sample between the last two good readings. A
 /// failed read prints an error line, and the stream continues. A closed
 /// standard output stops the stream with status 0 and no text.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn stream(interval: Interval, count: Option<u64>) -> ExitCode {
     let reader = Reader::new();
     let host = reader.host_name();
@@ -237,7 +237,7 @@ fn stream(interval: Interval, count: Option<u64>) -> ExitCode {
 }
 
 /// Writes one line to the standard output and flushes it at once.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn write_line(line: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "{line}")?;
@@ -247,7 +247,7 @@ fn write_line(line: &str) -> io::Result<()> {
 /// Gives the exit code for a failed write of the stream.
 ///
 /// A closed pipe is the normal end of a stream, so it prints nothing.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn end_of_failed_write(error: &io::Error) -> ExitCode {
     if error.kind() == io::ErrorKind::BrokenPipe {
         return ExitCode::SUCCESS;
@@ -256,11 +256,27 @@ fn end_of_failed_write(error: &io::Error) -> ExitCode {
     ExitCode::from(EXIT_WRITE_FAILED)
 }
 
-/// Refuses to run on a platform other than macOS.
+/// Runs `glance` on Linux, where only `--sample` and `--stream` work.
+///
+/// A Linux host has no status item. A Mac shows its charts with
+/// `glance --host`, which runs `glance --stream` on the Linux host.
+#[cfg(target_os = "linux")]
+fn run(cli: Cli) -> ExitCode {
+    if cli.sample {
+        return sample(cli.interval);
+    }
+    if cli.stream {
+        return stream(cli.interval, cli.count);
+    }
+    eprintln!("{UNSUPPORTED_PLATFORM}");
+    ExitCode::from(EXIT_UNSUPPORTED)
+}
+
+/// Refuses to run on a platform other than macOS and Linux.
 ///
 /// The refusal comes after clap parses the command line, so `--version` and
 /// `--help` work on every platform.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn run(_cli: Cli) -> ExitCode {
     eprintln!("{UNSUPPORTED_PLATFORM}");
     ExitCode::from(EXIT_UNSUPPORTED)

@@ -90,10 +90,13 @@ pub mod interval;
 pub mod launch;
 pub mod pressure;
 pub mod procfs;
-#[cfg(target_os = "macos")]
-#[expect(
-    unsafe_code,
-    reason = "the reader calls the kernel through libc. It is one of the three modules that can hold unsafe code"
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg_attr(
+    target_os = "macos",
+    expect(
+        unsafe_code,
+        reason = "the reader of macOS calls the kernel through libc. It is one of the three modules that can hold unsafe code"
+    )
 )]
 pub mod reader;
 pub mod sample;
