@@ -469,6 +469,26 @@ leaves that crate, because a scratch worktree is a linked worktree of your real
 repository and the configuration says nothing about `branch -D` or `push`. That
 README has the full table and the reason for every row.
 
+A signal stops `grind` with no teardown: an interrupt, `timeout`, or a closed
+terminal. The scratch worktree then stays registered in your repository, and
+its folder stays in `$TMPDIR`. The next replay in the same repository removes
+it: a run of `grind` or `grime`, the `m` key of `gsw`, or each other tool built
+on `gitscratch`. It removes only a worktree whose `owner` file
+names a process that is dead, so it never touches a worktree that you made.
+
+A leftover of an earlier version has no `owner` file, so no run removes it.
+Find it, then remove it by hand:
+
+```bash
+git worktree list --porcelain
+git worktree remove --force <path>
+```
+
+CAUTION: REMOVE ONLY A DETACHED ENTRY IN `$TMPDIR` WHOSE FOLDER HOLDS `hooks`
+AND `worktree`. `--force` DISCARDS THE CHANGES IN THE WORKTREE. The
+[`gitscratch`](../gitscratch/README.md#a-replay-that-a-signal-stopped) README
+gives the full rule.
+
 ## No shell integration
 
 `grind` has no `--shell-setup`, and should never grow one. It mutates nothing in
