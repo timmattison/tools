@@ -3,7 +3,7 @@
 
 #![deny(unsafe_code)]
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::process::ExitCode;
@@ -17,11 +17,11 @@ use glance::flags;
 use glance::interval::Interval;
 #[cfg(target_os = "macos")]
 use glance::launch::{self, Mode, Settings};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::reader::Reader;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::text::{error_json, sample_json};
 
 /// The one-line description that `--help` shows.
@@ -34,22 +34,35 @@ When the status item of the target runs already, glance stops it and starts
 no new one. Thus a second run of the same command closes the status item.
 A new status item runs in the background, and glance returns to the shell
 when it is up. -f keeps the status item in the foreground.
---sample and --stream never stop a status item.";
+--sample and --stream never stop a status item.
+On Linux, only --sample and --stream work. A Mac shows the charts of a
+Linux host with --host.";
 
-/// The text that `glance` gives on a platform other than macOS.
-#[cfg(not(target_os = "macos"))]
+/// The text that `glance` gives on a platform other than macOS and Linux.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const UNSUPPORTED_PLATFORM: &str = "glance supports macOS only.";
 
-/// The exit code on a platform other than macOS.
-#[cfg(not(target_os = "macos"))]
+/// The exit code on a platform other than macOS and Linux.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const EXIT_UNSUPPORTED: u8 = 1;
 
+/// The text of a run on Linux that needs the status item: a run with no
+/// `--sample` and no `--stream`, also with `--host`.
+#[cfg(target_os = "linux")]
+const STATUS_ITEM_NEEDS_MACOS: &str = "glance: the status item needs macOS. \
+On Linux, glance --sample and glance --stream work. \
+To see the charts of this host, run glance --host with its SSH destination on a Mac.";
+
+/// The exit code of a run on Linux that needs the status item.
+#[cfg(target_os = "linux")]
+const EXIT_STATUS_ITEM_NEEDS_MACOS: u8 = 1;
+
 /// The exit code of a failed read of the kernel.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const EXIT_READ_FAILED: u8 = 1;
 
 /// The exit code of a failed write of the stream.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const EXIT_WRITE_FAILED: u8 = 1;
 
 /// The command line of `glance`.
@@ -72,9 +85,9 @@ struct Cli {
     #[arg(long, value_name = "N", requires = "stream")]
     count: Option<u64>,
 
-    /// Show the charts of a second Mac. glance opens one ssh connection to
-    /// DESTINATION and runs `glance --stream` there. The status item names
-    /// the Mac DESTINATION, as you typed it.
+    /// Show the charts of a second host: a Mac or a Linux host. glance opens
+    /// one ssh connection to DESTINATION and runs `glance --stream` there.
+    /// The status item names the host DESTINATION, as you typed it.
     #[arg(
         long = flags::HOST,
         value_name = "DESTINATION",
@@ -82,7 +95,7 @@ struct Cli {
     )]
     host: Option<Destination>,
 
-    /// The path of glance on the second Mac. A leading ~/ names the home
+    /// The path of glance on the second host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
     #[arg(
         long = flags::REMOTE_BINARY,
@@ -92,7 +105,7 @@ struct Cli {
     )]
     remote_binary: RemoteBinary,
 
-    /// Show the name that the second Mac reports, as `hostname -s` gives it
+    /// Show the name that the second host reports, as `hostname -s` gives it
     /// there, in place of DESTINATION. Before the first line arrives, the
     /// status item shows DESTINATION. Needs --host.
     #[arg(long = flags::RESOLVE, requires = "host")]
@@ -122,7 +135,7 @@ struct Cli {
 
 #[cfg(target_os = "macos")]
 impl Cli {
-    /// The second Mac of this command line, or `None` for this Mac.
+    /// The second host of this command line, or `None` for this Mac.
     fn remote(&self) -> Option<Remote> {
         self.host.clone().map(|destination| Remote {
             destination,
@@ -168,7 +181,7 @@ fn run(cli: Cli) -> ExitCode {
 }
 
 /// Takes two readings one interval apart and prints the sample as JSON.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sample(interval: Interval) -> ExitCode {
     let reader = Reader::new();
     let readings = reader.read().and_then(|first| {
@@ -194,7 +207,7 @@ fn sample(interval: Interval) -> ExitCode {
 /// reading again and prints the sample between the last two good readings. A
 /// failed read prints an error line, and the stream continues. A closed
 /// standard output stops the stream with status 0 and no text.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn stream(interval: Interval, count: Option<u64>) -> ExitCode {
     let reader = Reader::new();
     let host = reader.host_name();
@@ -237,7 +250,7 @@ fn stream(interval: Interval, count: Option<u64>) -> ExitCode {
 }
 
 /// Writes one line to the standard output and flushes it at once.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn write_line(line: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "{line}")?;
@@ -247,7 +260,7 @@ fn write_line(line: &str) -> io::Result<()> {
 /// Gives the exit code for a failed write of the stream.
 ///
 /// A closed pipe is the normal end of a stream, so it prints nothing.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn end_of_failed_write(error: &io::Error) -> ExitCode {
     if error.kind() == io::ErrorKind::BrokenPipe {
         return ExitCode::SUCCESS;
@@ -256,11 +269,27 @@ fn end_of_failed_write(error: &io::Error) -> ExitCode {
     ExitCode::from(EXIT_WRITE_FAILED)
 }
 
-/// Refuses to run on a platform other than macOS.
+/// Runs `glance` on Linux, where only `--sample` and `--stream` work.
+///
+/// A Linux host has no status item. A Mac shows its charts with
+/// `glance --host`, which runs `glance --stream` on the Linux host.
+#[cfg(target_os = "linux")]
+fn run(cli: Cli) -> ExitCode {
+    if cli.sample {
+        return sample(cli.interval);
+    }
+    if cli.stream {
+        return stream(cli.interval, cli.count);
+    }
+    eprintln!("{STATUS_ITEM_NEEDS_MACOS}");
+    ExitCode::from(EXIT_STATUS_ITEM_NEEDS_MACOS)
+}
+
+/// Refuses to run on a platform other than macOS and Linux.
 ///
 /// The refusal comes after clap parses the command line, so `--version` and
 /// `--help` work on every platform.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn run(_cli: Cli) -> ExitCode {
     eprintln!("{UNSUPPORTED_PLATFORM}");
     ExitCode::from(EXIT_UNSUPPORTED)

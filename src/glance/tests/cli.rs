@@ -1,21 +1,21 @@
 #![deny(unsafe_code)]
 //! Tests that run the built `glance` binary.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::io::{BufRead, BufReader, Read};
 use std::process::Output;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Stdio;
 
 /// The exit code that clap gives for a usage error.
 const USAGE_ERROR: i32 = 2;
 
 /// The tolerance of the sum of the three CPU shares.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const SUM_TOLERANCE: f64 = 1e-9;
 
 /// The number of keys in the JSON line of `--sample`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const KEY_COUNT: usize = 7;
 
 /// The variable that makes clap paint its usage errors.
@@ -42,7 +42,23 @@ fn run(args: &[&str]) -> Output {
         .expect("the glance binary starts")
 }
 
-#[cfg(target_os = "macos")]
+/// Each pair of a level name and a raw level that a sample of this host can
+/// give.
+///
+/// A Linux kernel that gives no pressure text gives the unknown level, raw 0.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn expected_levels() -> Vec<(&'static str, i64)> {
+    let known = [("normal", 1), ("warn", 2), ("critical", 4)];
+    let no_pressure_text = cfg!(target_os = "linux")
+        && std::fs::read_to_string(glance::procfs::PRESSURE_PATH).is_err();
+    let unknown = ("unknown", i64::from(glance::procfs::RAW_UNKNOWN));
+    known
+        .into_iter()
+        .chain(no_pressure_text.then_some(unknown))
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn sample_prints_one_json_line() {
     let output = run(&["--sample", "--interval", "0.25"]);
@@ -62,18 +78,17 @@ fn sample_prints_one_json_line() {
     let sum = fraction("user") + fraction("system") + fraction("idle");
     assert!((sum - 1.0).abs() < SUM_TOLERANCE, "sum {sum}");
     let name = value["pressure_level"].as_str().expect("pressure_level");
-    assert!(["normal", "warn", "critical"].contains(&name), "{name}");
     let raw = value["pressure_level_raw"].as_i64().expect("raw level");
-    assert!([1, 2, 4].contains(&raw), "{raw}");
+    assert!(expected_levels().contains(&(name, raw)), "{name} {raw}");
     let percent = value["pressure_percent"].as_u64().expect("percent");
     assert!(percent <= 100, "{percent}");
 }
 
 /// The number of lines that the stream test asks for.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const STREAM_LINES: usize = 3;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn stream_prints_one_sample_line_for_each_interval() {
     let hostname = childenv::fixture_command("hostname")
@@ -100,10 +115,10 @@ fn stream_prints_one_sample_line_for_each_interval() {
 }
 
 /// The number of lines that the closed pipe test asks for, as a bound.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const BOUND_LINES: &str = "40";
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_closed_pipe_ends_the_stream_with_status_0_and_no_text() {
     // The first start of a fresh binary can be slow, so start it once here.
@@ -203,7 +218,7 @@ fn an_empty_remote_binary_is_a_usage_error() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn an_interval_below_the_minimum_is_a_usage_error() {
     let output = run(&["--sample", "--interval", "0.1"]);
@@ -226,10 +241,51 @@ fn version_names_the_build() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn another_platform_refuses_sample() {
     let output = run(&["--sample"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(glyphs(&output.stderr), "glance supports macOS only.\n");
+}
+
+/// The exit code of a run that needs the status item on Linux.
+#[cfg(target_os = "linux")]
+const STATUS_ITEM_REFUSED: i32 = 1;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_needs_the_status_item_on_linux_names_the_modes_that_work() {
+    let runs: [&[&str]; 4] = [
+        &[],
+        &["--foreground"],
+        &["--host", DESTINATION],
+        &["--host", DESTINATION, "--resolve"],
+    ];
+    for args in runs {
+        let output = run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(STATUS_ITEM_REFUSED),
+            "{args:?} {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?} {output:?}");
+        let stderr = glyphs(&output.stderr);
+        for words in ["the status item needs macOS", "--sample", "--stream"] {
+            assert!(stderr.contains(words), "{args:?} {words} {stderr}");
+        }
+    }
+}
+
+#[test]
+fn help_says_that_the_host_of_host_can_be_a_mac_or_a_linux_host() {
+    let output = run(&["--help"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    // One space between each two words, so a wrap of the help text does not
+    // change the result.
+    let words = glyphs(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(words.contains("a Mac or a Linux host"), "{words}");
 }

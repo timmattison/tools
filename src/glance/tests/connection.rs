@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 #![cfg(target_os = "macos")]
-//! Tests of the connection to a second Mac. A fake script stands in for `ssh`
+//! Tests of the connection to a second host. A fake script stands in for `ssh`
 //! and runs the built `glance --stream`, so no test changes `PATH`.
 
 use gitscratch::testing::executable::write_executable;
@@ -339,7 +339,7 @@ const JUST_BEFORE: Duration = Duration::from_millis(1);
 /// The reason of the end of the fake that exits with status 3.
 const EXIT_3: &str = "the connection ended with exit status: 3";
 
-/// The second Mac of the feed tests, with the default remote binary.
+/// The second host of the feed tests, with the default remote binary.
 fn remote() -> Remote {
     Remote {
         destination: DESTINATION.parse().expect("a destination"),

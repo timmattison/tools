@@ -22,6 +22,10 @@ shellquote.workspace = true
 # The default parse of serde_json can be one unit in the last place off, and the parse of a printed sample must give the same sample.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The reader of Linux names EOPNOTSUPP, whose value is not the same on each architecture.
+libc.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 dirs.workspace = true
 libc.workspace = true

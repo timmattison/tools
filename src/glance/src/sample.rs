@@ -8,9 +8,14 @@ use crate::pressure::Pressure;
 pub struct Reading {
     /// The CPU tick counters.
     pub ticks: Ticks,
-    /// The raw value of `kern.memorystatus_vm_pressure_level`.
+    /// The raw pressure level: 1 is normal, 2 is warn, and 4 is critical. On
+    /// macOS, it is `kern.memorystatus_vm_pressure_level`. On Linux,
+    /// `procfs::pressure_level` gives it, and 0 is a kernel that gives no
+    /// pressure value: it has no pressure file, or it refuses the read of that
+    /// file.
     pub pressure_level: i32,
-    /// The raw value of `kern.memorystatus_level`, the percentage that is free.
+    /// The percentage of the memory that is free. On macOS, it is
+    /// `kern.memorystatus_level`. On Linux, `procfs::free_percent` gives it.
     pub free_percent: i32,
 }
 
