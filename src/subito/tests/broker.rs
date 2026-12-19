@@ -224,10 +224,6 @@ impl Broker {
     ///
     /// The listener stays with the caller, so a test that watches a session
     /// reconnect accepts a second connection on the same port.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the `Callback` trait of `tungstenite` states the answer of a handshake callback, and its `Err` variant is a whole HTTP response. This callback never builds one: it adds the subprotocol header and gives the response back"
-    )]
     async fn accept(listener: &TcpListener) -> Self {
         let (stream, _) = tokio::time::timeout(STEP_TIMEOUT, listener.accept())
             .await
