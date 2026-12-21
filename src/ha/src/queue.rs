@@ -427,6 +427,83 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_with_two_removals_by_the_queue_is_one_merged_departure() {
+        // On 2026-12-21, GitHub wrote the removal by the queue two times for
+        // one merge. The three events have the same second.
+        let log = read_events(
+            &repo(),
+            vec![
+                added(1, 0),
+                merged(1, 600),
+                removed_by_queue(1, 600),
+                removed_by_queue(1, 600),
+            ],
+        );
+        assert_eq!(summary(&log), [(1, Outcome::Merged, Some(0), 600)]);
+        assert!(log.open.is_empty());
+    }
+
+    #[test]
+    fn two_removals_by_the_queue_with_no_merge_are_one_failure() {
+        let log = read_events(
+            &repo(),
+            vec![
+                added(1, 0),
+                removed_by_queue(1, 396),
+                removed_by_queue(1, 396),
+            ],
+        );
+        assert_eq!(summary(&log), [(1, Outcome::Failed, Some(0), 396)]);
+        assert!(log.open.is_empty());
+    }
+
+    #[test]
+    fn a_second_removal_by_the_queue_is_the_same_failure_up_to_the_end_of_the_gap() {
+        let gap = i64::try_from(MERGE_GAP.as_secs()).expect("a small gap");
+        let removals = |second| {
+            read_events(
+                &repo(),
+                vec![
+                    added(1, 0),
+                    removed_by_queue(1, 100),
+                    removed_by_queue(1, second),
+                ],
+            )
+        };
+        assert_eq!(
+            summary(&removals(100 + gap)),
+            [(1, Outcome::Failed, Some(0), 100)]
+        );
+        assert_eq!(
+            summary(&removals(100 + gap + 1)),
+            [
+                (1, Outcome::Failed, Some(0), 100),
+                (1, Outcome::Failed, None, 100 + gap + 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_addition_between_two_removals_by_the_queue_makes_two_departures() {
+        let log = read_events(
+            &repo(),
+            vec![
+                added(1, 0),
+                removed_by_queue(1, 100),
+                added(1, 110),
+                removed_by_queue(1, 120),
+            ],
+        );
+        assert_eq!(
+            summary(&log),
+            [
+                (1, Outcome::Failed, Some(0), 100),
+                (1, Outcome::Failed, Some(110), 120),
+            ]
+        );
+    }
+
+    #[test]
     fn a_removal_by_a_person_is_a_removal() {
         let log = read_events(&repo(), vec![added(1, 0), removed_by_person(1, 90)]);
         assert_eq!(summary(&log), [(1, Outcome::Removed, Some(0), 90)]);
