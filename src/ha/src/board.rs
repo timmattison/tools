@@ -844,11 +844,14 @@ impl Board {
     /// The item comes first. The selection follows its item: a run by its ID,
     /// a pull request in a queue by its repository and number, and a pull
     /// request that left a queue by its repository, its number, and the time
-    /// that it left. When the item is gone, the item at the old position is
-    /// selected, or the last item when the old position is past the end, and
-    /// the job part goes away. Thus a pull request that leaves the queue gives
-    /// the selection to the row that takes its position. A board with no item
-    /// has no selection. A new selection is the first item.
+    /// that it left. Two departures can have equal keys, for example when a
+    /// person and the queue remove one pull request at the same second. Thus
+    /// the old position wins while its item still has the key. Else the first
+    /// item with the key wins. When the item is gone, the item at the old
+    /// position is selected, or the last item when the old position is past the
+    /// end, and the job part goes away. Thus a pull request that leaves the
+    /// queue gives the selection to the row that takes its position. A board
+    /// with no item has no selection. A new selection is the first item.
     ///
     /// The job comes second, for a run only. The selection follows its job
     /// inside the run. When the job is gone, the job at the old position is
@@ -861,10 +864,16 @@ impl Board {
             None => 0,
             Some(Selection {
                 item: (key, old), ..
-            }) => items
-                .iter()
-                .position(|item| item.has_key(key))
-                .unwrap_or_else(|| (*old).min(items.len().saturating_sub(1))),
+            }) => {
+                if items.get(*old).is_some_and(|item| item.has_key(key)) {
+                    *old
+                } else {
+                    items
+                        .iter()
+                        .position(|item| item.has_key(key))
+                        .unwrap_or_else(|| (*old).min(items.len().saturating_sub(1)))
+                }
+            }
         };
         let old_job = self
             .selected
