@@ -844,11 +844,14 @@ impl Board {
     /// The item comes first. The selection follows its item: a run by its ID,
     /// a pull request in a queue by its repository and number, and a pull
     /// request that left a queue by its repository, its number, and the time
-    /// that it left. When the item is gone, the item at the old position is
-    /// selected, or the last item when the old position is past the end, and
-    /// the job part goes away. Thus a pull request that leaves the queue gives
-    /// the selection to the row that takes its position. A board with no item
-    /// has no selection. A new selection is the first item.
+    /// that it left. Two departures can have equal keys, for example when a
+    /// person and the queue remove one pull request at the same second. Thus
+    /// the old position wins while its item still has the key. Else the first
+    /// item with the key wins. When the item is gone, the item at the old
+    /// position is selected, or the last item when the old position is past the
+    /// end, and the job part goes away. Thus a pull request that leaves the
+    /// queue gives the selection to the row that takes its position. A board
+    /// with no item has no selection. A new selection is the first item.
     ///
     /// The job comes second, for a run only. The selection follows its job
     /// inside the run. When the job is gone, the job at the old position is
@@ -861,10 +864,16 @@ impl Board {
             None => 0,
             Some(Selection {
                 item: (key, old), ..
-            }) => items
-                .iter()
-                .position(|item| item.has_key(key))
-                .unwrap_or_else(|| (*old).min(items.len().saturating_sub(1))),
+            }) => {
+                if items.get(*old).is_some_and(|item| item.has_key(key)) {
+                    *old
+                } else {
+                    items
+                        .iter()
+                        .position(|item| item.has_key(key))
+                        .unwrap_or_else(|| (*old).min(items.len().saturating_sub(1)))
+                }
+            }
         };
         let old_job = self
             .selected
@@ -5232,6 +5241,56 @@ mod tests {
             selected_text(&mut board).as_deref(),
             Some("Departure(a/x#2)*")
         );
+    }
+
+    /// A board with one entry, two departures with equal keys, and one recent
+    /// run. A person and the queue removed pull request 2 at the same second.
+    fn equal_departures_board() -> Board {
+        let mut board = queue_board(
+            vec![queue_entry("a/x", 7, 1, 3)],
+            vec![
+                departure("a/x", 2, Outcome::Removed, 10),
+                departure("a/x", 2, Outcome::Failed, 10),
+            ],
+        );
+        board.replace(
+            repo("a/x"),
+            vec![run(3, "a/x", RunState::Passed, 60, 10)],
+            now(),
+        );
+        board
+    }
+
+    /// The outcome of the selected departure, or `None` when a different row
+    /// is selected.
+    fn selected_outcome(board: &mut Board) -> Option<Outcome> {
+        board.rows(now()).iter().find_map(|row| match row {
+            Row::Departure {
+                departure,
+                selected: true,
+            } => Some(departure.outcome),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn up_and_down_stop_on_each_of_two_departures_with_equal_keys_and_go_past_them() {
+        let mut board = equal_departures_board();
+        assert_eq!(selected_text(&mut board).as_deref(), Some("Entry(a/x#7)*"));
+        let mut down = Vec::new();
+        for _ in 0..3 {
+            board.select_next(now());
+            down.push(selected_outcome(&mut board));
+        }
+        assert_eq!(down, [Some(Outcome::Removed), Some(Outcome::Failed), None]);
+        assert_eq!(selected_text(&mut board).as_deref(), Some("Run(3)*"));
+        let mut up = Vec::new();
+        for _ in 0..3 {
+            board.select_previous(now());
+            up.push(selected_outcome(&mut board));
+        }
+        assert_eq!(up, [Some(Outcome::Failed), Some(Outcome::Removed), None]);
+        assert_eq!(selected_text(&mut board).as_deref(), Some("Entry(a/x#7)*"));
     }
 
     #[test]

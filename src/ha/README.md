@@ -100,6 +100,9 @@
     GitHub writes the `merged` event in the same second or the next second. `ha` reads the two
     events as one merge. A merge more than 60 seconds after a removal by the queue, or after a
     removal by a person, did not come through the queue, and the history does not show it.
+  - GitHub can write the removal by the queue two times. `ha` ignores the second removal when it
+    comes at most 60 seconds after the first one, with no new addition between them. Thus one
+    merge or one failure gives one row.
   - The branch of a pull request in the history comes from its row in the queue, when `ha` saw
     it there. Else `ha` asks GitHub for the branch one time. When that request fails, the cell
     stays empty, and the next refresh asks again.
