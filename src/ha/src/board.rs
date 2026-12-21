@@ -5234,6 +5234,56 @@ mod tests {
         );
     }
 
+    /// A board with one entry, two departures with equal keys, and one recent
+    /// run. A person and the queue removed pull request 2 at the same second.
+    fn equal_departures_board() -> Board {
+        let mut board = queue_board(
+            vec![queue_entry("a/x", 7, 1, 3)],
+            vec![
+                departure("a/x", 2, Outcome::Removed, 10),
+                departure("a/x", 2, Outcome::Failed, 10),
+            ],
+        );
+        board.replace(
+            repo("a/x"),
+            vec![run(3, "a/x", RunState::Passed, 60, 10)],
+            now(),
+        );
+        board
+    }
+
+    /// The outcome of the selected departure, or `None` when a different row
+    /// is selected.
+    fn selected_outcome(board: &mut Board) -> Option<Outcome> {
+        board.rows(now()).iter().find_map(|row| match row {
+            Row::Departure {
+                departure,
+                selected: true,
+            } => Some(departure.outcome),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn up_and_down_stop_on_each_of_two_departures_with_equal_keys_and_go_past_them() {
+        let mut board = equal_departures_board();
+        assert_eq!(selected_text(&mut board).as_deref(), Some("Entry(a/x#7)*"));
+        let mut down = Vec::new();
+        for _ in 0..3 {
+            board.select_next(now());
+            down.push(selected_outcome(&mut board));
+        }
+        assert_eq!(down, [Some(Outcome::Removed), Some(Outcome::Failed), None]);
+        assert_eq!(selected_text(&mut board).as_deref(), Some("Run(3)*"));
+        let mut up = Vec::new();
+        for _ in 0..3 {
+            board.select_previous(now());
+            up.push(selected_outcome(&mut board));
+        }
+        assert_eq!(up, [Some(Outcome::Failed), Some(Outcome::Removed), None]);
+        assert_eq!(selected_text(&mut board).as_deref(), Some("Entry(a/x#7)*"));
+    }
+
     #[test]
     fn when_the_selected_entry_leaves_the_queue_the_row_at_its_position_is_selected() {
         let mut board = queue_board(
