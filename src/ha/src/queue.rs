@@ -172,12 +172,15 @@ pub struct QueueEvent {
 pub const QUEUE_BOT: &str = "github-merge-queue[bot]";
 
 /// The longest time between a removal by the queue and the `merged` event of
-/// one merge.
+/// one merge, and between two removals by the queue of one stay.
 ///
 /// When the queue merges a pull request, [`QUEUE_BOT`] removes it from the
 /// queue, and GitHub writes a `merged` event. On 2026-10-22, the two events of
 /// each of the 7 merges in `rust-lang/rust-clippy` and `bevyengine/bevy` were
 /// 0 or 1 second apart. A merge that comes later is a merge by hand.
+///
+/// GitHub can write the removal two times. On 2026-12-21, one merge had a
+/// `merged` event and two removals by [`QUEUE_BOT`], all at the same second.
 pub const MERGE_GAP: Duration = Duration::from_secs(60);
 
 /// What the issue events of one repository say about its merge queue.
@@ -211,6 +214,9 @@ pub struct History {
 ///   removed it, and as [`Outcome::Removed`] when a person removed it. A
 ///   removal with no open stay is a stay whose addition is older than the
 ///   events, and it has no enqueue time.
+/// - GitHub can write the removal by the queue two times. Thus a removal by
+///   the queue up to [`MERGE_GAP`] after a stay that ended as
+///   [`Outcome::Failed`] changes nothing, when no addition is between them.
 /// - A merge ends the open stay as [`Outcome::Merged`]. A merge up to
 ///   [`MERGE_GAP`] after a removal by the queue makes that stay a merge. A
 ///   removal by the queue up to [`MERGE_GAP`] after a merge is part of that
@@ -243,7 +249,10 @@ pub fn read_events(repo: &RepoName, mut events: Vec<QueueEvent>) -> QueueLog {
                 };
                 match list.last_mut() {
                     Some(stay) if stay.is_open() => stay.end = Some((event.at, outcome)),
-                    Some(stay) if by_queue && stay.ended_near(Outcome::Merged, event.at) => {}
+                    Some(stay)
+                        if by_queue
+                            && (stay.ended_near(Outcome::Merged, event.at)
+                                || stay.ended_near(Outcome::Failed, event.at)) => {}
                     _ => list.push(Stay {
                         start: None,
                         end: Some((event.at, outcome)),
