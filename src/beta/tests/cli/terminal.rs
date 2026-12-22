@@ -374,6 +374,9 @@ const RECORDING: &str = "recording.json";
 impl Drop for Run {
     /// Leaves no process behind when a test fails.
     fn drop(&mut self) {
+        // macOS holds `beta` at its exit while its terminal is open and holds
+        // output that nothing reads, and the wait has no limit.
+        self.terminal = None;
         if !self.reaped {
             let _ = self.beta.kill();
             let _ = self.beta.wait();
