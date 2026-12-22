@@ -170,9 +170,13 @@ pub async fn export_video(
     });
 
     let resolution = resolution.as_deref().map(parse_resolution).transpose()?;
-    let layout = FrameLayout::new(recording.width, recording.height, resolution);
-    let annotations =
-        AnnotationLayer::new(&recording.annotations, recording.width, recording.height);
+    let annotations = AnnotationLayer::new(&recording.annotations);
+    let layout = FrameLayout::new(
+        recording.width,
+        recording.height,
+        annotations.bands(),
+        resolution,
+    );
     let (width, height) = layout.size();
     let terminal_theme = TerminalTheme::from_name(&theme);
 
@@ -359,8 +363,8 @@ fn generate_and_encode_video(
 
 /// Fills `area` with `color`. The part outside the image is not drawn.
 fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u8)) {
-    let rect = Rect::at(pixel_coord(area.left), pixel_coord(area.top))
-        .of_size(area.right - area.left, area.bottom - area.top);
+    let (width, height) = area.size();
+    let rect = Rect::at(pixel_coord(area.left), pixel_coord(area.top)).of_size(width, height);
     draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 

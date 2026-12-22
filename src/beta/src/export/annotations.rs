@@ -1,13 +1,16 @@
-//! The annotations of a video: text in a box over the terminal for a time.
+//! The annotations of a video: text in a box over or beside the terminal for a
+//! time.
 
 use ab_glyph::PxScale;
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use imageproc::drawing::draw_text_mut;
 use unicode_width::UnicodeWidthChar;
 
-use super::layout::{pixel_coord, to_pixels, FrameLayout, CELL_HEIGHT, CELL_WIDTH, TEXT_SIZE};
+use super::layout::{
+    pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH, TEXT_SIZE,
+};
 use super::video::FontManager;
-use crate::{Annotation, AnnotationPosition, AnnotationTransition};
+use crate::{Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition};
 
 /// The space to the left and to the right of the text, in units of the
 /// annotation text size, as in the CSS of the web export.
@@ -26,17 +29,37 @@ pub struct AnnotationLayer {
 }
 
 impl AnnotationLayer {
-    /// The layer of `annotations` over a terminal of `columns` and `rows`.
+    /// The layer of `annotations`.
     ///
     /// Like the web export, it skips an annotation whose start is below 0 or
     /// whose duration is not above 0.
-    pub fn new(annotations: &[Annotation], columns: u16, rows: u16) -> Self {
+    pub fn new(annotations: &[Annotation]) -> Self {
         let items = annotations
             .iter()
             .filter(|note| note.start >= 0.0 && note.duration > 0.0)
-            .filter_map(|note| Item::new(note, columns, rows))
+            .map(|note| Item {
+                annotation: note.clone(),
+                text: TextBox::new(note),
+                image: None,
+            })
             .collect();
         Self { items }
+    }
+
+    /// The heights of the bands that the annotations need. They count each
+    /// annotation at each time, thus the frame size stays the same.
+    pub fn bands(&self) -> Bands {
+        let tallest = |place: Place| {
+            self.items
+                .iter()
+                .filter(|item| item.text.place == place)
+                .map(|item| item.text.height)
+                .fold(0.0, f64::max)
+        };
+        Bands {
+            above: tallest(Place::Above),
+            below: tallest(Place::Below),
+        }
     }
 
     /// Draws onto `frame` each annotation that shows at `time`. A later
@@ -50,72 +73,71 @@ impl AnnotationLayer {
         fonts: &mut FontManager,
         text_color: (u8, u8, u8),
     ) {
-        for item in &mut self.items {
-            let opacity = opacity(&item.annotation, time);
+        for Item {
+            annotation,
+            text,
+            image,
+        } in &mut self.items
+        {
+            let opacity = opacity(annotation, time);
             if opacity <= 0.0 {
-                item.image = None;
+                *image = None;
                 continue;
             }
-            let (left, top) = item.origin(layout);
-            let image = match item.image.take() {
-                Some(image) => image,
-                None => item.paint(fonts, text_color),
-            };
-            blend(frame, &image, (left, top), opacity);
-            item.image = Some(image);
+            let area = layout.annotation(text.place, text.width, text.height);
+            let image = image.get_or_insert_with(|| {
+                text.paint(area.size(), &annotation.style, fonts, text_color)
+            });
+            blend(frame, image, (area.left, area.top), opacity);
         }
     }
 }
 
-/// One annotation, with its text in lines.
+/// One annotation of a video.
 struct Item {
     annotation: Annotation,
-    /// The cell of the top-left corner of the box, as a column and a row.
-    cell: (usize, usize),
-    lines: Vec<String>,
-    /// The size of the box, in pixels.
-    width: f64,
-    height: f64,
+    text: TextBox,
     /// The image of the box and its text, from its first draw to its end. Its
     /// colors are premultiplied by its alpha.
     image: Option<RgbaImage>,
 }
 
-impl Item {
-    fn new(annotation: &Annotation, columns: u16, rows: u16) -> Option<Self> {
-        let AnnotationPosition::Overlay { row, column } = annotation.position else {
-            return None;
+/// The box of an annotation, with its text in lines.
+struct TextBox {
+    place: Place,
+    lines: Vec<String>,
+    /// The size of the box, in pixels.
+    width: f64,
+    height: f64,
+}
+
+impl TextBox {
+    fn new(annotation: &Annotation) -> Self {
+        let place = match annotation.position {
+            AnnotationPosition::Above => Place::Above,
+            AnnotationPosition::Below => Place::Below,
+            AnnotationPosition::Overlay { row, column } => Place::Cell { column, row },
         };
-        let cell = (
-            usize::from(column.min(columns.saturating_sub(1))),
-            usize::from(row.min(rows.saturating_sub(1))),
-        );
         let lines: Vec<String> = annotation.text.lines().map(String::from).collect();
         let widest = lines.iter().map(|line| columns_of(line)).max().unwrap_or(0);
         let em = f64::from(TEXT_SIZE);
-        let width = widest as f64 * f64::from(CELL_WIDTH) + 2.0 * PADDING_X * em;
-        let height = lines.len() as f64 * f64::from(CELL_HEIGHT) + 2.0 * PADDING_Y * em;
-        Some(Self {
-            annotation: annotation.clone(),
-            cell,
+        Self {
+            place,
+            width: widest as f64 * f64::from(CELL_WIDTH) + 2.0 * PADDING_X * em,
+            height: lines.len() as f64 * f64::from(CELL_HEIGHT) + 2.0 * PADDING_Y * em,
             lines,
-            width,
-            height,
-            image: None,
-        })
+        }
     }
 
-    /// The top-left pixel of the box in a frame.
-    fn origin(&self, layout: &FrameLayout) -> (u32, u32) {
-        let (column, row) = self.cell;
-        let cell = layout.cell(column, row);
-        (cell.left, cell.top)
-    }
-
-    /// Draws the box and its text at full opacity.
-    fn paint(&self, fonts: &mut FontManager, text_color: (u8, u8, u8)) -> RgbaImage {
-        let style = &self.annotation.style;
-        let mut image = RgbaImage::new(to_pixels(self.width), to_pixels(self.height));
+    /// Draws the box with `size` and its text at full opacity.
+    fn paint(
+        &self,
+        (width, height): (u32, u32),
+        style: &AnnotationStyle,
+        fonts: &mut FontManager,
+        text_color: (u8, u8, u8),
+    ) -> RgbaImage {
+        let mut image = RgbaImage::new(width, height);
         if let Some((red, green, blue)) = parse_color(&style.background) {
             for pixel in image.pixels_mut() {
                 *pixel = Rgba([red, green, blue, u8::MAX]);
