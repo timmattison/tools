@@ -60,6 +60,10 @@ const SIGHUP_STATUS: i32 = 129;
 /// Status a run terminated with SIGTERM must report: 128 + 15.
 const SIGTERM_STATUS: i32 = 143;
 
+/// A stack size in bytes, 2^56, that no address space holds. A `swt` that gets
+/// it in `RUST_MIN_STACK` cannot start a thread.
+const UNMAPPABLE_STACK_BYTES: &str = "72057594037927936";
+
 /// The body of a `.swt-check` that announces itself by creating `marker` and
 /// then stalls, so a test can signal `swt` while the check is demonstrably
 /// running rather than hoping it timed a sleep correctly.
@@ -238,17 +242,30 @@ struct RunningSwt {
 impl RunningSwt {
     /// Spawns `swt` in `cwd`, optionally with `shim` prepended to its PATH.
     fn spawn(cwd: &Path, args: &[&str], shim: Option<&Path>) -> Self {
-        Self::start(cwd, args, shim, &[])
+        Self::start(cwd, args, shim, &[], &[])
     }
 
     /// Spawns `swt` in `cwd` with each signal in `ignored` set to SIG_IGN, as
     /// `nohup` does for SIGHUP.
     fn spawn_ignoring(cwd: &Path, args: &[&str], ignored: &[c_int]) -> Self {
-        Self::start(cwd, args, None, ignored)
+        Self::start(cwd, args, None, ignored, &[])
     }
 
-    /// The one constructor behind [`Self::spawn`] and [`Self::spawn_ignoring`].
-    fn start(cwd: &Path, args: &[&str], shim: Option<&Path>, ignored: &[c_int]) -> Self {
+    /// Spawns `swt` in `cwd` so that each start of a thread in it fails.
+    fn spawn_without_threads(cwd: &Path, args: &[&str]) -> Self {
+        let envs = [("RUST_MIN_STACK", UNMAPPABLE_STACK_BYTES)];
+        Self::start(cwd, args, None, &[], &envs)
+    }
+
+    /// The one constructor behind [`Self::spawn`], [`Self::spawn_ignoring`] and
+    /// [`Self::spawn_without_threads`].
+    fn start(
+        cwd: &Path,
+        args: &[&str],
+        shim: Option<&Path>,
+        ignored: &[c_int],
+        envs: &[(&str, &str)],
+    ) -> Self {
         let logs = scratch();
         let log = logs.path().join("stderr");
         let stderr = File::create(&log).expect("stderr log");
@@ -256,6 +273,7 @@ impl RunningSwt {
         let mut command = swt_command(cwd);
         command
             .args(args)
+            .envs(envs.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr));
         if let Some(dir) = shim {
@@ -413,6 +431,32 @@ fn an_interrupted_green_check_leaves_no_worktree_and_no_branch() {
 #[test]
 fn a_terminated_green_check_leaves_no_worktree_and_no_branch() {
     interrupted_create_leaves_nothing_behind(libc::SIGTERM, SIGTERM_STATUS);
+}
+
+// A registration that outlives its reader makes `swt` ignore the signal, and then
+// nothing but SIGKILL stops the run. Thus a signal thread that does not start
+// must leave each signal with its default action. No thread removes the worktree
+// then, and the temporary directory of `TestRepo` removes it.
+#[test]
+fn a_run_that_cannot_start_its_signal_thread_still_dies_by_the_signal() {
+    let repo = TestRepo::new();
+    let scratch = scratch();
+    let started = scratch.path().join("check-started");
+    write_swt_check(repo.path(), &stalling_check(&started));
+    let name = unique("threadless");
+
+    let mut run = RunningSwt::spawn_without_threads(repo.path(), &["create", &name]);
+    run.wait_for(&started, "the green check to start");
+
+    run.signal(libc::SIGTERM);
+    let status = run.wait();
+    let stderr = run.stderr_text();
+
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGTERM),
+        "a run with no signal thread must die by the signal, not ignore it: {status:?}\n{stderr}"
+    );
 }
 
 // A closed terminal window or a dropped SSH session sends SIGHUP.
