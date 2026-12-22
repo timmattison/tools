@@ -360,12 +360,15 @@ fn an_annotated_recording_with_too_many_cells_gives_an_error_before_the_start() 
         .replace(r#""width":20,"height":4"#, r#""width":2000,"height":1000"#);
     let mut run = Run::open(&json, &[], (40, 10));
 
+    // The program can write the error in parts, thus the wait is for its end.
     run.wait_for("the error", |text| {
-        text.contains("Error:") || text.contains(START_PROMPT)
+        text.contains("to play it without them") || text.contains(START_PROMPT)
     });
 
     let text = run.text();
     assert!(!text.contains(START_PROMPT), "the playback starts: {text}");
-    assert!(text.contains("2000x1000"), "{text}");
-    assert!(text.contains("`width` and `height`"), "{text}");
+    // The lines before the error also show the size.
+    let (_, error) = text.split_once("Error:").expect("an error");
+    assert!(error.contains("2000x1000"), "{text}");
+    assert!(error.contains("`width` and `height`"), "{text}");
 }
