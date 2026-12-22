@@ -4008,6 +4008,15 @@ async fn a_selection_fills_the_times_after_the_edits_before_it() {
 }
 
 #[tokio::test]
+async fn a_selection_fills_whole_milliseconds() {
+    let mut window = open_recording().await;
+    // The speed of 3 makes the first 10 s 3.333... s long.
+    window.apply_speed("0", "10", "3");
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(window.speed_field_texts(), ["13.333", "23.333", "3"]);
+}
+
+#[tokio::test]
 async fn a_person_types_over_the_times_of_the_selection() {
     let mut window = open_recording().await;
     window.select_region(10.0, 20.0).await;
