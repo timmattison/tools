@@ -345,6 +345,29 @@ fn acquire(
     })
 }
 
+/// Refuses to continue when the parent of this process set `SIGTERM` to ignore.
+///
+/// `popstop --stop` sends that signal, thus it cannot stop such a copy. A
+/// background start calls this too, before it makes its copy, because the copy
+/// inherits the dispositions of the start.
+///
+/// # Errors
+///
+/// Returns a [`Failure`] with the status [`exit_status::ERROR`] when
+/// `SIGTERM` is ignored.
+pub(crate) fn refuse_when_sigterm_is_ignored() -> Result<(), Failure> {
+    if stopsignals::signals_to_read().contains(&libc::SIGTERM) {
+        Ok(())
+    } else {
+        Err(sigterm_refusal())
+    }
+}
+
+/// Gives the refusal of a copy whose parent set `SIGTERM` to ignore.
+fn sigterm_refusal() -> Failure {
+    Failure::new(exit_status::ERROR, message::sigterm_ignored())
+}
+
 /// The registration of the signals that stop popstop.
 ///
 /// A thread of signal-hook sends each signal into a channel, and the main
@@ -370,10 +393,7 @@ impl SignalWatch {
     /// copy. Returns a failure too when the system refuses a handler or the
     /// thread.
     fn start() -> Result<Self, Failure> {
-        let refusal = || Failure::new(exit_status::ERROR, message::sigterm_ignored());
-        if !stopsignals::signals_to_read().contains(&libc::SIGTERM) {
-            return Err(refusal());
-        }
+        refuse_when_sigterm_is_ignored()?;
         // No iterator means that the parent set each stop signal to ignore,
         // SIGTERM included. That is the same refusal.
         let mut signals = stopsignals::iterator()
@@ -382,7 +402,7 @@ impl SignalWatch {
                     "the handlers of the signals cannot be registered: {problem}"
                 ))
             })?
-            .ok_or_else(refusal)?;
+            .ok_or_else(sigterm_refusal)?;
         let handle = signals.handle();
         let (sender, receiver) = mpsc::channel();
         let thread = thread::Builder::new()

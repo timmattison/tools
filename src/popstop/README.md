@@ -40,7 +40,7 @@
   `nohup popstop &` starts plays on when the terminal closes. A copy that ignores Ctrl-C writes the
   `popstop --stop` command in place of the Ctrl-C line. `popstop --stop` sends `SIGTERM`, so a copy
   whose parent set `SIGTERM` to ignore refuses to start with exit status 1, and the message says
-  why.
+  why. A background start then makes no copy and writes nothing into the log.
 - The idea comes from [eamq/mac-audio-keepalive](https://github.com/eamq/mac-audio-keepalive)
   (MIT), which solves the same problem with a clone, a shell script, and a `launchd` service.
   popstop is new code with the same purpose, and it installs with `cargo install`.
