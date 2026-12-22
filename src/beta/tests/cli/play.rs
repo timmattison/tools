@@ -246,6 +246,33 @@ fn a_paused_playback_shows_an_overlay_and_a_seek_puts_the_cells_back() {
     });
 }
 
+#[test]
+fn an_annotation_of_each_position_shows_at_its_time() {
+    let note = |start: u8, text: &str, position: &str| {
+        format!(
+            r##"{{"start":{start}.0,"duration":4.0,"text":"{text}","position":{position},"style":{{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5}},"transition":{{"kind":"instant"}}}}"##
+        )
+    };
+    let annotations = [
+        note(0, "ABOVE", r#"{"kind":"above"}"#),
+        note(4, "NOTE", r#"{"kind":"overlay","row":1,"column":5}"#),
+        note(8, "BELOW", r#"{"kind":"below"}"#),
+    ];
+    let json = recording(
+        r#"[{"time":0.0,"type":"o","data":"a terminal\r\nwith text"},{"time":10.0,"type":"o","data":""}]"#,
+        &format!("[{}]", annotations.join(",")),
+    );
+    let mut run = Run::start(&json, &["--paused"], (40, 10));
+
+    // The blank row above the recording stays after the annotation in it ends,
+    // thus the recording does not move.
+    run.wait_for_rows(&["       ABOVE", "a terminal", "with text"]);
+    run.press(RIGHT);
+    run.wait_for_rows(&["", "a terminal", "with NOTE"]);
+    run.press(RIGHT);
+    run.wait_for_rows(&["", "a terminal", "with text", "", "", "       BELOW"]);
+}
+
 /// The JSON of an annotation above the terminal from 0 s to 1 s.
 const NOTE_ABOVE: &str = r##"[{"start":0.0,"duration":1.0,"text":"NOTE","position":{"kind":"above"},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"instant"}}]"##;
 
