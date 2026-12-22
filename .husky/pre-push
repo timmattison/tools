@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Reject a push that fails the full list of Rust checks.
 #
+# In a step of issue-fleet, which sets ISSUE_FLEET_RUN, the push runs only
+# cargo audit. CI runs the full list on the pull request that issue-fleet
+# opens. CLAUDE.md, "Checks in an issue-fleet Step", gives the reason.
+#
 # scripts/rust-checks.sh is the one list, and CI runs the same script. Add a
 # new check there, not here. The script removes each GIT_ variable that git
 # exports into this hook before it starts a cargo command.
@@ -12,5 +16,10 @@
 # sh of Debian and Ubuntu is dash.
 set -eu
 
-echo "pre-push: running scripts/rust-checks.sh"
-./scripts/rust-checks.sh </dev/null
+if [ -n "${ISSUE_FLEET_RUN:-}" ]; then
+    echo "pre-push: running scripts/rust-checks.sh --only-audit"
+    ./scripts/rust-checks.sh --only-audit </dev/null
+else
+    echo "pre-push: running scripts/rust-checks.sh"
+    ./scripts/rust-checks.sh </dev/null
+fi
