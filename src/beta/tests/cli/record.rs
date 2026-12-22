@@ -520,6 +520,33 @@ fn a_shell_with_an_unfinished_here_document_does_not_run_it() {
     assert_the_line_does_not_run(run);
 }
 
+/// Types an unfinished here-document while a command of `shell` runs, and
+/// asserts that the shell does not run it.
+///
+/// The terminal collects these lines, but the command does not read them. The
+/// shell reads them after its command, and then it holds them.
+fn assert_a_here_document_typed_ahead_does_not_run(shell: &str) {
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", shell);
+    let mut run = Run::start(&program, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    // The command shows its output, so it is in the foreground. The echo of the
+    // keys does not contain `GO-2`.
+    run.press_and_wait(b"sh -c 'echo GO-$((1+1)); sleep 2'\n", "GO-2");
+    run.press_and_wait(b"cat <<X\nHALF-$((6*7))\n", "6*7))");
+    assert_the_line_does_not_run(run);
+}
+
+#[test]
+fn a_bash_with_a_here_document_typed_ahead_does_not_run_it() {
+    assert_a_here_document_typed_ahead_does_not_run("bash --norc --noprofile -i");
+}
+
+/// `zsh` does not end at a Ctrl-D when it holds an unfinished command.
+#[test]
+fn a_zsh_with_a_here_document_typed_ahead_ends_and_does_not_run_it() {
+    assert_a_here_document_typed_ahead_does_not_run("zsh -f -i");
+}
+
 /// Ctrl-A moves the cursor in the emacs mode of a line editor.
 #[test]
 fn a_bash_in_the_emacs_mode_with_the_cursor_in_the_line_does_not_run_it() {
