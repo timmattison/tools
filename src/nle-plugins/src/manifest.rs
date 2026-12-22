@@ -3,8 +3,10 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::error::ManifestError;
-use crate::fields::Fields;
+use crate::fields::{json_type, Fields};
 
 #[cfg(test)]
 mod tests;
@@ -63,6 +65,27 @@ fn parse_description(text: &str) -> Result<String, ManifestError> {
         ));
     }
     Ok(text.to_owned())
+}
+
+/// Reads the seconds of recent input. An absent field is 0.
+fn parse_lookback(value: Option<Value>, plugin_type: PluginType) -> Result<f64, ManifestError> {
+    let Some(value) = value else {
+        return Ok(0.0);
+    };
+    let refuse = |problem: String| Err(field_error("lookback", problem));
+    if plugin_type != PluginType::Renderer {
+        return refuse(format!(
+            "is only for a renderer. Remove it, because the type is `{plugin_type}`."
+        ));
+    }
+    match value.as_f64() {
+        Some(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
+        Some(_) => refuse("is below zero. Write 0 or a larger number of seconds.".to_owned()),
+        None => refuse(format!(
+            "is {}. Write a number of seconds.",
+            json_type(&value)
+        )),
+    }
 }
 
 /// Reads the path of the component. This check looks only at the text.
@@ -207,6 +230,7 @@ pub struct Manifest {
     /// caller that joins it goes around the check of the symbolic link.
     /// [`PluginFolder::component`] gives the checked path.
     entry: PathBuf,
+    lookback: f64,
 }
 
 impl Manifest {
@@ -230,13 +254,14 @@ impl Manifest {
             &fields.string("description", "one line that tells what the plugin does")?,
         )?;
         let entry = parse_entry(&fields.string("entry", "the relative path of the component")?)?;
-        fields.optional("lookback")?;
+        let lookback = parse_lookback(fields.optional("lookback")?, plugin_type)?;
         Ok(Self {
             name,
             version,
             plugin_type,
             description,
             entry,
+            lookback,
         })
     }
 
@@ -262,7 +287,7 @@ impl Manifest {
     /// manifest has no `lookback`, and for each type that is not a renderer.
     #[must_use]
     pub fn lookback_seconds(&self) -> f64 {
-        0.0
+        self.lookback
     }
 
     /// One line of text for the list of plugins.

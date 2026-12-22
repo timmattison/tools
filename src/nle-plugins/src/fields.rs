@@ -163,7 +163,7 @@ impl<'a> Fields<'a> {
 }
 
 /// The name of the JSON type of `value`, with its article.
-fn json_type(value: &Value) -> &'static str {
+pub(crate) fn json_type(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
