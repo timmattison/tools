@@ -243,6 +243,7 @@ impl Recording {
     }
 }
 
+mod annotation;
 mod export;
 mod player;
 mod recorder;
