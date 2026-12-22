@@ -607,7 +607,7 @@ fn an_option_and_a_number_with_a_hyphen_stay_whole() {
     // The hyphen of each last word ends in the 17 columns of its line, and the
     // word does not.
     assert_text_size(box_of("cargo build --release", &below()), 11, 2);
-    assert_text_size(box_of("the build of 2026-12-22", &below()), 12, 2);
+    assert_text_size(box_of("build of 2026-12-22", &below()), 10, 2);
 }
 
 #[test]
