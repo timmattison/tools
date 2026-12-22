@@ -1423,7 +1423,8 @@ database, and a new advisory must not fail a commit that changed no dependency.
 
 The audit does not report a crate that only has a newer version.
 `.github/dependabot.yml` does: Dependabot opens one pull request each week that
-holds all of the crate updates.
+holds all of the crate updates. Its `cooldown` key leaves out each version that
+is less than 7 days old.
 
 ### What CI does
 

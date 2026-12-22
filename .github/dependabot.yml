@@ -8,6 +8,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Leave out a version that is less than 7 days old. Without this key, the
+    # limit is 3 days. A security update does not wait.
+    cooldown:
+      default-days: 7
     groups:
       cargo:
         patterns: ["*"]
