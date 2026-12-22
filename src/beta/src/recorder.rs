@@ -312,9 +312,12 @@ impl InputEnd {
 /// A write that fails stops the thread.
 fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end: InputEnd) {
     thread::spawn(move || {
-        let written = keys
-            .iter()
-            .try_for_each(|data| writer.write_all(&data).and_then(|()| writer.flush()));
+        // Whether the program can hold keys that the user typed.
+        let mut typed = false;
+        let written = keys.iter().try_for_each(|data| {
+            typed |= !data.is_empty();
+            writer.write_all(&data).and_then(|()| writer.flush())
+        });
         if let Err(e) = written {
             tell(&format!("Failed to write to PTY: {e}"));
         } else {
@@ -323,7 +326,7 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
                 InputEnd::Pipe => return,
                 InputEnd::Hangup => {}
                 InputEnd::IgnoredHangup { master, program } => {
-                    type_end_of_input(&mut writer, || reading(&master, program));
+                    type_end_of_input(&mut writer, typed, || reading(&master, program));
                 }
             }
         }
@@ -337,9 +340,12 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
 /// `look` finds no terminal. A half-typed line goes away first, so it does not
 /// run. A command in the foreground that reads single keys gets no key.
 ///
+/// `typed` tells whether the program can hold keys that the user typed. If it
+/// cannot, a program that reads single keys gets no Ctrl-C.
+///
 /// A closed terminal gives the end of the input to each read. Thus one send is
 /// not sufficient, because a command in the foreground can take it.
-fn type_end_of_input(writer: &mut impl Write, look: impl Fn() -> Option<Reading>) {
+fn type_end_of_input(writer: &mut impl Write, typed: bool, look: impl Fn() -> Option<Reading>) {
     let mut send = |keys: &[u8]| writer.write_all(keys).and_then(|()| writer.flush());
     loop {
         // The program first uses the keys that the user typed.
@@ -348,10 +354,11 @@ fn type_end_of_input(writer: &mut impl Write, look: impl Fn() -> Option<Reading>
             None => break,
             // No Ctrl-C here, because it ends the command in the foreground.
             Some(Reading::Lines) => send(&[KILL_LINE, END_OF_INPUT]),
-            Some(Reading::Prompt) => send(&[DROP_LINE]).and_then(|()| {
+            Some(Reading::Prompt) if typed => send(&[DROP_LINE]).and_then(|()| {
                 thread::sleep(DROP_LINE_PAUSE);
                 send(&[END_OF_INPUT])
             }),
+            Some(Reading::Prompt) => send(&[END_OF_INPUT]),
             Some(Reading::ForegroundKeys) => Ok(()),
         };
         if sent.is_err() {
