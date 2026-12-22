@@ -475,3 +475,12 @@ fn a_thread_that_cannot_start_leaves_each_signal_its_default_action() {
     assert_eq!(ended.reports, [RETURNED_AN_ERROR], "{:?}", ended.status);
     assert_eq!(ended.status.signal(), Some(SIGTERM), "{:?}", ended.status);
 }
+
+/// No signal can arrive, thus the function has no use for a thread.
+#[test]
+fn no_thread_starts_when_the_parent_ignores_each_stop_signal() {
+    let all = [SIGHUP, SIGINT, SIGTERM];
+    let ended = run_with_no_thread(&all, &all);
+    assert_eq!(ended.reports, [RETURNED_OK, SURVIVED], "{:?}", ended.status);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
