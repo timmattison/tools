@@ -1,7 +1,7 @@
 //! The manifest of a plugin, `plugin.json`.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::ManifestError;
 use crate::fields::Fields;
@@ -63,6 +63,40 @@ fn parse_description(text: &str) -> Result<String, ManifestError> {
         ));
     }
     Ok(text.to_owned())
+}
+
+/// Reads the path of the component. This check looks only at the text.
+/// [`PluginFolder::open`] looks at the files.
+fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
+    let path = Path::new(text);
+    let refuse = |problem: &str| Err(field_error("entry", format!("is {text:?}{problem}")));
+    let mut names_a_file = false;
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::Prefix(_) => {
+                return refuse(
+                    ", which is an absolute path. Write a path relative to the plugin folder, \
+                     for example \"./plugin.wasm\".",
+                );
+            }
+            Component::ParentDir => {
+                return refuse(
+                    ", which has a `..` part. Remove each `..` part, and keep the component \
+                     inside the plugin folder.",
+                );
+            }
+            Component::Normal(_) => names_a_file = true,
+            Component::CurDir => {}
+        }
+    }
+    if names_a_file {
+        Ok(path.to_path_buf())
+    } else {
+        refuse(
+            ", which names no file. Write the relative path of the component, \
+             for example \"./plugin.wasm\".",
+        )
+    }
 }
 
 /// The name of a plugin: 1 to 64 characters of `a-z`, `0-9`, and `-`, with a
@@ -169,6 +203,10 @@ pub struct Manifest {
     version: semver::Version,
     plugin_type: PluginType,
     description: String,
+    /// The relative path of the component. It has no accessor, because a
+    /// caller that joins it goes around the check of the symbolic link.
+    /// [`PluginFolder::component`] gives the checked path.
+    entry: PathBuf,
 }
 
 impl Manifest {
@@ -191,13 +229,14 @@ impl Manifest {
         let description = parse_description(
             &fields.string("description", "one line that tells what the plugin does")?,
         )?;
-        fields.string("entry", "the relative path of the component")?;
+        let entry = parse_entry(&fields.string("entry", "the relative path of the component")?)?;
         fields.optional("lookback")?;
         Ok(Self {
             name,
             version,
             plugin_type,
             description,
+            entry,
         })
     }
 
@@ -234,16 +273,51 @@ pub struct PluginFolder {
 }
 
 impl PluginFolder {
-    /// Opens the plugin in `folder`.
+    /// Opens the plugin in `folder`: reads the manifest, and finds the
+    /// component. A symbolic link is valid only when its target is inside the
+    /// folder.
     ///
     /// # Errors
     ///
-    /// Gives a [`ManifestError`] when the manifest or the component path
-    /// breaks a rule.
+    /// Gives a [`ManifestError`] when the manifest cannot be read, when it
+    /// breaks a rule, or when `entry` does not give a regular file inside the
+    /// folder.
     pub fn open(folder: &Path) -> Result<Self, ManifestError> {
-        Err(ManifestError::Read {
-            path: folder.to_path_buf(),
-            source: std::io::ErrorKind::Unsupported.into(),
+        let read_error = |path: &Path| {
+            let path = path.to_path_buf();
+            move |source| ManifestError::Read { path, source }
+        };
+        let file = folder.join(Manifest::FILE_NAME);
+        let text = std::fs::read_to_string(&file).map_err(read_error(&file))?;
+        let manifest = Manifest::parse(&text)?;
+
+        let root = folder.canonicalize().map_err(read_error(folder))?;
+        let entry = &manifest.entry;
+        let unusable = |error: std::io::Error| {
+            field_error(
+                "entry",
+                format!("is {entry:?}: {error}. Put the component at that path."),
+            )
+        };
+        let component = root.join(entry).canonicalize().map_err(unusable)?;
+        if !component.starts_with(&root) {
+            return Err(field_error(
+                "entry",
+                format!(
+                    "is {entry:?}, and a symbolic link leaves the plugin folder. \
+                     Put the component inside the folder."
+                ),
+            ));
+        }
+        if !std::fs::metadata(&component).map_err(unusable)?.is_file() {
+            return Err(field_error(
+                "entry",
+                format!("is {entry:?}, which is not a regular file. Write the path of a file."),
+            ));
+        }
+        Ok(Self {
+            manifest,
+            component,
         })
     }
 
