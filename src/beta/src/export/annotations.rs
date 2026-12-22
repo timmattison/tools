@@ -576,9 +576,12 @@ mod tests {
 
     #[test]
     fn a_terminal_that_is_too_high_by_itself_is_not_the_fault_of_an_annotation() {
-        let rows = 1300;
-        let layer = AnnotationLayer::new(&[note(1, AnnotationPosition::Below, 1.0)], COLUMNS, rows);
-        let layout = FrameLayout::new(COLUMNS, rows, layer.bands(), None);
-        assert!(layer.check_frame_height(&layout).is_ok());
+        for (columns, rows) in [(COLUMNS, 1300), (200, 1050)] {
+            let note = note(1, AnnotationPosition::Below, 1.0);
+            let layer = AnnotationLayer::new(&[note], columns, rows);
+            let layout = FrameLayout::new(columns, rows, layer.bands(), None);
+            let result = layer.check_frame_height(&layout);
+            assert!(result.is_ok(), "{columns}x{rows}: {result:?}");
+        }
     }
 }
