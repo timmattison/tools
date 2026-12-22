@@ -84,7 +84,9 @@ example with `nohup`.
 
 If the parent of `beta` set one of these signals to ignore, that signal has no
 effect. When such a run ignores SIGHUP and its terminal closes, the recording
-continues until the recorded program ends.
+continues until the recorded program ends. The recorded program then gets the
+end of its input, again each second. Thus a shell ends after its command. A line
+that you typed but did not submit does not run.
 
 ### Playing Back a Recording
 

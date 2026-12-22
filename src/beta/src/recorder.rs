@@ -16,8 +16,17 @@ use std::time::{Duration, Instant};
 
 use crate::{get_timestamp, Event, EventType, Recording};
 
-/// The byte that ends the input of a program on a terminal, as Ctrl-D does.
+/// The byte of Ctrl-E, which moves a shell to the end of its line.
+const END_OF_LINE: u8 = 0x05;
+
+/// The byte of Ctrl-U, which removes the line that a person did not submit.
+const KILL_LINE: u8 = 0x15;
+
+/// The byte of Ctrl-D, which ends the input of a program on a terminal.
 const END_OF_INPUT: u8 = 0x04;
+
+/// The pause before the next send of the end of the input.
+const END_OF_INPUT_PAUSE: Duration = Duration::from_secs(1);
 
 /// The time between two looks at the recorded program.
 const GLANCE: Duration = Duration::from_millis(50);
@@ -234,7 +243,7 @@ enum InputEnd {
     /// The terminal closed. The recording stops, and nothing is typed.
     Hangup,
     /// The terminal closed, and the parent of `beta` set SIGHUP to ignore. The
-    /// program gets the end of its input.
+    /// program gets the end of its input again and again, until `beta` exits.
     IgnoredHangup,
 }
 
@@ -267,17 +276,27 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
                 // The drop of the writer types a newline and the end of the input.
                 InputEnd::Pipe => return,
                 InputEnd::Hangup => {}
-                // The first byte ends a half-typed line, and the second one is
-                // then the end of the input.
-                InputEnd::IgnoredHangup => {
-                    let _ = writer.write_all(&[END_OF_INPUT; 2]);
-                }
+                InputEnd::IgnoredHangup => type_end_of_input(&mut writer),
             }
         }
         // The newline of the drop runs a half-typed line. The terminal of a
         // person does not do that when it closes.
         std::mem::forget(writer);
     });
+}
+
+/// Types the end of the input into `writer` until a write fails. The half-typed
+/// line goes away first, so it does not run.
+///
+/// A closed terminal gives the end of the input to each read. Thus one send is
+/// not sufficient, because a command in the foreground can take it.
+fn type_end_of_input(writer: &mut impl Write) {
+    let mut keys: &[u8] = &[END_OF_LINE, KILL_LINE, END_OF_INPUT];
+    while writer.write_all(keys).and_then(|()| writer.flush()).is_ok() {
+        thread::sleep(END_OF_INPUT_PAUSE);
+        // No Ctrl-E here, because the terminal shows its echo.
+        keys = &[KILL_LINE, END_OF_INPUT];
+    }
 }
 
 /// Starts two threads. One reads `input`, what the user types, into the
@@ -293,7 +312,8 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
 /// The end of the keys of a terminal is a hangup, because raw mode gives a
 /// Ctrl-D as a byte. With [`InputEnd::Hangup`], `stop` then gets a SIGHUP, also
 /// when the system sends no signal to `beta`. With the other values of `end`,
-/// the recording continues, and the program gets the end of its input.
+/// the recording continues, and the program gets the end of its input. With
+/// [`InputEnd::IgnoredHangup`], it gets that end until `beta` exits.
 fn record_input(
     session: Arc<RecordingSession>,
     mut input: impl Read + Send + 'static,
