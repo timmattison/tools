@@ -34,7 +34,7 @@ use crate::filters::idle_compression::{self, IdleCompression};
 use crate::filters::redaction::{self, Find, Preset, Redaction, Replacement};
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{FilterRegistry, Mark};
-use crate::timeline::{Selection, View};
+use crate::timeline::{Selected, View};
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
 use annotations::AnnotationsPanel;
@@ -449,7 +449,7 @@ pub(crate) fn App() -> Element {
     let transport = use_transport();
     let mut view = use_signal(View::default);
     // The region that a person selected on the timeline, or `None`.
-    let mut selection = use_signal(|| None::<Selection>);
+    let mut selection = use_signal(|| None::<Selected>);
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
     // A step that changed the project clears the banner, as an edit does.
@@ -623,7 +623,7 @@ fn Timeline(
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     view: Signal<View>,
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
@@ -723,7 +723,7 @@ fn mark_text(mark: &Mark) -> String {
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
@@ -769,7 +769,7 @@ fn PropertiesPanel(
 #[component]
 fn SpeedPanel(
     loaded: Signal<Option<Document>>,
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {

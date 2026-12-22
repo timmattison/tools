@@ -10,7 +10,7 @@
 use dioxus::prelude::*;
 
 use super::preview::RenderedState;
-use crate::timeline::{whole_millisecond, Selection};
+use crate::timeline::{whole_millisecond, Selected, Selection};
 
 /// The Start and End fields of one panel, in seconds. The panel shows `texts`
 /// in its two inputs, and sends the text that a person types to `type_start`
@@ -18,34 +18,30 @@ use crate::timeline::{whole_millisecond, Selection};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct RegionFields {
     /// The region that a person selected on the timeline, or `None`.
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     /// The render of the project, whose time map converts the selection.
     rendered: ReadSignal<RenderedState>,
     /// The start and the end that a person typed.
     typed: Signal<[String; 2]>,
-    /// True when a person typed in a field after the last write of
-    /// `selection`. The fields then show `typed`.
-    typed_over: Signal<bool>,
+    /// The selection that a person typed over, or `None`. While `selection`
+    /// holds it, the fields show `typed`.
+    typed_over: Signal<Option<Selected>>,
 }
 
 /// The Start and End fields of a panel, both empty until a person types in
 /// them or `selection` holds a region. `rendered` is the render of the project
 /// that gets the filter.
 ///
-/// Each write of `selection` is a new selection, also a write of the region
-/// that it holds already, for example a second press of the key `i`. A new
-/// selection takes the place of the typed texts.
+/// A new selection takes the place of the typed texts, also one of the region
+/// that was selected already, for example after a second press of the key
+/// `i`. When the cancel of a drag puts back a selection, the texts that a
+/// person typed over it come back with it (see `Selected`).
 pub(super) fn use_region_fields(
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
 ) -> RegionFields {
     let typed = use_signal(Default::default);
-    let mut typed_over = use_signal(|| false);
-    use_effect(move || {
-        // The read subscribes, so the effect runs at each write.
-        let _ = selection.read();
-        typed_over.set(false);
-    });
+    let typed_over = use_signal(|| None);
     RegionFields {
         selection,
         rendered,
@@ -62,11 +58,10 @@ impl RegionFields {
     /// they stay on the selected content. A component that calls this function
     /// renders again when a text changes.
     pub(super) fn texts(self) -> [String; 2] {
-        if (self.typed_over)() {
-            return self.typed.read().clone();
-        }
+        let typed_over = (self.typed_over)();
         let selected = (*self.selection.read())
-            .and_then(|region| rendered_texts(region, &self.rendered.read()));
+            .filter(|&current| typed_over != Some(current))
+            .and_then(|current| rendered_texts(current.region(), &self.rendered.read()));
         selected.unwrap_or_else(|| self.typed.read().clone())
     }
 
@@ -85,7 +80,7 @@ impl RegionFields {
     /// Both fields show `texts`, and not the times of the selection.
     fn type_over(mut self, texts: [String; 2]) {
         self.typed.set(texts);
-        self.typed_over.set(true);
+        self.typed_over.set(*self.selection.peek());
     }
 }
 

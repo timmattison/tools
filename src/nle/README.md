@@ -243,7 +243,8 @@ applied before it:
   example an idle compression or an undo, also changes the two fields.
 - You can type the times, with a selection or with no selection. An edit does
   not change typed times, but a new selection takes their place. When you remove
-  the selection, the last typed times come back.
+  the selection, the last typed times come back. Escape during a drag puts back
+  the typed times of before the press.
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.

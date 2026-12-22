@@ -8,6 +8,8 @@
 //! (`RegionDrag`). The speed panel takes its start and its end from the region,
 //! through the time map of the render.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::{Frame, DRAG_THRESHOLD};
 use crate::types::Seconds;
 
@@ -73,6 +75,40 @@ impl Selection {
     }
 }
 
+/// The identity of the next selection that a person makes.
+static NEXT_SELECTION: AtomicU64 = AtomicU64::new(0);
+
+/// A selection that a person made: its region and its identity. The identity
+/// tells one selection from another of the same region. A second selection of
+/// the same region, for example a second press of the key `i`, is a new
+/// selection. The cancel of a drag puts back a copy of the old one, which is
+/// equal to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Selected {
+    /// The region that the person selected.
+    region: Selection,
+    /// The identity of this selection.
+    id: u64,
+}
+
+impl Selected {
+    /// A new selection of `region`. It is not equal to any selection that
+    /// was made before, also one of the same region.
+    #[must_use]
+    pub fn new(region: Selection) -> Self {
+        Self {
+            region,
+            id: NEXT_SELECTION.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// The region that the person selected.
+    #[must_use]
+    pub fn region(self) -> Selection {
+        self.region
+    }
+}
+
 /// The time that a place seeks on `frame`, for a project of `duration`
 /// seconds. A place that is not finite seeks time zero.
 fn seek_seconds(x: f64, frame: Frame, duration: f64) -> Seconds {
@@ -94,7 +130,7 @@ pub struct RegionDrag {
     /// The time that the press seeks.
     anchor: Seconds,
     /// The selection before the press.
-    before: Option<Selection>,
+    before: Option<Selected>,
     /// The region of the drag, or `None` while the press is a click.
     region: Option<Selection>,
 }
@@ -105,7 +141,7 @@ impl RegionDrag {
     /// anchor of the drag is the time that the press seeks:
     /// `frame.seek_time(x, duration)`.
     #[must_use]
-    pub fn press(x: f64, frame: Frame, duration: f64, before: Option<Selection>) -> Self {
+    pub fn press(x: f64, frame: Frame, duration: f64, before: Option<Selected>) -> Self {
         Self {
             press_x: x,
             anchor: seek_seconds(x, frame, duration),
@@ -122,7 +158,7 @@ impl RegionDrag {
 
     /// The selection before the press. A cancel of the drag puts it back.
     #[must_use]
-    pub fn before(self) -> Option<Selection> {
+    pub fn before(self) -> Option<Selected> {
         self.before
     }
 
