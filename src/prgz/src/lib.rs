@@ -412,20 +412,19 @@ pub fn compress_file(
             path: path.to_path_buf(),
         });
     }
-    let opened = if path.exists() {
-        if !may_replace(path) {
+    let opened = match fs::metadata(path) {
+        Ok(_) if !may_replace(path) => {
             return Err(CompressError::OutputExists {
                 path: path.to_path_buf(),
             });
         }
-        File::create(path)
-    } else if path.is_symlink() {
-        Err(io::Error::new(
+        Ok(_) => File::create(path),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Err(_) if path.is_symlink() => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             LINK_TO_NO_FILE,
-        ))
-    } else {
-        output.create()
+        )),
+        Err(_) => output.create(),
     };
     let target = opened.map_err(|source| CompressError::CreateOutput {
         path: path.to_path_buf(),
