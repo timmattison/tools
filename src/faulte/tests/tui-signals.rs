@@ -44,6 +44,10 @@ const KEYS_LINE_END: &str = "quit";
 /// The sequence that leaves the alternate screen.
 const LEAVE_SCREEN: &str = "\x1b[?1049l";
 
+/// The key presses that change the span of the view many times. Each one makes
+/// the view draw again. The input queue of a macOS terminal holds 1,024 bytes.
+const MANY_SPAN_KEYS: [u8; 1000] = [b'w'; 1000];
+
 /// One run of `faulte tui` on a pseudo-terminal.
 struct View {
     /// The test holds this end open, because a close of it is a hangup.
@@ -307,4 +311,14 @@ fn a_view_ends_when_its_terminal_is_gone() {
 #[test]
 fn a_view_that_ignores_the_hangup_ends_when_its_terminal_is_gone() {
     assert_ends_with_its_terminal(View::open_ignoring_a_hangup());
+}
+
+/// The view draws while nothing reads its output, so a draw blocks in its write.
+/// The close of the terminal then makes that write fail, and the loop gets the
+/// error before the thread looks at the terminal.
+#[test]
+fn a_view_whose_terminal_closes_during_a_draw_exits_zero() {
+    let mut view = View::open_plain();
+    view.press(&MANY_SPAN_KEYS);
+    assert_ends_with_its_terminal(view);
 }
