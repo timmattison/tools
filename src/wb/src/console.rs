@@ -12,6 +12,14 @@
 //! wb: resumed 3 processes of node.
 //! wb: no process that wb stopped is still stopped.
 //! ```
+//!
+//! The start line names Ctrl-C. A `wb` whose parent set `SIGINT` to ignore, for
+//! example a job of a script, gets no signal from Ctrl-C. Its start line names
+//! a `kill` command in its place (see [`StopWay`]):
+//!
+//! ```text
+//! wb: holds node to 1.00 cores (100%). Run `kill -QUIT 4242` to stop wb and resume each process that it stopped.
+//! ```
 
 use crate::ledger::Owner;
 use crate::limit::{Cores, PERCENT_OF_ONE_CORE};
@@ -43,13 +51,42 @@ const ERASE_TO_END: &str = "\x1b[K";
 /// Moves the cursor to the first column and erases the line.
 const ERASE_LINE: &str = "\r\x1b[K";
 
-/// The end of the start line: how to stop `wb`.
-const STOP_HINT: &str = "Press Ctrl-C to stop wb and resume each process that it stopped.";
+/// The end of the start line: what a stop of `wb` does.
+const STOP_EFFECT: &str = "to stop wb and resume each process that it stopped.";
 
-/// Gives the start line of a limit run of the processes named `name`.
+/// How the user stops a limit run. The start line names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopWay {
+    /// The Ctrl-C of the terminal. `wb` reads `SIGINT`.
+    CtrlC,
+    /// A `SIGQUIT` from a `kill` command. The parent of `wb` set `SIGINT` to
+    /// ignore, thus Ctrl-C has no effect. `wb` always reads `SIGQUIT`.
+    Quit {
+        /// The process ID of `wb`.
+        pid: u32,
+        /// Who runs `wb`. A run of root needs `sudo` in the command.
+        owner: Owner,
+    },
+}
+
+/// Gives the start line of a limit run of the processes named `name`, which
+/// the user stops in the way of `stop`.
 #[must_use]
-pub fn start_line(name: &str, limit: Cores) -> String {
-    format!("wb: holds {name} to {limit}. {STOP_HINT}")
+pub fn start_line(name: &str, limit: Cores, stop: StopWay) -> String {
+    let action = match stop {
+        StopWay::CtrlC => "Press Ctrl-C".to_string(),
+        StopWay::Quit { pid, owner } => format!("Run `{}`", kill_command("QUIT", pid, owner)),
+    };
+    format!("wb: holds {name} to {limit}. {action} {STOP_EFFECT}")
+}
+
+/// Gives the command that sends `signal` to the process `pid` of a run of
+/// `owner`. `signal` is the name with no `SIG`, for example `CONT`.
+fn kill_command(signal: &str, pid: u32, owner: Owner) -> String {
+    match owner {
+        Owner::User => format!("kill -{signal} {pid}"),
+        Owner::Root => format!("{SUDO} kill -{signal} {pid}"),
+    }
 }
 
 /// Gives the status line of the last window of the limit.
@@ -119,10 +156,7 @@ pub fn exit_summary(
     match still_stopped {
         Ok(pids) if pids.is_empty() => lines.push(NONE_STOPPED.to_string()),
         Ok(pids) => lines.extend(pids.iter().map(|pid| {
-            let command = match owner {
-                Owner::User => format!("kill -CONT {pid}"),
-                Owner::Root => format!("{SUDO} kill -CONT {pid}"),
-            };
+            let command = kill_command("CONT", *pid, owner);
             format!("wb: pid {pid} ({name}) is still stopped. `{command}` resumes it.")
         })),
         Err(error) => lines.push(unreadable_list_line(released, error)),
@@ -267,7 +301,7 @@ fn process_noun(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_summary, fit, start_line, status_text, Console, NONE_STOPPED};
+    use super::{exit_summary, fit, start_line, status_text, Console, StopWay, NONE_STOPPED};
     use crate::ledger::Owner;
     use crate::limit::Cores;
     use crate::limiter::{Released, ResumeFailure, Window};
@@ -328,9 +362,37 @@ mod tests {
     fn the_start_line_names_the_name_the_limit_and_how_to_stop_wb() {
         let limit = Cores::new(1.5).expect("1.5 is a valid limit");
         assert_eq!(
-            start_line("node", limit),
+            start_line("node", limit, StopWay::CtrlC),
             "wb: holds node to 1.50 cores (150%). Press Ctrl-C to stop wb and resume each \
              process that it stopped."
+        );
+    }
+
+    #[test]
+    fn the_start_line_of_a_wb_that_ignores_ctrl_c_names_a_kill_command() {
+        let limit = Cores::new(1.0).expect("valid");
+        let stop = StopWay::Quit {
+            pid: 4242,
+            owner: Owner::User,
+        };
+        assert_eq!(
+            start_line("node", limit, stop),
+            "wb: holds node to 1.00 cores (100%). Run `kill -QUIT 4242` to stop wb and resume \
+             each process that it stopped."
+        );
+    }
+
+    #[test]
+    fn the_kill_command_of_the_start_line_of_a_root_run_names_sudo() {
+        let limit = Cores::new(1.0).expect("valid");
+        let stop = StopWay::Quit {
+            pid: 4242,
+            owner: Owner::Root,
+        };
+        assert_eq!(
+            start_line("node", limit, stop),
+            "wb: holds node to 1.00 cores (100%). Run `sudo kill -QUIT 4242` to stop wb and \
+             resume each process that it stopped."
         );
     }
 

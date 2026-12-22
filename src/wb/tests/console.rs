@@ -27,8 +27,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use support::{
-    helper_command, link_this_binary, test_directory, unique_name, Event, Watched, BUSY_HELPER,
-    DEADLINE_VARIABLE, EVENT_TIMEOUT,
+    helper_command, link_this_binary, pid_of, test_directory, unique_name, Event, Watched,
+    BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
 };
 use wb::console::STATUS_PERIOD;
 use wb::ledger::{Ledger, RunRecord};
@@ -450,6 +450,36 @@ fn through_a_pipe_wb_writes_the_start_line_and_the_exit_summary_and_no_status_li
         Vec::<&str>::new(),
         "no status line through a pipe"
     );
+}
+
+/// A shell with no job control starts a job in the background with `SIGINT`
+/// set to ignore. Ctrl-C has no effect on such a `wb`, thus the start line
+/// names a command that stops it.
+#[test]
+fn a_wb_that_ignores_ctrl_c_names_a_command_that_stops_it() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let (reader, writer) = io::pipe().expect("a pipe");
+    let wb = Watched::start_ignoring(
+        limit_command(directory.path(), &name, Stdio::from(writer)),
+        &[libc::SIGINT],
+    );
+    let mut stderr = Captured::start(reader);
+    let line = format!(
+        "wb: holds {name} to {TINY_LIMIT_TEXT}. Run `kill -QUIT {}` to stop wb and resume each \
+         process that it stopped.",
+        pid_of(&wb)
+    );
+    stderr.wait_for("start line", |glyphs| glyphs.contains(&line));
+    let busy = start_busy(&program);
+    busy.wait_for(Event::Stopped);
+
+    wb.signal(libc::SIGQUIT);
+    assert_eq!(wb.wait_for_end(), Some(0), "wb exits 0 after SIGQUIT");
+    assert!(!busy.is_stopped(), "wb resumed the busy member");
+    let text = String::from_utf8(stderr.finish()).expect("wb writes UTF-8");
+    assert_lines_in_order(&text, &[&line, &resumed_line(&name), NONE_STOPPED]);
 }
 
 /// A tick that fails ends the run with an error. The run must still resume

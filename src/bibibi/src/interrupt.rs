@@ -109,6 +109,10 @@ pub fn check() -> Result<(), Interrupted> {
 pub fn arm() {
     static ARMED: OnceLock<()> = OnceLock::new();
     ARMED.get_or_init(|| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "moves to stopsignals in issue #663"
+        )]
         let Ok(mut signals) = Signals::new([SIGHUP, SIGINT, SIGTERM]) else {
             return;
         };

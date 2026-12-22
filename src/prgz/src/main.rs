@@ -284,11 +284,19 @@ fn stop_flag() -> io::Result<Arc<AtomicBool>> {
         // nothing and the second action below sets the flag. On a second
         // signal the flag already reads true, thus this action ends the
         // process before the second action runs at all.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "moves to stopsignals in issue #661"
+        )]
         signal_hook::flag::register_conditional_shutdown(
             signal,
             SIGNAL_EXIT_BASE + signal,
             Arc::clone(&flag),
         )?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "moves to stopsignals in issue #661"
+        )]
         signal_hook::flag::register(signal, Arc::clone(&flag))?;
     }
     Ok(flag)
