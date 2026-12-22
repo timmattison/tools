@@ -520,4 +520,27 @@ mod tests {
             assert_eq!([passes(1223), passes(1224)], [true, false], "{position:?}");
         }
     }
+
+    #[test]
+    fn the_error_of_a_high_frame_names_the_highest_annotation() {
+        use AnnotationPosition::{Above, Below};
+        for (upper, lower, expected) in [
+            (1000, 900, "above the terminal has 1000 lines"),
+            (900, 1000, "below the terminal has 1000 lines"),
+        ] {
+            let notes = [note(upper, Above, 1.0), note(lower, Below, 1.0)];
+            let layer = AnnotationLayer::new(&notes, COLUMNS, ROWS);
+            let layout = FrameLayout::new(COLUMNS, ROWS, layer.bands(), None);
+            let error = layer.check_frame_height(&layout).expect_err("too high");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_is_too_high_by_itself_is_not_the_fault_of_an_annotation() {
+        let rows = 1300;
+        let layer = AnnotationLayer::new(&[note(1, AnnotationPosition::Below, 1.0)], COLUMNS, rows);
+        let layout = FrameLayout::new(COLUMNS, rows, layer.bands(), None);
+        assert!(layer.check_frame_height(&layout).is_ok());
+    }
 }

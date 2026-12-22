@@ -311,6 +311,16 @@ fn a_band_that_makes_the_frame_too_high_fails_the_export_before_ffmpeg_starts() 
 }
 
 #[test]
+fn a_resolution_gives_its_frame_size_also_when_a_band_is_too_high() {
+    let text = vec!["x"; 1300].join("\n");
+    let recording = recording(&[note(1.0, 1.0, &text, &below())]);
+    for (resolution, dimensions) in [("390x300", (390, 300)), ("10x65536", (10, 65536))] {
+        let frame = frame_at_resolution(&recording, resolution);
+        assert_eq!(frame.dimensions(), dimensions);
+    }
+}
+
+#[test]
 fn an_overlay_annotation_moves_down_with_the_terminal() {
     let frames = frames_of(&recording(&[
         note(1.0, 1.0, "Hi", &overlay(2, 5)),
@@ -411,12 +421,14 @@ fn a_large_resolution_does_not_scale_a_recording_with_a_band_up() {
 
 #[test]
 fn a_resolution_does_not_scale_a_recording_with_no_band() {
-    let annotated = [note(1.0, 2.0, "Hello", &overlay(1, 1))];
+    // The small frame cuts the box at its right and in the text of its last line.
+    let text = "Hello, world\n".repeat(4);
+    let annotated = [note(1.0, 2.0, &text, &overlay(1, 1))];
     for annotations in [&[][..], &annotated[..]] {
         let recording = recording_with_a_red_last_row(annotations);
         let natural = &frames_of(&recording)[1];
-        let small = frame_at_resolution(&recording, "390x300");
-        let part = image::imageops::crop_imm(natural, 0, 0, 390, 300).to_image();
+        let small = frame_at_resolution(&recording, "390x330");
+        let part = image::imageops::crop_imm(natural, 0, 0, 390, 330).to_image();
         assert_eq!(small, part);
     }
 }
