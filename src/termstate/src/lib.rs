@@ -2183,7 +2183,9 @@ impl TerminalState {
             }
             'L' if self.cursor_in_scroll_region() => {
                 // Insert lines (IL). As InsertLine in xterm's util.c, the rows
-                // from the cursor to the bottom margin move down.
+                // from the cursor to the bottom margin move down. The
+                // cursor moves to the first column.
+                self.cursor_x = 0;
                 self.wrap_pending = false;
                 let count = count_param(params, 0);
                 self.mark_rows(self.cursor_y, self.scroll_bottom);
@@ -2198,7 +2200,9 @@ impl TerminalState {
             }
             'M' if self.cursor_in_scroll_region() => {
                 // Delete lines (DL). As DeleteLine in xterm's util.c, the rows
-                // below the cursor move up, to the bottom margin.
+                // below the cursor move up, to the bottom margin. The
+                // cursor moves to the first column.
+                self.cursor_x = 0;
                 self.wrap_pending = false;
                 let count = count_param(params, 0);
                 self.mark_rows(self.cursor_y, self.scroll_bottom);
