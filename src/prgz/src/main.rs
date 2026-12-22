@@ -7,13 +7,13 @@
 //! A run that one stop signal stops leaves no output file behind, when the run
 //! made that file itself. Ctrl-C, a polite kill, and a closed terminal each
 //! send such a signal. A signal that the parent set to ignore stays ignored,
-//! thus `nohup prgz` continues after its terminal closes. The Go tool that this binary replaces sent Ctrl-C
-//! to the quit path of its terminal library, thus it left a part of a gzip
-//! stream on the disk. A part of a gzip stream looks like a whole one, thus
-//! the user got a broken file. A run that replaced an output file that was
-//! already there, and that stops after the replace, leaves the part of that
-//! file that it had written in place instead: that file was already the
-//! user's before the run began.
+//! thus `nohup prgz` continues after its terminal closes. The Go tool that
+//! this binary replaces sent Ctrl-C to the quit path of its terminal library,
+//! thus it left a part of a gzip stream on the disk. A part of a gzip stream
+//! looks like a whole one, thus the user got a broken file. A run that replaced
+//! an output file that was already there, and that stops after the replace,
+//! leaves the part of that file that it had written in place instead: that file
+//! was already the user's before the run began.
 //!
 //! A second signal ends the run at once. It exists for the run whose read
 //! never returns, thus the run never reads the stop flag a second time and the
