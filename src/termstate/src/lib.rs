@@ -535,6 +535,10 @@ const SUB: u8 = 0x1a;
 const LAST_C0: u8 = 0x1f;
 /// The byte after `ESC` that starts a DCS string.
 const DCS_INTRODUCER: u8 = b'P';
+/// The byte `VT`, the vertical tab. As in xterm, it is a line feed.
+const VT: u8 = 0x0b;
+/// The byte `FF`, the form feed. As in xterm, it is a line feed.
+const FF: u8 = 0x0c;
 /// The bytes that move the parser out of the escape state. Each other byte
 /// runs there, or the parser ignores it.
 const ESCAPE_EXIT: std::ops::RangeInclusive<u8> = 0x20..=0x7e;
@@ -1772,12 +1776,12 @@ impl TerminalState {
     }
 
     fn execute(&mut self, byte: u8) {
-        // LF, CR, BS and HT move the cursor, so they end a pending wrap.
-        if matches!(byte, b'\n' | b'\r' | b'\x08' | b'\t') {
+        // LF, VT, FF, CR, BS and HT move the cursor, so they end a pending wrap.
+        if matches!(byte, b'\n' | VT | FF | b'\r' | b'\x08' | b'\t') {
             self.wrap_pending = false;
         }
         match byte {
-            b'\n' => self.line_feed(),
+            b'\n' | VT | FF => self.line_feed(),
             b'\r' => {
                 self.cursor_x = 0;
             }
