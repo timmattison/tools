@@ -204,6 +204,9 @@ pub fn iterator() -> io::Result<Option<Signals>> {
 /// The function returns after the registration, thus a signal that arrives after
 /// the return is always read.
 ///
+/// No thread starts when [`signals_to_read`] is empty: the parent set every stop
+/// signal to ignore, or the platform has no Unix signals.
+///
 /// The thread starts before the registration, and it does the registration
 /// itself. Thus a failed start leaves each signal with its default action. This
 /// order is necessary, because a drop of the registration does not give a signal
@@ -220,6 +223,9 @@ pub fn iterator() -> io::Result<Option<Signals>> {
 ///
 /// Panics when `name` holds a NUL byte.
 pub fn read_in_thread(name: &str, on_signal: impl FnMut(c_int) + Send + 'static) -> io::Result<()> {
+    if signals_to_read().is_empty() {
+        return Ok(());
+    }
     let (registered, registration) = mpsc::channel();
     thread::Builder::new()
         .name(name.to_string())

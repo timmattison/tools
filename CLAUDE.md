@@ -944,8 +944,9 @@ while !stop.load(Ordering::SeqCst) {
 ```
 
 - `iterator()` gives `None` when the parent set each stop signal to ignore.
-- `read_in_thread` returns after its thread registered the signals. If the
-  thread cannot start, each signal keeps its default action.
+- `read_in_thread` starts no thread when the parent set each stop signal to
+  ignore. Else it returns after the thread registered the signals. If the thread
+  cannot start, each signal keeps its default action.
 - `register_flag_then_exit` ends the process at the second signal, with no
   cleanup. A run that blocks never comes back to read the flag.
 - `exit_status(signal)` is 128 + the number of the signal. A tool that did not
