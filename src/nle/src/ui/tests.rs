@@ -4008,6 +4008,27 @@ async fn a_selection_fills_the_times_after_the_edits_before_it() {
 }
 
 #[tokio::test]
+async fn a_person_types_over_the_times_of_the_selection() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, speed_field] = window.speed_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+    window.type_into(start_field, "12");
+    assert_eq!(window.speed_field_texts(), ["12", "16", ""]);
+
+    window.type_into(speed_field, "2");
+    window.click(window.apply_button());
+
+    let page = window.html();
+    assert!(page.contains(&speed_row("12 s to 16 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("1m 3.3s")), "{page}");
+    // The typed times are not the times of the selection, so no edit moves
+    // them.
+    assert_eq!(window.speed_field_texts(), ["12", "16", "2"]);
+}
+
+#[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
     let mut window = open_recording().await;
     window.click_timeline_at(5000.0);
