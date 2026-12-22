@@ -3,7 +3,7 @@
 use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 
-use crate::support::{export_frames, CELL_HEIGHT, CELL_WIDTH, MARGIN};
+use crate::support::{export_frames, BACKGROUND, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN};
 
 /// The background color of each annotation of these tests.
 const YELLOW: Rgb<u8> = Rgb([0xff, 0xd7, 0x5f]);
@@ -13,9 +13,6 @@ const DARK: Rgb<u8> = Rgb([0x1e, 0x1e, 0x1e]);
 
 /// The text color of the theme `dracula`.
 const THEME_TEXT: Rgb<u8> = Rgb([248, 248, 242]);
-
-/// The background of the theme `dracula`.
-const BACKGROUND: Rgb<u8> = Rgb([40, 42, 54]);
 
 /// The number of columns of the terminal of each recording.
 const COLUMNS: u32 = 20;
@@ -288,7 +285,7 @@ fn recording_with_a_red_last_row(annotations: &[Value]) -> Value {
     let mut recording = recording(annotations);
     let spaces = " ".repeat(COLUMNS as usize);
     recording["events"][0]["data"] = json!(format!(
-        "\u{1b}[?25l\u{1b}[{ROWS};1H\u{1b}[48;2;255;0;0m{spaces}"
+        "{HIDE_CURSOR}\u{1b}[{ROWS};1H\u{1b}[48;2;255;0;0m{spaces}"
     ));
     recording
 }
@@ -649,7 +646,7 @@ fn the_text_of_an_annotation_scales_with_the_frame() {
 #[test]
 fn an_underline_of_the_terminal_shows_at_each_scale() {
     let mut recording = recording(&[note(1.0, 2.0, "Hello", &below())]);
-    recording["events"][0]["data"] = json!("\u{1b}[?25l\u{1b}[4;38;2;255;0;0m.....");
+    recording["events"][0]["data"] = json!(format!("{HIDE_CURSOR}\u{1b}[4;38;2;255;0;0m....."));
     // The scale is 86 / 780, thus the underline goes from 13.8 px to 14.2 px,
     // and the two edges round to one pixel row.
     let frame = frame_at_resolution(&recording, "86x90");

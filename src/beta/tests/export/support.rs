@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use gitscratch::testing::executable::write_executable;
-use image::RgbImage;
+use image::{Rgb, RgbImage};
 use tempfile::TempDir;
 
 /// The width of a terminal cell, in pixels, at the natural size.
@@ -15,6 +15,12 @@ pub const CELL_HEIGHT: u32 = 53;
 
 /// The space to the left of the terminal and above it, in pixels.
 pub const MARGIN: u32 = 80;
+
+/// The background of the theme `dracula`, which each frame of these tests has.
+pub const BACKGROUND: Rgb<u8> = Rgb([40, 42, 54]);
+
+/// The sequence that hides the cursor.
+pub const HIDE_CURSOR: &str = "\u{1b}[?25l";
 
 /// A fake `ffmpeg`: it writes the raw frames from stdin to the file that the
 /// last argument names, and its arguments to a file with `.args` after that

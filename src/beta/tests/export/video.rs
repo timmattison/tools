@@ -1,15 +1,9 @@
 //! The tests of the terminal in the frames of `beta export video`.
 
-use image::{Rgb, RgbImage};
+use image::RgbImage;
 use serde_json::json;
 
-use crate::support::{export_frames, CELL_HEIGHT, CELL_WIDTH, MARGIN};
-
-/// The background of the theme `dracula`.
-const BACKGROUND: Rgb<u8> = Rgb([40, 42, 54]);
-
-/// The sequence that hides the cursor.
-const HIDE_CURSOR: &str = "\u{1b}[?25l";
+use crate::support::{export_frames, BACKGROUND, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN};
 
 /// The one frame of a terminal of 12 columns and 4 rows that got `output`.
 fn frame_of(output: &str) -> RgbImage {
