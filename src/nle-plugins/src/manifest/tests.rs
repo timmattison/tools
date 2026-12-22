@@ -181,7 +181,7 @@ fn a_field_that_is_not_known_is_refused_with_the_list_of_fields() {
     assert_refused(
         &with("homepage", "https://example.com"),
         "homepage",
-        "The permitted fields are `name`, `version`, `type`, `description`, `entry`, `lookback`.",
+        "The permitted fields are `name`, `version`, `type`, `description`, `entry`, `options`, `lookback`.",
     );
 }
 

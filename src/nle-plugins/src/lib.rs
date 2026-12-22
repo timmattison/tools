@@ -11,6 +11,8 @@
 mod error;
 mod fields;
 mod manifest;
+mod options;
 
 pub use error::ManifestError;
 pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
+pub use options::{DeclaredOption, OptionKey, OptionType, OptionValue};

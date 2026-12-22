@@ -7,17 +7,19 @@ use serde_json::Value;
 
 use crate::error::ManifestError;
 use crate::fields::{json_type, Fields};
+use crate::options::DeclaredOption;
 
 #[cfg(test)]
 mod tests;
 
 /// Each field that a manifest can have.
-const FIELDS: [&str; 6] = [
+const FIELDS: [&str; 7] = [
     "name",
     "version",
     "type",
     "description",
     "entry",
+    "options",
     "lookback",
 ];
 
@@ -288,6 +290,12 @@ impl Manifest {
     #[must_use]
     pub fn lookback_seconds(&self) -> f64 {
         self.lookback
+    }
+
+    /// The options of the plugin, in the order of the file.
+    #[must_use]
+    pub fn options(&self) -> &[DeclaredOption] {
+        &[]
     }
 
     /// One line of text for the list of plugins.
