@@ -387,7 +387,7 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// `output` carries the rule of that removal to a signal handler as well. The
 /// function makes a new file through it and tells it when the file is whole,
 /// thus a signal that ends the process inside this function can remove the same
-/// file, and no other one.
+/// file.
 ///
 /// # Errors
 ///

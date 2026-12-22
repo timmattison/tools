@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// The output file of a run. The file goes away only while it is a partial file
-/// that the run itself made.
+/// The output file of a run. The file goes away only while its state says that
+/// it is a partial file of the run.
 ///
 /// A part of an output file looks like a complete one, thus a run that stops
 /// must not leave it. But an output file that was already there belongs to the
@@ -35,7 +35,7 @@ struct Inner {
     /// because a signal handler must not allocate.
     #[cfg(unix)]
     name: CString,
-    /// Whether the file at the path is a partial file that the run made.
+    /// Whether the file at the path counts as a partial file of the run.
     is_partial: AtomicBool,
 }
 
@@ -92,8 +92,8 @@ impl PartialFile {
         self.0.is_partial.store(false, Ordering::SeqCst);
     }
 
-    /// Removes the file when it is a partial file that the run made. In each
-    /// other state, this function does nothing.
+    /// Removes the file when its state says that it is a partial file of the
+    /// run. In each other state, this function does nothing.
     ///
     /// A removal that fails gives no error, because each caller already ends
     /// the run for a different reason. On Unix, a signal handler can call this
