@@ -1510,6 +1510,36 @@ fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_afte
 }
 
 #[test]
+fn text_after_an_8_bit_introducer_shows_one_time_at_the_end_of_a_range() {
+    // The emulator opens no sequence at an 8-bit introducer, thus it prints the
+    // characters after it.
+    for stream in [
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{9b}3"),
+            (7.0, "1mred after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{9d}2;ti"),
+            (7.0, "tle\x07after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{90}q"),
+            (7.0, "text\x1b\\after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b[3\u{9b}"),
+            (7.0, "1mred after"),
+        ],
+    ] {
+        assert_range_property_each_shape(&stream, 3.0, 6.0);
+    }
+}
+
+#[test]
 fn a_shift_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
     // The ESC ends the OSC and starts a new sequence. The terminal runs the SI
     // and the SO inside that sequence, thus G1 stays selected.
