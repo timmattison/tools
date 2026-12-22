@@ -40,9 +40,11 @@
 
 mod error;
 mod fields;
+mod log;
 mod manifest;
 mod options;
 
 pub use error::{ManifestError, OptionError};
+pub use log::{LogLine, LogSource, PluginLog, CALL_LOG_BYTES, PLUGIN_LOG_BYTES};
 pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
 pub use options::{DeclaredOption, OptionEntry, OptionKey, OptionType, OptionValue};

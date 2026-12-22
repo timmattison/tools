@@ -8006,6 +8006,7 @@ dependencies = [
 name = "nle-plugins"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "dirs",
  "semver",
  "serde",

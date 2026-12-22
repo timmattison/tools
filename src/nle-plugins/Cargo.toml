@@ -6,6 +6,8 @@ description = "The plugins of the NLE editor: the manifest, the typed options, a
 license = "MIT"
 
 [dependencies]
+# The buffer that wasmtime-wasi gives to a standard output.
+bytes.workspace = true
 dirs.workspace = true
 semver.workspace = true
 serde.workspace = true
