@@ -15,10 +15,22 @@ use crate::{get_timestamp, Event, EventType, Recording};
 /// The time between two looks at the recorded program.
 const GLANCE: Duration = Duration::from_millis(50);
 
+/// The time that the recorded program gets to end after a SIGHUP, for example to
+/// save its history. After this time, it gets a SIGKILL.
+const HANGUP_GRACE: Duration = Duration::from_secs(3);
+
+/// The longest wait for the end of the recorded program after a SIGKILL. The
+/// wait has no end when `beta` has no permission to signal the program.
+const KILL_GRACE: Duration = Duration::from_secs(1);
+
 /// The longest wait for the last output of a program that ended. The output
 /// has no end when a process that the program left behind holds the terminal
 /// open.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// The longest wait for the write of the last message. The write blocks when
+/// the terminal takes no output.
+const MESSAGE_GRACE: Duration = Duration::from_secs(1);
 
 // Guard to ensure raw mode is disabled on drop
 struct RawModeGuard;
@@ -94,8 +106,9 @@ impl RecordingSession {
 struct Ending {
     /// The signal that stopped the recording, if a signal stopped it.
     stopped_by: Option<c_int>,
-    /// The exit status of the recorded program.
-    status: ExitStatus,
+    /// The exit status of the recorded program. `None` when the program did not
+    /// end, also after a SIGKILL.
+    status: Option<ExitStatus>,
 }
 
 /// Starts a thread that sends each stop signal of `beta` to `stop`.
@@ -223,24 +236,53 @@ fn wait_for_end(
         if let Some(status) = program.try_wait()? {
             return Ok(Ending {
                 stopped_by: None,
-                status,
+                status: Some(status),
             });
         }
         if let Ok(signal) = stops.recv_timeout(GLANCE) {
-            hang_up(program, master);
             return Ok(Ending {
                 stopped_by: Some(signal),
-                status: program.wait()?,
+                status: end_program(program, master)?,
             });
         }
     }
 }
 
-/// Sends the signals of a closed terminal to `program`: SIGHUP, and then
-/// SIGCONT, because a suspended process does nothing with a SIGHUP.
-fn hang_up(program: &dyn Child, master: &dyn MasterPty) {
+/// Ends `program` as a terminal that closes does, and gives its exit status.
+///
+/// The program gets SIGHUP, and then SIGCONT, because a suspended process does
+/// nothing with a SIGHUP. A program that still runs after [`HANGUP_GRACE`] gets
+/// SIGKILL. A process that the program left behind, and that ignores SIGHUP,
+/// continues, because `nohup` asks for that.
+///
+/// # Errors
+///
+/// Returns the error of a look at the program.
+fn end_program(program: &mut dyn Child, master: &dyn MasterPty) -> io::Result<Option<ExitStatus>> {
     signal_groups(program, master, libc::SIGHUP);
     signal_groups(program, master, libc::SIGCONT);
+    if let Some(status) = wait_for_program(program, HANGUP_GRACE)? {
+        return Ok(Some(status));
+    }
+    signal_groups(program, master, libc::SIGKILL);
+    wait_for_program(program, KILL_GRACE)
+}
+
+/// Waits until `program` ends, but no longer than `limit`. Gives its exit
+/// status, or `None` when it still runs.
+///
+/// # Errors
+///
+/// Returns the error of a look at the program.
+fn wait_for_program(program: &mut dyn Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let status = program.try_wait()?;
+        if status.is_some() || Instant::now() >= deadline {
+            return Ok(status);
+        }
+        thread::sleep(GLANCE);
+    }
 }
 
 /// Sends `signal` to the process group of `program`, and to the process group
@@ -264,7 +306,7 @@ fn signal_groups(program: &dyn Child, master: &dyn MasterPty, signal: c_int) {
 }
 
 /// Waits until `thread` ends, but no longer than `limit`.
-fn wait_at_most(thread: &JoinHandle<()>, limit: Duration) {
+fn wait_for_thread(thread: &JoinHandle<()>, limit: Duration) {
     let deadline = Instant::now() + limit;
     while !thread.is_finished() && Instant::now() < deadline {
         thread::sleep(GLANCE);
@@ -411,18 +453,21 @@ pub async fn record(
     record_input(session.clone(), writer);
 
     let ending = wait_for_end(&mut *child, &*pair.master, &stops);
-    wait_at_most(&output_thread, OUTPUT_GRACE);
+    wait_for_thread(&output_thread, OUTPUT_GRACE);
 
     // The save comes before each error and each message, so neither can stop it.
     session.save().context("Failed to save recording")?;
     let ending = ending.context("Failed to wait for child process")?;
 
     drop(raw_mode_guard);
-    tell(&format!(
-        "\nRecording saved to: {}\nExit status: {}",
-        output_path.display(),
-        ending.status
-    ));
+    let mut message = format!("\nRecording saved to: {}", output_path.display());
+    if let Some(status) = ending.status {
+        message.push_str(&format!("\nExit status: {status}"));
+    }
+    let message_thread = thread::spawn(move || {
+        let _ = writeln!(io::stdout(), "{message}");
+    });
+    wait_for_thread(&message_thread, MESSAGE_GRACE);
 
     Ok(ending.stopped_by)
 }
