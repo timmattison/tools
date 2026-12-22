@@ -200,6 +200,16 @@ impl FrameLayout {
         }
     }
 
+    /// The width and the height of the part of `area` that is in the frame,
+    /// from the top-left corner of `area`.
+    pub fn visible_size(&self, area: PixelBox) -> (u32, u32) {
+        let (width, height) = area.size();
+        (
+            width.min(self.width.saturating_sub(area.left)),
+            height.min(self.height.saturating_sub(area.top)),
+        )
+    }
+
     /// The pixels of a box from its offset and its size at the natural size.
     fn pixels(&self, left: f64, top: f64, width: f64, height: f64) -> PixelBox {
         PixelBox {

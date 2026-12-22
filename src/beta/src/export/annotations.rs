@@ -99,6 +99,7 @@ impl AnnotationLayer {
             let image = image.get_or_insert_with(|| {
                 text.paint(
                     area.size(),
+                    layout.visible_size(area),
                     layout.scale(),
                     &annotation.style,
                     fonts,
@@ -114,8 +115,9 @@ impl AnnotationLayer {
 struct Item {
     annotation: Annotation,
     text: TextBox,
-    /// The image of the box and its text, from its first draw to its end. Its
-    /// colors are premultiplied by its alpha.
+    /// The image of the part of the box that is in the frame, with its text,
+    /// from its first draw to its end. Its colors are premultiplied by its
+    /// alpha.
     image: Option<RgbaImage>,
 }
 
@@ -173,11 +175,14 @@ impl TextBox {
         }
     }
 
-    /// Draws the box and its text at full opacity, into an image of `width`
-    /// and `height` pixels. `scale` is the scale of the frame.
+    /// Draws the box and its text at full opacity, into an image of
+    /// `visible` pixels. This is the top-left part of the box, whose full size
+    /// is `width` and `height` pixels. The corners are the corners of the full
+    /// box. `scale` is the scale of the frame.
     fn paint(
         &self,
         (width, height): (u32, u32),
+        visible: (u32, u32),
         scale: f64,
         style: &AnnotationStyle,
         fonts: &mut FontManager,
@@ -185,7 +190,7 @@ impl TextBox {
     ) -> RgbaImage {
         // Each length below is at the terminal text size.
         let scale = scale * self.font_scale;
-        let mut image = RgbaImage::new(width, height);
+        let mut image = RgbaImage::new(visible.0, visible.1);
         if let Some((red, green, blue)) = parse_color(&style.background) {
             let (smallest, largest) = CORNER_RADII;
             let radius = style.corner_radius.clamp(smallest, largest) * TEXT_SIZE * scale;
@@ -203,6 +208,11 @@ impl TextBox {
         let first_top = PADDING_Y * TEXT_SIZE + (f64::from(CELL_HEIGHT) - TEXT_SIZE) / 2.0;
         for (index, line) in self.lines.iter().enumerate() {
             let top = first_top + index as f64 * f64::from(CELL_HEIGHT);
+            let line_top = pixel_coord(to_pixels(top * scale));
+            // This line and each line after it are below the image.
+            if line_top >= pixel_coord(visible.1) {
+                break;
+            }
             let mut column = 0;
             for ch in line.chars() {
                 let left = PADDING_X * TEXT_SIZE + column as f64 * f64::from(CELL_WIDTH);
@@ -216,7 +226,7 @@ impl TextBox {
                     &mut image,
                     Rgba([red, green, blue, u8::MAX]),
                     pixel_coord(to_pixels(left * scale)),
-                    pixel_coord(to_pixels(top * scale)),
+                    line_top,
                     text_scale(TEXT_SIZE * scale),
                     fonts.get_best_font_for_char(ch),
                     ch.encode_utf8(&mut [0; 4]),
@@ -345,8 +355,8 @@ fn parse_color(text: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// The part of the pixel at `(x, y)` that a box with round corners covers,
-/// from 0 to 1. The box fills an image of `width` and `height` pixels. The
-/// `radius` of its corners is at most half its shorter side.
+/// from 0 to 1. The box has `width` and `height` pixels, and it starts at
+/// `(0, 0)`. The `radius` of its corners is at most half its shorter side.
 fn rounded_box_coverage((x, y): (u32, u32), (width, height): (u32, u32), radius: f64) -> f64 {
     let radius = radius.min(f64::from(width.min(height)) / 2.0);
     // How far the middle of the pixel is in the corner part of one axis.
