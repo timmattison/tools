@@ -11,7 +11,9 @@
 use std::ffi::c_int;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use libc::{SIGHUP, SIGINT, SIGTERM};
 use stopsignals::testing::start_with_dispositions;
@@ -21,6 +23,26 @@ const MODE_VARIABLE: &str = "STOPSIGNALS_TEST_MODE";
 
 /// The mode that reports `signals_to_read()`.
 const LIST: &str = "list";
+
+/// The mode that registers with `iterator()`, raises each signal of
+/// [`RAISE_VARIABLE`], and reports the first signal that arrived, or
+/// [`NO_ITERATOR`].
+const ITERATOR: &str = "iterator";
+
+/// The mode that registers with `register_flag()`, and reports the flag after
+/// each signal of [`RAISE_VARIABLE`].
+const FLAG: &str = "flag";
+
+/// The mode that registers with `register_flag_then_exit()`, and reports the
+/// flag after each signal of [`RAISE_VARIABLE`].
+const FLAG_THEN_EXIT: &str = "flag-then-exit";
+
+/// The variable that holds the signals that [`child`] raises, as numbers with
+/// a space between them.
+const RAISE_VARIABLE: &str = "STOPSIGNALS_TEST_RAISE";
+
+/// The report of a child whose `iterator()` gave `None`.
+const NO_ITERATOR: &str = "no iterator";
 
 /// The text before each report of a child. The test harness writes lines of
 /// its own to the same stream.
@@ -37,15 +59,17 @@ struct Ended {
     reports: Vec<String>,
 }
 
-/// Runs a child in `mode`, with each signal of `ignored` set to ignore.
-fn run(mode: &str, ignored: &[c_int]) -> Ended {
+/// Runs a child in `mode`, with each signal of `ignored` set to ignore. The
+/// child raises each signal of `raised`, in order.
+fn run(mode: &str, ignored: &[c_int], raised: &[c_int]) -> Ended {
     let mut command = child_command(mode);
+    command.env(RAISE_VARIABLE, numbers(raised));
     start_with_dispositions(&mut command, ignored);
     finish(command)
 }
 
 /// Gives the command that starts this test binary as a child in `mode`.
-fn child_command(mode: &str) -> std::process::Command {
+fn child_command(mode: &str) -> Command {
     let mut command =
         childenv::fixture_command(std::env::current_exe().expect("the path of this test binary"));
     command
@@ -56,7 +80,7 @@ fn child_command(mode: &str) -> std::process::Command {
 }
 
 /// Runs `command` to its end, and reads the reports of the child.
-fn finish(mut command: std::process::Command) -> Ended {
+fn finish(mut command: Command) -> Ended {
     let output = command.output().expect("start the child");
     let reports = String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -86,6 +110,30 @@ fn numbers(signals: &[c_int]) -> String {
         .join(" ")
 }
 
+/// Gives the signals that the child raises.
+fn signals_to_raise() -> Vec<c_int> {
+    std::env::var(RAISE_VARIABLE)
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|number| number.parse().expect("the number of a signal"))
+        .collect()
+}
+
+/// Sends `signal` to this process. The handler runs before the call returns.
+fn raise(signal: c_int) {
+    // SAFETY: `raise` takes one integer and touches no memory of this process.
+    let failed = unsafe { libc::raise(signal) } != 0;
+    assert!(!failed, "raise {signal}");
+}
+
+/// Raises each signal of [`RAISE_VARIABLE`], and reports `flag` after each one.
+fn raise_and_report(flag: &AtomicBool) {
+    for signal in signals_to_raise() {
+        raise(signal);
+        report(&flag.load(Ordering::SeqCst).to_string());
+    }
+}
+
 /// The child of each test here. A run with no mode does nothing.
 #[test]
 fn child() {
@@ -96,13 +144,34 @@ fn child() {
     unsafe { libc::alarm(ALARM_SECONDS) };
     match mode.as_str() {
         LIST => report(&numbers(&stopsignals::signals_to_read())),
+        ITERATOR => match stopsignals::iterator().expect("register the signals") {
+            Some(mut signals) => {
+                signals_to_raise().into_iter().for_each(raise);
+                let first = signals.forever().next().expect("a signal arrives");
+                report(&first.to_string());
+            }
+            None => {
+                signals_to_raise().into_iter().for_each(raise);
+                report(NO_ITERATOR);
+            }
+        },
+        FLAG => {
+            let flag = Arc::new(AtomicBool::new(false));
+            stopsignals::register_flag(&flag).expect("register the flag");
+            raise_and_report(&flag);
+        }
+        FLAG_THEN_EXIT => {
+            let flag = Arc::new(AtomicBool::new(false));
+            stopsignals::register_flag_then_exit(&flag).expect("register the flag");
+            raise_and_report(&flag);
+        }
         other => panic!("unknown mode {other}"),
     }
 }
 
 #[test]
 fn with_no_ignored_signal_each_stop_signal_is_read() {
-    let ended = run(LIST, &[]);
+    let ended = run(LIST, &[], &[]);
     assert_eq!(ended.reports, [numbers(&[SIGHUP, SIGINT, SIGTERM])]);
     assert!(ended.status.success(), "{:?}", ended.status);
 }
@@ -110,14 +179,14 @@ fn with_no_ignored_signal_each_stop_signal_is_read() {
 /// `nohup` starts its child with SIGHUP set to ignore.
 #[test]
 fn a_hangup_that_the_parent_ignores_is_not_read() {
-    let ended = run(LIST, &[SIGHUP]);
+    let ended = run(LIST, &[SIGHUP], &[]);
     assert_eq!(ended.reports, [numbers(&[SIGINT, SIGTERM])]);
     assert!(ended.status.success(), "{:?}", ended.status);
 }
 
 #[test]
 fn a_child_with_each_stop_signal_ignored_reads_nothing() {
-    let ended = run(LIST, &[SIGHUP, SIGINT, SIGTERM]);
+    let ended = run(LIST, &[SIGHUP, SIGINT, SIGTERM], &[]);
     assert_eq!(ended.reports, [""]);
     assert!(ended.status.success(), "{:?}", ended.status);
 }
@@ -144,4 +213,86 @@ fn a_child_starts_from_the_default_action_whatever_its_parent_ignores() {
 
     let ended = finish(command);
     assert_eq!(ended.reports, [numbers(&[SIGHUP, SIGINT, SIGTERM])]);
+}
+
+#[test]
+fn the_iterator_gives_each_stop_signal() {
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        let ended = run(ITERATOR, &[], &[signal]);
+        assert_eq!(ended.reports, [signal.to_string()], "signal {signal}");
+        assert!(ended.status.success(), "{:?}", ended.status);
+    }
+}
+
+/// The hangup arrives first and has no effect. The SIGTERM after it is the
+/// first signal that the iterator gives.
+#[test]
+fn the_iterator_does_not_give_a_hangup_that_the_parent_ignores() {
+    let ended = run(ITERATOR, &[SIGHUP], &[SIGHUP, SIGTERM]);
+    assert_eq!(ended.reports, [SIGTERM.to_string()]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+#[test]
+fn there_is_no_iterator_when_the_parent_ignores_each_stop_signal() {
+    let all = [SIGHUP, SIGINT, SIGTERM];
+    let ended = run(ITERATOR, &all, &all);
+    assert_eq!(ended.reports, [NO_ITERATOR]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+#[test]
+fn each_stop_signal_sets_the_flag_and_a_second_one_does_not_end_the_process() {
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        let ended = run(FLAG, &[], &[signal, signal]);
+        assert_eq!(ended.reports, ["true", "true"], "signal {signal}");
+        assert!(ended.status.success(), "{:?}", ended.status);
+    }
+}
+
+#[test]
+fn a_hangup_that_the_parent_ignores_does_not_set_the_flag() {
+    let ended = run(FLAG, &[SIGHUP], &[SIGHUP, SIGINT]);
+    assert_eq!(ended.reports, ["false", "true"]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+/// The second signal ends the process with the status of its own number. Both
+/// orders of two different signals show that the flag is one for all of them.
+#[test]
+fn the_first_signal_sets_the_flag_and_a_second_one_exits_with_its_status() {
+    for (first, second) in [
+        (SIGHUP, SIGHUP),
+        (SIGINT, SIGINT),
+        (SIGTERM, SIGTERM),
+        (SIGHUP, SIGTERM),
+        (SIGTERM, SIGINT),
+    ] {
+        let ended = run(FLAG_THEN_EXIT, &[], &[first, second]);
+        assert_eq!(ended.reports, ["true"], "signal {first}, then {second}");
+        assert_eq!(
+            ended.status.code(),
+            Some(stopsignals::exit_status(second)),
+            "signal {first}, then {second}: {:?}",
+            ended.status
+        );
+    }
+}
+
+/// Two hangups that the parent ignores count as no signal at all, thus the
+/// first SIGTERM after them only sets the flag.
+#[test]
+fn a_hangup_that_the_parent_ignores_is_not_the_first_signal() {
+    let ended = run(
+        FLAG_THEN_EXIT,
+        &[SIGHUP],
+        &[SIGHUP, SIGHUP, SIGTERM, SIGTERM],
+    );
+    assert_eq!(ended.reports, ["false", "false", "true"]);
+    assert_eq!(
+        ended.status.code(),
+        Some(stopsignals::exit_status(SIGTERM)),
+        "{:?}",
+        ended.status
+    );
 }

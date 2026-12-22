@@ -7,6 +7,7 @@ license = "MIT"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+signal-hook.workspace = true
 
 [features]
 # Starts a child with each stop signal at a disposition that a test states.

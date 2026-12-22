@@ -2,6 +2,12 @@
 //! them.
 
 use std::ffi::c_int;
+use std::io;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+#[cfg(unix)]
+pub use signal_hook::iterator::Signals;
 
 #[cfg(all(unix, feature = "testing"))]
 pub mod testing;
@@ -64,6 +70,21 @@ fn is_ignored(signal: c_int) -> bool {
 #[must_use]
 pub fn signals_to_read() -> Vec<c_int> {
     signals_not_ignored(is_ignored)
+}
+
+/// Gives an iterator over the stop signals that arrive.
+pub fn iterator() -> io::Result<Option<Signals>> {
+    Ok(None)
+}
+
+/// Makes each signal of [`signals_to_read`] set `flag`.
+pub fn register_flag(_flag: &Arc<AtomicBool>) -> io::Result<()> {
+    Ok(())
+}
+
+/// Makes the first stop signal set `flag`, and a second one end the process.
+pub fn register_flag_then_exit(_flag: &Arc<AtomicBool>) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

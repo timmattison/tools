@@ -11309,6 +11309,7 @@ version = "0.1.0"
 dependencies = [
  "childenv",
  "libc",
+ "signal-hook 0.3.18",
  "stopsignals",
 ]
 
