@@ -41,6 +41,7 @@ use chapters::ChaptersPanel;
 use crate::format::{file_name, format_duration, format_recorded};
 use crate::types::{LoadedRecording, RecordingMetadata};
 use export::SaveDialog;
+use region_fields::use_region_fields;
 
 mod color_scheme;
 mod history;
@@ -505,6 +506,7 @@ pub(crate) fn App() -> Element {
             Timeline { loaded, rendered, transport, view, selection, banner: error }
             PropertiesPanel {
                 loaded,
+                selection,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -707,11 +709,14 @@ fn mark_text(mark: &Mark) -> String {
 /// The metadata of the open recording, the clip list, the speed panel, the
 /// fast-forward panel, the idle panel, the duration after all edits, the
 /// redaction panel, the color scheme panel, the keystroke HUD panel, the
-/// chapter panel, and the annotation panel. `on_result` gets the outcome of
-/// each edit: `Ok`, or the message of the banner.
+/// chapter panel, and the annotation panel. `selection` holds the region that
+/// a person selected on the timeline, and the speed panel takes its region from
+/// it. `on_result` gets the outcome of each edit: `Ok`, or the message of the
+/// banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
+    selection: Signal<Option<Selection>>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -726,7 +731,7 @@ fn PropertiesPanel(
             if let Some((metadata, serial)) = open {
                 {metadata_rows(&metadata)}
                 ClipsPanel { loaded, on_result }
-                SpeedPanel { loaded, on_result }
+                SpeedPanel { loaded, selection, on_result }
                 FastForwardPanel { loaded, on_result }
                 IdlePanel { loaded, on_result }
                 div { class: "metadata-item",
@@ -749,15 +754,18 @@ fn PropertiesPanel(
 }
 
 /// The speed panel: three fields for a region and a speed, the button that
-/// applies them, and the time dilation filters of the project. `on_result`
-/// gets the outcome of each Apply Speed and each Remove.
+/// applies them, and the time dilation filters of the project. A region that a
+/// person selects on the timeline (`selection`) fills the Start and End fields
+/// (see `RegionFields`). `on_result` gets the outcome of each Apply Speed and
+/// each Remove.
 #[component]
 fn SpeedPanel(
     loaded: Signal<Option<Document>>,
+    selection: Signal<Option<Selection>>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let mut start = use_signal(String::new);
-    let mut end = use_signal(String::new);
+    let region = use_region_fields(selection);
+    let [start, end] = region.texts();
     let mut speed = use_signal(String::new);
     let rows = speed_rows(&loaded.read());
     rsx! {
@@ -771,7 +779,7 @@ fn SpeedPanel(
                     step: "any",
                     min: "0",
                     value: "{start}",
-                    oninput: move |event| start.set(event.value()),
+                    oninput: move |event| region.type_start(event.value()),
                     onkeydown: keep_keys_in_field,
                 }
             }
@@ -782,7 +790,7 @@ fn SpeedPanel(
                     step: "any",
                     min: "0",
                     value: "{end}",
-                    oninput: move |event| end.set(event.value()),
+                    oninput: move |event| region.type_end(event.value()),
                     onkeydown: keep_keys_in_field,
                 }
             }
@@ -799,7 +807,7 @@ fn SpeedPanel(
             }
             button {
                 onclick: move |_| {
-                    let change = speed_change(&start.read(), &end.read(), &speed.read());
+                    let change = speed_change(&start, &end, &speed.read());
                     add_filter(loaded, on_result, SPEED_FAILED_PREFIX, change);
                 },
                 {APPLY_SPEED_LABEL}
@@ -1487,6 +1495,7 @@ fn metadata_rows(metadata: &RecordingMetadata) -> Element {
 mod annotations;
 mod chapters;
 mod export;
+mod region_fields;
 
 #[cfg(test)]
 mod tests;
