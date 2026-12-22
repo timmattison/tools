@@ -16,19 +16,24 @@
 #![cfg(unix)]
 
 use crate::record::{
-    EndReason, Family, Privilege, Record, Recording, RoundRecord, RunId, RunRecord, SourceKind,
-    SourceLabel, Target, Writer,
+    EndReason, Family, HuntId, Privilege, Record, Recording, RoundRecord, RunId, RunRecord,
+    SourceKind, SourceLabel, Target, Writer,
 };
 use crate::testing::{address, hold_the_forks, round};
-use crate::{names, record_trace, report_trace, run_config, Cli, ResolvedConfig};
+use crate::{
+    hunt, names, record_hunt, record_trace, report_hunt, report_trace, run_config, trace, Cli,
+    ResolvedConfig,
+};
 use clap::Parser;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rustix::process::{kill_process, Pid, Signal};
 use std::io::{Read, Write};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +45,9 @@ const KIND: &str = "KRT_SIGNAL_TEST_KIND";
 
 /// The kind of a trace of one destination.
 const TRACE: &str = "trace";
+
+/// The kind of a hunt.
+const HUNT: &str = "hunt";
 
 /// The variable that names the directory of the files of one child.
 const DIRECTORY: &str = "KRT_SIGNAL_TEST_DIRECTORY";
@@ -397,10 +405,11 @@ impl Drop for OnATerminal {
     }
 }
 
-/// The command line of a trace that records to `output`.
-fn configuration(output: &Path, flags: &str) -> ResolvedConfig {
+/// The command line of a run that records to `output`. `what` is the
+/// destination of a trace, or the name of a command.
+fn configuration(what: &str, output: &Path, flags: &str) -> ResolvedConfig {
     let output = output.to_str().expect("the temporary path must be text");
-    let line = ["krt", DESTINATION, "--no-dns", "--output", output];
+    let line = ["krt", what, "--no-dns", "--output", output];
     Cli::try_parse_from(line.into_iter().chain(flags.split_whitespace()))
         .expect("the command line must parse")
         .resolve()
@@ -454,7 +463,7 @@ fn rounds_after(go: PathBuf, run: RunId) -> Receiver<RoundRecord> {
 /// Records one trace, and gives the exit code that `krt` gives.
 fn record_a_trace(directory: &Path, flags: &str) -> i32 {
     let path = directory.join(RECORDING);
-    let config = configuration(&path, flags);
+    let config = configuration(DESTINATION, &path, flags);
     let start = opening(&config);
     let rounds = rounds_after(directory.join(GO), start.run.clone());
     let mut writer = Writer::append(&path).expect("the recorded file must open");
@@ -466,6 +475,56 @@ fn record_a_trace(directory: &Path, flags: &str) -> i32 {
         &path,
         &mut writer,
     ))
+}
+
+/// The tracers of a hunt that send no probe. Each destination answers one round,
+/// and it then stays in flight until something stops the hunt.
+struct OneRoundEach {
+    /// The senders of the rounds. A closed channel reads as a tracer that died.
+    senders: Vec<Sender<RoundRecord>>,
+}
+
+impl hunt::Probes for OneRoundEach {
+    fn start(
+        &mut self,
+        target: Ipv4Addr,
+        run: &RunId,
+        _lane: trace::Lane,
+    ) -> Result<Receiver<RoundRecord>, String> {
+        let (sender, rounds) = mpsc::channel();
+        let mut record = round(1, 1, &[(1, &target.to_string(), 1.0)]);
+        record.run = run.clone();
+        sender.send(record).map_err(|error| error.to_string())?;
+        self.senders.push(sender);
+        Ok(rounds)
+    }
+}
+
+/// Records one hunt, and gives the exit code that `krt` gives.
+fn record_a_hunt(directory: &Path, flags: &str) -> i32 {
+    let path = directory.join(RECORDING);
+    let config = configuration(HUNT, &path, flags);
+    let plan = config.hunt.expect("the command line names a hunt");
+    let facts = hunt::Facts {
+        id: HuntId::at(chrono::Utc::now()),
+        krt: "a test".to_owned(),
+        source: SourceLabel {
+            addr: address(SOURCE),
+            kind: SourceKind::Local,
+        },
+        config: run_config(&config, Privilege::Unprivileged),
+        host: "a test".to_owned(),
+    };
+    let mut probes = OneRoundEach {
+        senders: Vec::new(),
+    };
+    let mut sources = hunt::Sources {
+        draw: hunt::Draw::seeded(plan.seed),
+        probes: &mut probes,
+        resolver: Rc::new(names::NoLookups),
+    };
+    let mut writer = Writer::append(&path).expect("the recorded file must open");
+    report_hunt(record_hunt(&plan, &facts, &mut sources, &path, &mut writer))
 }
 
 /// The child of each test here. A run with no kind does nothing.
@@ -482,6 +541,7 @@ fn child() {
     let flags = env::var(FLAGS).expect("the flags of the child");
     process::exit(match kind.as_str() {
         TRACE => record_a_trace(&directory, &flags),
+        HUNT => record_a_hunt(&directory, &flags),
         other => panic!("unknown kind {other}"),
     });
 }
@@ -571,4 +631,27 @@ fn a_live_table_that_ignores_the_hangup_outlives_its_terminal() {
     run.files.release_the_rounds();
     assert_eq!(run.exit_code(), Some(0));
     assert_eq!(run.files.ends(), [(EndReason::Rounds, ROUND_LIMIT)]);
+}
+
+/// A hunt holds many runs at one time, and the hangup of a closed terminal
+/// closes the record of each of them. The hunt then prints its summary on a
+/// terminal that is gone, and a print that fails must not change the exit code.
+#[test]
+fn a_hunt_whose_terminal_closes_closes_each_record() {
+    // No destination reaches this timeout, so the hangup alone stops the hunt.
+    let mut run = OnATerminal::start(HUNT, "--target-timeout 10m");
+    run.close_the_terminal();
+    assert_eq!(run.exit_code(), Some(0));
+    let opened = run
+        .files
+        .records()
+        .iter()
+        .filter(|record| matches!(record, Record::Run(_)))
+        .count();
+    let ends = run.files.ends();
+    assert_eq!(ends.len(), opened, "each run that opened must close");
+    assert!(
+        ends.iter().all(|(reason, _)| *reason == EndReason::Quit),
+        "the hangup must stop each run: {ends:?}"
+    );
 }
