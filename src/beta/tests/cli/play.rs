@@ -335,6 +335,20 @@ fn a_resize_at_the_start_prompt_does_not_start_the_playback() {
 }
 
 #[test]
+fn a_resize_during_the_playback_moves_the_annotations() {
+    let json = recording(
+        r#"[{"time":0.0,"type":"o","data":"a terminal\r\nwith text"}]"#,
+        NOTE_ABOVE,
+    );
+    let mut run = Run::start(&json, &["--paused"], (40, 10));
+    run.wait_for_rows(&["        NOTE", "a terminal", "with text"]);
+
+    run.resize((20, 4));
+
+    run.wait_for_rows(&["a terminNOTE", "with text"]);
+}
+
+#[test]
 fn a_text_after_the_playback_has_the_default_colors() {
     let events = r#"[{"time":0.0,"type":"o","data":"\u001b[7;31mred"}]"#;
     for annotations in ["[]", NOTE_ABOVE] {

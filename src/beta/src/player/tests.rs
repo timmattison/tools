@@ -562,6 +562,16 @@ fn a_new_size_of_the_terminal_gives_a_new_layout() {
         owned(&["         up", A_ROW, B_ROW, C_ROW, D_ROW, ""])
     );
     assert!(!viewer.cell(1, 0).reverse);
+
+    // A terminal with no room puts the annotation back over the recording.
+    viewer.terminal = TerminalState::new(COLUMNS.into(), ROWS.into(), TerminalTheme::auto());
+    viewer.player.resize(EXACT_VIEWER);
+    viewer.draw();
+
+    assert_eq!(
+        viewer.rows(),
+        owned(&["aaaaaaaaaupaaaaaaaaa", B_ROW, C_ROW, D_ROW])
+    );
 }
 
 #[test]
