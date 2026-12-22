@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use childenv::InheritedGitEnvironment;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tempfile::TempDir;
+use termstate::{TerminalState, TerminalTheme};
 
 /// The longest time that a wait takes. It is much longer than a run takes, also
 /// on a busy machine.
@@ -38,6 +39,8 @@ const RIGHT: &str = "\u{1b}[C";
 struct Run {
     child: Box<dyn Child + Send + Sync>,
     keys: Box<dyn Write + Send>,
+    /// The columns and the rows of the terminal.
+    size: (u16, u16),
     /// Each byte that the terminal got.
     shown: Arc<Mutex<Vec<u8>>>,
     /// The hold on the terminal, which closes when it drops.
@@ -93,6 +96,7 @@ impl Run {
         let mut run = Self {
             child,
             keys,
+            size: (columns, rows),
             shown,
             _terminal: pair.master,
             _dir: dir,
@@ -123,6 +127,37 @@ impl Run {
             .split_once(LEAVE)
             .map_or(after_entry, |(playback, _)| playback)
             .to_owned()
+    }
+
+    /// The rows that the alternate screen shows now, with no blank at the end
+    /// of a row and no blank row at the end.
+    fn rows(&self) -> Vec<String> {
+        let (columns, rows) = self.size;
+        let mut screen = TerminalState::new(columns.into(), rows.into(), TerminalTheme::auto());
+        screen.process_output(&self.playback()).expect("a feed");
+        let mut rows: Vec<String> = screen
+            .get_grid()
+            .iter()
+            .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
+            .map(|row| row.trim_end().to_owned())
+            .collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        rows
+    }
+
+    /// Waits until the alternate screen shows `expected`.
+    fn wait_for_rows(&mut self, expected: &[&str]) {
+        let start = Instant::now();
+        while self.rows() != expected {
+            assert!(
+                start.elapsed() < DEADLINE,
+                "the rows {expected:?} did not come. The screen shows {:?}",
+                self.rows()
+            );
+            std::thread::sleep(POLL);
+        }
     }
 
     /// Waits until `is_there` accepts the text of the terminal.
@@ -186,4 +221,22 @@ fn a_playback_that_moves_forward_past_its_last_event_ends() {
 
     run.wait_for("the end", |text| text.contains("Playback complete!"));
     assert!(run.playback().contains("LAST"));
+}
+
+#[test]
+fn a_paused_playback_shows_an_overlay_and_a_seek_puts_the_cells_back() {
+    let json = recording(
+        r#"[{"time":0.0,"type":"o","data":"a terminal\r\nwith text"},{"time":9.0,"type":"o","data":"!"}]"#,
+        r##"[{"start":0.0,"duration":4.0,"text":"NOTE","position":{"kind":"overlay","row":1,"column":5},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"instant"}}]"##,
+    );
+    let mut run = Run::start(&json, &["--paused"], (40, 10));
+
+    run.wait_for_rows(&["a terminal", "with NOTE"]);
+    run.press(RIGHT);
+    run.wait_for_rows(&["a terminal", "with text"]);
+
+    run.press("q");
+    run.wait_for("the status", |text| {
+        text.contains("Playback stopped at 5.0s")
+    });
 }

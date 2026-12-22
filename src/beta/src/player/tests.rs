@@ -3,13 +3,20 @@
 use std::time::Duration;
 
 use crossterm::event::KeyCode;
+use termstate::{Cell, ColorSource, TerminalState, TerminalTheme};
 
 use super::Player;
-use crate::{Event, EventType, Recording};
+use crate::{
+    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, Event, EventType,
+    Recording,
+};
 
 /// The size of the recording of each test.
 const COLUMNS: u16 = 20;
 const ROWS: u16 = 4;
+
+/// The size of a viewer that has no room outside the recording.
+const EXACT_VIEWER: (u16, u16) = (COLUMNS, ROWS);
 
 /// An output event.
 fn output(time: f64, data: &str) -> Event {
@@ -52,7 +59,7 @@ fn press(player: &mut Player, code: KeyCode) {
 /// A player of a raw recording with an output at each of 0 s, 2 s, and 9 s.
 fn raw_player(is_paused: bool) -> Player {
     let events = vec![output(0.0, "a"), output(2.0, "b"), output(9.0, "c")];
-    Player::new(recording(events), 1.0, is_paused)
+    Player::new(recording(events), 1.0, is_paused, EXACT_VIEWER)
 }
 
 #[test]
@@ -104,7 +111,7 @@ fn a_seek_forward_stops_at_the_duration() {
 fn a_seek_forward_after_the_duration_does_not_move_back() {
     let mut recording = recording(vec![output(20.0, "late")]);
     recording.duration = 3.0;
-    let mut player = Player::new(recording, 1.0, false);
+    let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER);
     player.advance(Duration::from_secs(8));
 
     press(&mut player, KeyCode::Right);
@@ -148,4 +155,157 @@ fn q_and_escape_end_the_playback() {
     for code in [KeyCode::Char('q'), KeyCode::Esc] {
         assert!(raw_player(false).press(code).is_break(), "{code:?}");
     }
+}
+
+/// The colors of each annotation of these tests, as the cells show them.
+const NOTE_BACKGROUND: ColorSource = ColorSource::Rgb(200, 100, 50);
+const NOTE_FOREGROUND: ColorSource = ColorSource::Rgb(20, 40, 60);
+
+/// An annotation at `position` that shows from 1 s to 3 s with no fade.
+fn note(text: &str, position: AnnotationPosition) -> Annotation {
+    Annotation {
+        start: 1.0,
+        duration: 2.0,
+        text: text.to_owned(),
+        position,
+        style: AnnotationStyle {
+            background: String::from("#c86432"),
+            foreground: String::from("#14283c"),
+            font_scale: 1.0,
+            corner_radius: 0.5,
+        },
+        transition: AnnotationTransition::Instant,
+    }
+}
+
+/// The position over the cell at `row` and `column`.
+fn over(row: u16, column: u16) -> AnnotationPosition {
+    AnnotationPosition::Overlay { row, column }
+}
+
+/// A player with the terminal of its viewer, which reads each draw.
+struct Viewer {
+    player: Player,
+    terminal: TerminalState,
+}
+
+impl Viewer {
+    /// A viewer with a terminal of `size`, who plays a recording with the
+    /// output `screen` at 0 s, a last output of nothing at 10 s, and `notes`.
+    fn new(size: (u16, u16), screen: &str, notes: Vec<Annotation>) -> Self {
+        let mut recording = recording(vec![output(0.0, screen), output(10.0, "")]);
+        recording.annotations = notes;
+        Self::of(size, recording)
+    }
+
+    /// A viewer with a terminal of `size`, who plays `recording`.
+    fn of(size: (u16, u16), recording: Recording) -> Self {
+        let mut terminal = TerminalState::new(size.0.into(), size.1.into(), TerminalTheme::auto());
+        // The session of the alternate screen hides the cursor.
+        terminal.process_output("\u{1b}[?25l").expect("a feed");
+        let mut viewer = Self {
+            player: Player::new(recording, 1.0, false, size),
+            terminal,
+        };
+        viewer.draw();
+        viewer
+    }
+
+    /// Draws the current time on the terminal of the viewer.
+    fn draw(&mut self) {
+        let bytes = drawn(&mut self.player);
+        self.terminal.process_output(&bytes).expect("a feed");
+    }
+
+    /// Plays up to `time`, and draws.
+    fn play_to(&mut self, time: f64) {
+        self.player
+            .advance(Duration::from_secs_f64(time - self.player.time));
+        self.draw();
+    }
+
+    /// Presses `code`, and draws.
+    fn press(&mut self, code: KeyCode) {
+        press(&mut self.player, code);
+        self.draw();
+    }
+
+    /// The rows of the terminal of the viewer, with no blank at their ends.
+    fn rows(&self) -> Vec<String> {
+        self.terminal
+            .get_grid()
+            .iter()
+            .map(|row| {
+                let text: String = row
+                    .iter()
+                    .filter(|cell| !cell.is_wide_continuation())
+                    .map(|cell| cell.ch)
+                    .collect();
+                text.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    /// The cell of the terminal of the viewer at `row` and `column`.
+    fn cell(&self, row: usize, column: usize) -> &Cell {
+        &self.terminal.get_grid()[row][column]
+    }
+
+    /// The colors of the cell at `row` and `column`: the text and its box.
+    fn colors(&self, row: usize, column: usize) -> (ColorSource, ColorSource) {
+        let cell = self.cell(row, column);
+        (cell.fg_source, cell.bg_source)
+    }
+}
+
+/// A screen that fills the recording.
+const FULL_SCREEN: &str =
+    "aaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbccccccccccccccccccccdddddddddddddddddddd";
+
+/// The rows of [`FULL_SCREEN`].
+fn full_rows() -> Vec<String> {
+    ["a", "b", "c", "d"].map(|ch| ch.repeat(20)).to_vec()
+}
+
+#[test]
+fn an_overlay_shows_at_its_row_and_column_in_its_colors_and_the_cells_come_back() {
+    let mut viewer = Viewer::new(EXACT_VIEWER, FULL_SCREEN, vec![note("Hi\nyou", over(1, 5))]);
+    assert_eq!(viewer.rows(), full_rows());
+
+    viewer.play_to(1.0);
+
+    let mut expected = full_rows();
+    expected[1] = String::from("bbbbbHi bbbbbbbbbbbb");
+    expected[2] = String::from("cccccyoucccccccccccc");
+    assert_eq!(viewer.rows(), expected);
+    let default = (ColorSource::Default, ColorSource::Default);
+    let note_colors = (NOTE_FOREGROUND, NOTE_BACKGROUND);
+    // The box is as wide as the longest line.
+    assert_eq!(
+        [4, 5, 7, 8].map(|column| viewer.colors(1, column)),
+        [default, note_colors, note_colors, default]
+    );
+
+    viewer.play_to(3.0);
+
+    assert_eq!(viewer.rows(), full_rows());
+    assert_eq!(viewer.colors(1, 5), default);
+}
+
+#[test]
+fn the_output_under_an_overlay_shows_when_the_overlay_ends() {
+    let mut recording = recording(vec![
+        output(0.0, "old"),
+        output(2.0, "\r\u{1b}[31mnew\u{1b}[0m!"),
+        output(10.0, ""),
+    ]);
+    recording.annotations = vec![note("HI", over(0, 0))];
+    let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+
+    viewer.play_to(2.0);
+    assert_eq!(viewer.rows()[0], "HIw!");
+
+    viewer.play_to(3.0);
+    assert_eq!(viewer.rows()[0], "new!");
+    assert_eq!(viewer.cell(0, 0).fg_source, ColorSource::Base(1));
 }

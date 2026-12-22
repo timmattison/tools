@@ -54,7 +54,8 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
     // The session restores the terminal on every exit, including `?` and panics.
     let session = altscreen::Session::enter(altscreen::Options::default())?;
 
-    let mut player = Player::new(recording, speed, paused);
+    let viewer = termsize::controlling_size().unwrap_or((recording.width, recording.height));
+    let mut player = Player::new(recording, speed, paused, viewer);
     let mut last_tick = Instant::now();
     let mut event_stream = crossterm::event::EventStream::new().fuse();
     let mut ticker = interval(DRAW_PERIOD);
@@ -113,7 +114,7 @@ struct Player {
 
 impl Player {
     /// A playback of `recording` that starts at its first event.
-    fn new(recording: Recording, speed: f64, is_paused: bool) -> Self {
+    fn new(recording: Recording, speed: f64, is_paused: bool, _viewer: (u16, u16)) -> Self {
         Self {
             recording,
             time: 0.0,
