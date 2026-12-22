@@ -65,6 +65,27 @@ fn the_last_output_of_a_program_is_in_the_recording() {
     run.assert_exit_code(0);
     let output = run.recorded_output();
     assert!(output.ends_with("2000\r\nLAST-LINE\r\n"), "{output:?}");
+    let shown = run.shown();
+    let message = shown.find("Recording saved to");
+    assert!(
+        message.is_some_and(|end| shown[..end].contains("LAST-LINE")),
+        "{shown:?}"
+    );
+}
+
+/// The terminal holds less than this output, so the write of the output blocks.
+/// The output that `beta` did not show yet must still be in the recording.
+#[test]
+fn a_program_that_ends_records_all_output_when_the_terminal_takes_none() {
+    let mut run = Run::start("#!/bin/sh\nseq 1 6000\necho LAST-LINE\n", Parent::Plain);
+    run.wait_for_save_and_exit_without_a_read();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(
+        output.ends_with("6000\r\nLAST-LINE\r\n"),
+        "{} bytes recorded",
+        output.len()
+    );
 }
 
 /// The read of the keys blocks until a person types, so the end of the run
@@ -147,20 +168,46 @@ fn assert_program_handles_the_hangup(commands: &str) {
     run.assert_no_program_stays();
 }
 
-/// The test reads nothing, so the write of the output blocks when the terminal
-/// is full. Neither the save nor the end of `beta` can wait for that write.
-#[test]
-fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
-    let mut run = Run::start(
-        "#!/bin/sh\necho \"$$\" > \"$0.pids\"\necho READY\nexec yes\n",
-        Parent::Plain,
-    );
+/// Starts a recording of `program`, which writes much output after [`READY`].
+/// Then it reads nothing, sends SIGTERM, and waits for the save.
+fn stop_with_a_full_terminal(program: &str) -> Run {
+    let mut run = Run::start(program, Parent::Plain);
     run.wait_for(READY);
     // The program fills the terminal in this time. A slow machine fills less of
     // it, and the test then passes without a blocked write.
     std::thread::sleep(std::time::Duration::from_secs(1));
     run.signal(libc::SIGTERM);
     run.wait_for_save_and_exit_without_a_read();
+    run
+}
+
+/// The test reads nothing, so the write of the output blocks when the terminal
+/// is full. Neither the save nor the end of `beta` can wait for that write.
+#[test]
+fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
+    let run =
+        stop_with_a_full_terminal("#!/bin/sh\necho \"$$\" > \"$0.pids\"\necho READY\nexec yes\n");
+    assert_stopped(run, 143);
+}
+
+/// The last words of a program come after the hangup. A write that blocks must
+/// not keep them out of the recording.
+#[test]
+fn a_stop_records_the_last_output_when_the_terminal_takes_none() {
+    let run = stop_with_a_full_terminal(
+        r#"#!/bin/sh
+echo "$$" > "$0.pids"
+trap 'echo LAST-LINE; exit' HUP
+echo READY
+seq 1 200000
+"#,
+    );
+    let output = run.recorded_output();
+    assert!(
+        output.contains("LAST-LINE"),
+        "{} bytes recorded",
+        output.len()
+    );
     assert_stopped(run, 143);
 }
 
