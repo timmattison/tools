@@ -194,6 +194,18 @@ const FLAG_INTERVAL: &str = "--interval";
 #[cfg(target_os = "macos")]
 const FLAG_ROUNDS: &str = "--rounds";
 
+/// The flag that names the time which stops a run.
+#[cfg(target_os = "macos")]
+const FLAG_DURATION: &str = "--duration";
+
+/// The time after which each live run ends itself.
+///
+/// A test run that somebody kills drops nothing, and this bound then ends the
+/// runs that it left. The value stands above four times [`PATIENCE`], which
+/// bounds a test that passes, and under [`STALE_LOCK`].
+#[cfg(target_os = "macos")]
+const LIFE_OF_A_RUN: &str = "130s";
+
 /// The flag that names the last TTL that a round probes.
 #[cfg(target_os = "macos")]
 const FLAG_MAX_TTL: &str = "--max-ttl";
@@ -262,8 +274,8 @@ const A_SHORT_INTERVAL: &str = "200ms";
 ///
 /// The round limit is what stops such a run, and it is what bounds the wait of
 /// each test that takes these flags. One of those waits carries no deadline of
-/// its own, so a reader who takes the round limit away leaves a test that holds
-/// every commit of the repository.
+/// its own, so a reader who takes the round limit away leaves a test that waits
+/// for [`LIFE_OF_A_RUN`] and then fails.
 ///
 /// The TTL limit is what makes the status line of that round read the same in
 /// each run. The tracer holds more than one TTL in the air at a time, and the
@@ -1065,6 +1077,7 @@ const LOCK_PATIENCE: Duration = Duration::from_mins(5);
 /// A holder gives the lock back at the end of its test, and the panic of a test
 /// gives it back too. A file that a killed process left behind never comes
 /// back, so a file older than any holder ever lives is a file to take over.
+/// [`LIFE_OF_A_RUN`] ended each run of that process before this age.
 ///
 /// 150 seconds is five times [`PATIENCE`], and four times PATIENCE bounds the
 /// longest holder that passes, so no live test takes the lock of another one.
@@ -1208,7 +1221,7 @@ struct LiveRun {
 /// start a run that reaches the network. The run stays offline for the reason
 /// that the file documentation states: the destination is of the loopback
 /// network, [`FLAG_SOURCE`] names the loopback, and [`FLAG_NO_DNS`] looks
-/// nothing up.
+/// nothing up. [`LIFE_OF_A_RUN`] stands here too, so each live run has a bound.
 #[cfg(target_os = "macos")]
 fn live_arguments<'a>(destination: &'a str, output: &'a str, flags: &[&'a str]) -> Vec<&'a str> {
     let mut arguments = vec![
@@ -1216,6 +1229,8 @@ fn live_arguments<'a>(destination: &'a str, output: &'a str, flags: &[&'a str]) 
         FLAG_SOURCE,
         LOOPBACK,
         FLAG_NO_DNS,
+        FLAG_DURATION,
+        LIFE_OF_A_RUN,
         FLAG_OUTPUT,
         output,
     ];
@@ -1422,7 +1437,8 @@ fn a_hangup_closes_the_file_and_exits_as_sigterm_does() {
 /// `nohup` starts `krt` with `SIGHUP` set to ignore, and such a run goes on to
 /// record rounds after a hangup.
 ///
-/// The run has no round limit, so it cannot end before the hangup arrives.
+/// The run has no round limit. If it reaches [`LIFE_OF_A_RUN`] before the hangup
+/// arrives, its file closes with a different reason and the test fails.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_hangup_that_the_parent_ignores_does_not_stop_a_live_run() {
@@ -1454,7 +1470,8 @@ fn a_live_run_whose_terminal_closes_closes_its_file() {
 /// A live run that ignores the hangup outlives its terminal, and it goes on to
 /// record rounds.
 ///
-/// The run has no round limit, so it cannot end before its terminal closes.
+/// The run has no round limit. If it reaches [`LIFE_OF_A_RUN`] before its
+/// terminal closes, its file closes with a different reason and the test fails.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_live_run_that_ignores_the_hangup_outlives_its_terminal() {
