@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reject a push that fails the full list of Rust checks.
+# Reject a push that fails the full list of Rust checks. A push that only deletes
+# refs runs no check.
 #
 # In a step of issue-fleet, which sets ISSUE_FLEET_RUN, the push runs only
 # cargo audit. CI runs the full list on the pull request that issue-fleet
@@ -9,12 +10,29 @@
 # new check there, not here. The script removes each GIT_ variable that git
 # exports into this hook before it starts a cargo command.
 #
-# Git writes the pushed refs to the standard input of this hook. The checks get
-# an empty standard input, as they do in the pre-commit hook.
+# Git writes the pushed refs to the standard input of this hook, one on each
+# line. The hook reads them, and the checks get an empty standard input, as they
+# do in the pre-commit hook.
 #
 # Husky starts this file with `sh -e` in the root of the working tree, and the
 # sh of Debian and Ubuntu is dash.
 set -eu
+
+# The local ref of a deletion is `(delete)`. A push that only deletes refs sends
+# no commit, thus it runs no check. A push that is up to date gives no line, and
+# it runs the checks.
+only_deletes=no
+while read -r local_ref _; do
+    if [ "$local_ref" != "(delete)" ]; then
+        only_deletes=no
+        break
+    fi
+    only_deletes=yes
+done
+if [ "$only_deletes" = yes ]; then
+    echo "pre-push: the push only deletes refs and sends no commit, thus no check runs"
+    exit 0
+fi
 
 if [ -n "${ISSUE_FLEET_RUN:-}" ]; then
     echo "pre-push: running scripts/rust-checks.sh --only-audit"

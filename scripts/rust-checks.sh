@@ -5,8 +5,8 @@
 #
 #   - .husky/pre-commit, when a staged change touches Rust. It gives
 #     --skip-audit.
-#   - .husky/pre-push, for each push. In a step of issue-fleet it gives
-#     --only-audit.
+#   - .husky/pre-push, for each push but one that only deletes refs. In a step
+#     of issue-fleet it gives --only-audit.
 #   - .github/workflows/ci.yml, for each pull request and each push to main.
 #
 # Add a new check to this script, not to a caller. Then the hook and CI cannot

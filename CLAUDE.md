@@ -1381,19 +1381,20 @@ Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
 
 ### Why
 
-The git hooks and CI must run the same checks. When each caller holds its own
-list, the lists drift apart, and a check that one list lost reports nothing.
-Thus one script holds each list. `scripts/rust-checks.sh` holds the checks of
-the Rust workspace, and `scripts/plugin-checks.sh` holds the checks of the
-Claude Code plugins under `plugins/`. `.husky/pre-commit` and
+The git hooks and CI must take their checks from the same lists. When each
+caller holds its own list, the lists drift apart, and a check that one list lost
+reports nothing. Thus one script holds each list. `scripts/rust-checks.sh` holds
+the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
+checks of the Claude Code plugins under `plugins/`. `.husky/pre-commit` and
 `.github/workflows/ci.yml` each start both scripts. The pre-commit hook starts a
 script only when a staged path is one that the script reads.
 
-`.husky/pre-push` runs `scripts/rust-checks.sh` for each push, thus the push
-ends a TDD run. It does not run `scripts/plugin-checks.sh`. If a commit with
-`--no-verify` changed a plugin, run that script by hand. To run the full list by
-hand, run `./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from
-the repository root. A `git commit --allow-empty` stages no file, thus the
+`.husky/pre-push` runs `scripts/rust-checks.sh` for each push but one that only
+deletes refs, thus the push ends a TDD run. It does not run
+`scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
+that script by hand. To run the full list by hand, run
+`./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from the
+repository root. A `git commit --allow-empty` stages no file, thus the
 pre-commit hook runs no check for it. A step of issue-fleet does not run the
 full list. It obeys
 [Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
