@@ -1,0 +1,9 @@
+[package]
+name = "stopsignals"
+version = "0.1.0"
+edition.workspace = true
+description = "The signals that stop a tool, read by one rule: a signal that the parent set to ignore stays ignored"
+license = "MIT"
+
+[lints]
+workspace = true
