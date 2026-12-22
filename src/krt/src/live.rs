@@ -3,7 +3,7 @@
 //! A live run holds the terminal in raw mode, so the terminal sends the bytes
 //! of every key straight to this process. Raw mode clears `ISIG`, which is the
 //! setting that turns Ctrl-C into a `SIGINT`. Ctrl-C therefore arrives here as
-//! a key press, and the signal handler of `main.rs` never sees it. That is the
+//! a key press, and the stop flag of `main.rs` never sees it. That is the
 //! reason this module classifies the keys itself: it is the one part of the
 //! live run that can stop a run that the user asked to stop.
 
@@ -1023,8 +1023,8 @@ impl<W: Write, C: Clock> Headless<W, C> {
 impl<W: Write, C: Clock> Screen for Headless<W, C> {
     fn poll(&mut self) -> bool {
         // A headless run holds no terminal, so no key of it reaches this
-        // process. The signal handler that `main.rs` registers stops such a
-        // run, and the limits of the command line stop it too.
+        // process. The stop flag that `main.rs` registers stops such a run, and
+        // the limits of the command line stop it too.
         false
     }
 

@@ -977,6 +977,13 @@ standard input each second, and it ends the view. A full-screen tool that moves
 to `stopsignals` needs a test that closes its terminal.
 `src/faulte/tests/tui-signals.rs` holds such tests.
 
+`krt` records, thus its run must outlive the terminal. Its keys arrive on a
+thread of their own (`src/krt/src/keyboard.rs`), and that thread asks `poll(2)`
+about the terminal before each read. `println!` is the second half of the trap:
+it panics on a terminal that is gone. `krt` denies `clippy::print_stdout` and
+`clippy::print_stderr`, and it prints through a function that drops the fault.
+`src/krt/src/signal_tests.rs` holds its tests.
+
 ### The Ban
 
 `clippy.toml` bans these functions in `disallowed-methods`, which is `deny` in
@@ -1023,6 +1030,7 @@ A site that registers a different signal states its exemption with
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
+- `krt` - the end of a trace and of a hunt, through `register_flag`
 
 ### Tools That Still Register Directly
 
@@ -1030,7 +1038,6 @@ Each of these sites carries an `#[expect]` that names its issue. Remove the line
 here when the tool moves.
 
 - `beta` - issue #659
-- `krt` - issue #660
 - `prgz` - issue #661
 - `prcp` - issue #662
 - `bibibi` - issue #663
