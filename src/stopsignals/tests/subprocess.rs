@@ -14,6 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use libc::{SIGHUP, SIGINT, SIGTERM};
 use stopsignals::testing::start_with_dispositions;
@@ -37,12 +38,26 @@ const FLAG: &str = "flag";
 /// flag after each signal of [`RAISE_VARIABLE`].
 const FLAG_THEN_EXIT: &str = "flag-then-exit";
 
+/// The mode that waits in `first_stop_signal()`, raises each signal of
+/// [`RAISE_VARIABLE`], and reports the signal that the wait gave.
+const FIRST: &str = "first";
+
+/// The mode that does the same as [`FIRST`], but stops the wait after
+/// [`QUIET`] and then reports [`NO_SIGNAL`].
+const FIRST_WITHIN_QUIET: &str = "first-within-quiet";
+
+/// The time that a child waits to see that nothing arrives.
+const QUIET: Duration = Duration::from_millis(300);
+
 /// The variable that holds the signals that [`child`] raises, as numbers with
 /// a space between them.
 const RAISE_VARIABLE: &str = "STOPSIGNALS_TEST_RAISE";
 
 /// The report of a child whose `iterator()` gave `None`.
 const NO_ITERATOR: &str = "no iterator";
+
+/// The report of a child whose `first_stop_signal()` gave nothing.
+const NO_SIGNAL: &str = "no signal";
 
 /// The text before each report of a child. The test harness writes lines of
 /// its own to the same stream.
@@ -134,6 +149,31 @@ fn raise_and_report(flag: &AtomicBool) {
     }
 }
 
+/// Waits in `first_stop_signal()` for one of the signals that this process
+/// raises, and gives its number. Gives `None` when `bound` ends first.
+fn wait_for_the_first_signal(bound: Option<Duration>) -> Option<c_int> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut first = std::pin::pin!(stopsignals::first_stop_signal());
+        // The first poll registers the signals. A raise before it ends the
+        // process.
+        tokio::select! {
+            biased;
+            early = &mut first => return Some(early.expect("register the signals")),
+            () = std::future::ready(()) => {}
+        }
+        signals_to_raise().into_iter().for_each(raise);
+        let arrived = match bound {
+            Some(bound) => tokio::time::timeout(bound, first).await.ok()?,
+            None => first.await,
+        };
+        Some(arrived.expect("wait for a signal"))
+    })
+}
+
 /// The child of each test here. A run with no mode does nothing.
 #[test]
 fn child() {
@@ -164,6 +204,13 @@ fn child() {
             let flag = Arc::new(AtomicBool::new(false));
             stopsignals::register_flag_then_exit(&flag).expect("register the flag");
             raise_and_report(&flag);
+        }
+        FIRST | FIRST_WITHIN_QUIET => {
+            let bound = (mode == FIRST_WITHIN_QUIET).then_some(QUIET);
+            match wait_for_the_first_signal(bound) {
+                Some(signal) => report(&signal.to_string()),
+                None => report(NO_SIGNAL),
+            }
         }
         other => panic!("unknown mode {other}"),
     }
@@ -295,4 +342,28 @@ fn a_hangup_that_the_parent_ignores_is_not_the_first_signal() {
         "{:?}",
         ended.status
     );
+}
+
+#[test]
+fn the_wait_gives_the_number_of_each_stop_signal() {
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        let ended = run(FIRST, &[], &[signal]);
+        assert_eq!(ended.reports, [signal.to_string()], "signal {signal}");
+        assert!(ended.status.success(), "{:?}", ended.status);
+    }
+}
+
+#[test]
+fn the_wait_does_not_end_at_a_hangup_that_the_parent_ignores() {
+    let ended = run(FIRST, &[SIGHUP], &[SIGHUP, SIGTERM]);
+    assert_eq!(ended.reports, [SIGTERM.to_string()]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+#[test]
+fn the_wait_never_ends_when_the_parent_ignores_each_stop_signal() {
+    let all = [SIGHUP, SIGINT, SIGTERM];
+    let ended = run(FIRST_WITHIN_QUIET, &all, &all);
+    assert_eq!(ended.reports, [NO_SIGNAL]);
+    assert!(ended.status.success(), "{:?}", ended.status);
 }

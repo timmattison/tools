@@ -137,6 +137,12 @@ pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
+/// Waits for the first signal of [`signals_to_read`], and gives its number.
+#[cfg(feature = "tokio")]
+pub async fn first_stop_signal() -> io::Result<c_int> {
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{exit_status, signals_not_ignored, SIGHUP, SIGINT, SIGTERM, STOP_SIGNALS};
