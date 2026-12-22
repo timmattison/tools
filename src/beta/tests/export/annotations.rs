@@ -773,6 +773,21 @@ fn a_box_that_is_larger_than_the_rest_of_the_frame_stops_at_its_edges() {
 }
 
 #[test]
+fn a_box_that_the_frame_cuts_keeps_the_corners_of_its_full_size() {
+    let last_cell = overlay(ROWS - 1, COLUMNS - 1);
+    let text = vec!["x"; 40].join("\n");
+    let note = with_style(note(1.0, 1.0, &text, &last_cell), "font_scale", 4.0);
+    let note = with_style(note, "corner_radius", 2.0);
+    let frame = &frames_of(&recording(&[note]))[1];
+
+    // The top-left corner is in the frame, thus it is round.
+    assert_eq!(pixel(frame, cell_corner(ROWS - 1, COLUMNS - 1)), BACKGROUND);
+    // The frame cuts the box here, thus this corner is not round.
+    let bottom_right = (frame.width() - 1, frame.height() - 1);
+    assert_eq!(pixel(frame, bottom_right), YELLOW);
+}
+
+#[test]
 fn the_text_of_an_annotation_scales_with_the_frame() {
     let recording = recording(&[note(1.0, 2.0, "Hello", &below())]);
     // The number of pixel rows of the box that hold a part of the text.

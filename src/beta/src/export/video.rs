@@ -39,7 +39,7 @@ pub(super) struct FontManager {
 impl FontManager {
     /// Loads the fonts for the frames. With `Some(path)`, it loads only that
     /// file and no system font. With `None`, it loads the system fonts.
-    fn new(font: Option<&Path>) -> Result<Self> {
+    pub(super) fn new(font: Option<&Path>) -> Result<Self> {
         let mut fonts = Vec::new();
 
         if let Some(path) = font {

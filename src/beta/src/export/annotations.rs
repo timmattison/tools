@@ -406,3 +406,56 @@ fn whole_columns(columns: f64) -> usize {
 fn to_channel(value: f64) -> u8 {
     value.round() as u8
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use image::{RgbImage, RgbaImage};
+
+    use super::AnnotationLayer;
+    use crate::export::layout::FrameLayout;
+    use crate::export::video::FontManager;
+    use crate::{Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition};
+
+    /// The size of the terminal of each test.
+    const COLUMNS: u16 = 20;
+    const ROWS: u16 = 6;
+
+    /// An annotation of `lines` lines of text that shows from 0 s to 1 s.
+    fn note(lines: usize, position: AnnotationPosition, font_scale: f64) -> Annotation {
+        Annotation {
+            start: 0.0,
+            duration: 1.0,
+            text: vec!["x"; lines].join("\n"),
+            position,
+            style: AnnotationStyle {
+                background: String::from("#ffd75f"),
+                foreground: String::from("#1e1e1e"),
+                font_scale,
+                corner_radius: 0.0,
+            },
+            transition: AnnotationTransition::Instant,
+        }
+    }
+
+    #[test]
+    fn the_image_of_a_box_has_only_the_size_of_its_part_in_the_frame() {
+        let last_cell = AnnotationPosition::Overlay {
+            row: ROWS - 1,
+            column: COLUMNS - 1,
+        };
+        let mut layer = AnnotationLayer::new(&[note(40, last_cell, 4.0)], COLUMNS, ROWS);
+        let layout = FrameLayout::new(COLUMNS, ROWS, layer.bands(), None);
+        let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fonts/SourceCodePro-Regular.ttf");
+        let mut fonts = FontManager::new(Some(&font)).expect("the fixture font loads");
+        let mut frame = RgbImage::new(780, 638);
+
+        layer.draw(&mut frame, 0.0, &layout, &mut fonts, (255, 255, 255));
+
+        // The corner of the last cell is at (517, 345).
+        let image = layer.items[0].image.as_ref().map(RgbaImage::dimensions);
+        assert_eq!(image, Some((263, 293)));
+    }
+}
