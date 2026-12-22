@@ -5,7 +5,7 @@ use std::ffi::c_int;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,6 +17,9 @@ const END_OF_INPUT: u8 = 0x04;
 
 /// The time between two looks at the recorded program.
 const GLANCE: Duration = Duration::from_millis(50);
+
+/// The pause before a read that must try again.
+const RETRY_PAUSE: Duration = Duration::from_millis(10);
 
 /// The time that the recorded program gets to end after a SIGHUP, for example to
 /// save its history. After this time, it gets a SIGKILL.
@@ -160,7 +163,7 @@ fn record_output(
                         .write_all(&buffer[..n])
                         .and_then(|()| terminal.flush());
                 }
-                Err(e) if is_temporary(&e) => thread::sleep(GLANCE),
+                Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
                     tell(&format!("Error reading from PTY: {e}"));
                     break;
@@ -202,7 +205,7 @@ fn record_input(
                         return;
                     }
                 }
-                Err(e) if is_temporary(&e) => thread::sleep(GLANCE),
+                Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
                     tell(&format!("Error reading from stdin: {e}"));
                     break;
@@ -273,9 +276,16 @@ fn wait_for_end(
     }
 }
 
-/// Waits one [`GLANCE`] for a signal in `stops`.
+/// Waits one [`GLANCE`] for a signal in `stops`, also when no sender stays.
 fn next_stop(stops: &Receiver<c_int>) -> Option<c_int> {
-    stops.recv_timeout(GLANCE).ok()
+    match stops.recv_timeout(GLANCE) {
+        Ok(signal) => Some(signal),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => {
+            thread::sleep(GLANCE);
+            None
+        }
+    }
 }
 
 /// Ends `program` as a terminal that closes does, and gives its exit status.
