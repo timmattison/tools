@@ -28,8 +28,15 @@ const FONT_SCALES: (f64, f64) = (0.25, 4.0);
 /// The limits of the corner radius, as in the web export.
 const CORNER_RADII: (f64, f64) = (0.0, 2.0);
 
-/// The largest frame height of an MP4 and of a GIF, in pixels.
+/// The largest frame height that an MP4 and a GIF can store, in pixels.
 const MAX_FRAME_HEIGHT: u32 = 65_535;
+
+/// The largest area of a picture that FFmpeg opens, in pixels. FFmpeg adds
+/// [`AREA_PADDING`] to the width and to the height before it multiplies them.
+const MAX_PADDED_AREA: u32 = i32::MAX.unsigned_abs() / 8;
+
+/// See [`MAX_PADDED_AREA`].
+const AREA_PADDING: u32 = 128;
 
 /// The annotations of one video.
 ///
@@ -82,8 +89,9 @@ impl AnnotationLayer {
     /// must be at the natural size. It accepts a frame whose terminal is too
     /// high without the bands, because an annotation is not the cause.
     pub fn check_frame_height(&self, layout: &FrameLayout) -> anyhow::Result<()> {
-        let (_, height) = layout.size();
-        if height <= MAX_FRAME_HEIGHT || layout.height_without_bands() > MAX_FRAME_HEIGHT {
+        let (width, height) = layout.size();
+        let max_height = max_frame_height(width);
+        if height <= max_height || layout.height_without_bands() > MAX_FRAME_HEIGHT {
             return Ok(());
         }
         let highest = self
@@ -103,9 +111,9 @@ impl AnnotationLayer {
             "below"
         };
         anyhow::bail!(
-            "The frame of the video is {height} px high, and an MP4 or a GIF can have at most \
-             {MAX_FRAME_HEIGHT} px. The annotation at {} s {side} the terminal has {} lines of \
-             text. Make its text shorter, or make its font_scale smaller.",
+            "The frame of the video is {height} px high, and an MP4 or a GIF that is {width} px \
+             wide can have at most {max_height} px. The annotation at {} s {side} the terminal \
+             has {} lines of text. Make its text shorter, or make its font_scale smaller.",
             annotation.start,
             text.lines.len()
         )
@@ -432,6 +440,12 @@ fn blend(frame: &mut RgbImage, image: &RgbaImage, (left, top): (u32, u32), opaci
             mix(blue, old_blue),
         ]);
     }
+}
+
+/// The largest height of a frame of `width` pixels in an MP4 and in a GIF.
+fn max_frame_height(width: u32) -> u32 {
+    let padded_height = MAX_PADDED_AREA / width.saturating_add(AREA_PADDING);
+    MAX_FRAME_HEIGHT.min(padded_height.saturating_sub(AREA_PADDING))
 }
 
 /// The number of whole columns in a width of `columns` columns.

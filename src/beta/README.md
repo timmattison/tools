@@ -134,8 +134,10 @@ makes the frame of a video higher. With `--resolution`, the video keeps the
 exact size, and the terminal and the bands scale down to fit into it. They
 never scale up. A recording with no band does not scale: `--resolution` cuts
 the frame, or adds empty space at the right and at the bottom. An MP4 and a GIF
-can be at most 65535 px high. Without `--resolution`, an export whose bands make
-the frame higher than that fails, and the error names the highest annotation.
+can be at most 65535 px high. From 159 columns, the limit is lower, because
+FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
+columns. Without `--resolution`, an export whose bands make the frame higher
+than its limit fails, and the error names the highest annotation and the limit.
 
 ### Playback Controls
 
