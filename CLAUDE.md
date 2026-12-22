@@ -949,9 +949,9 @@ while !stop.load(Ordering::SeqCst) {
 - `register_flag_then_exit_with_partial_file` does the same, but a second SIGHUP
   removes the partial file before it ends the process. A closed terminal can send
   SIGHUP two times, less than 2 ms apart, and no person sees the file that stays.
-  `PartialFile` holds the rule for the removal. Call `begin` before the call that
-  makes the file, and only when no file is at the path. Call `keep` when the file
-  is complete, and `remove` when the run fails.
+  `PartialFile` holds the rule for the removal. Make the file with `create`,
+  which refuses a path that already holds a file or a link. Call `keep` when the
+  file is complete, and `remove` when the run fails.
 - `exit_status(signal)` is 128 + the number of the signal. A tool that did not
   complete its work because of a signal exits with it, for example `swt`. A tool
   for which a stop is the normal end exits 0, for example `wb` and `faulte tui`.

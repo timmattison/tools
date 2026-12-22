@@ -40,8 +40,8 @@ const FLAG: &str = "flag";
 const FLAG_THEN_EXIT: &str = "flag-then-exit";
 
 /// The mode that does the same as [`FLAG_THEN_EXIT`], but registers with
-/// `register_flag_then_exit_with_partial_file()`. The file of
-/// [`FILE_VARIABLE`] is a partial file of the child.
+/// `register_flag_then_exit_with_partial_file()`. The child makes the file of
+/// [`FILE_VARIABLE`], thus it is a partial file of the child.
 const PARTIAL: &str = "partial";
 
 /// The mode that does the same as [`PARTIAL`], but the child did not make the
@@ -100,12 +100,16 @@ fn run(mode: &str, ignored: &[c_int], raised: &[c_int]) -> Ended {
     finish(command)
 }
 
-/// Runs a child in `mode`, as [`run`] does, over an output file that is there.
-/// Gives what the child did, and whether the file is still there.
+/// Runs a child in `mode`, as [`run`] does, with an output file. In
+/// [`PARTIAL_NOT_BEGUN`] the file is there before the child starts. In each
+/// other mode, the child makes it. Gives what the child did, and whether the
+/// file is still there.
 fn run_over_a_file(mode: &str, ignored: &[c_int], raised: &[c_int]) -> (Ended, bool) {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("output");
-    std::fs::write(&path, "content").expect("make the output file");
+    if mode == PARTIAL_NOT_BEGUN {
+        std::fs::write(&path, "content").expect("make the output file");
+    }
     let mut command = child_command(mode);
     command
         .env(RAISE_VARIABLE, numbers(raised))
@@ -241,7 +245,7 @@ fn child() {
             let path = std::env::var_os(FILE_VARIABLE).expect("the path of the output file");
             let partial = PartialFile::new(path.as_ref()).expect("a path with no NUL");
             if mode != PARTIAL_NOT_BEGUN {
-                partial.begin();
+                drop(partial.create().expect("make the output file"));
             }
             if mode == PARTIAL_KEPT {
                 partial.keep();

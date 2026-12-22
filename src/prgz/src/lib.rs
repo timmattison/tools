@@ -219,6 +219,11 @@ const BUFFER_SIZE: usize = 64 * 1024;
 /// [`Read::read`].
 const TOO_MANY_BYTES: &str = "the reader answered more bytes than the buffer holds";
 
+/// The cause that [`compress_file`] gives for an output path that is a link to
+/// a file that is not there. It tells the user what to do.
+const LINK_TO_NO_FILE: &str = "the path is a link to a file that is not there, \
+     thus remove the link or write to the path that it names";
+
 /// Compress the bytes of `reader` into `writer` as a gzip stream.
 ///
 /// The function answers the count of the uncompressed bytes that it read. It
@@ -359,6 +364,10 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// `output` that is not yet there needs no answer, thus the function calls
 /// `may_replace` only when `output` exists.
 ///
+/// The function refuses an `output` that is a link to a file that is not
+/// there. A run through that link would make the target, and a removal of the
+/// output file would then take the link and leave the target.
+///
 /// The function removes the output file when the run fails, and also when
 /// the user stops the run, but only when the run made that file itself. A
 /// part of a gzip stream looks like a complete one, thus a run that leaves
@@ -372,8 +381,8 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// follows it and the input file stays whole.
 ///
 /// `output` carries the rule of that removal to a signal handler as well. The
-/// function tells it when the part file starts and when the file is whole, thus
-/// a signal that ends the process inside this function can remove the same
+/// function makes a new file through it and tells it when the file is whole,
+/// thus a signal that ends the process inside this function can remove the same
 /// file, and no other one.
 ///
 /// # Errors
@@ -382,7 +391,8 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// Answers [`CompressError::SameFile`] when the output path names the input
 /// file. Answers [`CompressError::OutputExists`] when the output file is
 /// already there and `may_replace` answers no. Answers
-/// [`CompressError::CreateOutput`] when the output file does not open.
+/// [`CompressError::CreateOutput`] when the output file does not open, and
+/// when the output path is a link to a file that is not there.
 /// Answers [`CompressError::ReadInput`], [`CompressError::WriteOutput`], or
 /// [`CompressError::Cancelled`] when the stream stops short.
 pub fn compress_file(
@@ -402,19 +412,24 @@ pub fn compress_file(
             path: path.to_path_buf(),
         });
     }
-    if !path.exists() {
-        output.begin();
-    } else if !may_replace(path) {
-        return Err(CompressError::OutputExists {
-            path: path.to_path_buf(),
-        });
-    }
-    let target = File::create(path).map_err(|source| {
-        output.keep();
-        CompressError::CreateOutput {
-            path: path.to_path_buf(),
-            source,
+    let opened = if path.exists() {
+        if !may_replace(path) {
+            return Err(CompressError::OutputExists {
+                path: path.to_path_buf(),
+            });
         }
+        File::create(path)
+    } else if path.is_symlink() {
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            LINK_TO_NO_FILE,
+        ))
+    } else {
+        output.create()
+    };
+    let target = opened.map_err(|source| CompressError::CreateOutput {
+        path: path.to_path_buf(),
+        source,
     })?;
     let start = Instant::now();
     let mut new_size = 0_u64;
@@ -437,7 +452,7 @@ pub fn compress_file(
             // A failure to remove the file does not change the error that the
             // caller gets. The caller must know why the run stopped. An output
             // file that was already there, and that the run replaced, keeps
-            // its place on the disk, because no `begin` came before it.
+            // its place on the disk, because no `create` made it.
             output.remove();
             Err(error)
         }

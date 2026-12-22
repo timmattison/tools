@@ -20,7 +20,7 @@ use std::sync::Arc;
 /// and the second hangup of
 /// [`register_flag_then_exit_with_partial_file`](crate::register_flag_then_exit_with_partial_file).
 ///
-/// The tool calls [`begin`](Self::begin) before it makes the file, and
+/// The tool makes the file with [`create`](Self::create), and calls
 /// [`keep`](Self::keep) when the file is complete. A clone names the same file
 /// and has the same state.
 #[derive(Debug, Clone)]
@@ -41,7 +41,7 @@ struct Inner {
 
 impl PartialFile {
     /// Names the output file at `path`. The file is not a partial file until
-    /// [`begin`](Self::begin).
+    /// [`create`](Self::create).
     ///
     /// A relative `path` starts at the current directory at the time of the
     /// removal, thus a tool that changes its directory gives an absolute path.
@@ -65,24 +65,25 @@ impl PartialFile {
         &self.0.path
     }
 
-    /// Says that the run makes the file now, and that the file is a partial
-    /// file from now on.
-    ///
-    /// Call this before the call that makes the file, and only when no file is
-    /// at the path. In the opposite order, a signal between the two calls
-    /// leaves the file.
-    pub fn begin(&self) {
-        self.0.is_partial.store(true, Ordering::SeqCst);
-    }
-
     /// Makes the file, and says that it is a partial file from now on.
+    ///
+    /// The path must hold nothing. Thus the run never takes a file or a link
+    /// that it did not make, also not one that a different process made a
+    /// moment before.
+    ///
+    /// The state changes before the call that makes the file. In the opposite
+    /// order, a signal between the two leaves the file. As a result, a signal
+    /// during a call that fails can still remove what is at the path.
     ///
     /// # Errors
     ///
-    /// Returns an error when the system cannot make the file.
+    /// Returns an error of kind [`io::ErrorKind::AlreadyExists`] when the path
+    /// holds a file or a link, also a link to a file that is not there. Returns
+    /// a different error when the system cannot make the file. After an error,
+    /// the file is not a partial file.
     pub fn create(&self) -> io::Result<File> {
-        self.begin();
-        File::create(&self.0.path)
+        self.0.is_partial.store(true, Ordering::SeqCst);
+        File::create_new(&self.0.path).inspect_err(|_| self.keep())
     }
 
     /// Says that the file is not a partial file of the run: it is complete, or
@@ -145,8 +146,7 @@ mod tests {
             let directory = tempfile::tempdir().expect("a temporary directory");
             let path = directory.path().join(name);
             let partial = PartialFile::new(&path).expect("a path with no NUL");
-            partial.begin();
-            fs::write(&path, "a part").expect("make the file");
+            drop(partial.create().expect("make the file"));
 
             partial.remove();
 
@@ -172,8 +172,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("data.gz");
         let partial = PartialFile::new(&path).expect("a path with no NUL");
-        partial.begin();
-        fs::write(&path, "the whole").expect("make the file");
+        drop(partial.create().expect("make the file"));
         partial.keep();
 
         partial.remove();
@@ -187,8 +186,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("data.gz");
         let partial = PartialFile::new(&path).expect("a path with no NUL");
-        partial.begin();
-        fs::write(&path, "a part").expect("make the file");
+        drop(partial.create().expect("make the file"));
         partial.remove();
         assert!(!path.exists(), "the partial file stays on the disk");
         fs::write(&path, "a later file").expect("make the later file");
