@@ -569,6 +569,15 @@ impl LateCopy {
     }
 }
 
+/// Gives the line that names the command that stops the copy in the state
+/// directory `dir`.
+fn stop_hint_line(dir: &Path) -> String {
+    format!(
+        "popstop: to stop the copy that runs, use this command: popstop --stop --state-dir '{}'",
+        dir.display()
+    )
+}
+
 /// Reads the three lines of a background start, and gives the name of the
 /// device that the first line names.
 ///
@@ -590,13 +599,9 @@ fn device_of_the_background_lines(report: &str, pid: u32, dir: &Path) -> String 
         .to_owned();
     assert!(!device.trim().is_empty(), "the first line names no device");
     assert_eq!(lines.next(), Some(NO_IDLE_SLEEP_LINE));
-    let hint = format!(
-        "popstop: to stop the copy that runs, use this command: popstop --stop --state-dir '{}'",
-        dir.display()
-    );
     assert_eq!(
         lines.next(),
-        Some(hint.as_str()),
+        Some(stop_hint_line(dir).as_str()),
         "story 16: the start says how to stop the copy that it made"
     );
     assert_eq!(
@@ -848,9 +853,15 @@ fn write_the_record(dir: &Path, record: &HolderRecord) {
     fs::write(StateDir::new(dir.to_path_buf()).lock_path(), line).expect("write the lock file");
 }
 
-/// Reads the three lines of a foreground start, and gives the name of the
-/// device that the first line names.
+/// Reads the three lines of a foreground start that Ctrl-C stops, and gives the
+/// name of the device that the first line names.
 fn device_of_the_ready_lines(copy: &mut Copy<'_>) -> String {
+    device_of_the_ready_lines_with(copy, PRESS_CTRL_C_LINE)
+}
+
+/// Reads the three lines of a foreground start, and gives the name of the
+/// device that the first line names. The third line must be `way_to_stop`.
+fn device_of_the_ready_lines_with(copy: &mut Copy<'_>, way_to_stop: &str) -> String {
     let first = copy.next_line();
     let opening = "popstop: \"";
     let pid = copy.pid();
@@ -864,7 +875,7 @@ fn device_of_the_ready_lines(copy: &mut Copy<'_>) -> String {
         .to_owned();
     assert!(!device.trim().is_empty(), "the first line names no device");
     assert_eq!(copy.next_line(), NO_IDLE_SLEEP_LINE);
-    assert_eq!(copy.next_line(), PRESS_CTRL_C_LINE);
+    assert_eq!(copy.next_line(), way_to_stop);
     device
 }
 
@@ -1487,18 +1498,24 @@ fn a_termination_signal_stops_a_foreground_copy() {
 /// until the copy plays, and sends `signal` to it. The copy must play on until
 /// its time limit.
 ///
+/// `way_to_stop` gets the state directory of the copy, and gives the third line
+/// that the copy must write.
+///
 /// Both ends of a copy give the same status, thus the time tells them apart.
 /// The clock starts before the copy does, so a copy that its time limit stopped
 /// always ran for that limit, on a machine of any speed. A machine that needs
 /// the whole limit for the start alone gives no proof, but no failure either.
-fn a_signal_that_the_parent_ignores_stops_no_copy(signal: libc::c_int) {
+fn a_signal_that_the_parent_ignores_stops_no_copy(
+    signal: libc::c_int,
+    way_to_stop: impl FnOnce(&Path) -> String,
+) {
     let turn = DeviceTurn::take();
     let temp = tempfile::tempdir().expect("a temporary directory");
     let dir = temp.path().join("state");
     let limit = SHORT_TIME_LIMIT.as_secs().to_string();
     let start = Instant::now();
     let mut copy = Copy::start_that_ignores(&turn, &[signal], &dir, &["--exit-after", &limit]);
-    device_of_the_ready_lines(&mut copy);
+    device_of_the_ready_lines_with(&mut copy, &way_to_stop(&dir));
 
     copy.send(signal);
     let (status, stderr) = copy.finish();
@@ -1520,13 +1537,13 @@ fn a_signal_that_the_parent_ignores_stops_no_copy(signal: libc::c_int) {
 
 #[test]
 fn a_hangup_does_not_stop_a_foreground_copy_that_nohup_protects() {
-    a_signal_that_the_parent_ignores_stops_no_copy(SIGHUP);
+    a_signal_that_the_parent_ignores_stops_no_copy(SIGHUP, |_| PRESS_CTRL_C_LINE.to_owned());
 }
 
 #[test]
 fn a_ctrl_c_does_not_stop_a_foreground_copy_whose_parent_ignores_sigint() {
     // A shell with no job control sets SIGINT to ignore for `popstop &`.
-    a_signal_that_the_parent_ignores_stops_no_copy(SIGINT);
+    a_signal_that_the_parent_ignores_stops_no_copy(SIGINT, stop_hint_line);
 }
 
 /// Starts popstop with `arguments` from a parent that set `SIGTERM` to ignore.
