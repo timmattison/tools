@@ -29,12 +29,13 @@ const AUTOWRAP_OFF: &str = "\x1b[?7l";
 /// position (a CUP, then `ESC 7`), the pending wrap (the cell at the cursor
 /// again, when the emulator has a wrap pending), the character sets of G0 and
 /// G1 and the selected one (each part that is not the default), the cursor (a
-/// CUP, then mode 25),
-/// and last the unfinished sequence of `terminal`. The cursor gets a CUP only when no wrap is pending, because
-/// a CUP ends a pending wrap.
+/// CUP, then mode 25), and last the unfinished sequence of `terminal`. The
+/// cursor gets a CUP only when no wrap is pending, because a CUP ends a pending
+/// wrap.
 ///
-/// The output terminal reads the unfinished sequence of `terminal` last, so
-/// that the events after it finish the sequence. The output terminal must have the default character sets before these bytes.
+/// The output terminal reads the unfinished sequence last, so the events after
+/// it finish the sequence. The output terminal must have the default character
+/// sets before these bytes.
 pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer) -> String {
     let mut data = String::new();
     writer.paint_cells(&full_target(terminal), &mut data);
