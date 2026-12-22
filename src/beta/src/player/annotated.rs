@@ -40,9 +40,9 @@ pub struct AnnotatedScreen {
     emulator: TerminalState,
     recording: Size,
     viewer: Size,
-    /// The annotations that show, in the order of their draw, each with its
-    /// box.
-    notes: Vec<(Annotation, NoteBox)>,
+    /// The annotations that show, in the order of their draw.
+    notes: Vec<Annotation>,
+    layout: Layout,
     /// The model of the terminal of the viewer, or `None` before the first
     /// paint.
     writer: Option<Writer>,
@@ -70,13 +70,8 @@ impl AnnotatedScreen {
             emulator: emulator(size),
             recording: size,
             viewer,
-            notes: notes
-                .into_iter()
-                .map(|note| {
-                    let place = NoteBox::new(&note, size, viewer);
-                    (note, place)
-                })
-                .collect(),
+            layout: Layout::new(&notes, size, viewer),
+            notes,
             writer: None,
             painted: None,
         })
@@ -117,20 +112,19 @@ impl AnnotatedScreen {
     fn target(&self, time: f64) -> (Vec<Glyph>, Option<(usize, usize)>) {
         let Size { columns, rows } = self.viewer;
         let mut target = vec![Glyph::BLANK; columns * rows];
-        for (line, cells) in target
-            .chunks_mut(columns.max(1))
-            .zip(self.emulator.get_grid())
-        {
+        let lines = target.chunks_mut(columns.max(1)).skip(self.layout.top);
+        for (line, cells) in lines.zip(self.emulator.get_grid()) {
             for (glyph, cell) in line.iter_mut().zip(cells) {
                 *glyph = glyph_of(cell);
             }
         }
 
         let (column, row) = self.emulator.get_cursor_position();
+        let row = row + self.layout.top;
         let mut cursor = (self.emulator.is_cursor_visible() && column < columns && row < rows)
             .then_some((column, row));
         let screen_color = self.emulator.background_override().unwrap_or(BLACK);
-        for (note, place) in &self.notes {
+        for (note, place) in self.notes.iter().zip(&self.layout.boxes) {
             let opacity = opacity(note, time);
             if opacity <= 0.0 {
                 continue;
@@ -204,6 +198,53 @@ impl NoteLook {
     }
 }
 
+/// Where the recording and its annotations go on the terminal of the viewer.
+///
+/// The recording starts at the left edge. It has blank rows above it only when
+/// an annotation above it fits there. The layout counts each annotation at each
+/// time, thus the recording never moves during a playback.
+struct Layout {
+    /// The row of the top edge of the recording.
+    top: usize,
+    /// The box of each annotation, in the order of the annotations.
+    boxes: Vec<NoteBox>,
+}
+
+impl Layout {
+    /// The layout of `notes` for a `recording` on the terminal of the `viewer`.
+    ///
+    /// An annotation above or below goes outside the recording when the viewer
+    /// has rows for all of its lines there. The annotations above get their
+    /// rows first. Each other annotation goes over the top rows or over the
+    /// bottom rows of the recording.
+    fn new(notes: &[Annotation], recording: Size, viewer: Size) -> Self {
+        let mut boxes: Vec<NoteBox> = notes
+            .iter()
+            .map(|note| NoteBox::new(note, recording, viewer))
+            .collect();
+        let room = viewer.rows.saturating_sub(recording.rows);
+        let top = notes
+            .iter()
+            .zip(&boxes)
+            .filter(|(note, _)| matches!(note.position, AnnotationPosition::Above))
+            .map(|(_, place)| place.lines.len())
+            .filter(|lines| *lines <= room)
+            .max()
+            .unwrap_or(0);
+        let bottom = (top + recording.rows).min(viewer.rows);
+        for (note, place) in notes.iter().zip(&mut boxes) {
+            let lines = place.lines.len();
+            place.top = match note.position {
+                AnnotationPosition::Above => top.checked_sub(lines).unwrap_or(top),
+                AnnotationPosition::Below if lines <= viewer.rows - bottom => bottom,
+                AnnotationPosition::Below => bottom.saturating_sub(lines).max(top),
+                AnnotationPosition::Overlay { .. } => top + place.top,
+            };
+        }
+        Self { top, boxes }
+    }
+}
+
 /// The box of an annotation on the terminal of the viewer.
 struct NoteBox {
     /// The column of the left edge.
@@ -217,26 +258,36 @@ struct NoteBox {
 impl NoteBox {
     /// The box of `note` for a `recording` on the terminal of the `viewer`.
     ///
-    /// A cell outside the recording gives its last column or its last row.
+    /// The row of an overlay counts from the top edge of the recording, and the
+    /// row of each other annotation is 0. [`Layout::new`] sets the row on the
+    /// terminal of the viewer.
+    ///
+    /// An overlay at a cell outside the recording goes to the last column or to
+    /// the last row. Each other annotation goes to the middle of the recording.
     fn new(note: &Annotation, recording: Size, viewer: Size) -> Self {
         let visible_columns = recording.columns.min(viewer.columns);
-        let AnnotationPosition::Overlay { row, column } = note.position else {
-            return Self {
-                left: 0,
-                top: 0,
-                lines: Vec::new(),
-            };
-        };
-        let left = usize::from(column).min(recording.columns.saturating_sub(1));
-        let top = usize::from(row).min(recording.rows.saturating_sub(1));
-        Self {
-            left,
-            top,
-            lines: lines_of(
+        let lines_from = |left: usize| {
+            lines_of(
                 &note.text,
                 visible_columns.saturating_sub(left),
                 viewer.columns.saturating_sub(left),
-            ),
+            )
+        };
+        if let AnnotationPosition::Overlay { row, column } = note.position {
+            let left = usize::from(column).min(recording.columns.saturating_sub(1));
+            Self {
+                left,
+                top: usize::from(row).min(recording.rows.saturating_sub(1)),
+                lines: lines_from(left),
+            }
+        } else {
+            let lines = lines_from(0);
+            let width = lines.first().map_or(0, Vec::len);
+            Self {
+                left: visible_columns.saturating_sub(width) / 2,
+                top: 0,
+                lines,
+            }
         }
     }
 
