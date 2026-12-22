@@ -1769,6 +1769,44 @@ fn push(dir: &Path, configure: impl FnOnce(&mut Command)) -> PushRun {
     PushRun { accepted, output }
 }
 
+/// The file name of the tool that cargo starts for `cargo audit`.
+const AUDIT_BINARY_NAME: &str = "cargo-audit";
+
+/// The one cargo call of the audit. It has no option. An `--ignore` there hides
+/// an advisory that `.cargo/audit.toml` does not name. With `--deny warnings`,
+/// a push fails when a crate becomes unmaintained and no file changed.
+const AUDIT_CARGO_CALL: &str = "audit";
+
+/// Make a fake `cargo` that exits 1 when its arguments start with `fails_on`,
+/// and a fake `cargo-audit` next to it. The check script looks for the tool on
+/// `PATH`, and the machine that runs this test can lack it.
+fn install_fake_cargo_and_audit(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
+    install_fake_program(dir, AUDIT_BINARY_NAME, None);
+    install_fake_program(dir, "cargo", fails_on)
+}
+
+/// A push must fail when `cargo audit` exits 1, which it does when a crate of
+/// `Cargo.lock` has a known vulnerability. Each other cargo command passes, so
+/// only the audit can refuse the push.
+#[test]
+fn failed_audit_refuses_the_push() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(!accepted, "a failed audit must refuse the push: {output}");
+    assert_eq!(
+        calls.arguments.last().map(String::as_str),
+        Some(AUDIT_CARGO_CALL),
+        "the audit must be the call that refuses the push: {output}"
+    );
+}
+
 /// `git push` must run each check of `scripts/rust-checks.sh`, and each cargo
 /// command must run with no `GIT_` variable, also a name that git has never
 /// invented. Git itself exports `GIT_` variables into the hook here, because
@@ -1776,7 +1814,7 @@ fn push(dir: &Path, configure: impl FnOnce(&mut Command)) -> PushRun {
 #[test]
 fn push_runs_the_full_list_without_git_variables() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo(&dir);
+    let cargo = install_fake_cargo_and_audit(&dir, None);
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
@@ -1786,7 +1824,7 @@ fn push_runs_the_full_list_without_git_variables() {
 
     assert_clean_recording(
         &calls,
-        &["fmt", "machete", "clippy", "test"],
+        &["fmt", "machete", "audit", "clippy", "test"],
         "pre-push hook",
     );
     assert!(accepted, "the push must pass with a fake cargo: {output}");
@@ -1799,7 +1837,7 @@ fn push_runs_the_full_list_without_git_variables() {
 #[test]
 fn push_gives_the_checks_an_empty_standard_input() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo(&dir);
+    let cargo = install_fake_cargo_and_audit(&dir, None);
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
