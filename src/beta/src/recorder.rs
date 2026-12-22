@@ -18,17 +18,22 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use crate::screen::Screen;
 use crate::{get_timestamp, Event, EventType, Recording};
 
-/// The byte of Ctrl-E, which moves a shell to the end of its line.
-const END_OF_LINE: u8 = 0x05;
+/// The byte of Ctrl-C, which makes a line editor drop its line, in each of its
+/// modes.
+const DROP_LINE: u8 = 0x03;
 
-/// The byte of Ctrl-U, which removes the line that a person did not submit.
+/// The byte of Ctrl-U, which removes the line that a terminal collects.
 const KILL_LINE: u8 = 0x15;
 
 /// The byte of Ctrl-D, which ends the input of a program on a terminal.
 const END_OF_INPUT: u8 = 0x04;
 
-/// The pause before the next send of the end of the input.
+/// The pause before each look that can send the end of the input.
 const END_OF_INPUT_PAUSE: Duration = Duration::from_secs(1);
+
+/// The time that a line editor gets to drop its line. A Ctrl-C also discards
+/// the input that the editor did not read, thus the next key waits.
+const DROP_LINE_PAUSE: Duration = Duration::from_millis(200);
 
 /// The time between two looks at the recorded program.
 const GLANCE: Duration = Duration::from_millis(50);
@@ -234,8 +239,41 @@ fn record_output(
     })
 }
 
-/// What the end of the input of `beta` means.
+/// The terminal of the recorded program, which two threads look at. Each lock
+/// is for one call only.
+type Master = Arc<Mutex<Box<dyn MasterPty + Send>>>;
+
+/// How the recorded program reads its terminal now.
 #[derive(Clone, Copy)]
+enum Reading {
+    /// The terminal collects lines.
+    Lines,
+    /// The program reads single keys, and it is in the foreground, for example a
+    /// shell at its prompt.
+    Prompt,
+    /// A different process group is in the foreground and reads single keys,
+    /// for example an editor or a second shell.
+    ForegroundKeys,
+}
+
+/// Gives how the program `program` reads `master`, its terminal. Gives `None`
+/// when the terminal is gone.
+fn reading(master: &Master, program: Option<u32>) -> Option<Reading> {
+    let lock = || master.lock().unwrap_or_else(|e| e.into_inner());
+    let termios = lock().get_termios()?;
+    if termios.local_flags.bits() & libc::ICANON != 0 {
+        return Some(Reading::Lines);
+    }
+    let foreground = lock().process_group_leader();
+    // The program leads a session, so the ID of its group is its process ID.
+    if foreground.and_then(|group| u32::try_from(group).ok()) == program {
+        Some(Reading::Prompt)
+    } else {
+        Some(Reading::ForegroundKeys)
+    }
+}
+
+/// What the end of the input of `beta` means.
 enum InputEnd {
     /// The input is a pipe. The program gets a newline and the end of its
     /// input, from the drop of its writer.
@@ -244,18 +282,26 @@ enum InputEnd {
     Hangup,
     /// The terminal closed, and the parent of `beta` set SIGHUP to ignore. The
     /// program gets the end of its input again and again, until `beta` exits.
-    IgnoredHangup,
+    /// The values find how the program reads its terminal.
+    IgnoredHangup {
+        master: Master,
+        program: Option<u32>,
+    },
 }
 
 impl InputEnd {
-    /// Finds the meaning of the end of standard input.
-    fn of_stdin() -> Self {
+    /// Finds the meaning of the end of standard input. `master` is the terminal
+    /// of the recorded program, and `program` is its process ID.
+    fn of_stdin(master: &Master, program: Option<u32>) -> Self {
         if !io::stdin().is_tty() {
             Self::Pipe
         } else if stopsignals::signals_to_read().contains(&libc::SIGHUP) {
             Self::Hangup
         } else {
-            Self::IgnoredHangup
+            Self::IgnoredHangup {
+                master: Arc::clone(master),
+                program,
+            }
         }
     }
 }
@@ -276,7 +322,9 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
                 // The drop of the writer types a newline and the end of the input.
                 InputEnd::Pipe => return,
                 InputEnd::Hangup => {}
-                InputEnd::IgnoredHangup => type_end_of_input(&mut writer),
+                InputEnd::IgnoredHangup { master, program } => {
+                    type_end_of_input(&mut writer, || reading(&master, program));
+                }
             }
         }
         // The newline of the drop runs a half-typed line. The terminal of a
@@ -285,17 +333,30 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
     });
 }
 
-/// Types the end of the input into `writer` until a write fails. The half-typed
-/// line goes away first, so it does not run.
+/// Types the end of the input into `writer` until a write fails, or until
+/// `look` finds no terminal. A half-typed line goes away first, so it does not
+/// run. A command in the foreground that reads single keys gets no key.
 ///
 /// A closed terminal gives the end of the input to each read. Thus one send is
 /// not sufficient, because a command in the foreground can take it.
-fn type_end_of_input(writer: &mut impl Write) {
-    let mut keys: &[u8] = &[END_OF_LINE, KILL_LINE, END_OF_INPUT];
-    while writer.write_all(keys).and_then(|()| writer.flush()).is_ok() {
+fn type_end_of_input(writer: &mut impl Write, look: impl Fn() -> Option<Reading>) {
+    let mut send = |keys: &[u8]| writer.write_all(keys).and_then(|()| writer.flush());
+    loop {
+        // The program first uses the keys that the user typed.
         thread::sleep(END_OF_INPUT_PAUSE);
-        // No Ctrl-E here, because the terminal shows its echo.
-        keys = &[KILL_LINE, END_OF_INPUT];
+        let sent = match look() {
+            None => break,
+            // No Ctrl-C here, because it ends the command in the foreground.
+            Some(Reading::Lines) => send(&[KILL_LINE, END_OF_INPUT]),
+            Some(Reading::Prompt) => send(&[DROP_LINE]).and_then(|()| {
+                thread::sleep(DROP_LINE_PAUSE);
+                send(&[END_OF_INPUT])
+            }),
+            Some(Reading::ForegroundKeys) => Ok(()),
+        };
+        if sent.is_err() {
+            break;
+        }
     }
 }
 
@@ -313,7 +374,8 @@ fn type_end_of_input(writer: &mut impl Write) {
 /// Ctrl-D as a byte. With [`InputEnd::Hangup`], `stop` then gets a SIGHUP, also
 /// when the system sends no signal to `beta`. With the other values of `end`,
 /// the recording continues, and the program gets the end of its input. With
-/// [`InputEnd::IgnoredHangup`], it gets that end until `beta` exits.
+/// [`InputEnd::IgnoredHangup`], it gets that end until `beta` exits, but not
+/// while a command in its foreground reads single keys.
 fn record_input(
     session: Arc<RecordingSession>,
     mut input: impl Read + Send + 'static,
@@ -323,6 +385,7 @@ fn record_input(
 ) {
     // No bound, so the read never waits. The recording keeps each byte already.
     let (typed, keys) = mpsc::channel();
+    let hangup_stops = matches!(end, InputEnd::Hangup);
     forward_input(writer, keys, end);
     thread::spawn(move || {
         let mut buffer = vec![0; 4096];
@@ -345,7 +408,7 @@ fn record_input(
         }
         session.add_event(EventType::Input, decoder.finish());
 
-        if matches!(end, InputEnd::Hangup) {
+        if hangup_stops {
             let _ = stop.send(libc::SIGHUP);
         }
     });
@@ -392,7 +455,7 @@ fn is_temporary(error: &io::Error) -> bool {
 /// Returns the error of a look at the program.
 fn wait_for_end(
     program: &mut dyn Child,
-    master: &dyn MasterPty,
+    master: &Master,
     stops: &Receiver<c_int>,
     screen: &Screen,
 ) -> io::Result<Ending> {
@@ -437,7 +500,7 @@ fn next_stop(stops: &Receiver<c_int>) -> Option<c_int> {
 /// # Errors
 ///
 /// Returns the error of a look at the program.
-fn end_program(program: &mut dyn Child, master: &dyn MasterPty) -> io::Result<Option<ExitStatus>> {
+fn end_program(program: &mut dyn Child, master: &Master) -> io::Result<Option<ExitStatus>> {
     let own = program
         .process_id()
         .and_then(|pid| libc::pid_t::try_from(pid).ok());
@@ -445,6 +508,8 @@ fn end_program(program: &mut dyn Child, master: &dyn MasterPty) -> io::Result<Op
     // runs a command.
     let foreground = || {
         master
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .process_group_leader()
             .filter(|&group| Some(group) != own)
     };
@@ -690,17 +755,18 @@ pub async fn record(
         .take_writer()
         .context("Failed to take PTY writer")?;
 
+    let master: Master = Arc::new(Mutex::new(pair.master));
     let (screen, screen_thread) = Screen::start(io::stdout());
     let output_thread = record_output(session.clone(), reader, screen.clone());
     record_input(
         session.clone(),
         io::stdin(),
         writer,
-        InputEnd::of_stdin(),
+        InputEnd::of_stdin(&master, child.process_id()),
         stop,
     );
 
-    let ending = wait_for_end(&mut *child, &*pair.master, &stops, &screen);
+    let ending = wait_for_end(&mut *child, &master, &stops, &screen);
     screen.stop_waiting();
     wait_for_thread(&output_thread, OUTPUT_GRACE);
 

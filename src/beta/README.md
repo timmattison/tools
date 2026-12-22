@@ -89,9 +89,16 @@ that output.
 
 If the parent of `beta` set one of these signals to ignore, that signal has no
 effect. When such a run ignores SIGHUP and its terminal closes, the recording
-continues until the recorded program ends. The recorded program then gets the
-end of its input, again each second. Thus a shell ends after its command. A line
-that you typed but did not submit does not run.
+continues until the recorded program ends.
+
+A program at its prompt or a program that reads lines then gets the end of its
+input, again each second. Thus a shell ends after its command. A line that you
+typed but did not submit does not run.
+
+A command in the foreground that reads single keys, for example an editor or a
+second shell, gets no key, because a key can change or interrupt its work. The
+recording then continues until that command ends, or until a signal stops
+`beta`.
 
 ### Playing Back a Recording
 

@@ -438,6 +438,28 @@ echo LAST-LINE
     run.assert_no_program_stays();
 }
 
+/// Ctrl-A moves the cursor in the emacs mode of a line editor.
+#[test]
+fn a_bash_in_the_emacs_mode_with_the_cursor_in_the_line_does_not_run_it() {
+    let mut run = start_with_a_half_typed_line("bash --norc --noprofile -o emacs -i");
+    run.press_and_wait(b"\x01", CURSOR_RIGHT);
+    assert_the_line_does_not_run(run);
+}
+
+/// A shell refuses the first end of its input when it has a suspended job.
+#[test]
+fn a_shell_with_a_suspended_job_ends_when_the_ignored_terminal_closes() {
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", "bash --norc --noprofile -i");
+    let mut run = Run::start(&program, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    // The echo of the command does not contain `JOB-2`.
+    run.press(b"sh -c 'echo JOB-$((1+1)); exec sleep 5'\n");
+    run.wait_for("JOB-2");
+    run.press_and_wait(b"\x1a", "Stopped");
+    run.close_terminal();
+    run.assert_exit_code(0);
+}
+
 /// The end of the keys of a terminal is a hangup, also when no signal comes.
 /// The program ignores the SIGHUP, so it has the time to run a half-typed line,
 /// but no newline must come.
