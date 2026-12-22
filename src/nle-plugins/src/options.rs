@@ -377,7 +377,18 @@ pub(crate) fn parse_options(manifest: &Fields<'_>) -> Result<Vec<DeclaredOption>
 
 /// Reads one option.
 fn parse_option(key: OptionKey, fields: &Fields<'_>) -> Result<DeclaredOption, ManifestError> {
-    // The type is first, because it gives the permitted fields.
+    // With no type, each field of each type is permitted. This check is first,
+    // thus a typo is not reported as an absent type.
+    if fields.raw("type").is_none() {
+        let mut permitted = COMMON_FIELDS.to_vec();
+        for name in TypeName::ALL.into_iter().flat_map(TypeName::limit_fields) {
+            if !permitted.contains(name) {
+                permitted.push(name);
+            }
+        }
+        fields.refuse_unknown(&permitted)?;
+    }
+    // The type is before the other fields, because it gives the permitted fields.
     let type_name = TypeName::parse(fields)?;
     fields.refuse_unknown(&[&COMMON_FIELDS, type_name.limit_fields()].concat())?;
     let label = fields.string("label", "the text beside the widget")?;
