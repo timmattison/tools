@@ -888,6 +888,152 @@ that finds no owner proves nothing.
 - `wn` - the read of the chain, and the write of the plan. `WN_NO_CLIPBOARD`
   stays
 
+## Stop Signals
+
+Every tool in this repository that does work after a signal stops it **must**
+register its signals through the `stopsignals` library crate at
+`src/stopsignals/`. A direct registration fails the build.
+
+### Why
+
+SIGHUP, SIGINT and SIGTERM stop a tool. The tools that clean up before they end
+held their own lists of these signals, their own arithmetic for the exit status,
+and their own answers to one question: what does the tool do with a signal that
+its parent set to ignore?
+
+The lists did not agree. `krt` and `prgz` read SIGINT and SIGTERM, but not
+SIGHUP. A closed terminal window, a dropped SSH session, and a killed tmux pane
+send SIGHUP, and its default action ends the process at once. Thus no cleanup
+runs.
+
+The answers did not agree either. `nohup` starts its child with SIGHUP set to
+ignore, and a shell with no job control does the same with SIGINT for a job in
+the background. The person asked for that signal to have no effect. But
+`signal-hook` and `tokio` replace the ignored signal with a handler. Thus
+`nohup wb node -c 1 &` stopped when its terminal closed.
+
+### The Ignore Rule
+
+**A stop signal that the parent set to ignore stays ignored.** Each function of
+`stopsignals` asks the system for the disposition of each signal first, and it
+registers only the signals that the parent did not set to ignore.
+
+The rule also covers the children of the tool. `exec` keeps an ignored signal,
+but it resets a caught signal to its default action. Thus a handler takes the
+protection of `nohup` away from each child too.
+
+### Usage
+
+Take the crate with `stopsignals.workspace = true`, and take the function that
+fits the tool:
+
+| The tool | Function |
+| --- | --- |
+| reads the signals in a thread of its own | `iterator()` |
+| reads a flag in its loop | `register_flag(&flag)` |
+| reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
+| waits in a future (feature `tokio`) | `first_stop_signal()` |
+
+```rust
+let stop = Arc::new(AtomicBool::new(false));
+stopsignals::register_flag(&stop)?;
+while !stop.load(Ordering::SeqCst) {
+    work();
+}
+```
+
+- `iterator()` gives `None` when the parent set each stop signal to ignore.
+- `register_flag_then_exit` ends the process at the second signal, with no
+  cleanup. A run that blocks never comes back to read the flag.
+- `exit_status(signal)` is 128 + the number of the signal. A tool that ends
+  because of a signal exits with it.
+- No call site needs a `#[cfg(unix)]`. On a platform with no Unix signals, the
+  functions register nothing, and `first_stop_signal` waits for Ctrl-C.
+
+A test states the dispositions of the binary that it starts. `cargo test` under
+`nohup` gives an ignored SIGHUP to each child, and such a test then measures the
+test run and not the tool. Take the feature `testing` as a dev-dependency:
+
+```rust
+let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_swt"));
+stopsignals::testing::start_with_dispositions(&mut command, &[libc::SIGHUP]);
+```
+
+The second argument holds the signals that the child ignores. An empty list
+models a start from a terminal, and `&[libc::SIGHUP]` models `nohup`.
+
+### The Trap: A Full-Screen Tool Under an Ignored SIGHUP
+
+A tool that keeps SIGHUP ignored gets no signal when its terminal closes. A tool
+that writes to a file continues, and that is the purpose of `nohup`. But a
+full-screen tool has no more work to do, so it must see by itself that its
+terminal is gone.
+
+An event loop of `crossterm` does not see it. `crossterm` reads the closed
+terminal again and again, and that read never returns. `faulte tui` ran at 100%
+CPU after its terminal closed. A thread of `faulte` now looks for `POLLHUP` on
+standard input each second, and it ends the view. A full-screen tool that moves
+to `stopsignals` needs a test that closes its terminal.
+`src/faulte/tests/tui-signals.rs` holds such tests.
+
+### The Ban
+
+`clippy.toml` bans these functions in `disallowed-methods`, which is `deny` in
+the workspace lint set:
+
+- `signal_hook::iterator::SignalsInfo::new`, which is also `Signals::new`
+- `signal_hook::flag::register` and `signal_hook::flag::register_usize`
+- `signal_hook::flag::register_conditional_shutdown` and
+  `signal_hook::flag::register_conditional_default`
+- `tokio::signal::ctrl_c` and `tokio::signal::unix::signal`
+
+A site that registers a different signal states its exemption with
+`#[expect(clippy::disallowed_methods, reason = "...")]`:
+
+- `termbar` - SIGWINCH, which reports a new size of the terminal
+- `wb` - SIGTSTP and SIGCONT, which suspend and continue a run, and SIGQUIT.
+  `wb` registers SIGQUIT also when its parent set it to ignore, because
+  `stopsignals` does not hold that signal
+
+### What the Ban Does Not Prove
+
+- The ban does not name each entrance of `signal-hook`.
+  `SignalsInfo::with_exfiltrator`, `add_signal`, and the functions of
+  `signal_hook::low_level` stay open.
+- A raw `libc::signal` or `libc::sigaction` stays open. `glance` sets its
+  SIGTERM handler with `libc::signal`, because launchd must see the exit status
+  0 when a person stops the status item.
+- Clippy compiles only the code of its own platform. Clippy on Linux does not
+  see a macOS site, and clippy on macOS does not see a `#[cfg(windows)]` site.
+  CI runs clippy on Linux and on macOS.
+- A dependency that registers a signal inside its own code is out of reach.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a direct registration outside
+  `stopsignals` fails the build. `src/repo-guards/tests/stop_signal_ban.rs` runs
+  clippy on a fixture of each banned function and of each syntactic form, and it
+  reads the real `clippy.toml`.
+
+### Tools Currently Using stopsignals
+
+- `swt` - the teardown of a run, through `iterator`, and the exit status
+- `faulte` - the end of `faulte tui`, through `register_flag`
+- `wb` - the end of a limit run, through `register_flag`
+
+### Tools That Still Register Directly
+
+Each of these sites carries an `#[expect]` that names its issue. Remove the line
+here when the tool moves.
+
+- `beta` - issue #659
+- `krt` - issue #660
+- `prgz` - issue #661
+- `prcp` - issue #662
+- `bibibi` - issue #663
+- `subito` - issue #664
+- `popstop` - issue #665
+
 ## Version Information
 
 All tools in this repository **must** display version information including git hash and dirty status when `--version` or `-V` is used.

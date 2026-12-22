@@ -107,10 +107,10 @@ disallowed-methods = [
     # an `#[expect]` and a reason at its sites. The matching type ban is in
     # `disallowed-types` below.
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
-    # Three signals stop a tool: SIGINT, SIGTERM and SIGHUP. Each tool that did
-    # work after a signal held its own list of them, its own arithmetic for the
-    # exit status, and its own answer to one question: does the tool replace a
-    # signal that its parent set to ignore? `nohup` ignores SIGHUP for its child,
+    # Three signals stop a tool: SIGHUP, SIGINT and SIGTERM. The tools that clean
+    # up before they end held their own lists of them, their own arithmetic for
+    # the exit status, and their own answers to one question: does the tool
+    # replace a signal that its parent set to ignore? `nohup` ignores SIGHUP for its child,
     # and `signal-hook` and `tokio` replace that setting with a handler, so a run
     # under `nohup` ended when its terminal closed.
     #
