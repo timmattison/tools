@@ -77,9 +77,10 @@ recording, and exits with 128 plus the number of the signal:
 | SIGTERM | `kill` from a different terminal | 143 |
 
 `beta` ends the recorded program as a closed terminal does: it sends SIGHUP to
-the program and to the command in the foreground. If the program still runs
-after 3 seconds, `beta` sends SIGKILL. A process that you started with `nohup`
-in the recorded shell continues.
+the program and to the command in the foreground. After 3 seconds, `beta` sends
+SIGKILL to what still runs of the program or of the foreground command. A
+background job of an interactive shell continues if it ignores SIGHUP, for
+example with `nohup`.
 
 If the parent of `beta` set one of these signals to ignore, that signal has no
 effect. When such a run ignores SIGHUP and its terminal closes, the recording

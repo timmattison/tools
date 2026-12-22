@@ -25,12 +25,13 @@ const GLANCE: Duration = Duration::from_millis(50);
 /// The pause before a read that must try again.
 const RETRY_PAUSE: Duration = Duration::from_millis(10);
 
-/// The time that the recorded program gets to end after a SIGHUP, for example to
-/// save its history. After this time, it gets a SIGKILL.
+/// The time that the recorded program and its foreground command get to end
+/// after a SIGHUP, for example to save a history. After this time, each gets a
+/// SIGKILL.
 const HANGUP_GRACE: Duration = Duration::from_secs(3);
 
-/// The longest wait for the end of the recorded program after a SIGKILL. The
-/// wait has no end when `beta` has no permission to signal the program.
+/// The longest wait for that end after a SIGKILL. The wait has no end when
+/// `beta` has no permission to signal a process.
 const KILL_GRACE: Duration = Duration::from_secs(1);
 
 /// The longest wait for the last output of a program that ended. The output
@@ -306,57 +307,81 @@ fn next_stop(stops: &Receiver<c_int>) -> Option<c_int> {
 
 /// Ends `program` as a terminal that closes does, and gives its exit status.
 ///
-/// The program gets SIGHUP, and then SIGCONT, because a suspended process does
-/// nothing with a SIGHUP. A program that still runs after [`HANGUP_GRACE`] gets
-/// SIGKILL. A process that the program left behind, and that ignores SIGHUP,
-/// continues, because `nohup` asks for that.
+/// The process group of the program and the foreground group of `master`, its
+/// terminal, get SIGHUP, and then SIGCONT, because a suspended process does
+/// nothing with a SIGHUP. A group that still has a process after
+/// [`HANGUP_GRACE`] gets SIGKILL, also when the program itself ended. A process
+/// in a different group continues if it ignores SIGHUP, for example a `nohup`
+/// job in the background of an interactive shell.
 ///
 /// # Errors
 ///
 /// Returns the error of a look at the program.
 fn end_program(program: &mut dyn Child, master: &dyn MasterPty) -> io::Result<Option<ExitStatus>> {
-    signal_groups(program, master, libc::SIGHUP);
-    signal_groups(program, master, libc::SIGCONT);
-    if let Some(status) = wait_for_program(program, HANGUP_GRACE)? {
-        return Ok(Some(status));
-    }
-    signal_groups(program, master, libc::SIGKILL);
-    wait_for_program(program, KILL_GRACE)
+    let own = program
+        .process_id()
+        .and_then(|pid| libc::pid_t::try_from(pid).ok());
+    // The foreground group is a different one when the program is a shell that
+    // runs a command.
+    let foreground = || {
+        master
+            .process_group_leader()
+            .filter(|&group| Some(group) != own)
+    };
+    // The terminal can forget its foreground group when the program ends.
+    let first: Vec<libc::pid_t> = own.into_iter().chain(foreground()).collect();
+    let mut groups = first.clone();
+
+    signal_groups(&groups, libc::SIGHUP);
+    signal_groups(&groups, libc::SIGCONT);
+    wait_for_groups(program, &mut groups, HANGUP_GRACE)?;
+
+    // A shell can start a new foreground command after the SIGHUP.
+    groups.extend(foreground().filter(|group| !first.contains(group)));
+    signal_groups(&groups, libc::SIGKILL);
+    wait_for_groups(program, &mut groups, KILL_GRACE)
 }
 
-/// Waits until `program` ends, but no longer than `limit`. Gives its exit
-/// status, or `None` when it still runs.
+/// Waits until `program` ends and no group in `groups` has a process, but no
+/// longer than `limit`. Gives the exit status of the program, or `None` when it
+/// still runs.
+///
+/// A group with no process leaves `groups` and does not come back, because the
+/// system can give its ID to a different group.
 ///
 /// # Errors
 ///
 /// Returns the error of a look at the program.
-fn wait_for_program(program: &mut dyn Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+fn wait_for_groups(
+    program: &mut dyn Child,
+    groups: &mut Vec<libc::pid_t>,
+    limit: Duration,
+) -> io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + limit;
     loop {
+        // The look reaps the program. Linux counts a zombie as a process of its
+        // group.
         let status = program.try_wait()?;
-        if status.is_some() || Instant::now() >= deadline {
+        groups.retain(|&group| has_process(group));
+        if (status.is_some() && groups.is_empty()) || Instant::now() >= deadline {
             return Ok(status);
         }
         thread::sleep(GLANCE);
     }
 }
 
-/// Sends `signal` to the process group of `program`, and to the process group
-/// in the foreground of `master`, its terminal. The second group is a different
-/// one when the program is a shell that runs a command.
-///
-/// The caller did not reap the program, thus the ID of the first group belongs
-/// to the program.
-fn signal_groups(program: &dyn Child, master: &dyn MasterPty, signal: c_int) {
-    let own = program
-        .process_id()
-        .and_then(|pid| libc::pid_t::try_from(pid).ok());
-    let foreground = master
-        .process_group_leader()
-        .filter(|&group| Some(group) != own);
-    for group in [own, foreground].into_iter().flatten() {
+/// Tells whether the process group `group` has a process that `beta` can signal.
+fn has_process(group: libc::pid_t) -> bool {
+    // SAFETY: `killpg` takes two integers and touches no memory. The signal 0
+    // sends nothing.
+    unsafe { libc::killpg(group, 0) == 0 }
+}
+
+/// Sends `signal` to each process group in `groups`.
+fn signal_groups(groups: &[libc::pid_t], signal: c_int) {
+    for &group in groups {
         // SAFETY: `killpg` takes two integers and touches no memory. The program
-        // leads a session of its own, so neither group is the group of `beta`.
+        // leads a session of its own, so no group is the group of `beta`.
         unsafe { libc::killpg(group, signal) };
     }
 }
