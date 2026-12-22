@@ -100,6 +100,7 @@ impl TypeName {
 /// field or of the option.
 fn check_value(option_type: &OptionType, value: &Value) -> Result<OptionValue, String> {
     match option_type {
+        OptionType::Number { .. } | OptionType::Integer { .. } => Err(String::new()),
         OptionType::Boolean => value
             .as_bool()
             .map(OptionValue::Boolean)
@@ -154,6 +155,23 @@ fn parse_option(key: OptionKey, fields: &Fields<'_>) -> Result<DeclaredOption, M
 /// The type of one option, with the limits that the manifest gives.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OptionType {
+    /// A finite number.
+    Number {
+        /// The smallest permitted value.
+        min: Option<f64>,
+        /// The largest permitted value.
+        max: Option<f64>,
+        /// The distance between two positions of the widget. It is only a hint,
+        /// thus a value that is not a multiple of `step` is valid.
+        step: Option<f64>,
+    },
+    /// An integer in the range of `i64`.
+    Integer {
+        /// The smallest permitted value.
+        min: Option<i64>,
+        /// The largest permitted value.
+        max: Option<i64>,
+    },
     /// `true` or `false`.
     Boolean,
 }
@@ -162,6 +180,10 @@ pub enum OptionType {
 /// of the design.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OptionValue {
+    /// The value of a `number` option.
+    Number(f64),
+    /// The value of an `integer` option.
+    Integer(i64),
     /// The value of a `boolean` option.
     Boolean(bool),
 }

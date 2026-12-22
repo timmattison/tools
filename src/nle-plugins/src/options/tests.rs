@@ -206,7 +206,7 @@ fn a_type_that_is_not_known_is_refused_with_the_list_of_types() {
         assert_refused(
             &one(&set(boolean(), "type", name)),
             "options.k.type",
-            "Use one of `boolean`.",
+            "Use one of `number`, `integer`, `boolean`.",
         );
     }
 }
@@ -254,6 +254,199 @@ fn a_default_that_json_cannot_hold_names_the_default() {
             &format!(r#"{{"k":{{"type":"boolean","default":{raw},"label":"a"}}}}"#),
             "options.k.default",
             "Use numbers in the range of a 64-bit float, and valid Unicode text.",
+        );
+    }
+}
+
+/// An option of the type `type_name` with the default `default`.
+fn typed(type_name: &str, default: impl Into<Value>) -> Value {
+    json!({"type": type_name, "default": default.into(), "label": "Label"})
+}
+
+/// The one option `k`, with its default written as the raw JSON `raw`.
+fn raw_default(type_name: &str, raw: &str) -> String {
+    format!(r#"{{"k":{{"type":"{type_name}","default":{raw},"label":"a"}}}}"#)
+}
+
+#[test]
+fn a_number_gives_its_default_and_its_limits() {
+    let option = parsed(&typed("number", 3));
+    assert_eq!(
+        option.option_type(),
+        &OptionType::Number {
+            min: None,
+            max: None,
+            step: None
+        }
+    );
+    assert_eq!(option.default_value(), &OptionValue::Number(3.0));
+    let option = parsed(&set(
+        set(set(typed("number", 0.5), "min", -1), "max", 2.5),
+        "step",
+        0.25,
+    ));
+    assert_eq!(
+        option.option_type(),
+        &OptionType::Number {
+            min: Some(-1.0),
+            max: Some(2.5),
+            step: Some(0.25)
+        }
+    );
+    assert_eq!(option.default_value(), &OptionValue::Number(0.5));
+}
+
+#[test]
+fn an_integer_gives_its_default_and_its_limits() {
+    let option = parsed(&typed("integer", 3));
+    assert_eq!(
+        option.option_type(),
+        &OptionType::Integer {
+            min: None,
+            max: None
+        }
+    );
+    assert_eq!(option.default_value(), &OptionValue::Integer(3));
+    let option = parsed(&set(
+        set(typed("integer", 0), "min", i64::MIN),
+        "max",
+        i64::MAX,
+    ));
+    assert_eq!(
+        option.option_type(),
+        &OptionType::Integer {
+            min: Some(i64::MIN),
+            max: Some(i64::MAX)
+        }
+    );
+    for default in [i64::MIN, -1, i64::MAX] {
+        let option = parsed(&typed("integer", default));
+        assert_eq!(option.default_value(), &OptionValue::Integer(default));
+    }
+}
+
+#[test]
+fn a_default_at_a_bound_is_valid_and_the_next_value_outside_is_refused() {
+    for type_name in ["number", "integer"] {
+        let bounded = |default: i64| set(set(typed(type_name, default), "min", -2), "max", 5);
+        for default in [-2, 5] {
+            parsed(&bounded(default));
+        }
+        for (default, next_step) in [
+            (-3, "is below the minimum -2. Write -2 or a larger number."),
+            (6, "is above the maximum 5. Write 5 or a smaller number."),
+        ] {
+            let case = format!("{type_name} {default}");
+            let text = manifest(&one(&bounded(default)));
+            let error = Manifest::parse(&text).expect_err(&case);
+            assert_eq!(error.field(), Some("options.k.default"), "{case}");
+            let message = error.to_string();
+            assert!(message.contains(next_step), "{case}: {message}");
+        }
+    }
+}
+
+#[test]
+fn equal_bounds_are_valid_and_a_maximum_below_the_minimum_is_refused() {
+    for type_name in ["number", "integer"] {
+        parsed(&set(set(typed(type_name, 4), "min", 4), "max", 4));
+        assert_refused(
+            &one(&set(set(typed(type_name, 4), "min", 5), "max", 4)),
+            "options.k.max",
+            "Write a maximum that is not below the minimum.",
+        );
+    }
+}
+
+#[test]
+fn a_step_is_only_a_hint() {
+    let option = parsed(&set(typed("number", 0.3), "step", 0.25));
+    assert_eq!(option.default_value(), &OptionValue::Number(0.3));
+}
+
+#[test]
+fn a_step_that_is_not_above_zero_is_refused() {
+    for step in [json!(0), json!(-1), json!(-0.0)] {
+        assert_refused(
+            &one(&set(typed("number", 1), "step", step)),
+            "options.k.step",
+            "Write a number above 0.",
+        );
+    }
+}
+
+#[test]
+fn a_limit_of_a_number_that_is_not_a_number_is_refused() {
+    for field in ["min", "max", "step"] {
+        for value in [json!(null), json!("1"), json!(true), json!([1])] {
+            assert_refused(
+                &one(&set(typed("number", 1), field, value)),
+                &format!("options.k.{field}"),
+                "Write a number.",
+            );
+        }
+        assert_refused(
+            &format!(r#"{{"k":{{"type":"number","default":1,"label":"a","{field}":1e999}}}}"#),
+            &format!("options.k.{field}"),
+            "Use numbers in the range of a 64-bit float",
+        );
+    }
+}
+
+#[test]
+fn a_default_that_is_not_a_number_is_refused() {
+    for default in [json!(null), json!("1"), json!(true), json!({})] {
+        assert_refused(
+            &one(&typed("number", default)),
+            "options.k.default",
+            "Write a number.",
+        );
+    }
+    assert_refused(
+        &raw_default("number", "1e999"),
+        "options.k.default",
+        "Use numbers in the range of a 64-bit float",
+    );
+}
+
+#[test]
+fn a_value_that_is_not_an_integer_is_refused() {
+    let next_step =
+        "Write an integer from -9223372036854775808 to 9223372036854775807, with no decimal point.";
+    for raw in [
+        "3.0",
+        "3.5",
+        "9223372036854775808",
+        "-9223372036854775809",
+        "null",
+        "\"3\"",
+        "true",
+    ] {
+        assert_refused(&raw_default("integer", raw), "options.k.default", next_step);
+        for field in ["min", "max"] {
+            assert_refused(
+                &format!(r#"{{"k":{{"type":"integer","default":1,"label":"a","{field}":{raw}}}}}"#),
+                &format!("options.k.{field}"),
+                next_step,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_field_that_a_number_or_an_integer_does_not_have_is_refused() {
+    for field in ["max_length", "values"] {
+        assert_refused(
+            &one(&set(typed("number", 1), field, 1)),
+            &format!("options.k.{field}"),
+            "The permitted fields are `type`, `default`, `label`, `help`, `min`, `max`, `step`.",
+        );
+    }
+    for field in ["step", "max_length", "values"] {
+        assert_refused(
+            &one(&set(typed("integer", 1), field, 1)),
+            &format!("options.k.{field}"),
+            "The permitted fields are `type`, `default`, `label`, `help`, `min`, `max`.",
         );
     }
 }
