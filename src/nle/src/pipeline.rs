@@ -1201,14 +1201,14 @@ impl FilterRegistry {
     ///
     /// # Errors
     /// Returns `NleError::RenderError` when a filter kind is not registered,
-    /// when a filter answers a time that is not finite or is below zero on
-    /// the timeline, when an in-place filter fails or answers a time after
-    /// its region, when a span filter answers an error or a bad length, when
-    /// a cut filter answers an error or marks a count of events that is not
-    /// the count of its region, when a filter of the screen form is in
-    /// `filters` (this method has no header, so it has no size to give), or
-    /// when an event time or the end of the timeline that the filters give is
-    /// not finite.
+    /// when a filter of any form answers an error, when a filter answers a
+    /// time that is not finite or is below zero on the timeline, when an
+    /// in-place filter answers a time after its region, when a span filter
+    /// answers a bad length or knots that make no time map, when a cut filter
+    /// marks a count of events that is not the count of its region, when a
+    /// filter of the screen form is in `filters` (this method has no header,
+    /// so it has no size to give), or when an event time or the end of the
+    /// timeline that the filters give is not finite.
     pub fn run(
         &self,
         events: Vec<Event>,
@@ -1226,13 +1226,13 @@ impl FilterRegistry {
     ///
     /// # Errors
     /// Returns `NleError::RenderError` when a filter kind is not registered,
-    /// when a filter answers a time that is not finite or is below zero on
-    /// the timeline, when an in-place filter or a screen filter fails or
-    /// answers a time outside its region, when a span filter answers an error
-    /// or a bad length, when a cut filter answers an error or marks a count of
-    /// events that is not the count of its region, when a screen filter
-    /// answers a bad size, or when an event time or the end of the timeline
-    /// that the filters give is not finite.
+    /// when a filter of any form answers an error, when a filter answers a
+    /// time that is not finite or is below zero on the timeline, when an
+    /// in-place filter or a screen filter answers a time outside its region,
+    /// when a span filter answers a bad length or knots that make no time map,
+    /// when a cut filter marks a count of events that is not the count of its
+    /// region, when a screen filter answers a bad size, or when an event time
+    /// or the end of the timeline that the filters give is not finite.
     pub fn run_on(
         &self,
         events: Vec<Event>,
@@ -1254,10 +1254,10 @@ impl FilterRegistry {
     /// end. Returns the timeline after the last filter, with the final size.
     ///
     /// # Errors
-    /// Returns `NleError::RenderError` when a filter fails, when a span
-    /// filter answers an error, a bad length, or a bad mark, when a cut filter
-    /// answers an error or another count of marks than of events, or when an
-    /// event time, a mark time, or the final end is not finite.
+    /// Returns `NleError::RenderError` when a filter of any form fails, when a
+    /// span filter answers a bad length, bad knots, or a bad mark, when a cut
+    /// filter answers another count of marks than of events, or when an event
+    /// time, a mark time, or the final end is not finite.
     fn run_with_end(
         &self,
         events: Vec<Event>,
