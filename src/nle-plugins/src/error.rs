@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::manifest::PluginName;
+
 /// The reason why the editor refuses the manifest of a plugin.
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
@@ -40,5 +42,30 @@ impl ManifestError {
             Self::Field { field, .. } => Some(field),
             Self::Read { .. } | Self::Json(_) => None,
         }
+    }
+}
+
+/// The reason why the options of a project do not agree with a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the option `{key}` of the plugin `{plugin}` {version} {problem}")]
+pub struct OptionError {
+    pub(crate) plugin: PluginName,
+    pub(crate) version: semver::Version,
+    pub(crate) key: String,
+    /// The fact, and then the next step.
+    pub(crate) problem: String,
+}
+
+impl OptionError {
+    /// The key of the option, as the project writes it.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The name of the plugin.
+    #[must_use]
+    pub fn plugin(&self) -> &PluginName {
+        &self.plugin
     }
 }

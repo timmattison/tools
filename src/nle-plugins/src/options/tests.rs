@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use crate::Manifest;
+use crate::{Manifest, OptionError};
 
 use super::*;
 
@@ -597,4 +597,167 @@ fn a_field_that_a_string_or_an_enum_does_not_have_is_refused() {
             "The permitted fields are `type`, `default`, `label`, `help`, `values`.",
         );
     }
+}
+
+/// One option of one type, with values that a project can set.
+struct Case {
+    option: Value,
+    default: OptionValue,
+    /// A value of the project, and the typed value of it.
+    set: (Value, OptionValue),
+    /// A value of a different type, and the next step.
+    wrong_type: (Value, &'static str),
+    /// Each value outside the limits, and the next step.
+    outside: Vec<(Value, &'static str)>,
+}
+
+/// One case for each of the five types.
+fn cases() -> Vec<Case> {
+    let bounded = |option: Value| set(set(option, "min", 0), "max", 10);
+    vec![
+        Case {
+            option: bounded(typed("number", 1.5)),
+            default: OptionValue::Number(1.5),
+            set: (json!(10), OptionValue::Number(10.0)),
+            wrong_type: (json!("2"), "Write a number."),
+            outside: vec![
+                (json!(-0.5), "Write 0 or a larger number."),
+                (json!(10.5), "Write 10 or a smaller number."),
+            ],
+        },
+        Case {
+            option: bounded(typed("integer", 1)),
+            default: OptionValue::Integer(1),
+            set: (json!(0), OptionValue::Integer(0)),
+            wrong_type: (json!(2.0), "with no decimal point."),
+            outside: vec![
+                (json!(-1), "Write 0 or a larger number."),
+                (json!(11), "Write 10 or a smaller number."),
+            ],
+        },
+        Case {
+            option: typed("boolean", true),
+            default: OptionValue::Boolean(true),
+            set: (json!(false), OptionValue::Boolean(false)),
+            wrong_type: (json!("false"), "Write `true` or `false`."),
+            outside: vec![],
+        },
+        Case {
+            option: set(typed("string", "a"), "max_length", 3),
+            default: OptionValue::Text("a".to_owned()),
+            set: (json!("日本語"), OptionValue::Text("日本語".to_owned())),
+            wrong_type: (json!(1), "Write a string."),
+            outside: vec![(json!("日本語🎉"), "Write at most 3 characters.")],
+        },
+        Case {
+            option: choice(json!(["a", "café"]), "a"),
+            default: OptionValue::Choice("a".to_owned()),
+            set: (json!("café"), OptionValue::Choice("café".to_owned())),
+            wrong_type: (json!(1), "Write one of \"a\", \"café\"."),
+            outside: vec![(json!("b"), "Write one of \"a\", \"café\".")],
+        },
+    ]
+}
+
+/// The typed options of the manifest with `options` for the project that has
+/// the options `project`.
+fn typed_options(options: &str, project: Value) -> Result<Vec<OptionEntry>, OptionError> {
+    let manifest = Manifest::parse(&manifest(options)).expect(options);
+    manifest.typed_options(project.as_object().unwrap())
+}
+
+/// Makes sure that the project is refused for `key`, with `next_step`.
+fn assert_project_refused(options: &str, project: Value, key: &str, next_step: &str) {
+    let case = format!("{options} {project}");
+    let error = typed_options(options, project).expect_err(&case);
+    assert_eq!(error.key(), key, "{case}: {error}");
+    assert_eq!(error.plugin().as_str(), "my-filter", "{case}");
+    let message = error.to_string();
+    let start = format!("the option `{key}` of the plugin `my-filter` 1.0.0 ");
+    assert!(message.starts_with(&start), "{case}: {message}");
+    assert!(message.contains(next_step), "{case}: {message}");
+}
+
+/// The values of the entries.
+fn values(entries: Vec<OptionEntry>) -> Vec<OptionValue> {
+    entries.into_iter().map(|entry| entry.value).collect()
+}
+
+#[test]
+fn an_absent_key_gets_the_default() {
+    for case in cases() {
+        let entries = typed_options(&one(&case.option), json!({})).unwrap();
+        assert_eq!(values(entries), [case.default], "{}", case.option);
+    }
+}
+
+#[test]
+fn a_value_of_the_project_replaces_the_default() {
+    for case in cases() {
+        let (value, expected) = case.set;
+        let entries = typed_options(&one(&case.option), json!({ "k": value })).unwrap();
+        assert_eq!(values(entries), [expected], "{}", case.option);
+    }
+}
+
+#[test]
+fn a_value_that_breaks_the_rule_of_its_option_is_refused() {
+    for case in cases() {
+        let options = one(&case.option);
+        let (value, next_step) = case.wrong_type;
+        assert_project_refused(&options, json!({ "k": value }), "k", next_step);
+        assert_project_refused(&options, json!({ "k": null }), "k", next_step);
+        for (value, next_step) in case.outside {
+            assert_project_refused(&options, json!({ "k": value }), "k", next_step);
+        }
+    }
+}
+
+#[test]
+fn a_multi_byte_value_of_the_project_comes_back_unchanged() {
+    for text in MULTI_BYTE {
+        let entries = typed_options(&one(&typed("string", "")), json!({ "k": text })).unwrap();
+        assert_eq!(values(entries), [OptionValue::Text(text.to_owned())]);
+    }
+}
+
+#[test]
+fn a_key_that_the_manifest_does_not_declare_is_refused() {
+    let next_step = "Remove the key from the project, \
+                     or install a version of the plugin that declares it.";
+    for key in ["other", "K", "日本語 🎉 café", ""] {
+        for case in cases() {
+            assert_project_refused(&one(&case.option), json!({ key: 1 }), key, next_step);
+        }
+        assert_project_refused("{}", json!({ key: null }), key, next_step);
+    }
+}
+
+#[test]
+fn an_unknown_key_is_reported_before_a_bad_value() {
+    assert_project_refused(
+        &one(&boolean()),
+        json!({"k": 1, "z": 1}),
+        "z",
+        "Remove the key from the project",
+    );
+}
+
+#[test]
+fn the_entries_are_in_the_declared_order() {
+    let option = typed("integer", 0);
+    let options = format!(r#"{{"zoom":{option},"alpha":{option},"m":{option}}}"#);
+    let entries = typed_options(&options, json!({"m": 3, "alpha": 2})).unwrap();
+    let answer: Vec<(&str, &OptionValue)> = entries
+        .iter()
+        .map(|entry| (entry.key.as_str(), &entry.value))
+        .collect();
+    assert_eq!(
+        answer,
+        [
+            ("zoom", &OptionValue::Integer(0)),
+            ("alpha", &OptionValue::Integer(2)),
+            ("m", &OptionValue::Integer(3)),
+        ]
+    );
 }

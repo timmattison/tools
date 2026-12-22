@@ -401,6 +401,16 @@ pub enum OptionValue {
     Choice(String),
 }
 
+/// The typed value of one declared option. It agrees with `option-entry` of
+/// the WIT of the design.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionEntry {
+    /// The key of the option.
+    pub key: OptionKey,
+    /// The value of the option.
+    pub value: OptionValue,
+}
+
 /// One option that a manifest declares.
 #[derive(Debug, Clone)]
 pub struct DeclaredOption {

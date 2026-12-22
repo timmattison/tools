@@ -3,11 +3,11 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::error::ManifestError;
+use crate::error::{ManifestError, OptionError};
 use crate::fields::{json_type, Fields};
-use crate::options::{parse_options, DeclaredOption};
+use crate::options::{parse_options, DeclaredOption, OptionEntry};
 
 #[cfg(test)]
 mod tests;
@@ -299,6 +299,22 @@ impl Manifest {
     #[must_use]
     pub fn options(&self) -> &[DeclaredOption] {
         &self.options
+    }
+
+    /// The typed value of each declared option for a project, in the declared
+    /// order. `project` is the options that the project sets.
+    ///
+    /// # Errors
+    ///
+    /// Gives an [`OptionError`] when `project` has a key that the manifest does
+    /// not declare, or a value that breaks the rule of its option. A `null` is
+    /// a value, and not an absent key.
+    pub fn typed_options(
+        &self,
+        project: &Map<String, Value>,
+    ) -> Result<Vec<OptionEntry>, OptionError> {
+        let _ = project;
+        Ok(Vec::new())
     }
 
     /// One line of text for the list of plugins.
