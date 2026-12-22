@@ -16,7 +16,7 @@ ratatui.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true
 serde_json.workspace = true
-signal-hook.workspace = true
+stopsignals.workspace = true
 sysinfo.workspace = true
 termgfx.workspace = true
 termsize.workspace = true

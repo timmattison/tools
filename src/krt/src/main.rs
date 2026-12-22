@@ -1442,56 +1442,34 @@ fn host_name_or(reported: Option<String>) -> String {
         .unwrap_or_else(|| UNKNOWN.to_owned())
 }
 
-/// The signals that stop a run.
-///
-/// SIGINT is the Ctrl-C of the terminal, and SIGTERM is the polite kill.
-/// SIGKILL is the one signal that no program handles, and `krt` does not
-/// pretend otherwise.
-#[cfg(unix)]
-const TERMINATION_SIGNALS: [std::os::raw::c_int; 2] =
-    [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
-
-// No test calls `stop_flag`. The registration changes the whole process, so a
-// test that called it would take the Ctrl-C of `cargo test` away from the test
-// runner. `user_stopped` carries the behavior that a test drives.
-
-/// A flag that a termination signal sets.
+/// A flag that each stop signal sets: SIGHUP, SIGINT, and SIGTERM.
 ///
 /// The run loop reads the flag once per turn of its loop. A run that the user
 /// stops therefore writes the record that closes it and flushes the file. A run
 /// that registers no handler loses that record, because the signal ends the
-/// process where it stands.
+/// process where it stands. A closed terminal window and a dropped SSH session
+/// send SIGHUP, so all three signals take this one path.
+///
+/// [`stopsignals`] holds the list of the signals, and it holds the rule that a
+/// signal which the parent set to ignore stays ignored. `nohup` starts `krt`
+/// with SIGHUP set to ignore, and such a run goes on when its terminal closes.
+///
+/// A platform with no Unix signals registers nothing, so nothing sets the flag.
+/// The user of such a platform stops a run with the `q` key or with Ctrl-C,
+/// which the key handler of the live table reads. A run there that draws no
+/// table reads no key, and only a limit of the command line stops such a run.
+///
+/// The registration changes the whole process. A test that called this function
+/// in the process of `cargo test` would take the Ctrl-C of the test runner
+/// away, so the tests of `signal_tests.rs` call it in a child.
 ///
 /// # Errors
 ///
 /// Returns the reason when the platform refuses the registration.
-#[cfg(unix)]
 fn stop_flag() -> std::io::Result<Arc<AtomicBool>> {
     let flag = Arc::new(AtomicBool::new(false));
-    for signal in TERMINATION_SIGNALS {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #660"
-        )]
-        signal_hook::flag::register(signal, Arc::clone(&flag))?;
-    }
+    stopsignals::register_flag(&flag)?;
     Ok(flag)
-}
-
-/// A flag that a termination signal sets.
-///
-/// This platform registers no handler, so nothing sets the flag. The user of
-/// this platform stops a run with the `q` key or with Ctrl-C, which the key
-/// handler of the live table reads. A run of this platform that draws no table
-/// reads no key, and only a limit of the command line stops such a run.
-///
-/// # Errors
-///
-/// Returns no reason. The result holds the shape of the unix build, so one call
-/// site serves both platforms.
-#[cfg(not(unix))]
-fn stop_flag() -> std::io::Result<Arc<AtomicBool>> {
-    Ok(Arc::new(AtomicBool::new(false)))
 }
 
 /// Answers whether the user stopped the run.
