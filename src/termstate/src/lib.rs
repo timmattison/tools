@@ -1061,7 +1061,8 @@ impl TerminalState {
     }
 
     /// Returns the scrolling region as `(top, bottom)`, counted from zero,
-    /// with both rows included.
+    /// with both rows included. `CSI Pt ; Pb r` (DECSTBM) sets it. It is the
+    /// full screen after `new` and after RIS.
     pub fn scroll_region(&self) -> (usize, usize) {
         (self.scroll_top, self.scroll_bottom)
     }
@@ -1346,6 +1347,13 @@ impl TerminalState {
             0
         };
         self.cursor_y = self.cursor_y.saturating_sub(count).max(limit);
+    }
+
+    /// Sets the scrolling region to the full screen, as resetMargins in
+    /// xterm's charproc.c. The cursor and the cells do not change.
+    fn reset_scroll_region(&mut self) {
+        self.scroll_top = 0;
+        self.scroll_bottom = self.height - 1;
     }
 
     /// Marks one row as changed. A row outside the screen is ignored.
@@ -2324,6 +2332,7 @@ impl TerminalState {
             b'c' => {
                 // Reset terminal (RIS) - full reset
                 self.clear_screen();
+                self.reset_scroll_region();
                 self.current_fg = self.theme.foreground;
                 self.current_bg = self.theme.background;
                 self.current_fg_source = ColorSource::Default;
