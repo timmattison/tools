@@ -247,7 +247,12 @@ type Master = Arc<Mutex<Box<dyn MasterPty + Send>>>;
 #[derive(Clone, Copy)]
 enum Reading {
     /// The terminal collects lines.
-    Lines,
+    Lines {
+        /// The process group of the program is in the foreground. A command of
+        /// an interactive shell has a process group of its own, but a command
+        /// of a script does not.
+        for_program: bool,
+    },
     /// The program reads single keys, and its process group is in the
     /// foreground, for example a shell at its prompt. A script has no job
     /// control, so a command of a script is also in this state.
@@ -262,16 +267,16 @@ enum Reading {
 fn reading(master: &Master, program: Option<u32>) -> Option<Reading> {
     let lock = || master.lock().unwrap_or_else(|e| e.into_inner());
     let termios = lock().get_termios()?;
-    if termios.local_flags.bits() & libc::ICANON != 0 {
-        return Some(Reading::Lines);
-    }
     let foreground = lock().process_group_leader();
     // The program leads a session, so the ID of its group is its process ID.
-    if foreground.and_then(|group| u32::try_from(group).ok()) == program {
-        Some(Reading::Prompt)
+    let for_program = foreground.and_then(|group| u32::try_from(group).ok()) == program;
+    Some(if termios.local_flags.bits() & libc::ICANON != 0 {
+        Reading::Lines { for_program }
+    } else if for_program {
+        Reading::Prompt
     } else {
-        Some(Reading::ForegroundKeys)
-    }
+        Reading::ForegroundKeys
+    })
 }
 
 /// What the end of the input of `beta` means.
@@ -311,12 +316,16 @@ impl InputEnd {
 /// submit, after it gets `part`. `held` tells this for the time before `part`,
 /// and `reading` is how the program reads its terminal now.
 ///
-/// An Enter submits the keys only when the terminal collects lines. An Enter to
-/// a line editor does not count, because it does not always submit: a shell at a
-/// continuation prompt holds the first lines of an unfinished command.
+/// An Enter submits the keys only when the terminal collects lines for the
+/// program. An Enter to a line editor does not count, because it does not always
+/// submit: a shell at a continuation prompt holds the first lines of an
+/// unfinished command. An Enter during a command of an interactive shell does not
+/// count, because the shell reads the lines that its command did not read.
 fn holds_unsubmitted_keys(held: bool, reading: Option<Reading>, part: &[u8]) -> bool {
     match part.iter().rposition(|&key| key == b'\r' || key == b'\n') {
-        Some(enter) if matches!(reading, Some(Reading::Lines)) => enter + 1 < part.len(),
+        Some(enter) if matches!(reading, Some(Reading::Lines { for_program: true })) => {
+            enter + 1 < part.len()
+        }
         _ => held || !part.is_empty(),
     }
 }
@@ -378,7 +387,7 @@ fn type_end_of_input(
         let sent = match look() {
             None => break,
             // No Ctrl-C here, because it ends the command in the foreground.
-            Some(Reading::Lines) => send(&[KILL_LINE, END_OF_INPUT]),
+            Some(Reading::Lines { .. }) => send(&[KILL_LINE, END_OF_INPUT]),
             Some(Reading::Prompt) if unsubmitted => send(&[DROP_LINE]).and_then(|()| {
                 thread::sleep(DROP_LINE_PAUSE);
                 send(&[END_OF_INPUT])
