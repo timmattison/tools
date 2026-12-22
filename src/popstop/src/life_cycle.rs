@@ -353,7 +353,17 @@ struct SignalWatch {
 impl SignalWatch {
     /// Registers the signals that stop popstop, and starts the thread that
     /// reads them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure`] when the parent of this process set `SIGTERM` to
+    /// ignore. `popstop --stop` sends that signal, thus it cannot stop such a
+    /// copy. Returns a failure too when the system refuses a handler or the
+    /// thread.
     fn start() -> Result<Self, Failure> {
+        if !stopsignals::signals_to_read().contains(&SIGTERM) {
+            return Err(Failure::new(exit_status::ERROR, message::sigterm_ignored()));
+        }
         #[expect(
             clippy::disallowed_methods,
             reason = "moves to stopsignals in issue #665"
