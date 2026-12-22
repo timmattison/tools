@@ -140,3 +140,131 @@ fn a_fade_lasts_at_most_half_the_duration_of_the_annotation() {
         &[(1.0, 0.0), (1.25, 0.5), (1.5, 1.0), (1.75, 0.5), (2.0, 0.0)],
     );
 }
+
+/// The space above and below the box of a band.
+const BAND_GAP: u32 = 20;
+
+/// The height of a box with `lines` lines of text at the terminal text size:
+/// the lines, and a padding of 0.2 of the text size of 48 px at each end.
+fn box_height(lines: u32) -> u32 {
+    lines * CELL_HEIGHT + 19
+}
+
+/// The position of an annotation above the terminal.
+fn above() -> Value {
+    json!({"kind": "above"})
+}
+
+/// The position of an annotation below the terminal.
+fn below() -> Value {
+    json!({"kind": "below"})
+}
+
+/// The smallest box that holds each yellow pixel of `frame`, as
+/// `(left, top, right, bottom)`. The right and the bottom are not in the box.
+fn yellow_box(frame: &RgbImage) -> Option<(u32, u32, u32, u32)> {
+    let yellow = || {
+        frame
+            .enumerate_pixels()
+            .filter(|(_, _, pixel)| **pixel == YELLOW)
+    };
+    Some((
+        yellow().map(|(x, _, _)| x).min()?,
+        yellow().map(|(_, y, _)| y).min()?,
+        yellow().map(|(x, _, _)| x).max()? + 1,
+        yellow().map(|(_, y, _)| y).max()? + 1,
+    ))
+}
+
+/// The part of `frame` that holds the terminal, when the terminal starts at
+/// the pixel row `top`.
+fn terminal_part(frame: &RgbImage, top: u32) -> RgbImage {
+    let (width, height) = (COLUMNS * CELL_WIDTH, ROWS * CELL_HEIGHT);
+    image::imageops::crop_imm(frame, MARGIN, top, width, height).to_image()
+}
+
+#[test]
+fn an_annotation_above_the_terminal_goes_into_a_band_over_it() {
+    let plain = &frames_of(&recording(&[]))[1];
+    let frames = frames_of(&recording(&[note(1.0, 2.0, "Hello", &above())]));
+    let band = box_height(1) + 2 * BAND_GAP;
+
+    assert_eq!(frames[1].width(), plain.width());
+    assert_eq!(frames[1].height(), plain.height() + band);
+    let shown: Vec<bool> = frames.iter().map(|f| yellow_box(f).is_some()).collect();
+    assert_eq!(shown, [false, true, true, false]);
+
+    let (left, top, right, bottom) = yellow_box(&frames[1]).expect("the box shows");
+    assert_eq!(top, MARGIN + BAND_GAP);
+    assert_eq!(bottom, top + box_height(1));
+    // The box is in the middle of the terminal.
+    let middle = MARGIN + COLUMNS * CELL_WIDTH / 2;
+    assert!(
+        (left + right).abs_diff(2 * middle) <= 2,
+        "the box is in the columns {left}..{right}, and the middle is {middle}"
+    );
+    // The terminal moves down by the height of the band, and does not change.
+    assert_eq!(
+        terminal_part(&frames[1], MARGIN + band),
+        terminal_part(plain, MARGIN)
+    );
+}
+
+#[test]
+fn an_annotation_below_the_terminal_goes_into_a_band_under_it() {
+    let plain = &frames_of(&recording(&[]))[1];
+    let frames = frames_of(&recording(&[note(1.0, 2.0, "Hello", &below())]));
+
+    assert_eq!(
+        frames[1].dimensions(),
+        (plain.width(), plain.height() + box_height(1) + 2 * BAND_GAP)
+    );
+    let shown: Vec<bool> = frames.iter().map(|f| yellow_box(f).is_some()).collect();
+    assert_eq!(shown, [false, true, true, false]);
+
+    let (_, top, _, bottom) = yellow_box(&frames[1]).expect("the box shows");
+    assert_eq!(top, MARGIN + ROWS * CELL_HEIGHT + BAND_GAP);
+    assert_eq!(bottom, top + box_height(1));
+    assert_eq!(
+        terminal_part(&frames[1], MARGIN),
+        terminal_part(plain, MARGIN)
+    );
+}
+
+#[test]
+fn a_band_keeps_the_height_of_its_tallest_annotation() {
+    let plain = &frames_of(&recording(&[]))[0];
+    let frames = frames_of(&recording(&[
+        note(0.0, 1.0, "One", &below()),
+        note(2.0, 1.0, "One\nTwo\nThree", &below()),
+    ]));
+    let height = plain.height() + box_height(3) + 2 * BAND_GAP;
+    assert!(frames.iter().all(|frame| frame.height() == height));
+
+    // Like the web export, each box of a band is as tall as the band.
+    let rows = |frame: &RgbImage| yellow_box(frame).map(|(_, top, _, bottom)| (top, bottom));
+    let top = MARGIN + ROWS * CELL_HEIGHT + BAND_GAP;
+    let expected = Some((top, top + box_height(3)));
+    assert_eq!(rows(&frames[0]), expected);
+    assert_eq!(rows(&frames[1]), None);
+    assert_eq!(rows(&frames[2]), expected);
+}
+
+#[test]
+fn an_overlay_annotation_moves_down_with_the_terminal() {
+    let frames = frames_of(&recording(&[
+        note(1.0, 1.0, "Hi", &overlay(2, 5)),
+        note(3.0, 1.0, "Hello", &above()),
+    ]));
+    let (left, top) = cell_corner(2, 5);
+    let band = box_height(1) + 2 * BAND_GAP;
+    let (box_left, box_top, _, _) = yellow_box(&frames[1]).expect("the overlay shows");
+    assert_eq!((box_left, box_top), (left, top + band));
+}
+
+#[test]
+fn an_overlay_annotation_keeps_the_frame_size() {
+    let plain = &frames_of(&recording(&[]))[0];
+    let frames = frames_of(&recording(&[note(1.0, 2.0, "Hi", &overlay(2, 5))]));
+    assert_eq!(frames[1].dimensions(), plain.dimensions());
+}
