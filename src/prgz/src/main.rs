@@ -117,11 +117,14 @@ enum RunError {
 }
 
 fn main() -> ExitCode {
+    // A write to a closed terminal fails, and the print macros panic on such a
+    // write. Each write in this function ignores the failure, thus the exit
+    // status of the run stays the same.
     let cli = Cli::parse();
     let Some(input) = cli.input else {
         // The Go tool that this binary replaces prints its usage text and
         // exits with a status of 1 when the command line names no input.
-        eprint!("{}", Cli::command().render_long_help());
+        let _ = write!(io::stderr(), "{}", Cli::command().render_long_help());
         return ExitCode::FAILURE;
     };
     let output = cli
@@ -130,12 +133,10 @@ fn main() -> ExitCode {
     let locale = locale_from_lang(&locale_value());
     match compress_with_progress(input.as_path(), output.as_path(), cli.yes) {
         Ok(stats) => {
-            println!("{}", format_report(&stats, &locale));
+            let _ = writeln!(io::stdout(), "{}", format_report(&stats, &locale));
             ExitCode::SUCCESS
         }
         Err(error) => {
-            // After a hangup, a write to the terminal fails, and `eprintln!`
-            // panics on such a write. The status of the run must stay the same.
             let _ = writeln!(
                 io::stderr(),
                 "{PROGRAM_NAME}{CAUSE_SEPARATOR}{}",
@@ -216,12 +217,16 @@ fn compress_with_progress(input: &Path, output: &Path, yes: bool) -> Result<Stat
 /// of [`REPLACE_PROMPT_PLACEHOLDER`], then reads one line from standard
 /// input. An answer of [`YES_ANSWER`], in either case, means yes. Every
 /// other answer means no, thus an answer that the read cannot get — the end
-/// of the input, or a failure of the read — also means no. The function
-/// never unwraps a failure of the terminal, because a run that meets such a
-/// failure must still get a clear no rather than a crash.
+/// of the input, or a failure of the read — also means no. A prompt that the
+/// function cannot write means no too, and the function then reads no input,
+/// because nobody saw the question. The function never unwraps a failure of the
+/// terminal, because a run that meets such a failure must still get a clear no
+/// rather than a crash.
 fn ask_to_replace(path: &Path) -> bool {
     let prompt = REPLACE_PROMPT.replace(REPLACE_PROMPT_PLACEHOLDER, &path.display().to_string());
-    eprint!("{prompt}");
+    if write!(io::stderr(), "{prompt}").is_err() {
+        return false;
+    }
     let _ = io::stderr().flush();
     let mut answer = String::new();
     match io::stdin().read_line(&mut answer) {
