@@ -502,3 +502,98 @@ fn a_color_that_is_not_rrggbb_gives_no_box_and_the_text_color_of_the_theme() {
         .any(|(_, _, pixel)| *pixel == THEME_TEXT);
     assert!(shown, "the text has the text color of the theme");
 }
+
+/// The width of a box whose widest line has `columns` columns, at font scale 1.
+fn box_width(columns: u32) -> u32 {
+    // A padding of 0.6 of the text size of 48 px is at each side.
+    columns * CELL_WIDTH + 58
+}
+
+/// The yellow box of an annotation with `text` at `position`, at 1 s.
+fn box_of(text: &str, position: &Value) -> (u32, u32, u32, u32) {
+    let frames = frames_of(&recording(&[note(1.0, 1.0, text, position)]));
+    yellow_box(&frames[1]).expect("the annotation shows")
+}
+
+/// Asserts that the box has a widest line of `columns` and `lines` lines.
+fn assert_text_size(actual: (u32, u32, u32, u32), columns: u32, lines: u32) {
+    let (left, top, right, bottom) = actual;
+    assert!(
+        (right - left).abs_diff(box_width(columns)) <= 1
+            && (bottom - top).abs_diff(box_height(lines)) <= 1,
+        "the box is {}x{}, and {columns} columns and {lines} lines give {}x{}",
+        right - left,
+        bottom - top,
+        box_width(columns),
+        box_height(lines)
+    );
+}
+
+#[test]
+fn a_long_text_in_a_band_wraps_at_the_width_of_the_terminal() {
+    // The 20 columns of the terminal hold the padding and 17 columns of text:
+    // "The quick brown", "fox jumps over", and "the lazy dog".
+    let text = "The quick brown fox jumps over the lazy dog";
+    assert_text_size(box_of(text, &below()), 15, 3);
+}
+
+#[test]
+fn a_text_of_wide_characters_wraps_between_its_characters() {
+    // Each character has 2 columns, thus a line holds 8 of the 24 characters.
+    assert_text_size(box_of(&"日本語テスト".repeat(4), &above()), 16, 3);
+}
+
+#[test]
+fn an_overlay_text_near_the_right_edge_wraps_between_its_words() {
+    // Two columns are free before the right edge of the terminal, but no line
+    // is narrower than the longest word.
+    let text_box = box_of("a wonderful day", &overlay(1, 15));
+    assert_text_size(text_box, 9, 3);
+    assert_eq!((text_box.0, text_box.1), cell_corner(1, 15));
+}
+
+#[test]
+fn a_word_that_is_wider_than_the_frame_breaks() {
+    // The frame of 780 px holds the padding and 31 columns.
+    assert_text_size(box_of(&"x".repeat(60), &below()), 31, 2);
+}
+
+#[test]
+fn a_tab_goes_to_the_next_tab_stop_and_a_control_character_takes_no_column() {
+    assert_text_size(box_of("a\tb", &above()), 9, 1);
+    assert_text_size(box_of("a\u{7}b\r\nc", &above()), 2, 2);
+}
+
+#[test]
+fn an_overlay_annotation_goes_over_a_band_and_a_later_one_over_an_earlier_one() {
+    const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
+    // The box of three lines on the last row goes over the band below.
+    let tall = |color: &str| {
+        let note = note(1.0, 1.0, "1\n2\n3", &overlay(ROWS - 1, 8));
+        with_style(note, "background", color)
+    };
+    let (left, _) = cell_corner(ROWS - 1, 8);
+    let in_band = (left + 2, MARGIN + ROWS * CELL_HEIGHT + BAND_GAP + 2);
+    let band = note(1.0, 1.0, "Hello", &below());
+
+    let frames = frames_of(&recording(&[band.clone()]));
+    assert_eq!(pixel(&frames[1], in_band), YELLOW);
+    let frames = frames_of(&recording(&[tall("#0000ff"), band.clone()]));
+    assert_eq!(pixel(&frames[1], in_band), BLUE);
+    let frames = frames_of(&recording(&[tall("#00ff00"), band, tall("#0000ff")]));
+    assert_eq!(pixel(&frames[1], in_band), BLUE);
+}
+
+#[test]
+fn a_gif_gets_the_frames_of_an_mp4() {
+    let recording = recording(&[
+        with_fade(note(0.5, 3.0, "Hi", &overlay(2, 5)), 1.0),
+        note(1.0, 1.0, "Above", &above()),
+        note(2.0, 1.0, "Below", &below()),
+    ]);
+    let args = ["--fps", "2"];
+    let mp4 = export_frames(&recording, "out.mp4", &args);
+    let gif = export_frames(&recording, "out.gif", &args);
+    assert!(mp4 == gif, "the frames of the GIF differ");
+    assert!(yellow_box(&gif[2]).is_some(), "the GIF shows an annotation");
+}
