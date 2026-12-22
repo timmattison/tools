@@ -147,6 +147,14 @@ fn a_fade_lasts_at_most_half_the_duration_of_the_annotation() {
     );
 }
 
+#[test]
+fn a_fade_that_is_not_above_0_shows_the_annotation_at_once() {
+    for seconds in [0.0, -1.0] {
+        let expected = [(0.75, 0.0), (1.0, 1.0), (2.0, 1.0), (2.75, 1.0), (3.0, 0.0)];
+        assert_fade(2.0, seconds, &expected);
+    }
+}
+
 /// The space above and below the box of a band.
 const BAND_GAP: u32 = 20;
 
