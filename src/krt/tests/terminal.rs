@@ -50,6 +50,7 @@
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![warn(clippy::missing_docs_in_private_items)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

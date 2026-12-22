@@ -19,6 +19,9 @@
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![warn(clippy::missing_docs_in_private_items)]
+// `println!` and `eprintln!` panic when the terminal is gone. A run that records
+// prints through `say` and `warn`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod graph;
 mod hunt;
@@ -2318,7 +2321,7 @@ fn record_hunt(
             failure: TraceFailure::new(&stopped.fault, code),
         }
     })?;
-    println!("{RECORDED} {}", path.display());
+    say(&format_args!("{RECORDED} {}", path.display()));
     Ok(summary)
 }
 
@@ -2414,7 +2417,8 @@ fn screen_of(
 /// A write that fails stops nothing. The recording is the purpose of the tool,
 /// and the line is one view of it. A terminal that is gone fails each write, and
 /// `println!` answers such a fault with a panic, which ends the run and changes
-/// its exit code.
+/// its exit code. The lint `clippy::print_stdout` therefore refuses that macro
+/// in this crate.
 fn say(line: &dyn fmt::Display) {
     drop(writeln!(std::io::stdout(), "{line}"));
 }
@@ -2455,7 +2459,7 @@ fn report_hunt(result: Result<hunt::Summary, HuntFailure>) -> i32 {
     };
     if let Some(summary) = summary {
         for line in summary.lines() {
-            println!("{line}");
+            say(&line);
         }
     }
     let Some(failure) = failure else {
@@ -2468,6 +2472,11 @@ fn report_hunt(result: Result<hunt::Summary, HuntFailure>) -> i32 {
 /// Prints the frame of one run of a recorded file, with its warnings.
 ///
 /// A replay that folds no run ends the process with [`EXIT_FAILURE`].
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the frame is the whole purpose of a replay, so a replay whose frame does not print must not end with success"
+)]
 fn print_replay(path: &Path, wanted: Option<&str>) {
     // The warning comes before the outcome, so a reader of standard error sees
     // the state of the file before the answer that state produced.
