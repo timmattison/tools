@@ -412,7 +412,8 @@ pub async fn record(
     report_stop_signals(stop.clone())?;
 
     println!("Recording session to: {}", output_path.display());
-    println!("Press Ctrl-C to stop recording, or 'exit' to end the shell session");
+    println!("To stop the recording, end the recorded program. In a shell, type 'exit'.");
+    println!("Ctrl-C goes to the recorded program.");
     println!();
 
     // Enable raw mode for immediate character input
