@@ -9,15 +9,15 @@
 //!
 //! The summary drops the middle lines and each terminal change that they hold,
 //! for example a color, a cursor movement, or a screen clear. It keeps the last
-//! change of the scroll region (DECSTBM, a soft reset, a full reset, or
-//! DECALN) of the dropped lines, as a scroll region sequence. A DECSTBM that
-//! the terminal ignores is no change. Thus the scroll region after the span is the scroll region of the
-//! full render, and a clip after a hard cut scrolls in its own rows. That
-//! sequence moves the cursor home. The summary writes it bare when the dropped
-//! lines move the cursor home and do not restore an earlier cursor after that,
-//! as in a hard cut. Else, for example for the progress bar of apt, the
-//! sequence sits between DECSC and DECRC, and the tail starts below the
-//! marker.
+//! change of the scroll region (DECSTBM, a soft reset, a full reset, or DECALN)
+//! of the dropped lines, as a scroll region sequence. A DECSTBM that the
+//! terminal ignores is no change. Thus the scroll region after the span is the
+//! scroll region of the full render, and a clip after a hard cut scrolls in its
+//! own rows. That sequence moves the cursor home. The summary writes it bare
+//! when the dropped lines move the cursor home and do not restore an earlier
+//! cursor after that, as in a hard cut. Else, for example for the progress bar
+//! of apt, the sequence sits between DECSC and DECRC, and the tail starts below
+//! the marker.
 //!
 //! A bare sequence goes directly after the marker, and the tail goes on from
 //! the top of the screen. If the dropped lines also clear the whole screen
@@ -132,12 +132,12 @@ pub enum Mode {
     ///
     /// The summary keeps the last change of the scroll region (DECSTBM, a soft
     /// reset, a full reset, or DECALN) of the dropped lines, as a scroll region
-    /// sequence. A DECSTBM that the terminal ignores is no change. Thus the scroll region after
-    /// the span is that of the full render, and a clip after a hard cut
-    /// scrolls in its own rows. The sequence moves the cursor home only when
-    /// the dropped lines move the cursor home and do not restore an earlier
-    /// cursor after that. Else it sits between DECSC and DECRC after the
-    /// marker, and the tail starts below the marker.
+    /// sequence. A DECSTBM that the terminal ignores is no change. Thus the
+    /// scroll region after the span is that of the full render, and a clip
+    /// after a hard cut scrolls in its own rows. The sequence moves the cursor
+    /// home only when the dropped lines move the cursor home and do not restore
+    /// an earlier cursor after that. Else it sits between DECSC and DECRC after
+    /// the marker, and the tail starts below the marker.
     ///
     /// When the cursor ends at home and the dropped lines clear the whole
     /// screen (ED 2 or RIS), as a hard cut does, the summary writes a reset of
@@ -396,11 +396,11 @@ enum Kept {
 ///
 /// The kept text holds the last change of the scroll region: a DECSTBM that
 /// applies to a screen of `rows` rows, as it stands, or `RESET_SCROLL_REGION`
-/// for a soft reset, a full reset, or DECALN. That sequence moves the cursor home. The sequence is
-/// bare when the stream leaves the cursor at home. Else it sits between DECSC
-/// and DECRC, so the cursor stays below the marker. The progress bar of apt
-/// and dpkg leaves the cursor away from home: it saves the cursor, sets the
-/// region, and restores the cursor.
+/// for a soft reset, a full reset, or DECALN. That sequence moves the cursor
+/// home. The sequence is bare when the stream leaves the cursor at home. Else
+/// it sits between DECSC and DECRC, so the cursor stays below the marker. The
+/// progress bar of apt and dpkg leaves the cursor away from home: it saves the
+/// cursor, sets the region, and restores the cursor.
 ///
 /// The tail of a summary with a bare sequence goes on from the top of the
 /// screen. The screen still holds the text of the earlier lines, in the
@@ -503,15 +503,14 @@ fn count_lines(events: &[Event]) -> usize {
 /// summary drops each terminal change that a dropped line holds, except the
 /// last change of the scroll region (DECSTBM, a soft reset, a full reset, or
 /// DECALN), where a DECSTBM that the terminal ignores is no change. It keeps
-/// that change as its own
-/// output event at the time of the marker. The event goes directly after the
-/// marker and before the tail text, except when the dropped lines clear the
-/// whole screen and leave the cursor at home. Then the event goes directly
-/// before the marker, after the head text, and it also resets the colors and
-/// clears the screen. Thus the scroll region after the span is that of the
-/// full render, and a clip after a hard cut scrolls in its own rows and starts
-/// on a clear screen. `kept_changes` gives that event and its place. `rows` is
-/// the height of the terminal that the events draw on.
+/// that change as its own output event at the time of the marker. The event
+/// goes directly after the marker and before the tail text, except when the
+/// dropped lines clear the whole screen and leave the cursor at home. Then the
+/// event goes directly before the marker, after the head text, and it also
+/// resets the colors and clears the screen. Thus the scroll region after the
+/// span is that of the full render, and a clip after a hard cut scrolls in its
+/// own rows and starts on a clear screen. `kept_changes` gives that event and
+/// its place. `rows` is the height of the terminal that the events draw on.
 ///
 /// Each mark of an earlier filter moves as an event at its time does. A mark
 /// before the first such event keeps its time. A mark from the first to the
