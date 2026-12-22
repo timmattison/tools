@@ -2117,3 +2117,49 @@ fn an_osc_4_and_an_osc_104_read_each_of_their_entries() {
         );
     }
 }
+
+#[test]
+fn an_osc_4_and_an_osc_104_read_more_entries_than_vte_gives_parameters() {
+    const COUNT: u8 = 20;
+    // An entry that only its own OSC 4 sets, and that no OSC 104 names.
+    const KEPT: u8 = COUNT;
+    let color = |index: u8| Some((index, 32, 48));
+    let pairs: String = (0..COUNT)
+        .map(|index| format!(";{index};#{index:02x}2030"))
+        .collect();
+    let indices: String = (0..COUNT).map(|index| format!(";{index}")).collect();
+    let entries = |term: &TerminalState| -> Vec<Option<(u8, u8, u8)>> {
+        (0..COUNT)
+            .map(|index| term.palette_override(index))
+            .collect()
+    };
+
+    // The second prefix is an unfinished sequence that the OSC interrupts.
+    for prefix in ["", "\x1b[1"] {
+        for terminator in ["\x07", "\x1b\\"] {
+            let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+            let set = format!(
+                "\x1b]4;{KEPT};#{KEPT:02x}2030{terminator}{prefix}\x1b]4{pairs}{terminator}"
+            );
+            term.process_output(&set).expect("a feed");
+            assert_eq!(
+                entries(&term),
+                (0..COUNT).map(color).collect::<Vec<_>>(),
+                "output: {set:?}"
+            );
+
+            let reset = format!("{prefix}\x1b]104{indices}{terminator}");
+            term.process_output(&reset).expect("a feed");
+            assert_eq!(
+                entries(&term),
+                vec![None; usize::from(COUNT)],
+                "output: {reset:?}"
+            );
+            assert_eq!(
+                term.palette_override(KEPT),
+                color(KEPT),
+                "output: {reset:?}"
+            );
+        }
+    }
+}
