@@ -12,6 +12,11 @@ updates:
     # limit is 3 days. A security update does not wait.
     cooldown:
       default-days: 7
+    # nle-plugins stays on an LTS line of wasmtime, which gets security fixes
+    # for 24 months. A person moves it to the next LTS line.
+    ignore:
+      - dependency-name: "wasmtime*"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo:
         patterns: ["*"]

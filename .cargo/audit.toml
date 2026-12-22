@@ -93,6 +93,17 @@ ignore = [
     # `IndexMap`, which faster-hex does not use. Issue #739.
     "RUSTSEC-2026-0582",
 
+    # wasmtime 48.0.11, the runtime of nle-plugins. The fix is 48.0.12, which was
+    # published on 2026-12-17, thus the 7-day cooldown ends on 2026-12-24. Until
+    # then, none of the three defects is in code that nle-plugins builds or runs.
+
+    # An async fiber. nle-plugins makes only synchronous calls. Issue #739.
+    "RUSTSEC-2026-0691",
+    # Winch. nle-plugins builds only Cranelift. Issue #739.
+    "RUSTSEC-2026-0692",
+    # The GC heap. nle-plugins builds without the `gc` feature. Issue #739.
+    "RUSTSEC-2026-0693",
+
     # The GTK 0.18 crates. Only a Linux build compiles them, through tauri (msgs)
     # and dioxus (nle). The fix waits for a release that leaves GTK 0.18.
 

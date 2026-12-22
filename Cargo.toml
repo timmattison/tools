@@ -24,6 +24,17 @@ yaml-rust2 = "0.12"
 # The version of an NLE plugin (nle-plugins).
 semver = "1"
 
+# The runtime of the NLE plugins (nle-plugins). The host stays on an LTS line,
+# which gets security fixes for 24 months: 48 until 2028-08-20, then 60. Each
+# default feature that the host does not use is off. Without `threads`, the
+# threads proposal of WASM is off too.
+wasmtime = { version = "48.0.11", default-features = false, features = ["cache", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"] }
+# The guest side of a plugin (nle-plugin-guest).
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc", "std"] }
+# Components in the text format, for the tests of nle-plugins.
+wat = "1"
+
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }

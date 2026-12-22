@@ -180,7 +180,7 @@ All of the contract is one WIT package, `nle:plugin`. It holds these parts:
 | `log` | interface | One function that writes a line to the plugin log of the editor |
 | `filter` | interface | The `apply` function of a filter of the event form |
 | `in-place-filter` | interface | The `region-view` record, and the `apply` function of a filter of the in-place form |
-| `span-filter` | interface | The `span` record, and the `apply` function of a filter of the span form |
+| `span-filter` | interface | The `span` record, the `span-context` record, and the `apply` function of a filter of the span form |
 | `analyzer` | interface | The `analyze` function of an analyzer |
 | `canvas` | interface | The `frame` resource that a renderer draws on |
 | `renderer` | interface | The `render` function of a renderer |
@@ -347,16 +347,37 @@ interface span-filter {
         knots: list<knot>,
     }
 
+    /// The size of a terminal, in cells.
+    record terminal-size {
+        width: u16,
+        height: u16,
+    }
+
+    /// What a span filter knows about the timeline outside its region.
+    record span-context {
+        /// The events before the region, at their times on the timeline, in
+        /// the order that they play.
+        before: list<event>,
+        /// The events after the region, at their times on the timeline before
+        /// the pipeline moves them, in the order that they play.
+        after: list<event>,
+        /// The size of the terminal that the events draw on.
+        size: terminal-size,
+        /// True when a screen filter at an earlier step rewrote an event of
+        /// the region. The output that it rewrote holds no line feed.
+        screen-rewritten: bool,
+    }
+
     /// The span filter. It obeys the steps on `SpanFilterFn` in
     /// `src/nle/src/pipeline.rs`: it gets the events, the length, and the
-    /// marks of its region, and it answers new events, a new length, the
-    /// marks of its result, and the knots of its time map. It moves each mark
-    /// that it keeps as it moves time, and it can add marks. The pipeline
-    /// moves the events and the marks after the region by the change in the
-    /// length.
+    /// marks of its region, and the context of the region. It answers new
+    /// events, a new length, the marks of its result, and the knots of its
+    /// time map. It moves each mark that it keeps as it moves time, and it can
+    /// add marks. The pipeline moves the events and the marks after the region
+    /// by the change in the length.
     ///
     /// An `err` answer fails the render with the message.
-    apply: func(region: span, options: list<option-entry>) -> result<span, string>;
+    apply: func(region: span, context: span-context, options: list<option-entry>) -> result<span, string>;
 }
 
 world span-filter-plugin {
@@ -364,6 +385,12 @@ world span-filter-plugin {
     export span-filter;
 }
 ```
+
+The context of a span is the `SpanContext` that a native span filter gets
+(issue #152). Tim decided on 2026-12-22 that a plugin gets all of it: the
+events before the region, the events after it, the size of the terminal, and
+`screen-rewritten` (issue #808, decision D-808-1). Thus a call copies the events
+of the whole timeline into the plugin, and not only the events of the region.
 
 The knots of a span are the part of the filter in the time map of the render
 (issue #819, decision D-819-1). The time map turns a time of the project into
