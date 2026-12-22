@@ -597,3 +597,16 @@ fn a_gif_gets_the_frames_of_an_mp4() {
     assert!(mp4 == gif, "the frames of the GIF differ");
     assert!(yellow_box(&gif[2]).is_some(), "the GIF shows an annotation");
 }
+
+#[test]
+fn a_character_with_no_width_does_not_show() {
+    // The terminal gives no cell to such a character. The font has no glyph
+    // for the joiner, and it gives a box for a glyph that it does not have.
+    let shown = |text: &str| {
+        let note = note(1.0, 1.0, text, &overlay(1, 2));
+        frames_of(&recording(&[note])).remove(1)
+    };
+    let plain = shown("ab");
+    assert!(shown("a\u{200d}b\u{fe0f}") == plain, "the joiner shows");
+    assert!(shown("a\u{301}b") == plain, "the accent shows");
+}
