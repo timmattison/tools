@@ -1988,3 +1988,21 @@ fn a_palette_entry_has_an_override_from_its_osc_4_to_its_osc_104() {
         [None, Some((64, 80, 96))]
     );
 }
+
+#[test]
+fn an_osc_4_with_the_standard_color_sets_the_entry() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+
+    term.process_output("\x1b]4;0;#000000\x07\x1b]4;15;#ffffff\x07")
+        .expect("a feed");
+    assert_eq!(
+        [0, 1, 15].map(|index| term.palette_override(index)),
+        [Some((0, 0, 0)), None, Some((255, 255, 255))]
+    );
+
+    term.process_output("\x1b]104;0\x07").expect("a feed");
+    assert_eq!(
+        [0, 15].map(|index| term.palette_override(index)),
+        [None, Some((255, 255, 255))]
+    );
+}
