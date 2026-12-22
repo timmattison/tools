@@ -1,4 +1,4 @@
-use crate::{line_drawing_glyph, Cell, ColorSource, TerminalState, TerminalTheme};
+use crate::{line_drawing_glyph, Cell, ColorSource, SavedCursor, TerminalState, TerminalTheme};
 
 #[test]
 fn test_terminal_theme_creation() {
@@ -1644,6 +1644,48 @@ fn vt_and_ff_do_the_same_as_a_line_feed() {
             assert!(state == line_feed, "{control:?} after {setup:?}");
         }
     }
+}
+
+// Tests of the soft reset (DECSTR).
+
+/// The soft reset (DECSTR).
+const DECSTR: &str = "\x1b[!p";
+
+#[test]
+fn decstr_resets_the_modes_and_the_pen_and_keeps_the_screen() {
+    // As ReallyReset in xterm's charproc.c with `full` false. The cursor goes
+    // to column 5 of row 3 last, because DECSTBM moves it home.
+    let before = feed_on(
+        10,
+        6,
+        &format!("ab\x1b[?25l\x1b[?7l{ALL_ON}\x1b[31;42m\x1b(0\x1b[2;4r\x1b[3;5H"),
+    );
+    let mut after = before.clone();
+    after.take_changed_rows();
+    after.process_output(DECSTR).unwrap();
+
+    assert_eq!(after.scroll_region(), (0, 5));
+    assert!(after.uses_autowrap());
+    assert!(after.is_cursor_visible());
+    // The state that DECSC saves holds the cursor, each part of the pen, and
+    // the character set. A new part of the pen that the reset forgets fails
+    // here.
+    let expected = SavedCursor {
+        x: 4,
+        y: 2,
+        ..TerminalState::new(10, 6, TerminalTheme::auto()).cursor_state()
+    };
+    assert!(after.cursor_state() == expected);
+    assert!(after.grid == before.grid);
+    assert_eq!(after.take_changed_rows(), Vec::<usize>::new());
+    assert_eq!(after.restore_count(), before.restore_count());
+}
+
+#[test]
+fn decstr_keeps_a_pending_wrap() {
+    let state = feed_on(5, 3, &format!("abcde{DECSTR}X"));
+    assert_eq!(row_text(&state, 0), "abcde");
+    assert_eq!(row_text(&state, 1), "X");
 }
 
 #[test]
