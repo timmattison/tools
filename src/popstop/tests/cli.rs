@@ -116,6 +116,14 @@ const NO_IDLE_SLEEP_LINE: &str = "popstop: this Mac does not idle sleep while po
 /// The line that tells the user how to stop a foreground copy.
 const PRESS_CTRL_C_LINE: &str = "popstop: press Ctrl-C to stop";
 
+/// What popstop writes when the parent of a copy set `SIGTERM` to ignore.
+const SIGTERM_IGNORED_LINES: &str = "\
+popstop: the process that started this copy set SIGTERM to ignore, so this copy did not start
+popstop: popstop --stop sends SIGTERM, thus it cannot stop a copy that ignores SIGTERM
+popstop: start popstop from a process that does not ignore SIGTERM. In a shell script, remove this \
+command: trap '' TERM
+";
+
 /// The working directory of a background copy. No volume can unmount while
 /// a process holds a directory on it, and the root directory is on no volume
 /// that a user unmounts.
@@ -1469,6 +1477,48 @@ fn a_hangup_stops_a_foreground_copy() {
 #[test]
 fn a_termination_signal_stops_a_foreground_copy() {
     a_signal_stops_a_foreground_copy(SIGTERM);
+}
+
+/// Starts popstop with `arguments` from a parent that set `SIGTERM` to ignore.
+/// The copy must refuse to start, and the user must read the cause.
+///
+/// `popstop --stop` sends `SIGTERM`, thus it cannot stop a copy that keeps
+/// that signal ignored. The arguments give the copy a time limit, which is the
+/// backstop of a copy that starts.
+fn a_copy_that_no_stop_can_reach_refuses_to_start(arguments: &[impl AsRef<OsStr>]) {
+    let _turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let mut command = popstop_that_ignores(&[SIGTERM]);
+    command.arg("--state-dir").arg(&dir).args(arguments);
+
+    let (status, report, errors) = outcome_of(&mut command);
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a copy that no stop can reach is an error: {status}. Its stdout:\n{report}\nIts \
+         stderr:\n{errors}"
+    );
+    assert_eq!(
+        errors, SIGTERM_IGNORED_LINES,
+        "the refusal names the cause and the next step"
+    );
+    assert_eq!(
+        report, "",
+        "a problem goes to stderr, thus a script that reads stdout sees nothing"
+    );
+    assert_eq!(holder(&dir), None, "a copy that refused holds no lock");
+}
+
+#[test]
+fn a_foreground_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
+    a_copy_that_no_stop_can_reach_refuses_to_start(&["--exit-after", "1"]);
+}
+
+#[test]
+fn a_background_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
+    a_copy_that_no_stop_can_reach_refuses_to_start(&background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
 }
 
 #[test]
