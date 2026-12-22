@@ -393,7 +393,8 @@ impl TerminalTheme {
 /// writer can say the color again in the form that the source used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorSource {
-    /// The default color of the theme. SGR 0, RIS, and a cleared cell give it.
+    /// The default color of the theme. SGR 0, RIS, DECSTR, and a cleared cell
+    /// give it.
     #[default]
     Default,
     /// One of the 16 base colors, from 0 to 15. SGR 30-37 and 40-47 give 0 to
@@ -1066,7 +1067,7 @@ impl TerminalState {
 
     /// Returns the scrolling region as `(top, bottom)`, counted from zero,
     /// with both rows included. `CSI Pt ; Pb r` (DECSTBM) sets it. It is the
-    /// full screen after `new` and after RIS.
+    /// full screen after `new`, after RIS, and after DECSTR.
     pub fn scroll_region(&self) -> (usize, usize) {
         (self.scroll_top, self.scroll_bottom)
     }
@@ -1088,7 +1089,8 @@ impl TerminalState {
     }
 
     /// Returns whether autowrap is on (mode 7, DECAWM). `CSI ? 7 h` turns it
-    /// on, and `CSI ? 7 l` turns it off. It is on after `new` and after RIS.
+    /// on, and `CSI ? 7 l` turns it off. It is on after `new`, after RIS, and
+    /// after DECSTR.
     pub fn uses_autowrap(&self) -> bool {
         self.autowrap
     }
@@ -1360,6 +1362,38 @@ impl TerminalState {
         self.scroll_bottom = self.height - 1;
     }
 
+    /// Gives the pen the default colors and no attribute, as SGR 0.
+    fn reset_pen(&mut self) {
+        self.current_fg = self.theme.foreground;
+        self.current_bg = self.theme.background;
+        self.current_fg_source = ColorSource::Default;
+        self.current_bg_source = ColorSource::Default;
+        self.bold = false;
+        self.italic = false;
+        self.underline = false;
+        self.dim = false;
+        self.blink = false;
+        self.reverse = false;
+        self.hidden = false;
+        self.strikethrough = false;
+    }
+
+    /// Resets the state that a soft reset (DECSTR) and a full reset (RIS) both
+    /// reset, as the common part of ReallyReset in xterm's charproc.c: the
+    /// scrolling region, the pen, the character set, autowrap, and the
+    /// visibility of the cursor. The cursor, a pending wrap, the cells, and
+    /// the alternate screen do not change.
+    ///
+    /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
+    /// and strikethrough at a DECSTR.
+    fn reset_modes(&mut self) {
+        self.reset_scroll_region();
+        self.reset_pen();
+        self.use_acs = false;
+        self.autowrap = true;
+        self.cursor_visible = true;
+    }
+
     /// Tells if the cursor is on a row of the scrolling region. IL and DL do
     /// nothing when it is not.
     fn cursor_in_scroll_region(&self) -> bool {
@@ -1607,21 +1641,7 @@ impl TerminalState {
             }
 
             match code {
-                0 => {
-                    // Reset
-                    self.current_fg = self.theme.foreground;
-                    self.current_bg = self.theme.background;
-                    self.current_fg_source = ColorSource::Default;
-                    self.current_bg_source = ColorSource::Default;
-                    self.bold = false;
-                    self.italic = false;
-                    self.underline = false;
-                    self.dim = false;
-                    self.blink = false;
-                    self.reverse = false;
-                    self.hidden = false;
-                    self.strikethrough = false;
-                }
+                0 => self.reset_pen(),
                 1 => self.bold = true,
                 2 => self.dim = true,
                 3 => self.italic = true,
@@ -1955,6 +1975,12 @@ impl TerminalState {
                 }
                 _ => {}
             }
+            return;
+        }
+
+        // DECSTR, the soft reset (CSI ! p).
+        if intermediates == b"!" && action == 'p' {
+            self.reset_modes();
             return;
         }
 
@@ -2345,22 +2371,7 @@ impl TerminalState {
             b'c' => {
                 // Reset terminal (RIS) - full reset
                 self.clear_screen();
-                self.reset_scroll_region();
-                self.current_fg = self.theme.foreground;
-                self.current_bg = self.theme.background;
-                self.current_fg_source = ColorSource::Default;
-                self.current_bg_source = ColorSource::Default;
-                self.bold = false;
-                self.italic = false;
-                self.underline = false;
-                self.dim = false;
-                self.blink = false;
-                self.reverse = false;
-                self.hidden = false;
-                self.strikethrough = false;
-                self.cursor_visible = true;
-                self.use_acs = false;
-                self.autowrap = true;
+                self.reset_modes();
                 self.wrap_pending = false;
                 self.alt_screen = false;
                 self.saved = [self.cursor_state(); 2];

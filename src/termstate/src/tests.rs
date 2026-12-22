@@ -312,6 +312,11 @@ fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
         // DECSMBV and DECCARA.
         "\x1b[2 u",
         "\x1b[1;5;10;10;1$r",
+        // Only the one intermediate ! makes DECSTR.
+        "\x1b[p",
+        "\x1b[?p",
+        "\x1b[?!p",
+        "\x1b[!!p",
         // A second intermediate after the ? makes neither DECSET nor DECRST.
         "\x1b[?1049 h",
         "\x1b[?1049 l",
