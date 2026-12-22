@@ -2008,3 +2008,32 @@ fn an_osc_4_with_the_standard_color_sets_the_entry() {
         [None, Some((255, 255, 255))]
     );
 }
+
+#[test]
+fn an_osc_4_and_an_osc_104_read_each_of_their_entries() {
+    const SET: &str = "\x1b]4;1;#102030\x07\x1b]4;2;#405060\x07\x1b]4;3;#708090\x07";
+    const ONE: Option<(u8, u8, u8)> = Some((16, 32, 48));
+    const TWO: Option<(u8, u8, u8)> = Some((64, 80, 96));
+    const THREE: Option<(u8, u8, u8)> = Some((112, 128, 144));
+
+    let cases = [
+        (
+            "\x1b]4;1;#102030;2;#405060\x07".to_string(),
+            [ONE, TWO, None],
+        ),
+        ("\x1b]4;1;?;2;#405060\x07".to_string(), [None, TWO, None]),
+        (format!("{SET}\x1b]104\x07"), [None, None, None]),
+        (format!("{SET}\x1b]104;\x07"), [None, None, None]),
+        (format!("{SET}\x1b]104;1;2\x07"), [None, None, THREE]),
+        (format!("{SET}\x1b]104;x;2\x07"), [ONE, None, THREE]),
+    ];
+    for (output, expected) in cases {
+        let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+        term.process_output(&output).expect("a feed");
+        assert_eq!(
+            [1, 2, 3].map(|index| term.palette_override(index)),
+            expected,
+            "output: {output:?}"
+        );
+    }
+}
