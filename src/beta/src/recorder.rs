@@ -251,65 +251,83 @@ impl InputEnd {
     }
 }
 
-/// Starts a thread that copies `input`, what the user types, to the recording and to
-/// `writer`, the input of the recorded program.
+/// Starts a thread that copies `keys` to `writer`, the input of the recorded
+/// program. At the end of `keys`, it does what `end` says.
 ///
-/// The read blocks until a person types, so nothing waits for this thread.
-///
-/// When standard input is a terminal, its end is a hangup, because raw mode
-/// gives a Ctrl-D as a byte. `stop` then gets a SIGHUP, also when the system
-/// sends no signal to `beta`. If the parent of `beta` set SIGHUP to ignore, the
-/// recording continues, and the program gets the end of its input.
-fn record_input(
-    session: Arc<RecordingSession>,
-    mut input: impl Read + Send + 'static,
-    mut writer: Box<dyn Write + Send>,
-    end: InputEnd,
-    stop: Sender<c_int>,
-) {
+/// A write that fails stops the thread.
+fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end: InputEnd) {
     thread::spawn(move || {
-        let mut buffer = vec![0; 4096];
-        let mut decoder = TextDecoder::default();
-        let forwards = loop {
-            match input.read(&mut buffer) {
-                Ok(0) => break true, // EOF
-                Ok(n) => {
-                    let data = &buffer[..n];
-                    session.add_event(EventType::Input, decoder.decode(data));
-
-                    // Forward to PTY
-                    if let Err(e) = writer.write_all(data).and_then(|()| writer.flush()) {
-                        tell(&format!("Failed to write to PTY: {e}"));
-                        break false;
-                    }
+        let written = keys
+            .iter()
+            .try_for_each(|data| writer.write_all(&data).and_then(|()| writer.flush()));
+        if let Err(e) = written {
+            tell(&format!("Failed to write to PTY: {e}"));
+        } else {
+            match end {
+                // The drop of the writer types a newline and the end of the input.
+                InputEnd::Pipe => return,
+                InputEnd::Hangup => {}
+                // The first byte ends a half-typed line, and the second one is
+                // then the end of the input.
+                InputEnd::IgnoredHangup => {
+                    let _ = writer.write_all(&[END_OF_INPUT; 2]);
                 }
-                Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
-                Err(e) => {
-                    tell(&format!("Error reading from stdin: {e}"));
-                    break true;
-                }
-            }
-        };
-        session.add_event(EventType::Input, decoder.finish());
-
-        if !forwards {
-            return;
-        }
-        match end {
-            // The drop of the writer types a newline and the end of the input.
-            InputEnd::Pipe => return,
-            InputEnd::Hangup => {
-                let _ = stop.send(libc::SIGHUP);
-            }
-            // The first byte ends a half-typed line, and the second one is then
-            // the end of the input.
-            InputEnd::IgnoredHangup => {
-                let _ = writer.write_all(&[END_OF_INPUT; 2]);
             }
         }
         // The newline of the drop runs a half-typed line. The terminal of a
         // person does not do that when it closes.
         std::mem::forget(writer);
+    });
+}
+
+/// Starts two threads. One reads `input`, what the user types, into the
+/// recording. The other one copies it to `writer`, the input of the recorded
+/// program.
+///
+/// A write blocks while the program reads no input, and only the read finds the
+/// end of the input. Thus the read does not wait for the write, and it
+/// continues after a write that fails.
+///
+/// The read blocks until a person types, so nothing waits for these threads.
+///
+/// The end of the keys of a terminal is a hangup, because raw mode gives a
+/// Ctrl-D as a byte. With [`InputEnd::Hangup`], `stop` then gets a SIGHUP, also
+/// when the system sends no signal to `beta`. With the other values of `end`,
+/// the recording continues, and the program gets the end of its input.
+fn record_input(
+    session: Arc<RecordingSession>,
+    mut input: impl Read + Send + 'static,
+    writer: Box<dyn Write + Send>,
+    end: InputEnd,
+    stop: Sender<c_int>,
+) {
+    // No bound, so the read never waits. The recording keeps each byte already.
+    let (typed, keys) = mpsc::channel();
+    forward_input(writer, keys, end);
+    thread::spawn(move || {
+        let mut buffer = vec![0; 4096];
+        let mut decoder = TextDecoder::default();
+        loop {
+            match input.read(&mut buffer) {
+                Ok(0) => break, // EOF
+                Ok(n) => {
+                    let data = &buffer[..n];
+                    session.add_event(EventType::Input, decoder.decode(data));
+                    // The send fails after a failed write, and the read continues.
+                    let _ = typed.send(data.to_vec());
+                }
+                Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
+                Err(e) => {
+                    tell(&format!("Error reading from stdin: {e}"));
+                    break;
+                }
+            }
+        }
+        session.add_event(EventType::Input, decoder.finish());
+
+        if matches!(end, InputEnd::Hangup) {
+            let _ = stop.send(libc::SIGHUP);
+        }
     });
 }
 
