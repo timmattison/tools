@@ -753,8 +753,13 @@ starts at or after the end of the rendered recording is not in it. An
 annotation that continues after the end stops at the end. An annotation whose
 whole time a filter removed is not in the rendered recording.
 
-`beta export web` shows the annotations of a rendered recording. `beta export
-video`, `beta play`, and the preview pane of `nle` do not draw them yet.
+`beta export web` and `beta export video` show the annotations of a rendered
+recording. An annotation above or below the terminal makes the frame of a video
+higher. When such an annotation is in the recording and the export has a
+resolution, the video keeps that size, and the terminal and the annotations
+scale down to fit into it. A recording with no such annotation does not scale,
+thus a small resolution cuts its frame. `beta play` and the preview pane of
+`nle` do not draw annotations yet.
 
 ## The cursor filter
 

@@ -1,9 +1,11 @@
+use super::annotations::AnnotationLayer;
+use super::layout::{pixel_coord, FrameLayout, PixelBox};
 use super::tmux::{
     adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
     is_valid_cursor_position, protect_status_bar_area,
 };
 use crate::{Chapter, EventType, Recording};
-use ab_glyph::{Font, FontVec, PxScale};
+use ab_glyph::{Font, FontVec};
 use anyhow::{Context, Result};
 use image::{ImageBuffer, Rgb, RgbImage};
 use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut};
@@ -29,7 +31,7 @@ fn is_light_color(color: (u8, u8, u8)) -> bool {
     luminance > 127.0
 }
 
-struct FontManager {
+pub(super) struct FontManager {
     fonts: Vec<FontVec>,
     glyph_cache: HashMap<char, usize>, // Character -> font index
 }
@@ -37,7 +39,7 @@ struct FontManager {
 impl FontManager {
     /// Loads the fonts for the frames. With `Some(path)`, it loads only that
     /// file and no system font. With `None`, it loads the system fonts.
-    fn new(font: Option<&Path>) -> Result<Self> {
+    pub(super) fn new(font: Option<&Path>) -> Result<Self> {
         let mut fonts = Vec::new();
 
         if let Some(path) = font {
@@ -72,7 +74,7 @@ impl FontManager {
         })
     }
 
-    fn get_best_font_for_char(&mut self, ch: char) -> &FontVec {
+    pub(super) fn get_best_font_for_char(&mut self, ch: char) -> &FontVec {
         // Check cache first
         if let Some(&font_index) = self.glyph_cache.get(&ch) {
             return &self.fonts[font_index];
@@ -167,7 +169,20 @@ pub async fn export_video(
         path
     });
 
-    let (width, height) = parse_resolution(&resolution, &recording)?;
+    let resolution = resolution.as_deref().map(parse_resolution).transpose()?;
+    let annotations =
+        AnnotationLayer::new(&recording.annotations, recording.width, recording.height);
+    let layout = FrameLayout::new(
+        recording.width,
+        recording.height,
+        annotations.bands(),
+        resolution,
+    );
+    // With a resolution, the user sets the size of the frame.
+    if resolution.is_none() {
+        annotations.check_frame_height(&layout)?;
+    }
+    let (width, height) = layout.size();
     let terminal_theme = TerminalTheme::from_name(&theme);
 
     let chapters = if is_gif(&output_path) {
@@ -211,7 +226,8 @@ pub async fn export_video(
     let total_frames = generate_and_encode_video(
         &recording,
         &output_path,
-        (width, height),
+        &layout,
+        annotations,
         fps,
         terminal_theme,
         optimize_web,
@@ -226,32 +242,20 @@ pub async fn export_video(
     Ok(())
 }
 
-fn parse_resolution(resolution: &Option<String>, recording: &Recording) -> Result<(u32, u32)> {
-    if let Some(res) = resolution {
-        let parts: Vec<&str> = res.split('x').collect();
-        if parts.len() != 2 {
-            anyhow::bail!("Invalid resolution format. Use WIDTHxHEIGHT (e.g., 1920x1080)");
-        }
-
-        let width = parts[0]
+/// Reads the value of `--resolution`, in the form `WIDTHxHEIGHT`.
+fn parse_resolution(resolution: &str) -> Result<(u32, u32)> {
+    let parts: Vec<&str> = resolution.split('x').collect();
+    let &[width, height] = parts.as_slice() else {
+        anyhow::bail!("Invalid resolution format. Use WIDTHxHEIGHT (e.g., 1920x1080)");
+    };
+    Ok((
+        width
             .parse::<u32>()
-            .context("Invalid width in resolution")?;
-        let height = parts[1]
+            .context("Invalid width in resolution")?,
+        height
             .parse::<u32>()
-            .context("Invalid height in resolution")?;
-
-        Ok((width, height))
-    } else {
-        const SCALE: u32 = 4; // 4x resolution for fine control
-        let char_width = 6 * SCALE - 1; // 23px - 0.25px tighter
-        let char_height = 13 * SCALE + 1; // 53px - 0.25px looser
-        let padding = 40 * SCALE; // 160px at 4x
-
-        let width = (recording.width as u32 * char_width) + (padding * 2);
-        let height = (recording.height as u32 * char_height) + (padding * 2);
-
-        Ok((width, height))
-    }
+            .context("Invalid height in resolution")?,
+    ))
 }
 
 #[expect(
@@ -261,14 +265,15 @@ fn parse_resolution(resolution: &Option<String>, recording: &Recording) -> Resul
 fn generate_and_encode_video(
     recording: &Recording,
     output_path: &Path,
-    size: (u32, u32),
+    layout: &FrameLayout,
+    mut annotations: AnnotationLayer,
     fps: u32,
     theme: TerminalTheme,
     optimize_web: bool,
     font: Option<&Path>,
     chapters_file: Option<&Path>,
 ) -> Result<usize> {
-    let (width, height) = size;
+    let (width, height) = layout.size();
     let frame_duration = 1.0 / f64::from(fps);
     #[expect(
         clippy::cast_possible_truncation,
@@ -292,6 +297,7 @@ fn generate_and_encode_video(
         .take()
         .context("Failed to get FFmpeg stdin")?;
 
+    let text_color = theme.foreground;
     let mut terminal_state =
         TerminalState::new(recording.width as usize, recording.height as usize, theme);
 
@@ -323,7 +329,14 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let frame = render_terminal_to_image(&terminal_state, width, height, &mut font_manager)?;
+        let mut frame = render_terminal_to_image(&terminal_state, layout, &mut font_manager)?;
+        annotations.draw(
+            &mut frame,
+            current_time,
+            layout,
+            &mut font_manager,
+            text_color,
+        );
 
         // Write frame data directly to FFmpeg
         stdin
@@ -353,64 +366,24 @@ fn generate_and_encode_video(
     Ok(total_frames)
 }
 
-fn calculate_font_baseline(font: &impl Font, font_size: f32) -> f32 {
-    let scale = PxScale::from(font_size);
-
-    let units_per_em = font.units_per_em().unwrap_or(1000.0);
-    let scale_factor = scale.y / units_per_em;
-
-    let ascent = font.ascent_unscaled() * scale_factor;
-
-    // Cap baseline to leave room for descenders (scaled for 4x)
-    ascent.min(48.0).round()
-}
-
-/// Pixel offset of the leading edge of the cell at grid coordinate `index`.
-///
-/// Grid coordinates are bounded by the recording's `u16` terminal dimensions and
-/// `cell_size` is a small compile-time constant, so `index * cell_size + padding`
-/// always fits in a `u32`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "grid indices come from the recording's u16 terminal dimensions, so they always fit in u32"
-)]
-fn cell_offset(index: usize, cell_size: u32, padding: u32) -> u32 {
-    padding + (index as u32 * cell_size)
-}
-
-/// Converts a pixel offset into the signed coordinate the `imageproc` drawing
-/// calls take.
-///
-/// Every offset is produced by [`cell_offset`], i.e. a grid index bounded by the
-/// recording's `u16` terminal size times a small cell constant, so it stays far
-/// below `i32::MAX` and cannot wrap.
-#[expect(
-    clippy::cast_possible_wrap,
-    reason = "pixel offsets are bounded by the recording's u16 terminal size times a small cell constant, so they never reach i32::MAX"
-)]
-const fn pixel_coord(offset: u32) -> i32 {
-    offset as i32
-}
-
-/// Baseline row for a glyph drawn in the cell whose top edge is at `cell_top`.
-///
-/// `cell_top` is a bounded pixel offset (see [`pixel_coord`]) and
-/// [`calculate_font_baseline`] caps the offset at 48 pixels, so the rounded sum
-/// always fits in an `i32`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a bounded cell offset plus a baseline capped at 48 pixels stays far inside i32's range"
-)]
-fn baseline_y(cell_top: u32, baseline_offset: f32) -> i32 {
-    (cell_top as f32 + baseline_offset).round() as i32
+/// Fills `area` with one color. The part outside the image is not drawn, and
+/// an empty area draws nothing.
+fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u8)) {
+    let (width, height) = area.size();
+    // `of_size` panics on a side of 0, which a very small resolution can give.
+    if width == 0 || height == 0 {
+        return;
+    }
+    let rect = Rect::at(pixel_coord(area.left), pixel_coord(area.top)).of_size(width, height);
+    draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 
 fn render_terminal_to_image(
     terminal_state: &TerminalState,
-    width: u32,
-    height: u32,
+    layout: &FrameLayout,
     font_manager: &mut FontManager,
 ) -> Result<RgbImage> {
+    let (width, height) = layout.size();
     let mut image = ImageBuffer::new(width, height);
     let theme = terminal_state.get_theme();
 
@@ -420,20 +393,7 @@ fn render_terminal_to_image(
         *pixel = bg_color;
     }
 
-    // Use fixed character cell dimensions to match terminal expectations
-    const SCALE: u32 = 4; // 4x resolution for fine control
-    let char_width = 6_u32 * SCALE - 1; // 23px - 0.25px tighter
-    let char_height = 13_u32 * SCALE + 1; // 53px - 0.25px looser
-    let font_size = 12.0 * SCALE as f32; // 48pt at 4x
-    let scale = PxScale::from(font_size);
-
-    // Get the primary font for baseline calculation
-    let primary_font = &font_manager.fonts[0];
-    let baseline_offset = calculate_font_baseline(primary_font, font_size);
-
-    let padding_x = 20 * SCALE; // 80px at 4x
-    let padding_y = 20 * SCALE; // 80px at 4x
-
+    let text_size = layout.text_size();
     let grid = terminal_state.get_grid();
 
     // Detect tmux layout for color correction and cursor validation
@@ -441,35 +401,16 @@ fn render_terminal_to_image(
 
     // Pass 1: Render all cell backgrounds first (including status bar)
     for (y, row) in grid.iter().enumerate() {
-        // Use integer positioning to avoid gaps
-        let pixel_y = cell_offset(y, char_height, padding_y);
-
         for (x, cell) in row.iter().enumerate() {
-            let pixel_x = cell_offset(x, char_width, padding_x);
-
-            // Draw background color for this cell - ensure it fills the entire cell
-            let bg_rect = Rect::at(pixel_coord(pixel_x), pixel_coord(pixel_y))
-                .of_size(char_width, char_height);
-
             // Get resolved colors from terminal state (handles dynamic palette, overrides, etc.)
             let (_, bg_color) = terminal_state.resolve_cell_colors(cell);
-
-            draw_filled_rect_mut(
-                &mut image,
-                bg_rect,
-                Rgb([bg_color.0, bg_color.1, bg_color.2]),
-            );
+            fill_box(&mut image, layout.cell(x, y), bg_color);
         }
     }
 
     // Pass 2: Render all text on top of backgrounds (including status bar)
     for (y, row) in grid.iter().enumerate() {
-        // Use integer positioning to avoid gaps
-        let pixel_y = cell_offset(y, char_height, padding_y);
-
         for (x, cell) in row.iter().enumerate() {
-            let pixel_x = cell_offset(x, char_width, padding_x);
-
             // Draw the character if it's not empty
             if cell.ch != ' ' && cell.ch != '\x00' {
                 // Get resolved colors from terminal state (handles dynamic palette, overrides, etc.)
@@ -488,43 +429,26 @@ fn render_terminal_to_image(
                 }
 
                 let text = cell.ch.to_string();
-                let font_scale = if cell.bold {
-                    PxScale::from(font_size) // Same size for crisp rendering
-                } else {
-                    scale
-                };
-
                 // Get the best font for this character
                 let font = font_manager.get_best_font_for_char(cell.ch);
 
-                // Position text properly within the character cell
-                // Ensure integer positioning for crisp rendering
-                let text_x = pixel_coord(pixel_x);
-                let text_y = baseline_y(pixel_y, baseline_offset);
+                // The text line starts at the top of the cell. `draw_text_mut`
+                // adds the font ascent itself, so this code must not add it.
+                let cell_box = layout.cell(x, y);
 
                 draw_text_mut(
                     &mut image,
                     Rgb([fg_color.0, fg_color.1, fg_color.2]),
-                    text_x,
-                    text_y,
-                    font_scale,
+                    pixel_coord(cell_box.left),
+                    pixel_coord(cell_box.top),
+                    text_size,
                     font,
                     &text,
                 );
 
                 // Add underline if needed
                 if cell.underline {
-                    let underline_rect = Rect::at(
-                        pixel_coord(pixel_x),
-                        pixel_coord(pixel_y + char_height - (2 * SCALE)),
-                    )
-                    .of_size(char_width, SCALE); // Scale underline thickness
-
-                    draw_filled_rect_mut(
-                        &mut image,
-                        underline_rect,
-                        Rgb([fg_color.0, fg_color.1, fg_color.2]),
-                    );
+                    fill_box(&mut image, layout.underline(x, y), fg_color);
                 }
             }
         }
@@ -540,23 +464,8 @@ fn render_terminal_to_image(
             let (adj_cursor_x, adj_cursor_y) =
                 adjust_coordinates_for_tmux(cursor_x, cursor_y, tmux_layout.as_ref());
 
-            // Calculate cursor pixel position - align with text rendering
-            let cursor_pixel_x = cell_offset(adj_cursor_x, char_width, padding_x);
-            let cell_top_y = cell_offset(adj_cursor_y, char_height, padding_y);
-
-            // Position cursor to align with text baseline - start from baseline and extend down
-            // This matches how terminals typically render cursors
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "calculate_font_baseline already rounds its result and caps it at 48.0, and a font ascent is never negative, so this converts a whole number of pixels in 0..=48"
-            )]
-            let cursor_height = baseline_offset as u32;
-            let cursor_pixel_y = cell_top_y + cursor_height;
-
-            // Draw cursor as inverted block aligned with text
-            let cursor_rect = Rect::at(pixel_coord(cursor_pixel_x), pixel_coord(cursor_pixel_y))
-                .of_size(char_width, cursor_height);
+            // The cursor is a block that fills its cell.
+            let cursor_box = layout.cell(adj_cursor_x, adj_cursor_y);
 
             // Get the cell at cursor position to determine colors
             let grid = terminal_state.get_grid();
@@ -567,25 +476,19 @@ fn render_terminal_to_image(
                 let (fg_color, bg_color) = terminal_state.resolve_cell_colors(cell);
 
                 // Draw inverted cursor block (swap fg/bg colors)
-                draw_filled_rect_mut(
-                    &mut image,
-                    cursor_rect,
-                    Rgb([fg_color.0, fg_color.1, fg_color.2]),
-                );
+                fill_box(&mut image, cursor_box, fg_color);
 
                 // If there's a character at cursor position, redraw it with inverted colors
                 if cell.ch != ' ' && cell.ch != '\x00' {
                     let text = cell.ch.to_string();
                     let font = font_manager.get_best_font_for_char(cell.ch);
-                    let text_x = pixel_coord(cursor_pixel_x);
-                    let text_y = baseline_y(cell_top_y, baseline_offset);
 
                     draw_text_mut(
                         &mut image,
                         Rgb([bg_color.0, bg_color.1, bg_color.2]),
-                        text_x,
-                        text_y,
-                        scale,
+                        pixel_coord(cursor_box.left),
+                        pixel_coord(cursor_box.top),
+                        text_size,
                         font,
                         &text,
                     );
