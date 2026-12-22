@@ -988,6 +988,7 @@ dependencies = [
  "termstate",
  "tokio",
  "tokio-stream",
+ "unicode-width",
 ]
 
 [[package]]
@@ -3657,9 +3658,10 @@ dependencies = [
  "crossterm",
  "libc",
  "occ",
+ "portable-pty",
  "ratatui",
  "shellquote",
- "signal-hook 0.3.18",
+ "stopsignals",
  "termsize",
  "testcolor",
  "textfit",
@@ -11316,6 +11318,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "stopsignals"
+version = "0.1.0"
+dependencies = [
+ "childenv",
+ "libc",
+ "signal-hook 0.3.18",
+ "stopsignals",
+ "tokio",
+]
+
+[[package]]
 name = "streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11482,6 +11495,7 @@ dependencies = [
  "serde_json",
  "shellquote",
  "signal-hook 0.3.18",
+ "stopsignals",
  "tempfile",
  "testcolor",
 ]
@@ -13523,6 +13537,7 @@ dependencies = [
  "serde_json",
  "shellquote",
  "signal-hook 0.3.18",
+ "stopsignals",
  "tempfile",
  "termbar",
  "testcolor",

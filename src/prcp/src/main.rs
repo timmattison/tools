@@ -682,6 +682,10 @@ async fn main() -> Result<()> {
     // operation completes normally (which would cause a hang when awaiting this task).
     let shutdown_signal = shutdown.clone();
     let done_signal = key_listener_done.clone();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "moves to stopsignals in issue #662"
+    )]
     let signal_task = task::spawn(async move {
         loop {
             tokio::select! {

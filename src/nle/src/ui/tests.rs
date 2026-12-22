@@ -119,12 +119,12 @@ fn panels_root() -> Element {
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let view = use_signal(View::default);
-    let selection = use_signal(|| None::<Selection>);
+    let selection = use_signal(|| None::<Selected>);
     let banner = use_signal(|| None::<String>);
     rsx! {
         PreviewPane { rendered, transport, theme }
         Timeline { loaded, rendered, transport, view, selection, banner }
-        PropertiesPanel { loaded, on_result: |_| {} }
+        PropertiesPanel { loaded, selection, rendered, on_result: |_| {} }
     }
 }
 
@@ -826,13 +826,55 @@ impl Window {
     /// Sends the pointer event `name` of the primary button at `client_x`, with
     /// `buttons` held, to the area of the ruler and the tracks, and renders.
     fn pointer_on_timeline(&mut self, name: &str, client_x: f64, buttons: u16) {
-        let view = self.timeline_view();
+        self.pointer_on(self.timeline_view(), name, client_x, buttons);
+    }
+
+    /// Sends the pointer event `name` of the primary button at `client_x`, with
+    /// `buttons` held, to the element, and renders.
+    fn pointer_on(&mut self, id: ElementId, name: &str, client_x: f64, buttons: u16) {
         let data = Rc::new(PlatformEventData::new(Box::new(pointer_data(
             client_x, buttons, 0,
         ))));
         let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
-        self.dom.runtime().handle_event(name, event, view);
+        self.dom.runtime().handle_event(name, event, id);
         self.render();
+    }
+
+    /// The area of the tracks of the timeline: the element with a pointer down
+    /// listener that Dioxus creates right after the view, with the template of
+    /// the view. A press on it that no clip takes starts a selection.
+    fn timeline_tracks(&self) -> ElementId {
+        let view = self.timeline_view();
+        self.listeners["pointerdown"]
+            .iter()
+            .copied()
+            .find(|id| *id != view)
+            .expect("an area of the tracks")
+    }
+
+    /// Selects the region from `start` to `end`, in seconds of a project of
+    /// `FIXTURE_DURATION` seconds, with a drag on an empty area of a track, and
+    /// runs the tasks of the app. The view must show the whole project.
+    async fn select_region(&mut self, start: f64, end: f64) {
+        let tracks = self.timeline_tracks();
+        self.pointer_on(tracks, "pointerdown", timeline_x(start), 1);
+        self.pointer_on_timeline("pointermove", timeline_x(end), 1);
+        self.pointer_on_timeline("pointerup", timeline_x(end), 0);
+        self.settle().await;
+    }
+
+    /// The text that the Start, End, and Speed fields of the speed panel show,
+    /// read from the page.
+    fn speed_field_texts(&self) -> [String; 3] {
+        let panel = text_between(&self.html(), "<h3>Speed</h3>", ">Apply Speed</button>");
+        let texts: Vec<String> = panel
+            .split("<input")
+            .skip(1)
+            .map(|input| text_between(input, " value=\"", "\""))
+            .collect();
+        texts.try_into().unwrap_or_else(|texts: Vec<String>| {
+            panic!("the speed panel shows the fields {texts:?}")
+        })
     }
 
     /// Presses and releases the primary button at `client_x` on the timeline,
@@ -2810,6 +2852,7 @@ async fn the_speed_panel_shows_its_fields_and_the_edited_duration() {
     let page = window.html();
     for text in [
         "Speed",
+        "A region that you select on the timeline fills the start and the end.",
         "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.",
         "Start (s)",
         "End (s)",
@@ -3005,7 +3048,7 @@ fn counting_filters() -> (Arc<FilterRegistry>, Arc<std::sync::atomic::AtomicUsiz
         crate::types::FilterKind::new(COUNTED_KIND),
         move |events, _| {
             counter.fetch_add(1, Ordering::SeqCst);
-            events.to_vec()
+            Ok(events.to_vec())
         },
     );
     (Arc::new(registry), renders)
@@ -3923,6 +3966,175 @@ async fn a_new_recording_opens_with_no_selection() {
 
 /// The class of the band of the selection.
 const SELECTION_CLASS: &str = "class=\"timeline-selection\"";
+
+#[tokio::test]
+async fn a_selected_region_gets_a_speed_with_no_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+
+    let [_, _, speed_field] = window.speed_fields();
+    window.type_into(speed_field, "2");
+    window.click(window.apply_button());
+
+    let page = window.html();
+    assert!(page.contains(&speed_row("10 s to 20 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("1m 0.3s")), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_selection_fills_the_times_after_the_edits_before_it() {
+    let mut window = open_recording().await;
+    window.apply_speed("0", "10", "2");
+    let remove = window.remove_button();
+
+    // The timeline shows the times before the filters. The speed of 2 on the
+    // first 10 s moves the selected region 5 s to the left.
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(window.speed_field_texts(), ["15", "25", "2"]);
+
+    // The new speed makes the region 5 s long. The selection stays on the
+    // same content, so its times follow each edit.
+    window.click(window.apply_button());
+    let page = window.html();
+    assert!(page.contains(&speed_row("15 s to 25 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("0m 55.3s")), "{page}");
+    assert_eq!(window.speed_field_texts(), ["15", "20", "2"]);
+
+    // The Remove button of the first speed: the second one now covers 15 s to
+    // 25 s of the timeline, which holds the first half of the selection.
+    window.click(remove);
+    assert_eq!(window.speed_field_texts(), ["17.5", "25", "2"]);
+}
+
+#[tokio::test]
+async fn a_selection_fills_whole_milliseconds() {
+    let mut window = open_recording().await;
+    // The speed of 3 makes the first 10 s 3.333... s long.
+    window.apply_speed("0", "10", "3");
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(window.speed_field_texts(), ["13.333", "23.333", "3"]);
+}
+
+#[tokio::test]
+async fn a_person_types_over_the_times_of_the_selection() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, speed_field] = window.speed_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+    window.type_into(start_field, "12");
+    assert_eq!(window.speed_field_texts(), ["12", "16", ""]);
+
+    window.type_into(speed_field, "2");
+    window.click(window.apply_button());
+
+    let page = window.html();
+    assert!(page.contains(&speed_row("12 s to 16 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("1m 3.3s")), "{page}");
+    // The typed times are not the times of the selection, so no edit moves
+    // them.
+    assert_eq!(window.speed_field_texts(), ["12", "16", "2"]);
+}
+
+#[tokio::test]
+async fn a_new_selection_fills_the_times_that_a_person_typed_over() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    window.select_region(30.0, 40.0).await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+
+    // The key `i` at the playhead, which is at the start of the selection,
+    // selects the same region again.
+    window.type_into(start_field, "35");
+    assert_eq!(window.speed_field_texts(), ["35", "40", ""]);
+    window.press(window.timeline_view(), &SELECT_FROM_KEY);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+}
+
+#[tokio::test]
+async fn a_drag_over_the_same_region_fills_the_times_that_a_person_typed_over() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+
+    // The one move of this drag gives the region that is selected already. It
+    // is a new selection, as after a drag with more moves.
+    window.select_region(10.0, 20.0).await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+}
+
+#[tokio::test]
+async fn escape_during_a_click_on_a_track_keeps_the_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    // The pointer does not move, so the press selects nothing, and the cancel
+    // has no selection to put back.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_region_drag_puts_back_the_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    // Escape during a drag puts back the state of before the press: the
+    // earlier selection, and the typed times over it.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(40.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+
+    // A cancel of the pointer does the same.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(40.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+    window.pointer_on_timeline("pointercancel", timeline_x(40.0), 0);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+}
+
+#[tokio::test]
+async fn the_typed_times_come_back_when_the_selection_goes_away() {
+    let mut window = open_recording().await;
+    let [start_field, end_field, _] = window.speed_fields();
+    window.type_into(start_field, "1");
+    window.type_into(end_field, "2");
+
+    // Escape during a drag puts back the state of before the press: no
+    // selection, and the typed times.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(10.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(20.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["1", "2", ""]);
+}
 
 #[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {

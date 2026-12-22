@@ -160,6 +160,11 @@ async fn subscribe(cli: &Cli) -> Result<()> {
         Ok(options)
     };
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "moves to stopsignals in issue #664"
+    )]
+    let interrupt = tokio::signal::ctrl_c();
     run_forever(
         connect,
         &cli.topics,
@@ -167,7 +172,7 @@ async fn subscribe(cli: &Cli) -> Result<()> {
         cli.json,
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-        tokio::signal::ctrl_c(),
+        interrupt,
     )
     .await
     .map_err(anyhow::Error::new)
