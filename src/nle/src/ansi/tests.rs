@@ -309,15 +309,21 @@ fn a_private_marker_after_a_parameter_makes_the_sequence_ignored() {
 }
 
 #[test]
-fn a_soft_reset_is_csi_bang_p_with_no_private_marker() {
+fn a_soft_reset_is_decstr_or_decscl_with_a_level_from_61_to_64() {
     for params in ["", "0", "1;3", "62"] {
         assert!(csi(params, "!", 'p', "").is_soft_reset(), "{params:?}");
+    }
+    for params in ["61", "62", "64", "62;1", "62:1"] {
+        assert!(csi(params, "\"", 'p', "").is_soft_reset(), "{params:?}");
+    }
+    for params in ["", "60", "65", "?62", "99999999"] {
+        let other = csi(params, "\"", 'p', "");
+        assert!(!other.is_soft_reset(), "{other:?}");
     }
     for other in [
         csi("?", "!", 'p', ""),
         csi(">1", "!", 'p', ""),
         csi("", "", 'p', ""),
-        csi("62", "\"", 'p', ""),
         csi("", "!!", 'p', ""),
         csi("", "!", 'q', ""),
         Sequence::Escape('c'),

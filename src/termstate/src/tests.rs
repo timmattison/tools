@@ -1713,6 +1713,39 @@ fn decstr_resets_the_modes_and_the_pen_and_keeps_the_screen() {
 }
 
 #[test]
+fn decscl_with_a_level_from_61_to_64_is_a_soft_reset() {
+    // CASE_DECSCL in xterm's charproc.c runs ReallyReset with `full` false
+    // for a first parameter from 61 to the level of the terminal ID, which is
+    // 64 for the default VT420. Else it does nothing.
+    let before = feed_on(
+        10,
+        6,
+        "ab\x1b[31;42m\x1b[3;3H\x1b7\x1b]4;1;#123456\x07\x1b[?7l\x1b[?25l\x1b[2;4r\x1b[3;5H",
+    );
+    let mut reset = before.clone();
+    reset.process_output(DECSTR).unwrap();
+    assert!(reset != before);
+    for level in ["\x1b[61\"p", "\x1b[62\"p", "\x1b[62;1\"p", "\x1b[64;0\"p"] {
+        let mut after = before.clone();
+        after.process_output(level).unwrap();
+        assert!(after == reset, "{level:?}");
+    }
+    for other in [
+        "\x1b[\"p",
+        "\x1b[0\"p",
+        "\x1b[60\"p",
+        "\x1b[65\"p",
+        "\x1b[1;62\"p",
+        "\x1b[?62\"p",
+        "\x1b[62\"\"p",
+    ] {
+        let mut after = before.clone();
+        after.process_output(other).unwrap();
+        assert!(after == before, "{other:?}");
+    }
+}
+
+#[test]
 fn decstr_keeps_a_pending_wrap() {
     let state = feed_on(5, 3, &format!("abcde{DECSTR}X"));
     assert_eq!(row_text(&state, 0), "abcde");
