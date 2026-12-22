@@ -55,6 +55,9 @@ pub enum Parent {
     KeepsHangup,
     /// The input of `beta` is a pipe that holds the line `piped`.
     PipesInput,
+    /// The terminal is full before `beta` starts, so the first write of `beta`
+    /// blocks until the test reads.
+    FillsTerminal,
 }
 
 impl Parent {
@@ -68,6 +71,7 @@ impl Parent {
             // A caught signal has its default action in a child.
             Self::KeepsHangup => Some("trap : HUP; \"$0\" \"$@\"; exit $?"),
             Self::PipesInput => Some("echo piped | \"$0\" \"$@\"; exit $?"),
+            Self::FillsTerminal => Some("yes & sleep 1; exec \"$0\" \"$@\""),
         }
     }
 }

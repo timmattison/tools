@@ -132,6 +132,23 @@ fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
     assert_stopped(run, 143);
 }
 
+/// The start message blocks on a terminal that takes no output. There is no
+/// recording to save yet, so the signal must have its default action and end
+/// `beta`. A `beta` that handles the signal continues after the message.
+#[test]
+fn a_stop_ends_a_start_message_that_blocks() {
+    let mut run = Run::start(WAITING, Parent::FillsTerminal);
+    // `beta` starts and blocks in this time. On a slow machine, the signal ends
+    // the parent before that, and the test then passes without a blocked write.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    run.signal(libc::SIGTERM);
+    let status = run.wait_for_exit();
+    assert!(
+        status.signal().is_some(),
+        "the signal must end beta: {status}"
+    );
+}
+
 /// Reads lines until the end of the input. A line that the program runs shows
 /// `RAN`.
 const READING: &str = r#"#!/bin/sh
