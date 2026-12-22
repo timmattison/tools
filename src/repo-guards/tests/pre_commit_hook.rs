@@ -1674,3 +1674,109 @@ fn ic_inline_file_in_a_large_commit_runs_the_emit_rgba_tests() {
         "{staged} in a large commit must run the emit-rgba tests of ic: {output}"
     );
 }
+
+/// Path to the real pre-push hook under test. It is not canonical, because a
+/// hook that does not exist must show as a push that no check stopped, as
+/// Husky shows it, and not as an error of the fixture.
+fn pre_push_hook_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.husky/pre-push")
+}
+
+/// The variable that names the hook which [`HUSKY_SHIM`] starts.
+const HOOK_UNDER_TEST: &str = "HOOK_UNDER_TEST";
+
+/// The part of `.husky/_/h` that starts a hook. A hook that does not exist
+/// passes, and each other hook runs with `sh -e`.
+const HUSKY_SHIM: &str =
+    "#!/bin/sh\n[ ! -f \"$HOOK_UNDER_TEST\" ] && exit 0\nsh -e \"$HOOK_UNDER_TEST\" \"$@\"\n";
+
+/// The directory, inside a push fixture, that git reads its hooks from.
+const PUSH_HOOKS_DIR: &str = "push-hooks";
+
+/// The bare repository, inside a push fixture, that the fixture pushes to.
+const PUSH_REMOTE: &str = "./remote.git";
+
+/// The branch that a push fixture writes in [`PUSH_REMOTE`].
+const PUSHED_REF: &str = "refs/heads/main";
+
+/// The variable that issue-fleet sets in each of its steps. The tests can run
+/// inside such a step, thus each push starts without it.
+const ISSUE_FLEET_RUN: &str = "ISSUE_FLEET_RUN";
+
+/// What one `git push` through the real pre-push hook did.
+struct PushRun {
+    /// True when the push wrote [`PUSHED_REF`] into the remote.
+    accepted: bool,
+    /// The standard output of the push and of the hook, then the standard error.
+    output: String,
+}
+
+/// Make a repository with one commit, the real `scripts/rust-checks.sh`, and an
+/// empty bare repository to push to.
+fn push_fixture() -> PathBuf {
+    let dir = unique_fixture_dir();
+    write_toolchain_and_check_script(&dir);
+    commit_fixture(&dir, "rust-toolchain.toml");
+    run_git(&dir, &["init", "-q", "--bare", PUSH_REMOTE]);
+    let hooks_dir = dir.join(PUSH_HOOKS_DIR);
+    fs::create_dir_all(&hooks_dir).expect("create the hooks directory");
+    write_executable(hooks_dir.join("pre-push"), HUSKY_SHIM).expect("write the husky shim");
+    dir
+}
+
+/// Run a real `git push` in `dir`, a [`push_fixture`], through the real
+/// pre-push hook. `configure` changes the command before it starts.
+fn push(dir: &Path, configure: impl FnOnce(&mut Command)) -> PushRun {
+    let mut command = childenv::fixture_command("git");
+    command
+        .env_remove(ISSUE_FLEET_RUN)
+        .env(HOOK_UNDER_TEST, pre_push_hook_path());
+    configure(&mut command);
+    let completed = command
+        .arg("-C")
+        .arg(dir)
+        .arg("-c")
+        .arg(format!(
+            "core.hooksPath={}",
+            dir.join(PUSH_HOOKS_DIR).display()
+        ))
+        .args(["push", "-q", PUSH_REMOTE])
+        .arg(format!("HEAD:{PUSHED_REF}"))
+        .output()
+        .expect("failed to spawn git push");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&completed.stdout),
+        String::from_utf8_lossy(&completed.stderr)
+    );
+    let accepted = run_git(dir, &["ls-remote", PUSH_REMOTE]).contains(PUSHED_REF);
+    assert_eq!(
+        completed.status.success(),
+        accepted,
+        "the status of git push must agree with the refs of the remote: {output}"
+    );
+    PushRun { accepted, output }
+}
+
+/// `git push` must run each check of `scripts/rust-checks.sh`, and each cargo
+/// command must run with no `GIT_` variable, also a name that git has never
+/// invented. Git itself exports `GIT_` variables into the hook here, because
+/// the test starts a real push.
+#[test]
+fn push_runs_the_full_list_without_git_variables() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo(&dir);
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert_clean_recording(
+        &calls,
+        &["fmt", "machete", "clippy", "test"],
+        "pre-push hook",
+    );
+    assert!(accepted, "the push must pass with a fake cargo: {output}");
+}
