@@ -3,7 +3,9 @@
 use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 
-use crate::support::{export_frames, BACKGROUND, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN};
+use crate::support::{
+    export, export_frames, BACKGROUND, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN,
+};
 
 /// The background color of each annotation of these tests.
 const YELLOW: Rgb<u8> = Rgb([0xff, 0xd7, 0x5f]);
@@ -289,6 +291,23 @@ fn a_band_above_and_a_band_below_have_their_own_heights() {
         terminal_part(frame, terminal_top),
         terminal_part(plain, MARGIN)
     );
+}
+
+#[test]
+fn a_band_that_makes_the_frame_too_high_fails_the_export_before_ffmpeg_starts() {
+    let text = vec!["x"; 1300].join("\n");
+    let recording = recording(&[note(1.0, 1.0, &text, &below())]);
+    let run = export(&recording, "out.mp4", &["--fps", "1"]);
+
+    let stderr = String::from_utf8_lossy(&run.output.stderr);
+    assert!(
+        !run.output.status.success(),
+        "beta accepted a frame that is too high"
+    );
+    for part in ["below the terminal", "1300 lines", "shorter"] {
+        assert!(stderr.contains(part), "{part:?} is not in {stderr:?}");
+    }
+    assert!(!run.ffmpeg_args_file("out.mp4").exists(), "ffmpeg started");
 }
 
 #[test]

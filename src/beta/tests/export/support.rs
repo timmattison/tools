@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use gitscratch::testing::executable::write_executable;
 use image::{Rgb, RgbImage};
@@ -45,6 +46,23 @@ pub fn font_path() -> PathBuf {
 /// Runs `beta` with `args`, with `path_prefix` (if any) before the inherited
 /// `PATH`, and asserts that it succeeds.
 pub fn run_beta(args: &[OsString], path_prefix: Option<&Path>) {
+    assert_success(args, &beta_output(args, path_prefix));
+}
+
+/// Asserts that the run of `beta` with `args` that gave `output` succeeded.
+fn assert_success(args: &[OsString], output: &Output) {
+    assert!(
+        output.status.success(),
+        "beta {args:?} failed with {}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// Runs `beta` with `args`, with `path_prefix` (if any) before the inherited
+/// `PATH`, and returns its output, also when it fails.
+fn beta_output(args: &[OsString], path_prefix: Option<&Path>) -> Output {
     let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_beta"));
     command.args(args);
     if let Some(prefix) = path_prefix {
@@ -55,14 +73,7 @@ pub fn run_beta(args: &[OsString], path_prefix: Option<&Path>) {
         .expect("a path prefix has no separator");
         command.env("PATH", joined);
     }
-    let output = command.output().expect("beta starts");
-    assert!(
-        output.status.success(),
-        "beta {args:?} failed with {}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    command.output().expect("beta starts")
 }
 
 /// Writes the fake `ffmpeg` into `<dir>/bin` and returns that directory.
@@ -73,14 +84,26 @@ pub fn install_fake_ffmpeg(dir: &Path) -> PathBuf {
     bin
 }
 
+/// One run of `beta export video`.
+pub struct Export {
+    /// The directory of the run, which holds its files.
+    dir: TempDir,
+    args: Vec<OsString>,
+    pub output: Output,
+}
+
+impl Export {
+    /// The file with the arguments of `ffmpeg`. It is there only when `ffmpeg`
+    /// started.
+    pub fn ffmpeg_args_file(&self, output_name: &str) -> PathBuf {
+        self.dir.path().join(format!("{output_name}.args"))
+    }
+}
+
 /// Runs `beta export video` on `recording` with the theme `dracula`, the
-/// fixture font, and `extra_args`, and returns each frame that `ffmpeg` gets.
-/// `output_name` is the name of the video, whose ending picks the encoder.
-pub fn export_frames(
-    recording: &serde_json::Value,
-    output_name: &str,
-    extra_args: &[&str],
-) -> Vec<RgbImage> {
+/// fixture font, a fake `ffmpeg`, and `extra_args`. `output_name` is the name
+/// of the video, whose ending picks the encoder.
+pub fn export(recording: &serde_json::Value, output_name: &str, extra_args: &[&str]) -> Export {
     let tmp = TempDir::new().expect("temp dir");
     let bin = install_fake_ffmpeg(tmp.path());
     let input = tmp.path().join("recording.json");
@@ -98,10 +121,27 @@ pub fn export_frames(
         font_path().into(),
     ];
     args.extend(extra_args.iter().map(OsString::from));
-    run_beta(&args, Some(&bin));
+    let output = beta_output(&args, Some(&bin));
+    Export {
+        dir: tmp,
+        args,
+        output,
+    }
+}
 
-    let (width, height) = frame_size(&tmp.path().join(format!("{output_name}.args")));
-    let raw = std::fs::read(&out).expect("the fake ffmpeg wrote the frames");
+/// Runs [`export`], asserts that it succeeds, and returns each frame that
+/// `ffmpeg` gets.
+pub fn export_frames(
+    recording: &serde_json::Value,
+    output_name: &str,
+    extra_args: &[&str],
+) -> Vec<RgbImage> {
+    let run = export(recording, output_name, extra_args);
+    assert_success(&run.args, &run.output);
+
+    let (width, height) = frame_size(&run.ffmpeg_args_file(output_name));
+    let raw =
+        std::fs::read(run.dir.path().join(output_name)).expect("the fake ffmpeg wrote the frames");
     let frame_bytes = width as usize * height as usize * 3;
     assert_eq!(
         raw.len() % frame_bytes,

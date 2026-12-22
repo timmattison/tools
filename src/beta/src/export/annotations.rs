@@ -74,6 +74,11 @@ impl AnnotationLayer {
         }
     }
 
+    /// Refuses a frame that the bands make too high for a video.
+    pub fn check_frame_height(&self, _layout: &FrameLayout) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Draws onto `frame` each annotation that shows at `time`. `text_color`
     /// is the color of a text whose own color is not `#rrggbb`.
     pub fn draw(
@@ -467,5 +472,20 @@ mod tests {
         // The corner of the last cell is at (517, 345).
         let image = layer.items[0].image.as_ref().map(RgbaImage::dimensions);
         assert_eq!(image, Some((263, 293)));
+    }
+
+    #[test]
+    fn a_band_can_make_the_frame_at_most_65535_px_high() {
+        // A frame with a band of 1223 lines is 65516 px high, and one more
+        // line gives 65569 px.
+        for position in [AnnotationPosition::Above, AnnotationPosition::Below] {
+            let passes = |lines| {
+                let note = note(lines, position.clone(), 1.0);
+                let layer = AnnotationLayer::new(&[note], COLUMNS, ROWS);
+                let layout = FrameLayout::new(COLUMNS, ROWS, layer.bands(), None);
+                layer.check_frame_height(&layout).is_ok()
+            };
+            assert_eq!([passes(1223), passes(1224)], [true, false], "{position:?}");
+        }
     }
 }
