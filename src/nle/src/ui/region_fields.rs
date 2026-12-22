@@ -23,44 +23,69 @@ pub(super) struct RegionFields {
     rendered: ReadSignal<RenderedState>,
     /// The start and the end that a person typed.
     typed: Signal<[String; 2]>,
+    /// True when a person typed in a field after the last write of
+    /// `selection`. The fields then show `typed`.
+    typed_over: Signal<bool>,
 }
 
 /// The Start and End fields of a panel, both empty until a person types in
 /// them or `selection` holds a region. `rendered` is the render of the project
 /// that gets the filter.
+///
+/// Each write of `selection` is a new selection, also a write of the region
+/// that it holds already, for example a second press of the key `i`. A new
+/// selection takes the place of the typed texts.
 pub(super) fn use_region_fields(
     selection: Signal<Option<Selection>>,
     rendered: ReadSignal<RenderedState>,
 ) -> RegionFields {
+    let typed = use_signal(Default::default);
+    let mut typed_over = use_signal(|| false);
+    use_effect(move || {
+        // The read subscribes, so the effect runs at each write.
+        let _ = selection.read();
+        typed_over.set(false);
+    });
     RegionFields {
         selection,
         rendered,
-        typed: use_signal(Default::default),
+        typed,
+        typed_over,
     }
 }
 
 impl RegionFields {
     /// The texts that the Start field and the End field show, in this order:
     /// the times of the selection after each filter of the project, or the
-    /// typed texts when there is no selection. The times follow each edit that
-    /// changes the time map, so they stay on the selected content. A component
-    /// that calls this function renders again when a text changes.
+    /// typed texts when there is no selection or a person typed over it. The
+    /// times of the selection follow each edit that changes the time map, so
+    /// they stay on the selected content. A component that calls this function
+    /// renders again when a text changes.
     pub(super) fn texts(self) -> [String; 2] {
+        if (self.typed_over)() {
+            return self.typed.read().clone();
+        }
         let selected = (*self.selection.read())
             .and_then(|region| rendered_texts(region, &self.rendered.read()));
         selected.unwrap_or_else(|| self.typed.read().clone())
     }
 
-    /// A person typed `text` in the Start field.
-    pub(super) fn type_start(mut self, text: String) {
+    /// A person typed `text` in the Start field. The End field keeps its text.
+    pub(super) fn type_start(self, text: String) {
         let [_, end] = self.texts();
-        self.typed.set([text, end]);
+        self.type_over([text, end]);
     }
 
-    /// A person typed `text` in the End field.
-    pub(super) fn type_end(mut self, text: String) {
+    /// A person typed `text` in the End field. The Start field keeps its text.
+    pub(super) fn type_end(self, text: String) {
         let [start, _] = self.texts();
-        self.typed.set([start, text]);
+        self.type_over([start, text]);
+    }
+
+    /// Both fields show `texts`, and not the times of the selection.
+    fn type_over(mut self, texts: [String; 2]) {
+        self.typed.set(texts);
+        self.typed_over.set(true);
     }
 }
 

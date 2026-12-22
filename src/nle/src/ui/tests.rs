@@ -4029,6 +4029,44 @@ async fn a_person_types_over_the_times_of_the_selection() {
 }
 
 #[tokio::test]
+async fn a_new_selection_fills_the_times_that_a_person_typed_over() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    window.select_region(30.0, 40.0).await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+
+    // The key `i` at the playhead, which is at the start of the selection,
+    // selects the same region again.
+    window.type_into(start_field, "35");
+    assert_eq!(window.speed_field_texts(), ["35", "40", ""]);
+    window.press(window.timeline_view(), &SELECT_FROM_KEY);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+}
+
+#[tokio::test]
+async fn the_typed_times_come_back_when_the_selection_goes_away() {
+    let mut window = open_recording().await;
+    let [start_field, end_field, _] = window.speed_fields();
+    window.type_into(start_field, "1");
+    window.type_into(end_field, "2");
+
+    // Escape during a drag puts back the state of before the press: no
+    // selection, and the typed times.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(10.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(20.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["1", "2", ""]);
+}
+
+#[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
     let mut window = open_recording().await;
     window.click_timeline_at(5000.0);
