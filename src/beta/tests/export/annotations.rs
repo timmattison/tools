@@ -462,6 +462,7 @@ fn a_font_scale_outside_its_range_gets_the_nearest_limit() {
     // The limits of the web export: from 0.25 to 4.
     assert_eq!(yellow_size(&frame_with_style("font_scale", 0.0)), (26, 18));
     let largest = yellow_size(&frame_with_style("font_scale", 4.0));
+    assert_eq!(largest, (414, 289));
     let above_it = yellow_size(&frame_with_style("font_scale", 1000.0));
     assert_eq!(above_it, largest);
 }
