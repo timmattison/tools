@@ -1388,9 +1388,9 @@ impl TerminalState {
             ch
         };
 
-        // A character of no width, such as a combining mark, takes no cell,
-        // and thus it keeps a pending wrap.
-        let width = UnicodeWidthChar::width(display_char).unwrap_or(1);
+        // A character of no width, such as a combining mark or a DEL, takes no
+        // cell, and thus it keeps a pending wrap.
+        let width = UnicodeWidthChar::width(display_char).unwrap_or(0);
         if width == 0 {
             return;
         }
