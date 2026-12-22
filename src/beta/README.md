@@ -79,9 +79,11 @@ recording, and exits with 128 plus the number of the signal:
 `beta` ends the recorded program as a closed terminal does: it sends SIGHUP to
 the program, to the command in the foreground, and to each background job, also
 a job that the shell disowned. After 3 seconds, `beta` sends SIGKILL only to
-what still runs of the program or of the foreground command. A background job
-thus continues if it ignores SIGHUP, for example with `nohup`. A process with a
-session of its own, for example from `setsid`, gets no signal.
+what still runs of the program or of the foreground command. A background job of
+an interactive shell thus continues if it ignores SIGHUP, for example with
+`nohup`. A script has no job control, so its background jobs are in the process
+group of the script. Such a job ends with the script, also with `nohup`. A
+process with a session of its own, for example from `setsid`, gets no signal.
 
 After the recorded program ends, or after a stop signal, `beta` waits at most
 2 seconds for the terminal to show the last output. The recording holds all of
