@@ -55,6 +55,10 @@ const STDOUT: &str = "stdout";
 /// The file that gets the standard error of `bibibi`.
 const STDERR: &str = "stderr";
 
+/// A stack size in bytes, 2^56, that no address space holds. A `bibibi` that
+/// gets it in `RUST_MIN_STACK` cannot start a thread.
+const UNMAPPABLE_STACK_BYTES: &str = "72057594037927936";
+
 /// The test script. It answers at once at commits 1 and 10 (the pre-flight)
 /// and when the marker exists. Elsewhere, the first time, it starts a
 /// `sleep 20`, writes its own pid and the pid of the sleep to the pids file,
@@ -186,6 +190,17 @@ impl Held {
     /// The arguments of `script` are the paths of the marker, the pids file, and
     /// the release file, and then the number of each signal of `ignored`.
     fn start(script: &str, ignored: &[c_int], mode: StderrMode) -> Self {
+        Self::start_with_env(script, ignored, mode, &[])
+    }
+
+    /// Do the same as [`Self::start`], with each variable of `envs` set for
+    /// `bibibi`.
+    fn start_with_env(
+        script: &str,
+        ignored: &[c_int],
+        mode: StderrMode,
+        envs: &[(&str, &str)],
+    ) -> Self {
         let repo = TestRepo::init();
         let ids = linear_history(&repo, &VALUES);
         add_test_commit_with(&repo, script);
@@ -203,6 +218,10 @@ impl Held {
         command
             .args([MARKER, PIDS, RELEASE].map(file))
             .args(ignored.iter().map(ToString::to_string))
+            // The scratch worktree goes here, so it goes away with the test when
+            // `bibibi` dies with no cleanup.
+            .env("TMPDIR", scratch.path())
+            .envs(envs.iter().copied())
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(File::create(file(STDOUT)).expect("stdout file"))
@@ -373,4 +392,27 @@ fn a_hangup_that_nohup_ignores_leaves_the_run_alone() {
 #[test]
 fn a_run_whose_parent_ignores_each_stop_signal_ignores_them_too() {
     ignored_signals_leave_the_run_alone(&stopsignals::STOP_SIGNALS);
+}
+
+/// A registration with no reader makes `bibibi` ignore the signal, and then only
+/// SIGKILL stops the run. So a signal thread that does not start must leave each
+/// signal with its default action. No thread cleans up then.
+#[test]
+fn a_run_that_cannot_start_its_signal_thread_still_dies_by_the_signal() {
+    let mut held = Held::start_with_env(
+        STALLING_SCRIPT,
+        &[],
+        StderrMode::File,
+        &[("RUST_MIN_STACK", UNMAPPABLE_STACK_BYTES)],
+    );
+    held.signal(libc::SIGTERM);
+
+    let status = wait_for_exit(&mut held.run);
+
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGTERM),
+        "status: {status:?}, stderr: {}",
+        held.text_of(STDERR)
+    );
 }
