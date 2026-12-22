@@ -3983,6 +3983,31 @@ async fn a_selected_region_gets_a_speed_with_no_typed_times() {
 }
 
 #[tokio::test]
+async fn a_selection_fills_the_times_after_the_edits_before_it() {
+    let mut window = open_recording().await;
+    window.apply_speed("0", "10", "2");
+    let remove = window.remove_button();
+
+    // The timeline shows the times before the filters. The speed of 2 on the
+    // first 10 s moves the selected region 5 s to the left.
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(window.speed_field_texts(), ["15", "25", "2"]);
+
+    // The new speed makes the region 5 s long. The selection stays on the
+    // same content, so its times follow each edit.
+    window.click(window.apply_button());
+    let page = window.html();
+    assert!(page.contains(&speed_row("15 s to 25 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("0m 55.3s")), "{page}");
+    assert_eq!(window.speed_field_texts(), ["15", "20", "2"]);
+
+    // The Remove button of the first speed: the second one now covers 15 s to
+    // 25 s of the timeline, which holds the first half of the selection.
+    window.click(remove);
+    assert_eq!(window.speed_field_texts(), ["17.5", "25", "2"]);
+}
+
+#[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
     let mut window = open_recording().await;
     window.click_timeline_at(5000.0);
