@@ -87,7 +87,7 @@ disallowed-methods = [
     { path = "ratatui::run", reason = "enter the alternate screen through altscreen::Session::enter or altscreen::RatatuiSession::enter; they erase the screen in the same write, and mosh ignores mode 1049" },
     { path = "termion::screen::IntoAlternateScreen::into_alternate_screen", reason = "enter the alternate screen through altscreen::Session::enter; it erases the screen in the same write, and mosh ignores mode 1049" },
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
-    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::read_in_thread or stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_usize", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_conditional_shutdown", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },

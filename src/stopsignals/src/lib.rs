@@ -30,7 +30,8 @@
 //!
 //! | The tool | Function |
 //! | --- | --- |
-//! | reads the signals in a thread of its own | [`iterator`] |
+//! | reads the signals in a thread of its own | [`read_in_thread`] |
+//! | must end that loop itself, or handles a failed registration before the loop | [`iterator`] |
 //! | reads a flag in its loop | [`register_flag`] |
 //! | reads a flag, and can block for a long time | [`register_flag_then_exit`] |
 //! | waits in a future (feature `tokio`) | `first_stop_signal` |
@@ -54,7 +55,7 @@
 use std::ffi::c_int;
 use std::io;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 #[cfg(unix)]
@@ -197,22 +198,45 @@ pub fn iterator() -> io::Result<Option<Signals>> {
 }
 
 /// Reads the signals of [`signals_to_read`] in a thread named `name`, and
-/// calls `on_signal` with each one that arrives, in order.
+/// calls `on_signal` with each one that arrives, in order, until the process
+/// ends.
+///
+/// The function returns after the registration, thus a signal that arrives after
+/// the return is always read.
+///
+/// The thread starts before the registration, and it does the registration
+/// itself. Thus a failed start leaves each signal with its default action. This
+/// order is necessary, because a drop of the registration does not give a signal
+/// back to that action. A registration before a failed start thus swallows each
+/// signal.
 ///
 /// # Errors
 ///
-/// Returns the error of the system when a signal cannot be registered, or when
-/// the thread cannot start.
+/// Returns the error of the system when the thread cannot start, or when a
+/// signal cannot be registered. Returns an error too when the thread ends before
+/// the registration.
+///
+/// # Panics
+///
+/// Panics when `name` holds a NUL byte.
 pub fn read_in_thread(name: &str, on_signal: impl FnMut(c_int) + Send + 'static) -> io::Result<()> {
-    let signals = iterator()?;
+    let (registered, registration) = mpsc::channel();
     thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
+            let (result, signals) = match iterator() {
+                Ok(signals) => (Ok(()), signals),
+                Err(error) => (Err(error), None),
+            };
+            // A failed send has no receiver to tell, thus nothing to do.
+            let _ = registered.send(result);
             if let Some(mut signals) = signals {
                 signals.forever().for_each(on_signal);
             }
         })?;
-    Ok(())
+    registration
+        .recv()
+        .map_err(|_| io::Error::other("the signal thread ended before it registered the signals"))?
 }
 
 /// Makes each signal of [`signals_to_read`] set `flag`.

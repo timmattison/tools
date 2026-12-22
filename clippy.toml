@@ -121,7 +121,7 @@ disallowed-methods = [
     #
     # `SignalsInfo::new` is the function under the alias
     # `signal_hook::iterator::Signals`, so this one path covers both names.
-    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::read_in_thread or stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_usize", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_conditional_shutdown", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },

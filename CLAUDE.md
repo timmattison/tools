@@ -929,7 +929,8 @@ fits the tool:
 
 | The tool | Function |
 | --- | --- |
-| reads the signals in a thread of its own | `iterator()` |
+| reads the signals in a thread of its own | `read_in_thread(name, on_signal)` |
+| must end that loop itself, or handles a failed registration before the loop | `iterator()` |
 | reads a flag in its loop | `register_flag(&flag)` |
 | reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
 | waits in a future (feature `tokio`) | `first_stop_signal()` |
@@ -943,6 +944,8 @@ while !stop.load(Ordering::SeqCst) {
 ```
 
 - `iterator()` gives `None` when the parent set each stop signal to ignore.
+- `read_in_thread` returns after its thread registered the signals. If the
+  thread cannot start, each signal keeps its default action.
 - `register_flag_then_exit` ends the process at the second signal, with no
   cleanup. A run that blocks never comes back to read the flag.
 - `exit_status(signal)` is 128 + the number of the signal. A tool that did not
