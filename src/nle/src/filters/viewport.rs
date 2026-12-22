@@ -95,7 +95,7 @@ use termstate::{Cell, CharacterSets, TerminalState, TerminalTheme};
 use crate::ansi::{Scanner, Sequence, Step};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
-use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer};
+use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer, ASCII_SET};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 /// The character BEL, which passes through.
@@ -488,15 +488,11 @@ impl Replay {
     /// character sets that the paint needs, then it paints the mask.
     fn start(&mut self) -> String {
         let mut data = String::new();
-        if self.layout == Layout::Masked {
-            // G1 goes to its default too, for the restore at the end of the
-            // range.
-            data.push_str(
-                &self
-                    .terminal
-                    .character_sets()
-                    .change_to(CharacterSets::default()),
-            );
+        // G1 goes to its default too, for the restore at the end of the range.
+        if self.layout == Layout::Masked
+            && self.terminal.character_sets() != CharacterSets::default()
+        {
+            data.push_str(ASCII_SET);
         }
         data.push_str(&self.paint());
         data

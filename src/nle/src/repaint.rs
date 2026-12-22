@@ -13,9 +13,9 @@ use termstate::{CharacterSets, TerminalState};
 
 use crate::ansi::SAVE_CURSOR;
 
-/// The sequences that select G0 (SI) and put the ASCII character set into G0
-/// and into G1.
-pub(crate) const ASCII_SET: &str = "\x0f\x1b(B\x1b)B";
+/// The sequences that put the ASCII character set into G0 and into G1, and
+/// select G0 (SI). They start with ESC, thus they also stop an open sequence.
+pub(crate) const ASCII_SET: &str = "\x1b(B\x1b)B\x0f";
 /// The sequence that turns autowrap on (mode 7, DECAWM).
 const AUTOWRAP_ON: &str = "\x1b[?7h";
 /// The sequence that turns autowrap off (mode 7, DECAWM).
