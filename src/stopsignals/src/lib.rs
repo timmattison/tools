@@ -72,18 +72,68 @@ pub fn signals_to_read() -> Vec<c_int> {
     signals_not_ignored(is_ignored)
 }
 
-/// Gives an iterator over the stop signals that arrive.
+/// Registers the signals of [`signals_to_read`], and gives an iterator over
+/// each one that arrives.
+///
+/// Gives `None` when the parent set every stop signal to ignore. Then no signal
+/// can arrive, and a thread that waits for one has nothing to do.
+///
+/// A drop of the [`Signals`] ends the registration.
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered.
+#[cfg(unix)]
 pub fn iterator() -> io::Result<Option<Signals>> {
-    Ok(None)
+    let signals = signals_to_read();
+    if signals.is_empty() {
+        return Ok(None);
+    }
+    Signals::new(signals).map(Some)
 }
 
 /// Makes each signal of [`signals_to_read`] set `flag`.
-pub fn register_flag(_flag: &Arc<AtomicBool>) -> io::Result<()> {
+///
+/// A second signal sets the flag again and does nothing more, thus the tool
+/// must read the flag often. A tool that can block for a long time takes
+/// [`register_flag_then_exit`].
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered.
+#[cfg(unix)]
+pub fn register_flag(flag: &Arc<AtomicBool>) -> io::Result<()> {
+    for signal in signals_to_read() {
+        signal_hook::flag::register(signal, Arc::clone(flag))?;
+    }
     Ok(())
 }
 
-/// Makes the first stop signal set `flag`, and a second one end the process.
-pub fn register_flag_then_exit(_flag: &Arc<AtomicBool>) -> io::Result<()> {
+/// Makes the first signal of [`signals_to_read`] set `flag`, and a second one
+/// end the process at once with its [`exit_status`].
+///
+/// The two signals can differ. A run that blocks, for example in a read from a
+/// stalled network mount, never comes back to read the flag. The second signal
+/// ends such a run. No cleanup runs on that path.
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered.
+#[cfg(unix)]
+pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
+    for signal in signals_to_read() {
+        // The actions of one signal run in the order of their registration, so
+        // the exit must register before the action that sets the flag. On the
+        // first signal, the flag is false, thus the exit does nothing and the
+        // second action sets the flag. On a second signal, the flag is true,
+        // thus the exit ends the process.
+        signal_hook::flag::register_conditional_shutdown(
+            signal,
+            exit_status(signal),
+            Arc::clone(flag),
+        )?;
+        signal_hook::flag::register(signal, Arc::clone(flag))?;
+    }
     Ok(())
 }
 
