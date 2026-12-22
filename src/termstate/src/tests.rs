@@ -1955,3 +1955,36 @@ fn an_osc_111_resets_the_background_that_an_osc_11_set() {
     state.process_output("\x1b]111\x1b\\").unwrap();
     assert_eq!(state.background_override(), None);
 }
+
+#[test]
+fn the_default_text_color_is_the_color_of_the_last_osc_10() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+    for (output, expected) in [
+        ("a", None),
+        ("\x1b]10;#102030\x07", Some((16, 32, 48))),
+        ("\x1b]10;#405060\x07", Some((64, 80, 96))),
+        ("\x1b]110\x07", None),
+    ] {
+        term.process_output(output).expect("a feed");
+        assert_eq!(term.foreground_override(), expected, "after {output:?}");
+    }
+}
+
+#[test]
+fn a_palette_entry_has_an_override_from_its_osc_4_to_its_osc_104() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+    assert_eq!(term.palette_override(1), None);
+
+    term.process_output("\x1b]4;1;#102030\x07\x1b]4;200;#405060\x07")
+        .expect("a feed");
+    assert_eq!(
+        [1, 2, 200].map(|index| term.palette_override(index)),
+        [Some((16, 32, 48)), None, Some((64, 80, 96))]
+    );
+
+    term.process_output("\x1b]104;1\x07").expect("a feed");
+    assert_eq!(
+        [1, 200].map(|index| term.palette_override(index)),
+        [None, Some((64, 80, 96))]
+    );
+}

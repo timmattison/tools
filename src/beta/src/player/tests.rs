@@ -513,3 +513,63 @@ fn an_annotation_does_not_make_the_playback_longer_than_the_duration() {
     viewer.play_to(2.0);
     assert!(viewer.player.is_complete());
 }
+
+#[test]
+fn the_cells_show_the_default_colors_and_the_palette_that_the_recording_sets() {
+    // The text red is entry 1 of the palette, and the box 200 is entry 200.
+    let screen = "\u{1b}]10;#010203\u{7}\u{1b}]11;#040506\u{7}\u{1b}]4;1;#070809\u{7}\u{1b}]4;200;#0a0b0c\u{7}a\u{1b}[31mb\u{1b}[38;5;200mc\u{1b}[32;44md";
+    let mut viewer = Viewer::new((30, ROWS), screen, vec![note("X", over(3, 0))]);
+    let rgb = |red, green, blue| ColorSource::Rgb(red, green, blue);
+
+    let (text, background) = (rgb(1, 2, 3), rgb(4, 5, 6));
+    let expected = [
+        (text, background),
+        (rgb(7, 8, 9), background),
+        (rgb(10, 11, 12), background),
+        (ColorSource::Base(2), ColorSource::Base(4)),
+        (text, background),
+    ];
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|column| viewer.colors(0, column)),
+        expected
+    );
+    // The cells outside the recording keep the colors of the viewer.
+    let default = (ColorSource::Default, ColorSource::Default);
+    assert_eq!(viewer.colors(0, 20), default);
+
+    viewer.play_to(2.0);
+    assert_eq!(viewer.colors(3, 0), (NOTE_FOREGROUND, NOTE_BACKGROUND));
+}
+
+#[test]
+fn a_new_size_of_the_terminal_gives_a_new_layout() {
+    let notes = vec![note("up", AnnotationPosition::Above)];
+    let mut viewer = Viewer::new(EXACT_VIEWER, FULL_SCREEN, notes);
+    viewer.play_to(2.0);
+    assert_eq!(viewer.rows()[0], "aaaaaaaaaupaaaaaaaaa");
+
+    // A resize can leave each text on the screen, thus the player clears it.
+    let mut larger = TerminalState::new(30, 6, TerminalTheme::auto());
+    larger
+        .process_output(&"\u{1b}[7mz".repeat(30 * 6))
+        .expect("a feed");
+    viewer.terminal = larger;
+    viewer.player.resize((30, 6));
+    viewer.draw();
+
+    assert_eq!(
+        viewer.rows(),
+        owned(&["         up", A_ROW, B_ROW, C_ROW, D_ROW, ""])
+    );
+    assert!(!viewer.cell(1, 0).reverse);
+}
+
+#[test]
+fn a_new_size_of_the_terminal_does_not_change_a_raw_playback() {
+    let mut player = raw_player(false);
+    drawn(&mut player);
+
+    player.resize((30, 6));
+
+    assert_eq!(drawn(&mut player), "");
+}

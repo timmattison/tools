@@ -75,12 +75,10 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
                 }
             }
 
-            Some(Ok(event)) = event_stream.next() => {
-                if let TermEvent::Key(key) = event {
-                    if player.press(key.code).is_break() {
-                        break;
-                    }
-                }
+            Some(Ok(event)) = event_stream.next() => match event {
+                TermEvent::Key(key) if player.press(key.code).is_break() => break,
+                TermEvent::Resize(columns, rows) => player.resize((columns, rows)),
+                _ => {}
             }
         }
     }
@@ -141,6 +139,9 @@ impl Player {
             next_event: 0,
         }
     }
+
+    /// Lays the playback out again for a terminal of `viewer` columns and rows.
+    fn resize(&mut self, _viewer: (u16, u16)) {}
 
     /// Moves the clock by `elapsed` of real time. A pause stops the clock.
     fn advance(&mut self, elapsed: Duration) {
