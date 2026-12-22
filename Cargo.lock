@@ -8018,6 +8018,8 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+ "wit-component",
+ "wit-parser",
 ]
 
 [[package]]

@@ -21,7 +21,11 @@ wasmtime-wasi.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The tests build components from the WIT files and from core modules in the
+# text format, thus they need no WASM toolchain.
 wat.workspace = true
+wit-component.workspace = true
+wit-parser.workspace = true
 
 [lints]
 workspace = true

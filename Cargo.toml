@@ -32,8 +32,11 @@ wasmtime = { version = "48.0.11", default-features = false, features = ["cache",
 wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"] }
 # The guest side of a plugin (nle-plugin-guest).
 wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc", "std"] }
-# Components in the text format, for the tests of nle-plugins.
-wat = "1"
+# The tests of nle-plugins build components with these crates. The version is the
+# one that wasmtime 48 uses, thus the build holds one copy.
+wat = "~1.254"
+wit-component = "0.254"
+wit-parser = "0.254"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
