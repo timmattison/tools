@@ -114,7 +114,7 @@ impl FrameLayout {
     /// terminal of a recording with no band.
     pub fn new(columns: u16, rows: u16, bands: Bands, resolution: Option<(u32, u32)>) -> Self {
         let natural_width = f64::from(u32::from(columns) * CELL_WIDTH + MARGINS);
-        let natural_height = f64::from(u32::from(rows) * CELL_HEIGHT + MARGINS)
+        let natural_height = f64::from(terminal_frame_height(rows))
             + band_height(bands.above)
             + band_height(bands.below);
         let (width, height) =
@@ -140,6 +140,11 @@ impl FrameLayout {
     /// The width and the height of the frame, in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// The height of a frame with no band, at the natural size.
+    pub fn height_without_bands(&self) -> u32 {
+        terminal_frame_height(self.rows)
     }
 
     /// The size of each part, as a multiple of its natural size.
@@ -224,6 +229,11 @@ impl FrameLayout {
     fn terminal_y(&self, row: f64) -> f64 {
         f64::from(MARGIN) + band_height(self.bands.above) + row * f64::from(CELL_HEIGHT)
     }
+}
+
+/// The height of the terminal of `rows` and of its margins.
+fn terminal_frame_height(rows: u16) -> u32 {
+    u32::from(rows) * CELL_HEIGHT + MARGINS
 }
 
 /// The horizontal offset of the left of the terminal column `column`.

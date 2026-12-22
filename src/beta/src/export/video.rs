@@ -178,6 +178,10 @@ pub async fn export_video(
         annotations.bands(),
         resolution,
     );
+    // With a resolution, the user sets the size of the frame.
+    if resolution.is_none() {
+        annotations.check_frame_height(&layout)?;
+    }
     let (width, height) = layout.size();
     let terminal_theme = TerminalTheme::from_name(&theme);
 

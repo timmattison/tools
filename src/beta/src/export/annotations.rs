@@ -28,6 +28,9 @@ const FONT_SCALES: (f64, f64) = (0.25, 4.0);
 /// The limits of the corner radius, as in the web export.
 const CORNER_RADII: (f64, f64) = (0.0, 2.0);
 
+/// The largest frame height of an MP4 and of a GIF, in pixels.
+const MAX_FRAME_HEIGHT: u32 = 65_535;
+
 /// The annotations of one video.
 ///
 /// Give the times to [`draw`](Self::draw) in ascending order. The layer keeps
@@ -74,9 +77,38 @@ impl AnnotationLayer {
         }
     }
 
-    /// Refuses a frame that the bands make too high for a video.
-    pub fn check_frame_height(&self, _layout: &FrameLayout) -> anyhow::Result<()> {
-        Ok(())
+    /// Refuses a frame of `layout` that the bands make higher than an MP4 or a
+    /// GIF can have, and names the highest annotation of the bands. `layout`
+    /// must be at the natural size. It accepts a frame whose terminal is too
+    /// high without the bands, because an annotation is not the cause.
+    pub fn check_frame_height(&self, layout: &FrameLayout) -> anyhow::Result<()> {
+        let (_, height) = layout.size();
+        if height <= MAX_FRAME_HEIGHT || layout.height_without_bands() > MAX_FRAME_HEIGHT {
+            return Ok(());
+        }
+        let highest = self
+            .items
+            .iter()
+            .filter(|item| matches!(item.text.place, Place::Above | Place::Below))
+            .max_by(|one, other| one.text.height.total_cmp(&other.text.height));
+        let Some(Item {
+            annotation, text, ..
+        }) = highest
+        else {
+            return Ok(());
+        };
+        let side = if text.place == Place::Above {
+            "above"
+        } else {
+            "below"
+        };
+        anyhow::bail!(
+            "The frame of the video is {height} px high, and an MP4 or a GIF can have at most \
+             {MAX_FRAME_HEIGHT} px. The annotation at {} s {side} the terminal has {} lines of \
+             text. Make its text shorter, or make its font_scale smaller.",
+            annotation.start,
+            text.lines.len()
+        )
     }
 
     /// Draws onto `frame` each annotation that shows at `time`. `text_color`

@@ -114,7 +114,7 @@ pub fn export(recording: &serde_json::Value, output_name: &str, extra_args: &[&s
         "video".into(),
         input.into(),
         "-o".into(),
-        out.clone().into(),
+        out.into(),
         "--theme".into(),
         "dracula".into(),
         "--font".into(),
