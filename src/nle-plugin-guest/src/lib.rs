@@ -41,7 +41,7 @@ pub mod bindings {
             path: "../nle-plugins/wit",
             world: "filter-plugin",
             pub_export_macro: true,
-            export_macro_name: "export_filter",
+            export_macro_name: "export",
             default_bindings_module: "nle_plugin_guest::bindings::filter",
             additional_derives: [PartialEq],
         });
@@ -52,7 +52,7 @@ pub mod bindings {
             path: "../nle-plugins/wit",
             world: "in-place-filter-plugin",
             pub_export_macro: true,
-            export_macro_name: "export_in_place_filter",
+            export_macro_name: "export",
             default_bindings_module: "nle_plugin_guest::bindings::in_place_filter",
             additional_derives: [PartialEq],
             with: {
@@ -67,7 +67,7 @@ pub mod bindings {
             path: "../nle-plugins/wit",
             world: "span-filter-plugin",
             pub_export_macro: true,
-            export_macro_name: "export_span_filter",
+            export_macro_name: "export",
             default_bindings_module: "nle_plugin_guest::bindings::span_filter",
             additional_derives: [PartialEq],
             with: {
@@ -78,17 +78,55 @@ pub mod bindings {
     }
 }
 
-pub use bindings::filter::export_filter;
 pub use bindings::filter::exports::nle::plugin::filter::Guest as Filter;
 pub use bindings::filter::nle::plugin::log;
 pub use bindings::filter::nle::plugin::types::{
     Event, EventKind, Knot, Mark, OptionEntry, OptionValue,
 };
-pub use bindings::in_place_filter::export_in_place_filter;
 pub use bindings::in_place_filter::exports::nle::plugin::in_place_filter::{
     Guest as InPlaceFilter, RegionView,
 };
-pub use bindings::span_filter::export_span_filter;
 pub use bindings::span_filter::exports::nle::plugin::span_filter::{
     Guest as SpanFilter, Span, SpanContext, TerminalSize,
 };
+
+/// Exports `$plugin` from the component. On each other target it exports
+/// nothing, because the linkers of the operating systems refuse the names of
+/// the exports of a component. It still makes sure of the trait there.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export {
+    ($plugin:ident, $form:ident, $filter:ident) => {
+        #[cfg(target_arch = "wasm32")]
+        $crate::bindings::$form::export!($plugin);
+        #[cfg(not(target_arch = "wasm32"))]
+        const _: () = {
+            let _ = <$plugin as $crate::$filter>::apply;
+        };
+    };
+}
+
+/// Makes the type, which implements [`Filter`], the filter of this plugin.
+#[macro_export]
+macro_rules! export_filter {
+    ($plugin:ident) => {
+        $crate::__export!($plugin, filter, Filter);
+    };
+}
+
+/// Makes the type, which implements [`InPlaceFilter`], the filter of this
+/// plugin.
+#[macro_export]
+macro_rules! export_in_place_filter {
+    ($plugin:ident) => {
+        $crate::__export!($plugin, in_place_filter, InPlaceFilter);
+    };
+}
+
+/// Makes the type, which implements [`SpanFilter`], the filter of this plugin.
+#[macro_export]
+macro_rules! export_span_filter {
+    ($plugin:ident) => {
+        $crate::__export!($plugin, span_filter, SpanFilter);
+    };
+}
