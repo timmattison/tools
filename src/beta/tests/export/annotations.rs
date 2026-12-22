@@ -644,7 +644,7 @@ fn the_text_of_an_annotation_scales_with_the_frame() {
 }
 
 #[test]
-fn an_underline_of_the_terminal_shows_at_each_scale() {
+fn an_underline_of_the_terminal_shows_at_a_very_small_scale() {
     let mut recording = recording(&[note(1.0, 2.0, "Hello", &below())]);
     recording["events"][0]["data"] = json!(format!("{HIDE_CURSOR}\u{1b}[4;38;2;255;0;0m....."));
     // The scale is 86 / 780, thus the underline goes from 13.8 px to 14.2 px,
