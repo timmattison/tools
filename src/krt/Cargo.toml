@@ -30,6 +30,13 @@ unicode-width.workspace = true
 childenv.workspace = true
 mockito.workspace = true
 portable-pty.workspace = true
+# Starts each child of the signal tests with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# Sends a signal to a child of a test. `krt` permits no unsafe code, and the
+# call of `libc` needs it.
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

@@ -26,6 +26,8 @@ mod live;
 mod names;
 mod record;
 mod run;
+#[cfg(test)]
+mod signal_tests;
 mod source;
 mod stats;
 mod status;

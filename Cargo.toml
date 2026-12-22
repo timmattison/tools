@@ -121,6 +121,8 @@ uuid = { version = "1", features = ["v4", "v5"] }
 sysinfo = "0.36"
 libc = "0.2"
 signal-hook = "0.3"
+# Safe calls of the system for a crate that permits no unsafe code.
+rustix = "1.1"
 which = "8.0"
 listeners = "0.2"
 get_if_addrs = "0.5"
