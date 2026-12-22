@@ -61,7 +61,7 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
     println!("Press any key to start...");
 
     terminal::enable_raw_mode()?;
-    if let Err(error) = event::read() {
+    if let Err(error) = wait_for_key() {
         let _ = terminal::disable_raw_mode();
         return Err(error.into());
     }
@@ -105,6 +105,16 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Waits until the viewer presses a key. Another event, for example a new size
+/// of the terminal, does not end the wait.
+fn wait_for_key() -> std::io::Result<()> {
+    loop {
+        if matches!(event::read()?, TermEvent::Key(_)) {
+            return Ok(());
+        }
+    }
 }
 
 /// The playback of one recording: its clock, its controls, and its screen.
