@@ -218,6 +218,9 @@ The filter writes, at the time of the event:
    - mode 12 (`CSI ? 12 h` or `l`), the blink of the cursor, also from a list
      of modes.
    - BEL.
+   - a reset of the palette (OSC 104) in place of each full reset (RIS,
+     `ESC c`) and each soft reset (DECSTR, `CSI ! p`), because the terminal
+     resets the palette there.
 2. The paint of the screen after the event.
 
 The filter removes each other byte of the event, and the paint takes its

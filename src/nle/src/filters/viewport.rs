@@ -81,11 +81,14 @@
 //!
 //! For each output event of the region, the filter first writes the
 //! sequences that do not change a cell, in their order: each OSC, each
-//! DECSCUSR, mode 12 (the blink of the cursor), and BEL. Then it writes the
-//! paint of the screen after the event. A `Scanner` reads the events before
-//! the range too, so a sequence that the start of the range splits is read
-//! correctly. The filter removes each other byte of the event, and it removes
-//! an output event whose new data is empty. An input event stays as it is.
+//! DECSCUSR, mode 12 (the blink of the cursor), and BEL. In place of each
+//! full reset (RIS) and each soft reset (DECSTR), it writes a reset of the
+//! palette (OSC 104), because the terminal resets the palette there. Then it
+//! writes the paint of the screen after the event. A `Scanner` reads the
+//! events before the range too, so a sequence that the start of the range
+//! splits is read correctly. The filter removes each other byte of the event,
+//! and it removes an output event whose new data is empty. An input event
+//! stays as it is.
 
 use serde::Deserialize;
 
@@ -101,6 +104,9 @@ use crate::types::{Event, EventType, FilterKind, FilterOptions};
 const BEL: char = '\x07';
 /// The character ESC, which starts an escape sequence.
 const ESC: char = '\x1b';
+/// OSC 104 with no list, which resets the whole palette. The filter writes it
+/// in place of a sequence that resets the palette.
+const RESET_PALETTE: &str = "\x1b]104\x1b\\";
 
 /// The kind of the viewport filter.
 pub const VIEWPORT: &str = "viewport";
@@ -651,10 +657,14 @@ fn shown_glyph(cells: &[Cell], column: usize, column_shown: &[bool]) -> Glyph {
 }
 
 /// The part of the stream that `step`, the step of `c`, passes through: an
-/// OSC, a DECSCUSR, mode 12, and BEL. Each other step gives nothing.
+/// OSC, a DECSCUSR, mode 12, and BEL. A full reset (RIS) and a soft reset
+/// (DECSTR) give `RESET_PALETTE`, because the terminal resets the palette
+/// there. Each other step gives nothing.
 fn pass_through(step: &Step, c: char) -> String {
     match step {
         Step::Text if c == BEL => BEL.to_string(),
+        Step::Done(Sequence::Escape('c')) => RESET_PALETTE.to_string(),
+        Step::Done(sequence) if sequence.is_soft_reset() => RESET_PALETTE.to_string(),
         Step::Done(Sequence::Osc { text, terminator }) => format!("\x1b]{text}{terminator}"),
         Step::Done(Sequence::Csi {
             params,

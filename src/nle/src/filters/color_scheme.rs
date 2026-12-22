@@ -1005,12 +1005,7 @@ impl SequenceEditor for SchemeEditor {
             }
             // DECSTR, the soft reset, resets the SGR rendition. It does not
             // reset the default colors of OSC 10 and OSC 11.
-            Sequence::Csi {
-                params,
-                intermediates,
-                final_char: 'p',
-                ..
-            } if params.is_empty() && intermediates == "!" => {
+            soft_reset if soft_reset.is_soft_reset() => {
                 self.slots = SlotStates::new();
                 None
             }

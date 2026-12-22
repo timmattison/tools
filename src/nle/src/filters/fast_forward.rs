@@ -310,6 +310,7 @@ enum Effect {
 /// DECSTBM counts only when it applies to a screen of `rows` rows.
 fn effect_of(step: &Step, rows: u16) -> Option<Effect> {
     match step {
+        Step::Done(sequence) if sequence.is_soft_reset() => Some(Effect::SoftReset),
         Step::Done(Sequence::Csi {
             params,
             intermediates,
@@ -320,7 +321,6 @@ fn effect_of(step: &Step, rows: u16) -> Option<Effect> {
                 decstbm_applies(params, rows).then(|| Effect::SetRegion(format!("\x1b[{params}r")))
             }
             ('J', "") if clears_whole_screen(params) => Some(Effect::ClearScreen),
-            ('p', "!") => Some(Effect::SoftReset),
             ('s', "") if params.is_empty() => Some(Effect::SaveCursor),
             ('u', "") if params.is_empty() => Some(Effect::RestoreCursor),
             _ => None,

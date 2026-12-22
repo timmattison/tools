@@ -37,6 +37,23 @@ pub(crate) enum Sequence {
     AlignmentTest,
 }
 
+impl Sequence {
+    /// Whether the sequence is a soft reset (DECSTR, `CSI ! p`). As in
+    /// `termstate` and in xterm, a parameter number does not matter. A form
+    /// with a private marker (`<` to `?`) is a different sequence.
+    pub(crate) fn is_soft_reset(&self) -> bool {
+        matches!(
+            self,
+            Sequence::Csi {
+                params,
+                intermediates,
+                final_char: 'p',
+                ..
+            } if intermediates == "!" && !params.starts_with(|c| ('<'..='?').contains(&c))
+        )
+    }
+}
+
 /// What one character does in the stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {

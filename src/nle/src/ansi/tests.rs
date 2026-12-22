@@ -307,3 +307,21 @@ fn a_private_marker_after_a_parameter_makes_the_sequence_ignored() {
     }
     assert_eq!(sequences(&["\x1b[>1;2c"]), vec![csi(">1;2", "", 'c', "")]);
 }
+
+#[test]
+fn a_soft_reset_is_csi_bang_p_with_no_private_marker() {
+    for params in ["", "0", "1;3", "62"] {
+        assert!(csi(params, "!", 'p', "").is_soft_reset(), "{params:?}");
+    }
+    for other in [
+        csi("?", "!", 'p', ""),
+        csi(">1", "!", 'p', ""),
+        csi("", "", 'p', ""),
+        csi("62", "\"", 'p', ""),
+        csi("", "!!", 'p', ""),
+        csi("", "!", 'q', ""),
+        Sequence::Escape('c'),
+    ] {
+        assert!(!other.is_soft_reset(), "{other:?}");
+    }
+}
