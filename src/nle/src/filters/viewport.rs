@@ -567,17 +567,15 @@ impl Reader {
             self.open.clear();
         } else {
             match step {
-                Step::Restarted => {
-                    self.open.clear();
-                    self.open.push(c);
-                }
+                Step::Restarted => self.open.clear(),
                 Step::EscapeBreak(_) => {
                     self.open.clear();
                     self.open.push(ESC);
-                    self.open.push(c);
                 }
-                _ if c == ESC || !c.is_ascii_control() => self.open.push(c),
                 _ => {}
+            }
+            if c == ESC || !c.is_ascii_control() {
+                self.open.push(c);
             }
         }
         pass_through(&step, c)
