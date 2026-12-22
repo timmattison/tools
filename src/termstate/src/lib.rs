@@ -389,6 +389,12 @@ impl TerminalTheme {
     }
 }
 
+/// The standard xterm 256-color table, in the order of the indexes. It is the
+/// palette of a terminal in which no OSC 4 set a color.
+fn standard_palette() -> Vec<(u8, u8, u8)> {
+    (0..=u8::MAX).map(TerminalTheme::get_256_color).collect()
+}
+
 /// Where a color came from. The emulator keeps it next to each RGB value, so a
 /// writer can say the color again in the form that the source used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -906,12 +912,6 @@ impl TerminalState {
             grid.push(row);
         }
 
-        // Initialize the standard 256-color palette
-        let mut dynamic_palette = Vec::with_capacity(256);
-        for i in 0..=255 {
-            dynamic_palette.push(TerminalTheme::get_256_color(i));
-        }
-
         let initial_cursor = SavedCursor {
             x: 0,
             y: 0,
@@ -962,7 +962,7 @@ impl TerminalState {
             autowrap: true,
             wrap_pending: false,
             cursor_visible: true,
-            dynamic_palette,
+            dynamic_palette: standard_palette(),
             selection_fg: Some((0, 0, 0)), // Default selection: black on yellow
             selection_bg: Some((255, 255, 0)),
             override_fg: None,
@@ -1381,9 +1381,10 @@ impl TerminalState {
 
     /// Resets the state that a soft reset (DECSTR) and a full reset (RIS) both
     /// reset, as the common part of ReallyReset in xterm's charproc.c: the
-    /// scrolling region, the pen, the character set, autowrap, and the
-    /// visibility of the cursor. The cursor, a pending wrap, the cells, and
-    /// the alternate screen do not change.
+    /// scrolling region, the pen, the character set, autowrap, the visibility
+    /// of the cursor, and the palette of OSC 4. The cursor, a pending wrap,
+    /// the cells, the alternate screen, and the default colors of OSC 10 and
+    /// OSC 11 do not change.
     ///
     /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
     /// and strikethrough at a DECSTR.
@@ -1393,6 +1394,7 @@ impl TerminalState {
         self.use_acs = false;
         self.autowrap = true;
         self.cursor_visible = true;
+        self.dynamic_palette = standard_palette();
     }
 
     /// Runs a soft reset (DECSTR, `CSI ! p`), as ReallyReset in xterm's
@@ -1893,11 +1895,7 @@ impl TerminalState {
                 if params.len() >= 2 => {
                     let indices = std::str::from_utf8(params[1]).unwrap_or("");
                     if indices.is_empty() {
-                        // Reset all colors
-                        for index in 0..=u8::MAX {
-                            self.dynamic_palette[usize::from(index)] =
-                                TerminalTheme::get_256_color(index);
-                        }
+                        self.dynamic_palette = standard_palette();
                     } else {
                         // Reset specific indices
                         for index_str in indices.split(';') {
