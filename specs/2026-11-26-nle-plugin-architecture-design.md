@@ -636,19 +636,23 @@ Each plugin folder holds `plugin.json`. The example of the issue is valid:
 | `name` | yes | 1 to 64 characters of `a-z`, `0-9`, and `-`. It starts with a letter. It is unique among the loaded plugins. |
 | `version` | yes | A semver version of the plugin itself. The editor shows it, and the errors name it. |
 | `type` | yes | `filter`, `in-place-filter`, `span-filter`, `analyzer`, or `renderer`. The component must export the interface of this type. |
-| `description` | yes | One line of text for the plugin list. |
-| `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, and a symbolic link that leaves the folder are refused. |
+| `description` | yes | One line of text for the plugin list. It has a visible character and no line break. |
+| `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, and a symbolic link that leaves the folder are refused. The path names a regular file. |
 | `options` | no | The options. An absent field is no options. |
-| `lookback` | no | Only for a renderer: the seconds of `recent-input`. The default is 0. |
+| `lookback` | no | Only for a renderer: the seconds of `recent-input`, a finite number that is not below zero. The default is 0. On each other type, the field is refused. |
 
 The editor refuses an unknown field. A typo in a field name thus fails at load,
-and the plugin does not run with a default that its author did not mean.
+and the plugin does not run with a default that its author did not mean. The
+editor also refuses a field that occurs two times. A JSON `null` is a value of
+the wrong type, not an absent field. These three rules also apply to the fields
+of each option.
 
 ### The options
 
 Each key of `options` is the key of one option. A key is `a-z`, `0-9`, and `_`,
 and it starts with a letter. Each option has a `type`, a `default`, and a
-`label`, and it can have a `help` text. The types:
+`label`, and it can have a `help` text. The order of the options is their order
+in the file. The types:
 
 | Type | Value | Extra fields | Widget |
 | --- | --- | --- | --- |
@@ -658,10 +662,23 @@ and it starts with a letter. Each option has a `type`, a `default`, and a
 | `string` | a JSON string | `max_length` | a text field |
 | `enum` | one of `values` | `values`, a list of unique strings that is not empty | a select box |
 
+The rules of the extra fields:
+
+- An option has only the extra fields of its type. The editor refuses each
+  other field, for example `max_length` on a `number`.
+- `min` and `max` are values of the type of the option, and both are inclusive.
+  `max` is not below `min`.
+- `step` is a finite number above zero. It is only a hint for the widget, thus a
+  value that is not a multiple of `step` is valid.
+- `max_length` is a JSON integer of 0 or more. It counts characters (Unicode
+  scalar values), not bytes.
+
 The default must obey the type and its bounds. Else the plugin does not load.
 
-`FilterOptions` in the project file stays a JSON object. Before each call, the
-host makes the typed `list<option-entry>` from it:
+`FilterOptions` in the project file stays a JSON object. `src/nle` depends on
+`src/nle-plugins`, thus the host crate cannot name the type `FilterOptions`. It
+takes the `serde_json::Map` that the type holds. Before each call, the host makes
+the typed `list<option-entry>` from it:
 
 1. Each declared key that the project does not set gets its default.
 2. A key that the manifest does not declare fails the render, with a message
@@ -841,8 +858,9 @@ A new library crate, `src/nle-plugins`, with no WASM runtime yet.
 - It parses `plugin.json`, and it refuses each broken rule of
   [the fields](#the-fields) and [the options](#the-options) with an error that
   names the field.
-- It makes the typed options from a `FilterOptions` by the three steps of
-  [the options](#the-options).
+- It makes the typed options from the JSON object of a `FilterOptions` by the
+  three steps of [the options](#the-options). It does not depend on `src/nle`,
+  and slice 2 connects the two crates.
 - It has a test for each rule, with multi-byte text in a label, a description,
   and a `string` value.
 
