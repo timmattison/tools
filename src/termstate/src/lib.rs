@@ -16,7 +16,10 @@
 //! before a typed key with the screen after the key that erased it.
 //!
 //! It does not draw pixels. `beta` keeps the drawing, the fonts, the tmux
-//! layout, and the ffmpeg pipe.
+//! layout, and the ffmpeg pipe. The module [`paint`] writes cells to a real
+//! terminal as escape sequences.
+
+pub mod paint;
 
 use anyhow::Result;
 use unicode_width::UnicodeWidthChar;

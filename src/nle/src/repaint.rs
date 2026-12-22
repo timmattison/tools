@@ -1,18 +1,16 @@
-//! The model of an output terminal, and the escape sequences that bring that
-//! terminal to the screen and the state of a `termstate` emulator.
+//! The escape sequences that bring an output terminal to the screen and the
+//! state of a `termstate` emulator.
 //!
-//! The `Writer` is the model of the output terminal. It paints a target screen
-//! with the fewest bytes. The function `restore` brings the output terminal to
-//! the full screen and to each state of the emulator that the screen does not
-//! show. The viewport filter uses this module, and the splice of the clips
-//! uses it too.
+//! The `Writer` of `termstate::paint` is the model of the output terminal. It
+//! paints a target screen with the fewest bytes. The function `restore` brings
+//! the output terminal to the full screen and to each state of the emulator
+//! that the screen does not show. The viewport filter uses this module, and the
+//! splice of the clips uses it too.
 
-mod writer;
+use termstate::paint::{cup, sgr, HIDE_CURSOR};
+pub(crate) use termstate::paint::{full_target, glyph_of, Glyph, Look, Writer, SHOW_CURSOR};
+use termstate::TerminalState;
 
-use termstate::{Cell, TerminalState};
-
-use self::writer::{cup, sgr, HIDE_CURSOR};
-pub(crate) use self::writer::{Glyph, Look, Writer, SHOW_CURSOR};
 use crate::ansi::SAVE_CURSOR;
 
 /// The sequence that selects the ASCII character set.
@@ -88,15 +86,6 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer, open: &str)
     data
 }
 
-/// The glyphs of the whole grid of `terminal`, in row order.
-pub(crate) fn full_target(terminal: &TerminalState) -> Vec<Glyph> {
-    terminal
-        .get_grid()
-        .iter()
-        .flat_map(|cells| cells.iter().map(glyph_of))
-        .collect()
-}
-
 /// The look that the pen of `terminal` gives the next printed character.
 pub(crate) fn pen_of(terminal: &TerminalState) -> Look {
     Look {
@@ -112,25 +101,3 @@ pub(crate) fn pen_of(terminal: &TerminalState) -> Look {
         strikethrough: terminal.strikethrough,
     }
 }
-
-/// The glyph that an emulator cell shows.
-pub(crate) fn glyph_of(cell: &Cell) -> Glyph {
-    Glyph {
-        ch: cell.ch,
-        look: Look {
-            fg: cell.fg_source,
-            bg: cell.bg_source,
-            bold: cell.bold,
-            italic: cell.italic,
-            underline: cell.underline,
-            dim: cell.dim,
-            blink: cell.blink,
-            reverse: cell.reverse,
-            hidden: cell.hidden,
-            strikethrough: cell.strikethrough,
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests;
