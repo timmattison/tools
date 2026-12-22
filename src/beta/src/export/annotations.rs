@@ -7,7 +7,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::layout::{pixel_coord, to_pixels, FrameLayout, CELL_HEIGHT, CELL_WIDTH, TEXT_SIZE};
 use super::video::FontManager;
-use crate::{Annotation, AnnotationPosition};
+use crate::{Annotation, AnnotationPosition, AnnotationTransition};
 
 /// The space to the left and to the right of the text, in units of the
 /// annotation text size, as in the CSS of the web export.
@@ -153,13 +153,26 @@ impl Item {
 }
 
 /// The opacity of `annotation` at `time`, from 0 to 1.
+///
+/// The rule is the rule of `annotationOpacity` in the web export: 0 outside
+/// the time of the annotation, 1 for an instant transition, and a ramp at each
+/// end for a fade. Each ramp lasts at most half the duration, thus each
+/// annotation reaches full opacity.
 fn opacity(annotation: &Annotation, time: f64) -> f64 {
     let end = annotation.start + annotation.duration;
-    if time >= annotation.start && time < end {
-        1.0
-    } else {
-        0.0
+    if !(annotation.start..end).contains(&time) {
+        return 0.0;
     }
+    let AnnotationTransition::Fade { seconds } = annotation.transition else {
+        return 1.0;
+    };
+    let ramp = seconds.min(annotation.duration / 2.0);
+    if ramp <= 0.0 {
+        return 1.0;
+    }
+    ((time - annotation.start) / ramp)
+        .min((end - time) / ramp)
+        .min(1.0)
 }
 
 /// The number of terminal columns of `text`.
