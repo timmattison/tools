@@ -424,6 +424,9 @@ const TERMINAL_CHECK: Duration = Duration::from_secs(1);
 /// again. It never returns, so the loop never reads the flag of a hangup, and a
 /// view whose parent set `SIGHUP` to ignore gets no hangup at all. The thread
 /// ends the process with no restore, because no screen is left to restore.
+///
+/// The exit code is 0. A closed terminal is a normal end of the view, as a
+/// hangup signal is.
 #[cfg(target_os = "macos")]
 fn end_with_the_terminal(sampler: Stopper) {
     std::thread::spawn(move || {
@@ -431,7 +434,7 @@ fn end_with_the_terminal(sampler: Stopper) {
             std::thread::sleep(TERMINAL_CHECK);
         }
         sampler.stop();
-        std::process::exit(i32::from(EXIT_ERROR));
+        std::process::exit(libc::EXIT_SUCCESS);
     });
 }
 

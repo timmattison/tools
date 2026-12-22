@@ -182,7 +182,7 @@ A pipe is sufficient. The first sample holds the counter since each process star
 
 ### The terminal
 
-`faulte tui` needs a terminal on its input and on its output. If one of them is not a terminal, `faulte tui` prints the reason and exits 1, and it starts no `top`. A quit, a panic, `SIGINT`, `SIGTERM`, and `SIGHUP` each restore the terminal. A stop signal that the parent of `faulte` set to ignore stays ignored. When its terminal closes, `faulte tui` ends within about 1 s, also when it ignores `SIGHUP`. The view redraws at any size. On a platform other than macOS, it prints `faulte supports macOS only.` and exits 1.
+`faulte tui` needs a terminal on its input and on its output. If one of them is not a terminal, `faulte tui` prints the reason and exits 1, and it starts no `top`. A quit, a panic, `SIGINT`, `SIGTERM`, and `SIGHUP` each restore the terminal. A stop signal that the parent of `faulte` set to ignore stays ignored. When its terminal closes, `faulte tui` ends within about 1 s with exit code 0, also when it ignores `SIGHUP`. The view redraws at any size. On a platform other than macOS, it prints `faulte supports macOS only.` and exits 1.
 
 ## `faulte kill`
 
@@ -236,6 +236,6 @@ The transcript of a session stays on disk after the stop, so `crap` takes that s
 
 ## Exit codes
 
-- `0`: Success. A question that the person declined is a success as well, because `faulte` did what the answer said. For `faulte check`, the verdict is `OK`, or the reader of a `--watch` left.
+- `0`: Success. A question that the person declined is a success as well, because `faulte` did what the answer said. For `faulte check`, the verdict is `OK`, or the reader of a `--watch` left. For `faulte tui`, the person quit, a stop signal arrived, or its terminal closed.
 - `1`: The platform is not macOS, or `faulte check` found a problem, or `faulte kill` found candidates and its input is not a terminal, or `faulte tui` has no terminal on its input or its output.
 - `2`: A source of this Mac failed, or its output failed a parser, or a stop did not do what the plan said that it would do, or `faulte check` could not write its output. `faulte` prints the reason, and it never prints an empty ranking.
