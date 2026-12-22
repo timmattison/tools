@@ -89,7 +89,7 @@ struct BannerProbe(Rc<Cell<Option<Signal<Option<String>>>>>);
 
 /// What the test root gives back to the test: the signal of its selection.
 #[derive(Clone, Default)]
-struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selection>>>>>);
+struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selected>>>>>);
 
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
@@ -115,7 +115,7 @@ fn root() -> Element {
     let banner = use_signal(|| None::<String>);
     document_probe.set(Some(loaded));
     banner_probe.set(Some(banner));
-    let selection = use_signal(|| None::<Selection>);
+    let selection = use_signal(|| None::<Selected>);
     selection_probe.set(Some(selection));
     rsx! {
         TimelineView { loaded, view, selection, rendered, transport, banner }
@@ -468,14 +468,16 @@ impl Page {
     /// The selection of the root, or `None` for no selection.
     fn selection(&self) -> Option<Selection> {
         let selection = self.selection.0.get().expect("a root that ran");
-        self.dom.in_runtime(|| *selection.peek())
+        self.dom
+            .in_runtime(|| (*selection.peek()).map(Selected::region))
     }
 
     /// Sets the selection of the root, as a key or an earlier drag would, and
     /// renders.
     fn select(&mut self, chosen: Option<Selection>) {
         let mut selection = self.selection.0.get().expect("a root that ran");
-        self.dom.in_runtime(|| selection.set(chosen));
+        self.dom
+            .in_runtime(|| selection.set(chosen.map(Selected::new)));
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note(&edits);
     }

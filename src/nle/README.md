@@ -85,6 +85,8 @@ timeline shows the region as a blue band:
 - With no selection, `i` selects from the playhead to the end of the project,
   and `o` selects from the start of the project to the playhead. With a
   selection, they move only one end of it.
+- The selection fills the start and the end of the speed panel. See the text
+  about that panel below.
 - A new recording opens with no selection.
 
 Drag the block of a clip to move the clip in time, or to another track:
@@ -222,14 +224,27 @@ title and the buttons, with a **Transition** select with **Hard cut** and
 Light**). Each change is one undo step. A length that is not a number above 0
 shows a banner and changes nothing.
 
-The speed panel under the clip list changes the speed of a region. Type the
-start and the end of the region in seconds and a speed, then click
-**Apply Speed**. A speed of 2 plays the region twice as fast, and 0.5 plays it
-at half speed. Each later event moves by the change in the length of the
-region, also when the region holds no event, for example a silent build step.
-Each region gets a row with a **Remove** button, and different regions can have
-different speeds. The times of a new region are on the timeline after the
-speed changes, idle compressions, and fast-forwards that you applied before it.
+The speed panel under the clip list changes the speed of a region. Select the
+region on the timeline, type a speed, then click **Apply Speed**. A speed of 2
+plays the region twice as fast, and 0.5 plays it at half speed. Each later event
+moves by the change in the length of the region, also when the region holds no
+event, for example a silent build step. Each region gets a row with a **Remove**
+button, and different regions can have different speeds.
+
+**Start (s)** and **End (s)** hold the times of the region in seconds, on the
+timeline after the speed changes, idle compressions, and fast-forwards that you
+applied before it:
+
+- Each new selection fills the two fields. The timeline shows the times before
+  the filters, so the panel converts the selection. After a speed of 2 on the
+  first 10 s, a selection from 20 s to 30 s fills 15 and 25. The times are on
+  whole milliseconds.
+- The times stay on the selected content. An edit that changes time, for
+  example an idle compression or an undo, also changes the two fields.
+- You can type the times, with a selection or with no selection. An edit does
+  not change typed times, but a new selection takes their place. When you remove
+  the selection, the last typed times come back. Escape during a drag puts back
+  the typed times of before the press.
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.
