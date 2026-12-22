@@ -22,10 +22,15 @@ use crate::record::{
 use crate::testing::{address, round};
 use crate::{names, record_trace, report_trace, run_config, Cli, ResolvedConfig};
 use clap::Parser;
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rustix::process::{kill_process, Pid, Signal};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, process, thread};
 use stopsignals::testing::start_with_dispositions;
@@ -58,9 +63,35 @@ const SOURCE: &str = "192.0.2.1";
 /// The round limit of a run that a signal must not stop.
 const ROUND_LIMIT: u64 = 5;
 
+/// The shell that sets a signal to ignore and then replaces itself with the
+/// child. An ignored signal stays ignored after `exec`.
+const SHELL: &str = "/bin/sh";
+
+/// The script that starts a child on a terminal as `nohup` does. `nohup` itself
+/// moves standard output off the terminal, and the run then draws no table.
+const IGNORE_A_HANGUP: &str = "trap '' HUP; exec \"$0\" \"$@\"";
+
+/// The size of the terminal of a run.
+const SIZE: PtySize = PtySize {
+    rows: 40,
+    cols: 120,
+    pixel_width: 0,
+    pixel_height: 0,
+};
+
+/// The byte of the key that shows the list of the keys. The table draws a frame
+/// at that key.
+const LIST_KEY: u8 = b'?';
+
+/// The byte of the key that stops a run.
+const QUIT_KEY: u8 = b'q';
+
+/// The byte that a terminal in raw mode sends for Ctrl-C.
+const CTRL_C: u8 = 0x03;
+
 /// The longest that a wait of a test runs. It bounds a hang, and no test
 /// asserts a duration.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The time between two looks at the state that a wait waits for.
 const GLANCE: Duration = Duration::from_millis(10);
@@ -222,6 +253,145 @@ impl Drop for Piped {
     }
 }
 
+/// A run whose standard streams are a pseudo-terminal of its own. The terminal
+/// is the controlling terminal of the run, so a close of it is a hangup.
+struct OnATerminal {
+    /// The files of the run.
+    files: Files,
+    /// The process of the run.
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// The end of the terminal that the test holds open.
+    master: Option<Box<dyn MasterPty + Send>>,
+    /// Takes the keys that the test types.
+    keys: Option<Box<dyn Write + Send>>,
+    /// Makes the reader stop at its next read.
+    stop_reading: Arc<AtomicBool>,
+    /// The thread that reads the terminal, so that no write of the run blocks.
+    reader: Option<JoinHandle<()>>,
+}
+
+impl OnATerminal {
+    /// Starts a run of `kind` with `flags`, and waits until it recorded its
+    /// first round.
+    fn start(kind: &str, flags: &str) -> Self {
+        let binary = this_binary();
+        Self::spawn(&binary, &CHILD_ARGUMENTS, kind, flags)
+    }
+
+    /// Starts such a run with `SIGHUP` set to ignore.
+    fn start_ignoring_a_hangup(kind: &str, flags: &str) -> Self {
+        let binary = this_binary();
+        let binary = binary.to_str().expect("the path must be text");
+        let arguments: Vec<&str> = ["-c", IGNORE_A_HANGUP, binary]
+            .into_iter()
+            .chain(CHILD_ARGUMENTS)
+            .collect();
+        Self::spawn(Path::new(SHELL), &arguments, kind, flags)
+    }
+
+    /// Starts `program` on a new terminal. `portable-pty` puts each stop signal
+    /// at its default action first.
+    fn spawn(program: &Path, arguments: &[&str], kind: &str, flags: &str) -> Self {
+        let files = Files::new();
+        let pair = native_pty_system()
+            .openpty(SIZE)
+            .expect("the pseudo-terminal must open");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
+        )]
+        let mut command = CommandBuilder::new(program);
+        for name in
+            childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
+        {
+            command.env_remove(name);
+        }
+        command.args(arguments);
+        for (name, value) in variables(kind, &files, flags) {
+            command.env(name, value);
+        }
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .expect("the child must start on the pseudo-terminal");
+        drop(pair.slave);
+        let mut output = pair
+            .master
+            .try_clone_reader()
+            .expect("the pseudo-terminal must give a reader");
+        let keys = pair
+            .master
+            .take_writer()
+            .expect("the pseudo-terminal must give a writer");
+        let stop_reading = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop_reading);
+        let reader = thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            while !stopped.load(Ordering::SeqCst) && matches!(output.read(&mut chunk), Ok(1..)) {}
+        });
+        let run = Self {
+            files,
+            child,
+            master: Some(pair.master),
+            keys: Some(keys),
+            stop_reading,
+            reader: Some(reader),
+        };
+        run.files.wait_for_a_round();
+        run
+    }
+
+    /// Types one key.
+    fn press(&mut self, key: u8) {
+        let keys = self.keys.as_mut().expect("the terminal is open");
+        keys.write_all(&[key]).expect("the terminal takes the key");
+        keys.flush().expect("the key arrives");
+    }
+
+    /// Closes the terminal, as a closed terminal window does.
+    ///
+    /// Each copy of its descriptor must close, and the thread of the reader
+    /// holds one. That thread waits in a read, so a key makes the terminal show
+    /// something: a table draws a frame, and a terminal that is not in raw mode
+    /// echoes the key.
+    fn close_the_terminal(&mut self) {
+        self.stop_reading.store(true, Ordering::SeqCst);
+        self.press(LIST_KEY);
+        let reader = self.reader.take().expect("the terminal closes one time");
+        let deadline = Instant::now() + PATIENCE;
+        while !reader.is_finished() {
+            assert!(Instant::now() < deadline, "the reader must stop");
+            thread::sleep(GLANCE);
+        }
+        drop(self.keys.take());
+        drop(self.master.take());
+    }
+
+    /// Waits for the end of the run, and gives its exit code. A run that a
+    /// signal ended has none.
+    fn exit_code(&mut self) -> Option<u32> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the state of the child") {
+                return status.signal().is_none().then(|| status.exit_code());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the run must stop inside {PATIENCE:?}, and its file holds {:?}",
+                self.files.ends()
+            );
+            thread::sleep(GLANCE);
+        }
+    }
+}
+
+impl Drop for OnATerminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The command line of a trace that records to `output`.
 fn configuration(output: &Path, flags: &str) -> ResolvedConfig {
     let output = output.to_str().expect("the temporary path must be text");
@@ -361,4 +531,39 @@ fn a_hangup_that_the_parent_ignores_does_not_stop_the_run() {
 #[test]
 fn a_ctrl_c_that_the_parent_ignores_does_not_stop_the_run() {
     assert_ignored(Signal::INT);
+}
+
+/// The keys of a live table reach the run, and each of the two that stop it
+/// closes the record.
+#[test]
+fn each_key_that_stops_a_live_table_closes_the_record() {
+    for key in [QUIT_KEY, CTRL_C] {
+        let mut run = OnATerminal::start(TRACE, "");
+        run.press(key);
+        assert_eq!(run.exit_code(), Some(0), "key {key}");
+        assert_eq!(run.files.ends(), [(EndReason::Quit, 1)], "key {key}");
+    }
+}
+
+/// A closed terminal sends the hangup, and it also fails each write and each
+/// read of the run. `crossterm` reads such a terminal again and again and never
+/// returns, so a run loop that waits for that read never sees the hangup.
+#[test]
+fn a_live_table_whose_terminal_closes_closes_the_record() {
+    let mut run = OnATerminal::start(TRACE, "");
+    run.close_the_terminal();
+    assert_eq!(run.exit_code(), Some(0));
+    assert_eq!(run.files.ends(), [(EndReason::Quit, 1)]);
+}
+
+/// A run that ignores the hangup gets no signal when its terminal closes. The
+/// recording is the purpose of the run, so it goes on to its limit.
+#[test]
+fn a_live_table_that_ignores_the_hangup_outlives_its_terminal() {
+    let flags = format!("--rounds {ROUND_LIMIT}");
+    let mut run = OnATerminal::start_ignoring_a_hangup(TRACE, &flags);
+    run.close_the_terminal();
+    run.files.release_the_rounds();
+    assert_eq!(run.exit_code(), Some(0));
+    assert_eq!(run.files.ends(), [(EndReason::Rounds, ROUND_LIMIT)]);
 }
