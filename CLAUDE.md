@@ -932,6 +932,7 @@ fits the tool:
 | reads the signals in a thread of its own | `iterator()` |
 | reads a flag in its loop | `register_flag(&flag)` |
 | reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
+| does the same, and makes an output file | `register_flag_then_exit_with_partial_file(&flag, &partial)` |
 | waits in a future (feature `tokio`) | `first_stop_signal()` |
 
 ```rust
@@ -945,6 +946,12 @@ while !stop.load(Ordering::SeqCst) {
 - `iterator()` gives `None` when the parent set each stop signal to ignore.
 - `register_flag_then_exit` ends the process at the second signal, with no
   cleanup. A run that blocks never comes back to read the flag.
+- `register_flag_then_exit_with_partial_file` does the same, but a second SIGHUP
+  removes the partial file before it ends the process. A closed terminal can send
+  SIGHUP two times, less than 2 ms apart, and no person sees the file that stays.
+  `PartialFile` holds the rule for the removal. Call `begin` before the call that
+  makes the file, and only when no file is at the path. Call `keep` when the file
+  is complete, and `remove` when the run fails.
 - `exit_status(signal)` is 128 + the number of the signal. A tool that did not
   complete its work because of a signal exits with it, for example `swt`. A tool
   for which a stop is the normal end exits 0, for example `wb` and `faulte tui`.
@@ -1023,6 +1030,8 @@ A site that registers a different signal states its exemption with
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
+- `prgz` - the stop of a compression, through
+  `register_flag_then_exit_with_partial_file`
 
 ### Tools That Still Register Directly
 
@@ -1031,7 +1040,6 @@ here when the tool moves.
 
 - `beta` - issue #659
 - `krt` - issue #660
-- `prgz` - issue #661
 - `prcp` - issue #662
 - `bibibi` - issue #663
 - `subito` - issue #664
