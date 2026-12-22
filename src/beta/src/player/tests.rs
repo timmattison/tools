@@ -705,6 +705,20 @@ fn a_color_that_is_not_rrggbb_gives_the_default_text_color_or_no_box() {
 }
 
 #[test]
+fn a_text_with_no_box_keeps_the_background_that_a_reverse_cell_shows() {
+    let mut no_box = note("HI", over(0, 0));
+    no_box.style.background = String::from("none");
+    let mut viewer = Viewer::new(EXACT_VIEWER, "\u{1b}[7;32;44mabc", vec![no_box]);
+
+    viewer.play_to(2.0);
+
+    // A reverse cell shows its text color as its background.
+    assert_eq!(viewer.rows()[0], "HIc");
+    assert_eq!(viewer.colors(0, 0), (ColorSource::Base(2), NOTE_FOREGROUND));
+    assert!(viewer.cell(0, 0).reverse);
+}
+
+#[test]
 fn the_font_scale_and_the_corner_radius_do_not_change_the_cells() {
     let mut large = note("Hi you", over(1, 5));
     large.style.font_scale = 4.0;
