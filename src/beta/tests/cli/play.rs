@@ -21,6 +21,11 @@ const DEADLINE: Duration = Duration::from_secs(30);
 /// The time between two reads of the state that a wait waits for.
 const POLL: Duration = Duration::from_millis(10);
 
+/// The time that a player that a resize starts gets to start, thus the test
+/// finds that defect. A correct player does nothing in this time, thus the test
+/// does not depend on the speed of the machine.
+const START_BY_RESIZE: Duration = Duration::from_millis(200);
+
 /// The last line that `beta play` prints before it waits for a key.
 const START_PROMPT: &str = "Press any key to start...";
 
@@ -35,6 +40,16 @@ const LEAVE: &str = "\u{1b}[?1049l";
 /// The key that moves the playback 5 s forward.
 const RIGHT: &str = "\u{1b}[C";
 
+/// The size of a pseudo-terminal of `columns` and `rows`.
+fn pty_size((columns, rows): (u16, u16)) -> PtySize {
+    PtySize {
+        rows,
+        cols: columns,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
 /// One run of `beta play` on a pseudo-terminal.
 struct Run {
     child: Box<dyn Child + Send + Sync>,
@@ -43,8 +58,9 @@ struct Run {
     size: (u16, u16),
     /// Each byte that the terminal got.
     shown: Arc<Mutex<Vec<u8>>>,
-    /// The hold on the terminal, which closes when it drops.
-    _terminal: Box<dyn MasterPty + Send>,
+    /// The master end of the terminal, which a resize uses. The terminal closes
+    /// when it drops.
+    terminal: Box<dyn MasterPty + Send>,
     /// The directory of the recording.
     _dir: TempDir,
 }
@@ -60,18 +76,13 @@ impl Run {
     }
 
     /// Starts `beta play` as [`start`](Self::start) does, and presses no key.
-    fn open(json: &str, flags: &[&str], (columns, rows): (u16, u16)) -> Self {
+    fn open(json: &str, flags: &[&str], size: (u16, u16)) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path: PathBuf = dir.path().join("recording.json");
         std::fs::write(&path, json).expect("the recording is written");
 
         let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols: columns,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
+            .openpty(pty_size(size))
             .expect("a pseudo-terminal");
         #[expect(
             clippy::disallowed_methods,
@@ -104,11 +115,17 @@ impl Run {
         Self {
             child,
             keys,
-            size: (columns, rows),
+            size,
             shown,
-            _terminal: pair.master,
+            terminal: pair.master,
             _dir: dir,
         }
+    }
+
+    /// Gives the terminal a new size of `columns` and `rows`.
+    fn resize(&mut self, size: (u16, u16)) {
+        self.terminal.resize(pty_size(size)).expect("a resize");
+        self.size = size;
     }
 
     /// Types `keys` into the terminal.
@@ -295,6 +312,26 @@ fn a_terminal_smaller_than_an_annotated_recording_gets_a_notice() {
         assert_eq!(text.contains(notice), expected, "{size:?}: {text}");
         assert_eq!(text.contains("at least 20x4"), expected, "{size:?}");
     }
+}
+
+#[test]
+fn a_resize_at_the_start_prompt_does_not_start_the_playback() {
+    let json = recording(
+        r#"[{"time":0.0,"type":"o","data":"a terminal\r\nwith text"}]"#,
+        NOTE_ABOVE,
+    );
+    let mut run = Run::open(&json, &["--paused"], (20, 4));
+    run.wait_for("the start prompt", |text| text.contains(START_PROMPT));
+
+    run.resize((40, 10));
+    std::thread::sleep(START_BY_RESIZE);
+    // This key starts the playback. A playback that the resize started ends
+    // here, thus it does not answer the next key.
+    run.press("q");
+
+    run.wait_for_rows(&["        NOTE", "a terminal", "with text"]);
+    run.press(RIGHT);
+    run.wait_for_rows(&["", "a terminal", "with text"]);
 }
 
 #[test]
