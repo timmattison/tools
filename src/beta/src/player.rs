@@ -141,7 +141,12 @@ impl Player {
     }
 
     /// Lays the playback out again for a terminal of `viewer` columns and rows.
-    fn resize(&mut self, _viewer: (u16, u16)) {}
+    /// A recording with no annotation has no layout.
+    fn resize(&mut self, viewer: (u16, u16)) {
+        if let Some(screen) = &mut self.annotated {
+            screen.resize(viewer);
+        }
+    }
 
     /// Moves the clock by `elapsed` of real time. A pause stops the clock.
     fn advance(&mut self, elapsed: Duration) {

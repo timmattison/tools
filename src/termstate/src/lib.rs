@@ -1046,13 +1046,14 @@ impl TerminalState {
     /// The default text color that the last OSC 10 of the output set, or `None`
     /// when no OSC 10 set one or an OSC 110 reset it.
     pub fn foreground_override(&self) -> Option<(u8, u8, u8)> {
-        None
+        self.override_fg
     }
 
     /// The color that an OSC 4 of the output gave the palette entry `index`, or
     /// `None` when the entry has its color of the standard 256-color table.
-    pub fn palette_override(&self, _index: u8) -> Option<(u8, u8, u8)> {
-        None
+    pub fn palette_override(&self, index: u8) -> Option<(u8, u8, u8)> {
+        let color = self.dynamic_palette.get(usize::from(index)).copied()?;
+        (color != TerminalTheme::get_256_color(index)).then_some(color)
     }
 
     /// Returns the theme of this terminal.

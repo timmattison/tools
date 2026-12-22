@@ -7,7 +7,7 @@
 
 use anyhow::Result;
 use termstate::paint::{glyph_of, Glyph, Look, Writer};
-use termstate::{ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATION};
+use termstate::{Cell, ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATION};
 use unicode_width::UnicodeWidthChar;
 
 use crate::annotation::{
@@ -32,6 +32,15 @@ struct Size {
     rows: usize,
 }
 
+impl From<(u16, u16)> for Size {
+    fn from((columns, rows): (u16, u16)) -> Self {
+        Self {
+            columns: columns.into(),
+            rows: rows.into(),
+        }
+    }
+}
+
 /// The screen of a recording that has annotations, on the terminal of the
 /// viewer.
 pub struct AnnotatedScreen {
@@ -44,7 +53,7 @@ pub struct AnnotatedScreen {
     notes: Vec<Annotation>,
     layout: Layout,
     /// The model of the terminal of the viewer, or `None` before the first
-    /// paint.
+    /// paint and after a resize.
     writer: Option<Writer>,
     /// The time of the last paint.
     painted: Option<f64>,
@@ -58,14 +67,8 @@ impl AnnotatedScreen {
         if notes.is_empty() {
             return None;
         }
-        let size = Size {
-            columns: recording.width.into(),
-            rows: recording.height.into(),
-        };
-        let viewer = Size {
-            columns: viewer.0.into(),
-            rows: viewer.1.into(),
-        };
+        let size = Size::from((recording.width, recording.height));
+        let viewer = Size::from(viewer);
         Some(Self {
             emulator: emulator(size),
             recording: size,
@@ -88,6 +91,15 @@ impl AnnotatedScreen {
     /// Goes back to the empty screen before the first output.
     pub fn restart(&mut self) {
         self.emulator = emulator(self.recording);
+    }
+
+    /// Lays the screen out again for a terminal of `viewer` columns and rows.
+    /// The next paint clears the terminal and writes each cell.
+    pub fn resize(&mut self, viewer: (u16, u16)) {
+        self.viewer = Size::from(viewer);
+        self.layout = Layout::new(&self.notes, self.recording, self.viewer);
+        self.writer = None;
+        self.painted = None;
     }
 
     /// Runs `data`, an output of the recording.
@@ -123,7 +135,7 @@ impl AnnotatedScreen {
         let lines = target.chunks_mut(columns.max(1)).skip(self.layout.top);
         for (line, cells) in lines.zip(self.emulator.get_grid()) {
             for (glyph, cell) in line.iter_mut().zip(cells) {
-                *glyph = glyph_of(cell);
+                *glyph = self.glyph(cell);
             }
         }
 
@@ -131,6 +143,7 @@ impl AnnotatedScreen {
         let row = row + self.layout.top;
         let mut cursor = (self.emulator.is_cursor_visible() && column < columns && row < rows)
             .then_some((column, row));
+        let default_text = self.color(ColorSource::Default, self.emulator.foreground_override());
         let screen_color = self.emulator.background_override().unwrap_or(BLACK);
         for (note, place) in self.notes.iter().zip(&self.layout.boxes) {
             let opacity = opacity(note, time);
@@ -139,7 +152,7 @@ impl AnnotatedScreen {
             }
             let color = |text| Some(rgb(mix(screen_color, parse_color(text)?, opacity)));
             let look = NoteLook {
-                foreground: color(&note.style.foreground),
+                foreground: color(&note.style.foreground).unwrap_or(default_text),
                 background: color(&note.style.background),
             };
             for (at, ch) in place.cells(self.viewer) {
@@ -151,6 +164,33 @@ impl AnnotatedScreen {
             }
         }
         (target, cursor)
+    }
+
+    /// The glyph of `cell` for the terminal of the viewer.
+    ///
+    /// The recording can set its default colors (OSC 10 and OSC 11) and the
+    /// colors of its palette (OSC 4). The player does not send these sequences,
+    /// because their colors would stay in the terminal of the viewer after the
+    /// playback. Thus each cell that uses such a color gets it as a 24-bit
+    /// color.
+    fn glyph(&self, cell: &Cell) -> Glyph {
+        let mut glyph = glyph_of(cell);
+        glyph.look.fg = self.color(cell.fg_source, self.emulator.foreground_override());
+        glyph.look.bg = self.color(cell.bg_source, self.emulator.background_override());
+        glyph
+    }
+
+    /// The color `source` with the change that the recording made to it.
+    /// `default` is the default color that the recording set.
+    fn color(&self, source: ColorSource, default: Option<Color>) -> ColorSource {
+        let set = match source {
+            ColorSource::Default => default,
+            ColorSource::Base(index) | ColorSource::Indexed(index) => {
+                self.emulator.palette_override(index)
+            }
+            ColorSource::Rgb(..) => None,
+        };
+        set.map_or(source, rgb)
     }
 }
 
@@ -181,8 +221,7 @@ fn mix(from: Color, to: Color, part: f64) -> Color {
 
 /// The colors of an annotation at one time.
 struct NoteLook {
-    /// `None` gives the default text color of the viewer.
-    foreground: Option<ColorSource>,
+    foreground: ColorSource,
     /// `None` gives a text with no box.
     background: Option<ColorSource>,
 }
@@ -197,7 +236,7 @@ impl NoteLook {
         *glyph = Glyph {
             ch,
             look: Look {
-                fg: self.foreground.unwrap_or_default(),
+                fg: self.foreground,
                 bg: self.background.unwrap_or(glyph.look.bg),
                 ..Look::default()
             },
