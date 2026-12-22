@@ -11,6 +11,11 @@ echo READY
 wait
 "#;
 
+/// Gives `program` with SIGHUP set to ignore.
+fn ignoring_a_hangup(program: &str) -> String {
+    program.replace("#!/bin/sh\n", "#!/bin/sh\ntrap '' HUP\n")
+}
+
 /// Starts a recording of [`WAITING`], and waits until the program runs.
 fn start_waiting() -> Run {
     let mut run = Run::start(WAITING, Parent::Plain);
@@ -75,8 +80,7 @@ fn a_program_that_ends_needs_no_key_to_end_the_recording() {
 /// must end.
 #[test]
 fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
-    let ignoring = WAITING.replace("#!/bin/sh\n", "#!/bin/sh\ntrap '' HUP\n");
-    let mut run = Run::start(&ignoring, Parent::Plain);
+    let mut run = Run::start(&ignoring_a_hangup(WAITING), Parent::Plain);
     run.wait_for(READY);
     run.signal(libc::SIGTERM);
     assert_stopped(run, 143);
@@ -159,10 +163,11 @@ fn a_recording_that_ignores_the_hangup_continues_with_no_terminal() {
 }
 
 /// The end of the keys of a terminal is a hangup, also when no signal comes.
-/// The half-typed line must not run.
+/// The program ignores the SIGHUP, so it has the time to run a half-typed line,
+/// but no newline must come.
 #[test]
 fn a_terminal_that_closes_with_no_signal_stops_the_recording() {
-    let mut run = Run::start(READING, Parent::KeepsHangup);
+    let mut run = Run::start(&ignoring_a_hangup(READING), Parent::KeepsHangup);
     run.wait_for(READY);
     run.press(b"half-typed");
     run.wait_for("half-typed");
