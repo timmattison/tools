@@ -4075,6 +4075,35 @@ async fn escape_during_a_click_on_a_track_keeps_the_typed_times() {
 }
 
 #[tokio::test]
+async fn a_cancel_of_a_region_drag_puts_back_the_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    // Escape during a drag puts back the state of before the press: the
+    // earlier selection, and the typed times over it.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(40.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+
+    // A cancel of the pointer does the same.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(40.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+    window.pointer_on_timeline("pointercancel", timeline_x(40.0), 0);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+}
+
+#[tokio::test]
 async fn the_typed_times_come_back_when_the_selection_goes_away() {
     let mut window = open_recording().await;
     let [start_field, end_field, _] = window.speed_fields();
