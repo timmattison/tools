@@ -39,6 +39,7 @@ use popstop::handshake::Handshake;
 use popstop::lock::{acquire, current_holder, HolderRecord, Mode, StartTime, StateDir};
 use popstop::message::{did_not_report_within, stale_record, start_time_text};
 use popstop::process::start_time;
+use stopsignals::testing::start_with_dispositions;
 
 /// The time after which a copy stops by itself, as `--exit-after` takes it.
 /// A test ends long before, and this value is the backstop.
@@ -120,6 +121,31 @@ const PRESS_CTRL_C_LINE: &str = "popstop: press Ctrl-C to stop";
 /// that a user unmounts.
 const ROOT_DIRECTORY: &str = "/";
 
+/// Gives the command that starts the built popstop, as a terminal starts it.
+fn popstop() -> Command {
+    popstop_that_ignores(&[])
+}
+
+/// Gives the command that starts the built popstop with each signal of
+/// `ignored` set to ignore. An `ignored` of `&[SIGHUP]` models `nohup`.
+fn popstop_that_ignores(ignored: &[libc::c_int]) -> Command {
+    start_of(env!("CARGO_BIN_EXE_popstop"), ignored)
+}
+
+/// Gives the command that starts `program`, which is popstop, with each signal
+/// of `ignored` set to ignore and each other stop signal at its default
+/// action.
+///
+/// A signal that the parent set to ignore changes what a copy does. `cargo
+/// test` under `nohup`, or in the background of a shell script, gives such a
+/// signal to each child. Thus each start of this file states the dispositions
+/// here, and no test measures the test run in place of popstop.
+fn start_of(program: impl AsRef<OsStr>, ignored: &[libc::c_int]) -> Command {
+    let mut command = childenv::fixture_command(program);
+    start_with_dispositions(&mut command, ignored);
+    command
+}
+
 /// A copy of popstop that a test started.
 ///
 /// A drop stops the copy and reaps it, so a test that fails early leaves no
@@ -148,7 +174,7 @@ impl Drop for Copy<'_> {
     /// stop gets `SIGKILL` after it, because a test must leave no copy that
     /// plays.
     fn drop(&mut self) {
-        let _ = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+        let _ = popstop()
             .arg("--stop")
             .arg("--state-dir")
             .arg(&self.dir)
@@ -165,7 +191,18 @@ impl<'turn> Copy<'turn> {
     /// Starts a copy of popstop with the state directory `dir`, and with the
     /// arguments `arguments` after it, in the turn `turn`.
     fn start(turn: &'turn DeviceTurn, dir: &Path, arguments: &[&str]) -> Self {
-        let mut child = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+        Self::start_that_ignores(turn, &[], dir, arguments)
+    }
+
+    /// Starts a copy of popstop as [`Copy::start`] does, with each signal of
+    /// `ignored` set to ignore.
+    fn start_that_ignores(
+        turn: &'turn DeviceTurn,
+        ignored: &[libc::c_int],
+        dir: &Path,
+        arguments: &[&str],
+    ) -> Self {
+        let mut child = popstop_that_ignores(ignored)
             .arg("--state-dir")
             .arg(dir)
             .args(arguments)
@@ -308,7 +345,7 @@ struct BackgroundStart<'turn> {
 
 impl Drop for BackgroundStart<'_> {
     fn drop(&mut self) {
-        let _ = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+        let _ = popstop()
             .arg("--stop")
             .arg("--state-dir")
             .arg(&self.dir)
@@ -344,7 +381,7 @@ impl<'turn> BackgroundStart<'turn> {
     /// The command runs in `working_dir` when it is given, and in the working
     /// directory of this test when it is not.
     fn make_from(turn: &'turn DeviceTurn, working_dir: Option<&Path>, state_dir: &Path) -> Self {
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"));
+        let mut command = popstop();
         if let Some(working_dir) = working_dir {
             command.current_dir(working_dir);
         }
@@ -373,7 +410,7 @@ impl<'turn> BackgroundStart<'turn> {
         handshake_bound: Option<Duration>,
     ) -> Self {
         let start = Self::spawn(
-            &mut childenv::fixture_command(&late.program),
+            &mut start_of(&late.program, &[]),
             &late.dir,
             handshake_bound,
         );
@@ -658,7 +695,7 @@ fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
 /// The arguments of these runs end before popstop takes a lock or opens a
 /// device, thus the run needs no state directory.
 fn ask(arguments: &[&str]) -> (ExitStatus, String) {
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+    let output = popstop()
         .args(arguments)
         .stdin(Stdio::null())
         .output()
@@ -682,7 +719,7 @@ fn ask_in(
     dir: &Path,
     arguments: &[impl AsRef<OsStr>],
 ) -> (ExitStatus, String, String) {
-    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"));
+    let mut command = popstop();
     command.arg("--state-dir").arg(dir).args(arguments);
     outcome_of(&mut command)
 }
@@ -699,7 +736,7 @@ fn ask_from(
     working_dir: &Path,
     arguments: &[impl AsRef<OsStr>],
 ) -> (ExitStatus, String, String) {
-    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"));
+    let mut command = popstop();
     command.current_dir(working_dir).args(arguments);
     outcome_of(&mut command)
 }

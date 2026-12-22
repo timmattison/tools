@@ -33,6 +33,8 @@ objc2-core-foundation = { workspace = true, features = ["CFString"] }
 # `write_executable` writes the script of a late copy. On Linux, a script that
 # the test process held open for writing gives ETXTBSY at its run.
 gitscratch = { workspace = true, features = ["testing"] }
+# Starts each copy of `tests/cli.rs` with a known state of each stop signal.
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]
