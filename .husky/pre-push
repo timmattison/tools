@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Reject a push that fails the full list of Rust checks.
+#
+# scripts/rust-checks.sh is the one list, and CI runs the same script. Add a
+# new check there, not here. The script removes each GIT_ variable that git
+# exports into this hook before it starts a cargo command.
+#
+# Husky starts this file with `sh -e` in the root of the working tree, and the
+# sh of Debian and Ubuntu is dash.
+set -eu
+
+echo "pre-push: running scripts/rust-checks.sh"
+./scripts/rust-checks.sh
