@@ -105,6 +105,11 @@ without_git_environment cargo machete
 
 if [[ "$checks" != skip-audit ]]; then
     echo "$LOG_PREFIX running cargo audit (known vulnerabilities)"
+    if ! command -v cargo-audit >/dev/null 2>&1; then
+        echo "$LOG_PREFIX cargo-audit is not on PATH, and this run cannot skip the audit. Install it, then run the checks again:" >&2
+        echo "    cargo install cargo-audit --locked" >&2
+        exit 1
+    fi
     without_git_environment cargo audit
 fi
 
