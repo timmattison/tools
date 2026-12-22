@@ -186,6 +186,8 @@ impl Keys for FakeKeys {
     fn presses(&mut self) -> Vec<Command> {
         self.turns.pop_front().unwrap_or_default()
     }
+
+    fn release(&mut self) {}
 }
 
 /// A sink that lets a second run append a whole record after every write of

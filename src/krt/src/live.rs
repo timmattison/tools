@@ -311,6 +311,9 @@ pub(crate) trait Keys {
     /// while it waited, and the table would then stand still while the path
     /// moved.
     fn presses(&mut self) -> Vec<Command>;
+    /// Tells the source that the run takes no more keys. A key that arrives
+    /// after this stays in the terminal.
+    fn release(&mut self);
 }
 
 /// The key source of a run that reads no key.
@@ -328,6 +331,8 @@ impl Keys for NoKeys {
     fn presses(&mut self) -> Vec<Command> {
         Vec::new()
     }
+
+    fn release(&mut self) {}
 }
 
 /// What a live run shows.
@@ -343,6 +348,9 @@ pub(crate) trait Screen {
     fn round(&mut self, round: &RoundRecord);
     /// The names that arrived.
     fn names(&mut self, names: &[NameRecord]);
+    /// The run stopped, so the screen takes no more keys. A screen that takes
+    /// no key does nothing here.
+    fn release(&mut self) {}
 }
 
 /// The facts of a run that every frame of that run repeats.
@@ -886,6 +894,10 @@ impl<W: Write, K: Keys> Table<W, K> {
 }
 
 impl<W: Write, K: Keys> Screen for Table<W, K> {
+    fn release(&mut self) {
+        self.keys.release();
+    }
+
     fn poll(&mut self) -> bool {
         let commands = self.keys.presses();
         // A turn of no key leaves the frame that stands. The run loop polls

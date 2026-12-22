@@ -13,12 +13,15 @@
 //! ignores the hangup. A terminal that closes between that ask and the read
 //! still holds the thread, and it holds nothing but the thread.
 //!
-//! The thread also ends after the key that stops the run. What the user types
-//! after that key stays in the terminal, for the program that follows `krt`.
+//! The thread also ends after the key that stops the run, and at the first key
+//! after the run released it. What the user types after the run stopped thus
+//! stays in the terminal, for the program that follows `krt`.
 
 use crate::live::{classify, Command, Keys};
 use crossterm::event::{self, Event};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -43,24 +46,29 @@ const PAUSE: Duration = Duration::from_millis(100);
 pub(crate) struct Keyboard {
     /// The commands of the keys that the thread read.
     arrived: Receiver<Command>,
+    /// Tells the thread that the run takes no more keys.
+    released: Arc<AtomicBool>,
 }
 
 impl Keyboard {
     /// Starts the thread that reads the keys.
     ///
     /// The caller holds the terminal in raw mode first. The thread stands until
-    /// it reads the key that stops the run, the terminal is gone, or the process
-    /// ends. A run starts one of them.
+    /// it reads the key that stops the run, a key arrives after
+    /// [`Keys::release`], the terminal is gone, or the process ends. A run
+    /// starts one of them.
     ///
     /// # Errors
     ///
     /// Returns the reason when the thread does not start.
     pub(crate) fn watch() -> std::io::Result<Self> {
         let (sender, arrived) = mpsc::channel();
+        let released = Arc::new(AtomicBool::new(false));
+        let release = Arc::clone(&released);
         thread::Builder::new()
             .name("krt-keys".to_owned())
-            .spawn(move || read_keys(&sender))?;
-        Ok(Self { arrived })
+            .spawn(move || read_keys(&sender, &release))?;
+        Ok(Self { arrived, released })
     }
 }
 
@@ -68,11 +76,18 @@ impl Keys for Keyboard {
     fn presses(&mut self) -> Vec<Command> {
         self.arrived.try_iter().collect()
     }
+
+    fn release(&mut self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Reads the keys of the terminal until a key stops the run, until the terminal
 /// is gone, or until the run takes no more of them.
-fn read_keys(sender: &Sender<Command>) {
+///
+/// The thread looks at `released` after a key arrived and before it reads the
+/// key, so that key stays in the queue of the terminal.
+fn read_keys(sender: &Sender<Command>, released: &AtomicBool) {
     let Ok(terminal) = Terminal::open() else {
         return;
     };
@@ -81,7 +96,7 @@ fn read_keys(sender: &Sender<Command>) {
             Input::Gone => return,
             Input::Quiet => {}
             Input::Ready => {
-                if !pass_on(sender) {
+                if released.load(Ordering::SeqCst) || !pass_on(sender) {
                     return;
                 }
             }
