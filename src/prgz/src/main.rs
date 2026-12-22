@@ -16,7 +16,7 @@
 //! was already the user's before the run began.
 //!
 //! A second signal ends the run at once. It exists for the run whose read
-//! never returns, thus the run never reads the stop flag a second time and the
+//! never returns, thus the run never reads the stop flag again and the
 //! graceful stop above never happens. After a second Ctrl-C or a second polite
 //! kill, the part of the output file that the run had written stays on the
 //! disk. A user who meets that run gets the process back, at the cost of that
@@ -182,7 +182,10 @@ fn locale_value() -> String {
 /// The compression reads the stop flag before each block of the input, thus
 /// the first stop signal ends the run between two blocks. A run that blocks
 /// inside the read of one block, such as a read from a stalled network mount,
-/// never reaches that check again. The second stop signal ends such a run.
+/// never reaches that check again. The second stop signal ends such a run. The
+/// compression also reads the flag before it replaces an output file that was
+/// already there, thus a stop signal that arrives during the question leaves
+/// that file whole.
 ///
 /// # Errors
 ///

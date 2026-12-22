@@ -364,7 +364,9 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// `output` that is not yet there needs no answer, thus the function calls
 /// `may_replace` only when `output` exists. If that file goes away before
 /// `may_replace` answers yes, the function makes a new file, as it does for an
-/// `output` that was never there.
+/// `output` that was never there. The function asks `cancelled` after that yes
+/// and before it truncates the old file, thus a stop that arrives before that
+/// moment leaves the old file whole.
 ///
 /// The function refuses an `output` that is a link to a file that is not
 /// there. A run through that link would make the target, and a removal of the
@@ -397,6 +399,8 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// when the output path is a link to a file that is not there.
 /// Answers [`CompressError::ReadInput`], [`CompressError::WriteOutput`], or
 /// [`CompressError::Cancelled`] when the stream stops short.
+/// [`CompressError::Cancelled`] also comes when `cancelled` answers true before
+/// the function replaces an old output file.
 pub fn compress_file(
     input: &Path,
     output: &PartialFile,
@@ -420,6 +424,7 @@ pub fn compress_file(
                 path: path.to_path_buf(),
             });
         }
+        Ok(_) if cancelled() => return Err(CompressError::Cancelled),
         // This open makes no file. Only `output.create` makes one, because a
         // file that `output` does not know about is never removed.
         Ok(_) => File::options().write(true).truncate(true).open(path),
