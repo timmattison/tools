@@ -273,19 +273,15 @@ pub(super) fn TimelineView(
             )
         })
     };
-    // The region drag `press` after a move of the pointer to `client`. A
-    // change of the region writes the selection.
+    // The region drag `press` after a move of the pointer to `client`. Each
+    // change of the drag makes a new selection, also when the drag gives the
+    // region that was selected before the press.
     let follow_region = move |press: RegionDrag, client: ClientPoint| {
         let next = press.follow(pointer_at(client).x, current_frame(), duration);
         if next != press {
-            let mut region = region;
+            let (mut region, mut selection) = (region, selection);
             region.set(Some(next));
-        }
-        if let Some(chosen) = next.selection() {
-            if (*selection.peek()).map(Selected::region) != Some(chosen) {
-                let mut selection = selection;
-                selection.set(Some(Selected::new(chosen)));
-            }
+            selection.set(next.selection().map(Selected::new));
         }
     };
     // A cancel of the region drag: the selection of before the press comes
