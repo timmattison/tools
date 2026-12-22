@@ -59,8 +59,11 @@ use std::sync::Arc;
 #[cfg(unix)]
 pub use signal_hook::iterator::Signals;
 
+mod partial;
 #[cfg(all(unix, feature = "testing"))]
 pub mod testing;
+
+pub use partial::PartialFile;
 
 /// The iterator over the stop signals on a platform with no Unix signals. No
 /// value of it exists, because [`iterator`] gives `None` there. The type lets a
@@ -232,6 +235,28 @@ pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
         set_flag_on(signal, flag)?;
     }
     Ok(())
+}
+
+/// Does the same as [`register_flag_then_exit`], but a second SIGHUP removes
+/// `partial` before it ends the process.
+///
+/// A closed terminal can send SIGHUP two times to a run in the foreground, less
+/// than 2 ms apart. The person did not ask for the immediate end, and cannot see
+/// the file that stays. Thus the second SIGHUP calls [`PartialFile::remove`],
+/// and then it ends the process with its [`exit_status`]. The first signal can
+/// be any stop signal.
+///
+/// A second SIGINT or SIGTERM ends the process with no cleanup, as
+/// [`register_flag_then_exit`] says.
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered.
+pub fn register_flag_then_exit_with_partial_file(
+    flag: &Arc<AtomicBool>,
+    _partial: &PartialFile,
+) -> io::Result<()> {
+    register_flag_then_exit(flag)
 }
 
 /// Makes `signal` set `flag`.

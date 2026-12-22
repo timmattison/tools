@@ -11316,6 +11316,7 @@ dependencies = [
  "libc",
  "signal-hook 0.3.18",
  "stopsignals",
+ "tempfile",
  "tokio",
 ]
 
