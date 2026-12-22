@@ -279,6 +279,27 @@ fn a_filter_that_answers_a_time_below_zero_on_the_timeline_fails() {
     );
 }
 
+/// A registry with an event filter that answers an error.
+fn grumpy_event_registry() -> FilterRegistry {
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("grumpy"), |_, _| Err("bad options".to_string()));
+    registry
+}
+
+#[test]
+fn an_event_filter_that_fails_fails_the_run_with_its_kind_and_message() {
+    let result = grumpy_event_registry().run(events(&[1.0]), &[all("grumpy")]);
+
+    assert_render_error_names(result, "filter \"grumpy\" failed: bad options");
+}
+
+#[test]
+fn an_event_filter_that_fails_fails_the_render_with_its_kind_and_message() {
+    let result = grumpy_event_registry().render(&one_clip_project(vec![all("grumpy")]));
+
+    assert_error_has(result, &["filter \"grumpy\" failed: bad options"]);
+}
+
 #[test]
 fn two_shifts_that_add_up_to_infinity_fail_the_run() {
     let mut registry = FilterRegistry::new();
