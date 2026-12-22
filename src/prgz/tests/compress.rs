@@ -585,6 +585,70 @@ fn a_failed_run_leaves_an_output_file_that_was_already_there() {
     );
 }
 
+/// The output file goes away while `may_replace` waits for the answer of a
+/// person. The run then makes the output file itself, thus the failed read must
+/// remove it.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_removes_the_file_that_it_made_after_the_old_output_went_away() {
+    let dir = temp_dir();
+    let input = dir.path().join("a-directory");
+    fs::create_dir(&input).unwrap();
+    let output = default_output_path(&input);
+    fs::write(&output, b"the file that a different process removes").unwrap();
+    let went_away_then_yes = |path: &Path| {
+        fs::remove_file(path).unwrap();
+        true
+    };
+
+    let error =
+        compress_file(&input, &output, &went_away_then_yes, &|| false, &mut |_| {}).unwrap_err();
+
+    assert!(
+        matches!(error, CompressError::ReadInput { .. }),
+        "the error is {error}"
+    );
+    assert!(
+        !output.exists(),
+        "the run left an output file that it made itself"
+    );
+}
+
+/// The target of the link goes away while `may_replace` waits for the answer of
+/// a person. The path is then a link to a file that is not there, thus the run
+/// must refuse it, as it does when the target is missing from the start.
+#[cfg(unix)]
+#[test]
+fn a_link_whose_target_went_away_during_the_question_is_refused() {
+    let dir = temp_dir();
+    let input = dir.path().join("a-directory");
+    fs::create_dir(&input).unwrap();
+    let target = dir.path().join("target.gz");
+    fs::write(&target, b"the file that a different process removes").unwrap();
+    let path = default_output_path(&input);
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let went_away_then_yes = |_: &Path| {
+        fs::remove_file(&target).unwrap();
+        true
+    };
+
+    let error =
+        compress_file(&input, &path, &went_away_then_yes, &|| false, &mut |_| {}).unwrap_err();
+
+    assert!(!target.exists(), "a file is at the target of the link");
+    assert!(
+        fs::symlink_metadata(&path).is_ok(),
+        "the link of the user is gone"
+    );
+    assert!(
+        matches!(
+            &error,
+            CompressError::CreateOutput { source, .. } if source.to_string().contains("link")
+        ),
+        "the error is {error}"
+    );
+}
+
 /// A signal handler that ends the process calls `PartialFile::remove`. Each test
 /// from here makes that call at one moment of a run.
 #[test]
