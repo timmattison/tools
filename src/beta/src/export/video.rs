@@ -170,7 +170,8 @@ pub async fn export_video(
     });
 
     let resolution = resolution.as_deref().map(parse_resolution).transpose()?;
-    let annotations = AnnotationLayer::new(&recording.annotations);
+    let annotations =
+        AnnotationLayer::new(&recording.annotations, recording.width, recording.height);
     let layout = FrameLayout::new(
         recording.width,
         recording.height,

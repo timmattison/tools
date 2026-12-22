@@ -19,6 +19,9 @@ const PADDING_X: f64 = 0.6;
 /// The space above and below the text, in units of the annotation text size.
 const PADDING_Y: f64 = 0.2;
 
+/// The number of columns from one tab stop to the next.
+const TAB_STOP: usize = 8;
+
 /// The limits of the font scale, as in the web export.
 const FONT_SCALES: (f64, f64) = (0.25, 4.0);
 
@@ -35,20 +38,23 @@ pub struct AnnotationLayer {
 }
 
 impl AnnotationLayer {
-    /// The layer of `annotations`.
+    /// The layer of `annotations` for a terminal of `columns` and `rows`.
     ///
     /// Like the web export, it skips an annotation whose start is below 0 or
-    /// whose duration is not above 0.
-    pub fn new(annotations: &[Annotation]) -> Self {
-        let items = annotations
+    /// whose duration is not above 0, and an overlay annotation goes over the
+    /// annotations of the bands.
+    pub fn new(annotations: &[Annotation], columns: u16, rows: u16) -> Self {
+        let mut items: Vec<Item> = annotations
             .iter()
             .filter(|note| note.start >= 0.0 && note.duration > 0.0)
             .map(|note| Item {
                 annotation: note.clone(),
-                text: TextBox::new(note),
+                text: TextBox::new(note, columns, rows),
                 image: None,
             })
             .collect();
+        // The sort is stable, thus a later annotation stays over an earlier one.
+        items.sort_by_key(|item| matches!(item.text.place, Place::Cell { .. }));
         Self { items }
     }
 
@@ -68,8 +74,7 @@ impl AnnotationLayer {
         }
     }
 
-    /// Draws onto `frame` each annotation that shows at `time`. A later
-    /// annotation goes over an earlier one. `text_color` is the color of a
+    /// Draws onto `frame` each annotation that shows at `time`. `text_color` is the color of a
     /// text whose own color is not `#rrggbb`.
     pub fn draw(
         &mut self,
@@ -126,17 +131,38 @@ struct TextBox {
 }
 
 impl TextBox {
-    fn new(annotation: &Annotation) -> Self {
+    /// Lays out the text of `annotation` for a terminal of `columns` and `rows`.
+    ///
+    /// A cell outside the terminal gives the last column or the last row. The
+    /// text wraps at the right edge of the terminal. When the longest word does
+    /// not fit there, the text wraps at the width of that word, but at most at
+    /// the right edge of the frame.
+    fn new(annotation: &Annotation, columns: u16, rows: u16) -> Self {
         let place = match annotation.position {
             AnnotationPosition::Above => Place::Above,
             AnnotationPosition::Below => Place::Below,
-            AnnotationPosition::Overlay { row, column } => Place::Cell { column, row },
+            AnnotationPosition::Overlay { row, column } => Place::Cell {
+                column: column.min(columns.saturating_sub(1)),
+                row: row.min(rows.saturating_sub(1)),
+            },
         };
-        let lines: Vec<String> = annotation.text.lines().map(String::from).collect();
-        let widest = lines.iter().map(|line| columns_of(line)).max().unwrap_or(0);
         let (smallest, largest) = FONT_SCALES;
         let font_scale = annotation.style.font_scale.clamp(smallest, largest);
-        let width = widest as f64 * f64::from(CELL_WIDTH) + 2.0 * PADDING_X * TEXT_SIZE;
+        let padding = 2.0 * PADDING_X * TEXT_SIZE;
+
+        let text: Vec<Vec<String>> = annotation.text.lines().map(units).collect();
+        let longest_word = text.iter().flatten().map(|unit| columns_of(unit)).max();
+        let columns_in =
+            |width: f64| whole_columns((width / font_scale - padding) / f64::from(CELL_WIDTH));
+        let (to_terminal_edge, to_frame_edge) = place.free_widths(columns);
+        let limit = longest_word
+            .unwrap_or(0)
+            .min(columns_in(to_frame_edge))
+            .max(columns_in(to_terminal_edge));
+        let lines: Vec<String> = text.iter().flat_map(|line| wrap(line, limit)).collect();
+
+        let widest = lines.iter().map(|line| columns_of(line)).max().unwrap_or(0);
+        let width = widest as f64 * f64::from(CELL_WIDTH) + padding;
         let height = lines.len() as f64 * f64::from(CELL_HEIGHT) + 2.0 * PADDING_Y * TEXT_SIZE;
         Self {
             place,
@@ -224,6 +250,76 @@ fn opacity(annotation: &Annotation, time: f64) -> f64 {
         .min(1.0)
 }
 
+/// Splits one line of text into the units that a wrap keeps together: a space,
+/// a wide character, or a word of other characters. A character with no width,
+/// for example an accent, stays with the character before it.
+///
+/// A tab becomes the spaces up to the next tab stop, and each other control
+/// character is removed.
+fn units(line: &str) -> Vec<String> {
+    let mut units: Vec<String> = Vec::new();
+    let mut columns = 0;
+    let mut in_word = false;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let spaces = TAB_STOP - columns % TAB_STOP;
+            units.extend(std::iter::repeat_n(String::from(' '), spaces));
+            columns += spaces;
+            in_word = false;
+            continue;
+        }
+        // Only a control character has no width at all.
+        let Some(width) = ch.width() else { continue };
+        let is_word = width == 1 && ch != ' ';
+        match units.last_mut() {
+            Some(unit) if width == 0 || (in_word && is_word) => unit.push(ch),
+            _ => units.push(String::from(ch)),
+        }
+        if width > 0 {
+            in_word = is_word;
+        }
+        columns += width;
+    }
+    units
+}
+
+/// Puts the `units` of one line of text into lines of at most `limit` columns.
+///
+/// A line ends between two units. A unit that is wider than `limit` breaks
+/// between its characters, and each line holds at least one character. As in
+/// CSS, the spaces at a line end that the wrap makes are not in the line.
+fn wrap(units: &[String], limit: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for unit in units {
+        if unit.starts_with(' ') {
+            if used < limit {
+                line.push_str(unit);
+                used += 1;
+            }
+            continue;
+        }
+        let pieces: Vec<String> = if columns_of(unit) > limit {
+            unit.chars().map(String::from).collect()
+        } else {
+            vec![unit.clone()]
+        };
+        for piece in pieces {
+            let width = columns_of(&piece);
+            if width > 0 && used > 0 && used + width > limit {
+                let full = std::mem::take(&mut line);
+                lines.push(full.trim_end_matches(' ').to_string());
+                used = 0;
+            }
+            line.push_str(&piece);
+            used += width;
+        }
+    }
+    lines.push(line);
+    lines
+}
+
 /// The number of terminal columns of `text`.
 fn columns_of(text: &str) -> usize {
     text.chars().filter_map(UnicodeWidthChar::width).sum()
@@ -280,6 +376,16 @@ fn blend(frame: &mut RgbImage, image: &RgbaImage, (left, top): (u32, u32), opaci
             mix(blue, old_blue),
         ]);
     }
+}
+
+/// The number of whole columns in a width of `columns` columns.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the float cast saturates, thus a width below zero gives no column"
+)]
+fn whole_columns(columns: f64) -> usize {
+    columns.floor() as usize
 }
 
 /// Rounds a color value to a channel.

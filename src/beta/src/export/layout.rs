@@ -38,9 +38,24 @@ pub enum Place {
     Above,
     /// In the band below the terminal.
     Below,
-    /// Over the terminal, with the top-left corner of the box on this cell. A
-    /// cell outside the terminal gives the last column or the last row.
+    /// Over the terminal, with the top-left corner of the box on this cell.
     Cell { column: u16, row: u16 },
+}
+
+impl Place {
+    /// The width that an annotation box can have here, beside a terminal of
+    /// `columns`: first up to the right edge of the terminal, and then up to
+    /// the right edge of the frame.
+    pub fn free_widths(self, columns: u16) -> (f64, f64) {
+        let terminal = f64::from(columns) * f64::from(CELL_WIDTH);
+        match self {
+            Self::Above | Self::Below => (terminal, terminal + f64::from(MARGINS)),
+            Self::Cell { column, .. } => {
+                let free = terminal - f64::from(column) * f64::from(CELL_WIDTH);
+                (free, free + f64::from(MARGINS - MARGIN))
+            }
+        }
+    }
 }
 
 /// The height of the tallest annotation box in the band above the terminal and
@@ -177,8 +192,8 @@ impl FrameLayout {
                 self.pixels(left, top, width, self.bands.below)
             }
             Place::Cell { column, row } => self.pixels(
-                terminal_x(f64::from(column.min(self.columns.saturating_sub(1)))),
-                self.terminal_y(f64::from(row.min(self.rows.saturating_sub(1)))),
+                terminal_x(f64::from(column)),
+                self.terminal_y(f64::from(row)),
                 width,
                 height,
             ),
