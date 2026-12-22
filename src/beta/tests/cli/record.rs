@@ -447,6 +447,48 @@ echo LAST-LINE
     run.assert_no_program_stays();
 }
 
+/// Closes the ignored terminal of a script with no job control that runs
+/// `commands`, and asserts that the script runs to its last line. `drive` brings
+/// the script to the state in which the terminal closes.
+///
+/// The commands of such a script stay in its process group, so a Ctrl-C is a
+/// SIGINT for the script too.
+fn assert_the_script_continues(commands: &str, drive: impl FnOnce(&mut Run)) {
+    let program = format!(
+        r#"#!/bin/sh
+echo "$$" > "$0.pids"
+{commands}
+sleep 3
+echo LAST-LINE
+"#
+    );
+    let mut run = Run::start(&program, Parent::IgnoresHangup);
+    drive(&mut run);
+    run.close_terminal();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.contains("LAST-LINE"), "{output:?}");
+    run.assert_no_program_stays();
+}
+
+/// The user typed no key, so the program holds none that a Ctrl-C can drop.
+#[test]
+fn an_ignored_hangup_does_not_interrupt_the_command_of_a_script() {
+    assert_the_script_continues("stty -icanon\necho READY", |run| run.wait_for(READY));
+}
+
+/// A shell at a continuation prompt holds the first lines of a command that is
+/// not complete. One Ctrl-D runs such a here-document.
+#[test]
+fn a_shell_with_an_unfinished_here_document_does_not_run_it() {
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", "bash --norc --noprofile -i");
+    let mut run = Run::start(&program, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    run.press_and_wait(b"cat <<X\n", "> ");
+    run.press_and_wait(b"HALF-$((6*7))\n", "> ");
+    assert_the_line_does_not_run(run);
+}
+
 /// Ctrl-A moves the cursor in the emacs mode of a line editor.
 #[test]
 fn a_bash_in_the_emacs_mode_with_the_cursor_in_the_line_does_not_run_it() {
