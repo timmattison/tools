@@ -100,8 +100,6 @@ use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 /// The character BEL, which passes through.
 const BEL: char = '\x07';
-/// The character ESC, which starts an escape sequence.
-const ESC: char = '\x1b';
 
 /// The kind of the viewport filter.
 pub const VIEWPORT: &str = "viewport";
@@ -316,7 +314,7 @@ enum Layout {
 /// terminal that shows the visible cells of it.
 struct Replay {
     terminal: TerminalState,
-    reader: Reader,
+    scanner: Scanner,
     layout: Layout,
     rows: Vec<usize>,
     columns: Vec<usize>,
@@ -338,7 +336,7 @@ impl Replay {
     fn moved(size: TerminalSize, rows: Vec<usize>, columns: Vec<usize>) -> Self {
         Self {
             terminal: new_terminal(size),
-            reader: Reader::default(),
+            scanner: Scanner::default(),
             layout: Layout::Moved,
             writer: Writer::blank(columns.len(), rows.len()),
             row_shown: shown(&rows, usize::from(size.height)),
@@ -351,7 +349,7 @@ impl Replay {
 
     /// A replay for the region `Range` of a screen of `size`, with the visible
     /// `rows` and `columns`. It feeds the output events of `before` to the
-    /// emulator, and each character of them to the reader. The output is
+    /// emulator, and each character of them to the scanner. The output is
     /// what the emulator shows then.
     ///
     /// # Errors
@@ -364,13 +362,13 @@ impl Replay {
         before: &[Event],
     ) -> Result<Self, String> {
         let mut terminal = new_terminal(size);
-        let mut reader = Reader::default();
+        let mut scanner = Scanner::default();
         for event in before.iter().filter(|e| e.event_type == EventType::Output) {
             terminal
                 .process_output(&event.data)
                 .map_err(|error| error.to_string())?;
             for c in event.data.chars() {
-                reader.read(c);
+                scanner.feed(c);
             }
         }
         // The model of the writer starts from this screen, so no row of it is
@@ -383,7 +381,7 @@ impl Replay {
         );
         Ok(Self {
             terminal,
-            reader,
+            scanner,
             layout: Layout::Masked,
             row_shown: shown(&rows, usize::from(size.height)),
             column_shown: shown(&columns, usize::from(size.width)),
@@ -520,7 +518,11 @@ impl Replay {
                 answer.push(event.clone());
                 continue;
             }
-            let mut data: String = event.data.chars().map(|c| self.reader.read(c)).collect();
+            let mut data: String = event
+                .data
+                .chars()
+                .map(|c| pass_through(&self.scanner.feed(c), c))
+                .collect();
             self.terminal
                 .process_output(&event.data)
                 .map_err(|error| error.to_string())?;
@@ -536,7 +538,7 @@ impl Replay {
         if let Some(time) = restore_at {
             // The event that ends a range: the full screen, then the state of
             // the terminal, in the order that the module doc gives.
-            let data = restore(&self.terminal, &mut self.writer, self.reader.open());
+            let data = restore(&self.terminal, &mut self.writer);
             answer.push(Event {
                 time,
                 event_type: EventType::Output,
@@ -544,46 +546,6 @@ impl Replay {
             });
         }
         Ok(answer)
-    }
-}
-
-/// The reader of the escape sequences of the input. It keeps the text of the
-/// sequence that is open, so the restore at the end of a range can write it
-/// again.
-#[derive(Debug, Default)]
-struct Reader {
-    scanner: Scanner,
-    /// The characters of the open sequence, from its first character. A C0
-    /// control other than ESC inside it is not kept, because the emulator ran
-    /// it where it stood.
-    open: String,
-}
-
-impl Reader {
-    /// Read `c`. Return the part of the stream that passes through.
-    fn read(&mut self, c: char) -> String {
-        let step = self.scanner.feed(c);
-        if !self.scanner.is_pending() {
-            self.open.clear();
-        } else {
-            match step {
-                Step::Restarted => self.open.clear(),
-                Step::EscapeBreak(_) => {
-                    self.open.clear();
-                    self.open.push(ESC);
-                }
-                _ => {}
-            }
-            if c == ESC || !c.is_ascii_control() {
-                self.open.push(c);
-            }
-        }
-        pass_through(&step, c)
-    }
-
-    /// The characters of the open sequence, or an empty string.
-    fn open(&self) -> &str {
-        &self.open
     }
 }
 

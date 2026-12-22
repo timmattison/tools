@@ -1480,13 +1480,13 @@ fn an_osc_that_the_end_of_a_range_splits_is_finished_after_the_range() {
 #[test]
 fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_after_the_range() {
     for stream in [
-        // An ESC inside a control sequence starts a new one (Step::Restarted).
+        // An ESC inside a control sequence starts a new one.
         [
             (1.0, "before\r\n"),
             (4.0, "inside\x1b[3\x1b["),
             (7.0, "31mred after"),
         ],
-        // An ESC that does not start an ST ends an OSC (Step::EscapeBreak).
+        // An ESC that does not start an ST ends an OSC.
         [
             (1.0, "before\r\n"),
             (4.0, "inside\x1b]2;ti\x1b["),

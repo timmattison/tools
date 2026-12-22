@@ -30,13 +30,12 @@ const AUTOWRAP_OFF: &str = "\x1b[?7l";
 /// again, when the emulator has a wrap pending), the character sets of G0 and
 /// G1 and the selected one (each part that is not the default), the cursor (a
 /// CUP, then mode 25),
-/// and last `open`. The cursor gets a CUP only when no wrap is pending, because
+/// and last the unfinished sequence of `terminal`. The cursor gets a CUP only when no wrap is pending, because
 /// a CUP ends a pending wrap.
 ///
-/// `open` is the text of an escape sequence that the input left open. The
-/// output terminal reads it last, so the events after it finish the sequence.
-/// The output terminal must have the default character sets before these bytes.
-pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer, open: &str) -> String {
+/// The output terminal reads the unfinished sequence of `terminal` last, so
+/// that the events after it finish the sequence. The output terminal must have the default character sets before these bytes.
+pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer) -> String {
     let mut data = String::new();
     writer.paint_cells(&full_target(terminal), &mut data);
     let (top, bottom) = terminal.scroll_region();
@@ -80,7 +79,7 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer, open: &str)
     });
     // The real terminal reads the start of the open sequence again, so the
     // events after the restore finish it.
-    data.push_str(open);
+    data.push_str(&terminal.unfinished_sequence());
     data
 }
 

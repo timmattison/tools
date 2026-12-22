@@ -348,7 +348,6 @@ fn repaint(clip: &Clip) -> Result<String, NleError> {
             usize::from(clip.source.width),
             usize::from(clip.source.height),
         ),
-        &terminal.unfinished_sequence(),
     ))
 }
 
