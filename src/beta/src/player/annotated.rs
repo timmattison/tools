@@ -254,14 +254,22 @@ impl NoteLook {
         if self.background.is_none() && ch == ' ' {
             return false;
         }
-        *glyph = Glyph {
-            ch,
-            look: Look {
-                fg: self.foreground,
-                bg: self.background.unwrap_or(glyph.look.bg),
-                ..Look::default()
-            },
+        let under = glyph.look;
+        // A reverse cell shows its text color as its background. Thus a text
+        // with no box stays reverse there.
+        let reverse = self.background.is_none() && under.reverse;
+        let (fg, bg) = if reverse {
+            (under.fg, self.foreground)
+        } else {
+            (self.foreground, self.background.unwrap_or(under.bg))
         };
+        let look = Look {
+            fg,
+            bg,
+            reverse,
+            ..Look::default()
+        };
+        *glyph = Glyph { ch, look };
         true
     }
 }
