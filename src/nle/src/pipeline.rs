@@ -880,6 +880,9 @@ impl FilterRegistry {
         // pairs, and a span step moves its chapters by its map.
         let mut seen: Vec<f64> = inside.iter().map(|event| event.time).collect();
         let kind = applied.kind.as_str();
+        // The error of the pipeline for a filter of any form that answers `Err`.
+        let failed =
+            |message: String| NleError::RenderError(format!("filter \"{kind}\" failed: {message}"));
         // The answered times of a cut filter. The cut gives them in pairs with
         // `seen`, thus the chapter step does not sort them.
         let mut known_answered: Option<Vec<f64>> = None;
@@ -905,9 +908,7 @@ impl FilterRegistry {
         // and back. A round trip can move a time by one step of an f64.
         let (answer, mut answer_marks, view, ceiling, shift, span_end) = match filter {
             Registered::Events(filter) => {
-                let answer = filter(&inside, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(&inside, &applied.options).map_err(failed)?;
                 let shift = last_time(&answer) - last_time(&inside);
                 rewritten.move_through(&TimeStep {
                     start,
@@ -921,9 +922,7 @@ impl FilterRegistry {
                 (answer, marks_inside, None, f64::INFINITY, shift, None)
             }
             Registered::InPlace(filter) => {
-                let answer = filter(&inside, view, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(&inside, view, &applied.options).map_err(failed)?;
                 // An in-place filter moves nothing, its marks included.
                 (answer, marks_inside, Some(view), top, 0.0, None)
             }
@@ -939,9 +938,7 @@ impl FilterRegistry {
                     before: &before,
                     whole_timeline: applied.region == FilterRegion::All,
                 };
-                let answer = filter(&inside, screen, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(&inside, screen, &applied.options).map_err(failed)?;
                 let TerminalSize {
                     width: w,
                     height: h,
@@ -993,9 +990,7 @@ impl FilterRegistry {
                     size: size.unwrap_or(TerminalSize::VT100),
                     screen_rewritten,
                 };
-                let answer = filter(span, context, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(span, context, &applied.options).map_err(failed)?;
                 let largest = last_time(&answer.events);
                 if !(answer.length.is_finite() && answer.length >= 0.0 && answer.length >= largest)
                 {
@@ -1048,9 +1043,7 @@ impl FilterRegistry {
                     size: size.unwrap_or(TerminalSize::VT100),
                     screen_rewritten,
                 };
-                let removed = filter(&inside, context, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let removed = filter(&inside, context, &applied.options).map_err(failed)?;
                 if removed.len() != inside.len() {
                     return Err(NleError::RenderError(format!(
                         "filter \"{kind}\" answered {} marks for the {} events of its region",
