@@ -870,8 +870,8 @@ pub struct TerminalState {
     wrap_pending: bool,
     // Cursor visibility
     cursor_visible: bool,
-    // Dynamic color palette for OSC sequences
-    dynamic_palette: Vec<(u8, u8, u8)>,
+    // Dynamic color palette for OSC sequences. `None` is the standard color.
+    dynamic_palette: Vec<Option<(u8, u8, u8)>>,
     // Selection colors
     selection_fg: Option<(u8, u8, u8)>,
     selection_bg: Option<(u8, u8, u8)>,
@@ -902,12 +902,6 @@ impl TerminalState {
                 });
             }
             grid.push(row);
-        }
-
-        // Initialize the standard 256-color palette
-        let mut dynamic_palette = Vec::with_capacity(256);
-        for i in 0..=255 {
-            dynamic_palette.push(TerminalTheme::get_256_color(i));
         }
 
         let initial_cursor = SavedCursor {
@@ -960,7 +954,7 @@ impl TerminalState {
             autowrap: true,
             wrap_pending: false,
             cursor_visible: true,
-            dynamic_palette,
+            dynamic_palette: vec![None; 256],
             selection_fg: Some((0, 0, 0)), // Default selection: black on yellow
             selection_bg: Some((255, 255, 0)),
             override_fg: None,
@@ -1050,10 +1044,12 @@ impl TerminalState {
     }
 
     /// The color that an OSC 4 of the output gave the palette entry `index`, or
-    /// `None` when the entry has its color of the standard 256-color table.
+    /// `None` when no OSC 4 set the entry, or when an OSC 104 reset it.
     pub fn palette_override(&self, index: u8) -> Option<(u8, u8, u8)> {
-        let color = self.dynamic_palette.get(usize::from(index)).copied()?;
-        (color != TerminalTheme::get_256_color(index)).then_some(color)
+        self.dynamic_palette
+            .get(usize::from(index))
+            .copied()
+            .flatten()
     }
 
     /// Returns the theme of this terminal.
@@ -1170,10 +1166,10 @@ impl TerminalState {
 
         // Only check palette entries that have been modified (not all 256)
         for (index, &dynamic_color) in (0..=u8::MAX).zip(self.dynamic_palette.iter()) {
-            let standard_color = TerminalTheme::get_256_color(index);
-            if dynamic_color == standard_color {
+            let Some(dynamic_color) = dynamic_color else {
                 continue; // Skip unmodified entries
-            }
+            };
+            let standard_color = TerminalTheme::get_256_color(index);
             if fg == standard_color {
                 fg = dynamic_color;
             }
@@ -1568,6 +1564,7 @@ impl TerminalState {
                     .dynamic_palette
                     .get(usize::from(index))
                     .copied()
+                    .flatten()
                     .unwrap_or_else(|| TerminalTheme::get_256_color(index));
                 (rgb, ColorSource::Indexed(index))
             }
@@ -1813,7 +1810,7 @@ impl TerminalState {
                         let color_spec = std::str::from_utf8(params[2]).unwrap_or("");
                         if let Some(color) = self.parse_color_spec(color_spec) {
                             if (index as usize) < self.dynamic_palette.len() {
-                                self.dynamic_palette[index as usize] = color;
+                                self.dynamic_palette[index as usize] = Some(color);
                             }
                         }
                     }
@@ -1860,16 +1857,14 @@ impl TerminalState {
                     if indices.is_empty() {
                         // Reset all colors
                         for index in 0..=u8::MAX {
-                            self.dynamic_palette[usize::from(index)] =
-                                TerminalTheme::get_256_color(index);
+                            self.dynamic_palette[usize::from(index)] = None;
                         }
                     } else {
                         // Reset specific indices
                         for index_str in indices.split(';') {
                             if let Ok(index) = index_str.parse::<u8>() {
                                 if (index as usize) < self.dynamic_palette.len() {
-                                    self.dynamic_palette[index as usize] =
-                                        TerminalTheme::get_256_color(index);
+                                    self.dynamic_palette[index as usize] = None;
                                 }
                             }
                         }

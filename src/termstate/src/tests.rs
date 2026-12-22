@@ -1910,7 +1910,9 @@ fn a_change_of_one_field_makes_the_terminals_unequal() {
         ("selection_bg", |t| t.selection_bg = None),
         ("override_fg", |t| t.override_fg = Some((1, 2, 3))),
         ("override_bg", |t| t.override_bg = Some((1, 2, 3))),
-        ("dynamic_palette", |t| t.dynamic_palette[0] = (1, 2, 3)),
+        ("dynamic_palette", |t| {
+            t.dynamic_palette[0] = Some((1, 2, 3))
+        }),
         ("grid", |t| t.grid[0][0].ch = 'x'),
     ];
     let base = feed_text("ab");
