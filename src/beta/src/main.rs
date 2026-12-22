@@ -140,9 +140,11 @@ pub struct Annotation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum AnnotationPosition {
-    /// In a band above the terminal.
+    /// Above the terminal: in a band of a web page or a video. `beta play` uses
+    /// the free rows of the viewer, or else the top rows of the recording.
     Above,
-    /// In a band below the terminal.
+    /// Below the terminal: in a band of a web page or a video. `beta play` uses
+    /// the free rows of the viewer, or else the bottom rows of the recording.
     Below,
     /// Over the terminal. Row 0 is the top row, and column 0 is the left column.
     Overlay {
@@ -157,16 +159,19 @@ pub enum AnnotationPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnnotationStyle {
     /// The background color, a CSS `#rrggbb` string. `beta` does not check it:
-    /// the browser ignores a value that is not a color, and a video shows no
-    /// box for a value that is not `#rrggbb`.
+    /// the browser ignores a value that is not a color. A video and `beta play`
+    /// show no box for a value that is not `#rrggbb`.
     pub background: String,
     /// The text color, a CSS `#rrggbb` string. `beta` does not check it: the
-    /// browser ignores a value that is not a color, and a video gives the text
-    /// color of its theme to a value that is not `#rrggbb`.
+    /// browser ignores a value that is not a color. For a value that is not
+    /// `#rrggbb`, a video uses the text color of its theme, and `beta play` uses
+    /// the default text color.
     pub foreground: String,
-    /// The text size, as a multiple of the terminal text size.
+    /// The text size, as a multiple of the terminal text size. `beta play`
+    /// ignores it.
     pub font_scale: f64,
     /// The corner radius, in units of the annotation text size (CSS `em`).
+    /// `beta play` ignores it.
     pub corner_radius: f64,
 }
 

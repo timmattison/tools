@@ -53,7 +53,7 @@ pub fn opacity(annotation: &Annotation, time: f64) -> f64 {
 
 /// The lines of `text` for a box that has `to_terminal_edge` columns up to the
 /// right edge of the terminal, and `to_frame_edge` columns up to the right edge
-/// of the picture around it.
+/// of the picture around it: the frame of a video, or the terminal of the viewer.
 ///
 /// A line end in the text starts a new line. The text wraps at the right edge
 /// of the terminal. When the longest word does not fit there, the text wraps at
@@ -74,7 +74,7 @@ pub fn wrapped_lines(text: &str, to_terminal_edge: usize, to_frame_edge: usize) 
 ///
 /// A tab becomes the spaces up to the next tab stop. Each other control
 /// character and each character with no width, for example a combining accent,
-/// is not in a unit, because the terminal of the video does not show it either.
+/// is not in a unit, because the terminal emulator gives it no cell either.
 fn units(line: &str) -> Vec<String> {
     let mut units: Vec<String> = Vec::new();
     let mut columns = 0;
