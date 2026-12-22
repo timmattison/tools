@@ -10,12 +10,20 @@ use termstate::paint::{glyph_of, Glyph, Look, Writer};
 use termstate::{ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATION};
 use unicode_width::UnicodeWidthChar;
 
-use crate::annotation::{columns_of, in_draw_order, opacity, parse_color, wrapped_lines};
+use crate::annotation::{
+    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines,
+};
 use crate::{Annotation, AnnotationPosition, Recording};
 
 /// The sequences that give an empty screen with the default colors and a hidden
 /// cursor.
 const EMPTY_SCREEN: &str = "\x1b[0m\x1b[2J\x1b[?25l";
+
+/// A 24-bit color: red, green, and blue.
+type Color = (u8, u8, u8);
+
+/// The color that a fade starts from when the recording sets no background.
+const BLACK: Color = (0, 0, 0);
 
 /// The columns and the rows of a terminal.
 #[derive(Debug, Clone, Copy)]
@@ -121,13 +129,16 @@ impl AnnotatedScreen {
         let (column, row) = self.emulator.get_cursor_position();
         let mut cursor = (self.emulator.is_cursor_visible() && column < columns && row < rows)
             .then_some((column, row));
+        let screen_color = self.emulator.background_override().unwrap_or(BLACK);
         for (note, place) in &self.notes {
-            if opacity(note, time) <= 0.0 {
+            let opacity = opacity(note, time);
+            if opacity <= 0.0 {
                 continue;
             }
+            let color = |text| Some(rgb(mix(screen_color, parse_color(text)?, opacity)));
             let look = NoteLook {
-                foreground: parse_color(&note.style.foreground).map(rgb),
-                background: parse_color(&note.style.background).map(rgb),
+                foreground: color(&note.style.foreground),
+                background: color(&note.style.background),
             };
             for (at, ch) in place.cells(self.viewer) {
                 if let Some(glyph) = target.get_mut(at.1 * columns + at.0) {
@@ -147,8 +158,23 @@ fn emulator(size: Size) -> TerminalState {
 }
 
 /// The source of a 24-bit color.
-fn rgb((red, green, blue): (u8, u8, u8)) -> ColorSource {
+fn rgb((red, green, blue): Color) -> ColorSource {
     ColorSource::Rgb(red, green, blue)
+}
+
+/// The color that is `part` of the way from `from` to `to`.
+///
+/// A cell has no opacity, thus a fade moves the colors of an annotation from
+/// the default background of the screen. The keystroke HUD of `nle` does the
+/// same.
+fn mix(from: Color, to: Color, part: f64) -> Color {
+    let channel =
+        |from: u8, to: u8| to_channel(f64::from(from) + (f64::from(to) - f64::from(from)) * part);
+    (
+        channel(from.0, to.0),
+        channel(from.1, to.1),
+        channel(from.2, to.2),
+    )
 }
 
 /// The colors of an annotation at one time.
