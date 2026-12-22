@@ -211,6 +211,44 @@ fn a_recording_that_ignores_the_hangup_continues_with_no_terminal() {
     run.assert_no_program_stays();
 }
 
+/// An interactive shell with no startup file and no history file of the user.
+/// Its prompt is `READY`.
+const SHELL_AT_A_PROMPT: &str = r#"#!/bin/sh
+echo "$$" > "$0.pids"
+unset ENV
+PS1='READY ' HOME="${0%/*}" exec sh -i
+"#;
+
+/// An interactive shell does not end at one Ctrl-D after a half-typed line, and
+/// it must not run that line.
+#[test]
+fn a_shell_with_a_half_typed_line_ends_when_the_ignored_terminal_closes() {
+    let mut run = Run::start(SHELL_AT_A_PROMPT, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    run.press(b"echo HALF-$((6*7))");
+    run.wait_for("6*7))");
+    run.close_terminal();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(!output.contains("HALF-42"), "{output:?}");
+    run.assert_no_program_stays();
+}
+
+/// A command in the foreground takes the first end of the input, so the shell
+/// needs a later one. One send of the end of the input does not end two commands.
+#[test]
+fn a_shell_with_a_command_that_reads_ends_when_the_ignored_terminal_closes() {
+    let mut run = Run::start(SHELL_AT_A_PROMPT, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    run.press(b"cat; cat\n");
+    run.press(b"typed\n");
+    // The echo of the terminal, and then the copy that `cat` writes.
+    run.wait_for("typed\r\ntyped");
+    run.close_terminal();
+    run.assert_exit_code(0);
+    run.assert_no_program_stays();
+}
+
 /// The end of the keys of a terminal is a hangup, also when no signal comes.
 /// The program ignores the SIGHUP, so it has the time to run a half-typed line,
 /// but no newline must come.
