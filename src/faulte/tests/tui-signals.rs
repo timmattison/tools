@@ -284,13 +284,13 @@ fn a_hangup_that_the_parent_ignores_does_not_end_the_view() {
     assert!(view.shown().contains(LEAVE_SCREEN));
 }
 
-/// Closes the terminal of `view`, and waits until the process ends.
+/// Closes the terminal of `view`, and asserts that the process exits 0.
 ///
-/// No assertion reads the exit code. Two parts of `faulte` see the closed
-/// terminal, and the first one decides the code, which no shell reads.
+/// A closed terminal is a normal end, as a hangup signal is. Two parts of
+/// `faulte` can see it first, and each one must give the same code.
 fn assert_ends_with_its_terminal(mut view: View) {
     view.close_terminal();
-    view.wait_for_exit();
+    assert_eq!(view.wait_for_exit(), 0, "the terminal closed");
 }
 
 /// The hangup of a closed terminal sets the flag of the loop. But the read of
