@@ -590,14 +590,15 @@ fn a_recording_with_no_cells_plays_its_annotations() {
     (recording.width, recording.height) = (0, 0);
     recording.annotations = vec![
         note("up", AnnotationPosition::Above),
-        note("over", over(7, 7)),
-        note("down", AnnotationPosition::Below),
+        note("HI", over(7, 7)),
+        note("below", AnnotationPosition::Below),
     ];
     let mut viewer = Viewer::of((10, 4), recording);
 
     viewer.play_to(2.0);
 
-    assert!(viewer.rows()[0].contains("up"), "{:?}", viewer.rows());
+    // The recording has no row, thus the overlay goes over the text below.
+    assert_eq!(viewer.rows(), owned(&["up", "HIlow", "", ""]));
 }
 
 // The tests below hold rules that the draw from the emulator already gives.
