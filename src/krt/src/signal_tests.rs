@@ -19,7 +19,7 @@ use crate::record::{
     EndReason, Family, Privilege, Record, Recording, RoundRecord, RunId, RunRecord, SourceKind,
     SourceLabel, Target, Writer,
 };
-use crate::testing::{address, round};
+use crate::testing::{address, hold_the_forks, round};
 use crate::{names, record_trace, report_trace, run_config, Cli, ResolvedConfig};
 use clap::Parser;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -218,7 +218,9 @@ impl Piped {
             .stdout(Stdio::null());
         let ignored: Vec<i32> = ignored.iter().map(|signal| signal.as_raw()).collect();
         start_with_dispositions(&mut command, &ignored);
+        let forks = hold_the_forks();
         let child = command.spawn().expect("the child must start");
+        drop(forks);
         let run = Self { files, child };
         run.files.wait_for_a_round();
         run
@@ -293,6 +295,7 @@ impl OnATerminal {
     /// at its default action first.
     fn spawn(program: &Path, arguments: &[&str], kind: &str, flags: &str) -> Self {
         let files = Files::new();
+        let forks = hold_the_forks();
         let pair = native_pty_system()
             .openpty(SIZE)
             .expect("the pseudo-terminal must open");
@@ -314,6 +317,7 @@ impl OnATerminal {
             .slave
             .spawn_command(command)
             .expect("the child must start on the pseudo-terminal");
+        drop(forks);
         drop(pair.slave);
         let mut output = pair
             .master
@@ -363,6 +367,7 @@ impl OnATerminal {
             assert!(Instant::now() < deadline, "the reader must stop");
             thread::sleep(GLANCE);
         }
+        let _forks = hold_the_forks();
         drop(self.keys.take());
         drop(self.master.take());
     }

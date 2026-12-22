@@ -22,6 +22,7 @@
 
 mod graph;
 mod hunt;
+mod keyboard;
 mod live;
 mod names;
 mod record;
@@ -46,7 +47,7 @@ use record::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -1977,13 +1978,13 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
     // no line of the display covers it.
     let (source, warning) = source_from(source::discover(config.source, target.addr), target.addr);
     if let Some(warning) = warning {
-        eprintln!("{PROGRAM}: {warning}");
+        warn(&warning);
     }
     let path = source::output_path(config.output.as_deref(), source.addr, destination);
     let mut writer = record::Writer::append(&path).map_err(|error| {
         TraceFailure::new(&format!("{}: {error}", path.display()), EXIT_WRITE_FAILED)
     })?;
-    println!("{RECORDING_TO} {}", path.display());
+    say(&format_args!("{RECORDING_TO} {}", path.display()));
 
     let run = RunId::at(Utc::now());
     // A trace starts one tracer, so nothing waits for its thread. The thread
@@ -2081,7 +2082,7 @@ fn record_trace(
             TraceFailure::new(&error, code)
         })?
     };
-    println!("{}", closing_line(&outcome, path));
+    say(&closing_line(&outcome, path));
     Ok(outcome)
 }
 
@@ -2221,13 +2222,13 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         IpAddr::V4(first),
     );
     if let Some(warning) = warning {
-        eprintln!("{PROGRAM}: {warning}");
+        warn(&warning);
     }
     let path = source::output_path(config.output.as_deref(), source.addr, HUNT_FILE_LABEL);
     let mut writer = record::Writer::append(&path).map_err(|error| {
         TraceFailure::new(&format!("{}: {error}", path.display()), EXIT_WRITE_FAILED)
     })?;
-    println!("{RECORDING_TO} {}", path.display());
+    say(&format_args!("{RECORDING_TO} {}", path.display()));
 
     let mut probes = SystemProbes {
         config,
@@ -2387,10 +2388,18 @@ fn screen_of(
         capabilities.draws_images_by_name(),
         termgfx::cell_pixels(),
     );
+    // The thread of the keys starts after the session took raw mode. A key that
+    // arrives in front of raw mode stays in the line that the terminal edits.
+    let keyboard = keyboard::Keyboard::watch().map_err(|error| {
+        TraceFailure::new(
+            &format!("the keys of the terminal do not read: {error}"),
+            EXIT_FAILURE,
+        )
+    })?;
     let table = live::Table::new(
         facts,
         std::io::stdout(),
-        live::Keyboard,
+        keyboard,
         live::Window::new(columns, rows),
         live::Look {
             paint: paint_of(std::env::var_os("NO_COLOR").is_some()),
@@ -2400,13 +2409,37 @@ fn screen_of(
     Ok((Box::new(table), Some(guard)))
 }
 
+/// Prints one line of a run that records.
+///
+/// A write that fails stops nothing. The recording is the purpose of the tool,
+/// and the line is one view of it. A terminal that is gone fails each write, and
+/// `println!` answers such a fault with a panic, which ends the run and changes
+/// its exit code.
+fn say(line: &dyn fmt::Display) {
+    drop(writeln!(std::io::stdout(), "{line}"));
+}
+
+/// Prints the block of the configuration that a run resolved, by the rule of
+/// [`say`].
+fn say_block(config: &ResolvedConfig) {
+    for line in config.to_string().lines() {
+        say(&line);
+    }
+}
+
+/// Prints one message of a run that records to standard error, by the rule of
+/// [`say`].
+fn warn(message: &dyn fmt::Display) {
+    drop(writeln!(std::io::stderr(), "{PROGRAM}: {message}"));
+}
+
 /// Prints the fault of a trace that a fault stopped, and answers the exit code
 /// of the process.
 fn report_trace(result: &Result<run::Outcome, TraceFailure>) -> i32 {
     let Err(failure) = result else {
         return EXIT_SUCCESS;
     };
-    eprintln!("{PROGRAM}: {}", failure.reason);
+    warn(&failure.reason);
     failure.code
 }
 
@@ -2428,34 +2461,17 @@ fn report_hunt(result: Result<hunt::Summary, HuntFailure>) -> i32 {
     let Some(failure) = failure else {
         return EXIT_SUCCESS;
     };
-    eprintln!("{PROGRAM}: {}", failure.reason);
+    warn(&failure.reason);
     failure.code
 }
 
-fn main() {
-    // The parse handles `--version`, `-V`, and `--help` on its own. A
-    // contradiction between two flags leaves the parser, so `clap` writes it to
-    // standard error in the style of every other error of a command line.
-    let cli = Cli::parse();
-    let config = match cli.resolve() {
-        Ok(config) => config,
-        Err(message) => Cli::command()
-            .error(clap::error::ErrorKind::ValueValidation, message)
-            .exit(),
-    };
-    if let Some(plan) = config.hunt {
-        // The block names what the hunt will do, and then the hunt does it.
-        print!("{config}");
-        std::process::exit(report_hunt(hunt(&config, &plan)));
-    }
-    let Some(path) = config.replay.as_deref() else {
-        // The block names what the run will do, and then the run does it.
-        print!("{config}");
-        std::process::exit(report_trace(&trace(&config)));
-    };
+/// Prints the frame of one run of a recorded file, with its warnings.
+///
+/// A replay that folds no run ends the process with [`EXIT_FAILURE`].
+fn print_replay(path: &Path, wanted: Option<&str>) {
     // The warning comes before the outcome, so a reader of standard error sees
     // the state of the file before the answer that state produced.
-    let result = replay(path, config.run.as_deref(), ui::frame_columns());
+    let result = replay(path, wanted, ui::frame_columns());
     if let Some(warning) = result.warning {
         eprintln!("{PROGRAM}: {warning}");
     }
@@ -2475,6 +2491,30 @@ fn main() {
             std::process::exit(EXIT_FAILURE);
         }
     }
+}
+
+fn main() {
+    // The parse handles `--version`, `-V`, and `--help` on its own. A
+    // contradiction between two flags leaves the parser, so `clap` writes it to
+    // standard error in the style of every other error of a command line.
+    let cli = Cli::parse();
+    let config = match cli.resolve() {
+        Ok(config) => config,
+        Err(message) => Cli::command()
+            .error(clap::error::ErrorKind::ValueValidation, message)
+            .exit(),
+    };
+    if let Some(plan) = config.hunt {
+        // The block names what the hunt will do, and then the hunt does it.
+        say_block(&config);
+        std::process::exit(report_hunt(hunt(&config, &plan)));
+    }
+    let Some(path) = config.replay.as_deref() else {
+        // The block names what the run will do, and then the run does it.
+        say_block(&config);
+        std::process::exit(report_trace(&trace(&config)));
+    };
+    print_replay(path, config.run.as_deref());
 }
 
 #[cfg(test)]

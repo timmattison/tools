@@ -26,6 +26,10 @@ trippy-dns.workspace = true
 trippy-privilege.workspace = true
 unicode-width.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Asks the system whether the terminal is gone, before a read of a key.
+rustix = { workspace = true, features = ["event"] }
+
 [dev-dependencies]
 childenv.workspace = true
 mockito.workspace = true
@@ -34,9 +38,9 @@ portable-pty.workspace = true
 stopsignals = { workspace = true, features = ["testing"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-# Sends a signal to a child of a test. `krt` permits no unsafe code, and the
-# call of `libc` needs it.
-rustix = { workspace = true, features = ["process"] }
+# Sends a signal to a child of a test, and opens the terminal of a test. `krt`
+# permits no unsafe code, and the calls of `libc` need it.
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [lints]
 workspace = true
