@@ -1534,6 +1534,18 @@ fn cuu_and_cpl_stop_at_the_top_margin_unless_the_cursor_starts_above_it() {
 }
 
 #[test]
+fn ris_resets_the_scrolling_region() {
+    // As resetMargins in xterm's charproc.c, RIS sets the margins to the full
+    // screen. Thus the line feed on row 4 moves the cursor and scrolls nothing.
+    let mut state = feed_on(80, 6, "\x1b[2;4r\x1bc");
+    assert_eq!(state.scroll_region(), (0, 5));
+
+    state.process_output("1\r\n2\r\n3\x1b[4;1H\n").unwrap();
+    assert_eq!(row_text(&state, 1), "2");
+    assert_eq!(state.get_cursor_position(), (0, 4));
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
