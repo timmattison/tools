@@ -1475,3 +1475,90 @@ fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_afte
         assert_range_property_each_shape(&stream, 3.0, 6.0);
     }
 }
+
+// Tests of the reset of the palette.
+
+/// The sequence that sets color 200 of the palette to `#123456`.
+const SET_COLOR: &str = "\x1b]4;200;#123456\x07";
+
+/// The RGB values of `#123456`.
+const SET_RGB: (u8, u8, u8) = (0x12, 0x34, 0x56);
+
+/// The color that `terminal` shows for color 200 of its palette.
+fn color_200(terminal: &TerminalState) -> (u8, u8, u8) {
+    let mut printed = TerminalState::new(10, 3, TerminalTheme::auto());
+    printed.process_output("\x1b[38;5;200mx").unwrap();
+    terminal.resolve_cell_colors(&printed.get_grid()[0][0]).0
+}
+
+/// Color 200 of a replay of `events` of `recording`: at 2 seconds, and after
+/// the last event.
+fn colors_of(recording: &Recording) -> [(u8, u8, u8); 2] {
+    let mut terminal = TerminalState::new(
+        usize::from(recording.width),
+        usize::from(recording.height),
+        TerminalTheme::auto(),
+    );
+    let mut next = 0;
+    [2.0, f64::MAX].map(|time| {
+        feed_events_until(&recording.events, &mut next, &mut terminal, time);
+        color_200(&terminal)
+    })
+}
+
+#[test]
+fn the_output_resets_the_palette_at_each_sequence_that_resets_it() {
+    let mut prepared = TerminalState::new(10, 3, TerminalTheme::auto());
+    prepared.process_output(SET_COLOR).unwrap();
+    assert_eq!(color_200(&prepared), SET_RGB);
+    let resetting: Vec<String> = crate::ansi::tests::short_sequences()
+        .into_iter()
+        .filter(|sequence| {
+            let mut terminal = prepared.clone();
+            terminal.process_output(sequence).unwrap();
+            color_200(&terminal) != SET_RGB
+        })
+        .collect();
+    for known in ["\x1bc", "\x1b[!p"] {
+        assert!(
+            resetting.iter().any(|sequence| sequence == known),
+            "the sweep did not find {known:?}"
+        );
+    }
+
+    let mut failures = Vec::new();
+    for sequence in &resetting {
+        let events = vec![out(1.0, SET_COLOR), out(2.0, sequence), out(4.0, "x")];
+        for region in [FilterRegion::All, span(1.5, 3.0)] {
+            let label = format!("{sequence:?} on {region:?}");
+            let rendered =
+                render_on(10, 3, events.clone(), json!({"hide_rows": [2]}), region).unwrap();
+            let mut original = Recording::test_fixture();
+            original.width = 10;
+            original.height = 3;
+            original.events = events.clone();
+            let (want, got) = (colors_of(&original), colors_of(&rendered));
+            if want != got {
+                failures.push(format!("{label}: want {want:?}, got {got:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_palette_color_after_a_reset_in_the_same_event_stays() {
+    let first = color_200(&TerminalState::new(10, 3, TerminalTheme::auto()));
+    let set_again = "\x1b]4;200;#654321\x07";
+    for reset in ["\x1bc", "\x1b[!p"] {
+        for (event, want) in [
+            (format!("{reset}{set_again}"), (0x65, 0x43, 0x21)),
+            (format!("{SET_COLOR}{reset}"), first),
+        ] {
+            let events = vec![out(1.0, SET_COLOR), out(2.0, &event)];
+            let rendered =
+                render_on(10, 3, events, json!({"hide_rows": [2]}), FilterRegion::All).unwrap();
+            assert_eq!(colors_of(&rendered), [want; 2], "{event:?}");
+        }
+    }
+}
