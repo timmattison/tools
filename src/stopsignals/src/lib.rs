@@ -41,10 +41,29 @@ fn signals_not_ignored(is_ignored: impl Fn(c_int) -> bool) -> Vec<c_int> {
         .collect()
 }
 
-/// Lists the members of [`STOP_SIGNALS`] that a tool reads.
+/// Tells whether `signal` is set to ignore in this process.
+///
+/// The query only reads: it changes no disposition. If the query fails, the
+/// answer is `false`, which is the behavior of a signal with no special state.
+#[cfg(unix)]
+fn is_ignored(signal: c_int) -> bool {
+    // SAFETY: an all-zero `sigaction` is a valid value for this plain C struct.
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: the new action is a null pointer, so the call only reads the
+    // current action. `current` is a valid, writable `sigaction` for the call.
+    let failed = unsafe { libc::sigaction(signal, std::ptr::null(), &raw mut current) } != 0;
+    !failed && current.sa_sigaction == libc::SIG_IGN
+}
+
+/// Lists the members of [`STOP_SIGNALS`], in order, that a tool reads: each
+/// one that is not set to ignore at the time of the call.
+///
+/// Nothing changes a disposition before a tool registers, so at that time an
+/// ignored signal is one that the parent set to ignore.
+#[cfg(unix)]
 #[must_use]
 pub fn signals_to_read() -> Vec<c_int> {
-    signals_not_ignored(|_| false)
+    signals_not_ignored(is_ignored)
 }
 
 #[cfg(test)]
