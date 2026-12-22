@@ -1943,7 +1943,13 @@ fn a_change_of_one_field_makes_the_terminals_unequal() {
         ("track", |t| t.track = crate::Track::Csi),
         ("scroll_top", |t| t.scroll_top += 1),
         ("scroll_bottom", |t| t.scroll_bottom -= 1),
-        ("use_acs", |t| t.use_acs = !t.use_acs),
+        ("g0_line_drawing", |t| {
+            t.character_sets.g0_line_drawing = true
+        }),
+        ("g1_line_drawing", |t| {
+            t.character_sets.g1_line_drawing = true
+        }),
+        ("g1_selected", |t| t.character_sets.g1_selected = true),
         ("cursor_visible", |t| t.cursor_visible = !t.cursor_visible),
         ("selection_fg", |t| t.selection_fg = None),
         ("selection_bg", |t| t.selection_bg = None),

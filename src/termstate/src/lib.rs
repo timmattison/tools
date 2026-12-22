@@ -540,6 +540,10 @@ const ESC: u8 = 0x1b;
 const CAN: u8 = 0x18;
 /// The byte `SUB`, which ends each sequence.
 const SUB: u8 = 0x1a;
+/// The byte `SO`, which selects the character set of G1.
+const SO: u8 = 0x0e;
+/// The byte `SI`, which selects the character set of G0.
+const SI: u8 = 0x0f;
 /// The last C0 control byte.
 const LAST_C0: u8 = 0x1f;
 /// The byte after `ESC` that starts a DCS string.
@@ -649,7 +653,7 @@ impl Clone for TerminalState {
             alt_screen: self.alt_screen,
             scroll_top: self.scroll_top,
             scroll_bottom: self.scroll_bottom,
-            use_acs: self.use_acs,
+            character_sets: self.character_sets,
             autowrap: self.autowrap,
             wrap_pending: self.wrap_pending,
             cursor_visible: self.cursor_visible,
@@ -673,7 +677,7 @@ impl Cell {
 /// Two terminals are equal when each later byte has the same effect on both.
 ///
 /// Thus they hold the same screen, cursor, pen, saved cursor of each screen,
-/// alternate screen state, scroll region, character set, autowrap mode,
+/// alternate screen state, scroll region, character sets, autowrap mode,
 /// pending wrap, cursor visibility, palette, selection and override colors,
 /// theme, and size, and the same unfinished escape sequence. The pen is the
 /// colors, the source of each color, and each attribute that the next printed
@@ -720,7 +724,7 @@ impl PartialEq for TerminalState {
             alt_screen,
             scroll_top,
             scroll_bottom,
-            use_acs,
+            character_sets,
             autowrap,
             wrap_pending,
             cursor_visible,
@@ -752,7 +756,7 @@ impl PartialEq for TerminalState {
             && *alt_screen == other.alt_screen
             && *scroll_top == other.scroll_top
             && *scroll_bottom == other.scroll_bottom
-            && *use_acs == other.use_acs
+            && *character_sets == other.character_sets
             && *autowrap == other.autowrap
             && *wrap_pending == other.wrap_pending
             && *cursor_visible == other.cursor_visible
@@ -788,8 +792,29 @@ impl Default for Cell {
     }
 }
 
+/// The character sets of the terminal: the set in G0, the set in G1, and which
+/// of the two is selected. Each set is ASCII or the DEC line drawing set. The
+/// default is ASCII in G0 and in G1 with G0 selected, as in xterm after a reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CharacterSets {
+    g0_line_drawing: bool,
+    g1_line_drawing: bool,
+    g1_selected: bool,
+}
+
+impl CharacterSets {
+    /// Returns whether the selected set is the line drawing set.
+    pub fn uses_line_drawing(self) -> bool {
+        if self.g1_selected {
+            self.g1_line_drawing
+        } else {
+            self.g0_line_drawing
+        }
+    }
+}
+
 /// The state that DECSC saves in xterm: the cursor position, the pen, and the
-/// character set. The pen is the colors, the source of each color, and each
+/// character sets. The pen is the colors, the source of each color, and each
 /// text flag. DECRC restores all of them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SavedCursor {
@@ -807,7 +832,7 @@ struct SavedCursor {
     reverse: bool,
     hidden: bool,
     strikethrough: bool,
-    use_acs: bool,
+    character_sets: CharacterSets,
 }
 
 /// The state of a virtual terminal: the screen grid, the cursor, the current
@@ -868,8 +893,8 @@ pub struct TerminalState {
     // Scrolling region
     scroll_top: usize,
     scroll_bottom: usize,
-    // Character set state
-    use_acs: bool,
+    // The sets of G0 and G1, and the selected one
+    character_sets: CharacterSets,
     // Autowrap mode (DECAWM, mode 7)
     autowrap: bool,
     // A character went into the last column with autowrap on
@@ -925,7 +950,7 @@ impl TerminalState {
             reverse: false,
             hidden: false,
             strikethrough: false,
-            use_acs: false,
+            character_sets: CharacterSets::default(),
         };
 
         Self {
@@ -956,7 +981,7 @@ impl TerminalState {
             alt_screen: false,
             scroll_top: 0,
             scroll_bottom: height - 1,
-            use_acs: false,
+            character_sets: CharacterSets::default(),
             autowrap: true,
             wrap_pending: false,
             cursor_visible: true,
@@ -1094,10 +1119,11 @@ impl TerminalState {
         (saved.x, saved.y)
     }
 
-    /// Returns whether the line-drawing character set is on. `ESC ( 0` turns it
-    /// on, and `ESC ( B` turns it off.
+    /// Returns whether the selected character set is the line drawing set.
+    /// `ESC ( 0` puts that set into G0, and `ESC ) 0` puts it into G1. `B` in
+    /// place of `0` puts ASCII there. SO selects G1, and SI selects G0.
     pub fn uses_line_drawing(&self) -> bool {
-        self.use_acs
+        self.character_sets.uses_line_drawing()
     }
 
     /// Returns whether autowrap is on (mode 7, DECAWM). `CSI ? 7 h` turns it
@@ -1256,7 +1282,7 @@ fn is_light_color_terminal(color: (u8, u8, u8)) -> bool {
 
 impl TerminalState {
     /// Returns the state that DECSC saves: the cursor, the pen, and the
-    /// character set.
+    /// character sets.
     fn cursor_state(&self) -> SavedCursor {
         SavedCursor {
             x: self.cursor_x,
@@ -1273,7 +1299,7 @@ impl TerminalState {
             reverse: self.reverse,
             hidden: self.hidden,
             strikethrough: self.strikethrough,
-            use_acs: self.use_acs,
+            character_sets: self.character_sets,
         }
     }
 
@@ -1309,7 +1335,7 @@ impl TerminalState {
             reverse,
             hidden,
             strikethrough,
-            use_acs,
+            character_sets,
         } = *self.saved_slot();
         self.cursor_x = x;
         self.cursor_y = y;
@@ -1325,7 +1351,7 @@ impl TerminalState {
         self.reverse = reverse;
         self.hidden = hidden;
         self.strikethrough = strikethrough;
-        self.use_acs = use_acs;
+        self.character_sets = character_sets;
     }
 
     /// Moves the cursor down one row. On the bottom row of the scrolling
@@ -1382,7 +1408,7 @@ impl TerminalState {
 
     fn put_char(&mut self, ch: char) {
         // A print in the line drawing set shows the glyph of that set.
-        let display_char = if self.use_acs {
+        let display_char = if self.character_sets.uses_line_drawing() {
             line_drawing_glyph(ch)
         } else {
             ch
@@ -1795,6 +1821,9 @@ impl TerminalState {
                 if self.cursor_x > 0 => {
                     self.cursor_x -= 1;
                 }
+            // SO and SI do not move the cursor, thus a pending wrap stays.
+            SO => self.character_sets.g1_selected = true,
+            SI => self.character_sets.g1_selected = false,
             _ => {}
         }
     }
@@ -2273,14 +2302,17 @@ impl TerminalState {
         // DECALN, and ESC ( 7 designates a character set. Thus the final byte
         // is DECSC, DECRC, NEL or a function below only with no intermediate.
         if let Some(&first) = intermediates.first() {
-            if matches!(first, b'(' | b')' | b'*' | b'+') {
-                // Character set designation
-                match byte {
-                    b'0' => self.use_acs = true, // DEC Special Character and Line Drawing Set
-                    b'B' => self.use_acs = false, // ASCII character set
-                    b'A' => self.use_acs = false, // UK character set
-                    _ => {}                      // Other character sets - just use ASCII
-                }
+            // A designation of G0 or G1. No sequence of this emulator selects
+            // G2 or G3, thus their designations change nothing.
+            let set = match first {
+                b'(' => &mut self.character_sets.g0_line_drawing,
+                b')' => &mut self.character_sets.g1_line_drawing,
+                _ => return,
+            };
+            match byte {
+                b'0' => *set = true,         // DEC Special Character and Line Drawing Set
+                b'B' | b'A' => *set = false, // ASCII and UK character sets
+                _ => {}                      // Other character sets change nothing
             }
             return;
         }
@@ -2290,11 +2322,11 @@ impl TerminalState {
         }
         match byte {
             b'7' => {
-                // Save the cursor, the attributes, and the character set (DECSC)
+                // Save the cursor, the attributes, and the character sets (DECSC)
                 self.save_cursor();
             }
             b'8' => {
-                // Restore the cursor, the attributes, and the character set (DECRC)
+                // Restore the cursor, the attributes, and the character sets (DECRC)
                 self.restore_cursor();
             }
             b'D' => {
@@ -2349,7 +2381,7 @@ impl TerminalState {
                 self.hidden = false;
                 self.strikethrough = false;
                 self.cursor_visible = true;
-                self.use_acs = false;
+                self.character_sets = CharacterSets::default();
                 self.autowrap = true;
                 self.wrap_pending = false;
                 self.alt_screen = false;
