@@ -1923,24 +1923,28 @@ impl TerminalState {
             "52" => {
                 // OSC 52 - Clipboard operations - ignore for security
             }
-            "104"
-                // OSC 104 ; index_list ST - Reset color palette entries
-                if params.len() >= 2 => {
-                    let indices = std::str::from_utf8(params[1]).unwrap_or("");
-                    if indices.is_empty() {
-                        self.dynamic_palette = standard_palette();
-                    } else {
-                        // Reset specific indices
-                        for index_str in indices.split(';') {
-                            if let Ok(index) = index_str.parse::<u8>() {
-                                if (index as usize) < self.dynamic_palette.len() {
-                                    self.dynamic_palette[index as usize] =
-                                        TerminalTheme::get_256_color(index);
-                                }
+            "104" => {
+                // OSC 104 ; index ; index ... ST - Reset color palette
+                // entries. `vte` gives each index as one parameter. As in
+                // xterm, a missing or empty list resets the whole palette.
+                let indices = params.get(1..).unwrap_or_default();
+                if indices.iter().all(|index| index.is_empty()) {
+                    self.dynamic_palette = standard_palette();
+                } else {
+                    for index_bytes in indices {
+                        let index = std::str::from_utf8(index_bytes)
+                            .ok()
+                            .and_then(|text| text.parse::<u8>().ok());
+                        if let Some(index) = index {
+                            if let Some(color) =
+                                self.dynamic_palette.get_mut(usize::from(index))
+                            {
+                                *color = TerminalTheme::get_256_color(index);
                             }
                         }
                     }
                 }
+            }
             "110" => {
                 // OSC 110 ST - Reset text foreground color
                 self.override_fg = None;
