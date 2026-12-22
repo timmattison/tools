@@ -1,4 +1,4 @@
-//! The integration tests of `beta export`, in one test binary.
+//! The integration tests of `beta`, in one test binary.
 //!
 //! Each test runs the real `beta` binary. The tests of the video export put a
 //! fake `ffmpeg` on the `PATH`, which keeps the raw frames that it gets.
