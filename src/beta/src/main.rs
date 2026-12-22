@@ -160,9 +160,9 @@ pub struct AnnotationStyle {
     /// the browser ignores a value that is not a color, and a video shows no
     /// box for a value that is not `#rrggbb`.
     pub background: String,
-    /// The text color, a CSS `#rrggbb` string. `beta` does not check it: a
-    /// value that is not a color gives the text color of the page or of the
-    /// theme of the video.
+    /// The text color, a CSS `#rrggbb` string. `beta` does not check it: the
+    /// browser ignores a value that is not a color, and a video gives the text
+    /// color of its theme to a value that is not `#rrggbb`.
     pub foreground: String,
     /// The text size, as a multiple of the terminal text size.
     pub font_scale: f64,
