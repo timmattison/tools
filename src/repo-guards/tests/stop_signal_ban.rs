@@ -15,10 +15,10 @@
 //! and a clean file.
 //!
 //! The fixture holds stand-in crates that are named `signal-hook`, `tokio` and
-//! `stopsignals`. Clippy matches a banned path by the name of the crate and the path of the
-//! item, so the stand-ins are enough. Each `#[expect]` in the workspace proves
-//! that the path is also the path of the real crate, because clippy refuses an
-//! expectation that nothing fulfills.
+//! `stopsignals`. Clippy matches a banned path by the name of the crate and the
+//! path of the item, so the stand-ins are enough. Each `#[expect]` in the
+//! workspace proves that the path is also the path of the real crate, because
+//! clippy refuses an expectation that nothing fulfills.
 
 mod support;
 
