@@ -1,6 +1,6 @@
 //! `beta play`: it replays a recording on the terminal of the viewer.
 
-use std::io::{self, stdout, Write};
+use std::io::{stdout, Write};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,7 +15,10 @@ use crossterm::{
 use tokio::time::{interval, Instant};
 use tokio_stream::StreamExt;
 
+use self::annotated::AnnotatedScreen;
 use crate::{Event, EventType, Recording};
+
+mod annotated;
 
 /// The time between two draws: about 60 draws each second.
 const DRAW_PERIOD: Duration = Duration::from_millis(16);
@@ -110,12 +113,17 @@ struct Player {
     drawn_time: f64,
     /// The index of the first event that no draw read.
     next_event: usize,
+    /// The screen of a recording that has annotations. `None` gives a
+    /// recording whose raw bytes go to the terminal.
+    annotated: Option<AnnotatedScreen>,
 }
 
 impl Player {
-    /// A playback of `recording` that starts at its first event.
-    fn new(recording: Recording, speed: f64, is_paused: bool, _viewer: (u16, u16)) -> Self {
+    /// A playback of `recording` that starts at its first event, on a terminal
+    /// of `viewer` columns and rows.
+    fn new(recording: Recording, speed: f64, is_paused: bool, viewer: (u16, u16)) -> Self {
         Self {
+            annotated: AnnotatedScreen::new(&recording, viewer),
             recording,
             time: 0.0,
             speed,
@@ -153,16 +161,31 @@ impl Player {
 
     /// Writes to `out` the bytes that bring the terminal from the last draw to
     /// the screen of the current time.
-    fn draw(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if self.time < self.drawn_time {
-            self.next_event = 0;
-            queue!(out, Clear(ClearType::All), MoveTo(0, 0))?;
-        }
+    fn draw(&mut self, out: &mut impl Write) -> Result<()> {
+        let is_back = self.time < self.drawn_time;
         self.drawn_time = self.time;
-        for data in outputs_until(&self.recording.events, &mut self.next_event, self.time) {
-            out.write_all(data.as_bytes())?;
+        if is_back {
+            self.next_event = 0;
         }
-        out.flush()
+        let outputs = outputs_until(&self.recording.events, &mut self.next_event, self.time);
+        if let Some(screen) = &mut self.annotated {
+            if is_back {
+                screen.restart();
+            }
+            for data in outputs {
+                screen.feed(data)?;
+            }
+            out.write_all(screen.paint(self.time).as_bytes())?;
+        } else {
+            if is_back {
+                queue!(out, Clear(ClearType::All), MoveTo(0, 0))?;
+            }
+            for data in outputs {
+                out.write_all(data.as_bytes())?;
+            }
+        }
+        out.flush()?;
+        Ok(())
     }
 
     /// Tells if the last draw showed the end of the recording.
