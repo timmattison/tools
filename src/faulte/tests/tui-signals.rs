@@ -44,9 +44,6 @@ const KEYS_LINE_END: &str = "quit";
 /// The sequence that leaves the alternate screen.
 const LEAVE_SCREEN: &str = "\x1b[?1049l";
 
-/// The exit code of a view that ends with an error.
-const EXIT_ERROR: u32 = 2;
-
 /// One run of `faulte tui` on a pseudo-terminal.
 struct View {
     /// The test holds this end open, because a close of it is a hangup.
@@ -287,12 +284,27 @@ fn a_hangup_that_the_parent_ignores_does_not_end_the_view() {
     assert!(view.shown().contains(LEAVE_SCREEN));
 }
 
-/// A view that ignores the hangup gets no signal when its terminal closes. It
-/// must see by itself that the terminal is gone. A view that does not see it
-/// uses one core until somebody kills it.
+/// Closes the terminal of `view`, and waits until the process ends.
+///
+/// No assertion reads the exit code. Two parts of `faulte` see the closed
+/// terminal, and the first one decides the code, which no shell reads.
+fn assert_ends_with_its_terminal(mut view: View) {
+    view.close_terminal();
+    view.wait_for_exit();
+}
+
+/// The hangup of a closed terminal sets the flag of the loop. But the read of
+/// `crossterm` wakes at the same time, and it never returns from a terminal that
+/// is gone, so the loop never reads the flag. Such a view uses one core until
+/// somebody kills it.
+#[test]
+fn a_view_ends_when_its_terminal_is_gone() {
+    assert_ends_with_its_terminal(View::open_plain());
+}
+
+/// A view that ignores the hangup gets no signal at all when its terminal
+/// closes.
 #[test]
 fn a_view_that_ignores_the_hangup_ends_when_its_terminal_is_gone() {
-    let mut view = View::open_ignoring_a_hangup();
-    view.close_terminal();
-    assert_eq!(view.wait_for_exit(), EXIT_ERROR);
+    assert_ends_with_its_terminal(View::open_ignoring_a_hangup());
 }
