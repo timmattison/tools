@@ -507,6 +507,19 @@ fn the_end_of_a_piped_input_does_not_stop_the_recording() {
     assert!(output.contains("LAST-LINE"), "{output:?}");
 }
 
+/// A pipe has no end that only a read finds, so a program that does not read
+/// holds the pipe back. The recording then holds only a small part of the input.
+#[test]
+fn a_program_that_reads_no_input_holds_a_pipe_back() {
+    let mut run = Run::start(
+        "#!/bin/sh\nstty raw -echo\nexec sleep 2\n",
+        Parent::PipesLargeInput,
+    );
+    run.assert_exit_code(0);
+    let recorded = run.recorded_input().len();
+    assert!(recorded < 1_000_000, "beta recorded {recorded} bytes");
+}
+
 /// Raw mode gives the Ctrl-C key as a byte, and the terminal of the recorded
 /// program turns the byte into a SIGINT for that program. The start message must
 /// not promise a different effect.

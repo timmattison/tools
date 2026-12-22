@@ -864,8 +864,11 @@ mod tests {
         }
     }
 
-    /// Records an input of two reads with a [`BrokenWriter`].
-    fn record_with_a_broken_writer() -> (
+    /// Records `input` with a [`BrokenWriter`].
+    fn record_with_a_broken_writer(
+        input: impl Read + Send + 'static,
+        end: InputEnd,
+    ) -> (
         Arc<RecordingSession>,
         mpsc::Receiver<c_int>,
         mpsc::Receiver<()>,
@@ -881,39 +884,68 @@ mod tests {
         let (alive, writer_drop) = mpsc::channel();
         record_input(
             session.clone(),
-            (&b"one"[..]).chain(&b"two"[..]),
+            input,
             Box::new(BrokenWriter { _alive: alive }),
-            InputEnd::Hangup,
+            end,
             stop,
         );
         (session, stops, writer_drop)
     }
 
-    #[test]
-    fn a_failed_write_to_the_program_does_not_stop_the_read_of_the_input() {
-        let (session, stops, _writer_drop) = record_with_a_broken_writer();
-        assert_eq!(
-            stops.recv_timeout(Duration::from_secs(60)),
-            Ok(libc::SIGHUP)
-        );
+    /// Gives an input of two reads.
+    fn two_reads() -> impl Read + Send + 'static {
+        (&b"one"[..]).chain(&b"two"[..])
+    }
+
+    /// Joins the data of each input event of `session`.
+    fn recorded_input(session: &RecordingSession) -> String {
         let recording = session.recording.lock().unwrap();
-        let input: String = recording
+        recording
             .events
             .iter()
             .filter(|event| matches!(event.event_type, EventType::Input))
             .map(|event| event.data.as_str())
-            .collect();
-        assert_eq!(input, "onetwo");
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_write_to_the_program_does_not_stop_the_read_of_the_input() {
+        let (session, stops, _writer_drop) =
+            record_with_a_broken_writer(two_reads(), InputEnd::Hangup);
+        assert_eq!(
+            stops.recv_timeout(Duration::from_secs(60)),
+            Ok(libc::SIGHUP)
+        );
+        assert_eq!(recorded_input(&session), "onetwo");
     }
 
     /// The drop of the real writer types a newline, which runs a half-typed
     /// line.
     #[test]
     fn a_failed_write_to_the_program_does_not_drop_its_writer() {
-        let (_session, _stops, writer_drop) = record_with_a_broken_writer();
+        let (_session, _stops, writer_drop) =
+            record_with_a_broken_writer(two_reads(), InputEnd::Hangup);
         assert_eq!(
             writer_drop.recv_timeout(Duration::from_millis(500)),
             Err(mpsc::RecvTimeoutError::Timeout)
+        );
+    }
+
+    /// An endless pipe must not go into the recording at full speed.
+    #[test]
+    fn a_failed_write_to_the_program_stops_the_read_of_a_pipe() {
+        const PIPED: u64 = 1 << 20;
+        let (session, stops, _writer_drop) =
+            record_with_a_broken_writer(io::repeat(b'x').take(PIPED), InputEnd::Pipe);
+        // The thread that reads drops the sender of `stops` when it ends.
+        assert_eq!(
+            stops.recv_timeout(Duration::from_secs(60)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        let recorded = recorded_input(&session).len();
+        assert!(
+            u64::try_from(recorded).unwrap() < PIPED,
+            "beta recorded {recorded} bytes"
         );
     }
 
