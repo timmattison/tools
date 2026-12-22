@@ -10,6 +10,7 @@
     reason = "every unwrap in this binary is an assertion, not an unhandled error"
 )]
 
+mod annotations;
 mod golden;
 mod support;
 mod video;
