@@ -31,6 +31,9 @@ const ENTER_WITHOUT_FINAL: &str = "\u{1b}[?1049";
 /// The sequence that leaves the alternate screen.
 const LEAVE: &str = "\u{1b}[?1049l";
 
+/// The key that moves the playback 5 s forward.
+const RIGHT: &str = "\u{1b}[C";
+
 /// One run of `beta play` on a pseudo-terminal.
 struct Run {
     child: Box<dyn Child + Send + Sync>,
@@ -168,4 +171,19 @@ fn a_recording_with_no_annotation_plays_its_raw_bytes() {
         playback.contains("\u{1b}]0;title\u{7}a\u{1b}]8;;http://b.example\u{7}b"),
         "the bytes are not there: {playback:?}"
     );
+}
+
+#[test]
+fn a_playback_that_moves_forward_past_its_last_event_ends() {
+    let json = recording(
+        r#"[{"time":0.0,"type":"o","data":"a"},{"time":9.9,"type":"o","data":"LAST"}]"#,
+        "[]",
+    );
+    let mut run = Run::start(&json, &[], (40, 10));
+
+    run.press(RIGHT);
+    run.press(RIGHT);
+
+    run.wait_for("the end", |text| text.contains("Playback complete!"));
+    assert!(run.playback().contains("LAST"));
 }
