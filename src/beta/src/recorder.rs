@@ -493,8 +493,9 @@ fn session_groups(leader: libc::pid_t) -> Vec<libc::pid_t> {
         .filter_map(|pid| {
             // SAFETY: `getpgid` takes one integer and touches no memory.
             let group = unsafe { libc::getpgid(pid) };
-            // A process that ended has no group.
-            (group >= 0).then_some(group)
+            // A process that ended has no group. `killpg` takes 0 as the group
+            // of `beta`.
+            (group > 0).then_some(group)
         })
         .collect();
     groups.sort_unstable();
