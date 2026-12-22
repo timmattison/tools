@@ -111,11 +111,14 @@ impl RecordingSession {
 /// Returns the error of the serialization or of a write to `file`.
 fn write_recording(file: impl Write, recording: &Recording, compress: bool) -> Result<()> {
     if compress {
-        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-        serde_json::to_writer(encoder, recording)?;
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        serde_json::to_writer(&mut encoder, recording)?;
+        // A drop writes the rest and ignores its error.
+        encoder.finish()?;
     } else {
-        let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, recording)?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, recording)?;
+        writer.flush()?;
     }
 
     Ok(())
