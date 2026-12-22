@@ -649,6 +649,69 @@ fn a_link_whose_target_went_away_during_the_question_is_refused() {
     );
 }
 
+/// The link names a file that is not there, in a directory that is there. The
+/// run would make that file through the link, and the failed read would then
+/// remove the link of the user.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_file_at_the_output_path_stays() {
+    let dir = temp_dir();
+    let input = dir.path().join("a-directory");
+    fs::create_dir(&input).unwrap();
+    let store = dir.path().join("store");
+    fs::create_dir(&store).unwrap();
+    let target = store.join("data.gz");
+    let path = default_output_path(&input);
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let output = output_at(&path);
+
+    let error =
+        prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {}).unwrap_err();
+
+    assert!(
+        fs::symlink_metadata(&path).is_ok(),
+        "the link of the user is gone"
+    );
+    assert!(!target.exists(), "a file is at the target of the link");
+    assert!(
+        matches!(
+            &error,
+            CompressError::CreateOutput { source, .. } if source.to_string().contains("link")
+        ),
+        "the error is {error}"
+    );
+}
+
+/// The link names itself, thus each stat of the path fails, but not because a
+/// file is missing. A link into a directory that the user cannot search fails in
+/// the same way. The user must get the cause of the system, and not the advice
+/// to remove the link. A link loop also fails for root.
+#[cfg(unix)]
+#[test]
+fn a_link_loop_at_the_output_path_gives_the_cause_of_the_system() {
+    let dir = temp_dir();
+    let input = dir.path().join("data.txt");
+    fs::write(&input, b"some bytes").unwrap();
+    let path = default_output_path(&input);
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let cause = fs::metadata(&path).unwrap_err().raw_os_error();
+    assert!(cause.is_some(), "the system gives no code for a link loop");
+
+    let error = compress_file(&input, &path, &|_| true, &|| false, &mut |_| {}).unwrap_err();
+
+    assert!(
+        fs::symlink_metadata(&path).is_ok(),
+        "the link of the user is gone"
+    );
+    assert!(
+        matches!(
+            &error,
+            CompressError::CreateOutput { source, .. } if source.raw_os_error() == cause
+        ),
+        "the error is {error:?}"
+    );
+}
+
 /// The stop signal arrives while the question waits, and the answer is then yes.
 /// The run must stop before it truncates the file of the user.
 #[test]
@@ -762,68 +825,5 @@ fn a_removal_after_a_run_that_made_no_file_leaves_a_link_at_the_output_path() {
     assert!(
         fs::symlink_metadata(&path).is_ok(),
         "the link of the user is gone"
-    );
-}
-
-/// The link names a file that is not there, in a directory that is there. The
-/// run would make that file through the link, and the failed read would then
-/// remove the link of the user.
-#[cfg(unix)]
-#[test]
-fn a_link_to_a_missing_file_at_the_output_path_stays() {
-    let dir = temp_dir();
-    let input = dir.path().join("a-directory");
-    fs::create_dir(&input).unwrap();
-    let store = dir.path().join("store");
-    fs::create_dir(&store).unwrap();
-    let target = store.join("data.gz");
-    let path = default_output_path(&input);
-    std::os::unix::fs::symlink(&target, &path).unwrap();
-    let output = output_at(&path);
-
-    let error =
-        prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {}).unwrap_err();
-
-    assert!(
-        fs::symlink_metadata(&path).is_ok(),
-        "the link of the user is gone"
-    );
-    assert!(!target.exists(), "a file is at the target of the link");
-    assert!(
-        matches!(
-            &error,
-            CompressError::CreateOutput { source, .. } if source.to_string().contains("link")
-        ),
-        "the error is {error}"
-    );
-}
-
-/// The link names itself, thus each stat of the path fails, but not because a
-/// file is missing. A link into a directory that the user cannot search fails in
-/// the same way. The user must get the cause of the system, and not the advice
-/// to remove the link. A link loop also fails for root.
-#[cfg(unix)]
-#[test]
-fn a_link_loop_at_the_output_path_gives_the_cause_of_the_system() {
-    let dir = temp_dir();
-    let input = dir.path().join("data.txt");
-    fs::write(&input, b"some bytes").unwrap();
-    let path = default_output_path(&input);
-    std::os::unix::fs::symlink(&path, &path).unwrap();
-    let cause = fs::metadata(&path).unwrap_err().raw_os_error();
-    assert!(cause.is_some(), "the system gives no code for a link loop");
-
-    let error = compress_file(&input, &path, &|_| true, &|| false, &mut |_| {}).unwrap_err();
-
-    assert!(
-        fs::symlink_metadata(&path).is_ok(),
-        "the link of the user is gone"
-    );
-    assert!(
-        matches!(
-            &error,
-            CompressError::CreateOutput { source, .. } if source.raw_os_error() == cause
-        ),
-        "the error is {error:?}"
     );
 }
