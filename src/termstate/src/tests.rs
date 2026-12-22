@@ -1828,6 +1828,37 @@ fn sd_with_a_zero_or_with_more_than_one_parameter_scrolls_nothing() {
 }
 
 #[test]
+fn sd_has_a_second_form_that_never_tracks_the_mouse() {
+    // CASE_SD in xterm's charproc.c: CSI Ps ^ is SD. It has no request to
+    // track the mouse, thus a 0 counts as 1, and more parameters change
+    // nothing.
+    for (scroll, expected) in [
+        ("\x1b[^", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[0^", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[1;2^", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[2^", ["1", "", "", "2", "5", "6"]),
+        ("\x1b[99^", ["1", "", "", "", "5", "6"]),
+    ] {
+        let state = numbered_rows_with_a_region(scroll);
+        assert_eq!(all_rows(&state), expected, "{scroll:?}");
+    }
+    // The cursor and a pending wrap stay.
+    let before = numbered_rows_with_a_region("\x1b[3;1Habcdefghij");
+    assert!(before.is_wrap_pending());
+    let mut after = before.clone();
+    after.process_output("\x1b[^").unwrap();
+    assert_eq!(all_rows(&after), ["1", "", "2", "abcdefghij", "5", "6"]);
+    assert_eq!(after.get_cursor_position(), before.get_cursor_position());
+    assert!(after.is_wrap_pending());
+    // A marker or an intermediate makes a different function.
+    for other in ["\x1b[?^", "\x1b[ ^"] {
+        let mut after = before.clone();
+        after.process_output(other).unwrap();
+        assert!(after == before, "{other:?}");
+    }
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
