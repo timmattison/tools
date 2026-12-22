@@ -603,6 +603,14 @@ fn a_long_word_wraps_after_a_hyphen() {
 }
 
 #[test]
+fn an_option_and_a_number_with_a_hyphen_stay_whole() {
+    // The hyphen of each last word ends in the 17 columns of its line, and the
+    // word does not.
+    assert_text_size(box_of("cargo build --release", &below()), 11, 2);
+    assert_text_size(box_of("the build of 2026-12-22", &below()), 12, 2);
+}
+
+#[test]
 fn a_text_of_wide_characters_wraps_between_its_characters() {
     // Each character has 2 columns, thus a line holds 8 of the 24 characters.
     assert_text_size(box_of(&"日本語テスト".repeat(4), &above()), 16, 3);
