@@ -95,7 +95,6 @@ fn parse_lookback(value: Option<Value>, plugin_type: PluginType) -> Result<f64, 
 fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
     let path = Path::new(text);
     let refuse = |problem: &str| Err(field_error("entry", format!("is {text:?}{problem}")));
-    let mut names_a_file = false;
     for part in path.components() {
         match part {
             Component::RootDir | Component::Prefix(_) => {
@@ -110,11 +109,12 @@ fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
                      inside the plugin folder.",
                 );
             }
-            Component::Normal(_) => names_a_file = true,
-            Component::CurDir => {}
+            Component::Normal(_) | Component::CurDir => {}
         }
     }
-    if names_a_file {
+    // `Path::components` drops a last `/` and `/.`, thus this check reads the text.
+    let last = text.rsplit(std::path::is_separator).next();
+    if !matches!(last, None | Some("" | ".")) && !text.contains('\0') {
         Ok(path.to_path_buf())
     } else {
         refuse(
