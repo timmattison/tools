@@ -826,13 +826,55 @@ impl Window {
     /// Sends the pointer event `name` of the primary button at `client_x`, with
     /// `buttons` held, to the area of the ruler and the tracks, and renders.
     fn pointer_on_timeline(&mut self, name: &str, client_x: f64, buttons: u16) {
-        let view = self.timeline_view();
+        self.pointer_on(self.timeline_view(), name, client_x, buttons);
+    }
+
+    /// Sends the pointer event `name` of the primary button at `client_x`, with
+    /// `buttons` held, to the element, and renders.
+    fn pointer_on(&mut self, id: ElementId, name: &str, client_x: f64, buttons: u16) {
         let data = Rc::new(PlatformEventData::new(Box::new(pointer_data(
             client_x, buttons, 0,
         ))));
         let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
-        self.dom.runtime().handle_event(name, event, view);
+        self.dom.runtime().handle_event(name, event, id);
         self.render();
+    }
+
+    /// The area of the tracks of the timeline: the element with a pointer down
+    /// listener that Dioxus creates right after the view, with the template of
+    /// the view. A press on it that no clip takes starts a selection.
+    fn timeline_tracks(&self) -> ElementId {
+        let view = self.timeline_view();
+        self.listeners["pointerdown"]
+            .iter()
+            .copied()
+            .find(|id| *id != view)
+            .expect("an area of the tracks")
+    }
+
+    /// Selects the region from `start` to `end`, in seconds of a project of
+    /// `FIXTURE_DURATION` seconds, with a drag on an empty area of a track, and
+    /// runs the tasks of the app. The view must show the whole project.
+    async fn select_region(&mut self, start: f64, end: f64) {
+        let tracks = self.timeline_tracks();
+        self.pointer_on(tracks, "pointerdown", timeline_x(start), 1);
+        self.pointer_on_timeline("pointermove", timeline_x(end), 1);
+        self.pointer_on_timeline("pointerup", timeline_x(end), 0);
+        self.settle().await;
+    }
+
+    /// The text that the Start, End, and Speed fields of the speed panel show,
+    /// read from the page.
+    fn speed_field_texts(&self) -> [String; 3] {
+        let panel = text_between(&self.html(), "<h3>Speed</h3>", ">Apply Speed</button>");
+        let texts: Vec<String> = panel
+            .split("<input")
+            .skip(1)
+            .map(|input| text_between(input, " value=\"", "\""))
+            .collect();
+        texts.try_into().unwrap_or_else(|texts: Vec<String>| {
+            panic!("the speed panel shows the fields {texts:?}")
+        })
     }
 
     /// Presses and releases the primary button at `client_x` on the timeline,
@@ -3923,6 +3965,22 @@ async fn a_new_recording_opens_with_no_selection() {
 
 /// The class of the band of the selection.
 const SELECTION_CLASS: &str = "class=\"timeline-selection\"";
+
+#[tokio::test]
+async fn a_selected_region_gets_a_speed_with_no_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+
+    let [_, _, speed_field] = window.speed_fields();
+    window.type_into(speed_field, "2");
+    window.click(window.apply_button());
+
+    let page = window.html();
+    assert!(page.contains(&speed_row("10 s to 20 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("1m 0.3s")), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
 
 #[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
