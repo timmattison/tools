@@ -37,7 +37,7 @@ fn test_terminal_state() {
 
 #[test]
 fn test_scroll_up_via_newline_at_bottom() {
-    // Tests scroll_up() logic via newline when cursor is at bottom of screen.
+    // Tests the scroll up of a newline when cursor is at bottom of screen.
     let theme = TerminalTheme::auto();
     let mut state = TerminalState::new(10, 3, theme);
 

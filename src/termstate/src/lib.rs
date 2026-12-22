@@ -1330,7 +1330,7 @@ impl TerminalState {
     /// in xterm.
     fn line_feed(&mut self) {
         if self.cursor_y == self.scroll_bottom {
-            self.scroll_up();
+            self.move_rows_up(self.scroll_top, 1);
         } else if self.cursor_y + 1 < self.height {
             self.cursor_y += 1;
         }
@@ -1579,23 +1579,37 @@ impl TerminalState {
         }
     }
 
-    fn scroll_up(&mut self) {
-        self.mark_rows(self.scroll_top, self.scroll_bottom);
-        // Only scroll within the scrolling region
-        for y in (self.scroll_top + 1)..=self.scroll_bottom {
-            for x in 0..self.width {
-                self.grid[y - 1][x] = self.grid[y][x].clone();
-            }
+    /// Moves the rows from `first` to the bottom margin up by `count` rows.
+    /// The rows that become free at the bottom margin are blank. As
+    /// DeleteLine and xtermScroll in xterm's util.c, a `count` above the
+    /// number of these rows is that number.
+    fn move_rows_up(&mut self, first: usize, count: usize) {
+        let last = self.scroll_bottom;
+        self.mark_rows(first, last);
+        let Some(rows) = self.grid.get_mut(first..=last) else {
+            return;
+        };
+        let count = count.min(rows.len());
+        rows.rotate_left(count);
+        for line in (first..=last).rev().take(count) {
+            self.clear_line(line);
         }
+    }
 
-        // Clear the bottom line of the scrolling region
-        for x in 0..self.width {
-            self.grid[self.scroll_bottom][x] = Cell {
-                ch: ' ',
-                fg_color: self.theme.foreground,
-                bg_color: self.theme.background,
-                ..Default::default()
-            };
+    /// Moves the rows from `first` to the bottom margin down by `count` rows.
+    /// The rows that become free at `first` are blank. As InsertLine and
+    /// RevScroll in xterm's util.c, a `count` above the number of these rows
+    /// is that number.
+    fn move_rows_down(&mut self, first: usize, count: usize) {
+        let last = self.scroll_bottom;
+        self.mark_rows(first, last);
+        let Some(rows) = self.grid.get_mut(first..=last) else {
+            return;
+        };
+        let count = count.min(rows.len());
+        rows.rotate_right(count);
+        for line in (first..=last).take(count) {
+            self.clear_line(line);
         }
     }
 
@@ -2223,9 +2237,7 @@ impl TerminalState {
             'S' => {
                 // Scroll up
                 let count = count_param(params, 0);
-                for _ in 0..count {
-                    self.scroll_up();
-                }
+                self.move_rows_up(self.scroll_top, count);
             }
             // As CASE_TRACK_MOUSE in xterm's charproc.c, a CSI T with more
             // than one parameter, or with the parameter 0, is a request to
@@ -2233,15 +2245,7 @@ impl TerminalState {
             'T' if params.len() == 1 && !self.first_param_is_a_written_zero(params) => {
                 // Scroll down: shift content DOWN within scroll region, clear top
                 let count = count_param(params, 0);
-                self.mark_rows(self.scroll_top, self.scroll_bottom);
-                for _ in 0..count {
-                    for y in (self.scroll_top + 1..=self.scroll_bottom).rev() {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y - 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.scroll_top);
-                }
+                self.move_rows_down(self.scroll_top, count);
             }
             'L' if self.cursor_in_scroll_region() => {
                 // Insert lines (IL). As InsertLine in xterm's util.c, the rows
@@ -2250,15 +2254,7 @@ impl TerminalState {
                 self.cursor_x = 0;
                 self.wrap_pending = false;
                 let count = count_param(params, 0);
-                self.mark_rows(self.cursor_y, self.scroll_bottom);
-                for _ in 0..count {
-                    for y in (self.cursor_y + 1..=self.scroll_bottom).rev() {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y - 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.cursor_y);
-                }
+                self.move_rows_down(self.cursor_y, count);
             }
             'M' if self.cursor_in_scroll_region() => {
                 // Delete lines (DL). As DeleteLine in xterm's util.c, the rows
@@ -2267,15 +2263,7 @@ impl TerminalState {
                 self.cursor_x = 0;
                 self.wrap_pending = false;
                 let count = count_param(params, 0);
-                self.mark_rows(self.cursor_y, self.scroll_bottom);
-                for _ in 0..count {
-                    for y in self.cursor_y..self.scroll_bottom {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y + 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.scroll_bottom);
-                }
+                self.move_rows_up(self.cursor_y, count);
             }
             'P' => {
                 // Delete characters (clamped to avoid usize underflow)
@@ -2382,14 +2370,7 @@ impl TerminalState {
             b'M' => {
                 // Reverse Index (RI) - move cursor up, scroll if at top
                 if self.cursor_y == self.scroll_top {
-                    self.mark_rows(self.scroll_top, self.scroll_bottom);
-                    // Scroll down by moving lines down and clearing the top
-                    for y in (self.scroll_top + 1..=self.scroll_bottom).rev() {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y - 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.scroll_top);
+                    self.move_rows_down(self.scroll_top, 1);
                 } else if self.cursor_y > 0 {
                     self.cursor_y -= 1;
                 }
