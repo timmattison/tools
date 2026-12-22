@@ -1356,6 +1356,12 @@ impl TerminalState {
         self.scroll_bottom = self.height - 1;
     }
 
+    /// Tells if the cursor is on a row of the scrolling region. IL and DL do
+    /// nothing when it is not.
+    fn cursor_in_scroll_region(&self) -> bool {
+        (self.scroll_top..=self.scroll_bottom).contains(&self.cursor_y)
+    }
+
     /// Marks one row as changed. A row outside the screen is ignored.
     fn mark_row(&mut self, row: usize) {
         if let Some(flag) = self.changed_rows.get_mut(row) {
@@ -1958,7 +1964,8 @@ impl TerminalState {
 
         // Each cursor move and each edit ends a pending wrap. SGR, save
         // cursor, scroll, and the device attributes request do not. DECSTBM
-        // ends it only when it moves the cursor home, in its own arm.
+        // ends it only when it moves the cursor home, and IL and DL end it
+        // only inside the scrolling region, each in its own arm.
         if matches!(
             action,
             'H' | 'f'
@@ -1976,8 +1983,6 @@ impl TerminalState {
                 | 'X'
                 | 'P'
                 | '@'
-                | 'L'
-                | 'M'
                 | 'u'
         ) {
             self.wrap_pending = false;
@@ -2176,9 +2181,10 @@ impl TerminalState {
                     self.clear_line(self.scroll_top);
                 }
             }
-            'L' => {
+            'L' if self.cursor_in_scroll_region() => {
                 // Insert lines (IL). As InsertLine in xterm's util.c, the rows
                 // from the cursor to the bottom margin move down.
+                self.wrap_pending = false;
                 let count = count_param(params, 0);
                 self.mark_rows(self.cursor_y, self.scroll_bottom);
                 for _ in 0..count {
@@ -2190,9 +2196,10 @@ impl TerminalState {
                     self.clear_line(self.cursor_y);
                 }
             }
-            'M' => {
+            'M' if self.cursor_in_scroll_region() => {
                 // Delete lines (DL). As DeleteLine in xterm's util.c, the rows
                 // below the cursor move up, to the bottom margin.
+                self.wrap_pending = false;
                 let count = count_param(params, 0);
                 self.mark_rows(self.cursor_y, self.scroll_bottom);
                 for _ in 0..count {
