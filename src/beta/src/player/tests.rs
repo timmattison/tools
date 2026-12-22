@@ -715,6 +715,19 @@ fn a_color_that_is_not_rrggbb_gives_the_default_text_color_or_no_box() {
 }
 
 #[test]
+fn a_text_with_no_color_gets_the_text_color_that_the_recording_sets() {
+    let mut no_text_color = note("HI", over(0, 0));
+    no_text_color.style.foreground = String::from("#fff");
+    let screen = "\u{1b}]10;#010203\u{7}abc";
+    let mut viewer = Viewer::new(EXACT_VIEWER, screen, vec![no_text_color]);
+
+    viewer.play_to(2.0);
+
+    let text = ColorSource::Rgb(1, 2, 3);
+    assert_eq!(viewer.colors(0, 0), (text, NOTE_BACKGROUND));
+}
+
+#[test]
 fn a_text_with_no_box_keeps_the_background_that_a_reverse_cell_shows() {
     let mut no_box = note("HI", over(0, 0));
     no_box.style.background = String::from("none");
@@ -763,13 +776,19 @@ fn an_overlay_outside_the_recording_goes_to_its_last_cell() {
 #[test]
 fn a_wide_character_keeps_its_two_cells() {
     let screen = "日本語日本語";
-    let mut viewer = Viewer::new(EXACT_VIEWER, screen, vec![note("é日", over(0, 1))]);
+    let notes = vec![note("é日", over(0, 1)), note("X", over(0, 6))];
+    let mut viewer = Viewer::new(EXACT_VIEWER, screen, notes);
 
-    viewer.play_to(2.0);
+    viewer.player.advance(Duration::from_secs(2));
+    let bytes = drawn(&mut viewer.player);
+    viewer.terminal.process_output(&bytes).expect("a feed");
 
-    // The annotation covers columns 1 to 3: one half of 日 and all of 本. A
-    // terminal cannot show the other half.
-    assert_eq!(viewer.rows()[0], " é日語日本語");
+    // The player writes the blank after the X itself. The emulator also blanks
+    // the half that a write cuts off, thus its rows do not show who did it.
+    assert!(bytes.contains("X\u{1b}[0m "), "{bytes:?}");
+    // The annotations cover columns 1 to 3 and column 6: one half of each 日
+    // and all of the first 本. A terminal cannot show the other halves.
+    assert_eq!(viewer.rows()[0], " é日語X 本語");
     assert!(viewer.cell(0, 3).is_wide_continuation());
 
     viewer.play_to(3.0);
