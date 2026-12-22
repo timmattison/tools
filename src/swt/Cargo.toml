@@ -17,9 +17,9 @@ childenv.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true
+stopsignals.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
@@ -28,6 +28,8 @@ signal-hook.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
 libc.workspace = true
 regex.workspace = true
+# Starts each `swt` of `tests/interrupt.rs` with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
 

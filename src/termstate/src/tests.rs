@@ -297,7 +297,7 @@ fn assert_each_sequence_changes_nothing(sequences: &[&str]) {
 
 #[test]
 fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
-    // vte gives the markers <, = and > and the bytes 0x20 to 0x2F as
+    // vte gives the markers <, =, > and ? and the bytes 0x20 to 0x2F as
     // intermediates. Each sequence below is a control function of its own,
     // which this emulator does not do. A real terminal ignores it.
     assert_each_sequence_changes_nothing(&[
@@ -312,6 +312,9 @@ fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
         // DECSMBV and DECCARA.
         "\x1b[2 u",
         "\x1b[1;5;10;10;1$r",
+        // A second intermediate after the ? makes neither DECSET nor DECRST.
+        "\x1b[?1049 h",
+        "\x1b[?1049 l",
     ]);
 }
 

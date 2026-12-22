@@ -1,6 +1,8 @@
 use crate::ExportFormat;
 use anyhow::Result;
 
+mod annotations;
+mod layout;
 pub mod tmux;
 pub mod video;
 pub mod web;

@@ -108,6 +108,13 @@ impl Sampler {
         self.control.stop();
     }
 
+    /// Gives a handle that does what [`Sampler::stop`] does, from any thread.
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        let control = Arc::clone(&self.control);
+        Stopper::new(move || control.stop())
+    }
+
     /// Gives the channel of the updates.
     #[must_use]
     pub fn updates(&self) -> &Receiver<Update> {

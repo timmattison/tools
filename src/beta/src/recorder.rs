@@ -219,6 +219,10 @@ pub async fn record(
     // Set up signal handling for graceful shutdown
     let session_for_signal = session.clone();
     let _signal_handle = thread::spawn(move || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "moves to stopsignals in issue #659"
+        )]
         if let Ok(mut signals) = Signals::new([SIGINT]) {
             for sig in signals.forever() {
                 if sig == SIGINT {

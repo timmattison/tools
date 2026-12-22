@@ -397,6 +397,11 @@ pub async fn run(
     messages: &mut impl Write,
     reports: &mut impl Write,
 ) -> Result<(), SessionError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "moves to stopsignals in issue #664"
+    )]
+    let interrupt = tokio::signal::ctrl_c();
     run_until(
         options,
         topics,
@@ -404,7 +409,7 @@ pub async fn run(
         pretty_json,
         messages,
         reports,
-        tokio::signal::ctrl_c(),
+        interrupt,
     )
     .await
 }

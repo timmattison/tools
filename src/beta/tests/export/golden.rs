@@ -8,21 +8,14 @@
 //! To write the golden files again from the current output, run:
 //!
 //! ```text
-//! BETA_GOLDEN_UPDATE=1 cargo test -p beta --test golden
+//! BETA_GOLDEN_UPDATE=1 cargo test -p beta --test export golden
 //! ```
 
-#![deny(unsafe_code)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap in this file is an assertion, not an unhandled error"
-)]
+use std::path::PathBuf;
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-
-use gitscratch::testing::executable::write_executable;
 use tempfile::TempDir;
+
+use crate::support::{fixtures_dir, font_path, install_fake_ffmpeg, run_beta};
 
 /// The variable that turns each golden test into a writer of its golden file.
 const UPDATE_VARIABLE: &str = "BETA_GOLDEN_UPDATE";
@@ -36,19 +29,6 @@ const FRAME_HEIGHT: u32 = 532;
 /// The bytes of one raw RGB frame.
 const FRAME_BYTES: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 3;
 
-/// A fake `ffmpeg`: it writes the raw frames from stdin to the file that the
-/// last argument names.
-const FAKE_FFMPEG: &str = "#!/bin/sh
-# A fake ffmpeg: write the raw frames from stdin to the file that the last argument names.
-for last in \"$@\"; do :; done
-cat > \"$last\"
-";
-
-/// The directory of the fixtures, found from the manifest and not from the cwd.
-fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
-
 fn golden_dir() -> PathBuf {
     fixtures_dir().join("golden")
 }
@@ -60,29 +40,6 @@ fn recording_path() -> PathBuf {
 /// True when the run must write the golden files and not compare with them.
 fn update_mode() -> bool {
     std::env::var(UPDATE_VARIABLE).is_ok_and(|value| value == "1")
-}
-
-/// Runs `beta` with `args`, with `path_prefix` (if any) before the inherited
-/// `PATH`, and asserts that it succeeds.
-fn run_beta(args: &[OsString], path_prefix: Option<&Path>) {
-    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_beta"));
-    command.args(args);
-    if let Some(prefix) = path_prefix {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let joined = std::env::join_paths(
-            std::iter::once(prefix.to_path_buf()).chain(std::env::split_paths(&inherited)),
-        )
-        .expect("a path prefix has no separator");
-        command.env("PATH", joined);
-    }
-    let output = command.output().expect("beta starts");
-    assert!(
-        output.status.success(),
-        "beta {args:?} failed with {}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
 }
 
 #[test]
@@ -135,14 +92,6 @@ fn export_web_writes_the_golden_html_for_each_theme() {
     }
 }
 
-/// Writes the fake `ffmpeg` into `<dir>/bin` and returns that directory.
-fn install_fake_ffmpeg(dir: &Path) -> PathBuf {
-    let bin = dir.join("bin");
-    std::fs::create_dir_all(&bin).expect("make the bin directory");
-    write_executable(bin.join("ffmpeg"), FAKE_FFMPEG).expect("write the fake ffmpeg");
-    bin
-}
-
 /// Counts the bytes at which two buffers of the same length differ.
 fn differing_bytes(left: &[u8], right: &[u8]) -> usize {
     left.iter().zip(right).filter(|(a, b)| a != b).count()
@@ -182,9 +131,7 @@ fn export_video_writes_the_golden_frame() {
             "--theme".into(),
             "dracula".into(),
             "--font".into(),
-            fixtures_dir()
-                .join("fonts/SourceCodePro-Regular.ttf")
-                .into(),
+            font_path().into(),
         ],
         Some(&bin),
     );
