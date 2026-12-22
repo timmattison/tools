@@ -1612,6 +1612,20 @@ fn il_and_dl_outside_the_scrolling_region_change_nothing() {
 }
 
 #[test]
+fn il_and_dl_in_the_scrolling_region_move_the_cursor_to_the_first_column() {
+    // As InsertLine and DeleteLine in xterm's util.c, which set the column to
+    // the left margin and end a pending wrap. Row 3 is in the region.
+    for sequence in ["\x1b[L", "\x1b[M"] {
+        for setup in ["\x1b[3;5H", "\x1b[3;1Habcdefghij"] {
+            let state = numbered_rows_with_a_region(&format!("{setup}{sequence}"));
+            let case = format!("{sequence:?} after {setup:?}");
+            assert_eq!(state.get_cursor_position(), (0, 2), "{case}");
+            assert!(!state.is_wrap_pending(), "{case}");
+        }
+    }
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
