@@ -66,7 +66,7 @@ pub use time_map::{Knot, TimeMap};
 /// The region of a later filter is in the time that the earlier filters leave.
 /// After the last filter, `FilterRegistry::run` fails when an event time or
 /// the end of the timeline is not finite, because a shift can overflow.
-pub type FilterFn = dyn Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync;
+pub type FilterFn = dyn Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync;
 
 /// A place on the timeline that a filter marks, for example the start of an
 /// idle period that it compressed. The timeline shows each mark of the render.
@@ -728,7 +728,7 @@ impl FilterRegistry {
     pub fn register(
         &mut self,
         kind: FilterKind,
-        filter: impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync + 'static,
+        filter: impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync + 'static,
     ) {
         self.filters
             .insert(kind, Registered::Events(Arc::new(filter)));
@@ -902,7 +902,7 @@ impl FilterRegistry {
         // and back. A round trip can move a time by one step of an f64.
         let (answer, mut answer_marks, view, ceiling, shift, span_end) = match filter {
             Registered::Events(filter) => {
-                let answer = filter(&inside, &applied.options);
+                let answer = filter(&inside, &applied.options).unwrap_or_default();
                 let shift = last_time(&answer) - last_time(&inside);
                 rewritten.move_through(&TimeStep {
                     start,
