@@ -1508,3 +1508,38 @@ fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_afte
         assert_range_property_each_shape(&stream, 3.0, 6.0);
     }
 }
+
+#[test]
+fn a_shift_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
+    // The ESC ends the OSC and starts a new sequence. The terminal runs the SI
+    // and the SO inside that sequence, thus G1 stays selected.
+    let stream = [
+        (1.0, "ab\x1b)0\x0e"),
+        (4.0, "\x1b]0;ti\x1b\x0f\x0e"),
+        (7.0, "[3;1Hqqq"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_line_feed_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
+    let stream = [
+        (1.0, "before\r\n"),
+        (4.0, "inside\x1b]0;ti\x1b\n"),
+        (7.0, "[31mred after"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_backspace_after_the_esc_that_ends_a_string_runs_one_time_at_the_end_of_a_range() {
+    let stream = [
+        (1.0, "before\r\n"),
+        (4.0, "inside\x1bPtext\x1b\x08"),
+        (7.0, "[31mred after"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
