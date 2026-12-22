@@ -3,6 +3,9 @@
 
 use std::ffi::c_int;
 
+#[cfg(all(unix, feature = "testing"))]
+pub mod testing;
+
 /// The hangup: a closed terminal window, a dropped SSH session, or a killed
 /// tmux pane.
 const SIGHUP: c_int = 1;

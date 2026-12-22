@@ -5,5 +5,19 @@ edition.workspace = true
 description = "The signals that stop a tool, read by one rule: a signal that the parent set to ignore stays ignored"
 license = "MIT"
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[features]
+# Starts a child with each stop signal at a disposition that a test states.
+# Take it as a dev-dependency only.
+testing = []
+
+[dev-dependencies]
+childenv.workspace = true
+# The tests of the subprocess need the feature. A dev-dependency on the crate
+# itself turns it on for `cargo test -p stopsignals`, so no test is skipped.
+stopsignals = { path = ".", features = ["testing"] }
+
 [lints]
 workspace = true
