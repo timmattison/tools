@@ -309,3 +309,62 @@ fn the_output_under_an_overlay_shows_when_the_overlay_ends() {
     assert_eq!(viewer.rows()[0], "new!");
     assert_eq!(viewer.cell(0, 0).fg_source, ColorSource::Base(1));
 }
+
+/// `note` with a fade of `seconds`.
+fn faded(note: Annotation, seconds: f64) -> Annotation {
+    Annotation {
+        transition: AnnotationTransition::Fade { seconds },
+        ..note
+    }
+}
+
+#[test]
+fn a_fade_moves_the_two_colors_from_black() {
+    let notes = vec![faded(note("Hi", over(0, 0)), 0.5)];
+    let mut viewer = Viewer::new(EXACT_VIEWER, FULL_SCREEN, notes);
+
+    for (time, foreground, background) in [
+        (1.125, (5, 10, 15), (50, 25, 13)),
+        (1.25, (10, 20, 30), (100, 50, 25)),
+        (1.5, (20, 40, 60), (200, 100, 50)),
+        (2.5, (20, 40, 60), (200, 100, 50)),
+        (2.75, (10, 20, 30), (100, 50, 25)),
+    ] {
+        viewer.play_to(time);
+        let rgb = |(red, green, blue)| ColorSource::Rgb(red, green, blue);
+        assert_eq!(
+            viewer.colors(0, 0),
+            (rgb(foreground), rgb(background)),
+            "at {time} s"
+        );
+        assert_eq!(viewer.rows()[0], "Hiaaaaaaaaaaaaaaaaaa", "at {time} s");
+    }
+}
+
+#[test]
+fn a_fade_lasts_at_most_half_the_annotation() {
+    let notes = vec![faded(note("Hi", over(0, 0)), 60.0)];
+    let mut viewer = Viewer::new(EXACT_VIEWER, FULL_SCREEN, notes);
+
+    viewer.play_to(1.5);
+    assert_eq!(viewer.colors(0, 0).1, ColorSource::Rgb(100, 50, 25));
+    viewer.play_to(2.0);
+    assert_eq!(viewer.colors(0, 0), (NOTE_FOREGROUND, NOTE_BACKGROUND));
+}
+
+#[test]
+fn a_fade_moves_the_two_colors_from_the_background_of_the_recording() {
+    let screen = "\u{1b}]11;#0000ff\u{7}text";
+    let notes = vec![faded(note("Hi", over(0, 0)), 0.5)];
+    let mut viewer = Viewer::new(EXACT_VIEWER, screen, notes);
+
+    viewer.play_to(1.25);
+
+    assert_eq!(
+        viewer.colors(0, 0),
+        (
+            ColorSource::Rgb(10, 20, 158),
+            ColorSource::Rgb(100, 50, 153)
+        )
+    );
+}
