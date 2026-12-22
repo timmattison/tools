@@ -731,6 +731,20 @@ fn an_overlay_annotation_outside_the_terminal_goes_to_the_last_cell() {
 }
 
 #[test]
+fn a_box_that_is_larger_than_the_rest_of_the_frame_stops_at_its_edges() {
+    let last_cell = overlay(ROWS - 1, COLUMNS - 1);
+    let note = with_style(
+        note(1.0, 1.0, "1\n2\n3\n4\n5", &last_cell),
+        "font_scale",
+        4.0,
+    );
+    let frame = &frames_of(&recording(&[note]))[1];
+    let (left, top) = cell_corner(ROWS - 1, COLUMNS - 1);
+    let expected = (left, top, frame.width(), frame.height());
+    assert_eq!(yellow_box(frame), Some(expected));
+}
+
+#[test]
 fn the_text_of_an_annotation_scales_with_the_frame() {
     let recording = recording(&[note(1.0, 2.0, "Hello", &below())]);
     // The number of pixel rows of the box that hold a part of the text.
