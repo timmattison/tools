@@ -1807,6 +1807,35 @@ fn failed_audit_refuses_the_push() {
     );
 }
 
+/// In a step of issue-fleet, a push must run the audit and no other check, with
+/// no `GIT_` variable, and a failed audit must refuse it. CI runs the full list
+/// on the pull request that issue-fleet opens.
+#[test]
+fn push_of_an_issue_fleet_step_runs_only_the_audit() {
+    for (fails_on, passes) in [(None, true), (Some(AUDIT_CARGO_CALL), false)] {
+        let dir = push_fixture();
+        let cargo = install_fake_cargo_and_audit(&dir, fails_on);
+
+        let PushRun { accepted, output } = push(&dir, |command| {
+            plant_fake_and_git_variables(command, &cargo);
+            command.env(ISSUE_FLEET_RUN, "F-20261222T125801Z");
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
+
+        assert_eq!(
+            calls.arguments,
+            [AUDIT_CARGO_CALL],
+            "a push of a step must run only the audit ({fails_on:?}): {output}"
+        );
+        assert_clean_recording(&calls, &[], "pre-push hook in a step");
+        assert_eq!(
+            accepted, passes,
+            "the audit alone must decide the push of a step ({fails_on:?}): {output}"
+        );
+    }
+}
+
 /// The command that installs the tool of the audit. The check script prints it.
 const AUDIT_INSTALL_COMMAND: &str = "cargo install cargo-audit --locked";
 
