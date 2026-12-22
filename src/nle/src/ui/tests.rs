@@ -4057,6 +4057,23 @@ async fn a_new_selection_fills_the_times_that_a_person_typed_over() {
 }
 
 #[tokio::test]
+async fn escape_during_a_click_on_a_track_keeps_the_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    // The pointer does not move, so the press selects nothing, and the cancel
+    // has no selection to put back.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+}
+
+#[tokio::test]
 async fn the_typed_times_come_back_when_the_selection_goes_away() {
     let mut window = open_recording().await;
     let [start_field, end_field, _] = window.speed_fields();
