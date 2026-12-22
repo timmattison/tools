@@ -15,7 +15,8 @@ mod time_map;
 
 pub use time_map::{Knot, TimeMap};
 
-/// A filter: a pure function from the events of a region to new events.
+/// A filter: a pure function from the events of a region to new events, or an
+/// error message.
 ///
 /// This is the event form. `InPlaceFilterFn` is the in-place form, for a
 /// filter that rewrites its region and moves nothing. `SpanFilterFn` is the
@@ -35,7 +36,9 @@ pub use time_map::{Knot, TimeMap};
 ///    relative to the start of the region, so a filter works the same on
 ///    `All` and on a range. A region with no event still calls the filter,
 ///    with an empty slice.
-/// 4. The filter answers with new events, also relative to the region start.
+/// 4. The filter answers `Ok` with new events, also relative to the region
+///    start, or `Err` with a message. An `Err` fails the pipeline with a
+///    render error. Its text names the kind and holds the message.
 /// 5. Each answered time must be finite, and it must not be below zero on the
 ///    timeline (relative time plus region start). Else the pipeline fails
 ///    with a render error that names the kind.
@@ -902,7 +905,9 @@ impl FilterRegistry {
         // and back. A round trip can move a time by one step of an f64.
         let (answer, mut answer_marks, view, ceiling, shift, span_end) = match filter {
             Registered::Events(filter) => {
-                let answer = filter(&inside, &applied.options).unwrap_or_default();
+                let answer = filter(&inside, &applied.options).map_err(|message| {
+                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
+                })?;
                 let shift = last_time(&answer) - last_time(&inside);
                 rewritten.move_through(&TimeStep {
                     start,
