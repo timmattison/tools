@@ -71,6 +71,12 @@ pub fn line_drawing_glyph(ch: char) -> char {
     }
 }
 
+/// Reads the palette index of an OSC 4 or an OSC 104 parameter, or `None` when
+/// the parameter is not an index.
+fn parse_palette_index(param: &[u8]) -> Option<u8> {
+    std::str::from_utf8(param).ok()?.parse().ok()
+}
+
 /// Narrows an SGR colour offset to the palette index it names.
 ///
 /// Callers reach this only from a match arm that has already pinned the SGR
@@ -1802,19 +1808,20 @@ impl TerminalState {
         let first_param = std::str::from_utf8(params[0]).unwrap_or("");
 
         match first_param {
-            "4"
-                // OSC 4 ; color_index ; color_spec ST
-                // Set/modify color palette entry
-                if params.len() >= 3 => {
-                    if let Ok(index) = std::str::from_utf8(params[1]).unwrap_or("").parse::<u8>() {
-                        let color_spec = std::str::from_utf8(params[2]).unwrap_or("");
-                        if let Some(color) = self.parse_color_spec(color_spec) {
-                            if (index as usize) < self.dynamic_palette.len() {
-                                self.dynamic_palette[index as usize] = Some(color);
-                            }
-                        }
+            "4" => {
+                // OSC 4 ; color_index ; color_spec [; color_index ; color_spec]... ST
+                // Set/modify color palette entries
+                let (pairs, _) = params.get(1..).unwrap_or_default().as_chunks::<2>();
+                for [index, color_spec] in pairs {
+                    let color_spec = std::str::from_utf8(color_spec).unwrap_or("");
+                    let color = self.parse_color_spec(color_spec);
+                    let entry = parse_palette_index(index)
+                        .and_then(|index| self.dynamic_palette.get_mut(usize::from(index)));
+                    if let (Some(entry), Some(color)) = (entry, color) {
+                        *entry = Some(color);
                     }
                 }
+            }
             "10"
                 // OSC 10 ; color_spec ST - Set text foreground color
                 if params.len() >= 2 => {
@@ -1850,26 +1857,20 @@ impl TerminalState {
             "52" => {
                 // OSC 52 - Clipboard operations - ignore for security
             }
-            "104"
-                // OSC 104 ; index_list ST - Reset color palette entries
-                if params.len() >= 2 => {
-                    let indices = std::str::from_utf8(params[1]).unwrap_or("");
-                    if indices.is_empty() {
-                        // Reset all colors
-                        for index in 0..=u8::MAX {
-                            self.dynamic_palette[usize::from(index)] = None;
-                        }
-                    } else {
-                        // Reset specific indices
-                        for index_str in indices.split(';') {
-                            if let Ok(index) = index_str.parse::<u8>() {
-                                if (index as usize) < self.dynamic_palette.len() {
-                                    self.dynamic_palette[index as usize] = None;
-                                }
+            "104" => {
+                // OSC 104 [; color_index]... ST - Reset color palette entries
+                match params.get(1..).unwrap_or_default() {
+                    // No index resets all of the entries.
+                    [] | [[]] => self.dynamic_palette.fill(None),
+                    indices => {
+                        for index in indices.iter().filter_map(|index| parse_palette_index(index)) {
+                            if let Some(entry) = self.dynamic_palette.get_mut(usize::from(index)) {
+                                *entry = None;
                             }
                         }
                     }
                 }
+            }
             "110" => {
                 // OSC 110 ST - Reset text foreground color
                 self.override_fg = None;
