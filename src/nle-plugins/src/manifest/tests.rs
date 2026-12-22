@@ -364,7 +364,9 @@ fn an_entry_with_a_parent_part_is_refused() {
 
 #[test]
 fn an_entry_that_names_no_file_is_refused() {
-    for entry in ["", ".", "./", "./."] {
+    for entry in [
+        "", ".", "./", "./.", "p.wasm/", "p.wasm//", "p.wasm/.", "p\0.wasm",
+    ] {
         assert_refused(
             &with("entry", entry),
             "entry",
