@@ -522,6 +522,30 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_terminal_lowers_the_height_that_a_band_can_give_the_frame() {
+        // The limits are from FFmpeg 8.0.1: it opens a frame of this height,
+        // and it refuses a frame that is 1 px higher.
+        for (columns, most_lines, limit) in
+            [(158, 1223, 65_535), (159, 1218, 65_264), (200, 987, 53_048)]
+        {
+            let check = |lines| {
+                let note = note(lines, AnnotationPosition::Below, 1.0);
+                let layer = AnnotationLayer::new(&[note], columns, ROWS);
+                let layout = FrameLayout::new(columns, ROWS, layer.bands(), None);
+                layer.check_frame_height(&layout)
+            };
+            assert!(check(most_lines).is_ok(), "{columns} columns");
+            let error = check(most_lines + 1).expect_err("too high").to_string();
+            for part in [
+                format!("at most {limit} px"),
+                format!("below the terminal has {} lines", most_lines + 1),
+            ] {
+                assert!(error.contains(&part), "{part:?} is not in {error:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_error_of_a_high_frame_names_the_highest_annotation() {
         use AnnotationPosition::{Above, Below};
         for (upper, lower, expected) in [
