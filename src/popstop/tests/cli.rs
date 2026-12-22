@@ -1575,6 +1575,11 @@ fn a_copy_that_no_stop_can_reach_refuses_to_start(arguments: &[impl AsRef<OsStr>
         report, "",
         "a problem goes to stderr, thus a script that reads stdout sees nothing"
     );
+    assert!(
+        !dir.exists(),
+        "a start that refuses made the state directory {}, thus it opened a log",
+        dir.display()
+    );
     assert_eq!(holder(&dir), None, "a copy that refused holds no lock");
 }
 
@@ -1586,6 +1591,51 @@ fn a_foreground_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
 #[test]
 fn a_background_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
     a_copy_that_no_stop_can_reach_refuses_to_start(&background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+}
+
+#[test]
+fn a_background_start_that_no_stop_can_reach_leaves_the_log_of_the_copy_that_runs_alone() {
+    let turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let log = StateDir::new(dir.clone()).log_path();
+    let first = BackgroundStart::make(&turn, &dir);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "the first background start worked: {}. Its stderr:\n{}",
+        first.status,
+        first.errors
+    );
+    let record = holder(&dir).expect("the first copy holds the lock");
+    let before = fs::read_to_string(&log).expect("read the log");
+
+    let mut command = popstop_that_ignores(&[SIGTERM]);
+    command
+        .arg("--state-dir")
+        .arg(&dir)
+        .args(background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+    let (status, _, errors) = outcome_of(&mut command);
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a copy that no stop can reach is an error: {status}. Its stderr:\n{errors}"
+    );
+    assert_eq!(
+        errors, SIGTERM_IGNORED_LINES,
+        "the refusal names the cause and the next step"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).expect("read the log"),
+        before,
+        "the start that refused wrote into the log of the copy that runs"
+    );
+    assert_eq!(
+        holder(&dir),
+        Some(record),
+        "the copy that runs still holds the lock"
+    );
 }
 
 #[test]
