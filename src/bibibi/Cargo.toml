@@ -10,6 +10,7 @@ buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true
 gitscratch.workspace = true
+stopsignals.workspace = true
 tempfile.workspace = true
 termbar.workspace = true
 textfit.workspace = true
@@ -17,7 +18,6 @@ unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-signal-hook.workspace = true
 
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }

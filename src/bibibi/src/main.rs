@@ -68,7 +68,7 @@ fn main() -> ExitCode {
                 "bibibi: a signal ({signal}) stopped the run"
             ));
             // `run` returned, so the patch file and the scratch worktree are gone.
-            std::process::exit(interrupt::exit_status(signal));
+            std::process::exit(stopsignals::exit_status(signal));
         }
         Err(error) => {
             eprintln!("bibibi: {error:#}");
