@@ -274,7 +274,7 @@ fn units(line: &str) -> Vec<String> {
         }
         let is_word = width == 1 && ch != ' ';
         match units.last_mut() {
-            Some(word) if in_word && is_word => word.push(ch),
+            Some(word) if in_word && is_word && !word.ends_with('-') => word.push(ch),
             _ => units.push(String::from(ch)),
         }
         in_word = is_word;
