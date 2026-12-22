@@ -51,7 +51,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{mpsc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -102,34 +102,47 @@ pub fn check() -> Result<(), Interrupted> {
 
 /// Start the signal thread, one time for each process.
 ///
+/// The thread reads each stop signal that the parent did not set to ignore. If
+/// the parent set each one to ignore, no thread starts.
+///
 /// This is best effort. If the signals cannot be registered or the thread
-/// cannot start, the run goes on with the default action of the signals.
+/// cannot start, the run goes on with the default action of the signals. So the
+/// thread registers the signals itself. A registration before the start of the
+/// thread has no way back: its drop does not restore the default action, and a
+/// registered signal that nobody reads has no effect.
+///
+/// The function returns after the registration, thus each signal is read before
+/// the run makes something to clean up.
 pub fn arm() {
     static ARMED: OnceLock<()> = OnceLock::new();
     ARMED.get_or_init(|| {
-        let Ok(Some(mut signals)) = stopsignals::iterator() else {
+        if stopsignals::signals_to_read().is_empty() {
             return;
-        };
-        // If the spawn fails, the closure drops and the registration ends with
-        // it, so no signal is left with nobody who reads it.
-        drop(
-            thread::Builder::new()
-                .name(SIGNAL_THREAD_NAME.to_string())
-                .spawn(move || {
-                    for signal in &mut signals {
-                        // Only the first signal counts.
-                        let _ = RECEIVED.compare_exchange(
-                            0,
-                            signal,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        );
-                        if let Some(group) = *running() {
-                            stop_group(group);
-                        }
+        }
+        let (registered, registration) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name(SIGNAL_THREAD_NAME.to_string())
+            .spawn(move || {
+                let signals = stopsignals::iterator();
+                // `arm` waits for this message, so the send cannot fail.
+                let _ = registered.send(());
+                let Ok(Some(mut signals)) = signals else {
+                    return;
+                };
+                for signal in &mut signals {
+                    // Only the first signal counts.
+                    let _ =
+                        RECEIVED.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
+                    if let Some(group) = *running() {
+                        stop_group(group);
                     }
-                }),
-        );
+                }
+            });
+        if spawned.is_ok() {
+            // An error says that the thread ended early. Then there is no
+            // registration to wait for.
+            let _ = registration.recv();
+        }
     });
 }
 

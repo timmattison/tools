@@ -1023,6 +1023,8 @@ A site that registers a different signal states its exemption with
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
+- `bibibi` - the stop of the build or the test and the cleanup of a run,
+  through `iterator`, and the exit status
 
 ### Tools That Still Register Directly
 
@@ -1033,7 +1035,6 @@ here when the tool moves.
 - `krt` - issue #660
 - `prgz` - issue #661
 - `prcp` - issue #662
-- `bibibi` - issue #663
 - `subito` - issue #664
 - `popstop` - issue #665
 
