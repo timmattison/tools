@@ -91,7 +91,7 @@ impl AnnotationLayer {
     pub fn check_frame_height(&self, layout: &FrameLayout) -> anyhow::Result<()> {
         let (width, height) = layout.size();
         let max_height = max_frame_height(width);
-        if height <= max_height || layout.height_without_bands() > MAX_FRAME_HEIGHT {
+        if height <= max_height || layout.height_without_bands() > max_height {
             return Ok(());
         }
         let highest = self
