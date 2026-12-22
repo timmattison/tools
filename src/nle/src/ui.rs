@@ -8,8 +8,10 @@
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
 //! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. The open document lives in the state of `App`: the `Editor` of its
-//! project, and the metadata of the recording file that it came from.
+//! panel. The speed panel takes its region from the selection of the timeline,
+//! through the `region_fields` module. The open document lives in the state of
+//! `App`: the `Editor` of its project, and the metadata of the recording file
+//! that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -90,6 +92,10 @@ const SPEED_HEADING: &str = "Speed";
 /// list of the project (`new_filter_index`), and the pipeline runs the list in
 /// order, so this rule holds for both panels.
 const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
+/// The hint of the speed panel, whose region comes from the selection of the
+/// timeline (`RegionFields`).
+const SELECTION_HINT: &str =
+    "A region that you select on the timeline fills the start and the end.";
 /// The hint of a panel whose region can be the whole timeline: the color
 /// scheme panel and the keystroke HUD panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
@@ -774,6 +780,7 @@ fn SpeedPanel(
     rsx! {
         div { class: "edit-panel",
             h3 { {SPEED_HEADING} }
+            p { class: "edit-hint", {SELECTION_HINT} }
             p { class: "edit-hint", {EDIT_TIMES_HINT} }
             label { class: "edit-field",
                 {START_LABEL}

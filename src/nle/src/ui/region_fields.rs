@@ -103,3 +103,6 @@ fn rendered_texts(region: Selection, rendered: &RenderedState) -> Option<[String
         whole_millisecond(after).to_string()
     }))
 }
+
+#[cfg(test)]
+mod tests;

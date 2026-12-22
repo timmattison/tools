@@ -5,8 +5,8 @@
 //! The keys `i` and `o` set the start and the end at the playhead
 //! (`Selection::with_start` and `Selection::with_end`). A drag selects the
 //! region between the time of the press and the time of the pointer
-//! (`RegionDrag`). A later issue reads the region as a start and an end in
-//! seconds.
+//! (`RegionDrag`). The speed panel takes its start and its end from the region,
+//! through the time map of the render.
 
 use super::{Frame, DRAG_THRESHOLD};
 use crate::types::Seconds;
