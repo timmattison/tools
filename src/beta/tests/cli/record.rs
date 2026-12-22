@@ -357,6 +357,12 @@ fn a_shell_with_a_command_that_reads_ends_when_the_ignored_terminal_closes() {
     run.assert_no_program_stays();
 }
 
+/// The command of a `bash` with no startup file.
+const BASH: &str = "bash --norc --noprofile -i";
+
+/// The command of a `zsh` with no startup file.
+const ZSH: &str = "zsh -f -i";
+
 /// The command of a `bash` in vi mode, with no startup file.
 const BASH_VI: &str = "bash --norc --noprofile -o vi -i";
 
@@ -477,7 +483,8 @@ fn an_ignored_hangup_does_not_interrupt_the_command_of_a_script() {
     assert_the_script_continues("stty -icanon\necho READY", |run| run.wait_for(READY));
 }
 
-/// The program read the line that the user submitted, so it holds no key.
+/// The program read the line that the user submitted, so it holds no key. A
+/// person types the keys one by one, so the Enter comes alone.
 #[test]
 fn a_submitted_answer_does_not_make_an_ignored_hangup_interrupt_a_script() {
     assert_the_script_continues(
@@ -488,23 +495,23 @@ stty -icanon
 echo SINGLE-KEYS"#,
         |run| {
             run.wait_for(READY);
-            run.press(b"yes\n");
-            run.wait_for("SINGLE-KEYS");
+            run.press_and_wait(b"yes", "yes");
+            run.press_and_wait(b"\n", "SINGLE-KEYS");
         },
     );
 }
 
 /// The bytes after an Enter are a new line that the user did not submit, also
-/// when one read holds both.
+/// when one read holds both. No key comes at the prompt of the shell, so only
+/// these bytes tell that the shell holds a line.
 #[test]
 fn a_half_typed_line_behind_a_submitted_answer_does_not_run() {
-    let program = SHELL_AT_A_PROMPT.replace("sh -i", BASH_VI);
+    let program = SHELL_AT_A_PROMPT
+        .replace("unset ENV", "unset ENV\necho QUESTION\nread -r answer")
+        .replace("sh -i", BASH_VI);
     let mut run = Run::start(&program, Parent::IgnoresHangup);
-    run.wait_for(READY);
-    // The echo of the command does not contain `GO-2`.
-    run.press_and_wait(b"echo GO-$((1+1)); read -r answer\n", "GO-2");
-    run.press(format!("yes\n{HALF_LINE}").as_bytes());
-    run.wait_for("6*7))");
+    run.wait_for("QUESTION");
+    run.press_and_wait(format!("yes\n{HALF_LINE}").as_bytes(), READY);
     assert_the_line_does_not_run(run);
 }
 
@@ -512,7 +519,7 @@ fn a_half_typed_line_behind_a_submitted_answer_does_not_run() {
 /// not complete. One Ctrl-D runs such a here-document.
 #[test]
 fn a_shell_with_an_unfinished_here_document_does_not_run_it() {
-    let program = SHELL_AT_A_PROMPT.replace("sh -i", "bash --norc --noprofile -i");
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", BASH);
     let mut run = Run::start(&program, Parent::IgnoresHangup);
     run.wait_for(READY);
     run.press_and_wait(b"cat <<X\n", "> ");
@@ -520,31 +527,48 @@ fn a_shell_with_an_unfinished_here_document_does_not_run_it() {
     assert_the_line_does_not_run(run);
 }
 
-/// Types an unfinished here-document while a command of `shell` runs, and
-/// asserts that the shell does not run it.
+/// A command that a shell starts in a process group of its own. It shows
+/// `GO-2`, but the echo of its keys does not contain that text.
+const COMMAND_IN_ITS_GROUP: &str = "sh -c 'echo GO-$((1+1)); sleep 2'";
+
+/// A command that a shell runs in its own process group, so the shell itself
+/// stays in the foreground. It shows `GO-2` as [`COMMAND_IN_ITS_GROUP`] does.
+const COMMAND_OF_THE_SHELL_GROUP: &str = "echo GO-$((1+1)); x=$(sleep 2)";
+
+/// Types an unfinished here-document while `shell` runs `command`, and asserts
+/// that the shell does not run it.
 ///
 /// The terminal collects these lines, but the command does not read them. The
 /// shell reads them after its command, and then it holds them.
-fn assert_a_here_document_typed_ahead_does_not_run(shell: &str) {
+fn assert_a_here_document_typed_ahead_does_not_run(shell: &str, command: &str) {
     let program = SHELL_AT_A_PROMPT.replace("sh -i", shell);
     let mut run = Run::start(&program, Parent::IgnoresHangup);
     run.wait_for(READY);
-    // The command shows its output, so it is in the foreground. The echo of the
-    // keys does not contain `GO-2`.
-    run.press_and_wait(b"sh -c 'echo GO-$((1+1)); sleep 2'\n", "GO-2");
+    // The command shows its output, so it runs.
+    run.press_and_wait(format!("{command}\n").as_bytes(), "GO-2");
     run.press_and_wait(b"cat <<X\nHALF-$((6*7))\n", "6*7))");
     assert_the_line_does_not_run(run);
 }
 
 #[test]
 fn a_bash_with_a_here_document_typed_ahead_does_not_run_it() {
-    assert_a_here_document_typed_ahead_does_not_run("bash --norc --noprofile -i");
+    assert_a_here_document_typed_ahead_does_not_run(BASH, COMMAND_IN_ITS_GROUP);
+}
+
+#[test]
+fn a_bash_with_a_here_document_typed_ahead_of_a_substitution_does_not_run_it() {
+    assert_a_here_document_typed_ahead_does_not_run(BASH, COMMAND_OF_THE_SHELL_GROUP);
 }
 
 /// `zsh` does not end at a Ctrl-D when it holds an unfinished command.
 #[test]
 fn a_zsh_with_a_here_document_typed_ahead_ends_and_does_not_run_it() {
-    assert_a_here_document_typed_ahead_does_not_run("zsh -f -i");
+    assert_a_here_document_typed_ahead_does_not_run(ZSH, COMMAND_IN_ITS_GROUP);
+}
+
+#[test]
+fn a_zsh_with_a_here_document_typed_ahead_of_a_substitution_ends_and_does_not_run_it() {
+    assert_a_here_document_typed_ahead_does_not_run(ZSH, COMMAND_OF_THE_SHELL_GROUP);
 }
 
 /// Ctrl-A moves the cursor in the emacs mode of a line editor.
@@ -558,7 +582,7 @@ fn a_bash_in_the_emacs_mode_with_the_cursor_in_the_line_does_not_run_it() {
 /// A shell refuses the first end of its input when it has a suspended job.
 #[test]
 fn a_shell_with_a_suspended_job_ends_when_the_ignored_terminal_closes() {
-    let program = SHELL_AT_A_PROMPT.replace("sh -i", "bash --norc --noprofile -i");
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", BASH);
     let mut run = Run::start(&program, Parent::IgnoresHangup);
     run.wait_for(READY);
     // The echo of the command does not contain `JOB-2`.
