@@ -245,7 +245,7 @@ fn the_memory_limit_is_over_all_memories() {
 fn the_memory_limit_is_over_the_tables() {
     let fixture = filter(&filter_module(
         "(table $table 0 funcref)",
-        "(drop (table.grow $table (ref.null func) (i32.const 1000000))) i32.const 0",
+        "(drop (table.grow $table (ref.null func) (i32.const 200000))) i32.const 0",
     ));
     let failure = call_failure(&fixture, LIMITS);
     assert!(

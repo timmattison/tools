@@ -120,9 +120,50 @@ impl Host {
         ) {
             return Err(LoadProblem::Type(plugin_type));
         }
-        Err(LoadProblem::Import(
-            "the host loads no component yet".to_owned(),
-        ))
+        let path = folder.component();
+        let bytes = std::fs::read(path).map_err(|source| LoadProblem::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let component =
+            Component::new(&self.engine, bytes).map_err(|error| LoadProblem::Component {
+                path: path.to_path_buf(),
+                reason: format!("{error:#}"),
+            })?;
+        self.check_api_version(&component, plugin_type)?;
+        let instance = self
+            .linker
+            .instantiate_pre(&component)
+            .map_err(|error| LoadProblem::Import(error.to_string()))?;
+        let loaded = Loaded::new(manifest, Sandbox::new(&self.engine, limits));
+        Ok(match plugin_type {
+            PluginType::InPlaceFilter => {
+                use abi::in_place_filter::{
+                    InPlaceFilterPlugin as Bindings, InPlaceFilterPluginPre,
+                };
+                check_instance(&loaded, &instance, |store, instance| {
+                    Bindings::new(store, instance).map(drop)
+                })?;
+                let pre = InPlaceFilterPluginPre::new(instance).map_err(interface)?;
+                Plugin::InPlaceFilter(InPlaceFilterPlugin::new(loaded, pre))
+            }
+            PluginType::SpanFilter => {
+                use abi::span_filter::{SpanFilterPlugin as Bindings, SpanFilterPluginPre};
+                check_instance(&loaded, &instance, |store, instance| {
+                    Bindings::new(store, instance).map(drop)
+                })?;
+                let pre = SpanFilterPluginPre::new(instance).map_err(interface)?;
+                Plugin::SpanFilter(SpanFilterPlugin::new(loaded, pre))
+            }
+            _ => {
+                use abi::filter::{FilterPlugin as Bindings, FilterPluginPre};
+                check_instance(&loaded, &instance, |store, instance| {
+                    Bindings::new(store, instance).map(drop)
+                })?;
+                let pre = FilterPluginPre::new(instance).map_err(interface)?;
+                Plugin::Filter(FilterPlugin::new(loaded, pre))
+            }
+        })
     }
 
     /// Makes sure that `component` exports the interface of `plugin_type`, in a
