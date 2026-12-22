@@ -43,6 +43,9 @@ const GLANCE: Duration = Duration::from_millis(20);
 /// 4096 bytes, so the terminal takes about 100 KB each second.
 const SLOW_READ_PAUSE: Duration = Duration::from_millis(40);
 
+/// The time in which a program fills the terminal again after one read.
+const FILL_PAUSE: Duration = Duration::from_millis(200);
+
 /// The shell that starts `beta` when the test does not start it directly.
 const SHELL: &str = "/bin/sh";
 
@@ -250,6 +253,18 @@ impl Run {
     pub fn wait_for_file(&mut self, name: &str) {
         let path = self.dir.path().join(name);
         self.wait_until(&format!("the file {name:?}"), |_| {
+            path.exists().then_some(())
+        });
+    }
+
+    /// Waits as [`Run::wait_for_file`] does, and keeps the terminal full.
+    ///
+    /// The number of bytes that the terminals and `beta` hold differs from run to
+    /// run. Thus a program can need some reads of the terminal before it ends.
+    pub fn wait_for_file_with_a_full_terminal(&mut self, name: &str) {
+        let path = self.dir.path().join(name);
+        self.wait_until(&format!("the file {name:?}"), |_| {
+            thread::sleep(FILL_PAUSE);
             path.exists().then_some(())
         });
     }

@@ -94,11 +94,20 @@ fn a_slow_terminal_shows_all_output() {
     );
 }
 
-/// The terminal holds less than this output, so the write of the output blocks.
-/// The output that `beta` did not show yet must still be in the recording.
+/// The terminal is full when the program ends, so the write of the output
+/// blocks. The output that `beta` did not show yet must still be in the
+/// recording.
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "macOS holds the program at its exit until beta reads all of its output"
+)]
 fn a_program_that_ends_records_all_output_when_the_terminal_takes_none() {
-    let mut run = Run::start("#!/bin/sh\nseq 1 6000\necho LAST-LINE\n", Parent::Plain);
+    let mut run = Run::start(
+        "#!/bin/sh\nseq 1 6000\necho LAST-LINE\necho DONE > \"$0.done\"\n",
+        Parent::Plain,
+    );
+    run.wait_for_file_with_a_full_terminal("program.done");
     run.wait_for_save_and_exit_without_a_read();
     run.assert_exit_code(0);
     let output = run.recorded_output();
