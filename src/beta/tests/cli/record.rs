@@ -74,6 +74,26 @@ fn the_last_output_of_a_program_is_in_the_recording() {
     );
 }
 
+/// A connection that is slower than the program must lose no output on the
+/// screen. The message about the recording comes after the output.
+#[test]
+fn a_slow_terminal_shows_all_output() {
+    let mut run = Run::start("#!/bin/sh\nseq 1 60000\necho LAST-LINE\n", Parent::Plain);
+    run.read_slowly_until_exit();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.ends_with("60000\r\nLAST-LINE\r\n"));
+    let shown = run.shown();
+    assert!(
+        shown
+            .split_once("Recording saved to")
+            .is_some_and(|(before, _)| before.contains(&output)),
+        "the terminal showed {} bytes for {} recorded bytes",
+        shown.len(),
+        output.len()
+    );
+}
+
 /// The terminal holds less than this output, so the write of the output blocks.
 /// The output that `beta` did not show yet must still be in the recording.
 #[test]

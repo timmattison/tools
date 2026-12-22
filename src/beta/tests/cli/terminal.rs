@@ -39,6 +39,10 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The pause between two looks at a state.
 const GLANCE: Duration = Duration::from_millis(20);
 
+/// The pause between two reads of a slow terminal. One read takes at most
+/// 4096 bytes, so the terminal takes about 100 KB each second.
+const SLOW_READ_PAUSE: Duration = Duration::from_millis(40);
+
 /// The shell that starts `beta` when the test does not start it directly.
 const SHELL: &str = "/bin/sh";
 
@@ -296,6 +300,16 @@ impl Run {
         self.reaped = true;
         while self.read_terminal() {}
         status
+    }
+
+    /// Reads the terminal slowly until `beta` ends.
+    pub fn read_slowly_until_exit(&mut self) {
+        self.wait_until("the end of beta", |run| {
+            thread::sleep(SLOW_READ_PAUSE);
+            let status = run.beta.try_wait().expect("read the state of beta");
+            run.reaped = status.is_some();
+            status
+        });
     }
 
     /// Waits until `beta` ends, and asserts that its exit code is `code`.
