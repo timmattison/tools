@@ -1,0 +1,13 @@
+# One pull request each week holds all of the crate updates.
+#
+# `cargo audit` reports only a crate with a known vulnerability. These updates
+# show each crate that has a newer version.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
