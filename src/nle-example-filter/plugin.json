@@ -1,0 +1,10 @@
+{
+  "name": "pause-after-enter",
+  "version": "0.1.0",
+  "type": "filter",
+  "description": "Adds a pause after each Enter key, so a viewer can read the command",
+  "entry": "./plugin.wasm",
+  "options": {
+    "seconds": { "type": "number", "default": 1.0, "min": 0.0, "label": "Pause (seconds)" }
+  }
+}

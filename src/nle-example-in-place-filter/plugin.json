@@ -1,0 +1,7 @@
+{
+  "name": "reset-colors",
+  "version": "0.1.0",
+  "type": "in-place-filter",
+  "description": "Resets the colors of the terminal at the end of a range",
+  "entry": "./plugin.wasm"
+}

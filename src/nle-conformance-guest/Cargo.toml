@@ -1,0 +1,19 @@
+[package]
+name = "nle-conformance-guest"
+version = "0.1.0"
+edition.workspace = true
+description = "A plugin that tries to leave the sandbox of the NLE editor, for the tests of the host"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+nle-plugin-guest.workspace = true
+# The functions of WASI that the standard library does not give directly.
+wasip2.workspace = true
+
+[lints]
+workspace = true

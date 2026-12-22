@@ -8,6 +8,7 @@ pub mod filters;
 mod format;
 mod json_file;
 pub mod pipeline;
+pub mod plugins;
 pub mod preview;
 mod project;
 mod repaint;
