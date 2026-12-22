@@ -12,6 +12,9 @@
 //! when the terminal is gone and does not use a core for the rest of a run that
 //! ignores the hangup. A terminal that closes between that ask and the read
 //! still holds the thread, and it holds nothing but the thread.
+//!
+//! The thread also ends after the key that stops the run. What the user types
+//! after that key stays in the terminal, for the program that follows `krt`.
 
 use crate::live::{classify, Command, Keys};
 use crossterm::event::{self, Event};
@@ -46,7 +49,8 @@ impl Keyboard {
     /// Starts the thread that reads the keys.
     ///
     /// The caller holds the terminal in raw mode first. The thread stands until
-    /// the terminal is gone or the process ends, so a run starts one of them.
+    /// it reads the key that stops the run, the terminal is gone, or the process
+    /// ends. A run starts one of them.
     ///
     /// # Errors
     ///
@@ -66,8 +70,8 @@ impl Keys for Keyboard {
     }
 }
 
-/// Reads the keys of the terminal until the terminal is gone, or until the run
-/// takes no more of them.
+/// Reads the keys of the terminal until a key stops the run, until the terminal
+/// is gone, or until the run takes no more of them.
 fn read_keys(sender: &Sender<Command>) {
     let Ok(terminal) = Terminal::open() else {
         return;
@@ -86,7 +90,8 @@ fn read_keys(sender: &Sender<Command>) {
 }
 
 /// Reads each event that stands ready, and passes on the command of each key.
-/// Answers whether the run still takes them.
+/// Answers whether the thread reads the terminal again. It does not after the
+/// command [`Command::Quit`], or when the run takes no more commands.
 fn pass_on(sender: &Sender<Command>) -> bool {
     loop {
         let Ok(arrived) = event::read() else {
@@ -97,7 +102,7 @@ fn pass_on(sender: &Sender<Command>) -> bool {
         // and neither of them is a key.
         if let Event::Key(key) = arrived {
             if let Some(command) = classify(key) {
-                if sender.send(command).is_err() {
+                if sender.send(command).is_err() || command == Command::Quit {
                     return false;
                 }
             }
