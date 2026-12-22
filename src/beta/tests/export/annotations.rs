@@ -597,6 +597,12 @@ fn a_long_text_in_a_band_wraps_at_the_width_of_the_terminal() {
 }
 
 #[test]
+fn a_long_word_wraps_after_a_hyphen() {
+    // A line holds 17 columns: "a-very-long-" and "hyphenated-name".
+    assert_text_size(box_of("a-very-long-hyphenated-name", &below()), 15, 2);
+}
+
+#[test]
 fn a_text_of_wide_characters_wraps_between_its_characters() {
     // Each character has 2 columns, thus a line holds 8 of the 24 characters.
     assert_text_size(box_of(&"日本語テスト".repeat(4), &above()), 16, 3);
