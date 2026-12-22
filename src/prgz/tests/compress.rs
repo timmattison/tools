@@ -649,6 +649,42 @@ fn a_link_whose_target_went_away_during_the_question_is_refused() {
     );
 }
 
+/// The stop signal arrives while the question waits, and the answer is then yes.
+/// The run must stop before it truncates the file of the user.
+#[test]
+fn a_stop_during_the_question_leaves_the_old_output_whole() {
+    let dir = temp_dir();
+    let input = dir.path().join("data.txt");
+    fs::write(&input, b"some bytes").unwrap();
+    let output = default_output_path(&input);
+    let old_bytes = b"the old output file of the user";
+    fs::write(&output, old_bytes).unwrap();
+    let stopped = Cell::new(false);
+    let stop_then_yes = |_: &Path| {
+        stopped.set(true);
+        true
+    };
+
+    let error = compress_file(
+        &input,
+        &output,
+        &stop_then_yes,
+        &|| stopped.get(),
+        &mut |_| {},
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, CompressError::Cancelled),
+        "the error is {error}"
+    );
+    assert_eq!(
+        fs::read(&output).unwrap(),
+        old_bytes,
+        "the stopped run changed the bytes of the old output file"
+    );
+}
+
 /// A signal handler that ends the process calls `PartialFile::remove`. Each test
 /// from here makes that call at one moment of a run.
 #[test]
