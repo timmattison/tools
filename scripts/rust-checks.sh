@@ -96,6 +96,9 @@ if ! command -v cargo-machete >/dev/null 2>&1; then
 fi
 without_git_environment cargo machete
 
+echo "$LOG_PREFIX running cargo audit (known vulnerabilities)"
+without_git_environment cargo audit
+
 echo "$LOG_PREFIX running cargo clippy --locked --all-targets --workspace -- -D warnings"
 without_git_environment cargo clippy --locked --all-targets --workspace -- -D warnings
 
