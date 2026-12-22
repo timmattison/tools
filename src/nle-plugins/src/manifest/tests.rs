@@ -130,7 +130,7 @@ fn a_type_that_is_not_known_is_refused_with_the_list_of_types() {
 
 #[test]
 fn a_description_of_one_line_comes_back_unchanged() {
-    for description in ["x", "  padded  ", "日本語 🎉 café", "a\ttab"] {
+    for description in ["x", "  padded  ", "日本語 🎉 café"] {
         let manifest = Manifest::parse(&with("description", description)).expect(description);
         assert_eq!(manifest.description(), description);
     }
@@ -138,7 +138,7 @@ fn a_description_of_one_line_comes_back_unchanged() {
 
 #[test]
 fn a_description_with_no_visible_character_is_refused() {
-    for description in ["", " ", "\t \u{3000}"] {
+    for description in ["", " ", "\t \u{3000}", "\u{200b}", "\u{feff}", "\0"] {
         assert_refused(
             &with("description", description),
             "description",
@@ -163,6 +163,17 @@ fn a_description_with_a_line_break_is_refused() {
                 "Write the description on one line.",
             );
         }
+    }
+}
+
+#[test]
+fn a_description_with_a_control_character_is_refused() {
+    for description in ["ok\u{1b}[2J", "a\0b", "a\ttab", "a\u{7f}", "\u{9b}2J"] {
+        assert_refused(
+            &with("description", description),
+            "description",
+            "Remove it.",
+        );
     }
 }
 
