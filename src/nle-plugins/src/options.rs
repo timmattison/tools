@@ -1,5 +1,6 @@
 //! The options of a plugin: the declarations of the manifest.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde_json::Value;
@@ -52,11 +53,19 @@ enum TypeName {
     Number,
     Integer,
     Boolean,
+    String,
+    Enum,
 }
 
 impl TypeName {
     /// Each type, in the order of the design.
-    const ALL: [Self; 3] = [Self::Number, Self::Integer, Self::Boolean];
+    const ALL: [Self; 5] = [
+        Self::Number,
+        Self::Integer,
+        Self::Boolean,
+        Self::String,
+        Self::Enum,
+    ];
 
     /// Reads the field `type` of an option.
     fn parse(fields: &Fields<'_>) -> Result<Self, ManifestError> {
@@ -79,6 +88,8 @@ impl TypeName {
             Self::Number => "number",
             Self::Integer => "integer",
             Self::Boolean => "boolean",
+            Self::String => "string",
+            Self::Enum => "enum",
         }
     }
 
@@ -88,6 +99,8 @@ impl TypeName {
             Self::Number => &["min", "max", "step"],
             Self::Integer => &["min", "max"],
             Self::Boolean => &[],
+            Self::String => &["max_length"],
+            Self::Enum => &["values"],
         }
     }
 
@@ -107,6 +120,12 @@ impl TypeName {
                 Ok(OptionType::Integer { min, max })
             }
             Self::Boolean => Ok(OptionType::Boolean),
+            Self::String => Ok(OptionType::String {
+                max_length: read_limit(fields, "max_length", to_length)?,
+            }),
+            Self::Enum => Ok(OptionType::Enum {
+                values: read_values(fields)?,
+            }),
         }
     }
 }
@@ -130,6 +149,84 @@ fn to_integer(value: &Value) -> Result<i64, String> {
             i64::MAX
         )
     })
+}
+
+/// The largest number of characters in `value`.
+fn to_length(value: &Value) -> Result<u64, String> {
+    value.as_u64().ok_or_else(|| {
+        format!(
+            "is {}, but not a count. Write an integer of 0 or more.",
+            json_type(value)
+        )
+    })
+}
+
+/// The text in `value`.
+fn to_text(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .ok_or_else(|| format!("is {}. Write a string.", json_type(value)))
+}
+
+/// Reads the field `values` of an `enum` option.
+fn read_values(fields: &Fields<'_>) -> Result<Vec<String>, ManifestError> {
+    let refuse = |problem: String| fields.error("values", problem);
+    let items = match fields.required("values", "the permitted strings")? {
+        Value::Array(items) => items,
+        other => {
+            return Err(refuse(format!(
+                "is {}. Write an array of strings.",
+                json_type(&other)
+            )));
+        }
+    };
+    if items.is_empty() {
+        return Err(refuse("is empty. Write at least one string.".to_owned()));
+    }
+    let mut seen = HashSet::new();
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(text) = item else {
+            return Err(refuse(format!(
+                "holds {}. Write only strings.",
+                json_type(&item)
+            )));
+        };
+        if !seen.insert(text.clone()) {
+            return Err(refuse(format!(
+                "holds {text:?} two times. Remove one of them."
+            )));
+        }
+        values.push(text);
+    }
+    Ok(values)
+}
+
+/// Makes sure that `text` has at most `max_length` characters.
+fn short_enough(text: &str, max_length: Option<u64>) -> Result<OptionValue, String> {
+    let length = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    match max_length.filter(|&max| length > max) {
+        Some(max) => Err(format!(
+            "has a length of {length}. Write at most {max} characters."
+        )),
+        None => Ok(OptionValue::Text(text.to_owned())),
+    }
+}
+
+/// The value of an `enum` option that `value` names.
+fn one_of(value: &Value, values: &[String]) -> Result<OptionValue, String> {
+    match value.as_str() {
+        Some(text) if values.iter().any(|permitted| permitted == text) => {
+            Ok(OptionValue::Choice(text.to_owned()))
+        }
+        _ => {
+            let names: Vec<String> = values.iter().map(|name| format!("{name:?}")).collect();
+            Err(format!(
+                "is not a permitted value. Write one of {}.",
+                names.join(", ")
+            ))
+        }
+    }
 }
 
 /// Reads the limit `name` of an option with `convert`. An absent field is no
@@ -193,7 +290,10 @@ fn within<T: PartialOrd + fmt::Display + Copy>(
 /// field or of the option.
 fn check_value(option_type: &OptionType, value: &Value) -> Result<OptionValue, String> {
     match option_type {
-        OptionType::String { .. } | OptionType::Enum { .. } => Err(String::new()),
+        &OptionType::String { max_length } => {
+            to_text(value).and_then(|text| short_enough(text, max_length))
+        }
+        OptionType::Enum { values } => one_of(value, values),
         &OptionType::Number { min, max, .. } => to_number(value)
             .and_then(|number| within(number, min, max))
             .map(OptionValue::Number),
