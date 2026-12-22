@@ -4058,6 +4058,20 @@ async fn a_new_selection_fills_the_times_that_a_person_typed_over() {
 }
 
 #[tokio::test]
+async fn a_drag_over_the_same_region_fills_the_times_that_a_person_typed_over() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+
+    // The one move of this drag gives the region that is selected already. It
+    // is a new selection, as after a drag with more moves.
+    window.select_region(10.0, 20.0).await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+}
+
+#[tokio::test]
 async fn escape_during_a_click_on_a_track_keeps_the_typed_times() {
     let mut window = open_recording().await;
     window.select_region(10.0, 20.0).await;
