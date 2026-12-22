@@ -29,6 +29,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use stopsignals::testing::start_with_dispositions;
+
 /// The path of the `wb` binary that cargo built for these tests.
 pub const BIN: &str = env!("CARGO_BIN_EXE_wb");
 
@@ -320,8 +322,20 @@ pub struct Watched {
 }
 
 impl Watched {
-    /// Starts `command` with a pipe to its standard input.
-    pub fn start(mut command: Command) -> Self {
+    /// Starts `command` with a pipe to its standard input, and with each stop
+    /// signal at its default action.
+    pub fn start(command: Command) -> Self {
+        Self::start_ignoring(command, &[])
+    }
+
+    /// Starts `command` as [`Watched::start`] does, but with each signal of
+    /// `ignored` set to ignore. An `ignored` of `SIGHUP` models `nohup`.
+    ///
+    /// An ignored signal stays ignored after `exec`, and `wb` does not register
+    /// it. Thus each start states the dispositions, and a test run under
+    /// `nohup` or in the background of a shell gives the same result.
+    pub fn start_ignoring(mut command: Command, ignored: &[c_int]) -> Self {
+        start_with_dispositions(&mut command, ignored);
         let mut child = command
             .stdin(Stdio::piped())
             .spawn()

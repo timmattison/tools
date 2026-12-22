@@ -146,6 +146,17 @@ fn system_state_dir_of(state_dir: &Path) -> PathBuf {
 /// Starts `wb` with a limit of the processes of `name`, bound by
 /// [`EXIT_AFTER`]. The run file goes into `state_dir`.
 fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
+    start_limit_ignoring(state_dir, name, limit, &[])
+}
+
+/// Starts `wb` as [`start_limit`] does, with each signal of `ignored` set to
+/// ignore.
+fn start_limit_ignoring(
+    state_dir: &Path,
+    name: &str,
+    limit: &[&str],
+    ignored: &[c_int],
+) -> Watched {
     let mut command = childenv::fixture_command(BIN);
     command
         .arg(name)
@@ -157,7 +168,7 @@ fn start_limit(state_dir: &Path, name: &str, limit: &[&str]) -> Watched {
         .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    Watched::start(command)
+    Watched::start_ignoring(command, ignored)
 }
 
 /// The time that a test waits for a file to appear.
@@ -364,6 +375,34 @@ fn sighup_resumes_each_process_that_wb_stopped() {
 #[test]
 fn sigquit_resumes_each_process_that_wb_stopped() {
     assert_signal_resumes(libc::SIGQUIT);
+}
+
+/// `nohup` starts `wb` with `SIGHUP` set to ignore, so the hangup of a closed
+/// terminal has no effect. A `wb` that ends limits nothing, thus the stop of a
+/// member that starts after the hangup shows that `wb` still runs.
+#[test]
+fn a_hangup_that_the_parent_ignores_does_not_stop_wb() {
+    let directory = test_directory();
+    let name = unique_name(false);
+    let program = link_this_binary(directory.path(), &name);
+    let wb = start_limit_ignoring(
+        &directory.path().join("state"),
+        &name,
+        &TINY_LIMIT,
+        &[libc::SIGHUP],
+    );
+    let first = start_helper(&program, BUSY_HELPER);
+    first.wait_for(Event::Stopped);
+
+    wb.signal(libc::SIGHUP);
+    let second = start_helper(&program, IDLE_HELPER);
+    second.wait_for(Event::Stopped);
+    assert!(first.is_stopped(), "the hangup did not resume the group");
+
+    wb.signal(libc::SIGTERM);
+    assert_eq!(wb.wait_for_end(), Some(0), "wb exits 0 after SIGTERM");
+    assert!(!first.is_stopped(), "wb resumed the first member");
+    assert!(!second.is_stopped(), "wb resumed the second member");
 }
 
 /// Ctrl-Z resumes the group, then stops `wb`. When `wb` continues, the limit
