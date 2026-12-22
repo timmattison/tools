@@ -868,7 +868,8 @@ impl StalledRun {
             .arg("--input")
             .arg(&input)
             .arg("--output")
-            .arg(&output);
+            .arg(&output)
+            .stdout(Stdio::null());
         stopsignals::testing::start_with_dispositions(&mut command, ignored);
         let process = KillOnDrop(command.spawn().expect("the run did not start"));
         // The command can hold a copy of the terminal of the test. A closed

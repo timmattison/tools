@@ -18,6 +18,7 @@ use colored::Colorize;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use num_format::ToFormattedString;
+use stopsignals::PartialFile;
 use thiserror::Error;
 
 pub use num_format::Locale;
@@ -334,7 +335,7 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
     input_path == output_path
 }
 
-/// Compress the file at `input` into a gzip file at `output`.
+/// Compress the file at `input` into a gzip file at the path of `output`.
 ///
 /// The function makes the output file and writes the gzip stream into it. It
 /// then answers the sizes of the two files and the time that the run took. The
@@ -368,6 +369,11 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// returns before the function makes any output file, thus no removal
 /// follows it and the input file stays whole.
 ///
+/// `output` carries the rule of that removal to a signal handler as well. The
+/// function tells it when the part file starts and when the file is whole, thus
+/// a signal that ends the process inside this function can remove the same
+/// file, and no other one.
+///
 /// # Errors
 ///
 /// Answers [`CompressError::OpenInput`] when the input file does not open.
@@ -379,7 +385,7 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// [`CompressError::Cancelled`] when the stream stops short.
 pub fn compress_file(
     input: &Path,
-    output: &Path,
+    output: &PartialFile,
     may_replace: &dyn Fn(&Path) -> bool,
     cancelled: &dyn Fn() -> bool,
     on_progress: &mut dyn FnMut(u64),
@@ -388,20 +394,25 @@ pub fn compress_file(
         path: input.to_path_buf(),
         source,
     })?;
-    if output_is_input(&source, input, output) {
+    let path = output.path();
+    if output_is_input(&source, input, path) {
         return Err(CompressError::SameFile {
-            path: output.to_path_buf(),
+            path: path.to_path_buf(),
         });
     }
-    let output_existed = output.exists();
-    if output_existed && !may_replace(output) {
+    if !path.exists() {
+        output.begin();
+    } else if !may_replace(path) {
         return Err(CompressError::OutputExists {
-            path: output.to_path_buf(),
+            path: path.to_path_buf(),
         });
     }
-    let target = File::create(output).map_err(|source| CompressError::CreateOutput {
-        path: output.to_path_buf(),
-        source,
+    let target = File::create(path).map_err(|source| {
+        output.keep();
+        CompressError::CreateOutput {
+            path: path.to_path_buf(),
+            source,
+        }
     })?;
     let start = Instant::now();
     let mut new_size = 0_u64;
@@ -412,20 +423,20 @@ pub fn compress_file(
     let result = compress_stream(source, counter, cancelled, on_progress);
     let duration = start.elapsed();
     match result {
-        Ok(original_size) => Ok(Stats {
-            original_size,
-            new_size,
-            duration,
-        }),
+        Ok(original_size) => {
+            output.keep();
+            Ok(Stats {
+                original_size,
+                new_size,
+                duration,
+            })
+        }
         Err(error) => {
             // A failure to remove the file does not change the error that the
-            // caller gets. The caller must know why the run stopped. The run
-            // removes the file only when it made the file itself; an output
+            // caller gets. The caller must know why the run stopped. An output
             // file that was already there, and that the run replaced, keeps
-            // its place on the disk.
-            if !output_existed {
-                let _ = fs::remove_file(output);
-            }
+            // its place on the disk, because no `begin` came before it.
+            output.remove();
             Err(error)
         }
     }

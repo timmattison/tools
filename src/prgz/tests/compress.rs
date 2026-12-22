@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
-use prgz::{compress_file, compress_stream, default_output_path, CompressError, Stats};
+use prgz::{compress_stream, default_output_path, CompressError, Stats};
+use stopsignals::PartialFile;
 use tempfile::TempDir;
 
 /// The largest difference that two fractions can have and still count as equal.
@@ -297,6 +298,29 @@ fn decompress(path: &Path) -> Vec<u8> {
     decoded
 }
 
+/// Name the output file at `path` for a run.
+fn output_at(path: &Path) -> PartialFile {
+    PartialFile::new(path).unwrap()
+}
+
+/// Compress the file at `input` into a gzip file at `output`, for a test that
+/// does not look at the state of the output file.
+fn compress_file(
+    input: &Path,
+    output: &Path,
+    may_replace: &dyn Fn(&Path) -> bool,
+    cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<Stats, CompressError> {
+    prgz::compress_file(
+        input,
+        &output_at(output),
+        may_replace,
+        cancelled,
+        on_progress,
+    )
+}
+
 #[test]
 fn a_compressed_file_gives_the_input_bytes_back() {
     let dir = temp_dir();
@@ -556,5 +580,85 @@ fn a_failed_run_leaves_an_output_file_that_was_already_there() {
     assert!(
         output.exists(),
         "the run removed an output file that it did not make"
+    );
+}
+
+/// A signal handler that ends the process calls `PartialFile::remove`. Each test
+/// from here makes that call at one moment of a run.
+#[test]
+fn a_removal_during_a_run_removes_the_output_file_that_the_run_made() {
+    let dir = temp_dir();
+    let input = dir.path().join("data.txt");
+    fs::write(&input, b"some bytes").unwrap();
+    let path = default_output_path(&input);
+    let output = output_at(&path);
+
+    let mut there_after = None;
+    prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {
+        output.remove();
+        there_after = Some(path.exists());
+    })
+    .unwrap();
+
+    assert_eq!(there_after, Some(false), "the part file stays on the disk");
+}
+
+#[test]
+fn a_removal_during_a_run_leaves_an_output_file_that_was_already_there() {
+    let dir = temp_dir();
+    let input = dir.path().join("data.txt");
+    fs::write(&input, b"some bytes").unwrap();
+    let path = default_output_path(&input);
+    fs::write(&path, b"the file of the user").unwrap();
+    let output = output_at(&path);
+
+    let mut there_after = None;
+    prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {
+        output.remove();
+        there_after = Some(path.exists());
+    })
+    .unwrap();
+
+    assert_eq!(there_after, Some(true), "the file of the user is gone");
+}
+
+#[test]
+fn a_removal_after_a_complete_run_leaves_the_output_file() {
+    let dir = temp_dir();
+    let input = dir.path().join("data.txt");
+    fs::write(&input, b"some bytes").unwrap();
+    let path = default_output_path(&input);
+    let output = output_at(&path);
+
+    prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {}).unwrap();
+    output.remove();
+
+    assert_eq!(decompress(&path), b"some bytes");
+}
+
+/// The link names a file that the run cannot make. The run made nothing, thus
+/// the link of the user stays.
+#[cfg(unix)]
+#[test]
+fn a_removal_after_a_run_that_made_no_file_leaves_a_link_at_the_output_path() {
+    let dir = temp_dir();
+    let input = dir.path().join("data.txt");
+    fs::write(&input, b"some bytes").unwrap();
+    let path = default_output_path(&input);
+    std::os::unix::fs::symlink(dir.path().join("no-such-directory").join("data.gz"), &path)
+        .unwrap();
+    let output = output_at(&path);
+
+    let error =
+        prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {}).unwrap_err();
+    output.remove();
+
+    assert!(
+        matches!(error, CompressError::CreateOutput { .. }),
+        "the error is {error}"
+    );
+    assert!(
+        fs::symlink_metadata(&path).is_ok(),
+        "the link of the user is gone"
     );
 }

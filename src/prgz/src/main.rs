@@ -4,8 +4,10 @@
 //! own: the command line, the progress bar, and the answer to a stop signal.
 //! The library beside it holds the compression and the closing report.
 //!
-//! A run that the user stops once leaves no output file behind, when the run
-//! made that file itself. The Go tool that this binary replaces sent Ctrl-C
+//! A run that one stop signal stops leaves no output file behind, when the run
+//! made that file itself. Ctrl-C, a polite kill, and a closed terminal each
+//! send such a signal. A signal that the parent set to ignore stays ignored,
+//! thus `nohup prgz` continues after its terminal closes. The Go tool that this binary replaces sent Ctrl-C
 //! to the quit path of its terminal library, thus it left a part of a gzip
 //! stream on the disk. A part of a gzip stream looks like a whole one, thus
 //! the user got a broken file. A run that replaced an output file that was
@@ -13,12 +15,14 @@
 //! file that it had written in place instead: that file was already the
 //! user's before the run began.
 //!
-//! A run that the user stops twice ends at once, on the second signal, and
-//! it leaves the part of the output file that it had written. The second
-//! signal exists for the run whose read never returns, thus the run never
-//! reads the stop flag a second time and the graceful stop above never
-//! happens. A user who meets that run gets the process back, at the cost of
-//! the part file that the graceful stop would have removed.
+//! A second signal ends the run at once. It exists for the run whose read
+//! never returns, thus the run never reads the stop flag a second time and the
+//! graceful stop above never happens. After a second Ctrl-C or a second polite
+//! kill, the part of the output file that the run had written stays on the
+//! disk. A user who meets that run gets the process back, at the cost of that
+//! part file. After a second hangup, the part file goes away first, when the
+//! run made that file itself: a closed terminal can send two hangups, and
+//! nobody is there to see the file that stays.
 //!
 //! A run whose output file is already there asks, on standard error, whether
 //! it may replace that file, unless `--yes` already answered the question.
@@ -41,6 +45,7 @@ use indicatif::ProgressBar;
 use prgz::{
     compress_file, default_output_path, format_report, locale_from_lang, CompressError, Stats,
 };
+use stopsignals::PartialFile;
 use termbar::{ProgressStyleBuilder, TerminalWidth};
 use thiserror::Error;
 
@@ -125,7 +130,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{PROGRAM_NAME}{CAUSE_SEPARATOR}{}", chain(&error));
+            // After a hangup, a write to the terminal fails, and `eprintln!`
+            // panics on such a write. The status of the run must stay the same.
+            let _ = writeln!(
+                io::stderr(),
+                "{PROGRAM_NAME}{CAUSE_SEPARATOR}{}",
+                chain(&error)
+            );
             ExitCode::FAILURE
         }
     }
@@ -163,16 +174,24 @@ fn locale_value() -> String {
 /// question above or on an earlier check — never draws a bar for the prompt
 /// to interleave with.
 ///
+/// The compression reads the stop flag before each block of the input, thus
+/// the first stop signal ends the run between two blocks. A run that blocks
+/// inside the read of one block, such as a read from a stalled network mount,
+/// never reaches that check again. The second stop signal ends such a run.
+///
 /// # Errors
 ///
 /// Returns [`RunError::Signal`] when the system refuses the stop signals, and
 /// [`RunError::Compress`] when the compression stops short.
 fn compress_with_progress(input: &Path, output: &Path, yes: bool) -> Result<Stats, RunError> {
-    let stop = stop_flag().map_err(RunError::Signal)?;
+    let output = PartialFile::new(output).map_err(RunError::Signal)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    stopsignals::register_flag_then_exit_with_partial_file(&stop, &output)
+        .map_err(RunError::Signal)?;
     let mut bar: Option<ProgressBar> = None;
     let result = compress_file(
         input,
-        output,
+        &output,
         &|path| yes || ask_to_replace(path),
         &|| stop.load(Ordering::Relaxed),
         &mut |bytes| {
@@ -238,81 +257,4 @@ fn chain(error: &dyn std::error::Error) -> String {
         cause = next.source();
     }
     message
-}
-
-/// The signals that stop a run.
-///
-/// SIGINT is the Ctrl-C of the terminal, and SIGTERM is the polite kill.
-/// SIGKILL is the one signal that no program handles, and this tool does not
-/// pretend otherwise. A second signal off this list, of either kind, ends the
-/// run at once; see [`stop_flag`].
-#[cfg(unix)]
-const TERMINATION_SIGNALS: [std::os::raw::c_int; 2] =
-    [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
-
-/// The number that a shell adds to a signal number to report a process that
-/// the signal ended. A second stop signal ends this process with the status
-/// that the shell reports for the signal itself.
-#[cfg(unix)]
-const SIGNAL_EXIT_BASE: std::os::raw::c_int = 128;
-
-/// A flag that a termination signal sets.
-///
-/// The compression reads the flag before each block of the input, thus a run
-/// that the user stops once ends between two blocks and the library removes
-/// the part of the output file that the run wrote.
-///
-/// A run that blocks inside the read of one block, such as a read from a
-/// stalled network mount, never reaches that check again, thus the first
-/// stop signal goes unanswered for as long as the read blocks. A second stop
-/// signal, of either kind that [`TERMINATION_SIGNALS`] lists, then ends the
-/// process at once. No cleanup runs on that path, thus the part of the
-/// output file that the run had written stays on the disk. The order of
-/// registration makes this so: the function registers the immediate stop
-/// before the flag-setting one, for each signal, thus the first signal only
-/// sets the flag and the second one finds it already set.
-///
-/// # Errors
-///
-/// Returns the reason when the platform refuses the registration.
-#[cfg(unix)]
-fn stop_flag() -> io::Result<Arc<AtomicBool>> {
-    let flag = Arc::new(AtomicBool::new(false));
-    for signal in TERMINATION_SIGNALS {
-        // The immediate stop must register before the flag-setting one. On
-        // the first signal the flag still reads false, thus this action does
-        // nothing and the second action below sets the flag. On a second
-        // signal the flag already reads true, thus this action ends the
-        // process before the second action runs at all.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #661"
-        )]
-        signal_hook::flag::register_conditional_shutdown(
-            signal,
-            SIGNAL_EXIT_BASE + signal,
-            Arc::clone(&flag),
-        )?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #661"
-        )]
-        signal_hook::flag::register(signal, Arc::clone(&flag))?;
-    }
-    Ok(flag)
-}
-
-/// A flag that a termination signal sets.
-///
-/// This platform registers no handler, thus nothing sets the flag. A user of
-/// this platform who stops a run ends the process where it stands, and the
-/// part of the output file stays on the disk.
-///
-/// # Errors
-///
-/// Returns no reason. The result holds the shape of the unix build, thus one
-/// call site serves both platforms.
-#[cfg(not(unix))]
-fn stop_flag() -> io::Result<Arc<AtomicBool>> {
-    Ok(Arc::new(AtomicBool::new(false)))
 }
