@@ -104,7 +104,7 @@ fn a_press_seeks_its_anchor() {
 
 #[test]
 fn a_press_keeps_the_selection_before_it() {
-    let before = Selection::between(seconds(1.0), seconds(2.0));
+    let before = Selected::new(Selection::between(seconds(1.0), seconds(2.0)));
     let drag = RegionDrag::press(100.0, frame(), DURATION, Some(before));
     assert_eq!(drag.before(), Some(before));
     assert_eq!(press(100.0).before(), None);

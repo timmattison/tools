@@ -8,8 +8,10 @@
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
 //! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. The open document lives in the state of `App`: the `Editor` of its
-//! project, and the metadata of the recording file that it came from.
+//! panel. The speed panel takes its region from the selection of the timeline,
+//! through the `region_fields` module. The open document lives in the state of
+//! `App`: the `Editor` of its project, and the metadata of the recording file
+//! that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -32,7 +34,7 @@ use crate::filters::idle_compression::{self, IdleCompression};
 use crate::filters::redaction::{self, Find, Preset, Redaction, Replacement};
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{FilterRegistry, Mark};
-use crate::timeline::{Selection, View};
+use crate::timeline::{Selected, View};
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
 use annotations::AnnotationsPanel;
@@ -41,6 +43,7 @@ use chapters::ChaptersPanel;
 use crate::format::{file_name, format_duration, format_recorded};
 use crate::types::{LoadedRecording, RecordingMetadata};
 use export::SaveDialog;
+use region_fields::use_region_fields;
 
 mod color_scheme;
 mod history;
@@ -89,6 +92,10 @@ const SPEED_HEADING: &str = "Speed";
 /// list of the project (`new_filter_index`), and the pipeline runs the list in
 /// order, so this rule holds for both panels.
 const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
+/// The hint of the speed panel, whose region comes from the selection of the
+/// timeline (`RegionFields`).
+const SELECTION_HINT: &str =
+    "A region that you select on the timeline fills the start and the end.";
 /// The hint of a panel whose region can be the whole timeline: the color
 /// scheme panel and the keystroke HUD panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
@@ -442,7 +449,7 @@ pub(crate) fn App() -> Element {
     let transport = use_transport();
     let mut view = use_signal(View::default);
     // The region that a person selected on the timeline, or `None`.
-    let mut selection = use_signal(|| None::<Selection>);
+    let mut selection = use_signal(|| None::<Selected>);
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
     // A step that changed the project clears the banner, as an edit does.
@@ -505,6 +512,8 @@ pub(crate) fn App() -> Element {
             Timeline { loaded, rendered, transport, view, selection, banner: error }
             PropertiesPanel {
                 loaded,
+                selection,
+                rendered,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -614,7 +623,7 @@ fn Timeline(
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     view: Signal<View>,
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
@@ -707,11 +716,15 @@ fn mark_text(mark: &Mark) -> String {
 /// The metadata of the open recording, the clip list, the speed panel, the
 /// fast-forward panel, the idle panel, the duration after all edits, the
 /// redaction panel, the color scheme panel, the keystroke HUD panel, the
-/// chapter panel, and the annotation panel. `on_result` gets the outcome of
-/// each edit: `Ok`, or the message of the banner.
+/// chapter panel, and the annotation panel. `selection` holds the region that
+/// a person selected on the timeline, and the speed panel takes its region from
+/// it, through the time map of `rendered`. `on_result` gets the outcome of each
+/// edit: `Ok`, or the message of the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
+    selection: Signal<Option<Selected>>,
+    rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -726,7 +739,7 @@ fn PropertiesPanel(
             if let Some((metadata, serial)) = open {
                 {metadata_rows(&metadata)}
                 ClipsPanel { loaded, on_result }
-                SpeedPanel { loaded, on_result }
+                SpeedPanel { loaded, selection, rendered, on_result }
                 FastForwardPanel { loaded, on_result }
                 IdlePanel { loaded, on_result }
                 div { class: "metadata-item",
@@ -749,20 +762,25 @@ fn PropertiesPanel(
 }
 
 /// The speed panel: three fields for a region and a speed, the button that
-/// applies them, and the time dilation filters of the project. `on_result`
-/// gets the outcome of each Apply Speed and each Remove.
+/// applies them, and the time dilation filters of the project. A region that a
+/// person selects on the timeline (`selection`) fills the Start and End fields
+/// with its times on `rendered` (see `RegionFields`). `on_result` gets the outcome of each Apply Speed and
+/// each Remove.
 #[component]
 fn SpeedPanel(
     loaded: Signal<Option<Document>>,
+    selection: Signal<Option<Selected>>,
+    rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let mut start = use_signal(String::new);
-    let mut end = use_signal(String::new);
+    let region = use_region_fields(selection, rendered);
+    let [start, end] = region.texts();
     let mut speed = use_signal(String::new);
     let rows = speed_rows(&loaded.read());
     rsx! {
         div { class: "edit-panel",
             h3 { {SPEED_HEADING} }
+            p { class: "edit-hint", {SELECTION_HINT} }
             p { class: "edit-hint", {EDIT_TIMES_HINT} }
             label { class: "edit-field",
                 {START_LABEL}
@@ -771,7 +789,7 @@ fn SpeedPanel(
                     step: "any",
                     min: "0",
                     value: "{start}",
-                    oninput: move |event| start.set(event.value()),
+                    oninput: move |event| region.type_start(event.value()),
                     onkeydown: keep_keys_in_field,
                 }
             }
@@ -782,7 +800,7 @@ fn SpeedPanel(
                     step: "any",
                     min: "0",
                     value: "{end}",
-                    oninput: move |event| end.set(event.value()),
+                    oninput: move |event| region.type_end(event.value()),
                     onkeydown: keep_keys_in_field,
                 }
             }
@@ -799,7 +817,7 @@ fn SpeedPanel(
             }
             button {
                 onclick: move |_| {
-                    let change = speed_change(&start.read(), &end.read(), &speed.read());
+                    let change = speed_change(&start, &end, &speed.read());
                     add_filter(loaded, on_result, SPEED_FAILED_PREFIX, change);
                 },
                 {APPLY_SPEED_LABEL}
@@ -1487,6 +1505,7 @@ fn metadata_rows(metadata: &RecordingMetadata) -> Element {
 mod annotations;
 mod chapters;
 mod export;
+mod region_fields;
 
 #[cfg(test)]
 mod tests;
