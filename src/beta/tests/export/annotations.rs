@@ -160,20 +160,25 @@ fn below() -> Value {
     json!({"kind": "below"})
 }
 
-/// The smallest box that holds each yellow pixel of `frame`, as
+/// The smallest box that holds each pixel of `frame` with `color`, as
 /// `(left, top, right, bottom)`. The right and the bottom are not in the box.
-fn yellow_box(frame: &RgbImage) -> Option<(u32, u32, u32, u32)> {
-    let yellow = || {
+fn color_box(frame: &RgbImage, color: Rgb<u8>) -> Option<(u32, u32, u32, u32)> {
+    let matches = || {
         frame
             .enumerate_pixels()
-            .filter(|(_, _, pixel)| **pixel == YELLOW)
+            .filter(|(_, _, pixel)| **pixel == color)
     };
     Some((
-        yellow().map(|(x, _, _)| x).min()?,
-        yellow().map(|(_, y, _)| y).min()?,
-        yellow().map(|(x, _, _)| x).max()? + 1,
-        yellow().map(|(_, y, _)| y).max()? + 1,
+        matches().map(|(x, _, _)| x).min()?,
+        matches().map(|(_, y, _)| y).min()?,
+        matches().map(|(x, _, _)| x).max()? + 1,
+        matches().map(|(_, y, _)| y).max()? + 1,
     ))
+}
+
+/// The smallest box that holds each yellow pixel of `frame`.
+fn yellow_box(frame: &RgbImage) -> Option<(u32, u32, u32, u32)> {
+    color_box(frame, YELLOW)
 }
 
 /// The part of `frame` that holds the terminal, when the terminal starts at
@@ -267,4 +272,110 @@ fn an_overlay_annotation_keeps_the_frame_size() {
     let plain = &frames_of(&recording(&[]))[0];
     let frames = frames_of(&recording(&[note(1.0, 2.0, "Hi", &overlay(2, 5))]));
     assert_eq!(frames[1].dimensions(), plain.dimensions());
+}
+
+/// The red of the last row of the terminal in the tests of `--resolution`.
+const RED: Rgb<u8> = Rgb([255, 0, 0]);
+
+/// A recording whose last terminal row is red.
+fn recording_with_a_red_last_row(annotations: &[Value]) -> Value {
+    let mut recording = recording(annotations);
+    let spaces = " ".repeat(COLUMNS as usize);
+    recording["events"][0]["data"] = json!(format!(
+        "\u{1b}[?25l\u{1b}[{ROWS};1H\u{1b}[48;2;255;0;0m{spaces}"
+    ));
+    recording
+}
+
+/// The frame at 1 s of `recording` with `--resolution resolution`.
+fn frame_at_resolution(recording: &Value, resolution: &str) -> RgbImage {
+    let args = ["--fps", "1", "--resolution", resolution];
+    export_frames(recording, "out.mp4", &args).remove(1)
+}
+
+/// Asserts that a half-size frame with a band below holds the whole terminal
+/// and the whole band, at half their natural size.
+fn assert_half_size(resolution: &str, dimensions: (u32, u32)) {
+    let recording = recording_with_a_red_last_row(&[note(1.0, 2.0, "Hello", &below())]);
+    let frame = frame_at_resolution(&recording, resolution);
+    assert_eq!(frame.dimensions(), dimensions);
+
+    let terminal_bottom = MARGIN + ROWS * CELL_HEIGHT;
+    let red_box = color_box(&frame, RED).expect("the last row shows");
+    let natural = (
+        MARGIN,
+        terminal_bottom - CELL_HEIGHT,
+        MARGIN + COLUMNS * CELL_WIDTH,
+        terminal_bottom,
+    );
+    assert_near_half(red_box, natural);
+
+    let (_, top, _, bottom) = yellow_box(&frame).expect("the annotation shows");
+    let natural_top = terminal_bottom + BAND_GAP;
+    assert!((2 * top).abs_diff(natural_top) <= 2, "the top is {top}");
+    assert!(
+        (2 * bottom).abs_diff(natural_top + box_height(1)) <= 2,
+        "the bottom is {bottom}"
+    );
+}
+
+/// Asserts that each edge of `half` is at half of the same edge of `natural`.
+fn assert_near_half(half: (u32, u32, u32, u32), natural: (u32, u32, u32, u32)) {
+    let pairs = [
+        (half.0, natural.0),
+        (half.1, natural.1),
+        (half.2, natural.2),
+        (half.3, natural.3),
+    ];
+    assert!(
+        pairs
+            .iter()
+            .all(|(half, full)| (2 * half).abs_diff(*full) <= 2),
+        "{half:?} is not at half of {natural:?}"
+    );
+}
+
+#[test]
+fn a_resolution_scales_a_recording_with_a_band_down_to_fit() {
+    // The natural size is 780x750. The width limits the first frame, and the
+    // height limits the second one.
+    assert_half_size("390x700", (390, 700));
+    assert_half_size("700x375", (700, 375));
+}
+
+#[test]
+fn a_large_resolution_does_not_scale_a_recording_with_a_band_up() {
+    let recording = recording_with_a_red_last_row(&[note(1.0, 2.0, "Hello", &below())]);
+    let natural = &frames_of(&recording)[1];
+    let large = frame_at_resolution(&recording, "1000x900");
+    assert_eq!(large.dimensions(), (1000, 900));
+    let part =
+        image::imageops::crop_imm(&large, 0, 0, natural.width(), natural.height()).to_image();
+    assert_eq!(&part, natural);
+}
+
+#[test]
+fn a_resolution_does_not_scale_a_recording_with_no_band() {
+    let annotated = [note(1.0, 2.0, "Hello", &overlay(1, 1))];
+    for annotations in [&[][..], &annotated[..]] {
+        let recording = recording_with_a_red_last_row(annotations);
+        let natural = &frames_of(&recording)[1];
+        let small = frame_at_resolution(&recording, "390x300");
+        let part = image::imageops::crop_imm(natural, 0, 0, 390, 300).to_image();
+        assert_eq!(small, part);
+    }
+}
+
+#[test]
+fn a_very_small_resolution_gives_a_frame() {
+    let recording = recording_with_a_red_last_row(&[
+        note(1.0, 2.0, "Hello", &below()),
+        note(1.0, 2.0, "Hello", &overlay(1, 1)),
+    ]);
+    for (resolution, dimensions) in [("1x1", (1, 1)), ("16x9", (16, 9))] {
+        assert_eq!(
+            frame_at_resolution(&recording, resolution).dimensions(),
+            dimensions
+        );
+    }
 }
