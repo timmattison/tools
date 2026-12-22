@@ -333,8 +333,14 @@ fn a_default_at_a_bound_is_valid_and_the_next_value_outside_is_refused() {
             parsed(&bounded(default));
         }
         for (default, next_step) in [
-            (-3, "is below the minimum -2. Write -2 or a larger number."),
-            (6, "is above the maximum 5. Write 5 or a smaller number."),
+            (
+                -3,
+                "which is below the minimum -2. Write -2 or a larger number.",
+            ),
+            (
+                6,
+                "which is above the maximum 5. Write 5 or a smaller number.",
+            ),
         ] {
             let case = format!("{type_name} {default}");
             let text = manifest(&one(&bounded(default)));

@@ -49,12 +49,14 @@ impl fmt::Display for OptionKey {
 /// The name of a type, before its limits are read.
 #[derive(Debug, Clone, Copy)]
 enum TypeName {
+    Number,
+    Integer,
     Boolean,
 }
 
 impl TypeName {
     /// Each type, in the order of the design.
-    const ALL: [Self; 1] = [Self::Boolean];
+    const ALL: [Self; 3] = [Self::Number, Self::Integer, Self::Boolean];
 
     /// Reads the field `type` of an option.
     fn parse(fields: &Fields<'_>) -> Result<Self, ManifestError> {
@@ -74,6 +76,8 @@ impl TypeName {
     /// The name, as the manifest writes it.
     fn as_str(self) -> &'static str {
         match self {
+            Self::Number => "number",
+            Self::Integer => "integer",
             Self::Boolean => "boolean",
         }
     }
@@ -81,16 +85,105 @@ impl TypeName {
     /// The fields that only an option of this type has.
     fn limit_fields(self) -> &'static [&'static str] {
         match self {
+            Self::Number => &["min", "max", "step"],
+            Self::Integer => &["min", "max"],
             Self::Boolean => &[],
         }
     }
 
     /// Reads the limits of an option of this type.
-    fn read_limits(self, _fields: &Fields<'_>) -> Result<OptionType, ManifestError> {
+    fn read_limits(self, fields: &Fields<'_>) -> Result<OptionType, ManifestError> {
         match self {
+            Self::Number => {
+                let (min, max) = read_bounds(fields, to_number)?;
+                let step = read_limit(fields, "step", to_number)?;
+                if let Some(step) = step.filter(|&step| step <= 0.0) {
+                    return Err(fields.error("step", format!("is {step}. Write a number above 0.")));
+                }
+                Ok(OptionType::Number { min, max, step })
+            }
+            Self::Integer => {
+                let (min, max) = read_bounds(fields, to_integer)?;
+                Ok(OptionType::Integer { min, max })
+            }
             Self::Boolean => Ok(OptionType::Boolean),
         }
     }
+}
+
+/// The finite number in `value`.
+fn to_number(value: &Value) -> Result<f64, String> {
+    value
+        .as_f64()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("is {}. Write a number.", json_type(value)))
+}
+
+/// The integer in `value`. A number with a decimal point is not an integer.
+fn to_integer(value: &Value) -> Result<i64, String> {
+    value.as_i64().ok_or_else(|| {
+        format!(
+            "is {}, but not an integer in the range. Write an integer from {} to {}, \
+             with no decimal point.",
+            json_type(value),
+            i64::MIN,
+            i64::MAX
+        )
+    })
+}
+
+/// Reads the limit `name` of an option with `convert`. An absent field is no
+/// limit.
+fn read_limit<T>(
+    fields: &Fields<'_>,
+    name: &str,
+    convert: fn(&Value) -> Result<T, String>,
+) -> Result<Option<T>, ManifestError> {
+    fields
+        .optional(name)?
+        .map(|value| convert(&value).map_err(|problem| fields.error(name, problem)))
+        .transpose()
+}
+
+/// The fields `min` and `max` of an option.
+type Bounds<T> = (Option<T>, Option<T>);
+
+/// Reads the fields `min` and `max`. Equal bounds are valid.
+fn read_bounds<T: PartialOrd + fmt::Display>(
+    fields: &Fields<'_>,
+    convert: fn(&Value) -> Result<T, String>,
+) -> Result<Bounds<T>, ManifestError> {
+    let min = read_limit(fields, "min", convert)?;
+    let max = read_limit(fields, "max", convert)?;
+    match (&min, &max) {
+        (Some(low), Some(high)) if high < low => Err(fields.error(
+            "max",
+            format!(
+                "is {high}, which is below the minimum {low}. \
+                 Write a maximum that is not below the minimum."
+            ),
+        )),
+        _ => Ok((min, max)),
+    }
+}
+
+/// Makes sure that `number` is in the bounds. The bounds are inclusive.
+fn within<T: PartialOrd + fmt::Display + Copy>(
+    number: T,
+    min: Option<T>,
+    max: Option<T>,
+) -> Result<T, String> {
+    if let Some(min) = min.filter(|&min| number < min) {
+        return Err(format!(
+            "is {number}, which is below the minimum {min}. Write {min} or a larger number."
+        ));
+    }
+    if let Some(max) = max.filter(|&max| number > max) {
+        return Err(format!(
+            "is {number}, which is above the maximum {max}. Write {max} or a smaller number."
+        ));
+    }
+    Ok(number)
 }
 
 /// Makes sure that `value` obeys `option_type`. The default of a manifest and
@@ -100,7 +193,12 @@ impl TypeName {
 /// field or of the option.
 fn check_value(option_type: &OptionType, value: &Value) -> Result<OptionValue, String> {
     match option_type {
-        OptionType::Number { .. } | OptionType::Integer { .. } => Err(String::new()),
+        &OptionType::Number { min, max, .. } => to_number(value)
+            .and_then(|number| within(number, min, max))
+            .map(OptionValue::Number),
+        &OptionType::Integer { min, max } => to_integer(value)
+            .and_then(|number| within(number, min, max))
+            .map(OptionValue::Integer),
         OptionType::Boolean => value
             .as_bool()
             .map(OptionValue::Boolean)
