@@ -1659,6 +1659,14 @@ fn a_combining_mark_takes_no_cell() {
 }
 
 #[test]
+fn a_del_takes_no_cell() {
+    let term = feed_text("a\u{7f}b");
+    let row: String = term.get_grid()[0].iter().map(|cell| cell.ch).collect();
+    assert_eq!(row.trim_end(), "ab");
+    assert_eq!(term.get_cursor_position(), (2, 0));
+}
+
+#[test]
 fn a_combining_mark_after_the_last_column_keeps_the_pending_wrap() {
     let state = feed_on(5, 2, "\x1b[2;1Habcde\u{301}");
 
