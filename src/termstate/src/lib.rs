@@ -594,9 +594,9 @@ impl Perform for Feed<'_> {
         self.ended = true;
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+    fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {
         self.ended = true;
-        self.state.osc_dispatch(params, bell_terminated);
+        self.state.osc_dispatch();
     }
 
     fn csi_dispatch(
@@ -1859,11 +1859,16 @@ impl TerminalState {
         }
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        // Handle OSC sequences - these are operating system commands
-        if params.is_empty() {
+    fn osc_dispatch(&mut self) {
+        // Handle OSC sequences - these are operating system commands.
+        // `vte` 0.15 gives at most 16 parameters and drops the others with no
+        // sign. Thus split the open sequence, which `pending` holds up to the
+        // terminator.
+        let open = self.unfinished_sequence();
+        let Some((_, text)) = open.split_once(']') else {
             return;
-        }
+        };
+        let params: Vec<&[u8]> = text.split(';').map(str::as_bytes).collect();
 
         let first_param = std::str::from_utf8(params[0]).unwrap_or("");
 
