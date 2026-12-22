@@ -1,18 +1,21 @@
 //! Mutation test of the clippy ban on a direct registration of a signal.
 //!
 //! `clippy.toml` bans the functions of `signal-hook` and of `tokio` that
-//! register a signal. Only `stopsignals` may call them, and a site that reads a
-//! signal that is not a stop signal states its exemption. This test builds a
-//! small workspace on disk, runs the real clippy on it, and checks which files
-//! the ban reports. The module [`support`] holds the code that does this.
+//! register a signal. It also bans `stopsignals::iterator`, because a call site
+//! that starts its own thread after the registration is a copy of
+//! `read_in_thread` with the wrong order. A site that needs a banned call, for
+//! example to read a signal that is not a stop signal, states its exemption.
+//! This test builds a small workspace on disk, runs the real clippy on it, and
+//! checks which files the ban reports. The module [`support`] holds the code
+//! that does this.
 //!
 //! One module file calls each banned function by its full path. More files hold
 //! the other syntactic forms: an import, an alias, a function that is a value,
 //! and the type alias `Signals`. Two files are the negative half: an exempt call
 //! and a clean file.
 //!
-//! The fixture holds stand-in crates that are named `signal-hook` and `tokio`.
-//! Clippy matches a banned path by the name of the crate and the path of the
+//! The fixture holds stand-in crates that are named `signal-hook`, `tokio` and
+//! `stopsignals`. Clippy matches a banned path by the name of the crate and the path of the
 //! item, so the stand-ins are enough. Each `#[expect]` in the workspace proves
 //! that the path is also the path of the real crate, because clippy refuses an
 //! expectation that nothing fulfills.
@@ -61,6 +64,14 @@ pub mod signal {
 }
 ",
     },
+    Package {
+        directory: "stopsignals",
+        name: "stopsignals",
+        dependency: "stopsignals",
+        source: r"
+pub fn iterator() {}
+",
+    },
 ];
 
 /// Each module file of the fixture, the lint that the ban must raise on it, and
@@ -105,6 +116,11 @@ const FORMS: &[Form] = &[
         "tokio_unix_signal.rs",
         Some(METHODS_LINT),
         "pub fn h() {\n    tokio::signal::unix::signal(1);\n}\n",
+    ),
+    (
+        "stopsignals_iterator.rs",
+        Some(METHODS_LINT),
+        "pub fn n() {\n    stopsignals::iterator();\n}\n",
     ),
     (
         "imported.rs",
