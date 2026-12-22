@@ -2251,6 +2251,12 @@ impl TerminalState {
                 let count = count_param(params, 0);
                 self.move_rows_down(self.scroll_top, count);
             }
+            // As CASE_SD in xterm's charproc.c, CSI ^ is SD too. It has no
+            // request to track the mouse.
+            '^' => {
+                let count = count_param(params, 0);
+                self.move_rows_down(self.scroll_top, count);
+            }
             'L' if self.cursor_in_scroll_region() => {
                 // Insert lines (IL). As InsertLine in xterm's util.c, the rows
                 // from the cursor to the bottom margin move down. The
