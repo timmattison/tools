@@ -77,6 +77,14 @@ impl AnnotatedScreen {
         })
     }
 
+    /// The time when the last annotation ends.
+    pub fn annotations_end(&self) -> f64 {
+        self.notes
+            .iter()
+            .map(|note| note.start + note.duration)
+            .fold(0.0, f64::max)
+    }
+
     /// Goes back to the empty screen before the first output.
     pub fn restart(&mut self) {
         self.emulator = emulator(self.recording);

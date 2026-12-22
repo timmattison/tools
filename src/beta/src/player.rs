@@ -116,14 +116,23 @@ struct Player {
     /// The screen of a recording that has annotations. `None` gives a
     /// recording whose raw bytes go to the terminal.
     annotated: Option<AnnotatedScreen>,
+    /// The time when the last annotation ends, or the duration of the recording
+    /// when that is earlier. It is 0 for a recording with no annotation.
+    annotations_end: f64,
 }
 
 impl Player {
     /// A playback of `recording` that starts at its first event, on a terminal
     /// of `viewer` columns and rows.
     fn new(recording: Recording, speed: f64, is_paused: bool, viewer: (u16, u16)) -> Self {
+        let annotated = AnnotatedScreen::new(&recording, viewer);
+        let annotations_end = annotated
+            .as_ref()
+            .map_or(0.0, AnnotatedScreen::annotations_end)
+            .min(recording.duration);
         Self {
-            annotated: AnnotatedScreen::new(&recording, viewer),
+            annotated,
+            annotations_end,
             recording,
             time: 0.0,
             speed,
@@ -188,9 +197,10 @@ impl Player {
         Ok(())
     }
 
-    /// Tells if the last draw showed the end of the recording.
+    /// Tells if the last draw showed the end of the recording: no event comes
+    /// after it, and no annotation shows after it.
     fn is_at_end(&self) -> bool {
-        self.next_event >= self.recording.events.len()
+        self.next_event >= self.recording.events.len() && self.drawn_time >= self.annotations_end
     }
 
     /// Tells if the playback is over. A paused playback waits at its end, thus
