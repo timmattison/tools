@@ -328,8 +328,10 @@ fn an_esc_with_an_intermediate_is_not_the_control_function_of_its_final_byte() {
     // vte gives the bytes 0x20 to 0x2F after ESC as intermediates. The final
     // bytes 8, 7 and E are DECRC, DECSC and NEL only with no intermediate.
     assert_each_sequence_changes_nothing(&[
-        // DECALN, which this emulator does not do.
-        "\x1b#8",
+        // DECALN, which resets only the scrolling region here. The region is
+        // the full screen already.
+        "\x1b#8", // Only the one intermediate # makes DECALN. ESC # 3 is DECDHL.
+        "\x1b##8", "\x1b#3",
         // The Swedish set, and the Norwegian and Danish set, in G0. This
         // emulator shows each of them as ASCII.
         "\x1b(7", "\x1b(E",

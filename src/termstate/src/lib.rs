@@ -1067,7 +1067,7 @@ impl TerminalState {
 
     /// Returns the scrolling region as `(top, bottom)`, counted from zero,
     /// with both rows included. `CSI Pt ; Pb r` (DECSTBM) sets it. It is the
-    /// full screen after `new`, after RIS, and after DECSTR.
+    /// full screen after `new`, RIS, DECSTR, and DECALN.
     pub fn scroll_region(&self) -> (usize, usize) {
         (self.scroll_top, self.scroll_bottom)
     }
@@ -2314,6 +2314,12 @@ impl TerminalState {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        // DECALN, the alignment test (ESC # 8). Only its reset of the
+        // scrolling region is here. The emulator does not fill the screen.
+        if intermediates == b"#" && byte == b'8' {
+            self.reset_scroll_region();
+            return;
+        }
         // An intermediate makes a control function of its own: ESC # 8 is
         // DECALN, and ESC ( 7 designates a character set. Thus the final byte
         // is DECSC, DECRC, NEL or a function below only with no intermediate.
