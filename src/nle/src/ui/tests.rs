@@ -2852,6 +2852,7 @@ async fn the_speed_panel_shows_its_fields_and_the_edited_duration() {
     let page = window.html();
     for text in [
         "Speed",
+        "A region that you select on the timeline fills the start and the end.",
         "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.",
         "Start (s)",
         "End (s)",
