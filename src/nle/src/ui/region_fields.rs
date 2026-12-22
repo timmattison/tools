@@ -10,7 +10,7 @@
 use dioxus::prelude::*;
 
 use super::preview::RenderedState;
-use crate::timeline::Selection;
+use crate::timeline::{whole_millisecond, Selection};
 
 /// The Start and End fields of one panel, in seconds. The panel shows `texts`
 /// in its two inputs, and sends the text that a person types to `type_start`
@@ -90,16 +90,16 @@ impl RegionFields {
 }
 
 /// The start and the end of `region`, a region of the project timeline, as
-/// times of `rendered` in seconds. The answer is `None` for a project that does
-/// not render, because it has no time after its filters.
+/// times of `rendered` in seconds. Each one is on a whole millisecond, as each
+/// time that a pointer chooses on the timeline, so a person can read it and
+/// edit it. The answer is `None` for a project that does not render, because it
+/// has no time after its filters.
 fn rendered_texts(region: Selection, rendered: &RenderedState) -> Option<[String; 2]> {
     let Some(Ok(rendered)) = rendered else {
         return None;
     };
     Some([region.start(), region.end()].map(|time| {
-        rendered
-            .time_map
-            .project_to_rendered(time.get())
-            .to_string()
+        let after = rendered.time_map.project_to_rendered(time.get());
+        whole_millisecond(after).to_string()
     }))
 }

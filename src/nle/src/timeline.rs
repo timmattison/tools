@@ -302,7 +302,7 @@ impl Frame {
 
 /// `time` in seconds on the nearest whole millisecond. The largest zoom gives
 /// one pixel for each millisecond, so a pointer cannot choose a time closer.
-fn whole_millisecond(time: f64) -> f64 {
+pub(crate) fn whole_millisecond(time: f64) -> f64 {
     (time * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND
 }
 
