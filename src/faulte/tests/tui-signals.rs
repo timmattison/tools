@@ -11,7 +11,7 @@ use std::ffi::c_int;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -44,21 +44,41 @@ const KEYS_LINE_END: &str = "quit";
 /// The sequence that leaves the alternate screen.
 const LEAVE_SCREEN: &str = "\x1b[?1049l";
 
+/// The exit code of a view that ends with an error.
+const EXIT_ERROR: u32 = 2;
+
 /// One run of `faulte tui` on a pseudo-terminal.
 struct View {
     /// The test holds this end open, because a close of it is a hangup.
-    _master: Box<dyn MasterPty + Send>,
+    master: Option<Box<dyn MasterPty + Send>>,
     /// Takes the keys that the test types.
-    keys: Box<dyn Write + Send>,
+    keys: Option<Box<dyn Write + Send>>,
     /// Each byte that the terminal showed.
     shown: Arc<Mutex<Vec<u8>>>,
     /// Whether the reader came to the end of the terminal.
     closed: Arc<AtomicBool>,
+    /// Makes the reader stop, so that its copy of the terminal closes.
+    stop_reading: Arc<AtomicBool>,
+    /// The thread that reads the terminal.
+    reader: Option<JoinHandle<()>>,
     /// The process of `faulte`.
     child: Box<dyn Child + Send + Sync>,
     /// Whether a wait reaped the process. Its process ID can then belong to a
     /// different process, so the drop must not send a signal to it.
     reaped: bool,
+}
+
+/// Waits for output of the terminal `descriptor` for the time of one
+/// [`GLANCE`], and tells whether a read gives an answer now.
+fn has_output(descriptor: c_int) -> bool {
+    let mut record = libc::pollfd {
+        fd: descriptor,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = c_int::try_from(GLANCE.as_millis()).expect("a short time");
+    // SAFETY: `record` is one valid, writable `pollfd` for the call.
+    unsafe { libc::poll(&raw mut record, 1, millis) != 0 }
 }
 
 impl View {
@@ -100,11 +120,23 @@ impl View {
             .expect("the pseudo-terminal gives a writer");
         let shown = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
+        let stop_reading = Arc::new(AtomicBool::new(false));
         let filled = Arc::clone(&shown);
         let ended = Arc::clone(&closed);
-        thread::spawn(move || {
+        let stopped = Arc::clone(&stop_reading);
+        let descriptor = pair
+            .master
+            .as_raw_fd()
+            .expect("the pseudo-terminal gives its descriptor");
+        let reader = thread::spawn(move || {
             let mut chunk = [0_u8; 4096];
-            while let Ok(read @ 1..) = reader.read(&mut chunk) {
+            while !stopped.load(Ordering::SeqCst) {
+                if !has_output(descriptor) {
+                    continue;
+                }
+                let Ok(read @ 1..) = reader.read(&mut chunk) else {
+                    break;
+                };
                 filled
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -113,10 +145,12 @@ impl View {
             ended.store(true, Ordering::SeqCst);
         });
         let view = Self {
-            _master: pair.master,
-            keys,
+            master: Some(pair.master),
+            keys: Some(keys),
             shown,
             closed,
+            stop_reading,
+            reader: Some(reader),
             child,
             reaped: false,
         };
@@ -174,10 +208,21 @@ impl View {
 
     /// Types `bytes` into the terminal.
     fn press(&mut self, bytes: &[u8]) {
-        self.keys
-            .write_all(bytes)
-            .expect("the terminal takes the keys");
-        self.keys.flush().expect("the keys arrive");
+        let keys = self.keys.as_mut().expect("the terminal is open");
+        keys.write_all(bytes).expect("the terminal takes the keys");
+        keys.flush().expect("the keys arrive");
+    }
+
+    /// Closes the terminal, as a closed terminal window does. Each copy of its
+    /// descriptor must close: the one of the reader, the one of the keys, and
+    /// the one of the test.
+    fn close_terminal(&mut self) {
+        self.stop_reading.store(true, Ordering::SeqCst);
+        if let Some(reader) = self.reader.take() {
+            reader.join().expect("the reader stops");
+        }
+        drop(self.keys.take());
+        drop(self.master.take());
     }
 
     /// Waits until `faulte` ends and the terminal closes, and gives the exit
@@ -240,4 +285,14 @@ fn a_hangup_that_the_parent_ignores_does_not_end_the_view() {
     view.press(b"q");
     assert_eq!(view.wait_for_exit(), 0, "the q key ends the view");
     assert!(view.shown().contains(LEAVE_SCREEN));
+}
+
+/// A view that ignores the hangup gets no signal when its terminal closes. It
+/// must see by itself that the terminal is gone. A view that does not see it
+/// uses one core until somebody kills it.
+#[test]
+fn a_view_that_ignores_the_hangup_ends_when_its_terminal_is_gone() {
+    let mut view = View::open_ignoring_a_hangup();
+    view.close_terminal();
+    assert_eq!(view.wait_for_exit(), EXIT_ERROR);
 }
