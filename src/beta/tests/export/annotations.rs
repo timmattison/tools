@@ -612,6 +612,59 @@ fn a_word_that_is_wider_than_the_frame_breaks() {
 fn a_tab_goes_to_the_next_tab_stop_and_a_control_character_takes_no_column() {
     assert_text_size(box_of("a\tb", &above()), 9, 1);
     assert_text_size(box_of("a\u{7}b\r\nc", &above()), 2, 2);
+    // A wide character moves the text two columns nearer to the tab stop.
+    assert_text_size(box_of("日\tb", &above()), 9, 1);
+}
+
+/// The box of the text of an annotation at the corner of the terminal, from
+/// the corner of its yellow box.
+fn glyphs_of(text: &str, font_scale: f64) -> (u32, u32, u32, u32) {
+    let note = with_style(
+        note(1.0, 1.0, text, &overlay(1, 2)),
+        "font_scale",
+        font_scale,
+    );
+    let frame = &frames_of(&recording(&[note]))[1];
+    let (left, top) = cell_corner(1, 2);
+    let glyphs = color_box(frame, DARK).expect("the text shows");
+    (
+        glyphs.0 - left,
+        glyphs.1 - top,
+        glyphs.2 - left,
+        glyphs.3 - top,
+    )
+}
+
+#[test]
+fn each_character_of_an_annotation_is_in_its_line_and_in_its_column() {
+    let one = glyphs_of("x", 1.0);
+    // The text starts 12 px below the top of the box: the padding of 9.6 px, and
+    // 2.5 px that put it in the middle of its line. In the font, the first full
+    // pixel row of an x is 20 px below the top of the text.
+    assert_eq!(one.1, 32);
+    let moved = |columns: u32, lines: u32| {
+        let (right, down) = (columns * CELL_WIDTH, lines * CELL_HEIGHT);
+        (one.0, one.1, one.2 + right, one.3 + down)
+    };
+    assert_eq!(glyphs_of("x\nx\nx", 1.0), moved(0, 2));
+    assert_eq!(glyphs_of("x    x", 1.0), moved(5, 0));
+    assert_eq!(glyphs_of("x\tx", 1.0), moved(8, 0));
+    // The wide character is between the two others, and it has two columns.
+    assert_eq!(glyphs_of("x日x", 1.0).2, moved(3, 0).2);
+
+    let double = glyphs_of("x", 2.0);
+    for (double, single) in [(double.0, one.0), (double.1, one.1)] {
+        assert!(
+            double.abs_diff(2 * single) <= 3,
+            "{double} is not 2 * {single}"
+        );
+    }
+}
+
+#[test]
+fn the_spaces_at_the_end_of_a_long_line_do_not_make_the_box_wider() {
+    let text = format!("a{}", " ".repeat(40));
+    assert_text_size(box_of(&text, &below()), 17, 1);
 }
 
 #[test]
