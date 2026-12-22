@@ -19,6 +19,12 @@ const PADDING_X: f64 = 0.6;
 /// The space above and below the text, in units of the annotation text size.
 const PADDING_Y: f64 = 0.2;
 
+/// The limits of the font scale, as in the web export.
+const FONT_SCALES: (f64, f64) = (0.25, 4.0);
+
+/// The limits of the corner radius, as in the web export.
+const CORNER_RADII: (f64, f64) = (0.0, 2.0);
+
 /// The annotations of one video.
 ///
 /// Give the times to [`draw`](Self::draw) in ascending order. The layer keeps
@@ -112,6 +118,8 @@ struct Item {
 struct TextBox {
     place: Place,
     lines: Vec<String>,
+    /// The size of the annotation text, as a multiple of the terminal text size.
+    font_scale: f64,
     /// The size of the box, in pixels.
     width: f64,
     height: f64,
@@ -126,12 +134,16 @@ impl TextBox {
         };
         let lines: Vec<String> = annotation.text.lines().map(String::from).collect();
         let widest = lines.iter().map(|line| columns_of(line)).max().unwrap_or(0);
-        let em = f64::from(TEXT_SIZE);
+        let (smallest, largest) = FONT_SCALES;
+        let font_scale = annotation.style.font_scale.clamp(smallest, largest);
+        let width = widest as f64 * f64::from(CELL_WIDTH) + 2.0 * PADDING_X * TEXT_SIZE;
+        let height = lines.len() as f64 * f64::from(CELL_HEIGHT) + 2.0 * PADDING_Y * TEXT_SIZE;
         Self {
             place,
-            width: widest as f64 * f64::from(CELL_WIDTH) + 2.0 * PADDING_X * em,
-            height: lines.len() as f64 * f64::from(CELL_HEIGHT) + 2.0 * PADDING_Y * em,
             lines,
+            font_scale,
+            width: width * font_scale,
+            height: height * font_scale,
         }
     }
 
@@ -145,22 +157,29 @@ impl TextBox {
         fonts: &mut FontManager,
         text_color: (u8, u8, u8),
     ) -> RgbaImage {
+        // Each length below is at the terminal text size.
+        let scale = scale * self.font_scale;
         let mut image = RgbaImage::new(width, height);
         if let Some((red, green, blue)) = parse_color(&style.background) {
-            for pixel in image.pixels_mut() {
-                *pixel = Rgba([red, green, blue, u8::MAX]);
+            let (smallest, largest) = CORNER_RADII;
+            let radius = style.corner_radius.clamp(smallest, largest) * TEXT_SIZE * scale;
+            for (x, y, pixel) in image.enumerate_pixels_mut() {
+                let coverage = rounded_box_coverage((x, y), (width, height), radius);
+                *pixel = Rgba(
+                    [red, green, blue, u8::MAX]
+                        .map(|channel| to_channel(f64::from(channel) * coverage)),
+                );
             }
         }
 
         let (red, green, blue) = parse_color(&style.foreground).unwrap_or(text_color);
-        let em = f64::from(TEXT_SIZE);
         // The text is in the middle of its line.
-        let first_top = PADDING_Y * em + (f64::from(CELL_HEIGHT) - em) / 2.0;
+        let first_top = PADDING_Y * TEXT_SIZE + (f64::from(CELL_HEIGHT) - TEXT_SIZE) / 2.0;
         for (index, line) in self.lines.iter().enumerate() {
             let top = first_top + index as f64 * f64::from(CELL_HEIGHT);
             let mut column = 0;
             for ch in line.chars() {
-                let left = PADDING_X * em + column as f64 * f64::from(CELL_WIDTH);
+                let left = PADDING_X * TEXT_SIZE + column as f64 * f64::from(CELL_WIDTH);
                 column += ch.width().unwrap_or(0);
                 if ch.is_whitespace() {
                     continue;
@@ -172,7 +191,7 @@ impl TextBox {
                     Rgba([red, green, blue, u8::MAX]),
                     pixel_coord(to_pixels(left * scale)),
                     pixel_coord(to_pixels(top * scale)),
-                    text_scale(em * scale),
+                    text_scale(TEXT_SIZE * scale),
                     fonts.get_best_font_for_char(ch),
                     ch.encode_utf8(&mut [0; 4]),
                 );
@@ -218,6 +237,26 @@ fn parse_color(text: &str) -> Option<(u8, u8, u8)> {
     }
     let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
     Some((red, green, blue))
+}
+
+/// The part of the pixel at `(x, y)` that a box with round corners covers,
+/// from 0 to 1. The box fills an image of `width` and `height` pixels. The
+/// `radius` of its corners is at most half its shorter side.
+fn rounded_box_coverage((x, y): (u32, u32), (width, height): (u32, u32), radius: f64) -> f64 {
+    let radius = radius.min(f64::from(width.min(height)) / 2.0);
+    // How far the middle of the pixel is in the corner part of one axis.
+    let into_corner = |position: u32, length: u32| {
+        let middle = f64::from(position) + 0.5;
+        (radius - middle)
+            .max(middle - (f64::from(length) - radius))
+            .max(0.0)
+    };
+    let distance = into_corner(x, width).hypot(into_corner(y, height));
+    if distance > 0.0 {
+        (radius - distance + 0.5).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 /// Draws `image`, whose colors are premultiplied by its alpha, onto `frame` at

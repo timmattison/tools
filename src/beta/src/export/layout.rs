@@ -14,7 +14,7 @@ pub const CELL_WIDTH: u32 = 6 * SCALE - 1;
 pub const CELL_HEIGHT: u32 = 13 * SCALE + 1;
 
 /// The size of the terminal text, in pixels.
-pub const TEXT_SIZE: f32 = 12.0 * SCALE as f32;
+pub const TEXT_SIZE: f64 = 12.0 * SCALE as f64;
 
 /// The space to the left of the terminal and above it, in pixels.
 const MARGIN: u32 = 20 * SCALE;
@@ -134,7 +134,7 @@ impl FrameLayout {
 
     /// The size of the terminal text.
     pub fn text_size(&self) -> PxScale {
-        text_scale(f64::from(TEXT_SIZE) * self.scale)
+        text_scale(TEXT_SIZE * self.scale)
     }
 
     /// The box of the cell at `column` and `row`. It can be outside the frame.
