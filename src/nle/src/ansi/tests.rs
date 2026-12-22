@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// Each short escape sequence, for a test that sweeps them all.
+///
+/// The list holds two forms. The first form is `ESC`, at most one
+/// intermediate character (space to `/`), and a final character (`0` to `~`).
+/// With no intermediate character, it leaves out the characters that open a
+/// longer sequence. The second form is `ESC [`, at most one private marker
+/// (`<` to `?`), a short parameter text, at most one intermediate character,
+/// and a final character (`@` to `~`).
+pub(crate) fn short_sequences() -> Vec<String> {
+    let intermediates: Vec<String> = std::iter::once(String::new())
+        .chain((' '..='/').map(String::from))
+        .collect();
+    let mut sequences = Vec::new();
+    for intermediate in &intermediates {
+        for final_char in '0'..='~' {
+            if intermediate.is_empty() && matches!(final_char, '[' | ']' | 'P' | 'X' | '^' | '_') {
+                continue;
+            }
+            sequences.push(format!("\x1b{intermediate}{final_char}"));
+        }
+    }
+    for marker in ["", "<", "=", ">", "?"] {
+        for params in ["", "1;3", "62"] {
+            for intermediate in &intermediates {
+                for final_char in '@'..='~' {
+                    sequences.push(format!("\x1b[{marker}{params}{intermediate}{final_char}"));
+                }
+            }
+        }
+    }
+    sequences
+}
+
 /// The steps of `text`, fed to one reader in chunks.
 fn steps(chunks: &[&str]) -> Vec<Step> {
     let mut scanner = Scanner::new();
