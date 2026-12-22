@@ -670,8 +670,10 @@ The rules of the extra fields:
   `max` is not below `min`.
 - `step` is a finite number above zero. It is only a hint for the widget, thus a
   value that is not a multiple of `step` is valid.
-- `max_length` is a JSON integer of 0 or more. It counts characters (Unicode
-  scalar values), not bytes.
+- `max_length` is a JSON integer in the range of `u64`. It counts characters
+  (Unicode scalar values), not bytes.
+- A JSON integer has no decimal point and no exponent, and `-0` is not one.
+  Thus the editor refuses `3.0` for an `integer`.
 
 The default must obey the type and its bounds. Else the plugin does not load.
 

@@ -139,27 +139,28 @@ fn to_number(value: &Value) -> Result<f64, String> {
         .ok_or_else(|| format!("is {}. Write a number.", json_type(value)))
 }
 
-/// The integer in `value`. A number with a decimal point is not an integer.
+/// The integer in `value`. A number with a decimal point or an exponent, and
+/// `-0`, are not integers here.
 fn to_integer(value: &Value) -> Result<i64, String> {
-    value.as_i64().ok_or_else(|| {
-        format!(
-            "is {}, but not an integer in the range. Write an integer from {} to {}, \
-             with no decimal point.",
-            json_type(value),
-            i64::MIN,
-            i64::MAX
-        )
-    })
+    value
+        .as_i64()
+        .ok_or_else(|| not_a_plain_integer(value, i64::MIN, i64::MAX))
 }
 
 /// The largest number of characters in `value`.
 fn to_length(value: &Value) -> Result<u64, String> {
-    value.as_u64().ok_or_else(|| {
-        format!(
-            "is {}, but not a count. Write an integer of 0 or more.",
-            json_type(value)
-        )
-    })
+    value
+        .as_u64()
+        .ok_or_else(|| not_a_plain_integer(value, 0, u64::MAX))
+}
+
+/// The message for a `value` that is not a plain integer from `min` to `max`.
+fn not_a_plain_integer(value: &Value, min: impl fmt::Display, max: impl fmt::Display) -> String {
+    format!(
+        "is {}, but not a plain integer in the range. Write an integer from {min} to {max}, \
+         with no decimal point and no exponent. Write 0, not -0.",
+        json_type(value)
+    )
 }
 
 /// The text in `value`.
