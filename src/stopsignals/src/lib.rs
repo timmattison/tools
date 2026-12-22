@@ -55,6 +55,7 @@ use std::ffi::c_int;
 use std::io;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::thread;
 
 #[cfg(unix)]
 pub use signal_hook::iterator::Signals;
@@ -195,11 +196,22 @@ pub fn iterator() -> io::Result<Option<Signals>> {
     }
 }
 
-/// Reads the signals of [`signals_to_read`] in a thread named `name`.
-pub fn read_in_thread(
-    name: &str,
-    on_signal: impl FnMut(c_int) + Send + 'static,
-) -> io::Result<()> {
+/// Reads the signals of [`signals_to_read`] in a thread named `name`, and
+/// calls `on_signal` with each one that arrives, in order.
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered, or when
+/// the thread cannot start.
+pub fn read_in_thread(name: &str, on_signal: impl FnMut(c_int) + Send + 'static) -> io::Result<()> {
+    let signals = iterator()?;
+    thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            if let Some(mut signals) = signals {
+                signals.forever().for_each(on_signal);
+            }
+        })?;
     Ok(())
 }
 
