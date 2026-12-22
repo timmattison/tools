@@ -9,9 +9,9 @@
 //!
 //! The summary drops the middle lines and each terminal change that they hold,
 //! for example a color, a cursor movement, or a screen clear. It keeps the last
-//! change of the scroll region (DECSTBM, DECSTR, or RIS) of the dropped lines,
-//! as a scroll region sequence. A DECSTBM that the terminal ignores is no
-//! change. Thus the scroll region after the span is the scroll region of the
+//! change of the scroll region (DECSTBM, a soft reset, a full reset, or
+//! DECALN) of the dropped lines, as a scroll region sequence. A DECSTBM that
+//! the terminal ignores is no change. Thus the scroll region after the span is the scroll region of the
 //! full render, and a clip after a hard cut scrolls in its own rows. That
 //! sequence moves the cursor home. The summary writes it bare when the dropped
 //! lines move the cursor home and do not restore an earlier cursor after that,
@@ -130,9 +130,9 @@ pub enum Mode {
     /// dropped line started. The time between the first and the last dropped
     /// output goes away, and the tail keeps its own timing.
     ///
-    /// The summary keeps the last change of the scroll region (DECSTBM, DECSTR,
-    /// or RIS) of the dropped lines, as a scroll region sequence. A DECSTBM
-    /// that the terminal ignores is no change. Thus the scroll region after
+    /// The summary keeps the last change of the scroll region (DECSTBM, a soft
+    /// reset, a full reset, or DECALN) of the dropped lines, as a scroll region
+    /// sequence. A DECSTBM that the terminal ignores is no change. Thus the scroll region after
     /// the span is that of the full render, and a clip after a hard cut
     /// scrolls in its own rows. The sequence moves the cursor home only when
     /// the dropped lines move the cursor home and do not restore an earlier
@@ -292,6 +292,10 @@ enum Effect {
     /// RIS (`ESC c`) resets the region, clears the whole screen, moves the
     /// cursor home, and puts the saved cursor at home.
     FullReset,
+    /// DECALN (`ESC # 8`) resets the region. `termstate` does nothing more.
+    /// xterm also fills the screen with `E` and moves the cursor home, which a
+    /// summary drops as each other cell and cursor change.
+    ResetRegion,
     /// ED 2 (`CSI 2 J`) clears the whole screen. It does not move the cursor.
     ClearScreen,
     /// DECSC (`ESC 7`) or SCOSC (`CSI s`) saves the cursor.
@@ -322,6 +326,7 @@ fn effect_of(step: &Step, rows: u16) -> Option<Effect> {
             _ => None,
         },
         Step::Done(Sequence::Escape('c')) => Some(Effect::FullReset),
+        Step::Done(Sequence::AlignmentTest) => Some(Effect::ResetRegion),
         Step::Done(Sequence::Escape('7')) => Some(Effect::SaveCursor),
         Step::Done(Sequence::Escape('8')) => Some(Effect::RestoreCursor),
         Step::EscapeBreak(inner) => effect_of(inner, rows),
@@ -391,7 +396,7 @@ enum Kept {
 ///
 /// The kept text holds the last change of the scroll region: a DECSTBM that
 /// applies to a screen of `rows` rows, as it stands, or `RESET_SCROLL_REGION`
-/// for a DECSTR or a RIS. That sequence moves the cursor home. The sequence is
+/// for a soft reset, a full reset, or DECALN. That sequence moves the cursor home. The sequence is
 /// bare when the stream leaves the cursor at home. Else it sits between DECSC
 /// and DECRC, so the cursor stays below the marker. The progress bar of apt
 /// and dpkg leaves the cursor away from home: it saves the cursor, sets the
@@ -448,6 +453,7 @@ fn kept_changes<'a>(texts: impl IntoIterator<Item = &'a str>, rows: u16) -> Opti
                 saved_home = true;
                 cleared = true;
             }
+            Some(Effect::ResetRegion) => last = Some(RESET_SCROLL_REGION.to_owned()),
             Some(Effect::ClearScreen) => cleared = true,
             Some(Effect::SaveCursor) => saved_home = cursor_home,
             Some(Effect::RestoreCursor) => cursor_home = saved_home,
@@ -495,8 +501,9 @@ fn count_lines(events: &[Event]) -> usize {
 /// first. Each later event moves back by the time between the first and the
 /// last such event, and the length of the span shrinks by the same time. The
 /// summary drops each terminal change that a dropped line holds, except the
-/// last change of the scroll region (DECSTBM, DECSTR, or RIS), where a DECSTBM
-/// that the terminal ignores is no change. It keeps that change as its own
+/// last change of the scroll region (DECSTBM, a soft reset, a full reset, or
+/// DECALN), where a DECSTBM that the terminal ignores is no change. It keeps
+/// that change as its own
 /// output event at the time of the marker. The event goes directly after the
 /// marker and before the tail text, except when the dropped lines clear the
 /// whole screen and leave the cursor at home. Then the event goes directly

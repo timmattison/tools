@@ -195,6 +195,21 @@ fn an_escape_with_an_intermediate_is_ignored() {
 }
 
 #[test]
+fn only_the_screen_alignment_test_is_done_among_the_escapes_with_an_intermediate() {
+    assert_eq!(
+        steps(&["\x1b#8"]),
+        vec![
+            Step::Pending,
+            Step::Pending,
+            Step::Done(Sequence::AlignmentTest)
+        ]
+    );
+    for other in ["\x1b#3", "\x1b(8", "\x1b##8"] {
+        assert_eq!(steps(&[other]).last(), Some(&Step::Ignored), "{other:?}");
+    }
+}
+
+#[test]
 fn an_operating_system_command_that_an_escape_breaks_stays_and_the_escape_starts_a_new_sequence() {
     let all = steps(&["\x1b]0;title\x1bcx"]);
 

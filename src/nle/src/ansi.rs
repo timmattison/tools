@@ -33,6 +33,8 @@ pub(crate) enum Sequence {
     },
     /// `ESC` and one final character, for example `ESC c`.
     Escape(char),
+    /// The screen alignment test (DECALN, `ESC # 8`).
+    AlignmentTest,
 }
 
 /// What one character does in the stream.
@@ -96,7 +98,7 @@ enum State {
     /// After an ESC.
     Escape,
     /// After an ESC and one or more intermediate characters.
-    EscapeIntermediate,
+    EscapeIntermediate { intermediates: String },
     /// Inside a control sequence.
     Csi {
         params: String,
@@ -159,13 +161,17 @@ impl Scanner {
                 _ => (State::Ground, Step::Text),
             },
             State::Escape => Self::after_escape(c),
-            State::EscapeIntermediate => match c {
+            State::EscapeIntermediate { mut intermediates } => match c {
                 ESC => (State::Escape, Step::Restarted),
                 CAN | SUB => (State::Ground, Step::Aborted),
-                ' '..='/' => (State::EscapeIntermediate, Step::Pending),
+                ' '..='/' => {
+                    intermediates.push(c);
+                    (State::EscapeIntermediate { intermediates }, Step::Pending)
+                }
+                '8' if intermediates == "#" => (State::Ground, Step::Done(Sequence::AlignmentTest)),
                 '0'..='~' => (State::Ground, Step::Ignored),
                 '\u{80}'..='\u{9f}' => Self::anywhere(c),
-                c if is_control(c) => (State::EscapeIntermediate, Step::Pending),
+                c if is_control(c) => (State::EscapeIntermediate { intermediates }, Step::Pending),
                 _ => (State::Ground, Step::Ignored),
             },
             State::Csi {
@@ -288,7 +294,12 @@ impl Scanner {
             'P' | 'X' | '^' | '_' => (State::String, Step::Pending),
             ESC => (State::Escape, Step::Restarted),
             CAN | SUB => (State::Ground, Step::Aborted),
-            ' '..='/' => (State::EscapeIntermediate, Step::Pending),
+            ' '..='/' => (
+                State::EscapeIntermediate {
+                    intermediates: c.to_string(),
+                },
+                Step::Pending,
+            ),
             '0'..='~' => (State::Ground, Step::Done(Sequence::Escape(c))),
             '\u{80}'..='\u{9f}' => Self::anywhere(c),
             c if is_control(c) => (State::Escape, Step::Pending),
