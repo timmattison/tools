@@ -235,7 +235,7 @@ pub enum LoadError {
         /// The version of the plugin.
         version: semver::Version,
         /// The cause.
-        problem: LoadProblem,
+        problem: Box<LoadProblem>,
     },
 }
 

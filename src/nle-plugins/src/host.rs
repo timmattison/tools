@@ -107,7 +107,7 @@ impl Host {
             .map_err(|problem| LoadError::Plugin {
                 plugin: manifest.name().clone(),
                 version: manifest.version().clone(),
-                problem,
+                problem: Box::new(problem),
             })
     }
 

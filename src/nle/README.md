@@ -969,6 +969,29 @@ The limits:
   keys keeps its oldest keys. A terminal of more than 1,048,576 cells fails the
   render.
 
+## Filter plugins
+
+A filter can also come from a plugin: a folder with a manifest, `plugin.json`,
+and a WASM component. `nle_lib::plugins::load` loads one plugin folder and gives
+a filter of the pipeline. Such a filter obeys the same rules as a built-in
+filter. **The window does not load plugins yet.** Issue #809 adds that.
+
+- A plugin gets no file, no network, no environment, no real clock, and no real
+  random number. The same input always gives the same output.
+- One call can use 10 billion units of fuel (about one unit for each WASM
+  instruction), 1 GiB of memory, and 5 minutes. A call that passes a limit, a
+  panic, and an error of the plugin each fail the render, with an error that
+  names the plugin, its version, and the cause.
+- Each plugin has a log in memory. The host keeps the first 64 KiB that each
+  call writes, and the newest 1 MiB of all calls.
+- The compiled code of the plugins is in the directory `nle/wasmtime` of the
+  cache directory of the user. You can delete it. The next load then compiles
+  the plugins again.
+
+[The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
+install a plugin. The design is in
+`specs/2026-11-26-nle-plugin-architecture-design.md`.
+
 ## Export
 
 The export bar in the menu bar writes the edited recording. The edited
