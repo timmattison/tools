@@ -45,6 +45,10 @@ use stopsignals::testing::start_with_dispositions;
 /// A test ends long before, and this value is the backstop.
 const EXIT_AFTER_SECONDS: &str = "60";
 
+/// The time limit of a copy that must outlive a signal. The usual start of a
+/// copy takes about a tenth of this time.
+const SHORT_TIME_LIMIT: Duration = Duration::from_secs(3);
+
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
 const HANDSHAKE_BOUND_FLAG: &str = "--handshake-bound";
@@ -1477,6 +1481,52 @@ fn a_hangup_stops_a_foreground_copy() {
 #[test]
 fn a_termination_signal_stops_a_foreground_copy() {
     a_signal_stops_a_foreground_copy(SIGTERM);
+}
+
+/// Starts a foreground copy from a parent that set `signal` to ignore, waits
+/// until the copy plays, and sends `signal` to it. The copy must play on until
+/// its time limit.
+///
+/// Both ends of a copy give the same status, thus the time tells them apart.
+/// The clock starts before the copy does, so a copy that its time limit stopped
+/// always ran for that limit, on a machine of any speed. A machine that needs
+/// the whole limit for the start alone gives no proof, but no failure either.
+fn a_signal_that_the_parent_ignores_stops_no_copy(signal: libc::c_int) {
+    let turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let limit = SHORT_TIME_LIMIT.as_secs().to_string();
+    let start = Instant::now();
+    let mut copy = Copy::start_that_ignores(&turn, &[signal], &dir, &["--exit-after", &limit]);
+    device_of_the_ready_lines(&mut copy);
+
+    copy.send(signal);
+    let (status, stderr) = copy.finish();
+    let ran = start.elapsed();
+
+    assert!(
+        ran >= SHORT_TIME_LIMIT,
+        "the signal {signal} stopped the copy after {ran:?}, and its time limit is \
+         {SHORT_TIME_LIMIT:?}"
+    );
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "a copy that reaches its time limit stops with success: {status}. Its stderr:\n{stderr}"
+    );
+    assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
+    assert_eq!(holder(&dir), None, "the copy released the lock");
+}
+
+#[test]
+fn a_hangup_does_not_stop_a_foreground_copy_that_nohup_protects() {
+    a_signal_that_the_parent_ignores_stops_no_copy(SIGHUP);
+}
+
+#[test]
+fn a_ctrl_c_does_not_stop_a_foreground_copy_whose_parent_ignores_sigint() {
+    // A shell with no job control sets SIGINT to ignore for `popstop &`.
+    a_signal_that_the_parent_ignores_stops_no_copy(SIGINT);
 }
 
 /// Starts popstop with `arguments` from a parent that set `SIGTERM` to ignore.
