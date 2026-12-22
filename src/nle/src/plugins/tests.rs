@@ -212,8 +212,10 @@ fn probe_error(name: &str, limits: Limits) -> String {
 }
 
 /// Runs `work` on a thread, and fails when it takes [`WAIT_LIMIT`]. A wait on
-/// the real clock thus fails the test, and does not stop it for an hour.
+/// the real clock thus fails the test, and does not stop it for an hour. The
+/// build of the plugins comes first, because the limit is not for the build.
 fn without_a_wait<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    components();
     let (send, receive) = mpsc::channel();
     thread::spawn(move || send.send(work()));
     receive
@@ -366,8 +368,10 @@ fn a_wait_of_one_hour_ends_at_once() {
 /// WASI that block panic on such a thread.
 #[test]
 fn a_plugin_runs_inside_a_tokio_runtime() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let lines = runtime.block_on(async { probe_lines("sleep", "") });
+    let lines = without_a_wait(|| {
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        runtime.block_on(async { probe_lines("sleep", "") })
+    });
     assert_eq!(lines, ["slept"]);
 }
 
@@ -431,6 +435,7 @@ fn a_trap_and_an_exit_name_their_cause() {
 #[test]
 fn an_endless_loop_fails_at_the_fuel_limit() {
     let limits = Limits::default();
+    components();
     let start = Instant::now();
     let error = probe_error("loop", limits);
     assert!(error.contains("units of fuel"), "{error}");
