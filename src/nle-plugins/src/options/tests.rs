@@ -426,11 +426,14 @@ fn a_default_that_is_not_a_number_is_refused() {
 
 #[test]
 fn a_value_that_is_not_an_integer_is_refused() {
-    let next_step =
-        "Write an integer from -9223372036854775808 to 9223372036854775807, with no decimal point.";
+    let next_step = "but not a plain integer in the range. Write an integer from \
+        -9223372036854775808 to 9223372036854775807, with no decimal point and no exponent. \
+        Write 0, not -0.";
     for raw in [
         "3.0",
         "3.5",
+        "-0",
+        "1e2",
         "9223372036854775808",
         "-9223372036854775809",
         "null",
@@ -520,11 +523,21 @@ fn a_maximum_length_counts_characters() {
 
 #[test]
 fn a_maximum_length_that_is_not_a_count_is_refused() {
-    for value in [json!(-1), json!(3.0), json!(null), json!("3")] {
+    let next_step = "but not a plain integer in the range. Write an integer from 0 to \
+        18446744073709551615, with no decimal point and no exponent. Write 0, not -0.";
+    for raw in [
+        "-1",
+        "3.0",
+        "-0",
+        "1e2",
+        "18446744073709551616",
+        "null",
+        "\"3\"",
+    ] {
         assert_refused(
-            &one(&set(typed("string", ""), "max_length", value)),
+            &format!(r#"{{"k":{{"type":"string","default":"","label":"a","max_length":{raw}}}}}"#),
             "options.k.max_length",
-            "Write an integer of 0 or more.",
+            next_step,
         );
     }
 }
@@ -638,7 +651,7 @@ fn cases() -> Vec<Case> {
             option: bounded(typed("integer", 1)),
             default: OptionValue::Integer(1),
             set: (json!(0), OptionValue::Integer(0)),
-            wrong_type: (json!(2.0), "with no decimal point."),
+            wrong_type: (json!(2.0), "with no decimal point and no exponent."),
             outside: vec![
                 (json!(-1), "Write 0 or a larger number."),
                 (json!(11), "Write 10 or a smaller number."),
