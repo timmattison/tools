@@ -81,3 +81,62 @@ fn a_frame_outside_the_time_of_each_annotation_does_not_change() {
     let same: Vec<bool> = plain.iter().zip(&annotated).map(|(a, b)| a == b).collect();
     assert_eq!(same, [true, false, false, true]);
 }
+
+/// `annotation` with a fade of `seconds` at each end.
+fn with_fade(mut annotation: Value, seconds: f64) -> Value {
+    annotation["transition"] = json!({"kind": "fade", "seconds": seconds});
+    annotation
+}
+
+/// The color of `YELLOW` over `BACKGROUND` at `opacity`.
+fn yellow_at(opacity: f64) -> [f64; 3] {
+    [0, 1, 2].map(|channel| {
+        f64::from(YELLOW.0[channel]) * opacity + f64::from(BACKGROUND.0[channel]) * (1.0 - opacity)
+    })
+}
+
+/// Asserts that a fade of `fade` seconds on an annotation from 1 s for
+/// `duration` seconds shows with each opacity of `expected` at its time.
+fn assert_fade(duration: f64, fade: f64, expected: &[(f64, f64)]) {
+    let note = with_fade(note(1.0, duration, "Hi", &overlay(2, 5)), fade);
+    let frames = export_frames(&recording(&[note]), "out.mp4", &["--fps", "4"]);
+    for &(time, opacity) in expected {
+        let index = (0..frames.len())
+            .find(|index| (*index as f64 / 4.0 - time).abs() < 1e-9)
+            .expect("a frame at the time");
+        let actual = pixel(&frames[index], cell_corner(2, 5));
+        for (actual, expected) in actual.0.into_iter().zip(yellow_at(opacity)) {
+            assert!(
+                (f64::from(actual) - expected).abs() <= 1.0,
+                "at {time} s the pixel is {actual:?}, and opacity {opacity} gives {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fade_annotation_fades_in_after_its_start_and_out_before_its_end() {
+    assert_fade(
+        2.0,
+        0.5,
+        &[
+            (0.75, 0.0),
+            (1.0, 0.0),
+            (1.25, 0.5),
+            (1.5, 1.0),
+            (2.5, 1.0),
+            (2.75, 0.5),
+            (3.0, 0.0),
+        ],
+    );
+}
+
+#[test]
+fn a_fade_lasts_at_most_half_the_duration_of_the_annotation() {
+    // Decision H-163-4: a fade of 5 s on an annotation of 1 s lasts 0.5 s.
+    assert_fade(
+        1.0,
+        5.0,
+        &[(1.0, 0.0), (1.25, 0.5), (1.5, 1.0), (1.75, 0.5), (2.0, 0.0)],
+    );
+}
