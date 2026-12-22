@@ -225,7 +225,33 @@ fn record_output(
     })
 }
 
-/// Starts a thread that copies what the user types to the recording and to
+/// What the end of the input of `beta` means.
+#[derive(Clone, Copy)]
+enum InputEnd {
+    /// The input is a pipe. The program gets a newline and the end of its
+    /// input, from the drop of its writer.
+    Pipe,
+    /// The terminal closed. The recording stops, and nothing is typed.
+    Hangup,
+    /// The terminal closed, and the parent of `beta` set SIGHUP to ignore. The
+    /// program gets the end of its input.
+    IgnoredHangup,
+}
+
+impl InputEnd {
+    /// Finds the meaning of the end of standard input.
+    fn of_stdin() -> Self {
+        if !io::stdin().is_tty() {
+            Self::Pipe
+        } else if stopsignals::signals_to_read().contains(&libc::SIGHUP) {
+            Self::Hangup
+        } else {
+            Self::IgnoredHangup
+        }
+    }
+}
+
+/// Starts a thread that copies `input`, what the user types, to the recording and to
 /// `writer`, the input of the recorded program.
 ///
 /// The read blocks until a person types, so nothing waits for this thread.
@@ -236,16 +262,16 @@ fn record_output(
 /// recording continues, and the program gets the end of its input.
 fn record_input(
     session: Arc<RecordingSession>,
+    mut input: impl Read + Send + 'static,
     mut writer: Box<dyn Write + Send>,
+    end: InputEnd,
     stop: Sender<c_int>,
 ) {
-    let is_terminal = io::stdin().is_tty();
-    let stops_at_hangup = stopsignals::signals_to_read().contains(&libc::SIGHUP);
     thread::spawn(move || {
         let mut buffer = vec![0; 4096];
         let mut decoder = TextDecoder::default();
         let forwards = loop {
-            match io::stdin().read(&mut buffer) {
+            match input.read(&mut buffer) {
                 Ok(0) => break true, // EOF
                 Ok(n) => {
                     let data = &buffer[..n];
@@ -266,16 +292,20 @@ fn record_input(
         };
         session.add_event(EventType::Input, decoder.finish());
 
-        if !forwards || !is_terminal {
-            // The drop of the writer types a newline and the end of the input.
+        if !forwards {
             return;
         }
-        if stops_at_hangup {
-            let _ = stop.send(libc::SIGHUP);
-        } else {
+        match end {
+            // The drop of the writer types a newline and the end of the input.
+            InputEnd::Pipe => return,
+            InputEnd::Hangup => {
+                let _ = stop.send(libc::SIGHUP);
+            }
             // The first byte ends a half-typed line, and the second one is then
             // the end of the input.
-            let _ = writer.write_all(&[END_OF_INPUT; 2]);
+            InputEnd::IgnoredHangup => {
+                let _ = writer.write_all(&[END_OF_INPUT; 2]);
+            }
         }
         // The newline of the drop runs a half-typed line. The terminal of a
         // person does not do that when it closes.
@@ -578,7 +608,13 @@ pub async fn record(
         .context("Failed to take PTY writer")?;
 
     let output_thread = record_output(session.clone(), reader);
-    record_input(session.clone(), writer, stop);
+    record_input(
+        session.clone(),
+        io::stdin(),
+        writer,
+        InputEnd::of_stdin(),
+        stop,
+    );
 
     let ending = wait_for_end(&mut *child, &*pair.master, &stops);
     wait_for_thread(&output_thread, OUTPUT_GRACE);
@@ -603,12 +639,14 @@ pub async fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        next_stop, recorded_size, write_recording, EventType, RecordingSession, TextDecoder, GLANCE,
+        next_stop, record_input, recorded_size, write_recording, EventType, InputEnd,
+        RecordingSession, TextDecoder, GLANCE,
     };
-    use std::io::{self, Write};
+    use std::ffi::c_int;
+    use std::io::{self, Read, Write};
     use std::path::PathBuf;
-    use std::sync::mpsc;
-    use std::time::Instant;
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
 
     /// The size of a window that a terminal really holds.
     const REAL: (u16, u16) = (120, 40);
@@ -654,6 +692,74 @@ mod tests {
     fn a_full_disk_fails_the_save_of_a_short_compressed_recording() {
         let result = write_short_recording(FullDisk { room: GZIP_HEADER }, true);
         assert!(result.is_err(), "the last write failed: {result:?}");
+    }
+
+    /// A writer of a program that takes no byte. Its drop closes `_alive`.
+    struct BrokenWriter {
+        _alive: mpsc::Sender<()>,
+    }
+
+    impl Write for BrokenWriter {
+        fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Records an input of two reads with a [`BrokenWriter`].
+    fn record_with_a_broken_writer() -> (
+        Arc<RecordingSession>,
+        mpsc::Receiver<c_int>,
+        mpsc::Receiver<()>,
+    ) {
+        let session = Arc::new(RecordingSession::new(
+            PathBuf::new(),
+            false,
+            80,
+            24,
+            String::new(),
+        ));
+        let (stop, stops) = mpsc::channel();
+        let (alive, writer_drop) = mpsc::channel();
+        record_input(
+            session.clone(),
+            (&b"one"[..]).chain(&b"two"[..]),
+            Box::new(BrokenWriter { _alive: alive }),
+            InputEnd::Hangup,
+            stop,
+        );
+        (session, stops, writer_drop)
+    }
+
+    #[test]
+    fn a_failed_write_to_the_program_does_not_stop_the_read_of_the_input() {
+        let (session, stops, _writer_drop) = record_with_a_broken_writer();
+        assert_eq!(
+            stops.recv_timeout(Duration::from_secs(60)),
+            Ok(libc::SIGHUP)
+        );
+        let recording = session.recording.lock().unwrap();
+        let input: String = recording
+            .events
+            .iter()
+            .filter(|event| matches!(event.event_type, EventType::Input))
+            .map(|event| event.data.as_str())
+            .collect();
+        assert_eq!(input, "onetwo");
+    }
+
+    /// The drop of the real writer types a newline, which runs a half-typed
+    /// line.
+    #[test]
+    fn a_failed_write_to_the_program_does_not_drop_its_writer() {
+        let (_session, _stops, writer_drop) = record_with_a_broken_writer();
+        assert_eq!(
+            writer_drop.recv_timeout(Duration::from_millis(500)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
     }
 
     /// Characters of 1, 2, 3, and 4 bytes.

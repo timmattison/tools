@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -251,6 +252,28 @@ impl Run {
             .expect("the terminal is open")
             .write_all(bytes)
             .expect("the terminal takes the keys");
+    }
+
+    /// Types `bytes`, a large number of bytes, into the terminal.
+    ///
+    /// A thread does the write, because the write blocks while `beta` does not
+    /// read. Its copy of the master end is gone when this function returns, so
+    /// [`Run::close_terminal`] still closes the terminal.
+    pub fn paste(&mut self, bytes: Vec<u8>) {
+        let mut terminal = self
+            .terminal
+            .as_ref()
+            .expect("the terminal is open")
+            .try_clone()
+            .expect("a copy of the master end");
+        let (report, reports) = mpsc::channel();
+        thread::spawn(move || {
+            let written = terminal.write_all(&bytes);
+            drop(terminal);
+            let _ = report.send(written);
+        });
+        self.wait_until("the end of the paste", |_| reports.try_recv().ok())
+            .expect("the terminal takes the paste");
     }
 
     /// Sends `signal` to `beta`. The parent gets it when the parent is a

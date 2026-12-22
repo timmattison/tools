@@ -227,6 +227,25 @@ fn a_terminal_that_closes_with_no_signal_stops_the_recording() {
     run.assert_no_program_stays();
 }
 
+/// The number of bytes of a large paste. It is more than the two
+/// pseudo-terminals hold.
+const LARGE_PASTE: usize = 300 * 1024;
+
+/// The write of a large paste to a program that does not read blocks. The end
+/// of the terminal must still be a hangup.
+#[test]
+fn a_program_that_reads_no_input_does_not_hide_the_end_of_the_terminal() {
+    let mut run = Run::start(
+        "#!/bin/sh\necho \"$$\" > \"$0.pids\"\nstty raw -echo\necho READY\nexec sleep 300\n",
+        Parent::KeepsHangup,
+    );
+    run.wait_for(READY);
+    run.paste(vec![b'x'; LARGE_PASTE]);
+    run.close_terminal();
+    run.assert_exit_code(129);
+    run.assert_no_program_stays();
+}
+
 /// The end of a pipe is not a hangup. The program gets the end of its input, and
 /// the recording holds the output that comes after it.
 #[test]
