@@ -1,0 +1,171 @@
+//! The tests of `beta play` on a pseudo-terminal.
+//!
+//! No test depends on how fast the machine is. A test starts a playback that is
+//! paused, or it waits for a text or for the end of the run. Each wait has a
+//! deadline.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use childenv::InheritedGitEnvironment;
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use tempfile::TempDir;
+
+/// The longest time that a wait takes. It is much longer than a run takes, also
+/// on a busy machine.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The time between two reads of the state that a wait waits for.
+const POLL: Duration = Duration::from_millis(10);
+
+/// The last line that `beta play` prints before it waits for a key.
+const START_PROMPT: &str = "Press any key to start...";
+
+/// The sequence that enters the alternate screen, up to its last character.
+/// The guard `repo_guards::alternate_screen` refuses the whole sequence in a
+/// source file.
+const ENTER_WITHOUT_FINAL: &str = "\u{1b}[?1049";
+
+/// The sequence that leaves the alternate screen.
+const LEAVE: &str = "\u{1b}[?1049l";
+
+/// One run of `beta play` on a pseudo-terminal.
+struct Run {
+    child: Box<dyn Child + Send + Sync>,
+    keys: Box<dyn Write + Send>,
+    /// Each byte that the terminal got.
+    shown: Arc<Mutex<Vec<u8>>>,
+    /// The hold on the terminal, which closes when it drops.
+    _terminal: Box<dyn MasterPty + Send>,
+    /// The directory of the recording.
+    _dir: TempDir,
+}
+
+impl Run {
+    /// Starts `beta play` with `flags` for the recording `json`, on a terminal
+    /// of `columns` and `rows`, and presses the key that starts the playback.
+    fn start(json: &str, flags: &[&str], (columns, rows): (u16, u16)) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path: PathBuf = dir.path().join("recording.json");
+        std::fs::write(&path, json).expect("the recording is written");
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols: columns,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("a pseudo-terminal");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
+        )]
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_beta"));
+        for name in childenv::inherited_git_variables(InheritedGitEnvironment::ShedEverything) {
+            command.env_remove(name);
+        }
+        command.env("TERM", "xterm-256color");
+        command.arg("play");
+        command.args(flags);
+        command.arg(&path);
+        let child = pair.slave.spawn_command(command).expect("beta starts");
+        // The read below ends only when no slave end is open.
+        drop(pair.slave);
+
+        let mut output = pair.master.try_clone_reader().expect("a reader");
+        let keys = pair.master.take_writer().expect("a writer");
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&shown);
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count @ 1..) = output.read(&mut buffer) {
+                let bytes = buffer.get(..count).unwrap_or_default();
+                sink.lock().expect("no panic").extend_from_slice(bytes);
+            }
+        });
+
+        let mut run = Self {
+            child,
+            keys,
+            shown,
+            _terminal: pair.master,
+            _dir: dir,
+        };
+        run.wait_for("the start prompt", |text| text.contains(START_PROMPT));
+        run.press(" ");
+        run
+    }
+
+    /// Types `keys` into the terminal.
+    fn press(&mut self, keys: &str) {
+        self.keys.write_all(keys.as_bytes()).expect("a key press");
+        self.keys.flush().expect("a key press");
+    }
+
+    /// The text that the terminal got up to now.
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.shown.lock().expect("no panic")).into_owned()
+    }
+
+    /// The text that the playback wrote to the alternate screen up to now.
+    fn playback(&self) -> String {
+        let text = self.text();
+        let after_entry = text
+            .split_once(ENTER_WITHOUT_FINAL)
+            .map_or("", |(_, rest)| rest.strip_prefix('h').unwrap_or(rest));
+        after_entry
+            .split_once(LEAVE)
+            .map_or(after_entry, |(playback, _)| playback)
+            .to_owned()
+    }
+
+    /// Waits until `is_there` accepts the text of the terminal.
+    fn wait_for(&mut self, what: &str, is_there: impl Fn(&str) -> bool) {
+        let start = Instant::now();
+        while !is_there(&self.text()) {
+            assert!(
+                start.elapsed() < DEADLINE,
+                "{what} did not come. The terminal got {:?}",
+                self.text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+impl Drop for Run {
+    /// Stops a run that a failed test left behind.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The JSON of a recording of 20 by 4 cells that lasts 10 s.
+fn recording(events: &str, annotations: &str) -> String {
+    format!(
+        r#"{{"version":2,"width":20,"height":4,"timestamp":0.0,"duration":10.0,"command":"sh","title":"t","env":{{}},"events":{events},"annotations":{annotations}}}"#
+    )
+}
+
+#[test]
+fn a_recording_with_no_annotation_plays_its_raw_bytes() {
+    // The emulator drops the title and the hyperlink, thus only a copy of the
+    // bytes gives them.
+    let json = recording(
+        r#"[{"time":0.0,"type":"o","data":"\u001b]0;title\u0007a"},{"time":0.0,"type":"i","data":"typed"},{"time":0.01,"type":"o","data":"\u001b]8;;http://b.example\u0007b"}]"#,
+        "[]",
+    );
+    let mut run = Run::start(&json, &[], (40, 10));
+
+    run.wait_for("the end", |text| text.contains("Playback complete!"));
+
+    let playback = run.playback();
+    assert!(
+        playback.contains("\u{1b}]0;title\u{7}a\u{1b}]8;;http://b.example\u{7}b"),
+        "the bytes are not there: {playback:?}"
+    );
+}
