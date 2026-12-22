@@ -58,7 +58,8 @@
 //! Each line goes to standard error through a [`Console`]:
 //!
 //! - Before its first tick, the run writes the start line: the name, the
-//!   limit, and how to stop `wb`.
+//!   limit, and how to stop `wb`: Ctrl-C, or a `kill -QUIT` command when the
+//!   parent of `wb` set `SIGINT` to ignore.
 //! - When standard error is a terminal, the run writes the status line again
 //!   in place each [`STATUS_PERIOD`], cut to the width of the terminal. Each
 //!   other line erases the status line first. A pipe gets no status line.
@@ -77,10 +78,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use signal_hook::consts::{SIGCONT, SIGQUIT, SIGTSTP};
+use signal_hook::consts::{SIGCONT, SIGINT, SIGQUIT, SIGTSTP};
 use termbar::TerminalWidth;
 
-use crate::console::{exit_summary, start_line, status_text, Console, STATUS_PERIOD};
+use crate::console::{exit_summary, start_line, status_text, Console, StopWay, STATUS_PERIOD};
 use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
@@ -307,8 +308,15 @@ fn limit_until_end(
     // path out of the run, the status line goes away before the drop of the
     // limiter writes a line, and before `run` prints an error.
     let _eraser = console.eraser();
+    // The list is the same as at the registration: a signal that the parent
+    // set to ignore is still ignored.
+    let stop_way = if stopsignals::signals_to_read().contains(&SIGINT) {
+        StopWay::CtrlC
+    } else {
+        StopWay::Quit { pid: me.pid, owner }
+    };
     // A failed write is ignored: the terminal can be gone.
-    let _ = writeln!(out, "{}", start_line(&name_text, limit));
+    let _ = writeln!(out, "{}", start_line(&name_text, limit, stop_way));
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;

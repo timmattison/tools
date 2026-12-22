@@ -133,6 +133,13 @@ line:
 wb: holds node to 1.00 cores (100%). Press Ctrl-C to stop wb and resume each process that it stopped.
 ```
 
+If the parent of `wb` set Ctrl-C to ignore, for example for a job of a script, the start line names a
+command in its place. For a run of root, the command starts with `sudo`:
+
+```
+wb: holds node to 1.00 cores (100%). Run `kill -QUIT 4242` to stop wb and resume each process that it stopped.
+```
+
 If the standard error is a terminal, the run writes one status line each second, in place of the
 last one:
 
