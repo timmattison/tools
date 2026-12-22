@@ -206,7 +206,7 @@ fn a_type_that_is_not_known_is_refused_with_the_list_of_types() {
         assert_refused(
             &one(&set(boolean(), "type", name)),
             "options.k.type",
-            "Use one of `number`, `integer`, `boolean`.",
+            "Use one of `number`, `integer`, `boolean`, `string`, `enum`.",
         );
     }
 }
@@ -453,6 +453,148 @@ fn a_field_that_a_number_or_an_integer_does_not_have_is_refused() {
             &one(&set(typed("integer", 1), field, 1)),
             &format!("options.k.{field}"),
             "The permitted fields are `type`, `default`, `label`, `help`, `min`, `max`.",
+        );
+    }
+}
+
+/// The multi-byte texts of the acceptance criteria.
+const MULTI_BYTE: [&str; 3] = ["日本語", "🎉", "café"];
+
+/// An `enum` option with the values `values` and the default `default`.
+fn choice(values: impl Into<Value>, default: impl Into<Value>) -> Value {
+    set(typed("enum", default), "values", values)
+}
+
+#[test]
+fn a_string_gives_its_default_and_its_limit() {
+    let option = parsed(&typed("string", "text"));
+    assert_eq!(
+        option.option_type(),
+        &OptionType::String { max_length: None }
+    );
+    assert_eq!(
+        option.default_value(),
+        &OptionValue::Text("text".to_owned())
+    );
+    let option = parsed(&set(typed("string", ""), "max_length", u64::MAX));
+    assert_eq!(
+        option.option_type(),
+        &OptionType::String {
+            max_length: Some(u64::MAX)
+        }
+    );
+    for text in MULTI_BYTE {
+        let option = parsed(&typed("string", text));
+        assert_eq!(option.default_value(), &OptionValue::Text(text.to_owned()));
+    }
+}
+
+#[test]
+fn a_maximum_length_counts_characters() {
+    let limited = |default: &str, max: u64| set(typed("string", default), "max_length", max);
+    for (default, max) in [("", 0), ("abc", 3), ("日本語", 3), ("🎉", 1), ("café", 4)] {
+        parsed(&limited(default, max));
+    }
+    for (default, max, next_step) in [
+        ("a", 0, "has a length of 1. Write at most 0 characters."),
+        ("abcd", 3, "has a length of 4. Write at most 3 characters."),
+        (
+            "日本語🎉",
+            3,
+            "has a length of 4. Write at most 3 characters.",
+        ),
+        ("café", 3, "has a length of 4. Write at most 3 characters."),
+    ] {
+        assert_refused(&one(&limited(default, max)), "options.k.default", next_step);
+    }
+}
+
+#[test]
+fn a_maximum_length_that_is_not_a_count_is_refused() {
+    for value in [json!(-1), json!(3.0), json!(null), json!("3")] {
+        assert_refused(
+            &one(&set(typed("string", ""), "max_length", value)),
+            "options.k.max_length",
+            "Write an integer of 0 or more.",
+        );
+    }
+}
+
+#[test]
+fn a_default_that_is_not_a_string_is_refused() {
+    for default in [json!(null), json!(3), json!(true), json!([])] {
+        assert_refused(
+            &one(&typed("string", default)),
+            "options.k.default",
+            "Write a string.",
+        );
+    }
+}
+
+#[test]
+fn an_enum_gives_its_values_and_its_default() {
+    let values = ["b", "a", "", "日本語", "🎉", "café"];
+    for default in values {
+        let option = parsed(&choice(json!(values), default));
+        assert_eq!(
+            option.option_type(),
+            &OptionType::Enum {
+                values: values.map(str::to_owned).to_vec()
+            }
+        );
+        assert_eq!(
+            option.default_value(),
+            &OptionValue::Choice(default.to_owned())
+        );
+    }
+}
+
+#[test]
+fn an_enum_without_values_is_refused() {
+    assert_refused(
+        &one(&typed("enum", "a")),
+        "options.k.values",
+        "is absent. Add it: write ",
+    );
+    for (values, next_step) in [
+        (json!([]), "is empty. Write at least one string."),
+        (json!(null), "is null. Write an array of strings."),
+        (json!("a"), "is a string. Write an array of strings."),
+        (json!(["a", 1]), "holds a number. Write only strings."),
+        (
+            json!(["a", "日本語", "a"]),
+            "holds \"a\" two times. Remove one of them.",
+        ),
+    ] {
+        assert_refused(&one(&choice(values, "a")), "options.k.values", next_step);
+    }
+}
+
+#[test]
+fn a_default_that_is_not_a_value_of_the_enum_is_refused() {
+    for default in [json!("c"), json!("A"), json!(""), json!(null), json!(1)] {
+        assert_refused(
+            &one(&choice(json!(["a", "b"]), default)),
+            "options.k.default",
+            "Write one of \"a\", \"b\".",
+        );
+    }
+}
+
+#[test]
+fn a_field_that_a_string_or_an_enum_does_not_have_is_refused() {
+    for field in ["min", "max", "step", "values"] {
+        assert_refused(
+            &one(&set(typed("string", ""), field, 1)),
+            &format!("options.k.{field}"),
+            "The permitted fields are `type`, `default`, `label`, `help`, `max_length`.",
+        );
+    }
+    for field in ["min", "max", "step", "max_length"] {
+        assert_refused(
+            &one(&set(choice(json!(["a"]), "a"), field, 1)),
+            &format!("options.k.{field}"),
+            "The permitted fields are `type`, `default`, `label`, `help`, `values`.",
         );
     }
 }

@@ -193,6 +193,7 @@ fn within<T: PartialOrd + fmt::Display + Copy>(
 /// field or of the option.
 fn check_value(option_type: &OptionType, value: &Value) -> Result<OptionValue, String> {
     match option_type {
+        OptionType::String { .. } | OptionType::Enum { .. } => Err(String::new()),
         &OptionType::Number { min, max, .. } => to_number(value)
             .and_then(|number| within(number, min, max))
             .map(OptionValue::Number),
@@ -272,6 +273,16 @@ pub enum OptionType {
     },
     /// `true` or `false`.
     Boolean,
+    /// A text.
+    String {
+        /// The largest number of characters, not of bytes.
+        max_length: Option<u64>,
+    },
+    /// One of a list of strings.
+    Enum {
+        /// The permitted strings, in the order of the file.
+        values: Vec<String>,
+    },
 }
 
 /// The value of one option. The variants agree with `option-value` of the WIT
@@ -284,6 +295,10 @@ pub enum OptionValue {
     Integer(i64),
     /// The value of a `boolean` option.
     Boolean(bool),
+    /// The value of a `string` option.
+    Text(String),
+    /// The value of an `enum` option.
+    Choice(String),
 }
 
 /// One option that a manifest declares.
