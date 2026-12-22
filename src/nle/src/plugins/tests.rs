@@ -45,25 +45,32 @@ fn build_directory() -> PathBuf {
     workspace_root().join("target/nle-example-plugins")
 }
 
+/// Builds the plugins in the release profile, with `target` as more arguments
+/// of cargo.
+fn build(target: &[&str]) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = childenv::fixture_command(cargo)
+        .args(["build", "--locked", "--release"])
+        .args(["-p", EVENT_FORM, "-p", IN_PLACE_FORM])
+        .args(["-p", SPAN_FORM, "-p", CONFORMANCE])
+        .args(target)
+        .arg("--target-dir")
+        .arg(build_directory())
+        .current_dir(workspace_root())
+        .output()
+        .expect("cargo starts");
+    assert!(
+        output.status.success(),
+        "the plugins do not build: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Builds each plugin one time for this process, and gives the directory of the
 /// components.
 fn components() -> &'static Path {
     static COMPONENTS: LazyLock<PathBuf> = LazyLock::new(|| {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let output = childenv::fixture_command(cargo)
-            .args(["build", "--locked", "--release", "--target", TARGET])
-            .args(["-p", EVENT_FORM, "-p", IN_PLACE_FORM])
-            .args(["-p", SPAN_FORM, "-p", CONFORMANCE])
-            .arg("--target-dir")
-            .arg(build_directory())
-            .current_dir(workspace_root())
-            .output()
-            .expect("cargo starts");
-        assert!(
-            output.status.success(),
-            "the plugins do not build: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        build(&["--target", TARGET]);
         build_directory().join(TARGET).join("release")
     });
     &COMPONENTS
@@ -221,6 +228,13 @@ fn without_a_wait<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     receive
         .recv_timeout(WAIT_LIMIT)
         .expect("the call answers before the limit")
+}
+
+/// `cargo build --workspace` builds the example plugins for this machine too. A
+/// linker on Linux refuses the names of the exports of a component.
+#[test]
+fn the_plugins_link_for_this_machine() {
+    build(&[]);
 }
 
 /// The plugin and the native filter render one project to the same recording,
