@@ -277,13 +277,32 @@ impl Run {
         serde_json::from_slice(&text).ok()
     }
 
-    /// Waits until the recording is complete on the disk, and does not read the
-    /// terminal in that time.
-    pub fn wait_for_recording_without_a_read(&self) {
+    /// Waits until `done` is true, and does not read the terminal in that time.
+    /// The text `what` names the state that the test waits for.
+    fn wait_without_a_read(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let deadline = Instant::now() + PATIENCE;
-        while self.saved_recording().is_none() {
-            assert!(Instant::now() < deadline, "beta saved no recording");
+        while !done(self) {
+            assert!(
+                Instant::now() < deadline,
+                "{what} did not occur while nothing read the terminal"
+            );
             thread::sleep(GLANCE);
+        }
+    }
+
+    /// Waits until the recording is complete on the disk, and until `beta`
+    /// ends. The test does not read the terminal in that time.
+    ///
+    /// On macOS, the system holds a process at its exit until a reader takes
+    /// the output of its terminal, so the wait for the end is on Linux only.
+    pub fn wait_for_save_and_exit_without_a_read(&mut self) {
+        self.wait_without_a_read("the save", |run| run.saved_recording().is_some());
+        if cfg!(target_os = "linux") {
+            self.wait_without_a_read("the end of beta", |run| {
+                let status = run.beta.try_wait().expect("read the state of beta");
+                run.reaped = status.is_some();
+                run.reaped
+            });
         }
     }
 

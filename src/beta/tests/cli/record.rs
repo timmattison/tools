@@ -70,3 +70,31 @@ fn a_program_that_ends_needs_no_key_to_end_the_recording() {
     run.assert_exit_code(0);
     assert!(run.recorded_output().contains(READY));
 }
+
+/// The children of the program inherit the ignored signal, so the whole group
+/// must end.
+#[test]
+fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
+    let ignoring = WAITING.replace("#!/bin/sh\n", "#!/bin/sh\ntrap '' HUP\n");
+    let mut run = Run::start(&ignoring, Hangup::Default);
+    run.wait_for(READY);
+    run.signal(libc::SIGTERM);
+    assert_stopped(run, 143);
+}
+
+/// The test reads nothing, so the write of the output blocks when the terminal
+/// is full. Neither the save nor the end of `beta` can wait for that write.
+#[test]
+fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
+    let mut run = Run::start(
+        "#!/bin/sh\necho \"$$\" > \"$0.pids\"\necho READY\nexec yes\n",
+        Hangup::Default,
+    );
+    run.wait_for(READY);
+    // The program fills the terminal in this time. A slow machine fills less of
+    // it, and the test then passes without a blocked write.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    run.signal(libc::SIGTERM);
+    run.wait_for_save_and_exit_without_a_read();
+    assert_stopped(run, 143);
+}
