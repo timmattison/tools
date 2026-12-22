@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
@@ -74,6 +75,16 @@ impl PartialFile {
         self.0.is_partial.store(true, Ordering::SeqCst);
     }
 
+    /// Makes the file, and says that it is a partial file from now on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the system cannot make the file.
+    pub fn create(&self) -> io::Result<File> {
+        self.begin();
+        File::create(&self.0.path)
+    }
+
     /// Says that the file is not a partial file of the run: it is complete, or
     /// the run could not make it. Nothing removes the file after this call.
     pub fn keep(&self) {
@@ -117,6 +128,7 @@ impl Inner {
 mod tests {
     use super::PartialFile;
     use std::fs;
+    use std::io;
     use std::path::Path;
 
     /// Names that hold one, two, three and four bytes for each character.
@@ -184,6 +196,44 @@ mod tests {
         partial.remove();
 
         assert!(path.exists(), "the later file is gone");
+    }
+
+    /// A different process can make a file at the path just before the run.
+    #[test]
+    fn create_refuses_a_file_that_is_already_there() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("data.gz");
+        fs::write(&path, "the file of the person").expect("make the file");
+        let partial = PartialFile::new(&path).expect("a path with no NUL");
+
+        let made = partial.create().map(drop).map_err(|error| error.kind());
+        partial.remove();
+
+        assert_eq!(made, Err(io::ErrorKind::AlreadyExists));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read the file"),
+            "the file of the person"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_refuses_a_link_to_a_file_that_is_not_there() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("data.gz");
+        let target = directory.path().join("target.gz");
+        std::os::unix::fs::symlink(&target, &path).expect("make the link");
+        let partial = PartialFile::new(&path).expect("a path with no NUL");
+
+        let made = partial.create().map(drop);
+        partial.remove();
+
+        assert!(made.is_err(), "the run made the target of the link");
+        assert!(
+            fs::symlink_metadata(&path).is_ok(),
+            "the link of the person is gone"
+        );
+        assert!(!target.exists(), "a file is at the target of the link");
     }
 
     #[cfg(unix)]

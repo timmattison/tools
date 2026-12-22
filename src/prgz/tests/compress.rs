@@ -664,3 +664,36 @@ fn a_removal_after_a_run_that_made_no_file_leaves_a_link_at_the_output_path() {
         "the link of the user is gone"
     );
 }
+
+/// The link names a file that is not there, in a directory that is there. The
+/// run would make that file through the link, and the failed read would then
+/// remove the link of the user.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_file_at_the_output_path_stays() {
+    let dir = temp_dir();
+    let input = dir.path().join("a-directory");
+    fs::create_dir(&input).unwrap();
+    let store = dir.path().join("store");
+    fs::create_dir(&store).unwrap();
+    let target = store.join("data.gz");
+    let path = default_output_path(&input);
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let output = output_at(&path);
+
+    let error =
+        prgz::compress_file(&input, &output, &|_| true, &|| false, &mut |_| {}).unwrap_err();
+
+    assert!(
+        fs::symlink_metadata(&path).is_ok(),
+        "the link of the user is gone"
+    );
+    assert!(!target.exists(), "a file is at the target of the link");
+    assert!(
+        matches!(
+            &error,
+            CompressError::CreateOutput { source, .. } if source.to_string().contains("link")
+        ),
+        "the error is {error}"
+    );
+}
