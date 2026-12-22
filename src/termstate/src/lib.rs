@@ -14,8 +14,10 @@
 //! The scrolling region obeys the rules of xterm, in its `cursor.c`,
 //! `charproc.c` and `util.c`: LF, VT, FF, IND, NEL, RI, SU, SD, IL, DL, CUU,
 //! CUD, CNL and CPL stop or scroll at the margins as they do there. DECALN
-//! (`ESC # 8`) only resets the region. The emulator has no origin mode (mode 6)
-//! and no side margins (mode 69 and DECSLRM).
+//! (`ESC # 8`) only resets the region. SD has the two forms `CSI T` and
+//! `CSI ^`. A soft reset (DECSTR or DECSCL) and RIS reset the region. The
+//! emulator has no origin mode (mode 6) and no side margins (mode 69 and
+//! DECSLRM).
 //!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
@@ -405,8 +407,8 @@ fn standard_palette() -> Vec<(u8, u8, u8)> {
 /// writer can say the color again in the form that the source used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorSource {
-    /// The default color of the theme. SGR 0, RIS, DECSTR, and a cleared cell
-    /// give it.
+    /// The default color of the theme. SGR 0, RIS, a soft reset (DECSTR or
+    /// DECSCL), and a cleared cell give it.
     #[default]
     Default,
     /// One of the 16 base colors, from 0 to 15. SGR 30-37 and 40-47 give 0 to
@@ -555,6 +557,11 @@ const FF: u8 = 0x0c;
 /// The bytes that move the parser out of the escape state. Each other byte
 /// runs there, or the parser ignores it.
 const ESCAPE_EXIT: std::ops::RangeInclusive<u8> = 0x20..=0x7e;
+
+/// The levels of DECSCL (`CSI Ps ; Ps " p`) that run a soft reset, as an
+/// xterm with its default ID, VT420. DECSCL with a different or a missing first
+/// parameter does nothing.
+pub const SOFT_RESET_LEVELS: std::ops::RangeInclusive<u16> = 61..=64;
 
 /// The count that parameter `index` of `params` gives: its value, or 1 when
 /// the parameter is missing or 0. A terminal reads a count of 0 as 1.
@@ -1071,9 +1078,9 @@ impl TerminalState {
         (self.cursor_x, self.cursor_y)
     }
 
-    /// Returns the scrolling region as `(top, bottom)`, counted from zero,
-    /// with both rows included. `CSI Pt ; Pb r` (DECSTBM) sets it. It is the
-    /// full screen after `new`, RIS, DECSTR, and DECALN.
+    /// Returns the scrolling region as `(top, bottom)`, counted from zero, with
+    /// both rows included. `CSI Pt ; Pb r` (DECSTBM) sets it. It is the full
+    /// screen after `new`, RIS, a soft reset (DECSTR or DECSCL), and DECALN.
     pub fn scroll_region(&self) -> (usize, usize) {
         (self.scroll_top, self.scroll_bottom)
     }
@@ -1082,8 +1089,8 @@ impl TerminalState {
     /// `(column, row)`, counted from zero. A restore of the cursor goes there.
     /// `ESC 7`, `CSI s`, and `CSI ? 1048 h` save it. `CSI ? 1049 h` saves it
     /// for the normal screen, then switches to the alternate screen, which has
-    /// a save slot of its own.
-    /// RIS and DECSTR put it at the top left.
+    /// a save slot of its own. RIS and a soft reset (DECSTR or DECSCL) put it
+    /// at the top left.
     pub fn saved_cursor_position(&self) -> (usize, usize) {
         let saved = self.saved_slot();
         (saved.x, saved.y)
@@ -1097,7 +1104,7 @@ impl TerminalState {
 
     /// Returns whether autowrap is on (mode 7, DECAWM). `CSI ? 7 h` turns it
     /// on, and `CSI ? 7 l` turns it off. It is on after `new`, after RIS, and
-    /// after DECSTR.
+    /// after a soft reset (DECSTR or DECSCL).
     pub fn uses_autowrap(&self) -> bool {
         self.autowrap
     }
@@ -1385,15 +1392,15 @@ impl TerminalState {
         self.strikethrough = false;
     }
 
-    /// Resets the state that a soft reset (DECSTR) and a full reset (RIS) both
-    /// reset, as the common part of ReallyReset in xterm's charproc.c: the
-    /// scrolling region, the pen, the character set, autowrap, the visibility
-    /// of the cursor, and the palette of OSC 4. The cursor, a pending wrap,
-    /// the cells, the alternate screen, and the default colors of OSC 10 and
-    /// OSC 11 do not change.
+    /// Resets the state that a soft reset (DECSTR or DECSCL) and a full reset
+    /// (RIS) both reset, as the common part of ReallyReset in xterm's
+    /// charproc.c: the scrolling region, the pen, the character set, autowrap,
+    /// the visibility of the cursor, and the palette of OSC 4. The cursor, a
+    /// pending wrap, the cells, the alternate screen, and the default colors of
+    /// OSC 10 and OSC 11 do not change.
     ///
     /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
-    /// and strikethrough at a DECSTR.
+    /// and strikethrough at a soft reset.
     fn reset_modes(&mut self) {
         self.reset_scroll_region();
         self.reset_pen();
@@ -1403,9 +1410,12 @@ impl TerminalState {
         self.dynamic_palette = standard_palette();
     }
 
-    /// Runs a soft reset (DECSTR, `CSI ! p`), as ReallyReset in xterm's
+    /// Runs a soft reset (DECSTR or DECSCL), as ReallyReset in xterm's
     /// charproc.c with `full` false. The saved cursor of the current screen
     /// goes to the top left, with the pen and the character set of the reset.
+    /// DECSTR is `CSI ! p`. DECSCL is `CSI 61 " p` to `CSI 64 " p`, with the
+    /// levels of `SOFT_RESET_LEVELS`. The emulator has no other state of
+    /// DECSCL: it does not keep the level or the 8-bit controls.
     fn soft_reset(&mut self) {
         self.reset_modes();
         self.saved[usize::from(self.alt_screen)] = SavedCursor {
@@ -2026,7 +2036,13 @@ impl TerminalState {
             return;
         }
 
-        if intermediates == b"!" && action == 'p' {
+        let decscl = intermediates == b"\""
+            && params
+                .iter()
+                .next()
+                .and_then(<[u16]>::first)
+                .is_some_and(|level| SOFT_RESET_LEVELS.contains(level));
+        if action == 'p' && (intermediates == b"!" || decscl) {
             self.soft_reset();
             return;
         }

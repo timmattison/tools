@@ -1677,7 +1677,7 @@ fn vt_and_ff_do_the_same_as_a_line_feed() {
     }
 }
 
-// Tests of the soft reset (DECSTR).
+// Tests of the soft reset (DECSTR or DECSCL).
 
 /// The soft reset (DECSTR).
 const DECSTR: &str = "\x1b[!p";

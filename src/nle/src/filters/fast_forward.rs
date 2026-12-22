@@ -286,8 +286,9 @@ enum Effect {
     /// holds, and moves the cursor home. A DECSTBM that the terminal ignores
     /// is no `Effect`.
     SetRegion(String),
-    /// DECSTR (`CSI ! p`) resets the region and puts the saved cursor at
-    /// home. It does not move the cursor.
+    /// A soft reset (DECSTR or DECSCL, `CSI ! p` or `CSI 61 " p` to
+    /// `CSI 64 " p`) resets the region and puts the saved cursor at home. It
+    /// does not move the cursor.
     SoftReset,
     /// RIS (`ESC c`) resets the region, clears the whole screen, moves the
     /// cursor home, and puts the saved cursor at home.

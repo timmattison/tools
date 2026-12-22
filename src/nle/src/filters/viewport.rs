@@ -79,16 +79,15 @@
 //! `ESC 7`. Thus after the range, the save holds that pen and the ASCII set,
 //! and not the pen and the set that the program saved.
 //!
-//! For each output event of the region, the filter first writes the
-//! sequences that do not change a cell, in their order: each OSC, each
-//! DECSCUSR, mode 12 (the blink of the cursor), and BEL. In place of each
-//! full reset (RIS) and each soft reset (DECSTR), it writes a reset of the
-//! palette (OSC 104), because the terminal resets the palette there. Then it
-//! writes the paint of the screen after the event. A `Scanner` reads the
-//! events before the range too, so a sequence that the start of the range
-//! splits is read correctly. The filter removes each other byte of the event,
-//! and it removes an output event whose new data is empty. An input event
-//! stays as it is.
+//! For each output event of the region, the filter first writes the sequences
+//! that do not change a cell, in their order: each OSC, each DECSCUSR, mode 12
+//! (the blink of the cursor), and BEL. In place of each full reset (RIS) and
+//! each soft reset (DECSTR or DECSCL), it writes a reset of the palette (OSC
+//! 104), because the terminal resets the palette there. Then it writes the
+//! paint of the screen after the event. A `Scanner` reads the events before the
+//! range too, so a sequence that the start of the range splits is read
+//! correctly. The filter removes each other byte of the event, and it removes
+//! an output event whose new data is empty. An input event stays as it is.
 
 use serde::Deserialize;
 
@@ -656,10 +655,10 @@ fn shown_glyph(cells: &[Cell], column: usize, column_shown: &[bool]) -> Glyph {
     }
 }
 
-/// The part of the stream that `step`, the step of `c`, passes through: an
-/// OSC, a DECSCUSR, mode 12, and BEL. A full reset (RIS) and a soft reset
-/// (DECSTR) give `RESET_PALETTE`, because the terminal resets the palette
-/// there. Each other step gives nothing.
+/// The part of the stream that `step`, the step of `c`, passes through: an OSC,
+/// a DECSCUSR, mode 12, and BEL. A full reset (RIS) and a soft reset (DECSTR or
+/// DECSCL) give `RESET_PALETTE`, because the terminal resets the palette there.
+/// Each other step gives nothing.
 fn pass_through(step: &Step, c: char) -> String {
     match step {
         Step::Text if c == BEL => BEL.to_string(),
