@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::error::ManifestError;
 use crate::fields::{json_type, Fields};
-use crate::options::DeclaredOption;
+use crate::options::{parse_options, DeclaredOption};
 
 #[cfg(test)]
 mod tests;
@@ -233,6 +233,7 @@ pub struct Manifest {
     /// [`PluginFolder::component`] gives the checked path.
     entry: PathBuf,
     lookback: f64,
+    options: Vec<DeclaredOption>,
 }
 
 impl Manifest {
@@ -257,6 +258,7 @@ impl Manifest {
         )?;
         let entry = parse_entry(&fields.string("entry", "the relative path of the component")?)?;
         let lookback = parse_lookback(fields.optional("lookback")?, plugin_type)?;
+        let options = parse_options(&fields)?;
         Ok(Self {
             name,
             version,
@@ -264,6 +266,7 @@ impl Manifest {
             description,
             entry,
             lookback,
+            options,
         })
     }
 
@@ -295,7 +298,7 @@ impl Manifest {
     /// The options of the plugin, in the order of the file.
     #[must_use]
     pub fn options(&self) -> &[DeclaredOption] {
-        &[]
+        &self.options
     }
 
     /// One line of text for the list of plugins.

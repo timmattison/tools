@@ -59,10 +59,34 @@ impl<'a> Fields<'a> {
     /// two times.
     pub(crate) fn parse(text: &'a str) -> Result<Self, ManifestError> {
         let Entries(entries) = serde_json::from_str(text).map_err(ManifestError::Json)?;
-        let fields = Self {
-            prefix: String::new(),
-            entries,
-        };
+        Self::unique(String::new(), entries)
+    }
+
+    /// Reads the object `raw`, which is the value of the field `name` of this
+    /// object.
+    ///
+    /// # Errors
+    ///
+    /// Gives an error when `raw` is not a JSON object that can be read, or when
+    /// a key occurs two times.
+    pub(crate) fn object(&self, name: &str, raw: &'a RawValue) -> Result<Self, ManifestError> {
+        let text = raw.get();
+        // A raw value has no space around it. This test comes before each
+        // parse, thus a bad value inside the object names its own field.
+        if !text.starts_with('{') {
+            let value = serde_json::from_str(text).map_err(|_| self.unreadable(name))?;
+            return Err(self.error(
+                name,
+                format!("is {}. Write a JSON object.", json_type(&value)),
+            ));
+        }
+        let Entries(entries) = serde_json::from_str(text).map_err(|_| self.unreadable(name))?;
+        Self::unique(self.path(name), entries)
+    }
+
+    /// The fields of one object, when no two entries have the same key.
+    fn unique(prefix: String, entries: Vec<(String, &'a RawValue)>) -> Result<Self, ManifestError> {
+        let fields = Self { prefix, entries };
         let mut seen = HashSet::new();
         if let Some((key, _)) = fields.entries.iter().find(|(key, _)| !seen.insert(key)) {
             return Err(fields.error(
@@ -73,14 +97,36 @@ impl<'a> Fields<'a> {
         Ok(fields)
     }
 
-    /// The error of the field `name` of this object.
-    pub(crate) fn error(&self, name: &str, problem: String) -> ManifestError {
-        let field = if self.prefix.is_empty() {
+    /// The entries, in the order of the text.
+    pub(crate) fn entries(&self) -> &[(String, &'a RawValue)] {
+        &self.entries
+    }
+
+    /// The dotted path of the field `name` of this object.
+    fn path(&self, name: &str) -> String {
+        if self.prefix.is_empty() {
             name.to_owned()
         } else {
             format!("{}.{name}", self.prefix)
-        };
-        ManifestError::Field { field, problem }
+        }
+    }
+
+    /// The error of the field `name` of this object.
+    pub(crate) fn error(&self, name: &str, problem: String) -> ManifestError {
+        ManifestError::Field {
+            field: self.path(name),
+            problem,
+        }
+    }
+
+    /// The error of a field whose value cannot be read.
+    fn unreadable(&self, name: &str) -> ManifestError {
+        self.error(
+            name,
+            "holds a value that cannot be read. Use numbers in the range of \
+             a 64-bit float, and valid Unicode text."
+                .to_owned(),
+        )
     }
 
     /// Refuses each key that is not in `permitted`.
@@ -124,16 +170,7 @@ impl<'a> Fields<'a> {
     /// that is too large.
     pub(crate) fn optional(&self, name: &str) -> Result<Option<Value>, ManifestError> {
         self.raw(name)
-            .map(|raw| {
-                serde_json::from_str(raw.get()).map_err(|_| {
-                    self.error(
-                        name,
-                        "holds a value that cannot be read. Use numbers in the range of \
-                         a 64-bit float, and valid Unicode text."
-                            .to_owned(),
-                    )
-                })
-            })
+            .map(|raw| serde_json::from_str(raw.get()).map_err(|_| self.unreadable(name)))
             .transpose()
     }
 
@@ -148,6 +185,17 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| self.error(name, format!("is absent. Add it: write {next_step}.")))
     }
 
+    /// The text of the field `name`, or `None` when the field is absent.
+    ///
+    /// # Errors
+    ///
+    /// Gives an error when the value cannot be read or is not a string.
+    pub(crate) fn optional_string(&self, name: &str) -> Result<Option<String>, ManifestError> {
+        self.optional(name)?
+            .map(|value| self.text(name, value))
+            .transpose()
+    }
+
     /// The text of the necessary field `name`. See [`Fields::required`].
     ///
     /// # Errors
@@ -155,7 +203,13 @@ impl<'a> Fields<'a> {
     /// Gives an error when the field is absent, cannot be read, or is not a
     /// string.
     pub(crate) fn string(&self, name: &str, next_step: &str) -> Result<String, ManifestError> {
-        match self.required(name, next_step)? {
+        let value = self.required(name, next_step)?;
+        self.text(name, value)
+    }
+
+    /// The text of `value`, which is the value of the field `name`.
+    fn text(&self, name: &str, value: Value) -> Result<String, ManifestError> {
+        match value {
             Value::String(text) => Ok(text),
             other => Err(self.error(name, format!("is {}. Write a string.", json_type(&other)))),
         }
