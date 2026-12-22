@@ -1,8 +1,7 @@
 //! Signals: what `bibibi` does when a stop signal arrives.
 //!
-//! [`arm`] starts one thread that reads the signals of
-//! [`stopsignals::iterator`]: SIGHUP, SIGINT, and SIGTERM. On a signal, the
-//! thread stores the signal number (only the first signal counts), then stops
+//! [`arm`] starts one thread, through [`stopsignals::read_in_thread`], that
+//! reads SIGHUP, SIGINT, and SIGTERM. On a signal, the thread stores the signal number (only the first signal counts), then stops
 //! the child that runs now: SIGTERM to its process group, and SIGKILL to the
 //! same group after [`GRACE`] if the same child still runs. The main thread
 //! checks [`received`] (through [`check`]) before each step and after each
@@ -51,7 +50,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{mpsc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -105,44 +104,20 @@ pub fn check() -> Result<(), Interrupted> {
 /// The thread reads each stop signal that the parent did not set to ignore. If
 /// the parent set each one to ignore, no thread starts.
 ///
-/// This is best effort. If the signals cannot be registered or the thread
-/// cannot start, the run goes on with the default action of the signals. So the
-/// thread registers the signals itself. A registration before the start of the
-/// thread has no way back: its drop does not restore the default action, and a
-/// registered signal that nobody reads has no effect.
-///
 /// The function returns after the registration, thus each signal is read before
-/// the run makes something to clean up.
+/// the run makes something to clean up. See [`stopsignals::read_in_thread`].
 pub fn arm() {
     static ARMED: OnceLock<()> = OnceLock::new();
     ARMED.get_or_init(|| {
-        if stopsignals::signals_to_read().is_empty() {
-            return;
-        }
-        let (registered, registration) = mpsc::channel();
-        let spawned = thread::Builder::new()
-            .name(SIGNAL_THREAD_NAME.to_string())
-            .spawn(move || {
-                let signals = stopsignals::iterator();
-                // `arm` waits for this message, so the send cannot fail.
-                let _ = registered.send(());
-                let Ok(Some(mut signals)) = signals else {
-                    return;
-                };
-                for signal in &mut signals {
-                    // Only the first signal counts.
-                    let _ =
-                        RECEIVED.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
-                    if let Some(group) = *running() {
-                        stop_group(group);
-                    }
-                }
-            });
-        if spawned.is_ok() {
-            // An error says that the thread ended early. Then there is no
-            // registration to wait for.
-            let _ = registration.recv();
-        }
+        // Best effort: after an error, the run goes on with the default action
+        // of the signals.
+        let _ = stopsignals::read_in_thread(SIGNAL_THREAD_NAME, |signal| {
+            // Only the first signal counts.
+            let _ = RECEIVED.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
+            if let Some(group) = *running() {
+                stop_group(group);
+            }
+        });
     });
 }
 

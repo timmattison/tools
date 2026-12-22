@@ -1028,7 +1028,7 @@ A site that registers a different signal states its exemption with
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
 - `bibibi` - the stop of the build or the test and the cleanup of a run,
-  through `iterator`, and the exit status
+  through `read_in_thread`, and the exit status
 
 ### Tools That Still Register Directly
 
