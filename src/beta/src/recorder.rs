@@ -248,8 +248,9 @@ type Master = Arc<Mutex<Box<dyn MasterPty + Send>>>;
 enum Reading {
     /// The terminal collects lines.
     Lines,
-    /// The program reads single keys, and it is in the foreground, for example a
-    /// shell at its prompt.
+    /// The program reads single keys, and its process group is in the
+    /// foreground, for example a shell at its prompt. A script has no job
+    /// control, so a command of a script is also in this state.
     Prompt,
     /// A different process group is in the foreground and reads single keys,
     /// for example an editor or a second shell.
@@ -306,16 +307,34 @@ impl InputEnd {
     }
 }
 
+/// Tells whether the program can hold keys that the user typed but did not
+/// submit, after it gets `part`. `held` tells this for the time before `part`,
+/// and `reading` is how the program reads its terminal now.
+///
+/// An Enter submits the keys only when the terminal collects lines. An Enter to
+/// a line editor does not count, because it does not always submit: a shell at a
+/// continuation prompt holds the first lines of an unfinished command.
+fn holds_unsubmitted_keys(held: bool, reading: Option<Reading>, part: &[u8]) -> bool {
+    match part.iter().rposition(|&key| key == b'\r' || key == b'\n') {
+        Some(enter) if matches!(reading, Some(Reading::Lines)) => enter + 1 < part.len(),
+        _ => held || !part.is_empty(),
+    }
+}
+
 /// Starts a thread that copies `keys` to `writer`, the input of the recorded
 /// program. At the end of `keys`, it does what `end` says.
 ///
 /// A write that fails stops the thread.
 fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end: InputEnd) {
     thread::spawn(move || {
-        // Whether the program can hold keys that the user typed.
-        let mut typed = false;
+        // Whether the program can hold keys that the user did not submit.
+        let mut unsubmitted = false;
         let written = keys.iter().try_for_each(|data| {
-            typed |= !data.is_empty();
+            if let InputEnd::IgnoredHangup { master, program } = &end {
+                // Before the write, because the keys can change the reading.
+                let reading = reading(master, *program);
+                unsubmitted = holds_unsubmitted_keys(unsubmitted, reading, &data);
+            }
             writer.write_all(&data).and_then(|()| writer.flush())
         });
         if let Err(e) = written {
@@ -326,7 +345,7 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
                 InputEnd::Pipe => return,
                 InputEnd::Hangup => {}
                 InputEnd::IgnoredHangup { master, program } => {
-                    type_end_of_input(&mut writer, typed, || reading(&master, program));
+                    type_end_of_input(&mut writer, unsubmitted, || reading(&master, program));
                 }
             }
         }
@@ -338,14 +357,20 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
 
 /// Types the end of the input into `writer` until a write fails, or until
 /// `look` finds no terminal. A half-typed line goes away first, so it does not
-/// run. A command in the foreground that reads single keys gets no key.
+/// run. A command that reads single keys gets no key when it has a process group
+/// of its own in the foreground.
 ///
-/// `typed` tells whether the program can hold keys that the user typed. If it
-/// cannot, a program that reads single keys gets no Ctrl-C.
+/// `unsubmitted` tells whether the program can hold keys that the user typed but
+/// did not submit. If it cannot, a program in [`Reading::Prompt`] gets only the
+/// Ctrl-D, because a Ctrl-C can interrupt a whole script.
 ///
 /// A closed terminal gives the end of the input to each read. Thus one send is
 /// not sufficient, because a command in the foreground can take it.
-fn type_end_of_input(writer: &mut impl Write, typed: bool, look: impl Fn() -> Option<Reading>) {
+fn type_end_of_input(
+    writer: &mut impl Write,
+    unsubmitted: bool,
+    look: impl Fn() -> Option<Reading>,
+) {
     let mut send = |keys: &[u8]| writer.write_all(keys).and_then(|()| writer.flush());
     loop {
         // The program first uses the keys that the user typed.
@@ -354,7 +379,7 @@ fn type_end_of_input(writer: &mut impl Write, typed: bool, look: impl Fn() -> Op
             None => break,
             // No Ctrl-C here, because it ends the command in the foreground.
             Some(Reading::Lines) => send(&[KILL_LINE, END_OF_INPUT]),
-            Some(Reading::Prompt) if typed => send(&[DROP_LINE]).and_then(|()| {
+            Some(Reading::Prompt) if unsubmitted => send(&[DROP_LINE]).and_then(|()| {
                 thread::sleep(DROP_LINE_PAUSE);
                 send(&[END_OF_INPUT])
             }),
@@ -410,7 +435,8 @@ fn input_channel(end: &InputEnd) -> (SendPart, Receiver<Vec<u8>>) {
 /// when the system sends no signal to `beta`. With the other values of `end`,
 /// the recording continues, and the program gets the end of its input. With
 /// [`InputEnd::IgnoredHangup`], it gets that end until `beta` exits, but not
-/// while a command in its foreground reads single keys.
+/// while a command with a process group of its own reads single keys in the
+/// foreground.
 fn record_input(
     session: Arc<RecordingSession>,
     mut input: impl Read + Send + 'static,

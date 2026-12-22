@@ -82,7 +82,7 @@ a job that the shell disowned. After 3 seconds, `beta` sends SIGKILL only to
 what still runs of the program or of the foreground command. A background job of
 an interactive shell thus continues if it ignores SIGHUP, for example with
 `nohup`. A script has no job control, so its background jobs are in the process
-group of the script. Such a job ends with the script, also with `nohup`. A
+group of the script. Thus the SIGKILL ends such a job too, also with `nohup`. A
 process with a session of its own, for example from `setsid`, gets no signal.
 
 After the recorded program ends, or after a stop signal, `beta` waits at most
@@ -97,10 +97,15 @@ A program at its prompt or a program that reads lines then gets the end of its
 input, again each second. Thus a shell ends after its command. A line that you
 typed but did not submit does not run.
 
-A command in the foreground that reads single keys, for example an editor or a
-second shell, gets no key, because a key can change or interrupt its work. The
-recording then continues until that command ends, or until a signal stops
+A command of an interactive shell that reads single keys, for example an editor
+or a second shell, gets no key, because a key can change or interrupt its work.
+The recording then continues until that command ends, or until a signal stops
 `beta`.
+
+A script has no job control, so `beta` cannot tell its command from a shell at
+its prompt. A command of a script that reads single keys, for example `ffmpeg`,
+gets a `Ctrl-D` each second. It also gets a `Ctrl-C`, which can stop the script,
+if you typed a key and did not then submit a line to a program that reads lines.
 
 ### Playing Back a Recording
 
