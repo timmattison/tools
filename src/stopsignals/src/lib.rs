@@ -35,7 +35,8 @@
 //! | reads a flag, and can block for a long time | [`register_flag_then_exit`] |
 //! | waits in a future (feature `tokio`) | `first_stop_signal` |
 //!
-//! A tool that ends because of a signal exits with [`exit_status`].
+//! A tool that did not complete its work because of a signal exits with
+//! [`exit_status`]. A tool for which a stop is the normal end exits 0.
 //!
 //! # A platform with no Unix signals
 //!

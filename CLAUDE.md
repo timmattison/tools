@@ -945,8 +945,9 @@ while !stop.load(Ordering::SeqCst) {
 - `iterator()` gives `None` when the parent set each stop signal to ignore.
 - `register_flag_then_exit` ends the process at the second signal, with no
   cleanup. A run that blocks never comes back to read the flag.
-- `exit_status(signal)` is 128 + the number of the signal. A tool that ends
-  because of a signal exits with it.
+- `exit_status(signal)` is 128 + the number of the signal. A tool that did not
+  complete its work because of a signal exits with it, for example `swt`. A tool
+  for which a stop is the normal end exits 0, for example `wb` and `faulte tui`.
 - No call site needs a `#[cfg(unix)]`. On a platform with no Unix signals, the
   functions register nothing, and `first_stop_signal` waits for Ctrl-C.
 
