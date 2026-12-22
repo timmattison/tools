@@ -144,9 +144,9 @@ fn popstop_that_ignores(ignored: &[libc::c_int]) -> Command {
     start_of(env!("CARGO_BIN_EXE_popstop"), ignored)
 }
 
-/// Gives the command that starts `program`, which is popstop, with each signal
-/// of `ignored` set to ignore and each other stop signal at its default
-/// action.
+/// Gives the command that starts `program`, which is popstop or a shell that
+/// becomes popstop, with each signal of `ignored` set to ignore and each other
+/// stop signal at its default action.
 ///
 /// A signal that the parent set to ignore changes what a copy does. `cargo
 /// test` under `nohup`, or in the background of a shell script, gives such a
@@ -1266,7 +1266,7 @@ fn a_relative_state_directory_in_a_working_directory_that_is_gone_is_an_error() 
     // popstop. The working directory of popstop then has no path, thus a
     // relative state directory names no directory. A status opens no device
     // and takes no lock, thus it needs no time limit.
-    let mut command = childenv::fixture_command("/bin/sh");
+    let mut command = start_of("/bin/sh", &[]);
     command
         .arg("-c")
         .arg(r#"cd -- "$1" && rmdir -- "$1" && exec "$2" --state-dir state --status"#)
