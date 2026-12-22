@@ -38,8 +38,8 @@ use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
     wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip, KeyAction,
-    Point, RegionDrag, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit,
-    HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction,
+    WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -170,7 +170,7 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
     view: Signal<View>,
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     banner: Signal<Option<String>>,
@@ -273,28 +273,27 @@ pub(super) fn TimelineView(
             )
         })
     };
-    // The region drag `press` after a move of the pointer to `client`. A
-    // change of the region writes the selection.
+    // The region drag `press` after a move of the pointer to `client`. Each
+    // change of the drag makes a new selection, also when the drag gives the
+    // region that was selected before the press.
     let follow_region = move |press: RegionDrag, client: ClientPoint| {
         let next = press.follow(pointer_at(client).x, current_frame(), duration);
         if next != press {
-            let mut region = region;
+            let (mut region, mut selection) = (region, selection);
             region.set(Some(next));
-        }
-        if let Some(chosen) = next.selection() {
-            if *selection.peek() != Some(chosen) {
-                let mut selection = selection;
-                selection.set(Some(chosen));
-            }
+            selection.set(next.selection().map(Selected::new));
         }
     };
     // A cancel of the region drag: the selection of before the press comes
-    // back, and the drag ends.
+    // back, and the drag ends. A click selected nothing, so its cancel writes
+    // no selection.
     let cancel_region = move || {
         let held = *region.peek();
         if let Some(press) = held {
             let (mut region, mut selection) = (region, selection);
-            selection.set(press.before());
+            if press.selection().is_some() {
+                selection.set(press.before());
+            }
             region.set(None);
         }
     };
@@ -571,15 +570,17 @@ pub(super) fn TimelineView(
                     KeyAction::SelectFrom => {
                         let playhead = transport.playhead.peek().project();
                         let end = Seconds::new(duration).unwrap_or(playhead);
-                        let current = *selection.peek();
+                        let current = (*selection.peek()).map(Selected::region);
+                        let chosen = Selection::with_start(current, playhead, end);
                         let mut selection = selection;
-                        selection.set(Some(Selection::with_start(current, playhead, end)));
+                        selection.set(Some(Selected::new(chosen)));
                     }
                     KeyAction::SelectTo => {
                         let playhead = transport.playhead.peek().project();
-                        let current = *selection.peek();
+                        let current = (*selection.peek()).map(Selected::region);
+                        let chosen = Selection::with_end(current, playhead);
                         let mut selection = selection;
-                        selection.set(Some(Selection::with_end(current, playhead)));
+                        selection.set(Some(Selected::new(chosen)));
                     }
                     KeyAction::ClearSelection => {
                         let mut selection = selection;
@@ -784,8 +785,9 @@ fn PlayheadLine(transport: Transport, frame: Frame) -> Element {
 /// The band reads the selection, so a change of the selection renders only
 /// this component, and no tile renders again.
 #[component]
-fn SelectionBand(selection: Signal<Option<Selection>>, frame: Frame) -> Element {
-    let Some(row) = (*selection.read()).and_then(|chosen| SelectionRow::of(chosen, frame)) else {
+fn SelectionBand(selection: Signal<Option<Selected>>, frame: Frame) -> Element {
+    let Some(row) = (*selection.read()).and_then(|chosen| SelectionRow::of(chosen.region(), frame))
+    else {
         return rsx! {};
     };
     rsx! {

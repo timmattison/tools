@@ -1888,8 +1888,10 @@ impl TerminalState {
         _ignore: bool,
         action: char,
     ) {
-        // Check for private mode sequences (CSI ? ...)
-        if intermediates.contains(&b'?') {
+        // Private mode sequences (CSI ? ...). vte gives all intermediates in one
+        // slice, thus CSI ? 1049 SP h has the intermediates ? and SP. That is a
+        // different function, which the check below this block ignores.
+        if intermediates == b"?" {
             match action {
                 'h' => {
                     // DECSET - Set Mode
@@ -1938,8 +1940,8 @@ impl TerminalState {
             return;
         }
 
-        // Each arm below is a function with no intermediate. A marker (<, =,
-        // >) or a byte from 0x20 to 0x2F makes a different function, for
+        // Each arm below is a function with no intermediate. A marker (<, =, >,
+        // ?) or a byte from 0x20 to 0x2F makes a different function, for
         // example the kitty keyboard pop CSI < u, which a terminal that does
         // not know it ignores.
         if !intermediates.is_empty() {

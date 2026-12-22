@@ -85,6 +85,8 @@ timeline shows the region as a blue band:
 - With no selection, `i` selects from the playhead to the end of the project,
   and `o` selects from the start of the project to the playhead. With a
   selection, they move only one end of it.
+- The selection fills the start and the end of the speed panel. See the text
+  about that panel below.
 - A new recording opens with no selection.
 
 Drag the block of a clip to move the clip in time, or to another track:
@@ -222,14 +224,27 @@ title and the buttons, with a **Transition** select with **Hard cut** and
 Light**). Each change is one undo step. A length that is not a number above 0
 shows a banner and changes nothing.
 
-The speed panel under the clip list changes the speed of a region. Type the
-start and the end of the region in seconds and a speed, then click
-**Apply Speed**. A speed of 2 plays the region twice as fast, and 0.5 plays it
-at half speed. Each later event moves by the change in the length of the
-region, also when the region holds no event, for example a silent build step.
-Each region gets a row with a **Remove** button, and different regions can have
-different speeds. The times of a new region are on the timeline after the
-speed changes, idle compressions, and fast-forwards that you applied before it.
+The speed panel under the clip list changes the speed of a region. Select the
+region on the timeline, type a speed, then click **Apply Speed**. A speed of 2
+plays the region twice as fast, and 0.5 plays it at half speed. Each later event
+moves by the change in the length of the region, also when the region holds no
+event, for example a silent build step. Each region gets a row with a **Remove**
+button, and different regions can have different speeds.
+
+**Start (s)** and **End (s)** hold the times of the region in seconds, on the
+timeline after the speed changes, idle compressions, and fast-forwards that you
+applied before it:
+
+- Each new selection fills the two fields. The timeline shows the times before
+  the filters, so the panel converts the selection. After a speed of 2 on the
+  first 10 s, a selection from 20 s to 30 s fills 15 and 25. The times are on
+  whole milliseconds.
+- The times stay on the selected content. An edit that changes time, for
+  example an idle compression or an undo, also changes the two fields.
+- You can type the times, with a selection or with no selection. An edit does
+  not change typed times, but a new selection takes their place. When you remove
+  the selection, the last typed times come back. Escape during a drag puts back
+  the typed times of before the press.
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.
@@ -384,8 +399,10 @@ The editing engine of the crate has seven parts:
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
   registered by kind. The filters of a project run in order, each on the whole
   timeline or on a range of it. An event filter,
-  `Fn(&[Event], &FilterOptions) -> Vec<Event>`, gets the events of its region,
-  and the later events move by the change in the time of its last event. An
+  `Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String>`, gets the events
+  of its region, and the later events move by the change in the time of its last
+  event. A filter of each form can answer an error message. The render then
+  fails with an error that names the kind and holds the message. An
   in-place filter (`register_in_place`) also gets the length of its region and
   whether anything comes after it. It rewrites its region and moves nothing. A
   span filter (`register_span`) also gets the length of its region and answers
@@ -736,8 +753,13 @@ starts at or after the end of the rendered recording is not in it. An
 annotation that continues after the end stops at the end. An annotation whose
 whole time a filter removed is not in the rendered recording.
 
-`beta export web` shows the annotations of a rendered recording. `beta export
-video`, `beta play`, and the preview pane of `nle` do not draw them yet.
+`beta export web` and `beta export video` show the annotations of a rendered
+recording. An annotation above or below the terminal makes the frame of a video
+higher. When such an annotation is in the recording and the export has a
+resolution, the video keeps that size, and the terminal and the annotations
+scale down to fit into it. A recording with no such annotation does not scale,
+thus a small resolution cuts its frame. `beta play` and the preview pane of
+`nle` do not draw annotations yet.
 
 ## The cursor filter
 

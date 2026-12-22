@@ -48,23 +48,25 @@ fn range(name: &str, start: f64, end: f64) -> AppliedFilter {
 }
 
 /// Moves each event to `map(time)`.
-fn mapper(map: fn(f64) -> f64) -> impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync {
+fn mapper(
+    map: fn(f64) -> f64,
+) -> impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync {
     move |events, _| {
-        events
+        Ok(events
             .iter()
             .map(|e| Event {
                 time: map(e.time),
                 ..e.clone()
             })
-            .collect()
+            .collect())
     }
 }
 
-fn double() -> impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync {
+fn double() -> impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync {
     mapper(|t| t * 2.0)
 }
 
-fn add_one() -> impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync {
+fn add_one() -> impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync {
     mapper(|t| t + 1.0)
 }
 
@@ -149,7 +151,7 @@ fn spy_registry(
     let mut registry = FilterRegistry::new();
     registry.register(kind("spy"), move |events, _| {
         captured.lock().unwrap().push(events.to_vec());
-        answer(events)
+        Ok(answer(events))
     });
     (registry, seen)
 }
@@ -241,7 +243,7 @@ fn an_event_at_the_end_of_a_range_is_after_the_range_and_moves_by_the_shift() {
 fn registry_answering(time: f64) -> FilterRegistry {
     let mut registry = FilterRegistry::new();
     registry.register(kind("bad"), move |events, _| {
-        events.iter().map(|e| Event { time, ..e.clone() }).collect()
+        Ok(events.iter().map(|e| Event { time, ..e.clone() }).collect())
     });
     registry
 }
@@ -277,10 +279,31 @@ fn a_filter_that_answers_a_time_below_zero_on_the_timeline_fails() {
     );
 }
 
+/// A registry with an event filter that answers an error.
+fn grumpy_event_registry() -> FilterRegistry {
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("grumpy"), |_, _| Err("bad options".to_string()));
+    registry
+}
+
+#[test]
+fn an_event_filter_that_fails_fails_the_run_with_its_kind_and_message() {
+    let result = grumpy_event_registry().run(events(&[1.0]), &[all("grumpy")]);
+
+    assert_render_error_names(result, "filter \"grumpy\" failed: bad options");
+}
+
+#[test]
+fn an_event_filter_that_fails_fails_the_render_with_its_kind_and_message() {
+    let result = grumpy_event_registry().render(&one_clip_project(vec![all("grumpy")]));
+
+    assert_error_has(result, &["filter \"grumpy\" failed: bad options"]);
+}
+
 #[test]
 fn two_shifts_that_add_up_to_infinity_fail_the_run() {
     let mut registry = FilterRegistry::new();
-    registry.register(kind("far"), |_, _| vec![ev(f64::MAX)]);
+    registry.register(kind("far"), |_, _| Ok(vec![ev(f64::MAX)]));
 
     // The first filter moves 1.0 to about f64::MAX. The second sees nothing
     // in its range, answers f64::MAX again, and its shift moves the later
@@ -337,7 +360,7 @@ fn data_event(time: f64, data: &str) -> Event {
 fn a_filter_that_answers_out_of_order_gives_a_result_in_time_order() {
     let mut registry = FilterRegistry::new();
     registry.register(kind("reverse"), |events, _| {
-        events.iter().rev().cloned().collect()
+        Ok(events.iter().rev().cloned().collect())
     });
 
     let out = registry
@@ -351,12 +374,12 @@ fn a_filter_that_answers_out_of_order_gives_a_result_in_time_order() {
 fn events_at_one_time_keep_the_order_the_filter_gave() {
     let mut registry = FilterRegistry::new();
     registry.register(kind("tie"), |_, _| {
-        vec![
+        Ok(vec![
             data_event(2.0, "late"),
             data_event(1.0, "first"),
             data_event(1.0, "second"),
             data_event(1.0, "third"),
-        ]
+        ])
     });
 
     let out = registry.run(events(&[0.0]), &[all("tie")]).unwrap();
@@ -974,7 +997,7 @@ fn render_never_ends_before_the_last_event() {
     assert_eq!(rendered.duration, 18.0);
 
     let mut registry = FilterRegistry::new();
-    registry.register(kind("far"), |_, _| vec![ev(50.0)]);
+    registry.register(kind("far"), |_, _| Ok(vec![ev(50.0)]));
     let rendered = registry
         .render(&one_clip_project(vec![range("far", 20.0, 30.0)]))
         .unwrap();
@@ -1161,7 +1184,7 @@ fn a_marker_whose_time_overflows_is_dropped_and_the_render_works() {
     // marker at f64::MAX is after the range and moves to infinity, which is
     // after the end.
     let mut registry = FilterRegistry::new();
-    registry.register(kind("far"), |_, _| vec![ev(1e308)]);
+    registry.register(kind("far"), |_, _| Ok(vec![ev(1e308)]));
     let project = chapter_project(
         &[0.0, 1.0],
         1.0,
@@ -1256,10 +1279,10 @@ fn a_range_filter_moves_the_markers_after_it_and_not_those_before_it() {
 fn dropping_registry() -> FilterRegistry {
     let mut registry = FilterRegistry::new();
     registry.register(kind("drop-last"), |events, _| {
-        events
+        Ok(events
             .split_last()
             .map(|(_, rest)| rest.to_vec())
-            .unwrap_or_default()
+            .unwrap_or_default())
     });
     registry
 }
@@ -1336,7 +1359,7 @@ fn when_a_filter_returns_no_event_a_marker_up_to_the_last_seen_event_goes_to_the
     // 5 go to the region start. The marker 6 is after the last seen event and
     // moves by the shift, as do the marker 7 at the range end and the marker 9.
     let mut registry = FilterRegistry::new();
-    registry.register(kind("drop-all"), |_, _| Vec::new());
+    registry.register(kind("drop-all"), |_, _| Ok(Vec::new()));
     let project = chapter_project(
         &[1.0, 3.0, 5.0, 8.0],
         10.0,
@@ -1364,7 +1387,7 @@ fn in_a_range_that_holds_no_event_a_marker_after_the_region_start_moves_by_the_s
     // stays. The marker 4 is after it and moves by the shift, as does the
     // marker 7 after the range.
     let mut registry = FilterRegistry::new();
-    registry.register(kind("insert"), |_, _| vec![ev(1.0)]);
+    registry.register(kind("insert"), |_, _| Ok(vec![ev(1.0)]));
     let project = chapter_project(
         &[1.0, 7.0],
         10.0,
@@ -2950,7 +2973,7 @@ fn a_span_filter_after_an_event_step_that_answered_its_inputs_first_is_told_so()
     let (mut registry, seen) = context_spy_registry();
     register_output_rewriter(&mut registry);
     registry.register(kind("inputs-first"), |events, _| {
-        inputs_first(events.to_vec())
+        Ok(inputs_first(events.to_vec()))
     });
 
     registry

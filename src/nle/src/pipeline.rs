@@ -15,7 +15,8 @@ mod time_map;
 
 pub use time_map::{Knot, TimeMap};
 
-/// A filter: a pure function from the events of a region to new events.
+/// A filter: a pure function from the events of a region to new events, or an
+/// error message.
 ///
 /// This is the event form. `InPlaceFilterFn` is the in-place form, for a
 /// filter that rewrites its region and moves nothing. `SpanFilterFn` is the
@@ -35,7 +36,9 @@ pub use time_map::{Knot, TimeMap};
 ///    relative to the start of the region, so a filter works the same on
 ///    `All` and on a range. A region with no event still calls the filter,
 ///    with an empty slice.
-/// 4. The filter answers with new events, also relative to the region start.
+/// 4. The filter answers `Ok` with new events, also relative to the region
+///    start, or `Err` with a message. An `Err` fails the pipeline with a
+///    render error. Its text names the kind and holds the message.
 /// 5. Each answered time must be finite, and it must not be below zero on the
 ///    timeline (relative time plus region start). Else the pipeline fails
 ///    with a render error that names the kind.
@@ -66,7 +69,7 @@ pub use time_map::{Knot, TimeMap};
 /// The region of a later filter is in the time that the earlier filters leave.
 /// After the last filter, `FilterRegistry::run` fails when an event time or
 /// the end of the timeline is not finite, because a shift can overflow.
-pub type FilterFn = dyn Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync;
+pub type FilterFn = dyn Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync;
 
 /// A place on the timeline that a filter marks, for example the start of an
 /// idle period that it compressed. The timeline shows each mark of the render.
@@ -728,7 +731,7 @@ impl FilterRegistry {
     pub fn register(
         &mut self,
         kind: FilterKind,
-        filter: impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync + 'static,
+        filter: impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync + 'static,
     ) {
         self.filters
             .insert(kind, Registered::Events(Arc::new(filter)));
@@ -877,6 +880,9 @@ impl FilterRegistry {
         // pairs, and a span step moves its chapters by its map.
         let mut seen: Vec<f64> = inside.iter().map(|event| event.time).collect();
         let kind = applied.kind.as_str();
+        // The error of the pipeline for a filter of any form that answers `Err`.
+        let failed =
+            |message: String| NleError::RenderError(format!("filter \"{kind}\" failed: {message}"));
         // The answered times of a cut filter. The cut gives them in pairs with
         // `seen`, thus the chapter step does not sort them.
         let mut known_answered: Option<Vec<f64>> = None;
@@ -902,7 +908,7 @@ impl FilterRegistry {
         // and back. A round trip can move a time by one step of an f64.
         let (answer, mut answer_marks, view, ceiling, shift, span_end) = match filter {
             Registered::Events(filter) => {
-                let answer = filter(&inside, &applied.options);
+                let answer = filter(&inside, &applied.options).map_err(failed)?;
                 let shift = last_time(&answer) - last_time(&inside);
                 rewritten.move_through(&TimeStep {
                     start,
@@ -916,9 +922,7 @@ impl FilterRegistry {
                 (answer, marks_inside, None, f64::INFINITY, shift, None)
             }
             Registered::InPlace(filter) => {
-                let answer = filter(&inside, view, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(&inside, view, &applied.options).map_err(failed)?;
                 // An in-place filter moves nothing, its marks included.
                 (answer, marks_inside, Some(view), top, 0.0, None)
             }
@@ -934,9 +938,7 @@ impl FilterRegistry {
                     before: &before,
                     whole_timeline: applied.region == FilterRegion::All,
                 };
-                let answer = filter(&inside, screen, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(&inside, screen, &applied.options).map_err(failed)?;
                 let TerminalSize {
                     width: w,
                     height: h,
@@ -988,9 +990,7 @@ impl FilterRegistry {
                     size: size.unwrap_or(TerminalSize::VT100),
                     screen_rewritten,
                 };
-                let answer = filter(span, context, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let answer = filter(span, context, &applied.options).map_err(failed)?;
                 let largest = last_time(&answer.events);
                 if !(answer.length.is_finite() && answer.length >= 0.0 && answer.length >= largest)
                 {
@@ -1043,9 +1043,7 @@ impl FilterRegistry {
                     size: size.unwrap_or(TerminalSize::VT100),
                     screen_rewritten,
                 };
-                let removed = filter(&inside, context, &applied.options).map_err(|message| {
-                    NleError::RenderError(format!("filter \"{kind}\" failed: {message}"))
-                })?;
+                let removed = filter(&inside, context, &applied.options).map_err(failed)?;
                 if removed.len() != inside.len() {
                     return Err(NleError::RenderError(format!(
                         "filter \"{kind}\" answered {} marks for the {} events of its region",
@@ -1203,14 +1201,14 @@ impl FilterRegistry {
     ///
     /// # Errors
     /// Returns `NleError::RenderError` when a filter kind is not registered,
-    /// when a filter answers a time that is not finite or is below zero on
-    /// the timeline, when an in-place filter fails or answers a time after
-    /// its region, when a span filter answers an error or a bad length, when
-    /// a cut filter answers an error or marks a count of events that is not
-    /// the count of its region, when a filter of the screen form is in
-    /// `filters` (this method has no header, so it has no size to give), or
-    /// when an event time or the end of the timeline that the filters give is
-    /// not finite.
+    /// when a filter of any form answers an error, when a filter answers a
+    /// time that is not finite or is below zero on the timeline, when an
+    /// in-place filter answers a time after its region, when a span filter
+    /// answers a bad length or knots that make no time map, when a cut filter
+    /// marks a count of events that is not the count of its region, when a
+    /// filter of the screen form is in `filters` (this method has no header,
+    /// so it has no size to give), or when an event time or the end of the
+    /// timeline that the filters give is not finite.
     pub fn run(
         &self,
         events: Vec<Event>,
@@ -1228,13 +1226,13 @@ impl FilterRegistry {
     ///
     /// # Errors
     /// Returns `NleError::RenderError` when a filter kind is not registered,
-    /// when a filter answers a time that is not finite or is below zero on
-    /// the timeline, when an in-place filter or a screen filter fails or
-    /// answers a time outside its region, when a span filter answers an error
-    /// or a bad length, when a cut filter answers an error or marks a count of
-    /// events that is not the count of its region, when a screen filter
-    /// answers a bad size, or when an event time or the end of the timeline
-    /// that the filters give is not finite.
+    /// when a filter of any form answers an error, when a filter answers a
+    /// time that is not finite or is below zero on the timeline, when an
+    /// in-place filter or a screen filter answers a time outside its region,
+    /// when a span filter answers a bad length or knots that make no time map,
+    /// when a cut filter marks a count of events that is not the count of its
+    /// region, when a screen filter answers a bad size, or when an event time
+    /// or the end of the timeline that the filters give is not finite.
     pub fn run_on(
         &self,
         events: Vec<Event>,
@@ -1256,10 +1254,10 @@ impl FilterRegistry {
     /// end. Returns the timeline after the last filter, with the final size.
     ///
     /// # Errors
-    /// Returns `NleError::RenderError` when a filter fails, when a span
-    /// filter answers an error, a bad length, or a bad mark, when a cut filter
-    /// answers an error or another count of marks than of events, or when an
-    /// event time, a mark time, or the final end is not finite.
+    /// Returns `NleError::RenderError` when a filter of any form fails, when a
+    /// span filter answers a bad length, bad knots, or a bad mark, when a cut
+    /// filter answers another count of marks than of events, or when an event
+    /// time, a mark time, or the final end is not finite.
     fn run_with_end(
         &self,
         events: Vec<Event>,

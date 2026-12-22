@@ -58,14 +58,14 @@ fn project() -> EditProject {
 fn registry() -> Arc<FilterRegistry> {
     let mut registry = FilterRegistry::new();
     registry.register(FilterKind::new("double"), |events, _| {
-        events
+        Ok(events
             .iter()
             .map(|e| crate::types::Event {
                 time: e.time * 2.0,
                 event_type: EventType::Output,
                 data: e.data.clone(),
             })
-            .collect()
+            .collect())
     });
     Arc::new(registry)
 }
