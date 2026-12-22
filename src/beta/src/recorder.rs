@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::{get_timestamp, Event, EventType, Recording};
 
+/// The byte that ends the input of a program on a terminal, as Ctrl-D does.
+const END_OF_INPUT: u8 = 0x04;
+
 /// The time between two looks at the recorded program.
 const GLANCE: Duration = Duration::from_millis(50);
 
@@ -134,6 +137,10 @@ fn report_stop_signals(stop: Sender<c_int>) -> Result<()> {
 
 /// Starts a thread that copies the output of the recorded program from `reader`
 /// to the recording and to the terminal, until the output ends.
+///
+/// The thread continues when the terminal does not take the output. Without a
+/// reader, the output fills the terminal of the program, and the program then
+/// waits forever.
 fn record_output(
     session: Arc<RecordingSession>,
     mut reader: Box<dyn Read + Send>,
@@ -144,18 +151,14 @@ fn record_output(
             match reader.read(&mut buffer) {
                 Ok(0) => break, // EOF
                 Ok(n) => {
+                    // The write can block, so the recording comes first.
                     let data = String::from_utf8_lossy(&buffer[..n]).to_string();
                     session.add_event(EventType::Output, data);
 
-                    // Write to stdout
-                    if let Err(e) = io::stdout().write_all(&buffer[..n]) {
-                        tell(&format!("Failed to write to stdout: {e}"));
-                        break;
-                    }
-                    if let Err(e) = io::stdout().flush() {
-                        tell(&format!("Failed to flush stdout: {e}"));
-                        break;
-                    }
+                    let mut terminal = io::stdout();
+                    let _ = terminal
+                        .write_all(&buffer[..n])
+                        .and_then(|()| terminal.flush());
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(GLANCE),
                 Err(e) => {
@@ -171,7 +174,18 @@ fn record_output(
 /// `writer`, the input of the recorded program.
 ///
 /// The read blocks until a person types, so nothing waits for this thread.
-fn record_input(session: Arc<RecordingSession>, mut writer: Box<dyn Write + Send>) {
+///
+/// When standard input is a terminal, its end is a hangup, because raw mode
+/// gives a Ctrl-D as a byte. `stop` then gets a SIGHUP, also when the system
+/// sends no signal to `beta`. If the parent of `beta` set SIGHUP to ignore, the
+/// recording continues, and the program gets the end of its input.
+fn record_input(
+    session: Arc<RecordingSession>,
+    mut writer: Box<dyn Write + Send>,
+    stop: Sender<c_int>,
+) {
+    let is_terminal = io::stdin().is_tty();
+    let stops_at_hangup = stopsignals::signals_to_read().contains(&libc::SIGHUP);
     thread::spawn(move || {
         let mut buffer = vec![0; 4096];
         loop {
@@ -183,13 +197,9 @@ fn record_input(session: Arc<RecordingSession>, mut writer: Box<dyn Write + Send
                     session.add_event(EventType::Input, input_str);
 
                     // Forward to PTY
-                    if let Err(e) = writer.write_all(data) {
+                    if let Err(e) = writer.write_all(data).and_then(|()| writer.flush()) {
                         tell(&format!("Failed to write to PTY: {e}"));
-                        break;
-                    }
-                    if let Err(e) = writer.flush() {
-                        tell(&format!("Failed to flush PTY: {e}"));
-                        break;
+                        return;
                     }
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(GLANCE),
@@ -199,6 +209,21 @@ fn record_input(session: Arc<RecordingSession>, mut writer: Box<dyn Write + Send
                 }
             }
         }
+
+        if !is_terminal {
+            // The drop of the writer types a newline and the end of the input.
+            return;
+        }
+        if stops_at_hangup {
+            let _ = stop.send(libc::SIGHUP);
+        } else {
+            // The first byte ends a half-typed line, and the second one is then
+            // the end of the input.
+            let _ = writer.write_all(&[END_OF_INPUT; 2]);
+        }
+        // The newline of the drop runs a half-typed line. The terminal of a
+        // person does not do that when it closes.
+        std::mem::forget(writer);
     });
 }
 
@@ -384,7 +409,7 @@ pub async fn record(
 
     // From here, a stop signal does not end `beta` before the save.
     let (stop, stops) = mpsc::channel();
-    report_stop_signals(stop)?;
+    report_stop_signals(stop.clone())?;
 
     println!("Recording session to: {}", output_path.display());
     println!("Press Ctrl-C to stop recording, or 'exit' to end the shell session");
@@ -450,7 +475,7 @@ pub async fn record(
         .context("Failed to take PTY writer")?;
 
     let output_thread = record_output(session.clone(), reader);
-    record_input(session.clone(), writer);
+    record_input(session.clone(), writer, stop);
 
     let ending = wait_for_end(&mut *child, &*pair.master, &stops);
     wait_for_thread(&output_thread, OUTPUT_GRACE);
