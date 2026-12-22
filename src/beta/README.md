@@ -176,12 +176,16 @@ the start. Such a recording can have at most 1,000,000 cells. For each other
 recording, `beta play` writes the recorded bytes directly.
 
 The emulator does not do all that a real terminal does. Thus one annotation can
-change how the recording looks, and a video has the same limits:
+change how the recording looks, and a video has the same limits. For example:
 
-- An erase (`CSI K`, `CSI J`, or `CSI X`) gives the cells the default
-  background, not the current one. A colored bar can thus lose its fill.
+- Each blank cell that an erase, an insert, a delete, or a scroll makes gets the
+  default background, not the current one. A colored bar can thus lose its fill.
 - The alternate screen has no cells of its own. When a full-screen program such
   as `vim` ends, its text stays on the screen.
+- A character of no width, such as a combining accent, does not show. A file
+  name of macOS can hold such accents.
+- Insert mode (`CSI 4 h`) does nothing. New text replaces the text at the cursor
+  and does not move it to the right.
 - `CSI b`, which repeats the last character, does nothing.
 
 ### Playback Controls
