@@ -16,16 +16,26 @@ const SIGTERM: c_int = 15;
 /// The signals that stop a tool, in the order that each function here keeps.
 pub const STOP_SIGNALS: [c_int; 3] = [SIGHUP, SIGINT, SIGTERM];
 
-/// Gives the exit status of a run that `signal` stopped.
+/// The number that a shell adds to the number of a signal to report a process
+/// that the signal ended.
+const SIGNAL_EXIT_BASE: i32 = 128;
+
+/// Gives the exit status of a run that `signal` stopped: 128 plus the number
+/// of the signal. SIGHUP gives 129, SIGINT gives 130, and SIGTERM gives 143.
 #[must_use]
 pub fn exit_status(signal: c_int) -> i32 {
-    signal
+    SIGNAL_EXIT_BASE + signal
 }
 
 /// Lists the members of [`STOP_SIGNALS`], in order, for which `is_ignored` is
 /// false.
-fn signals_not_ignored(_is_ignored: impl Fn(c_int) -> bool) -> Vec<c_int> {
-    Vec::new()
+///
+/// The function is pure, so a test can pin the rule without a real signal.
+fn signals_not_ignored(is_ignored: impl Fn(c_int) -> bool) -> Vec<c_int> {
+    STOP_SIGNALS
+        .into_iter()
+        .filter(|&signal| !is_ignored(signal))
+        .collect()
 }
 
 /// Lists the members of [`STOP_SIGNALS`] that a tool reads.
