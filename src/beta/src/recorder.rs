@@ -438,11 +438,12 @@ pub async fn record(
     let shell =
         command.unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string()));
 
+    // The write can block, so a stop signal must still have its default action.
+    announce(&output_path);
+
     // From here, a stop signal does not end `beta` before the save.
     let (stop, stops) = mpsc::channel();
     report_stop_signals(stop.clone())?;
-
-    announce(&output_path);
 
     // Enable raw mode for immediate character input
     terminal::enable_raw_mode().context("Failed to enable raw mode")?;
