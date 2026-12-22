@@ -458,30 +458,58 @@ fn a_font_scale_outside_its_range_gets_the_nearest_limit() {
     assert_eq!(above_it, largest);
 }
 
-#[test]
-fn the_corner_radius_rounds_each_corner_of_the_box() {
-    // The radius is 0.5 of the text size of 48 px, thus 24 px.
-    let frame = frame_with_style("corner_radius", 0.5);
-    let (left, top) = cell_corner(1, 2);
-    let (right, bottom) = (left + 104 - 1, top + 72 - 1);
-    // The arc is 24 - 24 / sqrt(2) = 7.03 px from each side, on the diagonal.
+/// Asserts that a box at `position` with the text `text`, the font scale
+/// `font_scale`, and the corner radius `corner_radius` has round corners of
+/// `radius` pixels. A `resolution` sets the size of the frame.
+fn assert_radius(
+    (text, position): (&str, &Value),
+    (font_scale, corner_radius): (f64, f64),
+    resolution: Option<&str>,
+    radius: i32,
+) {
+    let note = with_style(note(1.0, 1.0, text, position), "font_scale", font_scale);
+    let recording = recording(&[with_style(note, "corner_radius", corner_radius)]);
+    let frame = match resolution {
+        Some(resolution) => frame_at_resolution(&recording, resolution),
+        None => frames_of(&recording).remove(1),
+    };
+    let (left, top, right, bottom) = yellow_box(&frame).expect("the annotation shows");
+    // On the diagonal, the arc is `radius - radius / sqrt(2)` from each side.
+    let arc = radius * 293 / 1000;
     for (name, x, y, inward_x, inward_y) in [
         ("top left", left, top, 1, 1),
-        ("top right", right, top, -1, 1),
-        ("bottom left", left, bottom, 1, -1),
-        ("bottom right", right, bottom, -1, -1),
+        ("top right", right - 1, top, -1, 1),
+        ("bottom left", left, bottom - 1, 1, -1),
+        ("bottom right", right - 1, bottom - 1, -1, -1),
     ] {
         let at = |distance: i32| {
             let x = x.checked_add_signed(distance * inward_x).unwrap();
             let y = y.checked_add_signed(distance * inward_y).unwrap();
             pixel(&frame, (x, y))
         };
-        assert_eq!(at(0), BACKGROUND, "the {name} corner is round");
-        assert_eq!(at(5), BACKGROUND, "the {name} corner is round");
-        assert_eq!(at(9), YELLOW, "the {name} corner has a radius of 24 px");
+        let shown = [at(0), at(arc - 2), at(arc + 2)];
+        let round = [BACKGROUND, BACKGROUND, YELLOW];
+        assert_eq!(shown, round, "the {name} corner has {radius} px");
     }
-    assert_eq!(pixel(&frame, (left + 25, top)), YELLOW);
-    assert_eq!(pixel(&frame, (left, top + 25)), YELLOW);
+}
+
+#[test]
+fn the_corner_radius_rounds_each_corner_of_the_box() {
+    // The radius is 0.5 of the size of the annotation text, thus 24 px at the
+    // text size of 48 px. It scales with the text and with the frame.
+    assert_radius(("Hi", &overlay(1, 2)), (1.0, 0.5), None, 24);
+    assert_radius(("Hi", &overlay(1, 2)), (2.0, 0.5), None, 48);
+    assert_radius(("Hello\nHello", &below()), (1.0, 0.5), Some("390x402"), 12);
+}
+
+#[test]
+fn a_corner_radius_is_at_most_2_text_sizes_and_half_the_width_of_the_box() {
+    // The first line and the last line have no glyph near a corner.
+    let wide = ("        \n2\n3\n ", &overlay(1, 2));
+    assert_radius(wide, (1.0, 2.0), None, 96);
+    assert_radius(wide, (1.0, 100.0), None, 96);
+    // The box of one column is 80.6 px wide and 178.2 px high.
+    assert_radius(("1\n2\n3", &overlay(1, 2)), (1.0, 2.0), None, 40);
 }
 
 #[test]
