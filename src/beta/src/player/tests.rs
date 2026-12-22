@@ -589,3 +589,235 @@ fn a_recording_with_no_cells_plays_its_annotations() {
 
     assert!(viewer.rows()[0].contains("up"), "{:?}", viewer.rows());
 }
+
+// The tests below hold rules that the draw from the emulator already gives.
+
+/// A viewer of [`FULL_SCREEN`] with the annotation `HI` over the first cell.
+fn viewer_of_hi() -> Viewer {
+    Viewer::new(EXACT_VIEWER, FULL_SCREEN, vec![note("HI", over(0, 0))])
+}
+
+const HI_ROW: &str = "HIaaaaaaaaaaaaaaaaaa";
+
+#[test]
+fn a_pause_keeps_the_annotation_on_the_screen() {
+    let mut viewer = viewer_of_hi();
+    viewer.play_to(2.0);
+    viewer.press(KeyCode::Char(' '));
+
+    viewer.player.advance(Duration::from_secs(60));
+    viewer.draw();
+    assert_eq!(viewer.rows()[0], HI_ROW);
+
+    viewer.press(KeyCode::Char(' '));
+    viewer.play_to(3.0);
+    assert_eq!(viewer.rows()[0], A_ROW);
+}
+
+#[test]
+fn a_seek_shows_the_annotations_of_its_time() {
+    let mut viewer = viewer_of_hi();
+    viewer.play_to(2.0);
+
+    viewer.press(KeyCode::Right);
+    assert_eq!(viewer.rows(), full_rows(), "at 7 s");
+    viewer.press(KeyCode::Left);
+    assert_eq!(viewer.rows()[0], HI_ROW, "at 2 s");
+    assert_eq!(viewer.rows()[1..], full_rows()[1..], "at 2 s");
+    viewer.press(KeyCode::Left);
+    assert_eq!(viewer.rows(), full_rows(), "at 0 s");
+}
+
+#[test]
+fn a_seek_back_shows_the_screen_before_a_later_output() {
+    let mut recording = recording(vec![
+        output(0.0, "first"),
+        output(4.0, "\u{1b}[2J\u{1b}[Hsecond"),
+        output(10.0, ""),
+    ]);
+    recording.annotations = vec![note("HI", over(1, 0))];
+    let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+    viewer.play_to(7.0);
+    assert_eq!(viewer.rows()[..2], owned(&["second", ""]));
+
+    viewer.press(KeyCode::Left);
+
+    assert_eq!(viewer.rows()[..2], owned(&["first", "HI"]));
+}
+
+#[test]
+fn a_change_of_speed_moves_the_annotations_too() {
+    let mut viewer = viewer_of_hi();
+    viewer.press(KeyCode::Up);
+
+    // One real second is now 1.5 s of the recording.
+    for (seconds, expected) in [(1, HI_ROW), (1, A_ROW)] {
+        viewer.player.advance(Duration::from_secs(seconds));
+        viewer.draw();
+        assert_eq!(viewer.rows()[0], expected, "at {} s", viewer.player.time);
+    }
+}
+
+#[test]
+fn the_cursor_is_at_its_place_in_the_recording_and_hides_under_an_annotation() {
+    let notes = vec![
+        note("up", AnnotationPosition::Above),
+        note("HI", over(0, 3)),
+    ];
+    let mut viewer = Viewer::new((30, 6), "text", notes);
+    assert!(viewer.terminal.is_cursor_visible());
+    assert_eq!(viewer.terminal.get_cursor_position(), (4, 1));
+
+    viewer.play_to(2.0);
+    assert!(!viewer.terminal.is_cursor_visible());
+
+    viewer.play_to(3.0);
+    assert!(viewer.terminal.is_cursor_visible());
+    assert_eq!(viewer.terminal.get_cursor_position(), (4, 1));
+}
+
+#[test]
+fn a_cursor_that_the_recording_hides_stays_hidden() {
+    let viewer = Viewer::new(
+        EXACT_VIEWER,
+        "text\u{1b}[?25l",
+        vec![note("HI", over(3, 0))],
+    );
+
+    assert!(!viewer.terminal.is_cursor_visible());
+}
+
+#[test]
+fn a_color_that_is_not_rrggbb_gives_the_default_text_color_or_no_box() {
+    let mut no_box = note("H I", over(0, 0));
+    no_box.style.background = String::from("yellow");
+    let mut no_text_color = note("H I", over(1, 0));
+    no_text_color.style.foreground = String::from("#fff");
+    let screen = "\u{1b}[44mabcdef\r\nabcdef";
+    let mut viewer = Viewer::new(EXACT_VIEWER, screen, vec![no_box, no_text_color]);
+
+    viewer.play_to(2.0);
+
+    // The space of a text with no box shows the cell under it.
+    assert_eq!(viewer.rows()[..2], owned(&["HbIdef", "H Idef"]));
+    assert_eq!(viewer.colors(0, 0), (NOTE_FOREGROUND, ColorSource::Base(4)));
+    assert_eq!(viewer.colors(1, 0), (ColorSource::Default, NOTE_BACKGROUND));
+}
+
+#[test]
+fn the_font_scale_and_the_corner_radius_do_not_change_the_cells() {
+    let mut large = note("Hi you", over(1, 5));
+    large.style.font_scale = 4.0;
+    large.style.corner_radius = 2.0;
+    let rows = |note| {
+        let [_, during] = rows_before_and_during(EXACT_VIEWER, vec![note]);
+        during
+    };
+
+    assert_eq!(rows(large), rows(note("Hi you", over(1, 5))));
+}
+
+#[test]
+fn a_long_text_wraps_at_the_right_edge_of_the_recording() {
+    let notes = vec![note("one two three", over(0, 12))];
+
+    let [_, during] = rows_before_and_during((40, ROWS), notes);
+
+    assert_eq!(
+        during,
+        owned(&["aaaaaaaaaaaaone twoa", "bbbbbbbbbbbbthree  b", C_ROW, D_ROW])
+    );
+}
+
+#[test]
+fn an_overlay_outside_the_recording_goes_to_its_last_cell() {
+    let [_, during] = rows_before_and_during((30, 6), vec![note("X", over(90, 90))]);
+
+    assert_eq!(during[3], "dddddddddddddddddddX");
+}
+
+#[test]
+fn a_wide_character_keeps_its_two_cells() {
+    let screen = "日本語日本語";
+    let mut viewer = Viewer::new(EXACT_VIEWER, screen, vec![note("é日", over(0, 1))]);
+
+    viewer.play_to(2.0);
+
+    // The annotation covers columns 1 to 3: one half of 日 and all of 本. A
+    // terminal cannot show the other half.
+    assert_eq!(viewer.rows()[0], " é日語日本語");
+    assert!(viewer.cell(0, 3).is_wide_continuation());
+
+    viewer.play_to(3.0);
+    assert_eq!(viewer.rows()[0], screen);
+}
+
+#[test]
+fn an_overlay_goes_over_an_annotation_above() {
+    let notes = vec![
+        note("OVER", over(0, 8)),
+        note("under", AnnotationPosition::Above),
+    ];
+
+    let [_, during] = rows_before_and_during(EXACT_VIEWER, notes);
+
+    assert_eq!(during[0], "aaaaaaauOVERaaaaaaaa");
+}
+
+#[test]
+fn a_small_viewer_shows_the_top_left_part_of_the_recording() {
+    let notes = vec![
+        note("up", AnnotationPosition::Above),
+        note("down", AnnotationPosition::Below),
+        note("far", over(3, 0)),
+    ];
+
+    let [before, during] = rows_before_and_during((8, 3), notes);
+
+    assert_eq!(before, owned(&["aaaaaaaa", "bbbbbbbb", "cccccccc"]));
+    assert_eq!(during, owned(&["aaaupaaa", "bbbbbbbb", "ccdowncc"]));
+}
+
+#[test]
+fn a_text_with_more_lines_than_the_viewer_shows_its_first_lines() {
+    let text = "1\n2\n3\n4\n5\n6";
+    for position in [AnnotationPosition::Above, AnnotationPosition::Below] {
+        let notes = vec![note(text, position.clone())];
+        let [_, during] = rows_before_and_during(EXACT_VIEWER, notes);
+        let digits: Vec<Option<char>> = during.iter().map(|row| row.chars().nth(9)).collect();
+        assert_eq!(digits, ['1', '2', '3', '4'].map(Some), "{position:?}");
+    }
+}
+
+#[test]
+fn a_high_annotation_below_does_not_cover_an_annotation_above() {
+    let notes = vec![
+        note("1\n2\n3\n4\n5\n6", AnnotationPosition::Below),
+        note("up", AnnotationPosition::Above),
+    ];
+
+    let [_, during] = rows_before_and_during((20, 5), notes);
+
+    assert_eq!(during[..2], owned(&["         up", "aaaaaaaaa1aaaaaaaaaa"]));
+}
+
+#[test]
+fn a_recording_whose_annotations_do_not_show_plays_its_raw_bytes() {
+    let mut recording = recording(vec![output(0.0, "\u{1b}]0;title\u{7}a")]);
+    let mut before_the_start = note("x", over(0, 0));
+    before_the_start.start = -1.0;
+    let mut no_time = note("x", over(0, 0));
+    no_time.duration = 0.0;
+    recording.annotations = vec![before_the_start, no_time];
+    let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER).expect("a player");
+
+    assert_eq!(drawn(&mut player), "\u{1b}]0;title\u{7}a");
+}
+
+#[test]
+fn a_draw_of_the_same_time_writes_nothing() {
+    let mut viewer = viewer_of_hi();
+    viewer.play_to(2.0);
+
+    assert_eq!(drawn(&mut viewer.player), "");
+}
