@@ -1589,6 +1589,29 @@ fn il_and_dl_move_only_the_rows_from_the_cursor_to_the_bottom_margin() {
 }
 
 #[test]
+fn il_and_dl_outside_the_scrolling_region_change_nothing() {
+    // xterm returns from InsertLine and DeleteLine before it changes a state,
+    // thus the cursor stays and a pending wrap stays too. The ten letters
+    // fill a row above the region, or below it, and a wrap is pending.
+    for row in [1, 5, 6] {
+        let setup = format!("\x1b[{row};1Habcdefghij");
+        for sequence in ["\x1b[L", "\x1b[2L", "\x1b[M", "\x1b[2M"] {
+            let mut before = numbered_rows_with_a_region(&setup);
+            assert!(before.is_wrap_pending());
+            before.take_changed_rows();
+            let mut after = before.clone();
+            after.process_output(sequence).unwrap();
+            assert!(after == before, "{sequence:?} on row {row}");
+            assert_eq!(
+                after.take_changed_rows(),
+                Vec::<usize>::new(),
+                "{sequence:?} on row {row}"
+            );
+        }
+    }
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
