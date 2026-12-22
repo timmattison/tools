@@ -25,7 +25,8 @@ image = "0.25"             # Image generation for video export
 imageproc = "0.25.0"         # Image processing for video export
 ab_glyph = "0.2"           # Font rendering for video export (replaces rusttype)
 unicode-width.workspace = true # The terminal columns of an annotation text in a video
-signal-hook.workspace = true # Signal handling for graceful termination
+stopsignals.workspace = true # The signals that stop a recording
+libc.workspace = true        # Ends the process group of the recorded program
 termsize.workspace = true    # The one reader of the terminal size, which takes a zero as no answer
 termstate.workspace = true  # The terminal emulator, shared with nle
 
@@ -34,8 +35,6 @@ termstate.workspace = true  # The terminal emulator, shared with nle
 # `gitscratch::testing::executable::write_executable`, because a stub that
 # `std::fs::write` writes can fail to run with ETXTBSY on Linux.
 gitscratch = { workspace = true, features = ["testing"] }
-# The tests of `beta record` send signals, and they read a terminal with a time limit.
-libc.workspace = true
 # The tests give each run its own temporary directory, so parallel runs never collide.
 tempfile.workspace = true
 

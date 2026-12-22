@@ -983,7 +983,7 @@ dependencies = [
  "portable-pty",
  "serde",
  "serde_json",
- "signal-hook 0.3.18",
+ "stopsignals",
  "tempfile",
  "termsize",
  "termstate",

@@ -1,18 +1,24 @@
 use anyhow::{Context, Result};
 use crossterm::{terminal, tty::IsTty};
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-use signal_hook::{consts::SIGINT, iterator::Signals};
+use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
+use std::ffi::c_int;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
-use std::sync::{
-    atomic::{AtomicBool, Ordering::Acquire, Ordering::Release},
-    Arc, Mutex,
-};
-use std::thread;
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::{get_timestamp, Event, EventType, Recording};
+
+/// The time between two looks at the recorded program.
+const GLANCE: Duration = Duration::from_millis(50);
+
+/// The longest wait for the last output of a program that ended. The output
+/// has no end when a process that the program left behind holds the terminal
+/// open.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 // Guard to ensure raw mode is disabled on drop
 struct RawModeGuard;
@@ -28,7 +34,6 @@ struct RecordingSession {
     compress: bool,
     recording: Arc<Mutex<Recording>>,
     start_time: Instant,
-    should_stop: Arc<AtomicBool>,
 }
 
 impl RecordingSession {
@@ -52,7 +57,6 @@ impl RecordingSession {
             compress,
             recording: Arc::new(Mutex::new(recording)),
             start_time: Instant::now(),
-            should_stop: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -84,13 +88,186 @@ impl RecordingSession {
 
         Ok(())
     }
+}
 
-    fn stop(&self) {
-        self.should_stop.store(true, Release);
+/// How a recording ended.
+struct Ending {
+    /// The signal that stopped the recording, if a signal stopped it.
+    stopped_by: Option<c_int>,
+    /// The exit status of the recorded program.
+    status: ExitStatus,
+}
+
+/// Starts a thread that sends each stop signal of `beta` to `stop`.
+///
+/// # Errors
+///
+/// Returns an error when the system does not register a signal. That signal
+/// can then end `beta` with no recording.
+fn report_stop_signals(stop: Sender<c_int>) -> Result<()> {
+    let signals =
+        stopsignals::iterator().context("Failed to read the signals that stop a recording")?;
+    if let Some(mut signals) = signals {
+        thread::spawn(move || {
+            for signal in signals.forever() {
+                if stop.send(signal).is_err() {
+                    break;
+                }
+            }
+        });
     }
+    Ok(())
+}
 
-    fn should_continue(&self) -> bool {
-        !self.should_stop.load(Acquire)
+/// Starts a thread that copies the output of the recorded program from `reader`
+/// to the recording and to the terminal, until the output ends.
+fn record_output(
+    session: Arc<RecordingSession>,
+    mut reader: Box<dyn Read + Send>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = vec![0; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break, // EOF
+                Ok(n) => {
+                    let data = String::from_utf8_lossy(&buffer[..n]).to_string();
+                    session.add_event(EventType::Output, data);
+
+                    // Write to stdout
+                    if let Err(e) = io::stdout().write_all(&buffer[..n]) {
+                        tell(&format!("Failed to write to stdout: {e}"));
+                        break;
+                    }
+                    if let Err(e) = io::stdout().flush() {
+                        tell(&format!("Failed to flush stdout: {e}"));
+                        break;
+                    }
+                }
+                Err(e) if is_temporary(&e) => thread::sleep(GLANCE),
+                Err(e) => {
+                    tell(&format!("Error reading from PTY: {e}"));
+                    break;
+                }
+            }
+        }
+    })
+}
+
+/// Starts a thread that copies what the user types to the recording and to
+/// `writer`, the input of the recorded program.
+///
+/// The read blocks until a person types, so nothing waits for this thread.
+fn record_input(session: Arc<RecordingSession>, mut writer: Box<dyn Write + Send>) {
+    thread::spawn(move || {
+        let mut buffer = vec![0; 4096];
+        loop {
+            match io::stdin().read(&mut buffer) {
+                Ok(0) => break, // EOF
+                Ok(n) => {
+                    let data = &buffer[..n];
+                    let input_str = String::from_utf8_lossy(data).to_string();
+                    session.add_event(EventType::Input, input_str);
+
+                    // Forward to PTY
+                    if let Err(e) = writer.write_all(data) {
+                        tell(&format!("Failed to write to PTY: {e}"));
+                        break;
+                    }
+                    if let Err(e) = writer.flush() {
+                        tell(&format!("Failed to flush PTY: {e}"));
+                        break;
+                    }
+                }
+                Err(e) if is_temporary(&e) => thread::sleep(GLANCE),
+                Err(e) => {
+                    tell(&format!("Error reading from stdin: {e}"));
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Writes `message` to the terminal, on a line of its own.
+///
+/// After a hangup, the terminal is gone and each write to it fails. `println!`
+/// panics then, so a message that comes after the start of a recording goes
+/// through this function, which ignores the error.
+fn tell(message: &str) {
+    let _ = writeln!(io::stderr(), "{message}");
+}
+
+/// Tells whether a read that failed with `error` can succeed later.
+fn is_temporary(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+/// Waits until `program` ends, or until a signal arrives in `stops`. A signal
+/// ends the program.
+///
+/// `master` is the terminal of the program.
+///
+/// # Errors
+///
+/// Returns the error of a look at the program.
+fn wait_for_end(
+    program: &mut dyn Child,
+    master: &dyn MasterPty,
+    stops: &Receiver<c_int>,
+) -> io::Result<Ending> {
+    loop {
+        if let Some(status) = program.try_wait()? {
+            return Ok(Ending {
+                stopped_by: None,
+                status,
+            });
+        }
+        if let Ok(signal) = stops.recv_timeout(GLANCE) {
+            hang_up(program, master);
+            return Ok(Ending {
+                stopped_by: Some(signal),
+                status: program.wait()?,
+            });
+        }
+    }
+}
+
+/// Sends the signals of a closed terminal to `program`: SIGHUP, and then
+/// SIGCONT, because a suspended process does nothing with a SIGHUP.
+fn hang_up(program: &dyn Child, master: &dyn MasterPty) {
+    signal_groups(program, master, libc::SIGHUP);
+    signal_groups(program, master, libc::SIGCONT);
+}
+
+/// Sends `signal` to the process group of `program`, and to the process group
+/// in the foreground of `master`, its terminal. The second group is a different
+/// one when the program is a shell that runs a command.
+///
+/// The caller did not reap the program, thus the ID of the first group belongs
+/// to the program.
+fn signal_groups(program: &dyn Child, master: &dyn MasterPty, signal: c_int) {
+    let own = program
+        .process_id()
+        .and_then(|pid| libc::pid_t::try_from(pid).ok());
+    let foreground = master
+        .process_group_leader()
+        .filter(|&group| Some(group) != own);
+    for group in [own, foreground].into_iter().flatten() {
+        // SAFETY: `killpg` takes two integers and touches no memory. The program
+        // leads a session of its own, so neither group is the group of `beta`.
+        unsafe { libc::killpg(group, signal) };
+    }
+}
+
+/// Waits until `thread` ends, but no longer than `limit`.
+fn wait_at_most(thread: &JoinHandle<()>, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !thread.is_finished() && Instant::now() < deadline {
+        thread::sleep(GLANCE);
     }
 }
 
@@ -130,11 +307,21 @@ fn recorded_size(answer: Option<(u16, u16)>) -> Result<(u16, u16)> {
     }
 }
 
+/// Records `command` (default: the shell of the user) until it ends or until a
+/// signal stops the recording, and saves the recording to `output`.
+///
+/// Gives the signal that stopped the recording, or `None` when the recorded
+/// program ended by itself. The recording is on the disk in both cases.
+///
+/// # Errors
+///
+/// Returns an error when standard output is not a terminal, when the output file
+/// exists already, when the program does not start, or when the save fails.
 pub async fn record(
     output: Option<PathBuf>,
     command: Option<String>,
     compress: bool,
-) -> Result<()> {
+) -> Result<Option<c_int>> {
     if !io::stdout().is_tty() {
         anyhow::bail!("beta record must be run in a terminal");
     }
@@ -153,6 +340,10 @@ pub async fn record(
     let shell =
         command.unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string()));
 
+    // From here, a stop signal does not end `beta` before the save.
+    let (stop, stops) = mpsc::channel();
+    report_stop_signals(stop)?;
+
     println!("Recording session to: {}", output_path.display());
     println!("Press Ctrl-C to stop recording, or 'exit' to end the shell session");
     println!();
@@ -161,7 +352,7 @@ pub async fn record(
     terminal::enable_raw_mode().context("Failed to enable raw mode")?;
 
     // Ensure raw mode is disabled on exit
-    let _raw_mode_guard = RawModeGuard;
+    let raw_mode_guard = RawModeGuard;
 
     // Create recording session
     let session = Arc::new(RecordingSession::new(
@@ -216,124 +407,24 @@ pub async fn record(
         .take_writer()
         .context("Failed to take PTY writer")?;
 
-    // Set up signal handling for graceful shutdown
-    let session_for_signal = session.clone();
-    let _signal_handle = thread::spawn(move || {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #659"
-        )]
-        if let Ok(mut signals) = Signals::new([SIGINT]) {
-            for sig in signals.forever() {
-                if sig == SIGINT {
-                    // Disable raw mode before printing to fix terminal output
-                    let _ = terminal::disable_raw_mode();
-                    eprintln!("\nReceived interrupt signal, stopping recording...");
-                    session_for_signal.stop();
-                    break;
-                }
-            }
-        }
-    });
+    let output_thread = record_output(session.clone(), reader);
+    record_input(session.clone(), writer);
 
-    // Thread to read from PTY and write to stdout
-    let session_reader = session.clone();
-    let reader_handle = thread::spawn(move || {
-        let mut reader = reader;
-        let mut buffer = vec![0; 4096];
+    let ending = wait_for_end(&mut *child, &*pair.master, &stops);
+    wait_at_most(&output_thread, OUTPUT_GRACE);
 
-        while session_reader.should_continue() {
-            match reader.read(&mut buffer) {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    let data = String::from_utf8_lossy(&buffer[..n]).to_string();
-
-                    // Write to stdout
-                    if let Err(e) = io::stdout().write_all(&buffer[..n]) {
-                        eprintln!("Failed to write to stdout: {}", e);
-                        break;
-                    }
-                    if let Err(e) = io::stdout().flush() {
-                        eprintln!("Failed to flush stdout: {}", e);
-                        break;
-                    }
-
-                    // Record the output
-                    session_reader.add_event(EventType::Output, data);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
-                }
-                Err(e) => {
-                    if !session_reader.should_continue() {
-                        break; // Expected when stopping
-                    }
-                    eprintln!("Error reading from PTY: {}", e);
-                    break;
-                }
-            }
-        }
-    });
-
-    // Thread to read from stdin and write to PTY
-    let session_writer = session.clone();
-    let writer_handle = thread::spawn(move || {
-        let mut writer = writer; // Make writer mutable in this scope
-        let mut buffer = vec![0; 4096];
-
-        while session_writer.should_continue() {
-            match io::stdin().read(&mut buffer) {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    let data = &buffer[..n];
-
-                    // Record the input
-                    let input_str = String::from_utf8_lossy(data).to_string();
-                    session_writer.add_event(EventType::Input, input_str);
-
-                    // Forward to PTY
-                    if let Err(e) = writer.write_all(data) {
-                        eprintln!("Failed to write to PTY: {}", e);
-                        break;
-                    }
-                    if let Err(e) = writer.flush() {
-                        eprintln!("Failed to flush PTY: {}", e);
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("Error reading from stdin: {}", e);
-                    break;
-                }
-            }
-        }
-
-        // Signal that input has ended
-        session_writer.stop();
-    });
-
-    // Wait for child process to exit
-    let exit_status = child.wait().context("Failed to wait for child process")?;
-
-    // Stop recording
-    session.stop();
-
-    // Wait for threads to finish
-    let _ = reader_handle.join();
-    let _ = writer_handle.join();
-
-    // Save the recording
+    // The save comes before each error and each message, so neither can stop it.
     session.save().context("Failed to save recording")?;
+    let ending = ending.context("Failed to wait for child process")?;
 
-    println!("\nRecording saved to: {}", output_path.display());
-    println!("Exit status: {}", exit_status);
+    drop(raw_mode_guard);
+    tell(&format!(
+        "\nRecording saved to: {}\nExit status: {}",
+        output_path.display(),
+        ending.status
+    ));
 
-    Ok(())
+    Ok(ending.stopped_by)
 }
 
 #[cfg(test)]
