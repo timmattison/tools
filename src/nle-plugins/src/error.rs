@@ -113,12 +113,13 @@ pub enum CallFailure {
         /// The limit of one call.
         limit: std::time::Duration,
     },
-    /// The plugin called `exit`.
+    /// The plugin called `exit`. WASI 0.2 does not give its exit status to the
+    /// host, only if it is zero.
     #[error(
-        "stopped with the exit status {0} and gave no answer. The cause is a defect in the \
-         plugin. Tell the author of the plugin."
+        "called `exit` and gave no answer. The cause is a defect in the plugin. Tell the author \
+         of the plugin."
     )]
-    Exit(i32),
+    Exit,
     /// The WASM runtime refused the call, for example because the answer is not
     /// valid.
     #[error("failed in the WASM runtime: {0}. Tell the author of the plugin.")]

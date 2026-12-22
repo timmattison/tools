@@ -328,8 +328,8 @@ impl Sandbox {
                 limit: self.limits.memory_bytes,
             };
         }
-        if let Some(exit) = error.downcast_ref::<I32Exit>() {
-            return CallFailure::Exit(exit.0);
+        if error.downcast_ref::<I32Exit>().is_some() {
+            return CallFailure::Exit;
         }
         match error.downcast_ref::<Trap>() {
             Some(Trap::OutOfFuel) => CallFailure::Fuel {

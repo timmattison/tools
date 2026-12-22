@@ -58,11 +58,29 @@ pub fn load(host: &Host, folder: &Path, limits: Limits) -> Result<LoadedPlugin, 
 
 /// The filter that calls `plugin`.
 fn filter(plugin: Plugin) -> PluginFilter {
-    let not_yet = || "the editor runs no plugin yet".to_owned();
     match plugin {
-        Plugin::Filter(_) => PluginFilter::Events(Arc::new(move |_, _| Err(not_yet()))),
-        Plugin::InPlaceFilter(_) => PluginFilter::InPlace(Arc::new(move |_, _, _| Err(not_yet()))),
-        Plugin::SpanFilter(_) => PluginFilter::Span(Arc::new(move |_, _, _| Err(not_yet()))),
+        Plugin::Filter(plugin) => PluginFilter::Events(Arc::new(move |events, options| {
+            plugin
+                .apply(&to_plugin(events), options.as_object())
+                .map(from_plugin)
+                .map_err(|error| error.to_string())
+        })),
+        Plugin::InPlaceFilter(plugin) => {
+            PluginFilter::InPlace(Arc::new(move |events, region, options| {
+                plugin
+                    .apply(&to_plugin(events), region.into(), options.as_object())
+                    .map(from_plugin)
+                    .map_err(|error| error.to_string())
+            }))
+        }
+        Plugin::SpanFilter(plugin) => {
+            PluginFilter::Span(Arc::new(move |span, context, options| {
+                plugin
+                    .apply(&span.into(), &context.into(), options.as_object())
+                    .map(Into::into)
+                    .map_err(|error| error.to_string())
+            }))
+        }
     }
 }
 

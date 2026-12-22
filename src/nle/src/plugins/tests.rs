@@ -423,7 +423,7 @@ fn a_trap_and_an_exit_name_their_cause() {
         "{lines:?}"
     );
     let error = probe_error("exit", Limits::default());
-    assert!(error.contains("exit status 3"), "{error}");
+    assert!(error.contains("called `exit`"), "{error}");
 }
 
 /// With the default limits, an endless loop uses its fuel long before the
