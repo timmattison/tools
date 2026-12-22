@@ -289,12 +289,15 @@ pub(super) fn TimelineView(
         }
     };
     // A cancel of the region drag: the selection of before the press comes
-    // back, and the drag ends.
+    // back, and the drag ends. A click selected nothing, so its cancel writes
+    // no selection: each write is a new selection for the speed panel.
     let cancel_region = move || {
         let held = *region.peek();
         if let Some(press) = held {
             let (mut region, mut selection) = (region, selection);
-            selection.set(press.before());
+            if press.selection().is_some() {
+                selection.set(press.before());
+            }
             region.set(None);
         }
     };
