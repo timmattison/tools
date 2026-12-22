@@ -10,7 +10,7 @@
 
 use std::ffi::c_int;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -58,6 +58,24 @@ const READER_NAME: &str = "test-reader";
 /// long, because a loaded machine delivers a signal late.
 const DELIVERY_BOUND: Duration = Duration::from_secs(5);
 
+/// The mode that calls `read_in_thread()`, reports [`RETURNED_OK`] or
+/// [`RETURNED_AN_ERROR`], raises each signal of [`RAISE_VARIABLE`], and then
+/// reports [`SURVIVED`].
+const IN_NO_THREAD: &str = "in-no-thread";
+
+/// The report of a child whose `read_in_thread()` gave `Ok`.
+const RETURNED_OK: &str = "returned ok";
+
+/// The report of a child whose `read_in_thread()` gave an error.
+const RETURNED_AN_ERROR: &str = "returned an error";
+
+/// The report of a child that each of its signals left alive.
+const SURVIVED: &str = "survived";
+
+/// The stack size that no system can map. A process that gets it in
+/// `RUST_MIN_STACK` cannot start a thread.
+const UNMAPPABLE_STACK_BYTES: &str = "72057594037927936";
+
 /// The time that a child waits to see that nothing arrives.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -91,6 +109,17 @@ struct Ended {
 fn run(mode: &str, ignored: &[c_int], raised: &[c_int]) -> Ended {
     let mut command = child_command(mode);
     command.env(RAISE_VARIABLE, numbers(raised));
+    start_with_dispositions(&mut command, ignored);
+    finish(command)
+}
+
+/// Does the same as [`run`] with [`IN_NO_THREAD`], but the child cannot start
+/// a thread.
+fn run_with_no_thread(ignored: &[c_int], raised: &[c_int]) -> Ended {
+    let mut command = child_command(IN_NO_THREAD);
+    command
+        .env(RAISE_VARIABLE, numbers(raised))
+        .env("RUST_MIN_STACK", UNMAPPABLE_STACK_BYTES);
     start_with_dispositions(&mut command, ignored);
     finish(command)
 }
@@ -206,6 +235,17 @@ fn raise_to_a_thread() {
     }
 }
 
+/// Calls `read_in_thread()`, reports what it returned, and then raises each
+/// signal. The last report shows that no signal ended the process.
+fn raise_after_the_return() {
+    match stopsignals::read_in_thread(READER_NAME, |_| {}) {
+        Ok(()) => report(RETURNED_OK),
+        Err(_) => report(RETURNED_AN_ERROR),
+    }
+    signals_to_raise().into_iter().for_each(raise);
+    report(SURVIVED);
+}
+
 /// The child of each test here. A run with no mode does nothing.
 #[test]
 fn child() {
@@ -245,6 +285,7 @@ fn child() {
             }
         }
         IN_THREAD => raise_to_a_thread(),
+        IN_NO_THREAD => raise_after_the_return(),
         other => panic!("unknown mode {other}"),
     }
 }
@@ -424,4 +465,13 @@ fn the_handler_does_not_get_a_hangup_that_the_parent_ignores() {
         ended.status
     );
     assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+/// A registration with no reader takes the default action away, and nothing
+/// gives it back.
+#[test]
+fn a_thread_that_cannot_start_leaves_each_signal_its_default_action() {
+    let ended = run_with_no_thread(&[], &[SIGTERM]);
+    assert_eq!(ended.reports, [RETURNED_AN_ERROR], "{:?}", ended.status);
+    assert_eq!(ended.status.signal(), Some(SIGTERM), "{:?}", ended.status);
 }
