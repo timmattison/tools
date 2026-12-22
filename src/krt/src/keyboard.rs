@@ -207,10 +207,13 @@ impl Terminal {
         Ok(Self)
     }
 
-    /// Answers that a read is due. The read of `crossterm` then waits for the
-    /// key, and it holds this thread alone.
-    fn wait(&self, _longest: Duration) -> Input {
-        Input::Ready
+    /// Waits for a key for `longest` at the most, and asks `crossterm` for it.
+    fn wait(&self, longest: Duration) -> Input {
+        match event::poll(longest) {
+            Ok(true) => Input::Ready,
+            Ok(false) => Input::Quiet,
+            Err(_) => Input::Gone,
+        }
     }
 }
 
