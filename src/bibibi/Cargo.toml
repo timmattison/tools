@@ -22,6 +22,8 @@ signal-hook.workspace = true
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
 libc.workspace = true
+# Starts each `bibibi` of `tests/signals.rs` with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
