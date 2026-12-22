@@ -50,11 +50,16 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The name that starts every message that `krt` writes to standard error.
 const PROGRAM: &str = "krt";
+
+/// The exit code of a run that did its work, and of a run that the user
+/// stopped.
+const EXIT_SUCCESS: i32 = 0;
 
 /// The exit code of a failure.
 const EXIT_FAILURE: i32 = 1;
@@ -2033,7 +2038,28 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
         // A trace of one destination is no hunt, so no mine drew it.
         mine: None,
     };
+    record_trace(config, &start, rounds, resolver, &path, &mut writer)
+}
 
+/// Records the rounds of one tracer, from the registration of the stop signals
+/// to the line that closes the run.
+///
+/// [`trace()`] holds each step that needs a privilege or the network, and this
+/// function holds none of them. A test therefore drives this function with
+/// rounds that no tracer sent, on a platform that withholds the privilege of a
+/// raw socket too.
+///
+/// # Errors
+///
+/// Returns the reason and the exit code of the fault that stopped the run.
+fn record_trace(
+    config: &ResolvedConfig,
+    start: &RunRecord,
+    rounds: Receiver<RoundRecord>,
+    resolver: Box<dyn names::Resolver>,
+    path: &Path,
+    writer: &mut record::Writer<record::RecordFile>,
+) -> Result<run::Outcome, TraceFailure> {
     let flag = stop_flag().map_err(|error| {
         TraceFailure::new(
             &format!("the stop signal did not register: {error}"),
@@ -2057,14 +2083,14 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
         // A bare `_` in its place drops the guard where it stands, which gives
         // the terminal back before the first frame draws on it. The two spell
         // almost the same, and one of them is a defect.
-        let (mut screen, _guard) = screen_of(config, &start, &path)?;
+        let (mut screen, _guard) = screen_of(config, start, path)?;
         run::record(
-            &start,
+            start,
             rounds,
             limits,
             &|| user_stopped(&flag),
             namer,
-            &mut writer,
+            writer,
             screen.as_mut(),
         )
         .map_err(|error| {
@@ -2075,7 +2101,7 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
             TraceFailure::new(&error, code)
         })?
     };
-    println!("{}", closing_line(&outcome, &path));
+    println!("{}", closing_line(&outcome, path));
     Ok(outcome)
 }
 
@@ -2155,7 +2181,7 @@ impl hunt::Probes for SystemProbes<'_> {
         target: Ipv4Addr,
         run: &RunId,
         lane: trace::Lane,
-    ) -> Result<std::sync::mpsc::Receiver<RoundRecord>, String> {
+    ) -> Result<Receiver<RoundRecord>, String> {
         // The tracer that ran last in this lane stops first. Two tracers of one
         // lane carry one probe identifier and one source port, so the second
         // one would read the answers of the first.
@@ -2223,12 +2249,6 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
     })?;
     println!("{RECORDING_TO} {}", path.display());
 
-    let flag = stop_flag().map_err(|error| {
-        TraceFailure::new(
-            &format!("the stop signal did not register: {error}"),
-            EXIT_FAILURE,
-        )
-    })?;
     let mut probes = SystemProbes {
         config,
         privilege,
@@ -2241,6 +2261,38 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         config: run_config(config, privilege),
         host: host_name(),
     };
+    let mut sources = hunt::Sources {
+        draw,
+        probes: &mut probes,
+        resolver: Rc::from(resolver),
+    };
+    record_hunt(plan, &facts, &mut sources, &path, &mut writer)
+}
+
+/// Records the destinations of one hunt, from the registration of the stop
+/// signals to the line that names the recorded file.
+///
+/// [`hunt()`] holds each step that needs a privilege or the network, and this
+/// function holds none of them, for the reason that [`record_trace`] states.
+///
+/// # Errors
+///
+/// Returns the reason and the exit code of the fault that stopped the hunt,
+/// with the summary of the rounds that finished when the loop of the hunt
+/// started.
+fn record_hunt(
+    plan: &HuntConfig,
+    facts: &hunt::Facts,
+    sources: &mut hunt::Sources<'_>,
+    path: &Path,
+    writer: &mut record::Writer<record::RecordFile>,
+) -> Result<hunt::Summary, HuntFailure> {
+    let flag = stop_flag().map_err(|error| {
+        TraceFailure::new(
+            &format!("the stop signal did not register: {error}"),
+            EXIT_FAILURE,
+        )
+    })?;
     // One value carries both bounds, so the loop of the hunt and the indicator
     // that shows it can hold no numbers that disagree.
     let bounds = hunt::Bounds {
@@ -2255,11 +2307,6 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         name_grace: name_grace(),
         include_partial: plan.include_partial,
     };
-    let mut sources = hunt::Sources {
-        draw,
-        probes: &mut probes,
-        resolver: Rc::from(resolver),
-    };
     // The indicator shows what the hunt is doing while it runs. A hunt takes
     // minutes and draws no live table, so a hunt without one prints nothing
     // between the line above and the summary at the end.
@@ -2271,11 +2318,11 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         live::SystemClock,
     );
     let summary = hunt::record(
-        &facts,
+        facts,
         &hunt_plan,
-        &mut sources,
+        sources,
         &|| user_stopped(&flag),
-        &mut writer,
+        writer,
         &mut status,
     )
     .map_err(|stopped| {
@@ -2373,6 +2420,38 @@ fn screen_of(
     Ok((Box::new(table), Some(guard)))
 }
 
+/// Prints the fault of a trace that a fault stopped, and answers the exit code
+/// of the process.
+fn report_trace(result: &Result<run::Outcome, TraceFailure>) -> i32 {
+    let Err(failure) = result else {
+        return EXIT_SUCCESS;
+    };
+    eprintln!("{PROGRAM}: {}", failure.reason);
+    failure.code
+}
+
+/// Prints what a hunt found, and answers the exit code of the process.
+///
+/// The table of the rounds that finished prints either way, and the reason that
+/// stopped the hunt follows it. A fault at the fifth round of eight took
+/// nothing away from the four rounds in front of it.
+fn report_hunt(result: Result<hunt::Summary, HuntFailure>) -> i32 {
+    let (summary, failure) = match result {
+        Ok(summary) => (Some(Box::new(summary)), None),
+        Err(stopped) => (stopped.summary, Some(stopped.failure)),
+    };
+    if let Some(summary) = summary {
+        for line in summary.lines() {
+            println!("{line}");
+        }
+    }
+    let Some(failure) = failure else {
+        return EXIT_SUCCESS;
+    };
+    eprintln!("{PROGRAM}: {}", failure.reason);
+    failure.code
+}
+
 fn main() {
     // The parse handles `--version`, `-V`, and `--help` on its own. A
     // contradiction between two flags leaves the parser, so `clap` writes it to
@@ -2387,32 +2466,12 @@ fn main() {
     if let Some(plan) = config.hunt {
         // The block names what the hunt will do, and then the hunt does it.
         print!("{config}");
-        // The table of the rounds that finished prints either way, and the
-        // reason that stopped the hunt follows it. A fault at the fifth round
-        // of eight took nothing away from the four rounds in front of it.
-        let (summary, failure) = match hunt(&config, &plan) {
-            Ok(summary) => (Some(Box::new(summary)), None),
-            Err(stopped) => (stopped.summary, Some(stopped.failure)),
-        };
-        if let Some(summary) = summary {
-            for line in summary.lines() {
-                println!("{line}");
-            }
-        }
-        if let Some(failure) = failure {
-            eprintln!("{PROGRAM}: {}", failure.reason);
-            std::process::exit(failure.code);
-        }
-        return;
+        std::process::exit(report_hunt(hunt(&config, &plan)));
     }
     let Some(path) = config.replay.as_deref() else {
         // The block names what the run will do, and then the run does it.
         print!("{config}");
-        if let Err(failure) = trace(&config) {
-            eprintln!("{PROGRAM}: {}", failure.reason);
-            std::process::exit(failure.code);
-        }
-        return;
+        std::process::exit(report_trace(&trace(&config)));
     };
     // The warning comes before the outcome, so a reader of standard error sees
     // the state of the file before the answer that state produced.
