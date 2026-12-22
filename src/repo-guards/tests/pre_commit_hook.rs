@@ -1807,6 +1807,46 @@ fn failed_audit_refuses_the_push() {
     );
 }
 
+/// The command that installs the tool of the audit. The check script prints it.
+const AUDIT_INSTALL_COMMAND: &str = "cargo install cargo-audit --locked";
+
+/// With no `cargo-audit` on `PATH`, a push must fail and print the install
+/// command. A run that skips the audit reports the same result as a run whose
+/// audit passed. The script must not install the tool itself.
+///
+/// `PATH` holds only the fake `cargo` and the programs that the push, the hook
+/// and the script run, so a `cargo-audit` of this machine cannot be found.
+#[test]
+fn push_without_cargo_audit_fails_and_prints_the_install_command() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo(&dir);
+    let links = directory_of_links(&dir, &[HUSKY_SHELL, "bash", "dirname", "env", "git", "sed"]);
+    let path = std::env::join_paths([&cargo.bin_dir, &links]).expect("join PATH");
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        command.env("PATH", path);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(
+        output.contains(AUDIT_INSTALL_COMMAND),
+        "the refusal must give the install command: {output}"
+    );
+    assert!(
+        !accepted,
+        "a missing cargo-audit must refuse the push: {output}"
+    );
+    assert!(
+        !calls
+            .arguments
+            .iter()
+            .any(|args| args.contains(AUDIT_BINARY_NAME)),
+        "the check script must not install cargo-audit: {:?}",
+        calls.arguments
+    );
+}
+
 /// The pre-commit hook must run each check of the list but the audit. The audit
 /// downloads the RustSec database, and a new advisory must not fail a commit
 /// that changed no dependency. The fake audit fails, so a hook that starts it
