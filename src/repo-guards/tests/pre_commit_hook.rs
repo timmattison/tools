@@ -1807,6 +1807,37 @@ fn failed_audit_refuses_the_push() {
     );
 }
 
+/// The pre-commit hook must run each check of the list but the audit. The audit
+/// downloads the RustSec database, and a new advisory must not fail a commit
+/// that changed no dependency. The fake audit fails, so a hook that starts it
+/// fails too.
+#[test]
+fn commit_of_a_rust_file_does_not_run_the_audit() {
+    let dir = unique_fixture_dir();
+    write_fixture_package(&dir);
+    git_init_and_stage(&dir, &["src/main.rs"]);
+    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+
+    let HookRun { passed, output } = run_hook_with_planted_git_variables(&dir, &cargo);
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(
+        !calls
+            .arguments
+            .iter()
+            .any(|args| args.starts_with(AUDIT_CARGO_CALL)),
+        "the pre-commit hook must not run the audit: {:?}",
+        calls.arguments
+    );
+    assert_clean_recording(
+        &calls,
+        &["fmt", "machete", "clippy", "test"],
+        "pre-commit hook",
+    );
+    assert!(passed, "the commit must pass with a failed audit: {output}");
+}
+
 /// `git push` must run each check of `scripts/rust-checks.sh`, and each cargo
 /// command must run with no `GIT_` variable, also a name that git has never
 /// invented. Git itself exports `GIT_` variables into the hook here, because
