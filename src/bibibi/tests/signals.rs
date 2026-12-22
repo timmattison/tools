@@ -1,11 +1,15 @@
 //! Item 8 of the plan: signals.
 //!
-//! Each test starts `bibibi` in its own process group and sends one signal to
-//! the `bibibi` process alone, while a test command runs. One test also closes
-//! the read end of the standard error pipe first, as a hangup does when the
-//! terminal is gone. The test command
-//! starts a `sleep 20`, so a run that does not stop its children ends within
-//! 20 s, also in a build where `bibibi` handles no signal.
+//! Each test starts `bibibi` in its own process group and sends one or more
+//! signals to the `bibibi` process alone, while a test command runs. One test
+//! also closes the read end of the standard error pipe first, as a hangup does
+//! when the terminal is gone.
+//!
+//! The test command is one of two scripts, and each one has a bound of its own.
+//! [`STALLING_SCRIPT`] starts a `sleep 20`, so a run that does not stop its
+//! children ends within 20 s, also in a build where `bibibi` handles no signal.
+//! [`SELF_SIGNALLING_SCRIPT`] waits for the release file and also sends signals
+//! to itself.
 //!
 //! Each start of `bibibi` states the disposition of each stop signal. A test
 //! run under `nohup` hands an ignored SIGHUP to each child, and a test that does
