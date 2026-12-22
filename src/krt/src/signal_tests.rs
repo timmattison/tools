@@ -28,13 +28,13 @@ use clap::Parser;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rustix::process::{kill_process, Pid, Signal};
 use std::io::{Read, Write};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, process, thread};
@@ -49,6 +49,10 @@ const TRACE: &str = "trace";
 /// The kind of a hunt.
 const HUNT: &str = "hunt";
 
+/// The kind of a trace whose reverse lookup waits for the file [`SETTLE`]. The
+/// child of this kind reads [`TYPED`] from its terminal after the run.
+const WAITING: &str = "waiting";
+
 /// The variable that names the directory of the files of one child.
 const DIRECTORY: &str = "KRT_SIGNAL_TEST_DIRECTORY";
 
@@ -61,6 +65,23 @@ const RECORDING: &str = "run.jsonl";
 
 /// The name of the file whose arrival lets a child take its second round.
 const GO: &str = "go";
+
+/// The name of the file whose arrival ends the reverse lookup of a child of
+/// the kind [`WAITING`].
+const SETTLE: &str = "settle";
+
+/// The name of the file that holds what such a child read after its run.
+const LEFT: &str = "left";
+
+/// The text that a test types after the run stopped.
+const TYPED: &[u8] = b"ls -la";
+
+/// The sequence that clears the screen. Each frame of the table starts with
+/// one.
+const CLEAR: &str = "\x1b[2J";
+
+/// The text in the header of a frame that holds the first round.
+const FIRST_ROUND: &str = "round 1";
 
 /// The destination of each trace. No probe goes there.
 const DESTINATION: &str = "192.0.2.7";
@@ -158,18 +179,29 @@ impl Files {
 
     /// Waits until the file holds a round.
     fn wait_for_a_round(&self) {
-        let deadline = Instant::now() + PATIENCE;
-        while !self
-            .records()
-            .iter()
-            .any(|record| matches!(record, Record::Round(_)))
-        {
-            assert!(
-                Instant::now() < deadline,
-                "the child must record a round inside {PATIENCE:?}"
-            );
-            thread::sleep(GLANCE);
-        }
+        wait_until("the child must record a round", || {
+            self.records()
+                .iter()
+                .any(|record| matches!(record, Record::Round(_)))
+        });
+    }
+
+    /// Ends the reverse lookup of a child of the kind [`WAITING`].
+    fn settle_the_lookup(&self) {
+        fs::write(self.directory.join(SETTLE), "").expect("the file must write");
+    }
+}
+
+/// Waits until `arrived` answers `true`.
+///
+/// # Panics
+///
+/// Panics with `what` when [`PATIENCE`] runs out.
+fn wait_until(what: &str, arrived: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !arrived() {
+        assert!(Instant::now() < deadline, "{what} inside {PATIENCE:?}");
+        thread::sleep(GLANCE);
     }
 }
 
@@ -274,6 +306,8 @@ struct OnATerminal {
     master: Option<Box<dyn MasterPty + Send>>,
     /// Takes the keys that the test types.
     keys: Option<Box<dyn Write + Send>>,
+    /// The bytes that the terminal showed so far.
+    shown: Arc<Mutex<Vec<u8>>>,
     /// Makes the reader stop at its next read.
     stop_reading: Arc<AtomicBool>,
     /// The thread that reads the terminal, so that no write of the run blocks.
@@ -337,15 +371,26 @@ impl OnATerminal {
             .expect("the pseudo-terminal must give a writer");
         let stop_reading = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop_reading);
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let filled = Arc::clone(&shown);
         let reader = thread::spawn(move || {
             let mut chunk = [0_u8; 4096];
-            while !stopped.load(Ordering::SeqCst) && matches!(output.read(&mut chunk), Ok(1..)) {}
+            while !stopped.load(Ordering::SeqCst) {
+                let Ok(read @ 1..) = output.read(&mut chunk) else {
+                    break;
+                };
+                filled
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(chunk.iter().take(read));
+            }
         });
         let run = Self {
             files,
             child,
             master: Some(pair.master),
             keys: Some(keys),
+            shown,
             stop_reading,
             reader: Some(reader),
         };
@@ -355,9 +400,54 @@ impl OnATerminal {
 
     /// Types one key.
     fn press(&mut self, key: u8) {
+        self.type_text(&[key]);
+    }
+
+    /// Types each byte of `text`.
+    fn type_text(&mut self, text: &[u8]) {
         let keys = self.keys.as_mut().expect("the terminal is open");
-        keys.write_all(&[key]).expect("the terminal takes the key");
-        keys.flush().expect("the key arrives");
+        keys.write_all(text).expect("the terminal takes the keys");
+        keys.flush().expect("the keys arrive");
+    }
+
+    /// The text that the terminal showed so far.
+    fn shown(&self) -> String {
+        String::from_utf8_lossy(&self.shown.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned()
+    }
+
+    /// The number of frames that the terminal showed so far.
+    fn frames(&self) -> usize {
+        self.shown().matches(CLEAR).count()
+    }
+
+    /// Types `key`, and waits for the frame that the table draws at the turn
+    /// that took it. The thread of the keys then read that key, so it cannot
+    /// take the key in one read with a text that follows.
+    fn press_and_wait_for_its_frame(&mut self, key: u8) {
+        wait_until("the terminal must show the first round", || {
+            self.shown().contains(FIRST_ROUND)
+        });
+        let before = self.frames();
+        self.press(key);
+        wait_until("the table must draw a frame at the key", || {
+            self.frames() > before
+        });
+    }
+
+    /// Types [`TYPED`] while the run waits for its lookup, ends the lookup,
+    /// and gives the exit code of the run and what the child read after it.
+    fn type_in_the_wait_for_the_names(&mut self) -> (Option<u32>, Vec<u8>) {
+        self.type_text(TYPED);
+        self.files.settle_the_lookup();
+        let left = self.files.directory.join(LEFT);
+        wait_until(
+            "the typed text must reach the program that reads the terminal after the run",
+            || left.exists(),
+        );
+        let code = self.exit_code();
+        let text = fs::read(&left).expect("the file of the child must read");
+        (code, text)
     }
 
     /// Closes the terminal, as a closed terminal window does.
@@ -460,8 +550,40 @@ fn rounds_after(go: PathBuf, run: RunId) -> Receiver<RoundRecord> {
     rounds
 }
 
+/// The resolver of a child of the kind [`WAITING`]. Each lookup stays open
+/// until the file [`SETTLE`] exists, and the address then carries no name.
+struct HeldLookups {
+    /// The path of the file that ends the lookup.
+    settle: PathBuf,
+}
+
+impl names::Resolver for HeldLookups {
+    fn lookup(&self, _addr: IpAddr) -> names::Lookup {
+        if self.settle.exists() {
+            names::Lookup::Nameless
+        } else {
+            names::Lookup::Pending
+        }
+    }
+}
+
+/// Reads [`TYPED`] from the terminal, as the program that follows `krt` does,
+/// and writes what it read to the file [`LEFT`].
+///
+/// The read waits for the whole text. [`PATIENCE`] of the parent and
+/// [`LIFE_OF_A_CHILD`] bound that wait.
+fn read_what_the_run_left(directory: &Path) {
+    let mut text = [0_u8; TYPED.len()];
+    crossterm::terminal::enable_raw_mode().expect("the terminal must take raw mode");
+    std::io::stdin()
+        .read_exact(&mut text)
+        .expect("the terminal must give the text");
+    crossterm::terminal::disable_raw_mode().expect("the terminal must leave raw mode");
+    fs::write(directory.join(LEFT), text).expect("the file must write");
+}
+
 /// Records one trace, and gives the exit code that `krt` gives.
-fn record_a_trace(directory: &Path, flags: &str) -> i32 {
+fn record_a_trace(directory: &Path, flags: &str, resolver: Box<dyn names::Resolver>) -> i32 {
     let path = directory.join(RECORDING);
     let config = configuration(DESTINATION, &path, flags);
     let start = opening(&config);
@@ -471,7 +593,7 @@ fn record_a_trace(directory: &Path, flags: &str) -> i32 {
         &config,
         &start,
         rounds,
-        Box::new(names::NoLookups),
+        resolver,
         &path,
         &mut writer,
     ))
@@ -540,7 +662,15 @@ fn child() {
     let directory = PathBuf::from(env::var_os(DIRECTORY).expect("the directory of the child"));
     let flags = env::var(FLAGS).expect("the flags of the child");
     process::exit(match kind.as_str() {
-        TRACE => record_a_trace(&directory, &flags),
+        TRACE => record_a_trace(&directory, &flags, Box::new(names::NoLookups)),
+        WAITING => {
+            let resolver = HeldLookups {
+                settle: directory.join(SETTLE),
+            };
+            let code = record_a_trace(&directory, &flags, Box::new(resolver));
+            read_what_the_run_left(&directory);
+            code
+        }
         HUNT => record_a_hunt(&directory, &flags),
         other => panic!("unknown kind {other}"),
     });
@@ -606,6 +736,20 @@ fn each_key_that_stops_a_live_table_closes_the_record() {
         let mut run = OnATerminal::start(TRACE, "");
         run.press(key);
         assert_eq!(run.exit_code(), Some(0), "key {key}");
+        assert_eq!(run.files.ends(), [(EndReason::Quit, 1)], "key {key}");
+    }
+}
+
+/// A run that stopped can wait for the names of its hops. The keys that the
+/// user types in that time belong to the program that follows `krt`.
+#[test]
+fn the_keys_after_a_key_that_stops_the_run_stay_in_the_terminal() {
+    for key in [QUIT_KEY, CTRL_C] {
+        let mut run = OnATerminal::start(WAITING, "");
+        run.press_and_wait_for_its_frame(key);
+        let (code, left) = run.type_in_the_wait_for_the_names();
+        assert_eq!(code, Some(0), "key {key}");
+        assert_eq!(left, TYPED, "key {key}");
         assert_eq!(run.files.ends(), [(EndReason::Quit, 1)], "key {key}");
     }
 }
