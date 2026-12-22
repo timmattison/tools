@@ -330,8 +330,7 @@ fn an_esc_with_an_intermediate_is_not_the_control_function_of_its_final_byte() {
     assert_each_sequence_changes_nothing(&[
         // DECALN, which resets only the scrolling region here. The region is
         // the full screen already.
-        "\x1b#8", // Only the one intermediate # makes DECALN. ESC # 3 is DECDHL.
-        "\x1b##8", "\x1b#3",
+        "\x1b#8",
         // The Swedish set, and the Norwegian and Danish set, in G0. This
         // emulator shows each of them as ASCII.
         "\x1b(7", "\x1b(E",
@@ -1745,6 +1744,13 @@ fn decaln_resets_only_the_scrolling_region() {
     expected.scroll_top = 0;
     expected.scroll_bottom = 5;
     assert!(after == expected);
+
+    // Only the one intermediate # makes DECALN. ESC # 3 is DECDHL.
+    for other in ["\x1b##8", "\x1b(8", "\x1b#3"] {
+        let mut after = before.clone();
+        after.process_output(other).unwrap();
+        assert!(after == before, "{other:?}");
+    }
 }
 
 #[test]
