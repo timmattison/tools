@@ -1,6 +1,6 @@
 //! What ends `beta record`, and what it saves then.
 
-use crate::terminal::{Hangup, Run, READY};
+use crate::terminal::{Parent, Run, READY};
 
 /// A program that waits, with a child in its process group. The `sleep` ends by
 /// itself, so a failed test leaves nothing behind for long.
@@ -13,7 +13,7 @@ wait
 
 /// Starts a recording of [`WAITING`], and waits until the program runs.
 fn start_waiting() -> Run {
-    let mut run = Run::start(WAITING, Hangup::Signals);
+    let mut run = Run::start(WAITING, Parent::Plain);
     run.wait_for(READY);
     run
 }
@@ -56,7 +56,7 @@ fn a_sigint_saves_the_recording_and_ends_the_program() {
 /// not stop the read of the output that the terminal still holds.
 #[test]
 fn the_last_output_of_a_program_is_in_the_recording() {
-    let mut run = Run::start("#!/bin/sh\nseq 1 2000\necho LAST-LINE\n", Hangup::Signals);
+    let mut run = Run::start("#!/bin/sh\nseq 1 2000\necho LAST-LINE\n", Parent::Plain);
     run.assert_exit_code(0);
     let output = run.recorded_output();
     assert!(output.ends_with("2000\r\nLAST-LINE\r\n"), "{output:?}");
@@ -66,7 +66,7 @@ fn the_last_output_of_a_program_is_in_the_recording() {
 /// must not wait for it.
 #[test]
 fn a_program_that_ends_needs_no_key_to_end_the_recording() {
-    let mut run = Run::start("#!/bin/sh\necho READY\nsleep 1\n", Hangup::Signals);
+    let mut run = Run::start("#!/bin/sh\necho READY\nsleep 1\n", Parent::Plain);
     run.assert_exit_code(0);
     assert!(run.recorded_output().contains(READY));
 }
@@ -76,7 +76,7 @@ fn a_program_that_ends_needs_no_key_to_end_the_recording() {
 #[test]
 fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
     let ignoring = WAITING.replace("#!/bin/sh\n", "#!/bin/sh\ntrap '' HUP\n");
-    let mut run = Run::start(&ignoring, Hangup::Signals);
+    let mut run = Run::start(&ignoring, Parent::Plain);
     run.wait_for(READY);
     run.signal(libc::SIGTERM);
     assert_stopped(run, 143);
@@ -88,7 +88,7 @@ fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
 fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
     let mut run = Run::start(
         "#!/bin/sh\necho \"$$\" > \"$0.pids\"\necho READY\nexec yes\n",
-        Hangup::Signals,
+        Parent::Plain,
     );
     run.wait_for(READY);
     // The program fills the terminal in this time. A slow machine fills less of
@@ -116,7 +116,7 @@ echo LAST-LINE
 /// must not run.
 #[test]
 fn a_recording_that_ignores_the_hangup_continues_with_no_terminal() {
-    let mut run = Run::start(READING, Hangup::Ignored);
+    let mut run = Run::start(READING, Parent::IgnoresHangup);
     run.wait_for(READY);
     run.press(b"half-typed");
     run.wait_for("half-typed");
@@ -133,7 +133,7 @@ fn a_recording_that_ignores_the_hangup_continues_with_no_terminal() {
 /// The half-typed line must not run.
 #[test]
 fn a_terminal_that_closes_with_no_signal_stops_the_recording() {
-    let mut run = Run::start(READING, Hangup::Missed);
+    let mut run = Run::start(READING, Parent::KeepsHangup);
     run.wait_for(READY);
     run.press(b"half-typed");
     run.wait_for("half-typed");
@@ -142,4 +142,45 @@ fn a_terminal_that_closes_with_no_signal_stops_the_recording() {
     let output = run.recorded_output();
     assert!(!output.contains("RAN"), "{output:?}");
     run.assert_no_program_stays();
+}
+
+/// The end of a pipe is not a hangup. The program gets the end of its input, and
+/// the recording holds the output that comes after it.
+#[test]
+fn the_end_of_a_piped_input_does_not_stop_the_recording() {
+    let mut run = Run::start(READING, Parent::PipesInput);
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.contains("RAN piped"), "{output:?}");
+    assert!(output.contains("INPUT-ENDED"), "{output:?}");
+    assert!(output.contains("LAST-LINE"), "{output:?}");
+}
+
+/// Raw mode gives the Ctrl-C key as a byte, and the terminal of the recorded
+/// program turns the byte into a SIGINT for that program. The start message must
+/// not promise a different effect.
+#[test]
+fn the_ctrl_c_key_goes_to_the_recorded_program() {
+    let mut run = Run::start(
+        r#"#!/bin/sh
+trap 'echo GOT-INT; got=1' INT
+echo READY
+until [ -n "$got" ]; do sleep 1; done
+echo LAST-LINE
+"#,
+        Parent::Plain,
+    );
+    run.wait_for(READY);
+    run.press(b"\x03");
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.contains("GOT-INT"), "{output:?}");
+    assert!(output.contains("LAST-LINE"), "{output:?}");
+
+    let shown = run.shown();
+    assert!(!shown.contains("Press Ctrl-C to stop"), "{shown:?}");
+    assert!(
+        shown.contains("Ctrl-C goes to the recorded program"),
+        "{shown:?}"
+    );
 }

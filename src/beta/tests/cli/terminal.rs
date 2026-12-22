@@ -41,29 +41,33 @@ const GLANCE: Duration = Duration::from_millis(20);
 /// The shell that starts `beta` when the test does not start it directly.
 const SHELL: &str = "/bin/sh";
 
-/// How the hangup of the terminal reaches `beta`.
+/// How the parent of `beta` starts it.
 #[derive(Clone, Copy)]
-pub enum Hangup {
-    /// `beta` gets the SIGHUP, as in a start from a terminal.
-    Signals,
+pub enum Parent {
+    /// `beta` leads the session of the terminal, so it gets the SIGHUP when the
+    /// terminal closes.
+    Plain,
     /// The parent set SIGHUP to ignore, as `nohup` does. `nohup` itself moves
     /// the output off the terminal, and `beta record` then refuses to start.
-    Ignored,
+    IgnoresHangup,
     /// Only the parent gets the SIGHUP, because it leads the session. A job that
     /// a shell disowned is in the same state.
-    Missed,
+    KeepsHangup,
+    /// The input of `beta` is a pipe that holds the line `piped`.
+    PipesInput,
 }
 
-impl Hangup {
-    /// The script that starts `beta` in this state. It gets the command of
-    /// `beta` as `$0` and its arguments.
+impl Parent {
+    /// The script of a parent that is a shell. It gets the command of `beta` as
+    /// `$0` and its arguments.
     fn script(self) -> Option<&'static str> {
         match self {
-            Self::Signals => None,
+            Self::Plain => None,
             // An ignored signal stays ignored after `exec`.
-            Self::Ignored => Some("trap '' HUP; exec \"$0\" \"$@\""),
+            Self::IgnoresHangup => Some("trap '' HUP; exec \"$0\" \"$@\""),
             // A caught signal has its default action in a child.
-            Self::Missed => Some("trap : HUP; \"$0\" \"$@\"; exit $?"),
+            Self::KeepsHangup => Some("trap : HUP; \"$0\" \"$@\"; exit $?"),
+            Self::PipesInput => Some("echo piped | \"$0\" \"$@\"; exit $?"),
         }
     }
 }
@@ -124,7 +128,7 @@ impl Run {
         unsafe_code,
         reason = "portable-pty gives the descriptor of the terminal only as a number"
     )]
-    pub fn start(program: &str, hangup: Hangup) -> Self {
+    pub fn start(program: &str, parent: Parent) -> Self {
         let dir = TempDir::new().expect("temp dir");
         let script = dir.path().join("program");
         write_executable(&script, program).expect("write the program");
@@ -142,13 +146,13 @@ impl Run {
             clippy::disallowed_methods,
             reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
         )]
-        let mut command = CommandBuilder::new(hangup.script().map_or(beta, |_| SHELL));
+        let mut command = CommandBuilder::new(parent.script().map_or(beta, |_| SHELL));
         for name in
             childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
         {
             command.env_remove(name);
         }
-        if let Some(script) = hangup.script() {
+        if let Some(script) = parent.script() {
             command.args(["-c", script, beta]);
         }
         command.args(["record", "-o"]);
@@ -245,8 +249,8 @@ impl Run {
             .expect("the terminal takes the keys");
     }
 
-    /// Sends `signal` to `beta`. The parent of [`Hangup::Missed`] gets it in
-    /// place of `beta`.
+    /// Sends `signal` to `beta`. The parent gets it when the parent is a
+    /// shell that did not replace itself with `beta`.
     pub fn signal(&self, signal: c_int) {
         let pid = self.beta.process_id().expect("the process ID of beta");
         send(pid.try_into().expect("a process ID"), signal).expect("beta takes the signal");
