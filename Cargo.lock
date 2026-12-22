@@ -11481,6 +11481,7 @@ dependencies = [
  "serde_json",
  "shellquote",
  "signal-hook 0.3.18",
+ "stopsignals",
  "tempfile",
  "testcolor",
 ]
