@@ -107,6 +107,27 @@ disallowed-methods = [
     # an `#[expect]` and a reason at its sites. The matching type ban is in
     # `disallowed-types` below.
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
+    # Three signals stop a tool: SIGINT, SIGTERM and SIGHUP. Each tool that did
+    # work after a signal held its own list of them, its own arithmetic for the
+    # exit status, and its own answer to one question: does the tool replace a
+    # signal that its parent set to ignore? `nohup` ignores SIGHUP for its child,
+    # and `signal-hook` and `tokio` replace that setting with a handler, so a run
+    # under `nohup` ended when its terminal closed.
+    #
+    # `stopsignals` holds the list, the exit status and the rule. It is the one
+    # entrance. A site that registers a signal which is not a stop signal, for
+    # example SIGWINCH, says so with an `#[expect]` and a reason. A tool that did
+    # not move yet names its issue in the same place.
+    #
+    # `SignalsInfo::new` is the function under the alias
+    # `signal_hook::iterator::Signals`, so this one path covers both names.
+    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::flag::register", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::flag::register_usize", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::flag::register_conditional_shutdown", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::flag::register_conditional_default", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "tokio::signal::ctrl_c", reason = "wait for stopsignals::first_stop_signal instead; this call reads SIGINT only, and it replaces a SIGINT that the parent set to ignore" },
+    { path = "tokio::signal::unix::signal", reason = "wait for stopsignals::first_stop_signal instead; a direct registration replaces a signal that the parent set to ignore" },
 ]
 
 # A full-screen tool enters the alternate screen so that the shell screen comes

@@ -179,7 +179,12 @@ pub fn iterator() -> io::Result<Option<Signals>> {
         if signals.is_empty() {
             return Ok(None);
         }
-        Signals::new(signals).map(Some)
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "stopsignals is the one entrance to this call"
+        )]
+        let registered = Signals::new(signals)?;
+        Ok(Some(registered))
     }
     #[cfg(not(unix))]
     {
@@ -228,6 +233,10 @@ pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
 
 /// Makes `signal` set `flag`.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "stopsignals is the one entrance to this call"
+)]
 fn set_flag_on(signal: c_int, flag: &Arc<AtomicBool>) -> io::Result<()> {
     signal_hook::flag::register(signal, Arc::clone(flag)).map(drop)
 }
@@ -242,6 +251,10 @@ fn set_flag_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
 /// Makes `signal` end the process with its [`exit_status`] when `flag` is
 /// already set.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "stopsignals is the one entrance to this call"
+)]
 fn exit_when_set_on(signal: c_int, flag: &Arc<AtomicBool>) -> io::Result<()> {
     signal_hook::flag::register_conditional_shutdown(signal, exit_status(signal), Arc::clone(flag))
         .map(drop)
@@ -273,6 +286,10 @@ fn exit_when_set_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
 ///
 /// Panics when it is polled outside a `tokio` runtime that drives signals.
 #[cfg(all(unix, feature = "tokio"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "stopsignals is the one entrance to this call"
+)]
 pub async fn first_stop_signal() -> io::Result<c_int> {
     use std::task::Poll;
     use tokio::signal::unix::{signal, SignalKind};
@@ -299,6 +316,10 @@ pub async fn first_stop_signal() -> io::Result<c_int> {
 ///
 /// Returns the error of the system when the handler cannot be registered.
 #[cfg(all(not(unix), feature = "tokio"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "stopsignals is the one entrance to this call"
+)]
 pub async fn first_stop_signal() -> io::Result<c_int> {
     tokio::signal::ctrl_c().await?;
     Ok(SIGINT)

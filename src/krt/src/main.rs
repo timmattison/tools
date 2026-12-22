@@ -1462,6 +1462,10 @@ const TERMINATION_SIGNALS: [std::os::raw::c_int; 2] =
 fn stop_flag() -> std::io::Result<Arc<AtomicBool>> {
     let flag = Arc::new(AtomicBool::new(false));
     for signal in TERMINATION_SIGNALS {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "moves to stopsignals in issue #660"
+        )]
         signal_hook::flag::register(signal, Arc::clone(&flag))?;
     }
     Ok(flag)

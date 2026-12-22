@@ -179,10 +179,22 @@ impl Flags {
     fn register() -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         stopsignals::register_flag(&stop)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SIGQUIT is not a signal of stopsignals, and its default action ends wb with no resume"
+        )]
         signal_hook::flag::register(SIGQUIT, Arc::clone(&stop))?;
         let suspend = Arc::new(AtomicBool::new(false));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SIGTSTP suspends wb, thus it is not a stop signal"
+        )]
         signal_hook::flag::register(SIGTSTP, Arc::clone(&suspend))?;
         let resumed = Arc::new(AtomicBool::new(false));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SIGCONT continues wb, thus it is not a stop signal"
+        )]
         signal_hook::flag::register(SIGCONT, Arc::clone(&resumed))?;
         Ok(Self {
             stop,
