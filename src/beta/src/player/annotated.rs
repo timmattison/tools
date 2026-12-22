@@ -25,6 +25,11 @@ type Color = (u8, u8, u8);
 /// The color that a fade starts from when the recording sets no background.
 const BLACK: Color = (0, 0, 0);
 
+/// The most cells of a recording that has annotations. A damaged size in the
+/// file then does not take all the memory. The keystroke HUD of `nle` has the
+/// same limit.
+const MAX_CELLS: usize = 1_000_000;
+
 /// The columns and the rows of a terminal.
 #[derive(Debug, Clone, Copy)]
 struct Size {
@@ -62,14 +67,25 @@ pub struct AnnotatedScreen {
 impl AnnotatedScreen {
     /// The screen of `recording` on a terminal of `viewer` columns and rows, or
     /// `None` when the recording has no annotation that shows.
-    pub fn new(recording: &Recording, viewer: (u16, u16)) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the recording has more than [`MAX_CELLS`] cells.
+    pub fn new(recording: &Recording, viewer: (u16, u16)) -> Result<Option<Self>> {
         let notes = in_draw_order(&recording.annotations);
         if notes.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let size = Size::from((recording.width, recording.height));
+        let (width, height) = (recording.width, recording.height);
+        anyhow::ensure!(
+            usize::from(width) * usize::from(height) <= MAX_CELLS,
+            "The recording is {width}x{height} cells, and beta play draws a recording that has \
+             annotations only up to {MAX_CELLS} cells. Correct `width` and `height` in the file, \
+             or remove `annotations` from the file to play it without them."
+        );
+        let size = Size::from((width, height));
         let viewer = Size::from(viewer);
-        Some(Self {
+        Ok(Some(Self {
             emulator: emulator(size),
             recording: size,
             viewer,
@@ -77,7 +93,12 @@ impl AnnotatedScreen {
             notes,
             writer: None,
             painted: None,
-        })
+        }))
+    }
+
+    /// Tells if the terminal of the viewer is too small for the recording.
+    pub fn is_cut_off(&self) -> bool {
+        self.viewer.columns < self.recording.columns || self.viewer.rows < self.recording.rows
     }
 
     /// The time when the last annotation ends.

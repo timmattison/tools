@@ -59,7 +59,7 @@ fn press(player: &mut Player, code: KeyCode) {
 /// A player of a raw recording with an output at each of 0 s, 2 s, and 9 s.
 fn raw_player(is_paused: bool) -> Player {
     let events = vec![output(0.0, "a"), output(2.0, "b"), output(9.0, "c")];
-    Player::new(recording(events), 1.0, is_paused, EXACT_VIEWER)
+    Player::new(recording(events), 1.0, is_paused, EXACT_VIEWER).expect("a player")
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_seek_forward_stops_at_the_duration() {
 fn a_seek_forward_after_the_duration_does_not_move_back() {
     let mut recording = recording(vec![output(20.0, "late")]);
     recording.duration = 3.0;
-    let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER);
+    let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER).expect("a player");
     player.advance(Duration::from_secs(8));
 
     press(&mut player, KeyCode::Right);
@@ -204,7 +204,7 @@ impl Viewer {
         // The session of the alternate screen hides the cursor.
         terminal.process_output("\u{1b}[?25l").expect("a feed");
         let mut viewer = Self {
-            player: Player::new(recording, 1.0, false, size),
+            player: Player::new(recording, 1.0, false, size).expect("a player"),
             terminal,
         };
         viewer.draw();

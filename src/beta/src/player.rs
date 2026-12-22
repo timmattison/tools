@@ -34,6 +34,8 @@ const MAX_SPEED: f64 = 10.0;
 
 pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
     let recording = Recording::load(&file_path)?;
+    let recorded_size = (recording.width, recording.height);
+    let viewer_size = || termsize::controlling_size().unwrap_or(recorded_size);
 
     println!("Playing recording: {}", recording.title);
     println!("Duration: {:.1}s", recording.duration);
@@ -46,6 +48,16 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
     println!("  \u{2191}/\u{2193}: Speed up/down");
     println!("  q: Quit");
     println!();
+
+    let mut player = Player::new(recording, speed, paused, viewer_size())?;
+    if player.is_cut_off() {
+        let (width, height) = recorded_size;
+        println!(
+            "The terminal is smaller than the recording, thus it shows only the top-left part. \
+             Make the terminal at least {width}x{height} to see all of it."
+        );
+        println!();
+    }
     println!("Press any key to start...");
 
     terminal::enable_raw_mode()?;
@@ -57,8 +69,8 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
     // The session restores the terminal on every exit, including `?` and panics.
     let session = altscreen::Session::enter(altscreen::Options::default())?;
 
-    let viewer = termsize::controlling_size().unwrap_or((recording.width, recording.height));
-    let mut player = Player::new(recording, speed, paused, viewer);
+    // The viewer can change the size of the terminal before the first key.
+    player.resize(viewer_size());
     let mut last_tick = Instant::now();
     let mut event_stream = crossterm::event::EventStream::new().fuse();
     let mut ticker = interval(DRAW_PERIOD);
@@ -122,13 +134,17 @@ struct Player {
 impl Player {
     /// A playback of `recording` that starts at its first event, on a terminal
     /// of `viewer` columns and rows.
-    fn new(recording: Recording, speed: f64, is_paused: bool, viewer: (u16, u16)) -> Self {
-        let annotated = AnnotatedScreen::new(&recording, viewer);
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the recording has annotations and is too large.
+    fn new(recording: Recording, speed: f64, is_paused: bool, viewer: (u16, u16)) -> Result<Self> {
+        let annotated = AnnotatedScreen::new(&recording, viewer)?;
         let annotations_end = annotated
             .as_ref()
             .map_or(0.0, AnnotatedScreen::annotations_end)
             .min(recording.duration);
-        Self {
+        Ok(Self {
             annotated,
             annotations_end,
             recording,
@@ -137,7 +153,7 @@ impl Player {
             is_paused,
             drawn_time: 0.0,
             next_event: 0,
-        }
+        })
     }
 
     /// Lays the playback out again for a terminal of `viewer` columns and rows.
@@ -207,6 +223,14 @@ impl Player {
     /// after it, and no annotation shows after it.
     fn is_at_end(&self) -> bool {
         self.next_event >= self.recording.events.len() && self.drawn_time >= self.annotations_end
+    }
+
+    /// Tells if the terminal of the viewer cuts off a part of the recording. The
+    /// raw bytes of a recording with no annotation go to each terminal.
+    fn is_cut_off(&self) -> bool {
+        self.annotated
+            .as_ref()
+            .is_some_and(AnnotatedScreen::is_cut_off)
     }
 
     /// Tells if the playback is over. A paused playback waits at its end, thus
