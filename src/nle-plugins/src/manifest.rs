@@ -2,10 +2,58 @@
 
 use std::fmt;
 
+use serde_json::Value;
+
 use crate::error::ManifestError;
 
 #[cfg(test)]
 mod tests;
+
+/// The largest number of characters in the name of a plugin.
+const MAX_NAME_LENGTH: usize = 64;
+
+/// The characters that end a line of text.
+const LINE_BREAKS: [char; 7] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
+/// Makes the error of one field.
+fn field_error(field: &str, problem: String) -> ManifestError {
+    ManifestError::Field {
+        field: field.to_owned(),
+        problem,
+    }
+}
+
+/// Reads the version of a plugin.
+fn parse_version(text: &str) -> Result<semver::Version, ManifestError> {
+    semver::Version::parse(text).map_err(|error| {
+        field_error(
+            "version",
+            format!(
+                "is {text:?}, which is not a semver version ({error}). \
+                 Write a semver version, for example \"1.0.0\"."
+            ),
+        )
+    })
+}
+
+/// Reads the description of a plugin.
+fn parse_description(text: &str) -> Result<String, ManifestError> {
+    if text.trim().is_empty() {
+        return Err(field_error(
+            "description",
+            "has no visible character. Write one line that tells what the plugin does.".to_owned(),
+        ));
+    }
+    if text.contains(LINE_BREAKS) {
+        return Err(field_error(
+            "description",
+            "has a line break. Write the description on one line.".to_owned(),
+        ));
+    }
+    Ok(text.to_owned())
+}
 
 /// The name of a plugin: 1 to 64 characters of `a-z`, `0-9`, and `-`, with a
 /// letter first.
@@ -13,6 +61,25 @@ mod tests;
 pub struct PluginName(String);
 
 impl PluginName {
+    /// Reads the name of a plugin.
+    fn parse(text: &str) -> Result<Self, ManifestError> {
+        let permitted = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if text.starts_with(|c: char| c.is_ascii_lowercase())
+            && text.chars().all(permitted)
+            && text.chars().count() <= MAX_NAME_LENGTH
+        {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(field_error(
+                "name",
+                format!(
+                    "is {text:?}. Use 1 to {MAX_NAME_LENGTH} characters of `a-z`, `0-9`, \
+                     and `-`, and start with a letter."
+                ),
+            ))
+        }
+    }
+
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -43,6 +110,29 @@ pub enum PluginType {
 }
 
 impl PluginType {
+    /// Each type, in the order of the design.
+    const ALL: [Self; 5] = [
+        Self::Filter,
+        Self::InPlaceFilter,
+        Self::SpanFilter,
+        Self::Analyzer,
+        Self::Renderer,
+    ];
+
+    /// Reads the type of a plugin.
+    fn parse(text: &str) -> Result<Self, ManifestError> {
+        Self::ALL
+            .into_iter()
+            .find(|plugin_type| plugin_type.as_str() == text)
+            .ok_or_else(|| {
+                let names = Self::ALL.map(|plugin_type| format!("`{plugin_type}`"));
+                field_error(
+                    "type",
+                    format!("is {text:?}. Use one of {}.", names.join(", ")),
+                )
+            })
+    }
+
     /// The name of the type, as the manifest writes it.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -81,9 +171,13 @@ impl Manifest {
     ///
     /// Gives a [`ManifestError`] when the text breaks a rule of the manifest.
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
-        Err(ManifestError::Field {
-            field: String::new(),
-            problem: format!("cannot be read yet ({} bytes)", text.len()),
+        let value: Value = serde_json::from_str(text).unwrap_or_default();
+        let string = |field: &str| value.get(field).and_then(Value::as_str).unwrap_or_default();
+        Ok(Self {
+            name: PluginName::parse(string("name"))?,
+            version: parse_version(string("version"))?,
+            plugin_type: PluginType::parse(string("type"))?,
+            description: parse_description(string("description"))?,
         })
     }
 
