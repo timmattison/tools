@@ -58,20 +58,48 @@ pub struct LogLine {
     pub text: String,
 }
 
-/// The log of one plugin. A clone reads and writes the same log.
+/// The log of one plugin. It lives in memory, as long as a clone of it lives. A
+/// clone reads and writes the same log.
 #[derive(Debug, Clone, Default)]
-pub struct PluginLog(Arc<Mutex<VecDeque<LogLine>>>);
+pub struct PluginLog(Arc<Mutex<Lines>>);
+
+/// The lines of a plugin log, with the oldest line first.
+#[derive(Debug, Default)]
+struct Lines {
+    lines: VecDeque<LogLine>,
+    /// The sum of [`cost`] over `lines`.
+    cost: usize,
+}
+
+/// What a line adds to the size of a plugin log. The size of the line itself
+/// counts too, thus empty lines do not fill the memory.
+fn cost(line: &LogLine) -> usize {
+    line.text.len() + size_of::<LogLine>()
+}
 
 impl PluginLog {
     /// The lines of the log, with the oldest line first.
     #[must_use]
     pub fn lines(&self) -> Vec<LogLine> {
-        lock(&self.0).iter().cloned().collect()
+        lock(&self.0).lines.iter().cloned().collect()
     }
 
     /// Moves the lines of one call to the end of the log. The lines of two
     /// calls that run at the same time do not mix.
-    pub(crate) fn append(&self, _call: &CallLogHandle) {}
+    pub(crate) fn append(&self, call: &CallLogHandle) {
+        let new_lines = std::mem::take(&mut *lock(&call.0)).into_lines();
+        let log = &mut *lock(&self.0);
+        for line in new_lines {
+            log.cost += cost(&line);
+            log.lines.push_back(line);
+        }
+        while log.cost > PLUGIN_LOG_BYTES {
+            let Some(oldest) = log.lines.pop_front() else {
+                break;
+            };
+            log.cost -= cost(&oldest);
+        }
+    }
 }
 
 /// Locks `mutex`, also after a panic of another thread. Each change of a log is
@@ -82,7 +110,105 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What one call wrote.
 #[derive(Debug, Default)]
-struct CallLog {}
+struct CallLog {
+    /// The complete lines, in the order of their ends.
+    lines: Vec<(LogSource, Vec<u8>)>,
+    /// The open line of each stream.
+    open: Vec<(LogSource, Vec<u8>)>,
+    /// The bytes that count for the bound.
+    kept: usize,
+    /// The bytes that came after the bound.
+    dropped: usize,
+}
+
+impl CallLog {
+    /// Takes the part of `bytes` that is inside the bound, and counts the rest.
+    fn admit<'a>(&mut self, bytes: &'a [u8]) -> &'a [u8] {
+        // After the first dropped byte, the log keeps no later byte.
+        let room = if self.dropped == 0 {
+            CALL_LOG_BYTES - self.kept
+        } else {
+            0
+        };
+        let (inside, outside) = bytes.split_at(room.min(bytes.len()));
+        self.kept += inside.len();
+        self.dropped = self.dropped.saturating_add(outside.len());
+        inside
+    }
+
+    /// Adds `bytes` to the open line of `source`, and completes each line that
+    /// ends in them.
+    fn write(&mut self, source: LogSource, bytes: &[u8]) {
+        let inside = self.admit(bytes);
+        let mut rows = inside.split(|&byte| byte == b'\n');
+        let Some(mut row) = rows.next() else {
+            return;
+        };
+        let index = match self.open.iter().position(|(open, _)| *open == source) {
+            Some(index) => index,
+            None => {
+                self.open.push((source, Vec::new()));
+                self.open.len() - 1
+            }
+        };
+        let Some((_, open)) = self.open.get_mut(index) else {
+            return;
+        };
+        for next in rows {
+            open.extend_from_slice(row);
+            self.lines.push((source, std::mem::take(open)));
+            row = next;
+        }
+        open.extend_from_slice(row);
+    }
+
+    /// The lines of the call, and a note when the bound dropped a byte.
+    fn into_lines(mut self) -> Vec<LogLine> {
+        let mut dropped = self.dropped;
+        for (source, mut text) in self.open {
+            if self.dropped > 0 {
+                let cut = cut_character(&text);
+                text.truncate(text.len() - cut);
+                dropped = dropped.saturating_add(cut);
+            }
+            if !text.is_empty() {
+                self.lines.push((source, text));
+            }
+        }
+        let mut lines: Vec<LogLine> = self
+            .lines
+            .into_iter()
+            .map(|(source, text)| LogLine {
+                source,
+                text: String::from_utf8_lossy(&text).into_owned(),
+            })
+            .collect();
+        if dropped > 0 {
+            lines.push(LogLine {
+                source: LogSource::Host,
+                text: format!(
+                    "The host dropped {dropped} bytes. It keeps the first {CALL_LOG_BYTES} bytes \
+                     that one call writes."
+                ),
+            });
+        }
+        lines
+    }
+}
+
+/// The number of bytes at the end of `text` that start a character and do not
+/// complete it.
+fn cut_character(text: &[u8]) -> usize {
+    // A character has at most 4 bytes, thus only the last 3 can start one that
+    // is not complete.
+    let tail = text.len().min(3);
+    (1..=tail)
+        .find(|&count| {
+            std::str::from_utf8(&text[text.len() - count..])
+                .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+        })
+        .unwrap_or(0)
+}
 
 /// The log of one call. A clone writes to the same log.
 #[derive(Debug, Clone, Default)]
@@ -91,10 +217,16 @@ pub(crate) struct CallLogHandle(Arc<Mutex<CallLog>>);
 impl CallLogHandle {
     /// Writes `message` as one line. A message with an end of line in it gives
     /// more than one line.
-    pub(crate) fn write_line(&self, _source: LogSource, _message: &str) {}
+    pub(crate) fn write_line(&self, source: LogSource, message: &str) {
+        let mut call = lock(&self.0);
+        call.write(source, message.as_bytes());
+        call.write(source, b"\n");
+    }
 
     /// Writes `bytes` to the stream `source`.
-    fn write_bytes(&self, _source: LogSource, _bytes: &[u8]) {}
+    fn write_bytes(&self, source: LogSource, bytes: &[u8]) {
+        lock(&self.0).write(source, bytes);
+    }
 
     /// A standard output or a standard error that writes to this log.
     pub(crate) fn stream(&self, source: LogSource) -> LogStream {

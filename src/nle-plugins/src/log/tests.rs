@@ -104,17 +104,26 @@ fn the_bound_cuts_no_character() {
     }
 }
 
-/// A write of no byte also uses the bound, thus a loop of empty lines does not
-/// fill the memory.
+/// A line with no text also uses the bounds, thus a loop of empty lines does
+/// not fill the memory.
 #[test]
-fn an_empty_line_uses_the_bound() {
-    let lines = lines_of(|call| {
-        for _ in 0..CALL_LOG_BYTES * 2 {
+fn an_empty_line_uses_the_bounds() {
+    let call = CallLogHandle::default();
+    for _ in 0..CALL_LOG_BYTES * 2 {
+        call.write_line(LogSource::Info, "");
+    }
+    let of_the_call = std::mem::take(&mut *lock(&call.0)).into_lines();
+    // The last line is the note of the host.
+    assert_eq!(of_the_call.len(), CALL_LOG_BYTES + 1);
+
+    let log = PluginLog::default();
+    for _ in 0..4 {
+        for _ in 0..CALL_LOG_BYTES {
             call.write_line(LogSource::Info, "");
         }
-    });
-    // The last line is the note of the host.
-    assert_eq!(lines.len(), CALL_LOG_BYTES + 1);
+        log.append(&call);
+    }
+    assert_eq!(log.lines().len(), PLUGIN_LOG_BYTES / size_of::<LogLine>());
 }
 
 #[test]
