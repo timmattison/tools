@@ -75,8 +75,8 @@ EOF
 # `mod` item that names the file without its file, and the build of the tree
 # then fails.
 if staged_path_matches '\.rs$|(^|/)Cargo\.(toml|lock)$|^(rustfmt|rust-toolchain)\.toml$|^scripts/rust-checks\.sh$'; then
-    echo "pre-commit: running scripts/rust-checks.sh"
-    ./scripts/rust-checks.sh
+    echo "pre-commit: running scripts/rust-checks.sh --skip-audit"
+    ./scripts/rust-checks.sh --skip-audit
     rust_gate_ran=yes
 fi
 

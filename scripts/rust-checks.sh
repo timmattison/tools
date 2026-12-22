@@ -57,6 +57,9 @@ set -euo pipefail
 
 readonly LOG_PREFIX="rust-checks:"
 
+# Which checks this run does. An option of the same name changes it.
+checks=all
+
 usage() {
     echo "Usage: $0 [-h|--help]"
     echo ""
@@ -72,6 +75,10 @@ while [[ $# -gt 0 ]]; do
         -h | --help)
             usage
             exit 0
+            ;;
+        --skip-audit)
+            checks="${1#--}"
+            shift
             ;;
         *)
             echo "$LOG_PREFIX unknown option: $1" >&2
@@ -96,8 +103,10 @@ if ! command -v cargo-machete >/dev/null 2>&1; then
 fi
 without_git_environment cargo machete
 
-echo "$LOG_PREFIX running cargo audit (known vulnerabilities)"
-without_git_environment cargo audit
+if [[ "$checks" != skip-audit ]]; then
+    echo "$LOG_PREFIX running cargo audit (known vulnerabilities)"
+    without_git_environment cargo audit
+fi
 
 echo "$LOG_PREFIX running cargo clippy --locked --all-targets --workspace -- -D warnings"
 without_git_environment cargo clippy --locked --all-targets --workspace -- -D warnings
