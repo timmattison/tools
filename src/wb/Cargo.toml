@@ -28,6 +28,7 @@ thiserror.workspace = true
 childenv.workspace = true
 libc.workspace = true
 signal-hook.workspace = true
+stopsignals.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true

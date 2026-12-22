@@ -56,6 +56,9 @@ struct View {
     closed: Arc<AtomicBool>,
     /// The process of `faulte`.
     child: Box<dyn Child + Send + Sync>,
+    /// Whether a wait reaped the process. Its process ID can then belong to a
+    /// different process, so the drop must not send a signal to it.
+    reaped: bool,
 }
 
 impl View {
@@ -115,6 +118,7 @@ impl View {
             shown,
             closed,
             child,
+            reaped: false,
         };
         view.wait_for(KEYS_LINE_END);
         view
@@ -182,6 +186,7 @@ impl View {
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(status) = self.child.try_wait().expect("read the state of faulte") {
+                self.reaped = true;
                 while !self.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
                     thread::sleep(GLANCE);
                 }
@@ -199,6 +204,9 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

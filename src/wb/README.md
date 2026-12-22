@@ -26,7 +26,9 @@ one of them.
 cannot see. A layer deletes the run file only when each resume succeeded. Else the run file stays.
 
 1. **The exit of `wb`.** On Ctrl-C, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` resumes each
-   process that it stopped, and exits. See [How wb limits](#how-wb-limits).
+   process that it stopped, and exits. See [How wb limits](#how-wb-limits). A hangup, a Ctrl-C, or a
+   `SIGTERM` that the parent of `wb` set to ignore stays ignored. Thus `nohup wb node -c 1 &`
+   continues to limit after its terminal closes.
 2. **The guardian.** A `SIGKILL` (`kill -9`), a crash, or an abort of `wb` runs none of its exit
    code. Thus, before its first stop, `wb` starts a copy of itself as its guardian. The guardian
    waits on a pipe that only `wb` holds. When `wb` ends in any way, the kernel closes the pipe. The

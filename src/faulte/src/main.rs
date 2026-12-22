@@ -84,15 +84,6 @@ const EXIT_NOT_A_TERMINAL: u8 = 1;
 #[cfg(target_os = "macos")]
 const TUI_NEEDS_A_TERMINAL: &str = "faulte tui draws a full-screen view, so it needs a terminal on its input and on its output. faulte tui did not start.";
 
-/// The signals that make `faulte tui` leave the same way that `q` does.
-///
-/// The handler of each one only sets a flag. The loop reads the flag, and the
-/// guard of the terminal restores the screen on the way out. A handler that
-/// restored the screen itself would call functions that are not safe in a
-/// signal handler.
-#[cfg(target_os = "macos")]
-const LEAVING_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
-
 /// The exit code when `faulte check` finds a problem.
 #[cfg(target_os = "macos")]
 const EXIT_PROBLEM: u8 = 1;
@@ -379,12 +370,14 @@ fn tui(interval: Span) -> ExitCode {
         eprintln!("{TUI_NEEDS_A_TERMINAL}");
         return ExitCode::from(EXIT_NOT_A_TERMINAL);
     }
+    // A stop signal makes the view leave the same way that `q` does. The handler
+    // only sets the flag. The loop reads the flag, and the session restores the
+    // screen on the way out. A handler that restored the screen itself would
+    // call functions that are not safe in a signal handler.
     let signalled = Arc::new(AtomicBool::new(false));
-    for signal in LEAVING_SIGNALS {
-        if let Err(error) = signal_hook::flag::register(signal, Arc::clone(&signalled)) {
-            eprintln!("{TOOL}: {error}");
-            return ExitCode::from(EXIT_ERROR);
-        }
+    if let Err(error) = stopsignals::register_flag(&signalled) {
+        eprintln!("{TOOL}: {error}");
+        return ExitCode::from(EXIT_ERROR);
     }
     let sampler = Sampler::spawn(Mac::new(), interval, Pid::new(std::process::id()));
     // The session erases the screen, restores the terminal on every exit, and

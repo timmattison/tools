@@ -3660,7 +3660,7 @@ dependencies = [
  "portable-pty",
  "ratatui",
  "shellquote",
- "signal-hook 0.3.18",
+ "stopsignals",
  "termsize",
  "testcolor",
  "textfit",

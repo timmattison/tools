@@ -182,7 +182,7 @@ A pipe is sufficient. The first sample holds the counter since each process star
 
 ### The terminal
 
-`faulte tui` needs a terminal on its input and on its output. If one of them is not a terminal, `faulte tui` prints the reason and exits 1, and it starts no `top`. A quit, a panic, `SIGTERM`, and `SIGHUP` each restore the terminal. The view redraws at any size. On a platform other than macOS, it prints `faulte supports macOS only.` and exits 1.
+`faulte tui` needs a terminal on its input and on its output. If one of them is not a terminal, `faulte tui` prints the reason and exits 1, and it starts no `top`. A quit, a panic, `SIGINT`, `SIGTERM`, and `SIGHUP` each restore the terminal. A stop signal that the parent of `faulte` set to ignore stays ignored. The view redraws at any size. On a platform other than macOS, it prints `faulte supports macOS only.` and exits 1.
 
 ## `faulte kill`
 
