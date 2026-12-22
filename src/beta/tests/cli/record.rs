@@ -66,9 +66,10 @@ fn the_last_output_of_a_program_is_in_the_recording() {
     let output = run.recorded_output();
     assert!(output.ends_with("2000\r\nLAST-LINE\r\n"), "{output:?}");
     let shown = run.shown();
-    let message = shown.find("Recording saved to");
     assert!(
-        message.is_some_and(|end| shown[..end].contains("LAST-LINE")),
+        shown
+            .split_once("Recording saved to")
+            .is_some_and(|(before, _)| before.contains("LAST-LINE")),
         "{shown:?}"
     );
 }
