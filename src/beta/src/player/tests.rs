@@ -368,3 +368,118 @@ fn a_fade_moves_the_two_colors_from_the_background_of_the_recording() {
         )
     );
 }
+
+/// The rows of `viewer` at 0 s, before each annotation, and at 2 s.
+fn rows_before_and_during(size: (u16, u16), notes: Vec<Annotation>) -> [Vec<String>; 2] {
+    let mut viewer = Viewer::new(size, FULL_SCREEN, notes);
+    let before = viewer.rows();
+    viewer.play_to(2.0);
+    [before, viewer.rows()]
+}
+
+/// `rows` as strings that own their text.
+fn owned(rows: &[&str]) -> Vec<String> {
+    rows.iter().map(|row| String::from(*row)).collect()
+}
+
+const A_ROW: &str = "aaaaaaaaaaaaaaaaaaaa";
+const B_ROW: &str = "bbbbbbbbbbbbbbbbbbbb";
+const C_ROW: &str = "cccccccccccccccccccc";
+const D_ROW: &str = "dddddddddddddddddddd";
+
+#[test]
+fn an_annotation_above_or_below_goes_outside_the_recording_when_the_viewer_has_room() {
+    let notes = vec![
+        note("up", AnnotationPosition::Above),
+        note("down\nlow", AnnotationPosition::Below),
+    ];
+
+    let [before, during] = rows_before_and_during((30, 8), notes);
+
+    // The recording keeps its place when an annotation appears, and each text
+    // is in the middle of the recording.
+    assert_eq!(before, owned(&["", A_ROW, B_ROW, C_ROW, D_ROW, "", "", ""]));
+    assert_eq!(
+        during,
+        owned(&[
+            "         up",
+            A_ROW,
+            B_ROW,
+            C_ROW,
+            D_ROW,
+            "        down",
+            "        low",
+            ""
+        ])
+    );
+}
+
+#[test]
+fn an_annotation_above_or_below_goes_over_the_recording_when_the_viewer_has_no_room() {
+    let notes = vec![
+        note("up", AnnotationPosition::Above),
+        note("down", AnnotationPosition::Below),
+    ];
+
+    let [before, during] = rows_before_and_during(EXACT_VIEWER, notes);
+
+    assert_eq!(before, full_rows());
+    assert_eq!(
+        during,
+        owned(&["aaaaaaaaaupaaaaaaaaa", B_ROW, C_ROW, "dddddddddowndddddddd"])
+    );
+}
+
+#[test]
+fn an_annotation_above_gets_the_room_before_an_annotation_below() {
+    let notes = vec![
+        note("down", AnnotationPosition::Below),
+        note("up", AnnotationPosition::Above),
+    ];
+
+    let [_, during] = rows_before_and_during((20, 5), notes);
+
+    assert_eq!(
+        during,
+        owned(&["         up", A_ROW, B_ROW, C_ROW, "dddddddddowndddddddd"])
+    );
+}
+
+#[test]
+fn each_annotation_that_has_room_goes_outside_the_recording() {
+    // The viewer has room for one row, and one text above needs two.
+    let mut later = note("one", AnnotationPosition::Above);
+    later.start = 4.0;
+    let notes = vec![note("one\ntwo", AnnotationPosition::Above), later];
+    let mut viewer = Viewer::new((20, 5), FULL_SCREEN, notes);
+
+    viewer.play_to(2.0);
+    assert_eq!(
+        viewer.rows(),
+        owned(&[
+            "",
+            "aaaaaaaaoneaaaaaaaaa",
+            "bbbbbbbbtwobbbbbbbbb",
+            C_ROW,
+            D_ROW
+        ])
+    );
+
+    viewer.play_to(5.0);
+    assert_eq!(
+        viewer.rows(),
+        owned(&["        one", A_ROW, B_ROW, C_ROW, D_ROW])
+    );
+}
+
+#[test]
+fn an_overlay_keeps_its_cell_when_the_recording_moves_down() {
+    let notes = vec![
+        note("up", AnnotationPosition::Above),
+        note("HERE", over(1, 5)),
+    ];
+
+    let [_, during] = rows_before_and_during((20, 6), notes);
+
+    assert_eq!(during[2], "bbbbbHEREbbbbbbbbbbb");
+}
