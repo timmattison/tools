@@ -1,5 +1,54 @@
 //! stopsignals — the signals that stop a tool, and the one rule for reading
 //! them.
+//!
+//! A tool that must clean up before it ends reads SIGHUP, SIGINT and SIGTERM,
+//! which [`STOP_SIGNALS`] holds. SIGHUP is the one that a tool forgets. A closed
+//! terminal window, a dropped SSH session, and a killed tmux pane send it, and
+//! its default action ends the process at once, thus no cleanup runs. SIGKILL
+//! is not in the list, because no program can handle it.
+//!
+//! # A signal that the parent set to ignore stays ignored
+//!
+//! `nohup` starts its child with SIGHUP set to `SIG_IGN`, and a shell with no
+//! job control does the same with SIGINT for a job in the background. The user
+//! asked for that signal to have no effect. A registration breaks this in two
+//! ways:
+//!
+//! - `signal-hook` and `tokio::signal` replace `SIG_IGN` with a handler, thus
+//!   the closed terminal stops the run that `nohup` protects.
+//! - `exec` keeps `SIG_IGN` but resets a caught signal to `SIG_DFL`. Thus each
+//!   child that the tool starts after the registration loses the protection
+//!   too.
+//!
+//! So each function here registers only the signals of [`signals_to_read`],
+//! which asks the system for each disposition first. Nothing changes a
+//! disposition before a tool registers, thus the disposition at that time is
+//! the inherited one. A second call after a registration gives the same list: a
+//! registered signal has a handler, and an ignored one is still ignored.
+//!
+//! # Which function a tool takes
+//!
+//! | The tool | Function |
+//! | --- | --- |
+//! | reads the signals in a thread of its own | [`iterator`] |
+//! | reads a flag in its loop | [`register_flag`] |
+//! | reads a flag, and can block for a long time | [`register_flag_then_exit`] |
+//! | waits in a future (feature `tokio`) | `first_stop_signal` |
+//!
+//! A tool that ends because of a signal exits with [`exit_status`].
+//!
+//! # A platform with no Unix signals
+//!
+//! There [`signals_to_read`] is empty, [`iterator`] gives `None`, and the two
+//! flag functions register nothing. `first_stop_signal` waits for Ctrl-C. Thus a
+//! call site needs no `cfg`.
+//!
+//! # The ban
+//!
+//! The `clippy.toml` beside the workspace manifest bans the functions of
+//! `signal-hook` and of `tokio` that register a signal, so a tool that goes
+//! around this crate fails the build. This crate holds the calls that the ban
+//! permits.
 
 use std::ffi::c_int;
 use std::io;
@@ -12,6 +61,35 @@ pub use signal_hook::iterator::Signals;
 #[cfg(all(unix, feature = "testing"))]
 pub mod testing;
 
+/// The iterator over the stop signals on a platform with no Unix signals. No
+/// value of it exists, because [`iterator`] gives `None` there. The type lets a
+/// call site compile with no `cfg`.
+#[cfg(not(unix))]
+#[derive(Debug)]
+pub enum Signals {}
+
+#[cfg(not(unix))]
+impl Signals {
+    /// Gives the signals that arrive.
+    pub fn forever(&mut self) -> std::iter::Empty<c_int> {
+        match *self {}
+    }
+}
+
+#[cfg(not(unix))]
+impl IntoIterator for &mut Signals {
+    type Item = c_int;
+    type IntoIter = std::iter::Empty<c_int>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.forever()
+    }
+}
+
+// The numbers are written here because `libc` has no SIGHUP on Windows, and
+// POSIX fixes all three (`kill -1`, `kill -2`, `kill -15`). A test compares them
+// with the numbers of the platform.
+
 /// The hangup: a closed terminal window, a dropped SSH session, or a killed
 /// tmux pane.
 const SIGHUP: c_int = 1;
@@ -22,7 +100,10 @@ const SIGINT: c_int = 2;
 /// The polite kill.
 const SIGTERM: c_int = 15;
 
-/// The signals that stop a tool, in the order that each function here keeps.
+/// The signals that stop a tool: SIGHUP, SIGINT and SIGTERM.
+///
+/// A tool that registers takes [`signals_to_read`] and not this list, because a
+/// signal that the parent set to ignore must stay ignored.
 pub const STOP_SIGNALS: [c_int; 3] = [SIGHUP, SIGINT, SIGTERM];
 
 /// The number that a shell adds to the number of a signal to report a process
@@ -61,12 +142,20 @@ fn is_ignored(signal: c_int) -> bool {
     !failed && current.sa_sigaction == libc::SIG_IGN
 }
 
+/// Tells whether `signal` is set to ignore in this process. A platform with no
+/// Unix signals has nothing to read, thus the answer is `true`.
+#[cfg(not(unix))]
+fn is_ignored(_signal: c_int) -> bool {
+    true
+}
+
 /// Lists the members of [`STOP_SIGNALS`], in order, that a tool reads: each
 /// one that is not set to ignore at the time of the call.
 ///
 /// Nothing changes a disposition before a tool registers, so at that time an
 /// ignored signal is one that the parent set to ignore.
-#[cfg(unix)]
+///
+/// The list is empty on a platform with no Unix signals.
 #[must_use]
 pub fn signals_to_read() -> Vec<c_int> {
     signals_not_ignored(is_ignored)
@@ -83,13 +172,19 @@ pub fn signals_to_read() -> Vec<c_int> {
 /// # Errors
 ///
 /// Returns the error of the system when a signal cannot be registered.
-#[cfg(unix)]
 pub fn iterator() -> io::Result<Option<Signals>> {
-    let signals = signals_to_read();
-    if signals.is_empty() {
-        return Ok(None);
+    #[cfg(unix)]
+    {
+        let signals = signals_to_read();
+        if signals.is_empty() {
+            return Ok(None);
+        }
+        Signals::new(signals).map(Some)
     }
-    Signals::new(signals).map(Some)
+    #[cfg(not(unix))]
+    {
+        Ok(None)
+    }
 }
 
 /// Makes each signal of [`signals_to_read`] set `flag`.
@@ -101,10 +196,9 @@ pub fn iterator() -> io::Result<Option<Signals>> {
 /// # Errors
 ///
 /// Returns the error of the system when a signal cannot be registered.
-#[cfg(unix)]
 pub fn register_flag(flag: &Arc<AtomicBool>) -> io::Result<()> {
     for signal in signals_to_read() {
-        signal_hook::flag::register(signal, Arc::clone(flag))?;
+        set_flag_on(signal, flag)?;
     }
     Ok(())
 }
@@ -119,7 +213,6 @@ pub fn register_flag(flag: &Arc<AtomicBool>) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns the error of the system when a signal cannot be registered.
-#[cfg(unix)]
 pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
     for signal in signals_to_read() {
         // The actions of one signal run in the order of their registration, so
@@ -127,25 +220,99 @@ pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
         // first signal, the flag is false, thus the exit does nothing and the
         // second action sets the flag. On a second signal, the flag is true,
         // thus the exit ends the process.
-        signal_hook::flag::register_conditional_shutdown(
-            signal,
-            exit_status(signal),
-            Arc::clone(flag),
-        )?;
-        signal_hook::flag::register(signal, Arc::clone(flag))?;
+        exit_when_set_on(signal, flag)?;
+        set_flag_on(signal, flag)?;
     }
     Ok(())
 }
 
+/// Makes `signal` set `flag`.
+#[cfg(unix)]
+fn set_flag_on(signal: c_int, flag: &Arc<AtomicBool>) -> io::Result<()> {
+    signal_hook::flag::register(signal, Arc::clone(flag)).map(drop)
+}
+
+/// Registers nothing. [`signals_to_read`] is empty on this platform, thus no
+/// caller gives a signal.
+#[cfg(not(unix))]
+fn set_flag_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
+    Ok(())
+}
+
+/// Makes `signal` end the process with its [`exit_status`] when `flag` is
+/// already set.
+#[cfg(unix)]
+fn exit_when_set_on(signal: c_int, flag: &Arc<AtomicBool>) -> io::Result<()> {
+    signal_hook::flag::register_conditional_shutdown(signal, exit_status(signal), Arc::clone(flag))
+        .map(drop)
+}
+
+/// Registers nothing. [`signals_to_read`] is empty on this platform, thus no
+/// caller gives a signal.
+#[cfg(not(unix))]
+fn exit_when_set_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
+    Ok(())
+}
+
 /// Waits for the first signal of [`signals_to_read`], and gives its number.
-#[cfg(feature = "tokio")]
+///
+/// The future registers the signals at its first poll, not at the call. A
+/// signal that arrives before that poll has its default action. When the parent
+/// set every stop signal to ignore, the future never completes.
+///
+/// A drop of the future does not give a signal back to its default action,
+/// because `tokio` keeps each handler until the process ends. Thus a tool keeps
+/// one future for its whole run, or polls a new one soon after it drops the old
+/// one.
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered.
+///
+/// # Panics
+///
+/// Panics when it is polled outside a `tokio` runtime that drives signals.
+#[cfg(all(unix, feature = "tokio"))]
 pub async fn first_stop_signal() -> io::Result<c_int> {
-    Ok(0)
+    use std::task::Poll;
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut streams = Vec::new();
+    for number in signals_to_read() {
+        streams.push((number, signal(SignalKind::from_raw(number))?));
+    }
+    // With no stream, each poll is pending, thus the wait never ends.
+    Ok(std::future::poll_fn(|context| {
+        for (number, stream) in &mut streams {
+            if stream.poll_recv(context).is_ready() {
+                return Poll::Ready(*number);
+            }
+        }
+        Poll::Pending
+    })
+    .await)
+}
+
+/// Waits for Ctrl-C, and gives the number of SIGINT.
+///
+/// # Errors
+///
+/// Returns the error of the system when the handler cannot be registered.
+#[cfg(all(not(unix), feature = "tokio"))]
+pub async fn first_stop_signal() -> io::Result<c_int> {
+    tokio::signal::ctrl_c().await?;
+    Ok(SIGINT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{exit_status, signals_not_ignored, SIGHUP, SIGINT, SIGTERM, STOP_SIGNALS};
+
+    #[cfg(unix)]
+    #[test]
+    fn the_numbers_are_the_numbers_of_this_platform() {
+        assert_eq!(STOP_SIGNALS, [libc::SIGHUP, libc::SIGINT, libc::SIGTERM]);
+    }
 
     // A shell reports a process that a signal ended as 128 plus the number of
     // the signal. The three numbers are written out, so a wrong base shows.
