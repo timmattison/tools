@@ -610,8 +610,11 @@ struct FakeRecording {
 /// Prefix of the separator line that a fake program writes after each call.
 const CALL_MARKER: &str = "--- call: ";
 
-/// Make a fake `program` in a new directory. It records its environment and its
-/// arguments. It exits 1 when its arguments start with `fails_on`, and else
+/// Prefix of each line that a fake program reads from its standard input.
+const STDIN_MARKER: &str = "--- stdin: ";
+
+/// Make a fake `program` in a new directory. It records its environment, its
+/// arguments, and its standard input. It exits 1 when its arguments start with `fails_on`, and else
 /// zero.
 ///
 /// The script is written with `write_executable` and not with `fs::write`,
@@ -625,7 +628,7 @@ fn install_fake_program(dir: &Path, program: &str, fails_on: Option<&str>) -> Fa
         .map(|prefix| format!("case \"$*\" in '{prefix}'*) exit 1 ;; esac\n"))
         .unwrap_or_default();
     let script = format!(
-        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\n{failure}exit 0\n",
+        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\nsed 's/^/{STDIN_MARKER}/' >> '{log}'\n{failure}exit 0\n",
         log = log.display()
     );
     let fake = bin_dir.join(program);
@@ -658,11 +661,13 @@ fn plant_fake_and_git_variables(command: &mut std::process::Command, fake: &Fake
         .env("GIT_SOMETHING_GIT_INVENTS_LATER", "leaked");
 }
 
-/// The recorded calls, as the arguments of each, and the lines of the
-/// recording that start with `GIT_`.
+/// The recorded calls, as the arguments of each, the lines of the recording
+/// that start with `GIT_`, and the lines that the calls read from their
+/// standard input.
 struct RecordedCalls {
     arguments: Vec<String>,
     git_lines: Vec<String>,
+    stdin_lines: Vec<String>,
 }
 
 /// Read what the fake program recorded.
@@ -678,9 +683,15 @@ fn read_recording(fake: &FakeRecording) -> RecordedCalls {
         .filter(|line| line.starts_with("GIT_"))
         .map(str::to_owned)
         .collect();
+    let stdin_lines = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(STDIN_MARKER))
+        .map(str::to_owned)
+        .collect();
     RecordedCalls {
         arguments,
         git_lines,
+        stdin_lines,
     }
 }
 
@@ -1779,4 +1790,27 @@ fn push_runs_the_full_list_without_git_variables() {
         "pre-push hook",
     );
     assert!(accepted, "the push must pass with a fake cargo: {output}");
+}
+
+/// Git writes the pushed refs to the standard input of a pre-push hook, and it
+/// gives a pre-commit hook an empty one. No check can read those refs, because
+/// a test that starts a tool with an inherited standard input then gives a
+/// different result in a push.
+#[test]
+fn push_gives_the_checks_an_empty_standard_input() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo(&dir);
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(accepted, "the push must pass with a fake cargo: {output}");
+    assert_eq!(
+        calls.stdin_lines,
+        [] as [&str; 0],
+        "a cargo command read the refs of the push: {output}"
+    );
 }
