@@ -152,6 +152,26 @@ fn a_background_job_of_a_shell_that_passes_no_hangup_on_does_not_outlive_a_stop(
     assert_stopped(run, 143);
 }
 
+/// A `nohup` job continues when a terminal closes, so it must continue after a
+/// stop. The job writes its file after the stop. A look at its process ID is no
+/// proof, because a zombie also has one.
+#[test]
+fn a_background_job_that_ignores_a_hangup_continues_after_a_stop() {
+    let mut run = Run::start(
+        r#"#!/bin/sh
+set -m
+(trap '' HUP; sleep 2; echo DONE > "$0.done") &
+echo READY
+wait
+"#,
+        Parent::Plain,
+    );
+    run.wait_for(READY);
+    run.signal(libc::SIGTERM);
+    run.assert_exit_code(143);
+    run.wait_for_file("program.done");
+}
+
 /// Stops the recording of a program that runs `setup` and then a command that
 /// ignores SIGHUP, and asserts that no process stays. The last line keeps the
 /// shell from replacing itself with the command.

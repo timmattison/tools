@@ -984,6 +984,7 @@ dependencies = [
  "serde",
  "serde_json",
  "stopsignals",
+ "sysinfo",
  "tempfile",
  "termsize",
  "termstate",

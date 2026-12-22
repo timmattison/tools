@@ -242,6 +242,14 @@ impl Run {
         }
     }
 
+    /// Waits until the file `name` is in the directory of the run.
+    pub fn wait_for_file(&mut self, name: &str) {
+        let path = self.dir.path().join(name);
+        self.wait_until(&format!("the file {name:?}"), |_| {
+            path.exists().then_some(())
+        });
+    }
+
     /// Waits until the terminal shows `text`.
     pub fn wait_for(&mut self, text: &str) {
         self.wait_until(&format!("the output {text:?}"), |run| {

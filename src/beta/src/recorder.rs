@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::screen::Screen;
 use crate::{get_timestamp, Event, EventType, Recording};
@@ -426,12 +427,12 @@ fn next_stop(stops: &Receiver<c_int>) -> Option<c_int> {
 
 /// Ends `program` as a terminal that closes does, and gives its exit status.
 ///
-/// The process group of the program and the foreground group of `master`, its
-/// terminal, get SIGHUP, and then SIGCONT, because a suspended process does
-/// nothing with a SIGHUP. A group that still has a process after
-/// [`HANGUP_GRACE`] gets SIGKILL, also when the program itself ended. A process
-/// in a different group continues if it ignores SIGHUP, for example a `nohup`
-/// job in the background of an interactive shell.
+/// Each process group of the session of the program gets SIGHUP, and then
+/// SIGCONT, because a suspended process does nothing with a SIGHUP. The group of
+/// the program and the foreground group of `master`, its terminal, get SIGKILL
+/// if one still has a process after [`HANGUP_GRACE`], also when the program
+/// itself ended. A background job in a group of its own continues if it ignores
+/// SIGHUP, for example a `nohup` job.
 ///
 /// # Errors
 ///
@@ -451,14 +452,54 @@ fn end_program(program: &mut dyn Child, master: &dyn MasterPty) -> io::Result<Op
     let first: Vec<libc::pid_t> = own.into_iter().chain(foreground()).collect();
     let mut groups = first.clone();
 
-    signal_groups(&groups, libc::SIGHUP);
-    signal_groups(&groups, libc::SIGCONT);
+    // A shell that is not interactive, and `dash`, do not pass the SIGHUP on to
+    // their background jobs.
+    let mut all = first.clone();
+    if let Some(leader) = own {
+        all.extend(
+            session_groups(leader)
+                .into_iter()
+                .filter(|group| !first.contains(group)),
+        );
+    }
+    signal_groups(&all, libc::SIGHUP);
+    signal_groups(&all, libc::SIGCONT);
     wait_for_groups(program, &mut groups, HANGUP_GRACE)?;
 
     // A shell can start a new foreground command after the SIGHUP.
     groups.extend(foreground().filter(|group| !first.contains(group)));
     signal_groups(&groups, libc::SIGKILL);
     wait_for_groups(program, &mut groups, KILL_GRACE)
+}
+
+/// Gives each process group of the session that `leader` leads, sorted and
+/// without duplicates. The session ID is the process ID of its leader.
+fn session_groups(leader: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+    let mut groups: Vec<libc::pid_t> = system
+        .processes()
+        .values()
+        .filter(|process| {
+            process
+                .session_id()
+                .is_some_and(|session| libc::pid_t::try_from(session.as_u32()) == Ok(leader))
+        })
+        .filter_map(|process| libc::pid_t::try_from(process.pid().as_u32()).ok())
+        .filter_map(|pid| {
+            // SAFETY: `getpgid` takes one integer and touches no memory.
+            let group = unsafe { libc::getpgid(pid) };
+            // A process that ended has no group.
+            (group >= 0).then_some(group)
+        })
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
 }
 
 /// Waits until `program` ends and no group in `groups` has a process, but no
