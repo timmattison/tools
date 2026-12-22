@@ -5,9 +5,12 @@
 # new check there, not here. The script removes each GIT_ variable that git
 # exports into this hook before it starts a cargo command.
 #
+# Git writes the pushed refs to the standard input of this hook. The checks get
+# an empty standard input, as they do in the pre-commit hook.
+#
 # Husky starts this file with `sh -e` in the root of the working tree, and the
 # sh of Debian and Ubuntu is dash.
 set -eu
 
 echo "pre-push: running scripts/rust-checks.sh"
-./scripts/rust-checks.sh
+./scripts/rust-checks.sh </dev/null
