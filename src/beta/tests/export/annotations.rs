@@ -11,6 +11,9 @@ const YELLOW: Rgb<u8> = Rgb([0xff, 0xd7, 0x5f]);
 /// The text color of each annotation of these tests.
 const DARK: Rgb<u8> = Rgb([0x1e, 0x1e, 0x1e]);
 
+/// The background color of an annotation that is beside a yellow one.
+const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
+
 /// The text color of the theme `dracula`.
 const THEME_TEXT: Rgb<u8> = Rgb([248, 248, 242]);
 
@@ -256,6 +259,28 @@ fn a_band_keeps_the_height_of_its_tallest_annotation() {
     assert_eq!(rows(&frames[0]), expected);
     assert_eq!(rows(&frames[1]), None);
     assert_eq!(rows(&frames[2]), expected);
+}
+
+#[test]
+fn a_band_above_and_a_band_below_have_their_own_heights() {
+    let plain = &frames_of(&recording(&[]))[1];
+    let lower = with_style(note(1.0, 1.0, "1\n2", &below()), "background", "#0000ff");
+    let upper = note(1.0, 1.0, "1", &above());
+    let tallest_upper = note(2.0, 1.0, "1\n2\n3", &above());
+    let frame = &frames_of(&recording(&[upper, tallest_upper, lower]))[1];
+
+    let upper_top = MARGIN + BAND_GAP;
+    let terminal_top = upper_top + box_height(3) + BAND_GAP;
+    let lower_top = terminal_top + ROWS * CELL_HEIGHT + BAND_GAP;
+    let bands = box_height(3) + box_height(2) + 4 * BAND_GAP;
+    assert_eq!(frame.height(), plain.height() + bands);
+    let rows = |color| color_box(frame, color).map(|(_, top, _, bottom)| (top, bottom));
+    assert_eq!(rows(YELLOW), Some((upper_top, upper_top + box_height(3))));
+    assert_eq!(rows(BLUE), Some((lower_top, lower_top + box_height(2))));
+    assert_eq!(
+        terminal_part(frame, terminal_top),
+        terminal_part(plain, MARGIN)
+    );
 }
 
 #[test]
@@ -563,7 +588,6 @@ fn a_tab_goes_to_the_next_tab_stop_and_a_control_character_takes_no_column() {
 
 #[test]
 fn an_overlay_annotation_goes_over_a_band_and_a_later_one_over_an_earlier_one() {
-    const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
     // The box of three lines on the last row goes over the band below.
     let tall = |color: &str| {
         let note = note(1.0, 1.0, "1\n2\n3", &overlay(ROWS - 1, 8));
