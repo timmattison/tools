@@ -27,6 +27,7 @@ use crate::{
 use clap::Parser;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rustix::process::{kill_process, Pid, Signal};
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,10 @@ const GO: &str = "go";
 /// The name of the file whose arrival ends the reverse lookup of a child of
 /// the kind [`WAITING`].
 const SETTLE: &str = "settle";
+
+/// The name of the file whose arrival tells that the run of such a child waits
+/// for the name. The run then stopped.
+const DRAINING: &str = "draining";
 
 /// The name of the file that holds what such a child read after its run.
 const LEFT: &str = "left";
@@ -184,6 +189,13 @@ impl Files {
                 .iter()
                 .any(|record| matches!(record, Record::Round(_)))
         });
+    }
+
+    /// Waits until the run of a child of the kind [`WAITING`] stopped and waits
+    /// for the name of its hop.
+    fn wait_for_the_drain(&self) {
+        let draining = self.directory.join(DRAINING);
+        wait_until("the run must wait for the name", || draining.exists());
     }
 
     /// Ends the reverse lookup of a child of the kind [`WAITING`].
@@ -552,13 +564,25 @@ fn rounds_after(go: PathBuf, run: RunId) -> Receiver<RoundRecord> {
 
 /// The resolver of a child of the kind [`WAITING`]. Each lookup stays open
 /// until the file [`SETTLE`] exists, and the address then carries no name.
+///
+/// The trace has one hop, thus the run asks one time each turn. With one round,
+/// the second ask belongs to the first step of the wait for the names, and the
+/// resolver then writes the file [`DRAINING`].
 struct HeldLookups {
     /// The path of the file that ends the lookup.
     settle: PathBuf,
+    /// The path of the file that the second ask writes.
+    draining: PathBuf,
+    /// The number of asks so far.
+    asks: Cell<u32>,
 }
 
 impl names::Resolver for HeldLookups {
     fn lookup(&self, _addr: IpAddr) -> names::Lookup {
+        self.asks.set(self.asks.get().saturating_add(1));
+        if self.asks.get() == 2 {
+            fs::write(&self.draining, "").expect("the file must write");
+        }
         if self.settle.exists() {
             names::Lookup::Nameless
         } else {
@@ -666,6 +690,8 @@ fn child() {
         WAITING => {
             let resolver = HeldLookups {
                 settle: directory.join(SETTLE),
+                draining: directory.join(DRAINING),
+                asks: Cell::new(0),
             };
             let code = record_a_trace(&directory, &flags, Box::new(resolver));
             read_what_the_run_left(&directory);
@@ -752,6 +778,18 @@ fn the_keys_after_a_key_that_stops_the_run_stay_in_the_terminal() {
         assert_eq!(left, TYPED, "key {key}");
         assert_eq!(run.files.ends(), [(EndReason::Quit, 1)], "key {key}");
     }
+}
+
+/// A limit stops a run with no key. The keys that the user types in the wait
+/// for the names also belong to the program that follows `krt`.
+#[test]
+fn the_keys_after_a_limit_that_stops_the_run_stay_in_the_terminal() {
+    let mut run = OnATerminal::start(WAITING, "--rounds 1");
+    run.files.wait_for_the_drain();
+    let (code, left) = run.type_in_the_wait_for_the_names();
+    assert_eq!(code, Some(0));
+    assert_eq!(left, TYPED);
+    assert_eq!(run.files.ends(), [(EndReason::Rounds, 1)]);
 }
 
 /// A closed terminal sends the hangup, and it also fails each write and each
