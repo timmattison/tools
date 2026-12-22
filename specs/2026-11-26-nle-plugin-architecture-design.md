@@ -636,7 +636,7 @@ Each plugin folder holds `plugin.json`. The example of the issue is valid:
 | `name` | yes | 1 to 64 characters of `a-z`, `0-9`, and `-`. It starts with a letter. It is unique among the loaded plugins. |
 | `version` | yes | A semver version of the plugin itself. The editor shows it, and the errors name it. |
 | `type` | yes | `filter`, `in-place-filter`, `span-filter`, `analyzer`, or `renderer`. The component must export the interface of this type. |
-| `description` | yes | One line of text for the plugin list. It has a visible character and no line break. |
+| `description` | yes | One line of text for the plugin list. It has a visible character, no line break, and no control character. |
 | `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, and a symbolic link that leaves the folder are refused. The path names a regular file. |
 | `options` | no | The options. An absent field is no options. |
 | `lookback` | no | Only for a renderer: the seconds of `recent-input`, a finite number that is not below zero. The default is 0. On each other type, the field is refused. |

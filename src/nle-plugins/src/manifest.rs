@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
+use unicode_width::UnicodeWidthChar;
 
 use crate::error::{ManifestError, OptionError};
 use crate::fields::{json_type, Fields};
@@ -54,7 +55,10 @@ fn parse_version(text: &str) -> Result<semver::Version, ManifestError> {
 
 /// Reads the description of a plugin.
 fn parse_description(text: &str) -> Result<String, ManifestError> {
-    if text.trim().is_empty() {
+    let visible = |character: char| {
+        !character.is_whitespace() && character.width().is_some_and(|width| width > 0)
+    };
+    if !text.chars().any(visible) {
         return Err(field_error(
             "description",
             "has no visible character. Write one line that tells what the plugin does.".to_owned(),
@@ -64,6 +68,12 @@ fn parse_description(text: &str) -> Result<String, ManifestError> {
         return Err(field_error(
             "description",
             "has a line break. Write the description on one line.".to_owned(),
+        ));
+    }
+    if let Some(control) = text.chars().find(|character| character.is_control()) {
+        return Err(field_error(
+            "description",
+            format!("has the control character {control:?}. Remove it."),
         ));
     }
     Ok(text.to_owned())
