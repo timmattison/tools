@@ -484,3 +484,55 @@ fn a_write_past_the_bound_does_not_change_the_answer() {
     let dropped = 3 * 1024 * 1024 - CALL_LOG_BYTES;
     assert!(note.text.contains(&dropped.to_string()), "{}", note.text);
 }
+
+/// The median time of 11 runs of `work`.
+fn median_time(work: impl Fn()) -> Duration {
+    let mut times: Vec<Duration> = (0..11)
+        .map(|_| {
+            let start = Instant::now();
+            work();
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    times[times.len() / 2]
+}
+
+/// It prints the numbers of the section "The measurements of slice 2" of
+/// `specs/2026-11-26-nle-plugin-architecture-design.md`. Run it with
+/// `cargo test --release -p nle --lib measure_a_render -- --ignored --nocapture`.
+#[test]
+#[ignore = "it measures time and checks nothing"]
+fn measure_a_render_of_100_000_events() {
+    let mut registry = registry(CONFORMANCE);
+    registry.register_span(FilterKind::new("native"), |span, _, _| Ok(span));
+    let events: Vec<Event> = (0..100_000_u32)
+        .map(|number| {
+            let text = format!("line {number} of the output\r\n");
+            event(f64::from(number) / 100.0, EventType::Output, &text)
+        })
+        .collect();
+    let recording = Recording {
+        duration: 1000.0,
+        events,
+        ..Recording::test_fixture()
+    };
+    let project = EditProject::from_recording(Arc::new(recording)).expect("a valid recording");
+    let empty = EditProject::from_recording(Arc::new(Recording {
+        events: Vec::new(),
+        ..Recording::test_fixture()
+    }))
+    .expect("a valid recording");
+    let render = |project: &EditProject, kind: &str| {
+        let mut project = project.clone();
+        project.filters = vec![applied(kind, FilterRegion::All, FilterOptions::new())];
+        median_time(|| {
+            registry
+                .render(&project)
+                .unwrap_or_else(|error| panic!("{error}"));
+        })
+    };
+    println!("native, 100000 events: {:?}", render(&project, "native"));
+    println!("plugin, 100000 events: {:?}", render(&project, PLUGIN_KIND));
+    println!("plugin, no event: {:?}", render(&empty, PLUGIN_KIND));
+}

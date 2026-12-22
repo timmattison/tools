@@ -254,6 +254,27 @@ fn the_memory_limit_is_over_the_tables() {
     );
 }
 
+/// 100 events share one text of 50,000 bytes in the memory of the plugin. The
+/// host makes a copy for each event, thus the limit also bounds the answer.
+#[test]
+fn the_memory_limit_is_over_the_answer() {
+    let fixture = filter(&filter_module(
+        "",
+        "(local $event i32)
+        (local.set $event (i32.const 2048))
+        (loop $events
+            (i32.store offset=12 (local.get $event) (i32.const 8192))
+            (i32.store offset=16 (local.get $event) (i32.const 50000))
+            (local.set $event (i32.add (local.get $event) (i32.const 24)))
+            (br_if $events (i32.lt_u (local.get $event) (i32.const 4448))))
+        (i32.store offset=4 (i32.const 0) (i32.const 2048))
+        (i32.store offset=8 (i32.const 0) (i32.const 100))
+        i32.const 0",
+    ));
+    let failure = call_failure(&fixture, LIMITS);
+    assert!(failure.to_string().contains("too much data"), "{failure}");
+}
+
 /// The deadline of one call stops that call, and not a call of another plugin
 /// that runs at the same time in the same engine.
 #[test]
