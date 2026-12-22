@@ -340,6 +340,37 @@ fn decrc_restores_the_character_set_that_decsc_saved() {
 }
 
 #[test]
+fn a_designation_of_g1_does_not_change_the_text_until_so_selects_g1() {
+    let state = feed_new("\x1b(B\x1b)0a file menu");
+    assert_eq!(row_text(&state, 0), "a file menu");
+    let state = feed_new("\x1b)0\x0elqk\x0f text");
+    assert_eq!(row_text(&state, 0), "┌─┐ text");
+}
+
+#[test]
+fn a_designation_of_g2_or_g3_changes_no_text() {
+    let state = feed_new("\x1b*0q\x1b+0q");
+    assert_eq!(row_text(&state, 0), "qq");
+}
+
+#[test]
+fn decrc_restores_both_character_sets_and_the_selection() {
+    // The save holds the line drawing set in G1, and G1 selected.
+    // The restore also keeps ASCII in G0, which a later SI selects.
+    let state = feed_new("\x1b)0\x0e\x1b7\x0f\x1b)B\x1b8q\x0fq");
+    assert_eq!(row_text(&state, 0), "─q");
+    // The save holds ASCII in G0 and in G1, and G0 selected.
+    let state = feed_new("\x1b7\x1b)0\x0e\x1b8q\x0eq");
+    assert_eq!(row_text(&state, 0), "qq");
+}
+
+#[test]
+fn ris_resets_both_character_sets_and_the_selection() {
+    let state = feed_new("\x1b)0\x0e\x1bcq\x0eq");
+    assert_eq!(row_text(&state, 0), "qq");
+}
+
+#[test]
 fn the_alternate_screen_has_its_own_save_slot() {
     let mut state = feed_new("\x1b[3;5H\x1b[?1049h\x1b[10;10H\x1b7\x1b[1;1H\x1b8");
     assert_eq!(state.get_cursor_position(), (9, 9));
@@ -1934,6 +1965,11 @@ fn a_change_of_one_field_makes_the_terminals_unequal() {
 #[test]
 fn the_autowrap_mode_counts_although_the_screen_is_the_same() {
     assert!(feed_text("ab") != feed_text("ab\x1b[?7l"));
+}
+
+#[test]
+fn the_selected_character_set_counts_although_the_screen_is_the_same() {
+    assert!(feed_text("ab") != feed_text("ab\x0e"));
 }
 
 #[test]
