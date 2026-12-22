@@ -99,18 +99,26 @@ impl RecordingSession {
     fn save(&self) -> Result<()> {
         let recording = self.recording.lock().unwrap_or_else(|e| e.into_inner());
 
-        if self.compress {
-            let file = File::create(&self.output_path)?;
-            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-            serde_json::to_writer(encoder, &*recording)?;
-        } else {
-            let file = File::create(&self.output_path)?;
-            let writer = BufWriter::new(file);
-            serde_json::to_writer_pretty(writer, &*recording)?;
-        }
-
-        Ok(())
+        let file = File::create(&self.output_path)?;
+        write_recording(file, &recording, self.compress)
     }
+}
+
+/// Writes `recording` to `file`, as gzip when `compress` is true.
+///
+/// # Errors
+///
+/// Returns the error of the serialization or of a write to `file`.
+fn write_recording(file: impl Write, recording: &Recording, compress: bool) -> Result<()> {
+    if compress {
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        serde_json::to_writer(encoder, recording)?;
+    } else {
+        let writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(writer, recording)?;
+    }
+
+    Ok(())
 }
 
 /// How a recording ended.
@@ -554,12 +562,57 @@ pub async fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{next_stop, recorded_size, GLANCE};
+    use super::{next_stop, recorded_size, write_recording, RecordingSession, GLANCE};
+    use std::io::{self, Write};
+    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Instant;
 
     /// The size of a window that a terminal really holds.
     const REAL: (u16, u16) = (120, 40);
+
+    /// The bytes of a gzip header with no file name.
+    const GZIP_HEADER: usize = 10;
+
+    /// A disk that takes `room` bytes and then is full.
+    struct FullDisk {
+        room: usize,
+    }
+
+    impl Write for FullDisk {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            let taken = data.len().min(self.room);
+            self.room -= taken;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Writes a recording with no event, which is shorter than each buffer.
+    fn write_short_recording(disk: FullDisk, compress: bool) -> anyhow::Result<()> {
+        let session = RecordingSession::new(PathBuf::new(), compress, 80, 24, String::new());
+        let recording = session.recording.lock().unwrap();
+        write_recording(disk, &recording, compress)
+    }
+
+    #[test]
+    fn a_full_disk_fails_the_save_of_a_short_plain_recording() {
+        let result = write_short_recording(FullDisk { room: 0 }, false);
+        assert!(result.is_err(), "the last write failed: {result:?}");
+    }
+
+    /// The disk takes the header, so only a later write can fail.
+    #[test]
+    fn a_full_disk_fails_the_save_of_a_short_compressed_recording() {
+        let result = write_short_recording(FullDisk { room: GZIP_HEADER }, true);
+        assert!(result.is_err(), "the last write failed: {result:?}");
+    }
 
     #[test]
     fn a_real_size_records_that_window() {
