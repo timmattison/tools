@@ -141,6 +141,17 @@ fn a_command_in_its_own_group_that_ignores_a_hangup_does_not_outlive_a_stop() {
     assert_command_ends_after_the_program("set -m");
 }
 
+/// A shell that is not interactive, and `dash`, do not pass the SIGHUP on to
+/// their background jobs. With `set -m`, the job has a process group of its own.
+#[test]
+fn a_background_job_of_a_shell_that_passes_no_hangup_on_does_not_outlive_a_stop() {
+    let program = WAITING.replace("#!/bin/sh\n", "#!/bin/sh\nset -m\n");
+    let mut run = Run::start(&program, Parent::Plain);
+    run.wait_for(READY);
+    run.signal(libc::SIGTERM);
+    assert_stopped(run, 143);
+}
+
 /// Stops the recording of a program that runs `setup` and then a command that
 /// ignores SIGHUP, and asserts that no process stays. The last line keeps the
 /// shell from replacing itself with the command.
