@@ -371,6 +371,36 @@ fn ris_resets_both_character_sets_and_the_selection() {
 }
 
 #[test]
+fn change_to_brings_each_pair_of_character_sets_from_the_first_to_the_second() {
+    let mut all = Vec::new();
+    for g0 in ['0', 'B'] {
+        for g1 in ['0', 'B'] {
+            for selection in ['\x0e', '\x0f'] {
+                all.push(format!("\x1b({g0}\x1b){g1}{selection}"));
+            }
+        }
+    }
+    for from in &all {
+        for to in &all {
+            let target = feed_new(to).character_sets();
+            let mut terminal = feed_new(from);
+            let bytes = terminal.character_sets().change_to(target);
+            assert_eq!(bytes.is_empty(), from == to, "{from:?} to {to:?}");
+            terminal.process_output(&bytes).unwrap();
+            assert_eq!(terminal.character_sets(), target, "{from:?} to {to:?}");
+        }
+    }
+}
+
+#[test]
+fn change_to_writes_only_the_parts_that_differ() {
+    let from = feed_new("\x1b(0").character_sets();
+    let to = feed_new("\x1b(0\x1b)0").character_sets();
+    assert_eq!(from.change_to(to), "\x1b)0");
+    assert_eq!(to.change_to(from), "\x1b)B");
+}
+
+#[test]
 fn the_alternate_screen_has_its_own_save_slot() {
     let mut state = feed_new("\x1b[3;5H\x1b[?1049h\x1b[10;10H\x1b7\x1b[1;1H\x1b8");
     assert_eq!(state.get_cursor_position(), (9, 9));

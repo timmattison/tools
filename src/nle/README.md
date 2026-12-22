@@ -180,9 +180,9 @@ timeline:
 - Each clip after the first starts with a hard cut. The cut resets the colors
   and the scroll region, clears the screen, and moves the cursor home, so no
   output of one clip stays under the next clip. It also leaves the alternate
-  screen, resets origin mode, selects the ASCII character set, and shows the
-  cursor, so the next clip gets none of these modes of the earlier clip. The
-  cut resets no other mode, for example autowrap.
+  screen, resets origin mode, selects G0 with the ASCII character set in G0
+  and G1, and shows the cursor, so the next clip gets none of these modes of
+  the earlier clip. The cut resets no other mode, for example autowrap.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
@@ -202,7 +202,7 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the line-drawing set, the cursor, and an escape sequence that the source left
+  the character sets, the cursor, and an escape sequence that the source left
   open. An event at the in point is the first event of the clip. In a padded
   terminal, the repaint covers only the rows and the columns of the clip.
 - The transition of a clip is the transition at the cut that starts it. The
@@ -659,8 +659,9 @@ before it takes that whole clip. The next clip starts after a hard cut.
   a fade to the background of a theme.
 - The project file saves the transition of each clip that has a fade. A project
   file from an older version loads each clip with a hard cut.
-- The first frame turns origin mode and insert mode off and selects the ASCII
-  character set, because the emulator does not model these modes.
+- The first frame turns origin mode and insert mode off, because the emulator
+  does not model these modes. It also selects the ASCII character set, because
+  the paint writes the characters of the cells as they are.
 
 ## Chapters
 
@@ -879,7 +880,7 @@ a hidden row or column goes out, and the cells after it move up or left. On a
 range, the size stays, each cell keeps its place, and each cell that is not
 visible is blank during the range. At the end of the range, the filter writes
 the full screen again, and it sets the scrolling region, the autowrap mode, the
-pen, the position of the saved cursor, a pending wrap, the character set, and
+pen, the position of the saved cursor, a pending wrap, the character sets, and
 the cursor back to the state of the recording.
 
 A wide character, for example 日, covers two cells. If a crop, a hidden column,

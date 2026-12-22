@@ -149,7 +149,8 @@ sets the state of the terminal back to the state of the emulator:
 5. The saved cursor position: CUP to it, then `ESC 7`.
 6. The pending wrap, when the emulator has one: the cell at the cursor again,
    with its look. Then the real terminal holds the pending wrap too.
-7. The line-drawing character set, with `ESC ( 0`, when the emulator uses it.
+7. The character sets of G0 and G1 and the selected one: each part that is not
+   the default.
 8. The cursor position, with CUP, but not when a wrap is pending, because a
    CUP ends a pending wrap. Then the visibility, with mode 25.
 9. The start of the escape sequence that is open at the end of the range.
@@ -161,9 +162,9 @@ sequence that the filter writes in the range starts with ESC, and an ESC stops
 the open sequence in the real terminal. No character goes before it, because
 the cursor of the output is not known at the start.
 
-At the start of the range, the filter writes `ESC ( B` when the emulator uses
-the line-drawing character set, because the filter writes each line-drawing
-character as its Unicode box-drawing character.
+At the start of the range, the filter brings the character sets of G0 and G1
+and the selected one to their defaults, because the filter writes each
+line-drawing character as its Unicode box-drawing character.
 
 ### The writer
 

@@ -9,14 +9,13 @@
 
 use termstate::paint::{cup, sgr, HIDE_CURSOR};
 pub(crate) use termstate::paint::{full_target, glyph_of, Glyph, Look, Writer, SHOW_CURSOR};
-use termstate::TerminalState;
+use termstate::{CharacterSets, TerminalState};
 
 use crate::ansi::SAVE_CURSOR;
 
-/// The sequence that selects the ASCII character set.
-pub(crate) const ASCII_SET: &str = "\x1b(B";
-/// The sequence that selects the line-drawing character set.
-const LINE_DRAWING_SET: &str = "\x1b(0";
+/// The sequences that select G0 (SI) and put the ASCII character set into G0
+/// and into G1.
+pub(crate) const ASCII_SET: &str = "\x0f\x1b(B\x1b)B";
 /// The sequence that turns autowrap on (mode 7, DECAWM).
 const AUTOWRAP_ON: &str = "\x1b[?7h";
 /// The sequence that turns autowrap off (mode 7, DECAWM).
@@ -28,14 +27,15 @@ const AUTOWRAP_OFF: &str = "\x1b[?7l";
 /// The bytes have this order: the cells that differ, the scrolling region
 /// (DECSTBM), the autowrap mode (mode 7), the pen (one SGR), the saved cursor
 /// position (a CUP, then `ESC 7`), the pending wrap (the cell at the cursor
-/// again, when the emulator has a wrap pending), the line-drawing character set
-/// (`ESC ( 0`, when the emulator uses it), the cursor (a CUP, then mode 25),
+/// again, when the emulator has a wrap pending), the character sets of G0 and
+/// G1 and the selected one (each part that is not the default), the cursor (a
+/// CUP, then mode 25),
 /// and last `open`. The cursor gets a CUP only when no wrap is pending, because
 /// a CUP ends a pending wrap.
 ///
 /// `open` is the text of an escape sequence that the input left open. The
 /// output terminal reads it last, so the events after it finish the sequence.
-/// The output terminal must be in the ASCII character set before these bytes.
+/// The output terminal must have the default character sets before these bytes.
 pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer, open: &str) -> String {
     let mut data = String::new();
     writer.paint_cells(&full_target(terminal), &mut data);
@@ -59,7 +59,7 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer, open: &str)
     let (cursor_x, cursor_y) = terminal.get_cursor_position();
     // The real terminal holds a pending wrap only after it writes the
     // character in the last column again. This step comes before the
-    // line-drawing set, because the real terminal is in the ASCII set.
+    // character sets, because the real terminal has the default ones.
     let wrap_pending = terminal.is_wrap_pending();
     if wrap_pending {
         // A wide character in the last two columns holds the pending wrap
@@ -68,9 +68,7 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer, open: &str)
             writer.rewrite(column, cursor_y, glyph_of(cell), &mut data);
         }
     }
-    if terminal.uses_line_drawing() {
-        data.push_str(LINE_DRAWING_SET);
-    }
+    data.push_str(&CharacterSets::default().change_to(terminal.character_sets()));
     // A CUP ends a pending wrap, so a pending wrap gets none.
     if !wrap_pending {
         data.push_str(&cup(cursor_x, cursor_y));

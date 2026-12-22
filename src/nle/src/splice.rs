@@ -26,7 +26,7 @@ pub(crate) const CLEAR_SCREEN: &str = "\x1b[2J";
 const CURSOR_HOME: &str = "\x1b[H";
 /// The sequence that leaves the alternate screen (DECRST 1049). A terminal
 /// also restores the cursor that the entry saved, with its attributes, its
-/// character set, and origin mode. Thus a hard cut writes it first.
+/// character sets, and origin mode. Thus a hard cut writes it first.
 const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 /// The sequence that resets origin mode (DECRST 6).
 const RESET_ORIGIN_MODE: &str = "\x1b[?6l";
@@ -201,10 +201,11 @@ pub(crate) struct Spliced<'a> {
 ///    When no clip plays, the terminal has the size of the header (rule 10).
 /// 6. Each clip that plays, after the first one, starts with a hard cut: one
 ///    output event at its start that leaves the alternate screen, resets
-///    origin mode, selects the ASCII character set, shows the cursor, resets
-///    the attributes, sets the scroll region, clears the screen, and moves the
-///    cursor home. Thus the next clip gets none of these modes of the earlier
-///    clip. The cut resets no other mode, for example autowrap (DECAWM).
+///    origin mode, selects G0 and puts the ASCII set into G0 and G1, shows the
+///    cursor, resets the attributes, sets the scroll region, clears the screen,
+///    and moves the cursor home. Thus the next clip gets none of these modes of
+///    the earlier clip. The cut resets no other mode, for example autowrap
+///    (DECAWM).
 /// 7. The scroll region of a clip with fewer rows than the terminal holds the
 ///    rows of the clip, so the clip scrolls in its own rows. The first clip
 ///    that plays gets that scroll region in one output event at its start.
@@ -245,8 +246,9 @@ pub(crate) struct Spliced<'a> {
 ///       default colors and base colors come from that theme.
 ///     - A cell with equal colors is a space with no attribute, because the
 ///       draw of `termstate` forces a text color on such a cell.
-///     - The first frame resets origin mode and insert mode. Each frame hides
-///       the cursor. The hard cut of the next clip follows the last frame.
+///     - The first frame resets origin mode and insert mode, and it selects
+///       the ASCII set. Each frame hides the cursor. The hard cut of the next
+///       clip follows the last frame.
 /// 13. A clip continues an earlier clip when both are on one track, they have
 ///     the same source (the same `Arc`), the in point of the clip is the out
 ///     point of the earlier clip, the clip starts on the timeline where the

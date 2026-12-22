@@ -49,9 +49,9 @@
 //! the range to the emulator, so it knows the screen at the start. It does not
 //! feed the input events. Then it works as follows:
 //!
-//! - At the start of the range (time 0), it writes the mask. When the emulator
-//!   uses the line-drawing character set, it first writes `ESC ( B`, because
-//!   the filter writes each line-drawing character as its Unicode
+//! - At the start of the range (time 0), it writes the mask. It first brings
+//!   the character sets of G0 and G1 and the selected one to their defaults,
+//!   because the filter writes each line-drawing character as its Unicode
 //!   box-drawing character. The first paint has a CUP, because the cursor of
 //!   the output is not known. It also has a full SGR, because the pen of the
 //!   output is not known.
@@ -61,8 +61,9 @@
 //!   cells that differ, the scrolling region (DECSTBM), the autowrap mode
 //!   (mode 7), the pen (one SGR), the saved cursor position (a CUP, then
 //!   `ESC 7`), the pending wrap (the cell at the cursor again, when the
-//!   emulator has a wrap pending), the line-drawing character set
-//!   (`ESC ( 0`, when the emulator uses it), the cursor (a CUP, then mode 25),
+//!   emulator has a wrap pending), the character sets of G0 and G1 and the
+//!   selected one (each part that is not the default), the cursor (a CUP, then
+//!   mode 25),
 //!   and last the start of the escape sequence that is open at the end of the
 //!   range. The cursor gets a CUP only when no wrap is pending, because a CUP
 //!   ends a pending wrap. Thus an event after the range that finishes the
@@ -74,10 +75,10 @@
 //! and an ESC stops the open sequence in the real terminal. No character goes
 //! before it, because the cursor of the output is not known at the start.
 //!
-//! A `ESC 7` saves the pen and the character set too, in a real terminal and
+//! A `ESC 7` saves the pen and the character sets too, in a real terminal and
 //! in `termstate`. The restore writes the pen of the emulator before its
-//! `ESC 7`. Thus after the range, the save holds that pen and the ASCII set,
-//! and not the pen and the set that the program saved.
+//! `ESC 7`. Thus after the range, the save holds that pen and the default
+//! sets, and not the pen and the sets that the program saved.
 //!
 //! For each output event of the region, the filter first writes the
 //! sequences that do not change a cell, in their order: each OSC, each
@@ -89,12 +90,12 @@
 
 use serde::Deserialize;
 
-use termstate::{Cell, TerminalState, TerminalTheme};
+use termstate::{Cell, CharacterSets, TerminalState, TerminalTheme};
 
 use crate::ansi::{Scanner, Sequence, Step};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
-use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer, ASCII_SET};
+use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 /// The character BEL, which passes through.
@@ -484,11 +485,18 @@ impl Replay {
     }
 
     /// The data of the first event, at time 0. A range first sets the
-    /// character set that the paint needs, then it paints the mask.
+    /// character sets that the paint needs, then it paints the mask.
     fn start(&mut self) -> String {
         let mut data = String::new();
-        if self.layout == Layout::Masked && self.terminal.uses_line_drawing() {
-            data.push_str(ASCII_SET);
+        if self.layout == Layout::Masked {
+            // G1 goes to its default too, for the restore at the end of the
+            // range.
+            data.push_str(
+                &self
+                    .terminal
+                    .character_sets()
+                    .change_to(CharacterSets::default()),
+            );
         }
         data.push_str(&self.paint());
         data

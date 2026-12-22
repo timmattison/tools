@@ -811,6 +811,32 @@ impl CharacterSets {
             self.g0_line_drawing
         }
     }
+
+    /// Returns the bytes that bring a terminal that has these sets to the sets
+    /// `target`. They change only the parts that differ: `ESC ( 0` or
+    /// `ESC ( B` for G0, `ESC ) 0` or `ESC ) B` for G1, and SO or SI for the
+    /// selection. Equal sets give an empty string.
+    pub fn change_to(self, target: Self) -> String {
+        let mut bytes = String::new();
+        if self.g0_line_drawing != target.g0_line_drawing {
+            bytes.push_str(if target.g0_line_drawing {
+                "\x1b(0"
+            } else {
+                "\x1b(B"
+            });
+        }
+        if self.g1_line_drawing != target.g1_line_drawing {
+            bytes.push_str(if target.g1_line_drawing {
+                "\x1b)0"
+            } else {
+                "\x1b)B"
+            });
+        }
+        if self.g1_selected != target.g1_selected {
+            bytes.push(char::from(if target.g1_selected { SO } else { SI }));
+        }
+        bytes
+    }
 }
 
 /// The state that DECSC saves in xterm: the cursor position, the pen, and the
@@ -1124,6 +1150,11 @@ impl TerminalState {
     /// place of `0` puts ASCII there. SO selects G1, and SI selects G0.
     pub fn uses_line_drawing(&self) -> bool {
         self.character_sets.uses_line_drawing()
+    }
+
+    /// Returns the sets of G0 and G1 and the selected one.
+    pub fn character_sets(&self) -> CharacterSets {
+        self.character_sets
     }
 
     /// Returns whether autowrap is on (mode 7, DECAWM). `CSI ? 7 h` turns it

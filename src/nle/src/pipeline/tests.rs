@@ -498,7 +498,7 @@ fn two_clip_project() -> EditProject {
 /// alternate screen, reset origin mode, select the ASCII character set, show
 /// the cursor, reset the attributes, reset the scroll region, clear the
 /// screen, and move the cursor home.
-const CUT: &str = "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[r\x1b[2J\x1b[H";
+const CUT: &str = "\x1b[?1049l\x1b[?6l\x0f\x1b(B\x1b)B\x1b[?25h\x1b[0m\x1b[r\x1b[2J\x1b[H";
 
 #[test]
 fn render_merges_two_clips_in_time_order_and_cuts_after_the_last_event_of_the_first() {
@@ -833,7 +833,7 @@ fn render_sets_the_scroll_region_at_a_cut_into_a_shorter_clip() {
             (0.0, "b0"),
             (
                 1.0,
-                "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
+                "\x1b[?1049l\x1b[?6l\x0f\x1b(B\x1b)B\x1b[?25h\x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
             ),
             (1.0, "a0"),
             (2.0, CUT),
