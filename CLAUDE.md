@@ -1023,6 +1023,8 @@ A site that registers a different signal states its exemption with
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
+- `popstop` - the end of a copy, through `iterator`. A copy whose parent set
+  SIGTERM to ignore refuses to start, because `popstop --stop` sends SIGTERM
 
 ### Tools That Still Register Directly
 
@@ -1035,7 +1037,6 @@ here when the tool moves.
 - `prcp` - issue #662
 - `bibibi` - issue #663
 - `subito` - issue #664
-- `popstop` - issue #665
 
 ## Version Information
 

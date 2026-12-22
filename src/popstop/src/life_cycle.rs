@@ -4,6 +4,15 @@
 //! it plays, and then waits for a signal. On a signal it ramps the signal
 //! down, stops the output unit, and releases the lock.
 //!
+//! The crate `stopsignals` gives the signals that stop a copy. `SIGINT` is
+//! Ctrl-C at a terminal. `SIGHUP` arrives when the terminal of a foreground
+//! copy closes, and it stops that copy in the same quiet way. `SIGTERM` is what
+//! `popstop --stop` sends, and what a system that shuts down sends.
+//!
+//! A `SIGHUP` or a `SIGINT` that the parent set to ignore stays ignored, thus a
+//! copy under `nohup` plays on when its terminal closes. A copy whose parent set
+//! `SIGTERM` to ignore does not start, because `popstop --stop` cannot stop it.
+//!
 //! [`run`] holds that life cycle for every mode. The mode and the way to
 //! report a ready copy are its parameters, because a background copy tells
 //! its parent through a pipe and a foreground copy writes to its terminal. A
@@ -17,8 +26,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use signal_hook::iterator::{Handle, Signals};
+use signal_hook::iterator::Handle;
 
 use crate::background::HandshakeBound;
 use crate::exit_status;
@@ -30,14 +38,6 @@ use crate::process;
 /// The priority inside the quality of service class. Zero is the priority of
 /// the class itself, which is what popstop wants.
 const RELATIVE_QOS: libc::c_int = 0;
-
-/// The signals that stop a copy of popstop.
-///
-/// `SIGINT` is Ctrl-C at a terminal. `SIGHUP` arrives when the terminal of a
-/// foreground copy closes, and it must stop that copy in the same quiet way.
-/// `SIGTERM` is what `popstop --stop` sends, and what a system that shuts
-/// down sends.
-const STOP_SIGNALS: [libc::c_int; 3] = [SIGINT, SIGHUP, SIGTERM];
 
 /// The name of the thread that waits for a signal.
 const SIGNAL_THREAD_NAME: &str = "popstop-signals";
@@ -210,7 +210,7 @@ pub enum StopReason {
 /// Runs a copy of popstop in the foreground, until a signal stops it.
 ///
 /// It writes the status lines to stdout, and it stops on the signals of
-/// [`STOP_SIGNALS`].
+/// [`stopsignals::signals_to_read`].
 ///
 /// # Errors
 ///
@@ -361,18 +361,19 @@ impl SignalWatch {
     /// copy. Returns a failure too when the system refuses a handler or the
     /// thread.
     fn start() -> Result<Self, Failure> {
-        if !stopsignals::signals_to_read().contains(&SIGTERM) {
-            return Err(Failure::new(exit_status::ERROR, message::sigterm_ignored()));
+        let refusal = || Failure::new(exit_status::ERROR, message::sigterm_ignored());
+        if !stopsignals::signals_to_read().contains(&libc::SIGTERM) {
+            return Err(refusal());
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #665"
-        )]
-        let mut signals = Signals::new(STOP_SIGNALS).map_err(|problem| {
-            Failure::error(&format!(
-                "the handlers of the signals cannot be registered: {problem}"
-            ))
-        })?;
+        // No iterator means that the parent set each stop signal to ignore,
+        // SIGTERM included. That is the same refusal.
+        let mut signals = stopsignals::iterator()
+            .map_err(|problem| {
+                Failure::error(&format!(
+                    "the handlers of the signals cannot be registered: {problem}"
+                ))
+            })?
+            .ok_or_else(refusal)?;
         let handle = signals.handle();
         let (sender, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
@@ -421,7 +422,8 @@ impl SignalWatch {
 }
 
 impl Drop for SignalWatch {
-    /// Ends the thread and removes the handlers of the signals.
+    /// Ends the thread. A signal that arrives after it has no effect, because
+    /// signal-hook keeps its handlers until the process ends.
     fn drop(&mut self) {
         self.handle.close();
         if let Some(thread) = self.thread.take() {
