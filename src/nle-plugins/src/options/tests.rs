@@ -772,6 +772,18 @@ fn the_entries_are_in_the_declared_order() {
 }
 
 #[test]
+fn a_message_escapes_the_control_characters_of_a_key() {
+    let key = "日本語\u{1b}[2J\n";
+    let refused = Manifest::parse(&manifest(&json!({ key: 1 }).to_string())).unwrap_err();
+    let undeclared = typed_options("{}", json!({ key: 1 })).unwrap_err();
+    assert_eq!(refused.field(), Some(format!("options.{key}").as_str()));
+    assert_eq!(undeclared.key(), key);
+    for message in [refused.to_string(), undeclared.to_string()] {
+        assert!(message.contains(r"日本語\u{1b}[2J\n`"), "{message:?}");
+    }
+}
+
+#[test]
 fn an_object_that_json_cannot_hold_names_its_field() {
     let next_step = "Use numbers in the range of a 64-bit float, and valid Unicode text.";
     for (options, field) in [
