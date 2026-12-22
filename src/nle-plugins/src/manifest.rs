@@ -2,12 +2,21 @@
 
 use std::fmt;
 
-use serde_json::Value;
-
 use crate::error::ManifestError;
+use crate::fields::Fields;
 
 #[cfg(test)]
 mod tests;
+
+/// Each field that a manifest can have.
+const FIELDS: [&str; 6] = [
+    "name",
+    "version",
+    "type",
+    "description",
+    "entry",
+    "lookback",
+];
 
 /// The largest number of characters in the name of a plugin.
 const MAX_NAME_LENGTH: usize = 64;
@@ -171,13 +180,23 @@ impl Manifest {
     ///
     /// Gives a [`ManifestError`] when the text breaks a rule of the manifest.
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
-        let value: Value = serde_json::from_str(text).unwrap_or_default();
-        let string = |field: &str| value.get(field).and_then(Value::as_str).unwrap_or_default();
+        let fields = Fields::parse(text)?;
+        // This check is first, thus a typo is not reported as an absent field.
+        fields.refuse_unknown(&FIELDS)?;
+        let name = PluginName::parse(&fields.string("name", "the name of the plugin")?)?;
+        let version =
+            parse_version(&fields.string("version", "a semver version, for example \"1.0.0\"")?)?;
+        let plugin_type = PluginType::parse(&fields.string("type", "the type of the plugin")?)?;
+        let description = parse_description(
+            &fields.string("description", "one line that tells what the plugin does")?,
+        )?;
+        fields.string("entry", "the relative path of the component")?;
+        fields.optional("lookback")?;
         Ok(Self {
-            name: PluginName::parse(string("name"))?,
-            version: parse_version(string("version"))?,
-            plugin_type: PluginType::parse(string("type"))?,
-            description: parse_description(string("description"))?,
+            name,
+            version,
+            plugin_type,
+            description,
         })
     }
 

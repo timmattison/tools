@@ -9,6 +9,7 @@
 //! The crate has no WASM runtime, and it does not run a plugin.
 
 mod error;
+mod fields;
 mod manifest;
 
 pub use error::ManifestError;
