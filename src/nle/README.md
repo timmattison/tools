@@ -758,8 +758,10 @@ recording. An annotation above or below the terminal makes the frame of a video
 higher. When such an annotation is in the recording and the export has a
 resolution, the video keeps that size, and the terminal and the annotations
 scale down to fit into it. A recording with no such annotation does not scale,
-thus a small resolution cuts its frame. `beta play` and the preview pane of
-`nle` do not draw annotations yet.
+thus a small resolution cuts its frame. `beta play` shows the annotations too,
+in the cells of the terminal. The
+[README of beta](../beta/README.md#annotations-in-beta-play) gives its rules. The
+preview pane of `nle` does not draw annotations yet.
 
 ## The cursor filter
 
