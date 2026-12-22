@@ -26,7 +26,7 @@
 //! Left alone, a terminating signal's default disposition kills the process
 //! outright, which is precisely how a worktree that never passed its check — or
 //! a merge lock — outlives its owner. So while `swt` owns something orphanable,
-//! [`TERMINATION_SIGNALS`] mean teardown first and then an exit with the
+//! [`stopsignals::STOP_SIGNALS`] mean teardown first and then an exit with the
 //! conventional 128 + signal status. The signals are SIGHUP (129), SIGINT (130)
 //! and SIGTERM (143). A closed terminal window, a dropped SSH session and a
 //! killed tmux pane send SIGHUP. Four properties of that are load-bearing:
@@ -42,7 +42,7 @@
 //!   to ignore, and `nohup` does this for SIGHUP. A registration replaces
 //!   SIG_IGN with a handler. A child that `exec` starts keeps SIG_IGN but loses a
 //!   handler. Thus the arming does not register a signal that the parent set to
-//!   ignore (see `signals_to_read`). That signal stays ignored for `swt` and
+//!   ignore (see [`stopsignals::signals_to_read`]). That signal stays ignored for `swt` and
 //!   for the green check, as it was before `swt` armed.
 //! - **It runs on a thread, not in a handler.** Teardown takes mutexes and spawns
 //!   git, none of which is async-signal-safe. A dedicated thread reading the
@@ -77,62 +77,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 #[cfg(unix)]
 use {
     crate::lock::{holds_any_lock, release_all_held_locks},
-    signal_hook::consts::{SIGHUP, SIGINT, SIGTERM},
-    signal_hook::iterator::Signals,
     signal_hook::low_level::emulate_default_handler,
     std::os::raw::c_int,
     std::process,
-    std::sync::OnceLock,
+    std::sync::{mpsc, OnceLock},
     std::thread,
 };
 
 use crate::git::remove_worktree;
 use crate::green_check::Outcome;
-
-/// The signals `swt` turns into a teardown followed by an ordinary exit.
-///
-/// SIGHUP comes from a closed terminal window, a dropped SSH session or a killed
-/// tmux pane. SIGINT is the terminal's Ctrl-C and SIGTERM the polite kill.
-/// SIGKILL is the one no program is allowed to handle, and `swt` does not
-/// pretend otherwise. The arming does not read a member that the parent set to
-/// ignore (see [`signals_to_read`]).
-#[cfg(unix)]
-const TERMINATION_SIGNALS: [c_int; 3] = [SIGHUP, SIGINT, SIGTERM];
-
-/// Tells whether the parent of this process set `signal` to SIG_IGN.
-///
-/// `signal_hook` replaces the current disposition when it registers a signal,
-/// also when that disposition is SIG_IGN. Nothing in `swt` changes a disposition
-/// before it arms, so the current disposition is the inherited one. The query
-/// only reads: it does not change the disposition. If the query fails, the
-/// answer is `false`, which is the behavior of a signal with no special state.
-#[cfg(unix)]
-fn inherited_as_ignored(signal: c_int) -> bool {
-    // SAFETY: an all-zero `sigaction` is a valid value for this plain C struct.
-    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: the new action is a null pointer, so the call only reads the
-    // current action. `current` is a valid, writable `sigaction` for the call.
-    let failed = unsafe { libc::sigaction(signal, std::ptr::null(), &raw mut current) } != 0;
-    !failed && current.sa_sigaction == libc::SIG_IGN
-}
-
-/// Lists the members of [`TERMINATION_SIGNALS`], in order, that `swt` reads.
-///
-/// A signal for which `is_ignored` is true stays out of the list. The parent
-/// set it to ignore, and `swt` keeps that choice. The function is pure, so a
-/// test can pin it without a real signal.
-#[cfg(unix)]
-fn signals_to_read(is_ignored: impl Fn(c_int) -> bool) -> Vec<c_int> {
-    TERMINATION_SIGNALS
-        .into_iter()
-        .filter(|&signal| !is_ignored(signal))
-        .collect()
-}
-
-/// The conventional shell status for a death by signal: 128 plus the signal
-/// number, so SIGHUP is 129, SIGINT is 130 and SIGTERM is 143.
-#[cfg(unix)]
-const SIGNAL_EXIT_BASE: i32 = 128;
 
 /// What a termination signal means to `swt` at the moment it arrives.
 #[cfg(unix)]
@@ -159,7 +112,7 @@ const SIGNAL_THREAD_NAME: &str = "swt-signal-teardown";
 #[cfg(unix)]
 fn signal_disposition(signal: c_int, at_risk: bool) -> Disposition {
     if at_risk {
-        Disposition::Terminate(SIGNAL_EXIT_BASE + signal)
+        Disposition::Terminate(stopsignals::exit_status(signal))
     } else {
         Disposition::Default
     }
@@ -286,14 +239,17 @@ fn handle_signal(signal: c_int) {
 /// A termination signal that the parent set to ignore is not registered, because
 /// a registration replaces SIG_IGN. `nohup` sets SIGHUP to ignore on purpose, and
 /// `swt` keeps that choice. If the parent set every termination signal to
-/// ignore, no thread starts.
+/// ignore, the thread ends at once.
 ///
-/// Best effort by design. If the signals cannot be registered, or the thread
-/// that reads them cannot be spawned, the run continues under the default
-/// disposition — the state it was in a moment ago — rather than failing over a
-/// safety net. The spawn failure is safe precisely because the registration
-/// travels with the closure: dropping it unregisters, so a registered signal can
-/// never be left with nobody reading it, which would silently *ignore* it.
+/// Best effort by design. If the thread cannot start, or the signals cannot be
+/// registered, the run continues and does not fail over a safety net. The thread
+/// starts before the registration, and it does the registration itself. Thus a
+/// failed start leaves each signal with its default action. This order is
+/// necessary, because a drop of the registration does not give a signal back to
+/// that action. A registered signal with no reader has no effect.
+///
+/// The function returns after the thread did the registration, thus each signal
+/// is read before the caller records what it took.
 #[cfg(unix)]
 pub fn arm_signal_teardown() {
     /// Latches the installation, so every later responsibility finds it done.
@@ -304,22 +260,25 @@ pub fn arm_signal_teardown() {
     // process and be silent for every later responsibility.
     witness_arming();
     ARMED.get_or_init(|| {
-        let signals = signals_to_read(inherited_as_ignored);
-        if signals.is_empty() {
-            return;
+        let (registered, registration) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name(SIGNAL_THREAD_NAME.to_string())
+            .spawn(move || {
+                let signals = stopsignals::iterator();
+                // A failed send has no receiver to tell, thus nothing to do.
+                let _ = registered.send(());
+                let Ok(Some(mut signals)) = signals else {
+                    return;
+                };
+                for signal in &mut signals {
+                    handle_signal(signal);
+                }
+            });
+        if spawned.is_ok() {
+            // An error says that the thread ended early. Then there is no
+            // registration to wait for.
+            let _ = registration.recv();
         }
-        let Ok(mut signals) = Signals::new(signals) else {
-            return;
-        };
-        drop(
-            thread::Builder::new()
-                .name(SIGNAL_THREAD_NAME.to_string())
-                .spawn(move || {
-                    for signal in &mut signals {
-                        handle_signal(signal);
-                    }
-                }),
-        );
     });
 }
 
@@ -514,10 +473,9 @@ mod tests {
         hold_unverified_worktree, remove_unverified_worktree, serialize_at_risk, UnverifiedWorktree,
     };
     #[cfg(unix)]
-    use super::{
-        signal_disposition, signals_to_read, take_arming_witness, Disposition, SIGHUP, SIGINT,
-        SIGTERM, TERMINATION_SIGNALS,
-    };
+    use super::{signal_disposition, take_arming_witness, Disposition};
+    #[cfg(unix)]
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -624,7 +582,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_signal_is_left_to_its_default_disposition_when_nothing_is_at_risk() {
-        for signal in TERMINATION_SIGNALS {
+        for signal in stopsignals::STOP_SIGNALS {
             assert_eq!(
                 signal_disposition(signal, false),
                 Disposition::Default,
@@ -653,27 +611,6 @@ mod tests {
             signal_disposition(SIGTERM, true),
             Disposition::Terminate(143),
             "SIGTERM is 128 + 15"
-        );
-    }
-
-    // A parent that set a signal to ignore meant it. `swt` must not register that
-    // signal, because registering replaces SIG_IGN with a handler.
-    #[cfg(unix)]
-    #[test]
-    fn a_signal_ignored_on_entry_is_not_read() {
-        assert_eq!(
-            signals_to_read(|_| false),
-            TERMINATION_SIGNALS.to_vec(),
-            "with nothing ignored, every termination signal is read"
-        );
-        assert_eq!(
-            signals_to_read(|signal| signal == SIGHUP),
-            vec![SIGINT, SIGTERM],
-            "an ignored SIGHUP must leave the list and keep the order of the rest"
-        );
-        assert!(
-            signals_to_read(|_| true).is_empty(),
-            "with every signal ignored, nothing is read"
         );
     }
 }

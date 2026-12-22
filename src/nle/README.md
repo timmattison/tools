@@ -399,8 +399,10 @@ The editing engine of the crate has seven parts:
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
   registered by kind. The filters of a project run in order, each on the whole
   timeline or on a range of it. An event filter,
-  `Fn(&[Event], &FilterOptions) -> Vec<Event>`, gets the events of its region,
-  and the later events move by the change in the time of its last event. An
+  `Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String>`, gets the events
+  of its region, and the later events move by the change in the time of its last
+  event. A filter of each form can answer an error message. The render then
+  fails with an error that names the kind and holds the message. An
   in-place filter (`register_in_place`) also gets the length of its region and
   whether anything comes after it. It rewrites its region and moves nothing. A
   span filter (`register_span`) also gets the length of its region and answers
@@ -751,8 +753,13 @@ starts at or after the end of the rendered recording is not in it. An
 annotation that continues after the end stops at the end. An annotation whose
 whole time a filter removed is not in the rendered recording.
 
-`beta export web` shows the annotations of a rendered recording. `beta export
-video`, `beta play`, and the preview pane of `nle` do not draw them yet.
+`beta export web` and `beta export video` show the annotations of a rendered
+recording. An annotation above or below the terminal makes the frame of a video
+higher. When such an annotation is in the recording and the export has a
+resolution, the video keeps that size, and the terminal and the annotations
+scale down to fit into it. A recording with no such annotation does not scale,
+thus a small resolution cuts its frame. `beta play` and the preview pane of
+`nle` do not draw annotations yet.
 
 ## The cursor filter
 

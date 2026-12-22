@@ -354,6 +354,10 @@ impl SignalWatch {
     /// Registers the signals that stop popstop, and starts the thread that
     /// reads them.
     fn start() -> Result<Self, Failure> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "moves to stopsignals in issue #665"
+        )]
         let mut signals = Signals::new(STOP_SIGNALS).map_err(|problem| {
             Failure::error(&format!(
                 "the handlers of the signals cannot be registered: {problem}"

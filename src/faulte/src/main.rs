@@ -23,6 +23,8 @@ use faulte::sampler::Sampler;
 #[cfg(target_os = "macos")]
 use faulte::stop::{self, Decision, Timing};
 #[cfg(target_os = "macos")]
+use faulte::stream::Stopper;
+#[cfg(target_os = "macos")]
 use faulte::tui::{self as view, TerminalEvents};
 #[cfg(target_os = "macos")]
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -83,15 +85,6 @@ const EXIT_NOT_A_TERMINAL: u8 = 1;
 /// What `faulte tui` says when the input or the output is not a terminal.
 #[cfg(target_os = "macos")]
 const TUI_NEEDS_A_TERMINAL: &str = "faulte tui draws a full-screen view, so it needs a terminal on its input and on its output. faulte tui did not start.";
-
-/// The signals that make `faulte tui` leave the same way that `q` does.
-///
-/// The handler of each one only sets a flag. The loop reads the flag, and the
-/// guard of the terminal restores the screen on the way out. A handler that
-/// restored the screen itself would call functions that are not safe in a
-/// signal handler.
-#[cfg(target_os = "macos")]
-const LEAVING_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
 
 /// The exit code when `faulte check` finds a problem.
 #[cfg(target_os = "macos")]
@@ -379,14 +372,17 @@ fn tui(interval: Span) -> ExitCode {
         eprintln!("{TUI_NEEDS_A_TERMINAL}");
         return ExitCode::from(EXIT_NOT_A_TERMINAL);
     }
+    // A stop signal makes the view leave the same way that `q` does. The handler
+    // only sets the flag. The loop reads the flag, and the session restores the
+    // screen on the way out. A handler that restored the screen itself would
+    // call functions that are not safe in a signal handler.
     let signalled = Arc::new(AtomicBool::new(false));
-    for signal in LEAVING_SIGNALS {
-        if let Err(error) = signal_hook::flag::register(signal, Arc::clone(&signalled)) {
-            eprintln!("{TOOL}: {error}");
-            return ExitCode::from(EXIT_ERROR);
-        }
+    if let Err(error) = stopsignals::register_flag(&signalled) {
+        eprintln!("{TOOL}: {error}");
+        return ExitCode::from(EXIT_ERROR);
     }
     let sampler = Sampler::spawn(Mac::new(), interval, Pid::new(std::process::id()));
+    end_with_the_terminal(sampler.stopper());
     // The session erases the screen, restores the terminal on every exit, and
     // installs a panic hook that restores it too.
     let mut session = match altscreen::RatatuiSession::enter(altscreen::Options::default()) {
@@ -405,6 +401,15 @@ fn tui(interval: Span) -> ExitCode {
         &chrono::Local,
     );
     match result {
+        // A draw fails when the terminal closes, and this loop can see that
+        // before the thread of the terminal does. It is the same normal end.
+        // A return drops the terminal of ratatui. That drop fails to show the
+        // cursor, and its message to the closed terminal makes a panic. So the
+        // process ends here, as it does in the thread.
+        _ if terminal_is_gone() => {
+            sampler.stopper().stop();
+            std::process::exit(libc::EXIT_SUCCESS)
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // The session has not dropped yet, so the screen is still the
@@ -414,6 +419,46 @@ fn tui(interval: Span) -> ExitCode {
             ExitCode::from(EXIT_ERROR)
         }
     }
+}
+
+/// The time between two looks at the terminal of the view.
+#[cfg(target_os = "macos")]
+const TERMINAL_CHECK: Duration = Duration::from_secs(1);
+
+/// Starts a thread that ends `faulte` when its terminal is gone. `sampler` stops
+/// `top` first, so no `top` outlives the view.
+///
+/// The loop of the view cannot do this. A closed terminal wakes the read of
+/// `crossterm`, and that read takes a read of no bytes as a reason to read
+/// again. It never returns, so the loop never reads the flag of a hangup, and a
+/// view whose parent set `SIGHUP` to ignore gets no hangup at all. The thread
+/// ends the process with no restore, because no screen is left to restore.
+///
+/// The exit code is 0. A closed terminal is a normal end of the view, as a
+/// hangup signal is.
+#[cfg(target_os = "macos")]
+fn end_with_the_terminal(sampler: Stopper) {
+    std::thread::spawn(move || {
+        while !terminal_is_gone() {
+            std::thread::sleep(TERMINAL_CHECK);
+        }
+        sampler.stop();
+        std::process::exit(libc::EXIT_SUCCESS);
+    });
+}
+
+/// Tells whether the other end of the terminal on the standard input closed.
+#[cfg(target_os = "macos")]
+fn terminal_is_gone() -> bool {
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `input` is one valid, writable `pollfd` for the call, and a
+    // timeout of zero does not wait. A call that fails leaves `revents` at zero.
+    unsafe { libc::poll(&raw mut input, 1, 0) };
+    input.revents & libc::POLLHUP != 0
 }
 
 /// Ranks the processes of this Mac and prints the ranking.

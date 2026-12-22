@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Run the one list of Rust checks for this repository.
 #
-# Two callers start this script, and no other file holds the list:
+# Three callers start this script, and no other file holds the list:
 #
-#   - .husky/pre-commit, when a staged change touches Rust.
+#   - .husky/pre-commit, when a staged change touches Rust. It gives
+#     --skip-audit.
+#   - .husky/pre-push, for each push but one that only deletes refs. In a step
+#     of issue-fleet it gives --only-audit.
 #   - .github/workflows/ci.yml, for each pull request and each push to main.
 #
-# Add a new check to this script, not to a caller. Then the hook and CI cannot
-# run different checks.
+# Add a new check to this script, not to a caller. Only the two audit options
+# can make the checks of two callers different.
 #
 # CLAUDE.md, "Checks in an issue-fleet Step", gives what a step runs instead.
 #
-# The four Rust gates run cheapest-first so a run fails fast on the quickest
+# The five Rust gates run cheapest-first so a run fails fast on the quickest
 # check:
 #
 #   1. cargo fmt --check  - formatting drift; no compile, so it is fastest.
@@ -23,7 +26,19 @@
 #                           [package.metadata.cargo-machete] ignored entries.
 #                           A non-zero exit means an unused dependency slipped
 #                           into a manifest, which fails the run.
-#   3. cargo clippy       - lints as hard errors. --all-targets covers tests/
+#   3. cargo audit        - crates of Cargo.lock with a known vulnerability. It
+#                           compiles nothing, but it downloads the RustSec
+#                           database. A new advisory must not fail a commit that
+#                           changed no dependency, so the pre-commit hook skips
+#                           it. The command has no option. .cargo/audit.toml
+#                           holds the ignored advisories, so each caller ignores
+#                           the same ones. Unmaintained, unsound and yanked
+#                           crates only print: with --deny warnings, a push
+#                           fails when a crate becomes unmaintained and nothing
+#                           here changed. When cargo-audit is not installed, the
+#                           run stops, because a skipped check reports the same
+#                           result as a check that passed.
+#   4. cargo clippy       - lints as hard errors. --all-targets covers tests/
 #                           and benches/, where lints like
 #                           unseparated_literal_suffix would otherwise slip
 #                           through, and -D warnings turns every workspace lint
@@ -33,7 +48,7 @@
 #                           rewrites the lock file in its checkout and passes,
 #                           and then scripts/install-from-local.sh, which
 #                           installs with --locked, fails on main.
-#   4. cargo test         - the workspace test suite. Slowest, so it runs last;
+#   5. cargo test         - the workspace test suite. Slowest, so it runs last;
 #                           clippy's --all-targets has already compiled the test
 #                           targets, so this pass is mostly incremental + run.
 #                           It also uses --locked, for the same reason.
@@ -51,20 +66,27 @@
 # them. A test that runs `git init` in a temp repo then aims at THIS repo and
 # can rewrite its index and branch. The helper removes the whole GIT_ prefix
 # and never a list of names. The scrub is in this script and not in a caller,
-# so each route to the checks gets it: the pre-commit hook, CI, a pre-push
-# hook, `git rebase --exec`, and `git bisect run`.
+# so each route to the checks gets it: the two hooks, CI, `git rebase --exec`,
+# and `git bisect run`.
 set -euo pipefail
 
 readonly LOG_PREFIX="rust-checks:"
 
+# Which checks this run does: all, skip-audit, or only-audit.
+checks=all
+
 usage() {
-    echo "Usage: $0 [-h|--help]"
+    echo "Usage: $0 [--skip-audit|--only-audit] [-h|--help]"
     echo ""
     echo "Runs the Rust checks of this repository: cargo fmt, cargo machete,"
-    echo "cargo clippy, and cargo test. The pre-commit hook and CI both run it."
+    echo "cargo audit, cargo clippy, and cargo test. The git hooks and CI run it."
     echo ""
     echo "Options:"
-    echo "  -h, --help  Show this help message"
+    echo "  --skip-audit  Run each check but cargo audit (the pre-commit hook)"
+    echo "  --only-audit  Run cargo audit alone (a push of an issue-fleet step)"
+    echo "  -h, --help    Show this help message"
+    echo ""
+    echo "If you give both audit options, the last one applies."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -72,6 +94,10 @@ while [[ $# -gt 0 ]]; do
         -h | --help)
             usage
             exit 0
+            ;;
+        --skip-audit | --only-audit)
+            checks="${1#--}"
+            shift
             ;;
         *)
             echo "$LOG_PREFIX unknown option: $1" >&2
@@ -86,6 +112,22 @@ cd "$(dirname "$0")/.."
 # shellcheck source=scripts/without-git-environment.sh
 . scripts/without-git-environment.sh
 
+# Run the audit, or stop with the install command when the tool is missing.
+run_audit() {
+    echo "$LOG_PREFIX running cargo audit (known vulnerabilities)"
+    if ! command -v cargo-audit >/dev/null 2>&1; then
+        echo "$LOG_PREFIX cargo-audit is not on PATH, and this run cannot skip the audit. Install it, then run the checks again:" >&2
+        echo "    cargo install cargo-audit --locked" >&2
+        exit 1
+    fi
+    without_git_environment cargo audit
+}
+
+if [[ "$checks" == only-audit ]]; then
+    run_audit
+    exit 0
+fi
+
 echo "$LOG_PREFIX running cargo fmt --all -- --check"
 without_git_environment cargo fmt --all -- --check
 
@@ -95,6 +137,10 @@ if ! command -v cargo-machete >/dev/null 2>&1; then
     without_git_environment cargo install cargo-machete --locked
 fi
 without_git_environment cargo machete
+
+if [[ "$checks" != skip-audit ]]; then
+    run_audit
+fi
 
 echo "$LOG_PREFIX running cargo clippy --locked --all-targets --workspace -- -D warnings"
 without_git_environment cargo clippy --locked --all-targets --workspace -- -D warnings

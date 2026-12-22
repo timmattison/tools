@@ -28,9 +28,12 @@ thiserror.workspace = true
 childenv.workspace = true
 libc.workspace = true
 signal-hook.workspace = true
+stopsignals.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
+# Starts each `wb` of the end-to-end tests with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
 

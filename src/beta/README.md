@@ -114,16 +114,30 @@ chapter that starts less than 1 ms before the next one or before the end, and
 the export says how many chapters it skipped. A GIF has no chapters, and the
 export says so.
 
-A recording can also hold annotations: text that the HTML player shows over or
-beside the terminal for a time. An annotation above or below the terminal goes
-into a band. Each band keeps the height of its tallest annotation, thus the
-page does not move when an annotation appears. An overlay annotation goes over
-the terminal, with the top-left corner of its box on a cell. A fade annotation
+A recording can also hold annotations: text that the HTML player, an MP4, and a
+GIF show over or beside the terminal for a time. An annotation above or below
+the terminal goes into a band. Each band keeps the height of its tallest
+annotation, thus the page does not move when an annotation appears, and the
+frame size of a video stays the same. An overlay annotation goes over the
+terminal, with the top-left corner of its box on a cell. A fade annotation
 fades in after its start and fades out before its end. Each fade lasts at most
 half the duration of the annotation, thus each annotation reaches full
-opacity. The player keeps its time running after the last event until the last
+opacity. A long text wraps at the right edge of the terminal, between two words
+or after a hyphen in a word. `beta play` does not draw annotations yet.
+
+The player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
-code. The video export and `beta play` do not draw annotations yet.
+code.
+
+A video draws the text of an annotation with the font of the terminal. A band
+makes the frame of a video higher. With `--resolution`, the video keeps the
+exact size, and the terminal and the bands scale down to fit into it. They
+never scale up. A recording with no band does not scale: `--resolution` cuts
+the frame, or adds empty space at the right and at the bottom. An MP4 and a GIF
+can be at most 65535 px high. From 159 columns, the limit is lower, because
+FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
+columns. Without `--resolution`, an export whose bands make the frame higher
+than its limit fails, and the error names the highest annotation and the limit.
 
 ### Playback Controls
 
@@ -189,7 +203,10 @@ order. A file with no `chapters` key has no chapters.
   over the terminal. Row 0 is the top row, and column 0 is the left column.
 - `style`: the CSS colors `background` and `foreground` (`#rrggbb`),
   `font_scale` (a multiple of the size of the terminal text), and
-  `corner_radius` (in units of the size of the annotation text).
+  `corner_radius` (in units of the size of the annotation text). An export
+  limits `font_scale` to 0.25 through 4, and `corner_radius` to 0 through 2. A
+  video with a `background` that is not `#rrggbb` shows the text with no box,
+  and a `foreground` that is not `#rrggbb` gives the text color of the theme.
 - `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
   a fade in and a fade out of `S` seconds. Each fade lasts at most half the
   `duration`.
