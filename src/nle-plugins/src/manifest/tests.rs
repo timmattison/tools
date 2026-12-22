@@ -162,3 +162,110 @@ fn a_description_with_a_line_break_is_refused() {
         }
     }
 }
+
+/// The text of the valid manifest with one field written as the raw JSON
+/// `raw`. A `raw` text can hold a value that [`Value`] cannot hold.
+fn with_raw(field: &str, raw: &str) -> String {
+    let mut manifest = valid();
+    manifest.as_object_mut().unwrap().remove(field);
+    let rest = manifest.to_string();
+    let rest = rest.strip_prefix('{').unwrap();
+    format!("{{{}:{raw},{rest}", Value::from(field))
+}
+
+#[test]
+fn a_field_that_is_not_known_is_refused_with_the_list_of_fields() {
+    assert_refused(
+        &with("homepage", "https://example.com"),
+        "homepage",
+        "The permitted fields are `name`, `version`, `type`, `description`, `entry`, `lookback`.",
+    );
+}
+
+#[test]
+fn a_typo_in_a_field_name_reports_the_typo_and_not_the_absent_field() {
+    let text = valid().to_string().replace("\"version\"", "\"verison\"");
+    assert_refused(&text, "verison", "Remove it, or correct its name.");
+}
+
+#[test]
+fn an_absent_field_is_refused() {
+    for field in ["name", "version", "type", "description", "entry"] {
+        let mut manifest = valid();
+        manifest.as_object_mut().unwrap().remove(field);
+        assert_refused(&manifest.to_string(), field, "is absent. Add it: write ");
+    }
+}
+
+#[test]
+fn a_duplicate_field_is_refused() {
+    for field in ["name", "version", "type", "description", "entry"] {
+        let mut manifest = valid();
+        let text = manifest.to_string();
+        let value = manifest.as_object_mut().unwrap().remove(field).unwrap();
+        let text = format!(
+            "{{{}:{value},{}",
+            Value::from(field),
+            text.strip_prefix('{').unwrap()
+        );
+        assert_refused(
+            &text,
+            field,
+            "occurs two times. Remove all but one of them.",
+        );
+    }
+}
+
+#[test]
+fn a_field_of_the_wrong_json_type_is_refused() {
+    let cases = [
+        (json!(null), "is null. Write a string."),
+        (json!(true), "is a boolean. Write a string."),
+        (json!(3), "is a number. Write a string."),
+        (json!(["a"]), "is an array. Write a string."),
+        (json!({"a": "b"}), "is an object. Write a string."),
+    ];
+    for field in ["name", "version", "type", "description", "entry"] {
+        for (value, next_step) in &cases {
+            assert_refused(&with(field, value.clone()), field, next_step);
+        }
+    }
+}
+
+#[test]
+fn a_value_that_json_cannot_hold_names_its_field() {
+    for field in ["name", "description", "entry", "lookback"] {
+        for raw in ["1e999", "[1e999]", "\"\\ud800\""] {
+            assert_refused(
+                &with_raw(field, raw),
+                field,
+                "Use numbers in the range of a 64-bit float, and valid Unicode text.",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_that_is_not_one_json_object_is_refused() {
+    let trailing = format!("{} x", valid());
+    for text in [
+        "",
+        "{",
+        "not json",
+        "[]",
+        "3",
+        "\"a\"",
+        "null",
+        "{\"name\": tru}",
+        trailing.as_str(),
+    ] {
+        let error = Manifest::parse(text).expect_err(text);
+        assert!(matches!(error, ManifestError::Json(_)), "{text:?}: {error}");
+        assert_eq!(error.field(), None, "{text:?}");
+        let message = error.to_string();
+        assert!(
+            message.contains("Write one valid JSON object in the file."),
+            "{text:?}: {message}"
+        );
+    }
+}
