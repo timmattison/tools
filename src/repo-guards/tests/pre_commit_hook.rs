@@ -1722,6 +1722,9 @@ const PUSHED_REF: &str = "refs/heads/main";
 /// inside such a step, thus each push starts without it.
 const ISSUE_FLEET_RUN: &str = "ISSUE_FLEET_RUN";
 
+/// A value of [`ISSUE_FLEET_RUN`] for a push in a step of issue-fleet.
+const FLEET_RUN_ID: &str = "F-20261222T125801Z";
+
 /// What one `git push` through the real pre-push hook did.
 struct PushRun {
     /// True when the push wrote [`PUSHED_REF`] into the remote.
@@ -1840,7 +1843,7 @@ fn push_of_an_issue_fleet_step_runs_only_the_audit() {
 
         let PushRun { accepted, output } = push(&dir, |command| {
             plant_fake_and_git_variables(command, &cargo);
-            command.env(ISSUE_FLEET_RUN, "F-20261222T125801Z");
+            command.env(ISSUE_FLEET_RUN, FLEET_RUN_ID);
         });
         let calls = read_recording(&cargo);
         cleanup(&dir);
@@ -1956,23 +1959,36 @@ fn push_runs_the_full_list_without_git_variables() {
 /// gives a pre-commit hook an empty one. No check can read those refs, because
 /// a test that starts a tool with an inherited standard input then gives a
 /// different result in a push.
+///
+/// The hook itself reads the refs up to the first one that is not a deletion.
+/// Thus the push updates two refs, and one line stays for a check to read.
 #[test]
 fn push_gives_the_checks_an_empty_standard_input() {
-    let dir = push_fixture();
-    let cargo = install_fake_cargo_and_audit(&dir, None);
+    let update = format!("HEAD:{PUSHED_REF}");
+    let second_update = format!("HEAD:{OLD_REF_AFTER}");
+    for in_a_step in [false, true] {
+        let dir = push_fixture_with_old_refs();
+        let cargo = install_fake_cargo_and_audit(&dir, None);
 
-    let PushRun { accepted, output } = push(&dir, |command| {
-        plant_fake_and_git_variables(command, &cargo);
-    });
-    let calls = read_recording(&cargo);
-    cleanup(&dir);
+        let (succeeded, output) = push_refspecs(&dir, &[&update, &second_update], |command| {
+            plant_fake_and_git_variables(command, &cargo);
+            if in_a_step {
+                command.env(ISSUE_FLEET_RUN, FLEET_RUN_ID);
+            }
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
 
-    assert!(accepted, "the push must pass with a fake cargo: {output}");
-    assert_eq!(
-        calls.stdin_lines,
-        [] as [&str; 0],
-        "a cargo command read the refs of the push: {output}"
-    );
+        assert!(
+            succeeded,
+            "the push must pass with a fake cargo (in a step: {in_a_step}): {output}"
+        );
+        assert_eq!(
+            calls.stdin_lines,
+            [] as [&str; 0],
+            "a cargo command read the refs of the push (in a step: {in_a_step}): {output}"
+        );
+    }
 }
 
 /// A branch of the remote that sorts before [`PUSHED_REF`].
@@ -2016,7 +2032,7 @@ fn push_that_only_deletes_refs_runs_no_check() {
             let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
                 plant_fake_and_git_variables(command, &cargo);
                 if in_a_step {
-                    command.env(ISSUE_FLEET_RUN, "F-20261222T125801Z");
+                    command.env(ISSUE_FLEET_RUN, FLEET_RUN_ID);
                 }
             });
             let calls = read_recording(&cargo);
