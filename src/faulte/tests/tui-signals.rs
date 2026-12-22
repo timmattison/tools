@@ -33,10 +33,6 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The pause between two looks at the screen.
 const GLANCE: Duration = Duration::from_millis(20);
 
-/// The time in which a view that a signal ends leaves its loop. The loop looks
-/// at the signal many times in it.
-const QUIET: Duration = Duration::from_secs(2);
-
 /// The last word of the line of keys. The view draws that line last, and only
 /// after it registered its signals.
 const KEYS_LINE_END: &str = "quit";
@@ -191,6 +187,19 @@ impl View {
         }
     }
 
+    /// Makes the terminal one line larger, and waits until the view drew each
+    /// cell again. The loop looks at the signal before each draw.
+    fn wait_for_redraw(&self) {
+        let master = self.master.as_ref().expect("the terminal is open");
+        let mut size = master.get_size().expect("the size of the terminal");
+        size.rows += 1;
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.clear();
+        drop(shown);
+        master.resize(size).expect("the terminal takes the size");
+        self.wait_for(KEYS_LINE_END);
+    }
+
     /// Sends `signal` to `faulte`. The shell of a start that ignores a hangup
     /// replaced itself with `faulte`, thus the process ID is that of `faulte`.
     fn signal(&self, signal: c_int) {
@@ -277,7 +286,7 @@ fn each_stop_signal_restores_the_terminal_and_exits_zero() {
 fn a_hangup_that_the_parent_ignores_does_not_end_the_view() {
     let mut view = View::open_ignoring_a_hangup();
     view.signal(libc::SIGHUP);
-    thread::sleep(QUIET);
+    view.wait_for_redraw();
     assert!(
         !view.shown().contains(LEAVE_SCREEN),
         "the view left the screen after a hangup that its parent ignores"
