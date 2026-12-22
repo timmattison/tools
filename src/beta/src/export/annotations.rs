@@ -74,8 +74,8 @@ impl AnnotationLayer {
         }
     }
 
-    /// Draws onto `frame` each annotation that shows at `time`. `text_color` is the color of a
-    /// text whose own color is not `#rrggbb`.
+    /// Draws onto `frame` each annotation that shows at `time`. `text_color`
+    /// is the color of a text whose own color is not `#rrggbb`.
     pub fn draw(
         &mut self,
         frame: &mut RgbImage,
@@ -251,11 +251,11 @@ fn opacity(annotation: &Annotation, time: f64) -> f64 {
 }
 
 /// Splits one line of text into the units that a wrap keeps together: a space,
-/// a wide character, or a word of other characters. A character with no width,
-/// for example an accent, stays with the character before it.
+/// a wide character, or a word of other characters.
 ///
-/// A tab becomes the spaces up to the next tab stop, and each other control
-/// character is removed.
+/// A tab becomes the spaces up to the next tab stop. Each other control
+/// character and each character with no width, for example a combining accent,
+/// is not in a unit, because the terminal of the video does not show it either.
 fn units(line: &str) -> Vec<String> {
     let mut units: Vec<String> = Vec::new();
     let mut columns = 0;
@@ -268,16 +268,16 @@ fn units(line: &str) -> Vec<String> {
             in_word = false;
             continue;
         }
-        // Only a control character has no width at all.
-        let Some(width) = ch.width() else { continue };
+        let width = ch.width().unwrap_or(0);
+        if width == 0 {
+            continue;
+        }
         let is_word = width == 1 && ch != ' ';
         match units.last_mut() {
-            Some(unit) if width == 0 || (in_word && is_word) => unit.push(ch),
+            Some(word) if in_word && is_word => word.push(ch),
             _ => units.push(String::from(ch)),
         }
-        if width > 0 {
-            in_word = is_word;
-        }
+        in_word = is_word;
         columns += width;
     }
     units
@@ -293,9 +293,9 @@ fn wrap(units: &[String], limit: usize) -> Vec<String> {
     let mut line = String::new();
     let mut used = 0;
     for unit in units {
-        if unit.starts_with(' ') {
+        if unit == " " {
             if used < limit {
-                line.push_str(unit);
+                line.push(' ');
                 used += 1;
             }
             continue;
@@ -307,7 +307,7 @@ fn wrap(units: &[String], limit: usize) -> Vec<String> {
         };
         for piece in pieces {
             let width = columns_of(&piece);
-            if width > 0 && used > 0 && used + width > limit {
+            if used > 0 && used + width > limit {
                 let full = std::mem::take(&mut line);
                 lines.push(full.trim_end_matches(' ').to_string());
                 used = 0;
