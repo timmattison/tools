@@ -978,6 +978,7 @@ dependencies = [
  "gitscratch",
  "image",
  "imageproc",
+ "libc",
  "minijinja",
  "portable-pty",
  "serde",

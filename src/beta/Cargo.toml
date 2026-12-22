@@ -34,6 +34,8 @@ termstate.workspace = true  # The terminal emulator, shared with nle
 # `gitscratch::testing::executable::write_executable`, because a stub that
 # `std::fs::write` writes can fail to run with ETXTBSY on Linux.
 gitscratch = { workspace = true, features = ["testing"] }
+# The tests of `beta record` send signals, and they read a terminal with a time limit.
+libc.workspace = true
 # The tests give each run its own temporary directory, so parallel runs never collide.
 tempfile.workspace = true
 
