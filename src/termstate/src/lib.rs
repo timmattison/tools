@@ -2177,33 +2177,31 @@ impl TerminalState {
                 }
             }
             'L' => {
-                // Insert lines
+                // Insert lines (IL). As InsertLine in xterm's util.c, the rows
+                // from the cursor to the bottom margin move down.
                 let count = count_param(params, 0);
-                self.mark_rows(self.cursor_y, self.height.saturating_sub(1));
+                self.mark_rows(self.cursor_y, self.scroll_bottom);
                 for _ in 0..count {
-                    // Move lines down from current cursor position
-                    for y in (self.cursor_y + 1..self.height).rev() {
+                    for y in (self.cursor_y + 1..=self.scroll_bottom).rev() {
                         for x in 0..self.width {
-                            if y > 0 {
-                                self.grid[y][x] = self.grid[y - 1][x].clone();
-                            }
+                            self.grid[y][x] = self.grid[y - 1][x].clone();
                         }
                     }
                     self.clear_line(self.cursor_y);
                 }
             }
             'M' => {
-                // Delete lines
+                // Delete lines (DL). As DeleteLine in xterm's util.c, the rows
+                // below the cursor move up, to the bottom margin.
                 let count = count_param(params, 0);
-                self.mark_rows(self.cursor_y, self.height.saturating_sub(1));
+                self.mark_rows(self.cursor_y, self.scroll_bottom);
                 for _ in 0..count {
-                    // Move lines up from current cursor position
-                    for y in self.cursor_y..(self.height - 1) {
+                    for y in self.cursor_y..self.scroll_bottom {
                         for x in 0..self.width {
                             self.grid[y][x] = self.grid[y + 1][x].clone();
                         }
                     }
-                    self.clear_line(self.height - 1);
+                    self.clear_line(self.scroll_bottom);
                 }
             }
             'P' => {
