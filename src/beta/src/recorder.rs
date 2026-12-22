@@ -54,17 +54,32 @@ impl Drop for RawModeGuard {
 
 /// Turns the bytes of one stream of a terminal into the text of its events.
 #[derive(Default)]
-struct TextDecoder {}
+struct TextDecoder {
+    /// The first bytes of a character that the last part did not complete.
+    rest: Vec<u8>,
+}
 
 impl TextDecoder {
-    /// Gives the text of `bytes`, the next part of the stream.
+    /// Gives the text of `bytes`, the next part of the stream. An invalid
+    /// sequence becomes U+FFFD. A character that `bytes` does not complete
+    /// stays for the next part, so the text can be empty.
     fn decode(&mut self, bytes: &[u8]) -> String {
-        String::from_utf8_lossy(bytes).into_owned()
+        self.rest.extend_from_slice(bytes);
+        let incomplete = self
+            .rest
+            .utf8_chunks()
+            .last()
+            .map(|chunk| chunk.invalid())
+            .filter(|end| std::str::from_utf8(end).is_err_and(|e| e.error_len().is_none()))
+            .map_or(0, <[u8]>::len);
+        let next = self.rest.split_off(self.rest.len() - incomplete);
+        let whole = std::mem::replace(&mut self.rest, next);
+        String::from_utf8_lossy(&whole).into_owned()
     }
 
     /// Gives the text of what stays when the stream ends.
     fn finish(self) -> String {
-        String::new()
+        String::from_utf8_lossy(&self.rest).into_owned()
     }
 }
 
