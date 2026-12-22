@@ -82,7 +82,35 @@ impl PartialFile {
 
     /// Removes the file when it is a partial file that the run made. In each
     /// other state, this function does nothing.
-    pub fn remove(&self) {}
+    ///
+    /// A removal that fails gives no error, because each caller already ends
+    /// the run for a different reason. On Unix, a signal handler can call this
+    /// function: it reads and writes one atomic, and it makes one system call.
+    pub fn remove(&self) {
+        if self.0.is_partial.load(Ordering::SeqCst) {
+            self.0.unlink();
+            // The state changes after the removal. In the opposite order, a
+            // second hangup between the two finds nothing to remove, and it
+            // ends the process while the file is still there.
+            self.0.is_partial.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Inner {
+    /// Removes the file at the path.
+    #[cfg(unix)]
+    fn unlink(&self) {
+        // SAFETY: `name` is a C string that lives as long as `self`, and
+        // `unlink` only reads it.
+        unsafe { libc::unlink(self.name.as_ptr()) };
+    }
+
+    /// Removes the file at the path.
+    #[cfg(not(unix))]
+    fn unlink(&self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 #[cfg(test)]

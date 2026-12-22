@@ -33,6 +33,7 @@
 //! | reads the signals in a thread of its own | [`iterator`] |
 //! | reads a flag in its loop | [`register_flag`] |
 //! | reads a flag, and can block for a long time | [`register_flag_then_exit`] |
+//! | does the same, and makes an output file | [`register_flag_then_exit_with_partial_file`] |
 //! | waits in a future (feature `tokio`) | `first_stop_signal` |
 //!
 //! A tool that did not complete its work because of a signal exits with
@@ -40,9 +41,9 @@
 //!
 //! # A platform with no Unix signals
 //!
-//! There [`signals_to_read`] is empty, [`iterator`] gives `None`, and the two
-//! flag functions register nothing. `first_stop_signal` waits for Ctrl-C. Thus a
-//! call site needs no `cfg`.
+//! There [`signals_to_read`] is empty, [`iterator`] gives `None`, and the
+//! three flag functions register nothing. `first_stop_signal` waits for Ctrl-C.
+//! Thus a call site needs no `cfg`.
 //!
 //! # The ban
 //!
@@ -54,6 +55,8 @@
 use std::ffi::c_int;
 use std::io;
 use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -225,16 +228,7 @@ pub fn register_flag(flag: &Arc<AtomicBool>) -> io::Result<()> {
 ///
 /// Returns the error of the system when a signal cannot be registered.
 pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
-    for signal in signals_to_read() {
-        // The actions of one signal run in the order of their registration, so
-        // the exit must register before the action that sets the flag. On the
-        // first signal, the flag is false, thus the exit does nothing and the
-        // second action sets the flag. On a second signal, the flag is true,
-        // thus the exit ends the process.
-        exit_when_set_on(signal, flag)?;
-        set_flag_on(signal, flag)?;
-    }
-    Ok(())
+    set_flag_then_exit(flag, None)
 }
 
 /// Does the same as [`register_flag_then_exit`], but a second SIGHUP removes
@@ -254,9 +248,30 @@ pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
 /// Returns the error of the system when a signal cannot be registered.
 pub fn register_flag_then_exit_with_partial_file(
     flag: &Arc<AtomicBool>,
-    _partial: &PartialFile,
+    partial: &PartialFile,
 ) -> io::Result<()> {
-    register_flag_then_exit(flag)
+    set_flag_then_exit(flag, Some(partial))
+}
+
+/// Registers the two actions of each signal of [`signals_to_read`]: the first
+/// signal sets `flag`, and a second one ends the process. A second SIGHUP
+/// removes `partial` first, when there is one.
+fn set_flag_then_exit(flag: &Arc<AtomicBool>, partial: Option<&PartialFile>) -> io::Result<()> {
+    for signal in signals_to_read() {
+        // The actions of one signal run in the order of their registration, so
+        // the exit must register before the action that sets the flag. On the
+        // first signal, the flag is false, thus the exit does nothing and the
+        // second action sets the flag. On a second signal, the flag is true,
+        // thus the exit ends the process.
+        match partial {
+            Some(partial) if signal == SIGHUP => {
+                remove_and_exit_when_set_on(signal, flag, partial)?;
+            }
+            _ => exit_when_set_on(signal, flag)?,
+        }
+        set_flag_on(signal, flag)?;
+    }
+    Ok(())
 }
 
 /// Makes `signal` set `flag`.
@@ -292,6 +307,44 @@ fn exit_when_set_on(signal: c_int, flag: &Arc<AtomicBool>) -> io::Result<()> {
 /// caller gives a signal.
 #[cfg(not(unix))]
 fn exit_when_set_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
+    Ok(())
+}
+
+/// Makes `signal` remove `partial` and then end the process with its
+/// [`exit_status`], when `flag` is already set.
+///
+/// One action does both, so no other signal comes between a removal that saw a
+/// clear flag and an exit that sees a set one.
+#[cfg(unix)]
+fn remove_and_exit_when_set_on(
+    signal: c_int,
+    flag: &Arc<AtomicBool>,
+    partial: &PartialFile,
+) -> io::Result<()> {
+    let status = exit_status(signal);
+    let flag = Arc::clone(flag);
+    let partial = partial.clone();
+    let action = move || {
+        if flag.load(Ordering::SeqCst) {
+            partial.remove();
+            signal_hook::low_level::exit(status);
+        }
+    };
+    // SAFETY: the action is async-signal-safe and cannot panic. It reads and
+    // writes atomics, and it calls `unlink` and `_exit`, which POSIX lists as
+    // async-signal-safe. `signal-hook` never drops the action, thus no memory is
+    // released in the handler.
+    unsafe { signal_hook::low_level::register(signal, action) }.map(drop)
+}
+
+/// Registers nothing. [`signals_to_read`] is empty on this platform, thus no
+/// caller gives a signal.
+#[cfg(not(unix))]
+fn remove_and_exit_when_set_on(
+    _signal: c_int,
+    _flag: &Arc<AtomicBool>,
+    _partial: &PartialFile,
+) -> io::Result<()> {
     Ok(())
 }
 
