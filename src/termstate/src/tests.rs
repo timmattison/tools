@@ -1015,7 +1015,6 @@ fn a_missing_or_zero_count_of_a_line_edit_is_one() {
         ("\x1b[S", ["2", "3", "", ""]),
         ("\x1b[0S", ["2", "3", "", ""]),
         ("\x1b[T", ["", "1", "2", "3"]),
-        ("\x1b[0T", ["", "1", "2", "3"]),
     ];
     for (sequence, expected) in cases {
         let mut state = TerminalState::new(10, 6, TerminalTheme::auto());
@@ -1750,6 +1749,29 @@ fn decaln_resets_only_the_scrolling_region() {
         let mut after = before.clone();
         after.process_output(other).unwrap();
         assert!(after == before, "{other:?}");
+    }
+}
+
+#[test]
+fn sd_with_a_zero_or_with_more_than_one_parameter_scrolls_nothing() {
+    // CASE_TRACK_MOUSE in xterm's charproc.c: such a CSI T is a request to
+    // track the highlight of the mouse. Each other CSI T is SD.
+    let before = numbered_rows_with_a_region("");
+    for tracking in ["\x1b[0T", "\x1b[00T", "\x1b[1;2T", "\x1b[1;5;2;1;4T"] {
+        let mut after = before.clone();
+        after.process_output(tracking).unwrap();
+        assert!(after == before, "{tracking:?}");
+    }
+    // A number before the CSI, or a BEL in it, is no parameter.
+    for (scroll, expected) in [
+        ("\x1b[T", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[0\x1b[T", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[\x07T", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[2T", ["1", "", "", "2", "5", "6"]),
+        ("\x1b[10T", ["1", "", "", "", "5", "6"]),
+    ] {
+        let state = numbered_rows_with_a_region(scroll);
+        assert_eq!(all_rows(&state), expected, "{scroll:?}");
     }
 }
 
