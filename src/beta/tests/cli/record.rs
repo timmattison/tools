@@ -86,6 +86,38 @@ fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
     assert_stopped(run, 143);
 }
 
+/// The program dies of the hangup, but its command does not.
+#[test]
+fn a_command_that_ignores_a_hangup_does_not_outlive_a_stop() {
+    assert_command_ends_after_the_program("");
+}
+
+/// An interactive shell gives its command a group of its own, and the end of
+/// the shell must not end the look at that group.
+#[test]
+fn a_command_in_its_own_group_that_ignores_a_hangup_does_not_outlive_a_stop() {
+    assert_command_ends_after_the_program("set -m");
+}
+
+/// Stops the recording of a program that runs `setup` and then a command that
+/// ignores SIGHUP, and asserts that no process stays. The last line keeps the
+/// shell from replacing itself with the command.
+fn assert_command_ends_after_the_program(setup: &str) {
+    let program = format!(
+        r#"#!/bin/sh
+{setup}
+echo "$$" > "$0.pids"
+sh -c 'trap "" HUP; echo "$$" >> "$1"; echo READY; exec sleep 300' sh "$0.pids"
+echo COMMAND-ENDED
+"#
+    );
+    let mut run = Run::start(&program, Parent::Plain);
+    run.wait_for(READY);
+    run.signal(libc::SIGTERM);
+    run.assert_exit_code(143);
+    run.assert_no_program_stays();
+}
+
 /// The recorded shell gives its command a process group of its own, and it runs
 /// its trap only after that command ends. Thus the command must get the hangup
 /// too.
