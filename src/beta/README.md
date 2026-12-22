@@ -175,6 +175,15 @@ the recording, it shows only the top-left part, and `beta play` says so before
 the start. Such a recording can have at most 1,000,000 cells. For each other
 recording, `beta play` writes the recorded bytes directly.
 
+The emulator does not do all that a real terminal does. Thus one annotation can
+change how the recording looks, and a video has the same limits:
+
+- An erase (`CSI K`, `CSI J`, or `CSI X`) gives the cells the default
+  background, not the current one. A colored bar can thus lose its fill.
+- The alternate screen has no cells of its own. When a full-screen program such
+  as `vim` ends, its text stays on the screen.
+- `CSI b`, which repeats the last character, does nothing.
+
 ### Playback Controls
 
 During playback, you can use the following keyboard controls:
