@@ -1,13 +1,13 @@
 //! The annotations of a video: text in a box over or beside the terminal for a
 //! time.
 
-use ab_glyph::PxScale;
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use imageproc::drawing::draw_text_mut;
 use unicode_width::UnicodeWidthChar;
 
 use super::layout::{
-    pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH, TEXT_SIZE,
+    pixel_coord, text_scale, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
+    TEXT_SIZE,
 };
 use super::video::FontManager;
 use crate::{Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition};
@@ -86,7 +86,13 @@ impl AnnotationLayer {
             }
             let area = layout.annotation(text.place, text.width, text.height);
             let image = image.get_or_insert_with(|| {
-                text.paint(area.size(), &annotation.style, fonts, text_color)
+                text.paint(
+                    area.size(),
+                    layout.scale(),
+                    &annotation.style,
+                    fonts,
+                    text_color,
+                )
             });
             blend(frame, image, (area.left, area.top), opacity);
         }
@@ -129,10 +135,12 @@ impl TextBox {
         }
     }
 
-    /// Draws the box with `size` and its text at full opacity.
+    /// Draws the box and its text at full opacity, into an image of `width`
+    /// and `height` pixels. `scale` is the scale of the frame.
     fn paint(
         &self,
         (width, height): (u32, u32),
+        scale: f64,
         style: &AnnotationStyle,
         fonts: &mut FontManager,
         text_color: (u8, u8, u8),
@@ -162,9 +170,9 @@ impl TextBox {
                 draw_text_mut(
                     &mut image,
                     Rgba([red, green, blue, u8::MAX]),
-                    pixel_coord(to_pixels(left)),
-                    pixel_coord(to_pixels(top)),
-                    PxScale::from(TEXT_SIZE),
+                    pixel_coord(to_pixels(left * scale)),
+                    pixel_coord(to_pixels(top * scale)),
+                    text_scale(em * scale),
                     fonts.get_best_font_for_char(ch),
                     ch.encode_utf8(&mut [0; 4]),
                 );

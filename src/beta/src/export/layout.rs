@@ -61,16 +61,6 @@ pub struct PixelBox {
 }
 
 impl PixelBox {
-    /// The pixels of a box from its exact offset and size.
-    fn new(left: f64, top: f64, width: f64, height: f64) -> Self {
-        Self {
-            left: to_pixels(left),
-            top: to_pixels(top),
-            right: to_pixels(left + width),
-            bottom: to_pixels(top + height),
-        }
-    }
-
     /// The width and the height of the box.
     pub fn size(&self) -> (u32, u32) {
         (
@@ -84,7 +74,10 @@ impl PixelBox {
 /// layout.
 ///
 /// From top to bottom, a frame holds the margin, the band above, the terminal,
-/// the band below, and the margin.
+/// the band below, and the margin. The natural size of a frame is the size of
+/// these parts. The constants of this module and the lengths that a caller
+/// gives are at the natural size, and each pixel that a caller gets is at the
+/// scale of the frame.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameLayout {
     columns: u16,
@@ -92,26 +85,40 @@ pub struct FrameLayout {
     bands: Bands,
     width: u32,
     height: u32,
+    /// The size of each part, as a multiple of its natural size.
+    scale: f64,
 }
 
 impl FrameLayout {
     /// The layout of the frames of a terminal of `columns` and `rows` with
-    /// `bands`. A `resolution` sets the size of the frame, and the terminal
-    /// keeps its size.
+    /// `bands`. A `resolution` sets the size of the frame.
+    ///
+    /// When the parts of a frame with a band are larger than the `resolution`,
+    /// they scale down to fit into it, from the top-left corner. Else each part
+    /// has its natural size. Thus a `resolution` never changes the size of the
+    /// terminal of a recording with no band.
     pub fn new(columns: u16, rows: u16, bands: Bands, resolution: Option<(u32, u32)>) -> Self {
-        let (width, height) = resolution.unwrap_or_else(|| {
-            let height = f64::from(rows) * f64::from(CELL_HEIGHT)
-                + f64::from(MARGINS)
-                + band_height(bands.above)
-                + band_height(bands.below);
-            (u32::from(columns) * CELL_WIDTH + MARGINS, to_pixels(height))
-        });
+        let natural_width = f64::from(u32::from(columns) * CELL_WIDTH + MARGINS);
+        let natural_height = f64::from(u32::from(rows) * CELL_HEIGHT + MARGINS)
+            + band_height(bands.above)
+            + band_height(bands.below);
+        let (width, height) =
+            resolution.unwrap_or((to_pixels(natural_width), to_pixels(natural_height)));
+        let has_band = bands.above > 0.0 || bands.below > 0.0;
+        let scale = if resolution.is_some() && has_band {
+            (f64::from(width) / natural_width)
+                .min(f64::from(height) / natural_height)
+                .min(1.0)
+        } else {
+            1.0
+        };
         Self {
             columns,
             rows,
             bands,
             width,
             height,
+            scale,
         }
     }
 
@@ -120,16 +127,39 @@ impl FrameLayout {
         (self.width, self.height)
     }
 
+    /// The size of each part, as a multiple of its natural size.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
     /// The size of the terminal text.
     pub fn text_size(&self) -> PxScale {
-        PxScale::from(TEXT_SIZE)
+        text_scale(f64::from(TEXT_SIZE) * self.scale)
     }
 
     /// The box of the cell at `column` and `row`. It can be outside the frame.
     pub fn cell(&self, column: usize, row: usize) -> PixelBox {
-        let left = terminal_x(column as f64);
-        let top = self.terminal_y(row as f64);
-        PixelBox::new(left, top, f64::from(CELL_WIDTH), f64::from(CELL_HEIGHT))
+        self.pixels(
+            terminal_x(column as f64),
+            self.terminal_y(row as f64),
+            f64::from(CELL_WIDTH),
+            f64::from(CELL_HEIGHT),
+        )
+    }
+
+    /// The box of the underline of the cell at `column` and `row`. It is at
+    /// least 1 pixel high.
+    pub fn underline(&self, column: usize, row: usize) -> PixelBox {
+        let line = self.pixels(
+            terminal_x(column as f64),
+            self.terminal_y(row as f64) + f64::from(CELL_HEIGHT - UNDERLINE_RISE),
+            f64::from(CELL_WIDTH),
+            f64::from(UNDERLINE_HEIGHT),
+        );
+        PixelBox {
+            bottom: line.bottom.max(line.top.saturating_add(1)),
+            ..line
+        }
     }
 
     /// The box of an annotation of `width` and `height` pixels at `place`. A
@@ -140,13 +170,13 @@ impl FrameLayout {
         let left = (middle - width / 2.0).max(0.0);
         match place {
             Place::Above => {
-                PixelBox::new(left, f64::from(MARGIN) + BAND_GAP, width, self.bands.above)
+                self.pixels(left, f64::from(MARGIN) + BAND_GAP, width, self.bands.above)
             }
             Place::Below => {
                 let top = self.terminal_y(f64::from(self.rows)) + BAND_GAP;
-                PixelBox::new(left, top, width, self.bands.below)
+                self.pixels(left, top, width, self.bands.below)
             }
-            Place::Cell { column, row } => PixelBox::new(
+            Place::Cell { column, row } => self.pixels(
                 terminal_x(f64::from(column.min(self.columns.saturating_sub(1)))),
                 self.terminal_y(f64::from(row.min(self.rows.saturating_sub(1)))),
                 width,
@@ -155,20 +185,19 @@ impl FrameLayout {
         }
     }
 
+    /// The pixels of a box from its offset and its size at the natural size.
+    fn pixels(&self, left: f64, top: f64, width: f64, height: f64) -> PixelBox {
+        PixelBox {
+            left: to_pixels(left * self.scale),
+            top: to_pixels(top * self.scale),
+            right: to_pixels((left + width) * self.scale),
+            bottom: to_pixels((top + height) * self.scale),
+        }
+    }
+
     /// The vertical offset of the top of the terminal row `row`.
     fn terminal_y(&self, row: f64) -> f64 {
         f64::from(MARGIN) + band_height(self.bands.above) + row * f64::from(CELL_HEIGHT)
-    }
-
-    /// The box of the underline of the cell at `column` and `row`.
-    pub fn underline(&self, column: usize, row: usize) -> PixelBox {
-        let cell = self.cell(column, row);
-        let top = cell.bottom - UNDERLINE_RISE;
-        PixelBox {
-            top,
-            bottom: top + UNDERLINE_HEIGHT,
-            ..cell
-        }
     }
 }
 
@@ -194,6 +223,15 @@ fn band_height(tallest: f64) -> f64 {
 )]
 pub fn to_pixels(length: f64) -> u32 {
     length.round() as u32
+}
+
+/// The font scale of a text of `size` pixels.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a text size is a small number, and it needs no more precision than an f32 has"
+)]
+pub fn text_scale(size: f64) -> PxScale {
+    PxScale::from(size as f32)
 }
 
 /// Converts a pixel offset into the signed coordinate that the `imageproc`
