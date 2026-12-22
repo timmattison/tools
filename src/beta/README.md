@@ -105,7 +105,9 @@ The recording then continues until that command ends, or until a signal stops
 A script has no job control, so `beta` cannot tell its command from a shell at
 its prompt. A command of a script that reads single keys, for example `ffmpeg`,
 gets a `Ctrl-D` each second. It also gets a `Ctrl-C`, which can stop the script,
-if you typed a key and did not then submit a line to a program that reads lines.
+in two cases: a key came at a time when the script read single keys, or you did
+not submit the last line that you typed. The answer of the terminal to a query,
+for example for the cursor position, also counts as a key.
 
 ### Playing Back a Recording
 

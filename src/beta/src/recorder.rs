@@ -312,21 +312,34 @@ impl InputEnd {
     }
 }
 
-/// Tells whether the program can hold keys that the user typed but did not
-/// submit, after it gets `part`. `held` tells this for the time before `part`,
-/// and `reading` is how the program reads its terminal now.
-///
-/// An Enter submits the keys only when the terminal collects lines for the
-/// program. An Enter to a line editor does not count, because it does not always
-/// submit: a shell at a continuation prompt holds the first lines of an
-/// unfinished command. An Enter during a command of an interactive shell does not
-/// count, because the shell reads the lines that its command did not read.
-fn holds_unsubmitted_keys(held: bool, reading: Option<Reading>, part: &[u8]) -> bool {
-    match part.iter().rposition(|&key| key == b'\r' || key == b'\n') {
-        Some(enter) if matches!(reading, Some(Reading::Lines { for_program: true })) => {
-            enter + 1 < part.len()
+/// The keys that the program can hold, because the user typed them but did not
+/// submit them.
+#[derive(Default)]
+struct UnsubmittedKeys {
+    /// A key came while a line editor or a command with a process group of its
+    /// own had the terminal, so the program can be a shell. No Enter clears this,
+    /// because a shell can hold the first lines of an unfinished command. It also
+    /// reads the lines that came during its own work, for example during a
+    /// command substitution, and those look like lines for a script.
+    in_shell: bool,
+    /// The last line that the terminal collected for the program has no Enter.
+    in_line: bool,
+}
+
+impl UnsubmittedKeys {
+    /// Adds `part`, keys that the program gets while it reads its terminal as
+    /// `reading` says.
+    fn add(&mut self, part: &[u8], reading: Option<Reading>) {
+        if matches!(reading, Some(Reading::Lines { for_program: true })) {
+            self.in_line = !part.ends_with(b"\r") && !part.ends_with(b"\n");
+        } else {
+            self.in_shell = true;
         }
-        _ => held || !part.is_empty(),
+    }
+
+    /// Tells whether the program can hold such a key.
+    fn any(&self) -> bool {
+        self.in_shell || self.in_line
     }
 }
 
@@ -336,13 +349,11 @@ fn holds_unsubmitted_keys(held: bool, reading: Option<Reading>, part: &[u8]) -> 
 /// A write that fails stops the thread.
 fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end: InputEnd) {
     thread::spawn(move || {
-        // Whether the program can hold keys that the user did not submit.
-        let mut unsubmitted = false;
+        let mut unsubmitted = UnsubmittedKeys::default();
         let written = keys.iter().try_for_each(|data| {
             if let InputEnd::IgnoredHangup { master, program } = &end {
                 // Before the write, because the keys can change the reading.
-                let reading = reading(master, *program);
-                unsubmitted = holds_unsubmitted_keys(unsubmitted, reading, &data);
+                unsubmitted.add(&data, reading(master, *program));
             }
             writer.write_all(&data).and_then(|()| writer.flush())
         });
@@ -354,7 +365,7 @@ fn forward_input(mut writer: Box<dyn Write + Send>, keys: Receiver<Vec<u8>>, end
                 InputEnd::Pipe => return,
                 InputEnd::Hangup => {}
                 InputEnd::IgnoredHangup { master, program } => {
-                    type_end_of_input(&mut writer, unsubmitted, || reading(&master, program));
+                    type_end_of_input(&mut writer, unsubmitted.any(), || reading(&master, program));
                 }
             }
         }
