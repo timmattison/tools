@@ -573,3 +573,19 @@ fn a_new_size_of_the_terminal_does_not_change_a_raw_playback() {
 
     assert_eq!(drawn(&mut player), "");
 }
+
+#[test]
+fn a_recording_with_no_cells_plays_its_annotations() {
+    let mut recording = recording(vec![output(0.0, "a\tb\r\n\u{1b}[5;5Hc")]);
+    (recording.width, recording.height) = (0, 0);
+    recording.annotations = vec![
+        note("up", AnnotationPosition::Above),
+        note("over", over(7, 7)),
+        note("down", AnnotationPosition::Below),
+    ];
+    let mut viewer = Viewer::of((10, 4), recording);
+
+    viewer.play_to(2.0);
+
+    assert!(viewer.rows()[0].contains("up"), "{:?}", viewer.rows());
+}

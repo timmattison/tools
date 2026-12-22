@@ -52,7 +52,15 @@ struct Run {
 impl Run {
     /// Starts `beta play` with `flags` for the recording `json`, on a terminal
     /// of `columns` and `rows`, and presses the key that starts the playback.
-    fn start(json: &str, flags: &[&str], (columns, rows): (u16, u16)) -> Self {
+    fn start(json: &str, flags: &[&str], size: (u16, u16)) -> Self {
+        let mut run = Self::open(json, flags, size);
+        run.wait_for("the start prompt", |text| text.contains(START_PROMPT));
+        run.press(" ");
+        run
+    }
+
+    /// Starts `beta play` as [`start`](Self::start) does, and presses no key.
+    fn open(json: &str, flags: &[&str], (columns, rows): (u16, u16)) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path: PathBuf = dir.path().join("recording.json");
         std::fs::write(&path, json).expect("the recording is written");
@@ -93,17 +101,14 @@ impl Run {
             }
         });
 
-        let mut run = Self {
+        Self {
             child,
             keys,
             size: (columns, rows),
             shown,
             _terminal: pair.master,
             _dir: dir,
-        };
-        run.wait_for("the start prompt", |text| text.contains(START_PROMPT));
-        run.press(" ");
-        run
+        }
     }
 
     /// Types `keys` into the terminal.
@@ -239,4 +244,44 @@ fn a_paused_playback_shows_an_overlay_and_a_seek_puts_the_cells_back() {
     run.wait_for("the status", |text| {
         text.contains("Playback stopped at 5.0s")
     });
+}
+
+/// The JSON of an annotation above the terminal from 0 s to 1 s.
+const NOTE_ABOVE: &str = r##"[{"start":0.0,"duration":1.0,"text":"NOTE","position":{"kind":"above"},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"instant"}}]"##;
+
+#[test]
+fn a_terminal_smaller_than_an_annotated_recording_gets_a_notice() {
+    let notice = "The terminal is smaller than the recording";
+    let events = r#"[{"time":0.0,"type":"o","data":"text"}]"#;
+    for (annotations, size, expected) in [
+        (NOTE_ABOVE, (19, 10), true),
+        (NOTE_ABOVE, (40, 3), true),
+        (NOTE_ABOVE, (20, 4), false),
+        // Raw bytes do not go through the emulator, thus nothing cuts them.
+        ("[]", (19, 3), false),
+    ] {
+        let mut run = Run::open(&recording(events, annotations), &[], size);
+
+        run.wait_for("the start prompt", |text| text.contains(START_PROMPT));
+
+        let text = run.text().replace("\r\n", " ");
+        assert_eq!(text.contains(notice), expected, "{size:?}: {text}");
+        assert_eq!(text.contains("at least 20x4"), expected, "{size:?}");
+    }
+}
+
+#[test]
+fn an_annotated_recording_with_too_many_cells_gives_an_error_before_the_start() {
+    let json = recording("[]", NOTE_ABOVE)
+        .replace(r#""width":20,"height":4"#, r#""width":2000,"height":1000"#);
+    let mut run = Run::open(&json, &[], (40, 10));
+
+    run.wait_for("the error", |text| {
+        text.contains("Error:") || text.contains(START_PROMPT)
+    });
+
+    let text = run.text();
+    assert!(!text.contains(START_PROMPT), "the playback starts: {text}");
+    assert!(text.contains("2000x1000"), "{text}");
+    assert!(text.contains("`width` and `height`"), "{text}");
 }
