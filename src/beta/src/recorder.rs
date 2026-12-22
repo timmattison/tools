@@ -360,15 +360,43 @@ fn type_end_of_input(writer: &mut impl Write, look: impl Fn() -> Option<Reading>
     }
 }
 
+/// The parts of a pipe that can wait for the recorded program.
+const WAITING_PIPE_PARTS: usize = 4;
+
+/// Sends a part of the input to the thread that writes. It gives `false` when
+/// that thread takes no more parts.
+type SendPart = Box<dyn Fn(Vec<u8>) -> bool + Send>;
+
+/// Gives the two ends of the way from the thread that reads to the thread that
+/// writes.
+///
+/// Only a read finds the end of a terminal, so the read of a terminal must not
+/// wait, and the channel has no bound. A pipe can be endless, so a program that
+/// does not read must hold it back.
+fn input_channel(end: &InputEnd) -> (SendPart, Receiver<Vec<u8>>) {
+    match end {
+        InputEnd::Pipe => {
+            let (typed, keys) = mpsc::sync_channel(WAITING_PIPE_PARTS);
+            (Box::new(move |part| typed.send(part).is_ok()), keys)
+        }
+        InputEnd::Hangup | InputEnd::IgnoredHangup { .. } => {
+            let (typed, keys) = mpsc::channel();
+            (Box::new(move |part| typed.send(part).is_ok()), keys)
+        }
+    }
+}
+
 /// Starts two threads. One reads `input`, what the user types, into the
 /// recording. The other one copies it to `writer`, the input of the recorded
 /// program.
 ///
-/// A write blocks while the program reads no input, and only the read finds the
-/// end of the input. Thus the read does not wait for the write, and it
-/// continues after a write that fails.
+/// A write blocks while the program reads no input. With [`InputEnd::Pipe`], the
+/// read then waits too, after [`WAITING_PIPE_PARTS`] parts, and it stops after a
+/// write that fails. With the other values of `end`, only the read finds the end
+/// of the terminal. Thus it does not wait for the write, and it continues after
+/// a write that fails.
 ///
-/// The read blocks until a person types, so nothing waits for these threads.
+/// The read can block with no limit, so nothing waits for these threads.
 ///
 /// The end of the keys of a terminal is a hangup, because raw mode gives a
 /// Ctrl-D as a byte. With [`InputEnd::Hangup`], `stop` then gets a SIGHUP, also
@@ -383,8 +411,8 @@ fn record_input(
     end: InputEnd,
     stop: Sender<c_int>,
 ) {
-    // No bound, so the read never waits. The recording keeps each byte already.
-    let (typed, keys) = mpsc::channel();
+    let (send, keys) = input_channel(&end);
+    let stops_with_writer = matches!(end, InputEnd::Pipe);
     let hangup_stops = matches!(end, InputEnd::Hangup);
     forward_input(writer, keys, end);
     thread::spawn(move || {
@@ -396,8 +424,9 @@ fn record_input(
                 Ok(n) => {
                     let data = &buffer[..n];
                     session.add_event(EventType::Input, decoder.decode(data));
-                    // The send fails after a failed write, and the read continues.
-                    let _ = typed.send(data.to_vec());
+                    if !send(data.to_vec()) && stops_with_writer {
+                        break;
+                    }
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
