@@ -1545,6 +1545,49 @@ fn ris_resets_the_scrolling_region() {
     assert_eq!(state.get_cursor_position(), (0, 4));
 }
 
+/// A screen of 10 columns and 6 rows. Each row holds its number, counted from
+/// one. Rows 2 to 4 scroll, and `setup` follows the DECSTBM.
+fn numbered_rows_with_a_region(setup: &str) -> TerminalState {
+    feed_on(
+        10,
+        6,
+        &format!("1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[2;4r{setup}"),
+    )
+}
+
+/// The text of each row of `state`, without the trailing blanks.
+fn all_rows(state: &TerminalState) -> Vec<String> {
+    (0..state.height).map(|y| row_text(state, y)).collect()
+}
+
+#[test]
+fn il_and_dl_move_only_the_rows_from_the_cursor_to_the_bottom_margin() {
+    // As InsertLine and DeleteLine in xterm's util.c. The rows above the
+    // cursor and the rows below the region do not change, and they get no
+    // mark. A count larger than the rows that are left clears those rows.
+    let cases: [(usize, &str, [&str; 6], &[usize]); 8] = [
+        (2, "\x1b[M", ["1", "3", "4", "", "5", "6"], &[1, 2, 3]),
+        (2, "\x1b[2M", ["1", "4", "", "", "5", "6"], &[1, 2, 3]),
+        (3, "\x1b[M", ["1", "2", "4", "", "5", "6"], &[2, 3]),
+        (4, "\x1b[99M", ["1", "2", "3", "", "5", "6"], &[3]),
+        (2, "\x1b[L", ["1", "", "2", "3", "5", "6"], &[1, 2, 3]),
+        (2, "\x1b[2L", ["1", "", "", "2", "5", "6"], &[1, 2, 3]),
+        (3, "\x1b[L", ["1", "2", "", "3", "5", "6"], &[2, 3]),
+        (4, "\x1b[99L", ["1", "2", "3", "", "5", "6"], &[3]),
+    ];
+    for (row, sequence, expected, marked) in cases {
+        let mut state = numbered_rows_with_a_region(&format!("\x1b[{row};1H"));
+        state.take_changed_rows();
+        state.process_output(sequence).unwrap();
+        assert_eq!(all_rows(&state), expected, "{sequence:?} on row {row}");
+        assert_eq!(
+            state.take_changed_rows(),
+            marked,
+            "{sequence:?} on row {row}"
+        );
+    }
+}
+
 #[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
