@@ -1728,6 +1728,23 @@ fn decstr_and_ris_reset_the_palette_that_osc_4_set() {
     }
 }
 
+// Tests of the alignment test (DECALN) and of SD.
+
+#[test]
+fn decaln_resets_only_the_scrolling_region() {
+    // Decision D-847-1 of issue #847: DECALN resets the margins, as in xterm.
+    // It does not fill the screen, and the cursor and a pending wrap stay.
+    let before = numbered_rows_with_a_region("\x1b[31m\x1b[3;1Habcdefghij");
+    let mut after = before.clone();
+    after.process_output("\x1b#8").unwrap();
+    assert_eq!(after.scroll_region(), (0, 5));
+
+    let mut expected = before.clone();
+    expected.scroll_top = 0;
+    expected.scroll_bottom = 5;
+    assert!(after == expected);
+}
+
 #[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
