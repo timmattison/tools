@@ -23,6 +23,8 @@ use faulte::sampler::Sampler;
 #[cfg(target_os = "macos")]
 use faulte::stop::{self, Decision, Timing};
 #[cfg(target_os = "macos")]
+use faulte::stream::Stopper;
+#[cfg(target_os = "macos")]
 use faulte::tui::{self as view, TerminalEvents};
 #[cfg(target_os = "macos")]
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -380,6 +382,7 @@ fn tui(interval: Span) -> ExitCode {
         return ExitCode::from(EXIT_ERROR);
     }
     let sampler = Sampler::spawn(Mac::new(), interval, Pid::new(std::process::id()));
+    end_with_the_terminal(sampler.stopper());
     // The session erases the screen, restores the terminal on every exit, and
     // installs a panic hook that restores it too.
     let mut session = match altscreen::RatatuiSession::enter(altscreen::Options::default()) {
@@ -407,6 +410,43 @@ fn tui(interval: Span) -> ExitCode {
             ExitCode::from(EXIT_ERROR)
         }
     }
+}
+
+/// The time between two looks at the terminal of the view.
+#[cfg(target_os = "macos")]
+const TERMINAL_CHECK: Duration = Duration::from_secs(1);
+
+/// Starts a thread that ends `faulte` when its terminal is gone. `sampler` stops
+/// `top` first, so no `top` outlives the view.
+///
+/// The loop of the view cannot do this. A closed terminal wakes the read of
+/// `crossterm`, and that read takes a read of no bytes as a reason to read
+/// again. It never returns, so the loop never reads the flag of a hangup, and a
+/// view whose parent set `SIGHUP` to ignore gets no hangup at all. The thread
+/// ends the process with no restore, because no screen is left to restore.
+#[cfg(target_os = "macos")]
+fn end_with_the_terminal(sampler: Stopper) {
+    std::thread::spawn(move || {
+        while !terminal_is_gone() {
+            std::thread::sleep(TERMINAL_CHECK);
+        }
+        sampler.stop();
+        std::process::exit(i32::from(EXIT_ERROR));
+    });
+}
+
+/// Tells whether the other end of the terminal on the standard input closed.
+#[cfg(target_os = "macos")]
+fn terminal_is_gone() -> bool {
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `input` is one valid, writable `pollfd` for the call, and a
+    // timeout of zero does not wait. A call that fails leaves `revents` at zero.
+    unsafe { libc::poll(&raw mut input, 1, 0) };
+    input.revents & libc::POLLHUP != 0
 }
 
 /// Ranks the processes of this Mac and prints the ranking.
