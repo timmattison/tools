@@ -1754,6 +1754,32 @@ fn decstr_and_ris_reset_the_palette_that_osc_4_set() {
     }
 }
 
+#[test]
+fn osc_104_resets_each_color_of_its_list_or_the_whole_palette() {
+    // ResetAnsiColorRequest in xterm's misc.c resets each color when the list
+    // is missing or empty, and each color of the list in other cases.
+    let colors = "\x1b]4;1;#123456\x07\x1b]4;2;#234567\x07\x1b]4;3;#345678\x07";
+    let new = TerminalState::new(10, 6, TerminalTheme::auto());
+    let set = feed_on(10, 6, colors);
+    for reset in ["\x1b]104\x07", "\x1b]104\x1b\\", "\x1b]104;\x07"] {
+        let mut state = set.clone();
+        state.process_output(reset).unwrap();
+        assert!(state.dynamic_palette == new.dynamic_palette, "{reset:?}");
+    }
+    for (reset, indices) in [
+        ("\x1b]104;1;2\x07", &[1_usize, 2][..]),
+        ("\x1b]104;2\x07", &[2][..]),
+    ] {
+        let mut state = set.clone();
+        state.process_output(reset).unwrap();
+        let mut expected = set.dynamic_palette.clone();
+        for &index in indices {
+            expected[index] = new.dynamic_palette[index];
+        }
+        assert!(state.dynamic_palette == expected, "{reset:?}");
+    }
+}
+
 // Tests of the alignment test (DECALN) and of SD.
 
 #[test]
