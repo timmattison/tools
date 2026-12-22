@@ -1,9 +1,9 @@
 # Continuous integration for the Rust workspace and the Claude Code plugins.
 #
-# The Rust jobs run scripts/rust-checks.sh, and the plugin job runs
-# scripts/plugin-checks.sh. The git hooks run the same scripts, thus CI and the
-# hooks run the same lists of checks. Add a new check to a script, not to this
-# file.
+# Each job runs one script in full. The Rust jobs run scripts/rust-checks.sh,
+# and the plugin job runs scripts/plugin-checks.sh. The git hooks start the same
+# scripts, but a hook can run only a part of a list. Add a new check to a
+# script, not to this file.
 #
 # The Rust jobs run on Linux and on macOS. Some crates hold code that compiles
 # only on macOS (`#[cfg(target_os = "macos")]`). A Linux job does not compile,

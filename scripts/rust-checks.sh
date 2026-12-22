@@ -9,8 +9,8 @@
 #     of issue-fleet it gives --only-audit.
 #   - .github/workflows/ci.yml, for each pull request and each push to main.
 #
-# Add a new check to this script, not to a caller. Then the hook and CI cannot
-# run different checks.
+# Add a new check to this script, not to a caller. Only the two audit options
+# can make the checks of two callers different.
 #
 # CLAUDE.md, "Checks in an issue-fleet Step", gives what a step runs instead.
 #
