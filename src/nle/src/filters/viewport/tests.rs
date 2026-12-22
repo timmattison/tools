@@ -1220,6 +1220,26 @@ fn a_range_gives_the_line_drawing_set_back_when_the_range_turns_it_on() {
 }
 
 #[test]
+fn a_range_gives_the_set_of_g1_back_when_the_range_designates_it() {
+    // The program selects G1 with SO after the range, thus the restore must
+    // give the designation of G1, although no cell shows it.
+    let stream = [(1.0, "ab"), (4.0, "\x1b)0"), (7.0, "\x1b[3;1H\x0emqj\x0fq")];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_that_starts_with_g1_selected_repaints_ascii_text_as_ascii() {
+    let stream = [
+        (1.0, "\r\nquick\x1b)0\x0e"),
+        (4.0, "\x1b[1S"),
+        (7.0, "\x0fdone \x0eqq"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
 fn a_range_that_starts_in_the_line_drawing_set_repaints_ascii_text_as_ascii() {
     // The letters q, u and k of "quick" are line-drawing characters in the
     // DEC set. The scroll in the range makes the filter paint them again.

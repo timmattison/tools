@@ -663,6 +663,44 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
     assert_eq!(first_row.trim_end(), "b0");
 }
 
+#[test]
+fn the_hard_cut_undoes_the_selection_of_g1_of_the_earlier_clip() {
+    // Clip "a" puts the line drawing set into G1 and selects it with SO. Then
+    // it enters the alternate screen, which saves both, thus the exit of the
+    // cut gives them back.
+    let mut earlier = source("a", &[], 1.0);
+    earlier.events = vec![data_event(0.0, "\x1b)0\x0e\x1b[?1049h")];
+    let project = EditProject {
+        clips: vec![
+            clip_of(1, earlier, 0.0),
+            clip_of(2, texts("b", &[0.0], 1.0), 1.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+    let stream: String = rendered.events.iter().map(|e| e.data.as_str()).collect();
+    let mut terminal = termstate::TerminalState::new(
+        usize::from(rendered.width),
+        usize::from(rendered.height),
+        termstate::TerminalTheme::auto(),
+    );
+    terminal.process_output(&stream).unwrap();
+
+    let first_row: String = terminal
+        .get_grid()
+        .first()
+        .map(|row| row.iter().map(|cell| cell.ch).collect())
+        .unwrap_or_default();
+    assert_eq!(first_row.trim_end(), "b0");
+}
+
 /// A project with one clip on each track, in the order of `clips`.
 fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
     let timeline = clips
