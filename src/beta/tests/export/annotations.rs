@@ -8,6 +8,12 @@ use crate::support::{export_frames, CELL_HEIGHT, CELL_WIDTH, MARGIN};
 /// The background color of each annotation of these tests.
 const YELLOW: Rgb<u8> = Rgb([0xff, 0xd7, 0x5f]);
 
+/// The text color of each annotation of these tests.
+const DARK: Rgb<u8> = Rgb([0x1e, 0x1e, 0x1e]);
+
+/// The text color of the theme `dracula`.
+const THEME_TEXT: Rgb<u8> = Rgb([248, 248, 242]);
+
 /// The background of the theme `dracula`.
 const BACKGROUND: Rgb<u8> = Rgb([40, 42, 54]);
 
@@ -378,4 +384,121 @@ fn a_very_small_resolution_gives_a_frame() {
             dimensions
         );
     }
+}
+
+/// `annotation` with `value` for `key` of its style.
+fn with_style(mut annotation: Value, key: &str, value: impl Into<Value>) -> Value {
+    annotation["style"][key] = value.into();
+    annotation
+}
+
+/// The frame at 1 s of a recording with one annotation "Hi" on row 1 and
+/// column 2, with `value` for `key` of its style.
+fn frame_with_style(key: &str, value: impl Into<Value>) -> RgbImage {
+    let note = with_style(note(1.0, 1.0, "Hi", &overlay(1, 2)), key, value);
+    frames_of(&recording(&[note])).remove(1)
+}
+
+/// The width and the height of the yellow box of `frame`.
+fn yellow_size(frame: &RgbImage) -> (u32, u32) {
+    let (left, top, right, bottom) = yellow_box(frame).expect("the annotation shows");
+    (right - left, bottom - top)
+}
+
+#[test]
+fn the_font_scale_sets_the_size_of_the_text_and_of_its_box() {
+    // At scale 1, two columns of 23 px and a padding of 0.6 of 48 px at each
+    // side are 103.6 px, and one line of 53 px and a padding of 0.2 of 48 px
+    // at each end are 72.2 px.
+    for (scale, expected) in [(1.0, (104, 72)), (2.0, (207, 144)), (0.5, (52, 36))] {
+        let size = yellow_size(&frame_with_style("font_scale", scale));
+        assert_eq!(size, expected, "font scale {scale}");
+    }
+
+    let text_height = |scale: f64| {
+        let frame = frame_with_style("font_scale", scale);
+        let (_, top, _, bottom) = color_box(&frame, DARK).expect("the text shows");
+        bottom - top
+    };
+    let (normal, double) = (text_height(1.0), text_height(2.0));
+    assert!(
+        double.abs_diff(2 * normal) <= 3,
+        "the text is {normal} px high at scale 1, and {double} px at scale 2"
+    );
+}
+
+#[test]
+fn a_font_scale_outside_its_range_gets_the_nearest_limit() {
+    // The limits of the web export: from 0.25 to 4.
+    assert_eq!(yellow_size(&frame_with_style("font_scale", 0.0)), (26, 18));
+    let largest = yellow_size(&frame_with_style("font_scale", 4.0));
+    let above_it = yellow_size(&frame_with_style("font_scale", 1000.0));
+    assert_eq!(above_it, largest);
+}
+
+#[test]
+fn the_corner_radius_rounds_each_corner_of_the_box() {
+    // The radius is 0.5 of the text size of 48 px, thus 24 px.
+    let frame = frame_with_style("corner_radius", 0.5);
+    let (left, top) = cell_corner(1, 2);
+    let (right, bottom) = (left + 104 - 1, top + 72 - 1);
+    // The arc is 24 - 24 / sqrt(2) = 7.03 px from each side, on the diagonal.
+    for (name, x, y, inward_x, inward_y) in [
+        ("top left", left, top, 1, 1),
+        ("top right", right, top, -1, 1),
+        ("bottom left", left, bottom, 1, -1),
+        ("bottom right", right, bottom, -1, -1),
+    ] {
+        let at = |distance: i32| {
+            let x = x.checked_add_signed(distance * inward_x).unwrap();
+            let y = y.checked_add_signed(distance * inward_y).unwrap();
+            pixel(&frame, (x, y))
+        };
+        assert_eq!(at(0), BACKGROUND, "the {name} corner is round");
+        assert_eq!(at(5), BACKGROUND, "the {name} corner is round");
+        assert_eq!(at(9), YELLOW, "the {name} corner has a radius of 24 px");
+    }
+    assert_eq!(pixel(&frame, (left + 25, top)), YELLOW);
+    assert_eq!(pixel(&frame, (left, top + 25)), YELLOW);
+}
+
+#[test]
+fn a_corner_radius_is_at_most_half_the_height_of_the_box() {
+    // The radius of 2 times 48 px is above half the height of 72 px. Thus each
+    // end of the box is a half circle, and its middle is at the full width.
+    let frame = frame_with_style("corner_radius", 2.0);
+    let (left, top) = cell_corner(1, 2);
+    assert_eq!(pixel(&frame, (left + 1, top + 36)), YELLOW);
+    assert_eq!(pixel(&frame, (left + 52, top)), YELLOW);
+    assert_eq!(pixel(&frame, (left + 5, top + 5)), BACKGROUND);
+}
+
+#[test]
+fn the_text_has_the_foreground_color_and_stays_in_its_box() {
+    let frame = frame_with_style("foreground", "#1E1e1E");
+    let (left, top) = cell_corner(1, 2);
+    let (text_left, text_top, text_right, text_bottom) =
+        color_box(&frame, DARK).expect("the text shows");
+    assert!(text_left >= left + 28 && text_right <= left + 104 - 28);
+    assert!(text_top >= top + 9 && text_bottom <= top + 72 - 9);
+}
+
+#[test]
+fn a_color_that_is_not_rrggbb_gives_no_box_and_the_text_color_of_the_theme() {
+    // The browser ignores such a color in the web export.
+    let no_box = frame_with_style("background", "#ffd7é");
+    assert_eq!(yellow_box(&no_box), None);
+    assert!(color_box(&no_box, DARK).is_some(), "the text shows");
+
+    let (left, top, right, bottom) = {
+        let (left, top) = cell_corner(1, 2);
+        (left, top, left + 104, top + 72)
+    };
+    let theme_text = frame_with_style("foreground", "none");
+    assert_eq!(color_box(&theme_text, DARK), None);
+    let shown = theme_text
+        .enumerate_pixels()
+        .filter(|(x, y, _)| (left..right).contains(x) && (top..bottom).contains(y))
+        .any(|(_, _, pixel)| *pixel == THEME_TEXT);
+    assert!(shown, "the text has the text color of the theme");
 }
