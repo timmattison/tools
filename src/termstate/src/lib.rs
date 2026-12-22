@@ -11,6 +11,12 @@
 //! continuation cell after it (`WIDE_CONTINUATION`). A character of no width,
 //! such as a combining mark, takes no cell.
 //!
+//! The scrolling region obeys the rules of xterm, in its `cursor.c`,
+//! `charproc.c` and `util.c`: LF, VT, FF, IND, NEL, RI, SU, SD, IL, DL, CUU,
+//! CUD, CNL and CPL stop or scroll at the margins as they do there. DECALN
+//! (`ESC # 8`) only resets the region. The emulator has no origin mode (mode 6)
+//! and no side margins (mode 69 and DECSLRM).
+//!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
 //! before a typed key with the screen after the key that erased it.
