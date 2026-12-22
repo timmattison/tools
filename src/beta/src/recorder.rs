@@ -52,6 +52,22 @@ impl Drop for RawModeGuard {
     }
 }
 
+/// Turns the bytes of one stream of a terminal into the text of its events.
+#[derive(Default)]
+struct TextDecoder {}
+
+impl TextDecoder {
+    /// Gives the text of `bytes`, the next part of the stream.
+    fn decode(&mut self, bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    /// Gives the text of what stays when the stream ends.
+    fn finish(self) -> String {
+        String::new()
+    }
+}
+
 struct RecordingSession {
     output_path: PathBuf,
     compress: bool,
@@ -83,7 +99,11 @@ impl RecordingSession {
         }
     }
 
+    /// Adds an event, when `data` holds text.
     fn add_event(&self, event_type: EventType, data: String) {
+        if data.is_empty() {
+            return;
+        }
         let elapsed = self.start_time.elapsed().as_secs_f64();
         let event = Event {
             time: elapsed,
@@ -166,13 +186,13 @@ fn record_output(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = vec![0; 4096];
+        let mut decoder = TextDecoder::default();
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) => break, // EOF
                 Ok(n) => {
                     // The write can block, so the recording comes first.
-                    let data = String::from_utf8_lossy(&buffer[..n]).to_string();
-                    session.add_event(EventType::Output, data);
+                    session.add_event(EventType::Output, decoder.decode(&buffer[..n]));
 
                     let mut terminal = io::stdout();
                     let _ = terminal
@@ -186,6 +206,7 @@ fn record_output(
                 }
             }
         }
+        session.add_event(EventType::Output, decoder.finish());
     })
 }
 
@@ -207,29 +228,30 @@ fn record_input(
     let stops_at_hangup = stopsignals::signals_to_read().contains(&libc::SIGHUP);
     thread::spawn(move || {
         let mut buffer = vec![0; 4096];
-        loop {
+        let mut decoder = TextDecoder::default();
+        let forwards = loop {
             match io::stdin().read(&mut buffer) {
-                Ok(0) => break, // EOF
+                Ok(0) => break true, // EOF
                 Ok(n) => {
                     let data = &buffer[..n];
-                    let input_str = String::from_utf8_lossy(data).to_string();
-                    session.add_event(EventType::Input, input_str);
+                    session.add_event(EventType::Input, decoder.decode(data));
 
                     // Forward to PTY
                     if let Err(e) = writer.write_all(data).and_then(|()| writer.flush()) {
                         tell(&format!("Failed to write to PTY: {e}"));
-                        return;
+                        break false;
                     }
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
                     tell(&format!("Error reading from stdin: {e}"));
-                    break;
+                    break true;
                 }
             }
-        }
+        };
+        session.add_event(EventType::Input, decoder.finish());
 
-        if !is_terminal {
+        if !forwards || !is_terminal {
             // The drop of the writer types a newline and the end of the input.
             return;
         }
@@ -565,7 +587,9 @@ pub async fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{next_stop, recorded_size, write_recording, RecordingSession, GLANCE};
+    use super::{
+        next_stop, recorded_size, write_recording, EventType, RecordingSession, TextDecoder, GLANCE,
+    };
     use std::io::{self, Write};
     use std::path::PathBuf;
     use std::sync::mpsc;
@@ -615,6 +639,56 @@ mod tests {
     fn a_full_disk_fails_the_save_of_a_short_compressed_recording() {
         let result = write_short_recording(FullDisk { room: GZIP_HEADER }, true);
         assert!(result.is_err(), "the last write failed: {result:?}");
+    }
+
+    /// Characters of 1, 2, 3, and 4 bytes.
+    const MIXED: &str = "a日本語é🎉z";
+
+    /// Gives the text of a stream that arrives in `parts`.
+    fn decode_parts<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+        let mut decoder = TextDecoder::default();
+        let mut text: String = parts.into_iter().map(|part| decoder.decode(part)).collect();
+        text.push_str(&decoder.finish());
+        text
+    }
+
+    #[test]
+    fn a_character_that_two_parts_divide_stays_whole() {
+        let bytes = MIXED.as_bytes();
+        for position in 0..=bytes.len() {
+            let (first, second) = bytes.split_at(position);
+            assert_eq!(
+                decode_parts([first, second]),
+                MIXED,
+                "divided at {position}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_of_single_bytes_keeps_each_character() {
+        assert_eq!(decode_parts(MIXED.as_bytes().chunks(1)), MIXED);
+    }
+
+    #[test]
+    fn an_invalid_byte_is_not_held_back() {
+        let mut decoder = TextDecoder::default();
+        assert_eq!(decoder.decode(b"a\xffb"), "a\u{FFFD}b");
+        assert_eq!(decoder.decode(b"\xff"), "\u{FFFD}");
+    }
+
+    #[test]
+    fn a_stream_that_ends_in_a_character_keeps_a_mark_of_it() {
+        let mut decoder = TextDecoder::default();
+        assert_eq!(decoder.decode(b"a\xe6\x97"), "a");
+        assert_eq!(decoder.finish(), "\u{FFFD}");
+    }
+
+    #[test]
+    fn a_part_with_no_text_adds_no_event() {
+        let session = RecordingSession::new(PathBuf::new(), false, 80, 24, String::new());
+        session.add_event(EventType::Output, String::new());
+        assert!(session.recording.lock().unwrap().events.is_empty());
     }
 
     #[test]

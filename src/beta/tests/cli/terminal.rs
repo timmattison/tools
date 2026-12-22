@@ -328,6 +328,16 @@ impl Run {
     /// Asserts that the recording has the size of the terminal, and gives all
     /// of the recorded output.
     pub fn recorded_output(&self) -> String {
+        self.recorded("o")
+    }
+
+    /// Gives all of the recorded input, as [`Run::recorded_output`] does.
+    pub fn recorded_input(&self) -> String {
+        self.recorded("i")
+    }
+
+    /// Joins the data of each event of the type `kind`.
+    fn recorded(&self, kind: &str) -> String {
         let recording = self.saved_recording().unwrap_or_else(|| {
             panic!(
                 "beta must save a recording that parses. The terminal showed {:?}",
@@ -340,7 +350,7 @@ impl Run {
             .as_array()
             .expect("the events of the recording")
             .iter()
-            .filter(|event| event["type"] == "o")
+            .filter(|event| event["type"] == kind)
             .map(|event| event["data"].as_str().expect("the data of an event"))
             .collect()
     }

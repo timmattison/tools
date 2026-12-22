@@ -267,3 +267,37 @@ echo LAST-LINE
         "{shown:?}"
     );
 }
+
+/// The pause makes two reads, and each one holds a part of one character.
+#[test]
+fn a_character_that_two_reads_of_the_output_divide_stays_whole() {
+    let mut run = Run::start(
+        "#!/bin/sh\nprintf '\\346\\227'\nsleep 1\nprintf '\\245\\346'\n",
+        Parent::Plain,
+    );
+    run.assert_exit_code(0);
+    assert_eq!(run.recorded_output(), "日\u{FFFD}");
+}
+
+/// The echo of the first byte shows that `beta` read it by itself.
+#[test]
+fn a_character_that_two_reads_of_the_input_divide_stays_whole() {
+    let mut run = Run::start("#!/bin/sh\necho READY\nread -r line\n", Parent::Plain);
+    run.wait_for(READY);
+    run.press(b"\xe6");
+    run.wait_for("\u{FFFD}");
+    run.press(b"\x97\xa5\n");
+    run.assert_exit_code(0);
+    assert_eq!(run.recorded_input(), "日\n");
+}
+
+#[test]
+fn an_input_that_ends_in_a_character_keeps_a_mark_of_it() {
+    let mut run = Run::start(&ignoring_a_hangup(READING), Parent::KeepsHangup);
+    run.wait_for(READY);
+    run.press(b"\xe6");
+    run.wait_for("\u{FFFD}");
+    run.close_terminal();
+    run.assert_exit_code(129);
+    assert_eq!(run.recorded_input(), "\u{FFFD}");
+}
