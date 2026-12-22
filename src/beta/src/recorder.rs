@@ -9,12 +9,12 @@ use std::ffi::c_int;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::screen::Screen;
 use crate::{get_timestamp, Event, EventType, Recording};
 
 /// The byte of Ctrl-E, which moves a shell to the end of its line.
@@ -44,13 +44,10 @@ const HANGUP_GRACE: Duration = Duration::from_secs(3);
 /// `beta` has no permission to signal a process.
 const KILL_GRACE: Duration = Duration::from_secs(1);
 
-/// The number of parts of the output that can wait for the terminal. One part
-/// is one read of the program.
-const WAITING_PARTS: usize = 64;
-
 /// The longest wait for the last output of a program that ended, and then for
 /// the terminal to take it. The output has no end when a process that the
-/// program left behind holds the terminal open. The terminal can take no output.
+/// program left behind holds the terminal open. The terminal can be slow, or it
+/// can take no output.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// The longest wait for the write of the last message. The write blocks when
@@ -203,47 +200,16 @@ fn report_stop_signals(stop: Sender<c_int>) -> Result<()> {
     Ok(())
 }
 
-/// Starts a thread that writes each part from `parts` to `terminal`, until no
-/// sender stays. It ignores a write that fails.
-fn show_output(
-    parts: Receiver<Vec<u8>>,
-    mut terminal: impl Write + Send + 'static,
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        for part in parts {
-            let _ = terminal.write_all(&part).and_then(|()| terminal.flush());
-        }
-    })
-}
-
-/// Gives `part` to the thread of the terminal, and waits while that thread has
-/// no room for it.
-///
-/// With `no_wait`, the wait is only one [`RETRY_PAUSE`], and then the terminal
-/// does not get the part. The pause limits how fast a process that stays behind
-/// can fill the memory with the recording.
-fn pass_to_terminal(terminal: &SyncSender<Vec<u8>>, mut part: Vec<u8>, no_wait: &AtomicBool) {
-    while let Err(TrySendError::Full(refused)) = terminal.try_send(part) {
-        thread::sleep(RETRY_PAUSE);
-        if no_wait.load(Ordering::Relaxed) {
-            let _ = terminal.try_send(refused);
-            return;
-        }
-        part = refused;
-    }
-}
-
 /// Starts a thread that copies the output of the recorded program from `reader`
-/// to the recording and to `terminal`, until the output ends.
+/// to the recording and to `screen`, until the output ends. Then it closes
+/// `screen`.
 ///
-/// The program waits for a terminal that is slower than its output. When
-/// `no_wait` is true, the recording does not wait, and the terminal can lose a
-/// part. The recording gets each part.
+/// The program waits for a terminal that is slower than its output, until
+/// [`Screen::stop_waiting`]. The recording gets each part first.
 fn record_output(
     session: Arc<RecordingSession>,
     mut reader: Box<dyn Read + Send>,
-    terminal: SyncSender<Vec<u8>>,
-    no_wait: Arc<AtomicBool>,
+    screen: Arc<Screen>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = vec![0; 4096];
@@ -253,7 +219,7 @@ fn record_output(
                 Ok(0) => break, // EOF
                 Ok(n) => {
                     session.add_event(EventType::Output, decoder.decode(&buffer[..n]));
-                    pass_to_terminal(&terminal, buffer[..n].to_vec(), &no_wait);
+                    screen.show(buffer[..n].to_vec(), RETRY_PAUSE);
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
@@ -263,6 +229,7 @@ fn record_output(
             }
         }
         session.add_event(EventType::Output, decoder.finish());
+        screen.close();
     })
 }
 
@@ -415,8 +382,9 @@ fn is_temporary(error: &io::Error) -> bool {
 /// Waits until `program` ends, or until a signal arrives in `stops`. A signal
 /// ends the program.
 ///
-/// `master` is the terminal of the program. A signal sets `no_wait` before the
-/// program ends, so the last output does not wait for the terminal of the user.
+/// `master` is the terminal of the program. A signal stops the wait of `screen`
+/// before the program ends, so the last output does not wait for the terminal
+/// of the user.
 ///
 /// # Errors
 ///
@@ -425,7 +393,7 @@ fn wait_for_end(
     program: &mut dyn Child,
     master: &dyn MasterPty,
     stops: &Receiver<c_int>,
-    no_wait: &AtomicBool,
+    screen: &Screen,
 ) -> io::Result<Ending> {
     loop {
         if let Some(status) = program.try_wait()? {
@@ -435,7 +403,7 @@ fn wait_for_end(
             });
         }
         if let Some(signal) = next_stop(stops) {
-            no_wait.store(true, Ordering::Relaxed);
+            screen.stop_waiting();
             return Ok(Ending {
                 stopped_by: Some(signal),
                 status: end_program(program, master)?,
@@ -680,10 +648,8 @@ pub async fn record(
         .take_writer()
         .context("Failed to take PTY writer")?;
 
-    let (shown, parts) = mpsc::sync_channel(WAITING_PARTS);
-    let terminal_thread = show_output(parts, io::stdout());
-    let no_wait = Arc::new(AtomicBool::new(false));
-    let output_thread = record_output(session.clone(), reader, shown, no_wait.clone());
+    let (screen, screen_thread) = Screen::start(io::stdout());
+    let output_thread = record_output(session.clone(), reader, screen.clone());
     record_input(
         session.clone(),
         io::stdin(),
@@ -692,15 +658,17 @@ pub async fn record(
         stop,
     );
 
-    let ending = wait_for_end(&mut *child, &*pair.master, &stops, &no_wait);
-    no_wait.store(true, Ordering::Relaxed);
+    let ending = wait_for_end(&mut *child, &*pair.master, &stops, &screen);
+    screen.stop_waiting();
     wait_for_thread(&output_thread, OUTPUT_GRACE);
 
     // The save comes before each error and each message, so neither can stop it.
     session.save().context("Failed to save recording")?;
     let ending = ending.context("Failed to wait for child process")?;
-    // The message must come after the output.
-    wait_for_thread(&terminal_thread, OUTPUT_GRACE);
+    // The message must come after the output. A process that stays behind can
+    // still give output, and the message does not wait for it.
+    screen.close();
+    wait_for_thread(&screen_thread, OUTPUT_GRACE);
 
     drop(raw_mode_guard);
     let mut message = format!("\nRecording saved to: {}", output_path.display());

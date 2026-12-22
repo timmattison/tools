@@ -82,9 +82,9 @@ SIGKILL to what still runs of the program or of the foreground command. A
 background job of an interactive shell continues if it ignores SIGHUP, for
 example with `nohup`.
 
-After the recorded program ends, or after a stop signal, `beta` does not wait
-for a slow terminal. The screen can then miss a part of the last output. The
-recording holds that output.
+After the recorded program ends, or after a stop signal, `beta` waits at most
+2 seconds for the terminal to show the last output. The recording holds all of
+that output.
 
 If the parent of `beta` set one of these signals to ignore, that signal has no
 effect. When such a run ignores SIGHUP and its terminal closes, the recording

@@ -246,6 +246,7 @@ impl Recording {
 mod export;
 mod player;
 mod recorder;
+mod screen;
 
 #[cfg(test)]
 mod test;
