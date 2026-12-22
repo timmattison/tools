@@ -1626,6 +1626,27 @@ fn il_and_dl_in_the_scrolling_region_move_the_cursor_to_the_first_column() {
 }
 
 #[test]
+fn vt_and_ff_do_the_same_as_a_line_feed() {
+    // CASE_VMOT in xterm's charproc.c runs one index for LF, VT and FF. The
+    // cursor starts above, in, at the bottom of, and below the region, on the
+    // last row, and with a pending wrap.
+    for setup in [
+        "\x1b[1;5H",
+        "\x1b[3;5H",
+        "\x1b[4;5H",
+        "\x1b[5;5H",
+        "\x1b[6;5H",
+        "\x1b[4;1Habcdefghij",
+    ] {
+        let line_feed = numbered_rows_with_a_region(&format!("{setup}\nx"));
+        for control in ["\x0b", "\x0c"] {
+            let state = numbered_rows_with_a_region(&format!("{setup}{control}x"));
+            assert!(state == line_feed, "{control:?} after {setup:?}");
+        }
+    }
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
