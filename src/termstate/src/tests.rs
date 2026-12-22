@@ -1713,6 +1713,22 @@ fn decstr_puts_the_saved_cursor_of_the_current_screen_at_home() {
 }
 
 #[test]
+fn decstr_and_ris_reset_the_palette_that_osc_4_set() {
+    // ReallyReset in xterm's charproc.c resets each color of OSC 4 in both
+    // forms of the reset. The default colors of OSC 10 and OSC 11 stay.
+    let colors = "\x1b]4;1;#123456\x07\x1b]10;#abcdef\x07\x1b]11;#fdf6e3\x07";
+    let new = TerminalState::new(10, 6, TerminalTheme::auto());
+    for reset in [DECSTR, "\x1bc"] {
+        let mut state = feed_on(10, 6, colors);
+        assert!(state.dynamic_palette != new.dynamic_palette);
+        state.process_output(reset).unwrap();
+        assert!(state.dynamic_palette == new.dynamic_palette, "{reset:?}");
+        assert_eq!(state.override_fg, Some((0xab, 0xcd, 0xef)), "{reset:?}");
+        assert_eq!(state.override_bg, Some((0xfd, 0xf6, 0xe3)), "{reset:?}");
+    }
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
