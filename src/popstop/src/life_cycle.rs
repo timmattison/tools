@@ -210,7 +210,8 @@ pub enum StopReason {
 /// Runs a copy of popstop in the foreground, until a signal stops it.
 ///
 /// It writes the status lines to stdout, and it stops on the signals of
-/// [`stopsignals::signals_to_read`].
+/// [`stopsignals::signals_to_read`]. When `SIGINT` is not one of them, the
+/// status lines name the command that stops the copy, and not Ctrl-C.
 ///
 /// # Errors
 ///
@@ -218,6 +219,14 @@ pub enum StopReason {
 /// when another copy holds the lock, and a failure with the status
 /// [`exit_status::ERROR`] for every other problem.
 pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
+    // The read comes before `run` registers the handlers.
+    let ctrl_c_stops = stopsignals::signals_to_read().contains(&libc::SIGINT);
+    let stop_command = message::stop_command(settings.state_dir_argument());
+    let way_to_stop = if ctrl_c_stops {
+        message::WayToStop::CtrlC
+    } else {
+        message::WayToStop::Command(&stop_command)
+    };
     // A foreground copy writes to its terminal and has no log, thus it has
     // nothing to do once it holds the lock.
     run(
@@ -229,7 +238,7 @@ pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
             writeln!(
                 stdout,
                 "{}",
-                message::ready_lines(ready.device_name, ready.pid)
+                message::ready_lines(ready.device_name, ready.pid, way_to_stop)
             )?;
             stdout.flush()
         },

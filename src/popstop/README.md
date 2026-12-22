@@ -37,9 +37,10 @@
   `popstop.log` beside the lock file. Each copy that takes the lock empties that log, and a
   background start that another copy refused leaves the log of that copy as it is.
 - A Ctrl-C or a hangup that the parent of popstop set to ignore has no effect. Thus a copy that
-  `nohup popstop &` starts plays on when the terminal closes. `popstop --stop` sends `SIGTERM`, so a
-  copy whose parent set `SIGTERM` to ignore refuses to start with exit status 1, and the message
-  says why.
+  `nohup popstop &` starts plays on when the terminal closes. A copy that ignores Ctrl-C writes the
+  `popstop --stop` command in place of the Ctrl-C line. `popstop --stop` sends `SIGTERM`, so a copy
+  whose parent set `SIGTERM` to ignore refuses to start with exit status 1, and the message says
+  why.
 - The idea comes from [eamq/mac-audio-keepalive](https://github.com/eamq/mac-audio-keepalive)
   (MIT), which solves the same problem with a clone, a shell script, and a `launchd` service.
   popstop is new code with the same purpose, and it installs with `cargo install`.

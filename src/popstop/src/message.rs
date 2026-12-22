@@ -120,23 +120,37 @@ where
 /// Gives the line that tells the user which command stops the copy that runs.
 /// `stop_command` comes from [`stop_command`].
 ///
-/// A refusal and a background start both write it, thus the two say the same
-/// thing.
+/// A refusal, a background start, and a foreground copy that ignores Ctrl-C
+/// write it, thus the three say the same thing.
 fn stop_hint_line(stop_command: &str) -> String {
     format!("{PREFIX}to stop the copy that runs, use this command: {stop_command}")
 }
 
+/// The way to stop a foreground copy, for [`ready_lines`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayToStop<'a> {
+    /// Ctrl-C in the terminal of the copy.
+    CtrlC,
+    /// This command, which comes from [`stop_command`]. A copy whose parent
+    /// set `SIGINT` to ignore needs it, because Ctrl-C has no effect on it.
+    Command(&'a str),
+}
+
 /// Gives the lines that a foreground copy writes when it plays: the device
 /// that it keeps awake, the effect on the sleep of the Mac, and the way to
-/// stop it.
+/// stop it, which is `way_to_stop`.
 ///
 /// The text has no newline at its end.
 #[must_use]
-pub fn ready_lines(device_name: &str, pid: u32) -> String {
+pub fn ready_lines(device_name: &str, pid: u32, way_to_stop: WayToStop<'_>) -> String {
+    let hint = match way_to_stop {
+        WayToStop::CtrlC => PRESS_CTRL_C_LINE.to_owned(),
+        WayToStop::Command(stop_command) => stop_hint_line(stop_command),
+    };
     format!(
         "{PREFIX}\"{device_name}\" stays awake while popstop runs (pid {pid})\n\
          {NO_IDLE_SLEEP_LINE}\n\
-         {PRESS_CTRL_C_LINE}"
+         {hint}"
     )
 }
 
@@ -350,7 +364,9 @@ pub fn warning_line(problem: &dyn fmt::Display) -> String {
 mod tests {
     use super::{background_ready_lines, did_not_report, did_not_report_within};
     use super::{did_not_stop, no_copy_runs, sigterm_ignored, stale_record, stopped};
-    use super::{problem_line, ready_lines, refusal_in, start_time_text_in, stop_command};
+    use super::{
+        problem_line, ready_lines, refusal_in, start_time_text_in, stop_command, WayToStop,
+    };
     use super::{status_lines_in, status_lines_without_device_name_in, warning_line, PREFIX};
     use crate::lock::{HolderRecord, Mode, StartTime};
     use chrono::{FixedOffset, Utc};
@@ -427,10 +443,18 @@ mod tests {
     #[test]
     fn the_ready_lines_name_the_device_the_sleep_and_the_way_to_stop() {
         assert_eq!(
-            ready_lines("Klipsch R-51PM", 4242),
+            ready_lines("Klipsch R-51PM", 4242, WayToStop::CtrlC),
             "popstop: \"Klipsch R-51PM\" stays awake while popstop runs (pid 4242)\n\
              popstop: this Mac does not idle sleep while popstop runs\n\
              popstop: press Ctrl-C to stop"
+        );
+
+        // A copy that ignores Ctrl-C names the command that stops it.
+        assert_eq!(
+            ready_lines("A Device", 7, WayToStop::Command("popstop --stop")),
+            "popstop: \"A Device\" stays awake while popstop runs (pid 7)\n\
+             popstop: this Mac does not idle sleep while popstop runs\n\
+             popstop: to stop the copy that runs, use this command: popstop --stop"
         );
     }
 
@@ -550,7 +574,7 @@ mod tests {
             "popstop: warning: no entrance. popstop continues"
         );
         assert!(
-            ready_lines("A Device", 1)
+            ready_lines("A Device", 1, WayToStop::CtrlC)
                 .lines()
                 .all(|line| line.starts_with(PREFIX)),
             "each ready line carries the name"
