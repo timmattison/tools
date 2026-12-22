@@ -1,4 +1,6 @@
 use crate::{line_drawing_glyph, Cell, ColorSource, SavedCursor, TerminalState, TerminalTheme};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[test]
 fn test_terminal_theme_creation() {
@@ -1590,6 +1592,30 @@ fn il_and_dl_move_only_the_rows_from_the_cursor_to_the_bottom_margin() {
             marked,
             "{sequence:?} on row {row}"
         );
+    }
+}
+
+#[test]
+fn a_count_above_the_rows_costs_no_more_than_the_rows() {
+    // The clamped code takes milliseconds. The code with no clamp takes minutes
+    // in a debug build. Thus a loaded machine does not fail this wide bound.
+    const COUNT_BOUND: Duration = Duration::from_secs(30);
+
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for sequence in ["\x1b[65535L", "\x1b[65535M", "\x1b[65535S", "\x1b[65535T"] {
+            let mut state = feed_on(500, 500, "top\x1b[500;1Hbottom\x1b[H");
+            state.process_output(sequence).unwrap();
+            sender.send((sequence, all_rows(&state))).unwrap();
+        }
+    });
+    let deadline = Instant::now() + COUNT_BOUND;
+    for _ in 0..4 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (sequence, rows) = receiver.recv_timeout(left).unwrap_or_else(|error| {
+            panic!("a count of 65535 was not processed in {COUNT_BOUND:?}: {error}")
+        });
+        assert_eq!(rows, vec![String::new(); 500], "{sequence:?}");
     }
 }
 
