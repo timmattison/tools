@@ -353,18 +353,6 @@ fn generate_and_encode_video(
     Ok(total_frames)
 }
 
-fn calculate_font_baseline(font: &impl Font, font_size: f32) -> f32 {
-    let scale = PxScale::from(font_size);
-
-    let units_per_em = font.units_per_em().unwrap_or(1000.0);
-    let scale_factor = scale.y / units_per_em;
-
-    let ascent = font.ascent_unscaled() * scale_factor;
-
-    // Cap baseline to leave room for descenders (scaled for 4x)
-    ascent.min(48.0).round()
-}
-
 /// Pixel offset of the leading edge of the cell at grid coordinate `index`.
 ///
 /// Grid coordinates are bounded by the recording's `u16` terminal dimensions and
@@ -392,19 +380,6 @@ const fn pixel_coord(offset: u32) -> i32 {
     offset as i32
 }
 
-/// Baseline row for a glyph drawn in the cell whose top edge is at `cell_top`.
-///
-/// `cell_top` is a bounded pixel offset (see [`pixel_coord`]) and
-/// [`calculate_font_baseline`] caps the offset at 48 pixels, so the rounded sum
-/// always fits in an `i32`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a bounded cell offset plus a baseline capped at 48 pixels stays far inside i32's range"
-)]
-fn baseline_y(cell_top: u32, baseline_offset: f32) -> i32 {
-    (cell_top as f32 + baseline_offset).round() as i32
-}
-
 fn render_terminal_to_image(
     terminal_state: &TerminalState,
     width: u32,
@@ -426,10 +401,6 @@ fn render_terminal_to_image(
     let char_height = 13_u32 * SCALE + 1; // 53px - 0.25px looser
     let font_size = 12.0 * SCALE as f32; // 48pt at 4x
     let scale = PxScale::from(font_size);
-
-    // Get the primary font for baseline calculation
-    let primary_font = &font_manager.fonts[0];
-    let baseline_offset = calculate_font_baseline(primary_font, font_size);
 
     let padding_x = 20 * SCALE; // 80px at 4x
     let padding_y = 20 * SCALE; // 80px at 4x
@@ -497,10 +468,10 @@ fn render_terminal_to_image(
                 // Get the best font for this character
                 let font = font_manager.get_best_font_for_char(cell.ch);
 
-                // Position text properly within the character cell
-                // Ensure integer positioning for crisp rendering
+                // The text line starts at the top of the cell. `draw_text_mut`
+                // adds the font ascent itself, so this code must not add it.
                 let text_x = pixel_coord(pixel_x);
-                let text_y = baseline_y(pixel_y, baseline_offset);
+                let text_y = pixel_coord(pixel_y);
 
                 draw_text_mut(
                     &mut image,
@@ -540,23 +511,11 @@ fn render_terminal_to_image(
             let (adj_cursor_x, adj_cursor_y) =
                 adjust_coordinates_for_tmux(cursor_x, cursor_y, tmux_layout.as_ref());
 
-            // Calculate cursor pixel position - align with text rendering
+            // The cursor is a block that fills its cell.
             let cursor_pixel_x = cell_offset(adj_cursor_x, char_width, padding_x);
-            let cell_top_y = cell_offset(adj_cursor_y, char_height, padding_y);
-
-            // Position cursor to align with text baseline - start from baseline and extend down
-            // This matches how terminals typically render cursors
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "calculate_font_baseline already rounds its result and caps it at 48.0, and a font ascent is never negative, so this converts a whole number of pixels in 0..=48"
-            )]
-            let cursor_height = baseline_offset as u32;
-            let cursor_pixel_y = cell_top_y + cursor_height;
-
-            // Draw cursor as inverted block aligned with text
+            let cursor_pixel_y = cell_offset(adj_cursor_y, char_height, padding_y);
             let cursor_rect = Rect::at(pixel_coord(cursor_pixel_x), pixel_coord(cursor_pixel_y))
-                .of_size(char_width, cursor_height);
+                .of_size(char_width, char_height);
 
             // Get the cell at cursor position to determine colors
             let grid = terminal_state.get_grid();
@@ -578,7 +537,7 @@ fn render_terminal_to_image(
                     let text = cell.ch.to_string();
                     let font = font_manager.get_best_font_for_char(cell.ch);
                     let text_x = pixel_coord(cursor_pixel_x);
-                    let text_y = baseline_y(cell_top_y, baseline_offset);
+                    let text_y = pixel_coord(cursor_pixel_y);
 
                     draw_text_mut(
                         &mut image,
