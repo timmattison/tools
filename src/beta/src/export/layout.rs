@@ -7,13 +7,13 @@ use ab_glyph::PxScale;
 const SCALE: u32 = 4;
 
 /// The width of a cell, in pixels: 0.25 units tighter than the design.
-const CELL_WIDTH: u32 = 6 * SCALE - 1;
+pub const CELL_WIDTH: u32 = 6 * SCALE - 1;
 
 /// The height of a cell, in pixels: 0.25 units looser than the design.
-const CELL_HEIGHT: u32 = 13 * SCALE + 1;
+pub const CELL_HEIGHT: u32 = 13 * SCALE + 1;
 
 /// The size of the terminal text, in pixels.
-const TEXT_SIZE: f32 = 12.0 * SCALE as f32;
+pub const TEXT_SIZE: f32 = 12.0 * SCALE as f32;
 
 /// The space to the left of the terminal and above it, in pixels.
 const MARGIN: u32 = 20 * SCALE;
@@ -96,4 +96,21 @@ impl FrameLayout {
 )]
 fn cell_offset(index: usize, cell_size: u32) -> u32 {
     MARGIN + index as u32 * cell_size
+}
+
+/// Rounds a length to whole pixels.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the float cast saturates, and no length is below zero"
+)]
+pub fn to_pixels(length: f64) -> u32 {
+    length.round() as u32
+}
+
+/// Converts a pixel offset into the signed coordinate that the `imageproc`
+/// calls take. An offset above `i32::MAX` gives `i32::MAX`, which is outside
+/// each frame.
+pub fn pixel_coord(offset: u32) -> i32 {
+    i32::try_from(offset).unwrap_or(i32::MAX)
 }

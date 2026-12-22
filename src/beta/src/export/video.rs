@@ -1,4 +1,5 @@
-use super::layout::{FrameLayout, PixelBox};
+use super::annotations::AnnotationLayer;
+use super::layout::{pixel_coord, FrameLayout, PixelBox};
 use super::tmux::{
     adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
     is_valid_cursor_position, protect_status_bar_area,
@@ -30,7 +31,7 @@ fn is_light_color(color: (u8, u8, u8)) -> bool {
     luminance > 127.0
 }
 
-struct FontManager {
+pub(super) struct FontManager {
     fonts: Vec<FontVec>,
     glyph_cache: HashMap<char, usize>, // Character -> font index
 }
@@ -73,7 +74,7 @@ impl FontManager {
         })
     }
 
-    fn get_best_font_for_char(&mut self, ch: char) -> &FontVec {
+    pub(super) fn get_best_font_for_char(&mut self, ch: char) -> &FontVec {
         // Check cache first
         if let Some(&font_index) = self.glyph_cache.get(&ch) {
             return &self.fonts[font_index];
@@ -170,6 +171,8 @@ pub async fn export_video(
 
     let resolution = resolution.as_deref().map(parse_resolution).transpose()?;
     let layout = FrameLayout::new(recording.width, recording.height, resolution);
+    let annotations =
+        AnnotationLayer::new(&recording.annotations, recording.width, recording.height);
     let (width, height) = layout.size();
     let terminal_theme = TerminalTheme::from_name(&theme);
 
@@ -215,6 +218,7 @@ pub async fn export_video(
         &recording,
         &output_path,
         &layout,
+        annotations,
         fps,
         terminal_theme,
         optimize_web,
@@ -253,6 +257,7 @@ fn generate_and_encode_video(
     recording: &Recording,
     output_path: &Path,
     layout: &FrameLayout,
+    mut annotations: AnnotationLayer,
     fps: u32,
     theme: TerminalTheme,
     optimize_web: bool,
@@ -283,6 +288,7 @@ fn generate_and_encode_video(
         .take()
         .context("Failed to get FFmpeg stdin")?;
 
+    let text_color = theme.foreground;
     let mut terminal_state =
         TerminalState::new(recording.width as usize, recording.height as usize, theme);
 
@@ -314,7 +320,14 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let frame = render_terminal_to_image(&terminal_state, layout, &mut font_manager)?;
+        let mut frame = render_terminal_to_image(&terminal_state, layout, &mut font_manager)?;
+        annotations.draw(
+            &mut frame,
+            current_time,
+            layout,
+            &mut font_manager,
+            text_color,
+        );
 
         // Write frame data directly to FFmpeg
         stdin
@@ -342,20 +355,6 @@ fn generate_and_encode_video(
     }
 
     Ok(total_frames)
-}
-
-/// Converts a pixel offset into the signed coordinate the `imageproc` drawing
-/// calls take.
-///
-/// Every offset comes from [`FrameLayout`], i.e. a grid index bounded by the
-/// recording's `u16` terminal size times a small cell constant, so it stays far
-/// below `i32::MAX` and cannot wrap.
-#[expect(
-    clippy::cast_possible_wrap,
-    reason = "pixel offsets are bounded by the recording's u16 terminal size times a small cell constant, so they never reach i32::MAX"
-)]
-const fn pixel_coord(offset: u32) -> i32 {
-    offset as i32
 }
 
 /// Fills `area` with `color`. The part outside the image is not drawn.
