@@ -1,6 +1,7 @@
 //! The manifest of a plugin, `plugin.json`.
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use crate::error::ManifestError;
 use crate::fields::Fields;
@@ -222,5 +223,39 @@ impl Manifest {
     #[must_use]
     pub fn description(&self) -> &str {
         &self.description
+    }
+}
+
+/// A plugin folder whose manifest and component path obey the rules.
+#[derive(Debug, Clone)]
+pub struct PluginFolder {
+    manifest: Manifest,
+    component: PathBuf,
+}
+
+impl PluginFolder {
+    /// Opens the plugin in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`ManifestError`] when the manifest or the component path
+    /// breaks a rule.
+    pub fn open(folder: &Path) -> Result<Self, ManifestError> {
+        Err(ManifestError::Read {
+            path: folder.to_path_buf(),
+            source: std::io::ErrorKind::Unsupported.into(),
+        })
+    }
+
+    /// The manifest of the plugin.
+    #[must_use]
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The canonical path of the component.
+    #[must_use]
+    pub fn component(&self) -> &Path {
+        &self.component
     }
 }

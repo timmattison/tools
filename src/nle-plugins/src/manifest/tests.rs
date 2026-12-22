@@ -1,5 +1,8 @@
 //! Tests for the manifest of a plugin.
 
+use std::fs;
+use std::path::Path;
+
 use serde_json::{json, Value};
 
 use super::*;
@@ -266,6 +269,184 @@ fn a_text_that_is_not_one_json_object_is_refused() {
         assert!(
             message.contains("Write one valid JSON object in the file."),
             "{text:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_relative_entry_inside_the_folder_is_valid() {
+    for entry in [
+        "plugin.wasm",
+        "./plugin.wasm",
+        "build/plugin.wasm",
+        "a..b/..plugin",
+    ] {
+        Manifest::parse(&with("entry", entry)).expect(entry);
+    }
+}
+
+#[test]
+fn an_absolute_entry_is_refused() {
+    for entry in ["/plugin.wasm", "/", "//server/plugin.wasm"] {
+        assert_refused(
+            &with("entry", entry),
+            "entry",
+            "Write a path relative to the plugin folder",
+        );
+    }
+}
+
+#[test]
+fn an_entry_with_a_parent_part_is_refused() {
+    for entry in ["..", "../plugin.wasm", "a/../b.wasm", "a/..", "./../p.wasm"] {
+        assert_refused(&with("entry", entry), "entry", "Remove each `..` part");
+    }
+}
+
+#[test]
+fn an_entry_that_names_no_file_is_refused() {
+    for entry in ["", ".", "./", "./."] {
+        assert_refused(
+            &with("entry", entry),
+            "entry",
+            "Write the relative path of the component",
+        );
+    }
+}
+
+/// Makes the folder `folder` with a manifest that has the entry `entry`.
+fn plugin_folder(folder: &Path, entry: &str) {
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join(Manifest::FILE_NAME), with("entry", entry)).unwrap();
+}
+
+/// Makes sure that `folder` is refused for its `entry`, with `next_step`.
+fn assert_entry_refused(folder: &Path, next_step: &str) {
+    let error = PluginFolder::open(folder).expect_err(next_step);
+    assert_eq!(error.field(), Some("entry"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains(next_step), "{message}");
+}
+
+#[test]
+fn a_plugin_folder_gives_the_manifest_and_the_canonical_component() {
+    let root = tempfile::tempdir().unwrap();
+    plugin_folder(root.path(), "./build/plugin.wasm");
+    fs::create_dir(root.path().join("build")).unwrap();
+    fs::write(root.path().join("build/plugin.wasm"), "component").unwrap();
+
+    let plugin = PluginFolder::open(root.path()).unwrap();
+
+    assert_eq!(plugin.manifest().name().as_str(), "my-filter");
+    assert_eq!(
+        plugin.component(),
+        root.path()
+            .canonicalize()
+            .unwrap()
+            .join("build/plugin.wasm")
+    );
+}
+
+#[test]
+fn a_folder_with_no_manifest_cannot_be_read() {
+    let root = tempfile::tempdir().unwrap();
+    let error = PluginFolder::open(root.path()).unwrap_err();
+    assert!(matches!(error, ManifestError::Read { .. }), "{error}");
+    assert_eq!(error.field(), None);
+    let message = error.to_string();
+    assert!(message.contains("No such file"), "{message}");
+    assert!(message.contains("Make sure that"), "{message}");
+}
+
+#[test]
+fn a_manifest_that_is_not_utf8_cannot_be_read() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join(Manifest::FILE_NAME), [0xff, 0xfe]).unwrap();
+    let error = PluginFolder::open(root.path()).unwrap_err();
+    assert!(matches!(error, ManifestError::Read { .. }), "{error}");
+    assert!(error.to_string().contains("UTF-8"), "{error}");
+}
+
+#[test]
+fn a_folder_with_a_bad_manifest_gives_the_error_of_the_field() {
+    let root = tempfile::tempdir().unwrap();
+    plugin_folder(root.path(), "../plugin.wasm");
+    assert_entry_refused(root.path(), "Remove each `..` part");
+}
+
+#[test]
+fn an_entry_that_does_not_exist_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    plugin_folder(root.path(), "plugin.wasm");
+    assert_entry_refused(root.path(), "No such file");
+    assert_entry_refused(root.path(), "Put the component at that path");
+}
+
+#[test]
+fn an_entry_that_is_not_a_file_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    plugin_folder(root.path(), "plugin.wasm");
+    fs::create_dir(root.path().join("plugin.wasm")).unwrap();
+    assert_entry_refused(root.path(), "is not a regular file");
+}
+
+#[cfg(unix)]
+mod links {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// What a refused link tells the author.
+    const LEAVES: &str = "leaves the plugin folder. Put the component inside the folder";
+
+    #[test]
+    fn a_link_to_a_file_outside_the_folder_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("plugin");
+        plugin_folder(&folder, "plugin.wasm");
+        fs::write(root.path().join("outside.wasm"), "component").unwrap();
+        symlink("../outside.wasm", folder.join("plugin.wasm")).unwrap();
+        assert_entry_refused(&folder, LEAVES);
+    }
+
+    #[test]
+    fn a_linked_directory_that_leaves_the_folder_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("plugin");
+        plugin_folder(&folder, "build/plugin.wasm");
+        // The name of this folder starts with the name of the plugin folder.
+        let outside = root.path().join("plugin-outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("plugin.wasm"), "component").unwrap();
+        symlink(&outside, folder.join("build")).unwrap();
+        assert_entry_refused(&folder, LEAVES);
+    }
+
+    #[test]
+    fn a_link_that_stays_in_the_folder_is_valid() {
+        let root = tempfile::tempdir().unwrap();
+        plugin_folder(root.path(), "plugin.wasm");
+        fs::write(root.path().join("real.wasm"), "component").unwrap();
+        symlink("real.wasm", root.path().join("plugin.wasm")).unwrap();
+        let plugin = PluginFolder::open(root.path()).unwrap();
+        assert_eq!(
+            plugin.component(),
+            root.path().canonicalize().unwrap().join("real.wasm")
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_reached_through_a_link_is_valid() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("plugin");
+        plugin_folder(&folder, "plugin.wasm");
+        fs::write(folder.join("plugin.wasm"), "component").unwrap();
+        let link = root.path().join("linked");
+        symlink(&folder, &link).unwrap();
+        let plugin = PluginFolder::open(&link).unwrap();
+        assert_eq!(
+            plugin.component(),
+            folder.canonicalize().unwrap().join("plugin.wasm")
         );
     }
 }

@@ -13,4 +13,4 @@ mod fields;
 mod manifest;
 
 pub use error::ManifestError;
-pub use manifest::{Manifest, PluginName, PluginType};
+pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
