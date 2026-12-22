@@ -1409,6 +1409,19 @@ impl TerminalState {
         };
     }
 
+    /// Tells if the first parameter of the CSI sequence that runs now is a 0
+    /// that the program wrote. `vte` 0.15 also gives a missing parameter as 0,
+    /// thus this function looks for a digit in the bytes of the sequence.
+    fn first_param_is_a_written_zero(&self, params: &vte::Params) -> bool {
+        params.iter().next().and_then(<[u16]>::first) == Some(&0)
+            && self
+                .pending
+                .iter()
+                .rev()
+                .take_while(|byte| **byte != b'[')
+                .any(u8::is_ascii_digit)
+    }
+
     /// Tells if the cursor is on a row of the scrolling region. IL and DL do
     /// nothing when it is not.
     fn cursor_in_scroll_region(&self) -> bool {
@@ -2208,7 +2221,10 @@ impl TerminalState {
                     self.scroll_up();
                 }
             }
-            'T' => {
+            // As CASE_TRACK_MOUSE in xterm's charproc.c, a CSI T with more
+            // than one parameter, or with the parameter 0, is a request to
+            // track the highlight of the mouse. It scrolls nothing.
+            'T' if params.len() == 1 && !self.first_param_is_a_written_zero(params) => {
                 // Scroll down: shift content DOWN within scroll region, clear top
                 let count = count_param(params, 0);
                 self.mark_rows(self.scroll_top, self.scroll_bottom);
