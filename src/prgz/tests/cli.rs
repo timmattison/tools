@@ -161,6 +161,14 @@ fn run_with_stdin(command: &mut Command, input: &[u8]) -> Run {
     }
 }
 
+/// A standard stream that refuses each write: the write end of a pipe that has
+/// no reader. A closed terminal refuses each write too.
+fn unread_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Stdio::from(writer)
+}
+
 /// Make a temporary directory that holds one input file, and answer both the
 /// directory and the path of that file.
 fn fixture(name: &str, bytes: &[u8]) -> (TempDir, PathBuf) {
@@ -538,6 +546,70 @@ fn a_run_over_an_output_that_is_not_there_asks_nothing() {
         !answer.stderr.contains(REPLACE_PROMPT_FRAGMENT),
         "the run printed the prompt though the output was not there: {}",
         answer.stderr
+    );
+}
+
+/// The output file is complete at the time of the report, thus a report that
+/// nobody can read does not change the status.
+#[test]
+fn a_run_whose_report_cannot_be_written_succeeds_and_keeps_the_whole_output() {
+    let bytes = compressible();
+    let (directory, input) = fixture("data.txt", &bytes);
+    let output = directory.path().join("data.txt.gz");
+
+    let answer = run(prgz().arg("--input").arg(&input).stdout(unread_pipe()));
+
+    assert_eq!(
+        answer.code,
+        Some(0),
+        "the run answered a status of {:?} with {}",
+        answer.code,
+        answer.stderr
+    );
+    assert_eq!(gunzip(&output), bytes);
+}
+
+/// Nobody saw the question, thus the `y` that waits on standard input does not
+/// answer it.
+#[test]
+fn a_prompt_that_cannot_be_written_means_no_and_leaves_the_output_untouched() {
+    let (directory, input) = fixture("data.txt", &compressible());
+    let output = directory.path().join("data.txt.gz");
+    let kept = b"the bytes that the user already had".to_vec();
+    std::fs::write(&output, &kept).unwrap();
+    let answer_file = directory.path().join("answer.txt");
+    std::fs::write(&answer_file, b"y\n").unwrap();
+
+    let answer = run(prgz()
+        .arg("--input")
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .stdin(Stdio::from(File::open(&answer_file).unwrap()))
+        .stderr(unread_pipe()));
+
+    assert_eq!(
+        answer.code,
+        Some(FAILURE_STATUS),
+        "the run answered a status of {:?}",
+        answer.code
+    );
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        kept,
+        "the run changed the output file though nobody saw the question"
+    );
+}
+
+#[test]
+fn a_run_with_no_input_flag_whose_help_cannot_be_written_still_fails() {
+    let answer = run(prgz().stderr(unread_pipe()));
+
+    assert_eq!(
+        answer.code,
+        Some(FAILURE_STATUS),
+        "the run answered a status of {:?}",
+        answer.code
     );
 }
 
