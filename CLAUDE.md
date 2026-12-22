@@ -930,7 +930,7 @@ fits the tool:
 | The tool | Function |
 | --- | --- |
 | reads the signals in a thread of its own | `read_in_thread(name, on_signal)` |
-| must end that loop itself, or handles a failed registration before the loop | `iterator()` |
+| does the same, and must end that thread before the process ends | `iterator()` |
 | reads a flag in its loop | `register_flag(&flag)` |
 | reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
 | waits in a future (feature `tokio`) | `first_stop_signal()` |

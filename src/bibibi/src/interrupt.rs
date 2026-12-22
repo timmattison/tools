@@ -1,13 +1,14 @@
 //! Signals: what `bibibi` does when a stop signal arrives.
 //!
 //! [`arm`] starts one thread, through [`stopsignals::read_in_thread`], that
-//! reads SIGHUP, SIGINT, and SIGTERM. On a signal, the thread stores the signal number (only the first signal counts), then stops
-//! the child that runs now: SIGTERM to its process group, and SIGKILL to the
-//! same group after [`GRACE`] if the same child still runs. The main thread
-//! checks [`received`] (through [`check`]) before each step and after each
-//! child. It then returns up the stack, so the patch file and the scratch
-//! worktree drop and clean up. Only after that does `main` print the message
-//! and exit with [`stopsignals::exit_status`].
+//! reads SIGHUP, SIGINT, and SIGTERM. On a signal, the thread stores the signal
+//! number (only the first signal counts), then stops the child that runs now:
+//! SIGTERM to its process group, and SIGKILL to the same group after [`GRACE`]
+//! if the same child still runs. The main thread checks [`received`] (through
+//! [`check`]) before each step and after each child. It then returns up the
+//! stack, so the patch file and the scratch worktree drop and clean up. Only
+//! after that does `main` print the message and exit with
+//! [`stopsignals::exit_status`].
 //!
 //! # An inherited "ignore" stays
 //!
