@@ -38,21 +38,34 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The pause between two looks at a state.
 const GLANCE: Duration = Duration::from_millis(20);
 
-/// The shell that sets SIGHUP to ignore and then replaces itself with `beta`.
-/// An ignored signal stays ignored after `exec`.
+/// The shell that starts `beta` when the test does not start it directly.
 const SHELL: &str = "/bin/sh";
 
-/// The script that starts `beta` as `nohup` does. `nohup` itself moves the
-/// output off the terminal, and `beta record` then refuses to start.
-const IGNORE_HANGUP: &str = "trap '' HUP; exec \"$0\" \"$@\"";
-
-/// How `beta` treats the hangup of its terminal.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How the hangup of the terminal reaches `beta`.
+#[derive(Clone, Copy)]
 pub enum Hangup {
-    /// SIGHUP has its default action, as in a start from a terminal.
-    Default,
-    /// The parent set SIGHUP to ignore, as `nohup` does.
+    /// `beta` gets the SIGHUP, as in a start from a terminal.
+    Signals,
+    /// The parent set SIGHUP to ignore, as `nohup` does. `nohup` itself moves
+    /// the output off the terminal, and `beta record` then refuses to start.
     Ignored,
+    /// Only the parent gets the SIGHUP, because it leads the session. A job that
+    /// a shell disowned is in the same state.
+    Missed,
+}
+
+impl Hangup {
+    /// The script that starts `beta` in this state. It gets the command of
+    /// `beta` as `$0` and its arguments.
+    fn script(self) -> Option<&'static str> {
+        match self {
+            Self::Signals => None,
+            // An ignored signal stays ignored after `exec`.
+            Self::Ignored => Some("trap '' HUP; exec \"$0\" \"$@\""),
+            // A caught signal has its default action in a child.
+            Self::Missed => Some("trap : HUP; \"$0\" \"$@\"; exit $?"),
+        }
+    }
 }
 
 /// One run of `beta record`.
@@ -129,17 +142,14 @@ impl Run {
             clippy::disallowed_methods,
             reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
         )]
-        let mut command = CommandBuilder::new(match hangup {
-            Hangup::Default => beta,
-            Hangup::Ignored => SHELL,
-        });
+        let mut command = CommandBuilder::new(hangup.script().map_or(beta, |_| SHELL));
         for name in
             childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
         {
             command.env_remove(name);
         }
-        if hangup == Hangup::Ignored {
-            command.args(["-c", IGNORE_HANGUP, beta]);
+        if let Some(script) = hangup.script() {
+            command.args(["-c", script, beta]);
         }
         command.args(["record", "-o"]);
         command.arg(dir.path().join(RECORDING));
@@ -235,7 +245,8 @@ impl Run {
             .expect("the terminal takes the keys");
     }
 
-    /// Sends `signal` to `beta`.
+    /// Sends `signal` to `beta`. The parent of [`Hangup::Missed`] gets it in
+    /// place of `beta`.
     pub fn signal(&self, signal: c_int) {
         let pid = self.beta.process_id().expect("the process ID of beta");
         send(pid.try_into().expect("a process ID"), signal).expect("beta takes the signal");

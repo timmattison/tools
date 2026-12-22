@@ -13,7 +13,7 @@ wait
 
 /// Starts a recording of [`WAITING`], and waits until the program runs.
 fn start_waiting() -> Run {
-    let mut run = Run::start(WAITING, Hangup::Default);
+    let mut run = Run::start(WAITING, Hangup::Signals);
     run.wait_for(READY);
     run
 }
@@ -56,7 +56,7 @@ fn a_sigint_saves_the_recording_and_ends_the_program() {
 /// not stop the read of the output that the terminal still holds.
 #[test]
 fn the_last_output_of_a_program_is_in_the_recording() {
-    let mut run = Run::start("#!/bin/sh\nseq 1 2000\necho LAST-LINE\n", Hangup::Default);
+    let mut run = Run::start("#!/bin/sh\nseq 1 2000\necho LAST-LINE\n", Hangup::Signals);
     run.assert_exit_code(0);
     let output = run.recorded_output();
     assert!(output.ends_with("2000\r\nLAST-LINE\r\n"), "{output:?}");
@@ -66,7 +66,7 @@ fn the_last_output_of_a_program_is_in_the_recording() {
 /// must not wait for it.
 #[test]
 fn a_program_that_ends_needs_no_key_to_end_the_recording() {
-    let mut run = Run::start("#!/bin/sh\necho READY\nsleep 1\n", Hangup::Default);
+    let mut run = Run::start("#!/bin/sh\necho READY\nsleep 1\n", Hangup::Signals);
     run.assert_exit_code(0);
     assert!(run.recorded_output().contains(READY));
 }
@@ -76,7 +76,7 @@ fn a_program_that_ends_needs_no_key_to_end_the_recording() {
 #[test]
 fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
     let ignoring = WAITING.replace("#!/bin/sh\n", "#!/bin/sh\ntrap '' HUP\n");
-    let mut run = Run::start(&ignoring, Hangup::Default);
+    let mut run = Run::start(&ignoring, Hangup::Signals);
     run.wait_for(READY);
     run.signal(libc::SIGTERM);
     assert_stopped(run, 143);
@@ -88,7 +88,7 @@ fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
 fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
     let mut run = Run::start(
         "#!/bin/sh\necho \"$$\" > \"$0.pids\"\necho READY\nexec yes\n",
-        Hangup::Default,
+        Hangup::Signals,
     );
     run.wait_for(READY);
     // The program fills the terminal in this time. A slow machine fills less of
@@ -97,4 +97,49 @@ fn a_terminal_that_takes_no_output_does_not_stop_the_save() {
     run.signal(libc::SIGTERM);
     run.wait_for_save_and_exit_without_a_read();
     assert_stopped(run, 143);
+}
+
+/// Reads lines until the end of the input. A line that the program runs shows
+/// `RAN`.
+const READING: &str = r#"#!/bin/sh
+echo "$$" > "$0.pids"
+echo READY
+while read -r line; do echo "RAN $line"; done
+echo INPUT-ENDED
+sleep 1
+echo LAST-LINE
+"#;
+
+/// A person who set SIGHUP to ignore asked for the hangup to have no effect, so
+/// the recording continues with no terminal until the program ends. The program
+/// sees the end of its input, or a shell waits forever. The half-typed line
+/// must not run.
+#[test]
+fn a_recording_that_ignores_the_hangup_continues_with_no_terminal() {
+    let mut run = Run::start(READING, Hangup::Ignored);
+    run.wait_for(READY);
+    run.press(b"half-typed");
+    run.wait_for("half-typed");
+    run.close_terminal();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.contains("INPUT-ENDED"), "{output:?}");
+    assert!(output.contains("LAST-LINE"), "{output:?}");
+    assert!(!output.contains("RAN"), "{output:?}");
+    run.assert_no_program_stays();
+}
+
+/// The end of the keys of a terminal is a hangup, also when no signal comes.
+/// The half-typed line must not run.
+#[test]
+fn a_terminal_that_closes_with_no_signal_stops_the_recording() {
+    let mut run = Run::start(READING, Hangup::Missed);
+    run.wait_for(READY);
+    run.press(b"half-typed");
+    run.wait_for("half-typed");
+    run.close_terminal();
+    run.assert_exit_code(129);
+    let output = run.recorded_output();
+    assert!(!output.contains("RAN"), "{output:?}");
+    run.assert_no_program_stays();
 }
