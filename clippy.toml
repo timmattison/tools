@@ -121,13 +121,18 @@ disallowed-methods = [
     #
     # `SignalsInfo::new` is the function under the alias
     # `signal_hook::iterator::Signals`, so this one path covers both names.
-    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::read_in_thread or stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
+    #
+    # `stopsignals::iterator` belongs to the one entrance, but it is in the list
+    # too. A caller that starts a thread after this call has the wrong start
+    # order. `stopsignals::read_in_thread` holds the correct one.
+    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::read_in_thread instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_usize", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_conditional_shutdown", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_conditional_default", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "tokio::signal::ctrl_c", reason = "wait for stopsignals::first_stop_signal instead; this call reads SIGINT only, and it replaces a SIGINT that the parent set to ignore" },
     { path = "tokio::signal::unix::signal", reason = "wait for stopsignals::first_stop_signal instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "stopsignals::iterator", reason = "call stopsignals::read_in_thread instead; it starts the thread before the registration, thus a thread that cannot start leaves each signal its default action. A tool that must end its thread before the process ends says so at its call site with an #[expect]" },
 ]
 
 # A full-screen tool enters the alternate screen so that the shell screen comes

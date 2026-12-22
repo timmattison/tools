@@ -261,6 +261,10 @@ fn child() {
     unsafe { libc::alarm(ALARM_SECONDS) };
     match mode.as_str() {
         LIST => report(&numbers(&stopsignals::signals_to_read())),
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this child tests iterator itself"
+        )]
         ITERATOR => match stopsignals::iterator().expect("register the signals") {
             Some(mut signals) => {
                 signals_to_raise().into_iter().for_each(raise);

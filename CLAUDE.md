@@ -944,6 +944,8 @@ while !stop.load(Ordering::SeqCst) {
 ```
 
 - `iterator()` gives `None` when the parent set each stop signal to ignore.
+  Clippy refuses the call, and a tool that must end its thread states that
+  reason with an `#[expect]`.
 - `read_in_thread` starts no thread when the parent set each stop signal to
   ignore. Else it returns after the thread registered the signals. If the thread
   cannot start, each signal keeps its default action.
@@ -991,6 +993,8 @@ the workspace lint set:
 - `signal_hook::flag::register_conditional_shutdown` and
   `signal_hook::flag::register_conditional_default`
 - `tokio::signal::ctrl_c` and `tokio::signal::unix::signal`
+- `stopsignals::iterator`, because a thread that starts after the registration
+  has the wrong start order, and `read_in_thread` holds the correct one
 
 A site that registers a different signal states its exemption with
 `#[expect(clippy::disallowed_methods, reason = "...")]`:
@@ -1000,11 +1004,16 @@ A site that registers a different signal states its exemption with
   `wb` registers SIGQUIT also when its parent set it to ignore, because
   `stopsignals` does not hold that signal
 
+A site that must end its signal thread calls `stopsignals::iterator`, and it
+states its exemption in the same way.
+
 ### What the Ban Does Not Prove
 
 - The ban does not name each entrance of `signal-hook`.
   `SignalsInfo::with_exfiltrator`, `add_signal`, and the functions of
   `signal_hook::low_level` stay open.
+- An exempt call of `stopsignals::iterator` can still have the wrong start
+  order, because clippy does not read what the site does with the iterator.
 - A raw `libc::signal` or `libc::sigaction` stays open. `glance` sets its
   SIGTERM handler with `libc::signal`, because launchd must see the exit status
   0 when a person stops the status item.
@@ -1016,9 +1025,10 @@ A site that registers a different signal states its exemption with
 ### Guards Enforcing This
 
 - `clippy.toml` `disallowed-methods` — a direct registration outside
-  `stopsignals` fails the build. `src/repo-guards/tests/stop_signal_ban.rs` runs
-  clippy on a fixture of each banned function and of each syntactic form, and it
-  reads the real `clippy.toml`.
+  `stopsignals` fails the build, and a raw call of `stopsignals::iterator` fails
+  too. `src/repo-guards/tests/stop_signal_ban.rs` runs clippy on a fixture of
+  each banned function and of each syntactic form, and it reads the real
+  `clippy.toml`.
 - `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
   as `ufa`, repeats each entry of the ban. Clippy reads only the nearest file.
 
