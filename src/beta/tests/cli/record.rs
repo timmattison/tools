@@ -51,3 +51,22 @@ fn a_sigint_saves_the_recording_and_ends_the_program() {
     run.signal(libc::SIGINT);
     assert_stopped(run, 130);
 }
+
+/// The program ends immediately after its output. The end of the program must
+/// not stop the read of the output that the terminal still holds.
+#[test]
+fn the_last_output_of_a_program_is_in_the_recording() {
+    let mut run = Run::start("#!/bin/sh\nseq 1 2000\necho LAST-LINE\n", Hangup::Default);
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.ends_with("2000\r\nLAST-LINE\r\n"), "{output:?}");
+}
+
+/// The read of the keys blocks until a person types, so the end of the run
+/// must not wait for it.
+#[test]
+fn a_program_that_ends_needs_no_key_to_end_the_recording() {
+    let mut run = Run::start("#!/bin/sh\necho READY\nsleep 1\n", Hangup::Default);
+    run.assert_exit_code(0);
+    assert!(run.recorded_output().contains(READY));
+}
