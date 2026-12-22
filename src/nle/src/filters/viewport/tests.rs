@@ -1240,6 +1240,19 @@ fn a_range_that_starts_with_g1_selected_repaints_ascii_text_as_ascii() {
 }
 
 #[test]
+fn a_range_that_starts_in_an_open_sequence_with_g1_selected_still_selects_g0() {
+    // The OSC is open at the start of the range. The terminal drops an SI that
+    // comes before an ESC.
+    let stream = [
+        (1.0, "ab\x0e\x1b]0;ti"),
+        (4.0, "tle\x07\x1b)0\x0f"),
+        (7.0, "\x1b[3;1Hlqk"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
 fn a_range_that_starts_in_the_line_drawing_set_repaints_ascii_text_as_ascii() {
     // The letters q, u and k of "quick" are line-drawing characters in the
     // DEC set. The scroll in the range makes the filter paint them again.
