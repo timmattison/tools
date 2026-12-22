@@ -477,6 +477,37 @@ fn an_ignored_hangup_does_not_interrupt_the_command_of_a_script() {
     assert_the_script_continues("stty -icanon\necho READY", |run| run.wait_for(READY));
 }
 
+/// The program read the line that the user submitted, so it holds no key.
+#[test]
+fn a_submitted_answer_does_not_make_an_ignored_hangup_interrupt_a_script() {
+    assert_the_script_continues(
+        r#"echo READY
+read -r answer
+echo "GOT $answer"
+stty -icanon
+echo SINGLE-KEYS"#,
+        |run| {
+            run.wait_for(READY);
+            run.press(b"yes\n");
+            run.wait_for("SINGLE-KEYS");
+        },
+    );
+}
+
+/// The bytes after an Enter are a new line that the user did not submit, also
+/// when one read holds both.
+#[test]
+fn a_half_typed_line_behind_a_submitted_answer_does_not_run() {
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", BASH_VI);
+    let mut run = Run::start(&program, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    // The echo of the command does not contain `GO-2`.
+    run.press_and_wait(b"echo GO-$((1+1)); read -r answer\n", "GO-2");
+    run.press(format!("yes\n{HALF_LINE}").as_bytes());
+    run.wait_for("6*7))");
+    assert_the_line_does_not_run(run);
+}
+
 /// A shell at a continuation prompt holds the first lines of a command that is
 /// not complete. One Ctrl-D runs such a here-document.
 #[test]
