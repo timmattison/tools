@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use childenv::InheritedGitEnvironment;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tempfile::TempDir;
-use termstate::{TerminalState, TerminalTheme};
+use termstate::{ColorSource, TerminalState, TerminalTheme};
 
 /// The longest time that a wait takes. It is much longer than a run takes, also
 /// on a busy machine.
@@ -332,6 +332,26 @@ fn a_resize_at_the_start_prompt_does_not_start_the_playback() {
     run.wait_for_rows(&["        NOTE", "a terminal", "with text"]);
     run.press(RIGHT);
     run.wait_for_rows(&["", "a terminal", "with text"]);
+}
+
+#[test]
+fn a_text_after_the_playback_has_the_default_colors() {
+    let events = r#"[{"time":0.0,"type":"o","data":"\u001b[7;31mred"}]"#;
+    for annotations in ["[]", NOTE_ABOVE] {
+        let mut run = Run::start(&recording(events, annotations), &["--paused"], (40, 10));
+        run.wait_for("the output", |text| text.contains("red"));
+        run.press("q");
+        run.wait_for("the status", |text| text.contains("Playback "));
+
+        // A terminal can ignore the alternate screen, as the mosh server does.
+        let mut screen = TerminalState::new(40, 10, TerminalTheme::auto());
+        let bytes = run.playback() + "\r\nx";
+        screen.process_output(&bytes).expect("a feed");
+        let (_, row) = screen.get_cursor_position();
+        let cell = &screen.get_grid()[row][0];
+        let look = (cell.ch, cell.fg_source, cell.reverse);
+        assert_eq!(look, ('x', ColorSource::Default, false), "{bytes:?}");
+    }
 }
 
 #[test]
