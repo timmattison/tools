@@ -35,3 +35,19 @@ fn a_hangup_saves_the_recording_and_ends_the_program() {
     run.close_terminal();
     assert_stopped(run, 129);
 }
+
+#[test]
+fn a_sigterm_saves_the_recording_and_ends_the_program() {
+    let run = start_waiting();
+    run.signal(libc::SIGTERM);
+    assert_stopped(run, 143);
+}
+
+/// The Ctrl-C key does not send this signal, because `beta record` sets the
+/// terminal to raw mode. A `kill -INT` from a different process sends it.
+#[test]
+fn a_sigint_saves_the_recording_and_ends_the_program() {
+    let run = start_waiting();
+    run.signal(libc::SIGINT);
+    assert_stopped(run, 130);
+}
