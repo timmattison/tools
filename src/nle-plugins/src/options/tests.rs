@@ -188,6 +188,15 @@ fn an_absent_necessary_field_is_refused() {
 }
 
 #[test]
+fn a_typo_in_the_type_field_reports_the_typo_and_not_the_absent_type() {
+    assert_refused(
+        r#"{"k":{"tpye":"number","default":1,"label":"a","min":0}}"#,
+        "options.k.tpye",
+        "The permitted fields are `type`, `default`, `label`, `help`, `min`, `max`, `step`, `max_length`, `values`.",
+    );
+}
+
+#[test]
 fn a_type_label_or_help_that_is_not_a_string_is_refused() {
     for field in ["type", "label", "help"] {
         for value in [json!(null), json!(3), json!({})] {
