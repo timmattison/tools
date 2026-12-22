@@ -124,7 +124,7 @@ fn panels_root() -> Element {
     rsx! {
         PreviewPane { rendered, transport, theme }
         Timeline { loaded, rendered, transport, view, selection, banner }
-        PropertiesPanel { loaded, selection, on_result: |_| {} }
+        PropertiesPanel { loaded, selection, rendered, on_result: |_| {} }
     }
 }
 

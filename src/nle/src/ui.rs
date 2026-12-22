@@ -507,6 +507,7 @@ pub(crate) fn App() -> Element {
             PropertiesPanel {
                 loaded,
                 selection,
+                rendered,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -711,12 +712,13 @@ fn mark_text(mark: &Mark) -> String {
 /// redaction panel, the color scheme panel, the keystroke HUD panel, the
 /// chapter panel, and the annotation panel. `selection` holds the region that
 /// a person selected on the timeline, and the speed panel takes its region from
-/// it. `on_result` gets the outcome of each edit: `Ok`, or the message of the
-/// banner.
+/// it, through the time map of `rendered`. `on_result` gets the outcome of each
+/// edit: `Ok`, or the message of the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selection>>,
+    rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -731,7 +733,7 @@ fn PropertiesPanel(
             if let Some((metadata, serial)) = open {
                 {metadata_rows(&metadata)}
                 ClipsPanel { loaded, on_result }
-                SpeedPanel { loaded, selection, on_result }
+                SpeedPanel { loaded, selection, rendered, on_result }
                 FastForwardPanel { loaded, on_result }
                 IdlePanel { loaded, on_result }
                 div { class: "metadata-item",
@@ -756,15 +758,16 @@ fn PropertiesPanel(
 /// The speed panel: three fields for a region and a speed, the button that
 /// applies them, and the time dilation filters of the project. A region that a
 /// person selects on the timeline (`selection`) fills the Start and End fields
-/// (see `RegionFields`). `on_result` gets the outcome of each Apply Speed and
+/// with its times on `rendered` (see `RegionFields`). `on_result` gets the outcome of each Apply Speed and
 /// each Remove.
 #[component]
 fn SpeedPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selection>>,
+    rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let region = use_region_fields(selection);
+    let region = use_region_fields(selection, rendered);
     let [start, end] = region.texts();
     let mut speed = use_signal(String::new);
     let rows = speed_rows(&loaded.read());
