@@ -51,6 +51,12 @@ pub(super) fn use_region_fields(
 }
 
 impl RegionFields {
+    /// The frame of a panel that applies a filter to a region. `rest` comes
+    /// after the two fields.
+    pub(super) fn panel(self, heading: &'static str, rest: Element) -> Element {
+        rest
+    }
+
     /// The texts that the Start field and the End field show, in this order:
     /// the times of the selection after each filter of the project, or the
     /// typed texts when there is no selection or a person typed over it. The
