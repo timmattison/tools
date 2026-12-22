@@ -1024,7 +1024,7 @@ A site that registers a different signal states its exemption with
 
 ### Tools Currently Using stopsignals
 
-- `swt` - the teardown of a run, through `iterator`, and the exit status
+- `swt` - the teardown of a run, through `read_in_thread`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
 - `bibibi` - the stop of the build or the test and the cleanup of a run,
