@@ -168,7 +168,9 @@ pub fn signals_to_read() -> Vec<c_int> {
 /// Gives `None` when the parent set every stop signal to ignore. Then no signal
 /// can arrive, and a thread that waits for one has nothing to do.
 ///
-/// A drop of the [`Signals`] ends the registration.
+/// A drop of the [`Signals`] does not give a signal back to its default action,
+/// because `signal-hook` keeps its handler until the process ends. Such a signal
+/// then has no effect. Thus a tool keeps the [`Signals`] for its whole run.
 ///
 /// # Errors
 ///
