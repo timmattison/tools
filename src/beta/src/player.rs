@@ -9,7 +9,8 @@ use anyhow::Result;
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event as TermEvent, KeyCode},
-    queue,
+    execute, queue,
+    style::{Attribute, SetAttribute},
     terminal::{self, Clear, ClearType},
 };
 use tokio::time::{interval, Instant};
@@ -95,6 +96,8 @@ pub async fn play(file_path: PathBuf, speed: f64, paused: bool) -> Result<()> {
         }
     }
 
+    // A terminal that ignores the alternate screen keeps the last colors.
+    execute!(stdout(), SetAttribute(Attribute::Reset))?;
     // The session restores the terminal on drop, and the status prints after it.
     drop(session);
 
