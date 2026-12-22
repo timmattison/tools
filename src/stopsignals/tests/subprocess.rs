@@ -48,7 +48,7 @@ const FIRST_WITHIN_QUIET: &str = "first-within-quiet";
 
 /// The mode that reads with `read_in_thread()`, raises each signal of
 /// [`RAISE_VARIABLE`], and reports each signal that the handler got and the
-/// name of its thread, or [`NO_SIGNAL`].
+/// name of its thread.
 const IN_THREAD: &str = "in-thread";
 
 /// The name that [`IN_THREAD`] gives to the thread that reads the signals.
@@ -216,7 +216,9 @@ fn wait_for_the_first_signal(bound: Option<Duration>) -> Option<c_int> {
 }
 
 /// Reads with `read_in_thread()`, and raises one signal at a time. It waits
-/// for the report of the handler before it raises the next one.
+/// for the report of the handler before it raises the next one. It does not
+/// wait after a signal that is still set to ignore, because that signal cannot
+/// arrive.
 fn raise_to_a_thread() {
     let (sender, arrivals) = mpsc::channel();
     stopsignals::read_in_thread(READER_NAME, move |signal| {
@@ -228,6 +230,9 @@ fn raise_to_a_thread() {
     .expect("read the signals");
     for signal in signals_to_raise() {
         raise(signal);
+        if !stopsignals::signals_to_read().contains(&signal) {
+            continue;
+        }
         match arrivals.recv_timeout(DELIVERY_BOUND) {
             Ok(arrival) => report(&arrival),
             Err(_) => report(NO_SIGNAL),
@@ -458,12 +463,7 @@ fn the_handler_gets_each_stop_signal_in_order_on_the_named_thread() {
 #[test]
 fn the_handler_does_not_get_a_hangup_that_the_parent_ignores() {
     let ended = run(IN_THREAD, &[SIGHUP], &[SIGHUP, SIGTERM]);
-    assert_eq!(
-        ended.reports,
-        [NO_SIGNAL.to_string(), arrival(SIGTERM)],
-        "{:?}",
-        ended.status
-    );
+    assert_eq!(ended.reports, [arrival(SIGTERM)], "{:?}", ended.status);
     assert!(ended.status.success(), "{:?}", ended.status);
 }
 
