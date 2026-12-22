@@ -266,6 +266,16 @@ impl Run {
             .expect("the terminal takes the keys");
     }
 
+    /// Types `bytes`, and waits until the terminal shows `text` after that.
+    pub fn press_and_wait(&mut self, bytes: &[u8], text: &str) {
+        let start = self.shown.len();
+        self.press(bytes);
+        self.wait_until(&format!("the new output {text:?}"), |run| {
+            let new = run.shown.get(start..).unwrap_or_default();
+            String::from_utf8_lossy(new).contains(text).then_some(())
+        });
+    }
+
     /// Types `bytes`, a large number of bytes, into the terminal.
     ///
     /// A thread does the write, because the write blocks while `beta` does not

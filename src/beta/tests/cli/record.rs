@@ -348,6 +348,96 @@ fn a_shell_with_a_command_that_reads_ends_when_the_ignored_terminal_closes() {
     run.assert_no_program_stays();
 }
 
+/// The command of a `bash` in vi mode, with no startup file.
+const BASH_VI: &str = "bash --norc --noprofile -o vi -i";
+
+/// The command of a `zsh` in vi mode, with no startup file.
+const ZSH_VI: &str = "zsh -f -o vi -i";
+
+/// A line that shows `HALF-42` if a shell runs it, also only the part after
+/// the `;`.
+const HALF_LINE: &str = "echo no; echo HALF-$((6*7))";
+
+/// The key that leaves the insert mode of a vi line editor.
+const ESCAPE: &[u8] = b"\x1b";
+
+/// What the terminal shows when the cursor moves to the left.
+const CURSOR_LEFT: &str = "\u{8}";
+
+/// What the terminal shows when the cursor moves to the right.
+const CURSOR_RIGHT: &str = "\u{1b}[C";
+
+/// Starts `shell` with the prompt [`READY`], types [`HALF_LINE`], and does not
+/// submit it.
+fn start_with_a_half_typed_line(shell: &str) -> Run {
+    let program = SHELL_AT_A_PROMPT.replace("sh -i", shell);
+    let mut run = Run::start(&program, Parent::IgnoresHangup);
+    run.wait_for(READY);
+    run.press(HALF_LINE.as_bytes());
+    run.wait_for("6*7))");
+    run
+}
+
+/// Closes the terminal, and asserts that the shell ends and did not run the
+/// half-typed line.
+fn assert_the_line_does_not_run(mut run: Run) {
+    run.close_terminal();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(!output.contains("HALF-42"), "{output:?}");
+    run.assert_no_program_stays();
+}
+
+/// Ctrl-U removes only the text before the cursor of a vi line editor.
+#[test]
+fn a_vi_shell_with_the_cursor_in_the_line_does_not_run_it() {
+    let mut run = start_with_a_half_typed_line(BASH_VI);
+    run.press_and_wait(ESCAPE, CURSOR_LEFT);
+    run.press_and_wait(b"F;aZ", "Z");
+    assert_the_line_does_not_run(run);
+}
+
+/// Ctrl-U removes no text in the command mode of `bash`.
+#[test]
+fn a_bash_in_the_vi_command_mode_does_not_run_the_line() {
+    let mut run = start_with_a_half_typed_line(BASH_VI);
+    run.press_and_wait(ESCAPE, CURSOR_LEFT);
+    // The cursor goes to the start of the line. `readline` draws that as a move
+    // to the start of the row, and then to the right.
+    run.press_and_wait(b"0", CURSOR_RIGHT);
+    assert_the_line_does_not_run(run);
+}
+
+/// Ctrl-D does not end `zsh` in the command mode.
+#[test]
+fn a_zsh_in_the_vi_command_mode_ends_and_does_not_run_the_line() {
+    let mut run = start_with_a_half_typed_line(ZSH_VI);
+    run.press_and_wait(ESCAPE, CURSOR_LEFT);
+    assert_the_line_does_not_run(run);
+}
+
+/// A key can change or interrupt the work of a command in the foreground, for
+/// example an editor. The read ends after 3 seconds with no key.
+#[test]
+fn a_command_that_reads_single_keys_gets_no_key_from_an_ignored_hangup() {
+    let mut run = Run::start(
+        r#"#!/bin/sh
+echo "$$" > "$0.pids"
+set -m
+sh -c 'stty -icanon -echo min 0 time 30; echo READY; keys=$(dd bs=100 count=1 2>/dev/null | od -An -tx1); echo "KEYS[$keys]"'
+echo LAST-LINE
+"#,
+        Parent::IgnoresHangup,
+    );
+    run.wait_for(READY);
+    run.close_terminal();
+    run.assert_exit_code(0);
+    let output = run.recorded_output();
+    assert!(output.contains("KEYS[]"), "{output:?}");
+    assert!(output.contains("LAST-LINE"), "{output:?}");
+    run.assert_no_program_stays();
+}
+
 /// The end of the keys of a terminal is a hangup, also when no signal comes.
 /// The program ignores the SIGHUP, so it has the time to run a half-typed line,
 /// but no newline must come.
