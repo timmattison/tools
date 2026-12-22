@@ -610,3 +610,49 @@ fn a_character_with_no_width_does_not_show() {
     assert!(shown("a\u{200d}b\u{fe0f}") == plain, "the joiner shows");
     assert!(shown("a\u{301}b") == plain, "the accent shows");
 }
+
+#[test]
+fn an_annotation_with_an_unusable_time_does_not_show_and_gives_no_band() {
+    let plain = frames_of(&recording(&[]));
+    let annotated = frames_of(&recording(&[
+        note(-1.0, 3.0, "Hello", &above()),
+        note(1.0, 0.0, "Hello", &below()),
+        note(3.0, -2.0, "Hello", &below()),
+    ]));
+    assert!(plain == annotated, "an annotation changes the frames");
+}
+
+#[test]
+fn an_overlay_annotation_outside_the_terminal_goes_to_the_last_cell() {
+    let (left, top, _, _) = box_of("Hi", &overlay(ROWS + 10, COLUMNS + 10));
+    assert_eq!((left, top), cell_corner(ROWS - 1, COLUMNS - 1));
+}
+
+#[test]
+fn the_text_of_an_annotation_scales_with_the_frame() {
+    let recording = recording(&[note(1.0, 2.0, "Hello", &below())]);
+    // The number of pixel rows of the box that hold a part of the text.
+    let text_height = |frame: &RgbImage| {
+        let (left, top, right, bottom) = yellow_box(frame).expect("the annotation shows");
+        (top..bottom)
+            .filter(|&y| (left..right).any(|x| pixel(frame, (x, y)) != YELLOW))
+            .count()
+    };
+    let natural = text_height(&frames_of(&recording)[1]);
+    let half = text_height(&frame_at_resolution(&recording, "390x375"));
+    assert!(
+        (2 * half).abs_diff(natural) <= 3,
+        "the text is {natural} px high, and {half} px in a frame of half the size"
+    );
+}
+
+#[test]
+fn an_underline_of_the_terminal_shows_at_each_scale() {
+    let mut recording = recording(&[note(1.0, 2.0, "Hello", &below())]);
+    recording["events"][0]["data"] = json!("\u{1b}[?25l\u{1b}[4;38;2;255;0;0m.....");
+    // The scale is 86 / 780, thus the underline goes from 13.8 px to 14.2 px,
+    // and the two edges round to one pixel row.
+    let frame = frame_at_resolution(&recording, "86x90");
+    let (_, top, _, bottom) = color_box(&frame, RED).expect("the underline shows");
+    assert_eq!(bottom - top, 1);
+}
