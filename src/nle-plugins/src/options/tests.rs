@@ -761,3 +761,15 @@ fn the_entries_are_in_the_declared_order() {
         ]
     );
 }
+
+#[test]
+fn an_object_that_json_cannot_hold_names_its_field() {
+    let next_step = "Use numbers in the range of a 64-bit float, and valid Unicode text.";
+    for (options, field) in [
+        (r#"{"\ud800":{}}"#, "options"),
+        (r#"{"k":{"\ud800":1}}"#, "options.k"),
+        (r#"{"k":1e999}"#, "options.k"),
+    ] {
+        assert_refused(options, field, next_step);
+    }
+}
