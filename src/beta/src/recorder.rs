@@ -1,10 +1,14 @@
+// `println!` and `eprintln!` panic when the terminal is gone, and a panic can
+// stop the save. A message goes through `tell`, or it ignores its error.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use anyhow::{Context, Result};
 use crossterm::{terminal, tty::IsTty};
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use std::ffi::c_int;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -230,6 +234,18 @@ fn record_input(
     });
 }
 
+/// Tells the user where the recording goes and how to stop it.
+#[expect(
+    clippy::print_stdout,
+    reason = "no recording exists yet, so a panic loses no data"
+)]
+fn announce(output_path: &Path) {
+    println!("Recording session to: {}", output_path.display());
+    println!("To stop the recording, end the recorded program. In a shell, type 'exit'.");
+    println!("Ctrl-C goes to the recorded program.");
+    println!();
+}
+
 /// Writes `message` to the terminal, on a line of its own.
 ///
 /// After a hangup, the terminal is gone and each write to it fails. `println!`
@@ -426,10 +442,7 @@ pub async fn record(
     let (stop, stops) = mpsc::channel();
     report_stop_signals(stop.clone())?;
 
-    println!("Recording session to: {}", output_path.display());
-    println!("To stop the recording, end the recorded program. In a shell, type 'exit'.");
-    println!("Ctrl-C goes to the recorded program.");
-    println!();
+    announce(&output_path);
 
     // Enable raw mode for immediate character input
     terminal::enable_raw_mode().context("Failed to enable raw mode")?;
