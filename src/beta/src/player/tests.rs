@@ -483,3 +483,33 @@ fn an_overlay_keeps_its_cell_when_the_recording_moves_down() {
 
     assert_eq!(during[2], "bbbbbHEREbbbbbbbbbbb");
 }
+
+#[test]
+fn the_playback_goes_on_after_the_last_event_until_the_last_annotation_ends() {
+    let mut recording = recording(vec![output(0.0, "text")]);
+    recording.annotations = vec![note("HI", over(0, 0)), note("X", over(3, 0))];
+    recording.annotations[1].duration = 1.0;
+    let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+    assert!(!viewer.player.is_complete());
+
+    viewer.play_to(2.5);
+    assert!(!viewer.player.is_complete());
+    assert_eq!(viewer.rows()[0], "HIxt");
+
+    viewer.play_to(3.0);
+    assert!(viewer.player.is_complete());
+    assert_eq!(viewer.rows()[0], "text");
+}
+
+#[test]
+fn an_annotation_does_not_make_the_playback_longer_than_the_duration() {
+    let mut recording = recording(vec![output(0.0, "text")]);
+    recording.duration = 2.0;
+    recording.annotations = vec![note("HI", over(0, 0))];
+    let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+
+    viewer.play_to(1.5);
+    assert!(!viewer.player.is_complete());
+    viewer.play_to(2.0);
+    assert!(viewer.player.is_complete());
+}
