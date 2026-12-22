@@ -401,6 +401,15 @@ fn tui(interval: Span) -> ExitCode {
         &chrono::Local,
     );
     match result {
+        // A draw fails when the terminal closes, and this loop can see that
+        // before the thread of the terminal does. It is the same normal end.
+        // A return drops the terminal of ratatui. That drop fails to show the
+        // cursor, and its message to the closed terminal makes a panic. So the
+        // process ends here, as it does in the thread.
+        _ if terminal_is_gone() => {
+            sampler.stopper().stop();
+            std::process::exit(libc::EXIT_SUCCESS)
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // The session has not dropped yet, so the screen is still the
