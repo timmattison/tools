@@ -384,8 +384,10 @@ The editing engine of the crate has seven parts:
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
   registered by kind. The filters of a project run in order, each on the whole
   timeline or on a range of it. An event filter,
-  `Fn(&[Event], &FilterOptions) -> Vec<Event>`, gets the events of its region,
-  and the later events move by the change in the time of its last event. An
+  `Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String>`, gets the events
+  of its region, and the later events move by the change in the time of its last
+  event. A filter of each form can answer an error message. The render then
+  fails with an error that names the kind and holds the message. An
   in-place filter (`register_in_place`) also gets the length of its region and
   whether anything comes after it. It rewrites its region and moves nothing. A
   span filter (`register_span`) also gets the length of its region and answers
