@@ -595,11 +595,16 @@ fn a_text_of_wide_characters_wraps_between_its_characters() {
 
 #[test]
 fn an_overlay_text_near_the_right_edge_wraps_between_its_words() {
-    // Two columns are free before the right edge of the terminal, but no line
-    // is narrower than the longest word.
+    // Five columns are free before the right edge of the terminal, and the
+    // padding leaves two of them for the text. But no line is narrower than the
+    // longest word.
     let text_box = box_of("a wonderful day", &overlay(1, 15));
     assert_text_size(text_box, 9, 3);
     assert_eq!((text_box.0, text_box.1), cell_corner(1, 15));
+
+    // The frame has 355 px from the column 15 to its right edge. They hold the
+    // padding and 12 columns, thus a longer word breaks there.
+    assert_text_size(box_of(&"x".repeat(40), &overlay(1, 15)), 12, 4);
 }
 
 #[test]
