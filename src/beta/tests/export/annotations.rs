@@ -576,7 +576,7 @@ fn an_overlay_annotation_goes_over_a_band_and_a_later_one_over_an_earlier_one() 
     let in_band = (left + 2, MARGIN + ROWS * CELL_HEIGHT + BAND_GAP + 2);
     let band = note(1.0, 1.0, "Hello", &below());
 
-    let frames = frames_of(&recording(&[band.clone()]));
+    let frames = frames_of(&recording(std::slice::from_ref(&band)));
     assert_eq!(pixel(&frames[1], in_band), YELLOW);
     let frames = frames_of(&recording(&[tall("#0000ff"), band.clone()]));
     assert_eq!(pixel(&frames[1], in_band), BLUE);

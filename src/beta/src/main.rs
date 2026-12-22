@@ -70,7 +70,10 @@ pub enum ExportFormat {
         #[arg(long, default_value = "60", help = "Frame rate (FPS)")]
         fps: u32,
 
-        #[arg(long, help = "Resolution (WIDTHxHEIGHT)")]
+        #[arg(
+            long,
+            help = "Resolution (WIDTHxHEIGHT). A recording with an annotation above or below the terminal scales down to fit"
+        )]
         resolution: Option<String>,
 
         #[arg(long, default_value = "auto", help = "Theme for terminal rendering")]
@@ -154,9 +157,12 @@ pub enum AnnotationPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnnotationStyle {
     /// The background color, a CSS `#rrggbb` string. `beta` does not check it:
-    /// the browser ignores a value that is not a color.
+    /// the browser ignores a value that is not a color, and a video shows no
+    /// box for a value that is not `#rrggbb`.
     pub background: String,
-    /// The text color, a CSS `#rrggbb` string. `beta` does not check it.
+    /// The text color, a CSS `#rrggbb` string. `beta` does not check it: a
+    /// value that is not a color gives the text color of the page or of the
+    /// theme of the video.
     pub foreground: String,
     /// The text size, as a multiple of the terminal text size.
     pub font_scale: f64,
