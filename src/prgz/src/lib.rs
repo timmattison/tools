@@ -7,6 +7,8 @@
 
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 #![cfg_attr(not(test), warn(clippy::expect_used))]
+#![warn(clippy::print_stdout)]
+#![warn(clippy::print_stderr)]
 
 use std::fs;
 use std::fs::File;

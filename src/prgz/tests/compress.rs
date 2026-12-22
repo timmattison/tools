@@ -3,6 +3,8 @@
 //! Each test that touches the file system makes its own temporary directory,
 //! thus two copies of this test binary can run at the same moment.
 
+#![warn(clippy::print_stdout)]
+#![warn(clippy::print_stderr)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -31,6 +31,10 @@
 
 #![warn(clippy::unwrap_used)]
 #![warn(clippy::expect_used)]
+// The print macros panic when a write fails, thus a closed terminal changes the
+// exit status. `write!` and `writeln!` with a handled result do not panic.
+#![warn(clippy::print_stdout)]
+#![warn(clippy::print_stderr)]
 
 use std::fs;
 use std::io::{self, Write};

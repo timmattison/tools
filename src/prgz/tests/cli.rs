@@ -12,6 +12,8 @@
 //! process, and no test writes that environment, thus the result of a test
 //! does not follow the shell that started it.
 
+#![warn(clippy::print_stdout)]
+#![warn(clippy::print_stderr)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
