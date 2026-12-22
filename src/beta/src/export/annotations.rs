@@ -251,7 +251,8 @@ fn opacity(annotation: &Annotation, time: f64) -> f64 {
 }
 
 /// Splits one line of text into the units that a wrap keeps together: a space,
-/// a wide character, or a word of other characters.
+/// a wide character, or a word of other characters. As in a browser, a word
+/// also ends after a hyphen, by the rule of [`breaks_after_hyphen`].
 ///
 /// A tab becomes the spaces up to the next tab stop. Each other control
 /// character and each character with no width, for example a combining accent,
@@ -274,13 +275,21 @@ fn units(line: &str) -> Vec<String> {
         }
         let is_word = width == 1 && ch != ' ';
         match units.last_mut() {
-            Some(word) if in_word && is_word && !word.ends_with('-') => word.push(ch),
+            Some(word) if in_word && is_word && !breaks_after_hyphen(word, ch) => word.push(ch),
             _ => units.push(String::from(ch)),
         }
         in_word = is_word;
         columns += width;
     }
     units
+}
+
+/// Tells if a line can end between `word` and `next`, the character directly
+/// after it: after one hyphen between a letter or a digit and a letter. Thus
+/// `--release`, `-5`, and `2026-12-22` stay whole.
+fn breaks_after_hyphen(word: &str, next: char) -> bool {
+    let before = word.strip_suffix('-');
+    next.is_alphabetic() && before.is_some_and(|text| text.ends_with(char::is_alphanumeric))
 }
 
 /// Puts the `units` of one line of text into lines of at most `limit` columns.

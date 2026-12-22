@@ -122,8 +122,8 @@ frame size of a video stays the same. An overlay annotation goes over the
 terminal, with the top-left corner of its box on a cell. A fade annotation
 fades in after its start and fades out before its end. Each fade lasts at most
 half the duration of the annotation, thus each annotation reaches full
-opacity. A long text wraps at the right edge of the terminal. `beta play` does
-not draw annotations yet.
+opacity. A long text wraps at the right edge of the terminal, between two words
+or after a hyphen in a word. `beta play` does not draw annotations yet.
 
 The player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
