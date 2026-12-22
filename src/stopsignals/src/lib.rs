@@ -195,6 +195,14 @@ pub fn iterator() -> io::Result<Option<Signals>> {
     }
 }
 
+/// Reads the signals of [`signals_to_read`] in a thread named `name`.
+pub fn read_in_thread(
+    name: &str,
+    on_signal: impl FnMut(c_int) + Send + 'static,
+) -> io::Result<()> {
+    Ok(())
+}
+
 /// Makes each signal of [`signals_to_read`] set `flag`.
 ///
 /// A second signal sets the flag again and does nothing more, thus the tool

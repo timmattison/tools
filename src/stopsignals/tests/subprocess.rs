@@ -13,7 +13,7 @@ use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use libc::{SIGHUP, SIGINT, SIGTERM};
@@ -45,6 +45,18 @@ const FIRST: &str = "first";
 /// The mode that does the same as [`FIRST`], but stops the wait after
 /// [`QUIET`] and then reports [`NO_SIGNAL`].
 const FIRST_WITHIN_QUIET: &str = "first-within-quiet";
+
+/// The mode that reads with `read_in_thread()`, raises each signal of
+/// [`RAISE_VARIABLE`], and reports each signal that the handler got and the
+/// name of its thread, or [`NO_SIGNAL`].
+const IN_THREAD: &str = "in-thread";
+
+/// The name that [`IN_THREAD`] gives to the thread that reads the signals.
+const READER_NAME: &str = "test-reader";
+
+/// The time that [`IN_THREAD`] waits for the handler to get a signal. It is
+/// long, because a loaded machine delivers a signal late.
+const DELIVERY_BOUND: Duration = Duration::from_secs(5);
 
 /// The time that a child waits to see that nothing arrives.
 const QUIET: Duration = Duration::from_millis(300);
@@ -174,6 +186,26 @@ fn wait_for_the_first_signal(bound: Option<Duration>) -> Option<c_int> {
     })
 }
 
+/// Reads with `read_in_thread()`, and raises one signal at a time. It waits
+/// for the report of the handler before it raises the next one.
+fn raise_to_a_thread() {
+    let (sender, arrivals) = mpsc::channel();
+    stopsignals::read_in_thread(READER_NAME, move |signal| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or_default();
+        // A failed send has no receiver to tell, thus nothing to do.
+        let _ = sender.send(format!("{signal} {name}"));
+    })
+    .expect("read the signals");
+    for signal in signals_to_raise() {
+        raise(signal);
+        match arrivals.recv_timeout(DELIVERY_BOUND) {
+            Ok(arrival) => report(&arrival),
+            Err(_) => report(NO_SIGNAL),
+        }
+    }
+}
+
 /// The child of each test here. A run with no mode does nothing.
 #[test]
 fn child() {
@@ -212,6 +244,7 @@ fn child() {
                 None => report(NO_SIGNAL),
             }
         }
+        IN_THREAD => raise_to_a_thread(),
         other => panic!("unknown mode {other}"),
     }
 }
@@ -365,5 +398,30 @@ fn the_wait_never_ends_when_the_parent_ignores_each_stop_signal() {
     let all = [SIGHUP, SIGINT, SIGTERM];
     let ended = run(FIRST_WITHIN_QUIET, &all, &all);
     assert_eq!(ended.reports, [NO_SIGNAL]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+/// Gives the report of a signal that the handler got on its thread.
+fn arrival(signal: c_int) -> String {
+    format!("{signal} {READER_NAME}")
+}
+
+#[test]
+fn the_handler_gets_each_stop_signal_in_order_on_the_named_thread() {
+    let all = [SIGHUP, SIGINT, SIGTERM];
+    let ended = run(IN_THREAD, &[], &all);
+    assert_eq!(ended.reports, all.map(arrival), "{:?}", ended.status);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+#[test]
+fn the_handler_does_not_get_a_hangup_that_the_parent_ignores() {
+    let ended = run(IN_THREAD, &[SIGHUP], &[SIGHUP, SIGTERM]);
+    assert_eq!(
+        ended.reports,
+        [NO_SIGNAL.to_string(), arrival(SIGTERM)],
+        "{:?}",
+        ended.status
+    );
     assert!(ended.status.success(), "{:?}", ended.status);
 }
