@@ -1014,6 +1014,8 @@ A site that registers a different signal states its exemption with
   `stopsignals` fails the build. `src/repo-guards/tests/stop_signal_ban.rs` runs
   clippy on a fixture of each banned function and of each syntactic form, and it
   reads the real `clippy.toml`.
+- `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
+  as `ufa`, repeats each entry of the ban. Clippy reads only the nearest file.
 
 ### Tools Currently Using stopsignals
 
