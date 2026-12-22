@@ -1694,6 +1694,25 @@ fn decstr_keeps_a_pending_wrap() {
 }
 
 #[test]
+fn decstr_puts_the_saved_cursor_of_the_current_screen_at_home() {
+    // ReallyReset in xterm's charproc.c saves the cursor after the reset of
+    // the pen, and then sets the saved row and column to 0. It uses the slot of
+    // the current screen, and the other slot does not change.
+    let save_on_each_screen = "\x1b[31m\x1b(0\x1b[2;3H\x1b7\x1b[?47h\x1b[4;5H\x1b7";
+    let home = TerminalState::new(10, 6, TerminalTheme::auto()).cursor_state();
+    for (leave, current, other) in [("", 1, 0), ("\x1b[?47l", 0, 1)] {
+        let before = feed_on(10, 6, &format!("{save_on_each_screen}{leave}"));
+        let mut after = before.clone();
+        after.process_output(DECSTR).unwrap();
+
+        assert_eq!(after.saved_cursor_position(), (0, 0), "slot {current}");
+        assert!(after.saved[current] == home, "slot {current}");
+        assert!(after.saved[other] == before.saved[other], "slot {other}");
+        assert_eq!(after.alt_screen, before.alt_screen, "slot {current}");
+    }
+}
+
+#[test]
 fn with_autowrap_off_each_character_after_the_last_column_overwrites_it() {
     let state = feed_on(5, 3, "\x1b[?7labcdefg");
 
