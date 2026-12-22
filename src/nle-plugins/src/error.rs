@@ -24,7 +24,7 @@ pub enum ManifestError {
     #[error("plugin.json is not a JSON object: {0}. Write one valid JSON object in the file.")]
     Json(#[source] serde_json::Error),
     /// One field breaks a rule.
-    #[error("the field `{field}` of plugin.json {problem}")]
+    #[error("the field `{}` of plugin.json {problem}", field.escape_debug())]
     Field {
         /// The dotted path of the field, for example `name`.
         field: String,
@@ -47,7 +47,7 @@ impl ManifestError {
 
 /// The reason why the options of a project do not agree with a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the option `{key}` of the plugin `{plugin}` {version} {problem}")]
+#[error("the option `{}` of the plugin `{plugin}` {version} {problem}", key.escape_debug())]
 pub struct OptionError {
     pub(crate) plugin: PluginName,
     pub(crate) version: semver::Version,
