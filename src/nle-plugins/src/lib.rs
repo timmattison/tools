@@ -1,0 +1,48 @@
+//! The plugins of the NLE editor.
+//!
+//! A plugin is a folder with a component and a manifest, `plugin.json`. This
+//! crate reads the manifest and makes sure that it obeys the rules of the
+//! section "The manifest" of
+//! `specs/2026-11-26-nle-plugin-architecture-design.md`. The editor refuses a
+//! plugin that breaks a rule, and each error gives the next step to the author
+//! of the plugin.
+//!
+//! [`PluginFolder::open`] reads an installed plugin and checks the path of its
+//! component. [`Manifest::parse`] reads only the text of a manifest.
+//!
+//! A manifest also declares the options of its plugin. Each option has a type
+//! and a default, and the manifest is refused when a default breaks the rule of
+//! its type. [`Manifest::typed_options`] makes the typed values that a plugin
+//! gets from the options of a project.
+//!
+//! ```
+//! use nle_plugins::{Manifest, OptionValue};
+//!
+//! let manifest = Manifest::parse(
+//!     r#"{
+//!         "name": "my-filter",
+//!         "version": "1.0.0",
+//!         "type": "filter",
+//!         "description": "Does something cool to your recording",
+//!         "entry": "./plugin.wasm",
+//!         "options": {
+//!             "threshold": {"type": "integer", "default": 3, "label": "Threshold"}
+//!         }
+//!     }"#,
+//! )?;
+//! let entries = manifest.typed_options(&serde_json::Map::new())?;
+//! assert_eq!(entries[0].key.as_str(), "threshold");
+//! assert_eq!(entries[0].value, OptionValue::Integer(3));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The crate has no WASM runtime, and it does not run a plugin.
+
+mod error;
+mod fields;
+mod manifest;
+mod options;
+
+pub use error::{ManifestError, OptionError};
+pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
+pub use options::{DeclaredOption, OptionEntry, OptionKey, OptionType, OptionValue};

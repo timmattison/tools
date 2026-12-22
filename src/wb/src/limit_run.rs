@@ -2,7 +2,8 @@
 //! time of the hidden `--exit-after` stops it.
 //!
 //! - `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` stop the loop. `wb` sends
-//!   `SIGCONT` to each process that it stopped, then exits 0.
+//!   `SIGCONT` to each process that it stopped, then exits 0. A `SIGINT`, a
+//!   `SIGTERM`, or a `SIGHUP` that the parent set to ignore stays ignored.
 //! - `SIGTSTP` (Ctrl-Z) makes `wb` resume the group, then stop itself. When
 //!   `wb` continues, the limit continues with a full budget. A process that
 //!   refuses its `SIGCONT` stays held: the ticks after `fg` and the release
@@ -57,7 +58,8 @@
 //! Each line goes to standard error through a [`Console`]:
 //!
 //! - Before its first tick, the run writes the start line: the name, the
-//!   limit, and how to stop `wb`.
+//!   limit, and how to stop `wb`: Ctrl-C, or a `kill -QUIT` command when the
+//!   parent of `wb` set `SIGINT` to ignore.
 //! - When standard error is a terminal, the run writes the status line again
 //!   in place each [`STATUS_PERIOD`], cut to the width of the terminal. Each
 //!   other line erases the status line first. A pipe gets no status line.
@@ -68,7 +70,6 @@
 //!   the exit summary too, and the error after it.
 
 use std::collections::BTreeSet;
-use std::ffi::c_int;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -77,10 +78,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+use signal_hook::consts::{SIGCONT, SIGINT, SIGQUIT, SIGTSTP};
 use termbar::TerminalWidth;
 
-use crate::console::{exit_summary, start_line, status_text, Console, STATUS_PERIOD};
+use crate::console::{exit_summary, start_line, status_text, Console, StopWay, STATUS_PERIOD};
 use crate::guardian::{Guardian, GuardianFailure, Watch};
 use crate::ledger::{Ledger, Owner, RunRecord};
 use crate::limit::Cores;
@@ -92,9 +93,6 @@ use crate::release::{self, Refusal};
 use crate::rules::{Policy, Skip};
 use crate::scan::{Kernel, Scanner, SCAN_PERIOD};
 use crate::startup;
-
-/// The signals that stop `wb`. `wb` resumes the group, then exits.
-pub const STOP_SIGNALS: [c_int; 4] = [SIGINT, SIGTERM, SIGHUP, SIGQUIT];
 
 /// Runs the limit of the processes of `name` to `limit`, and gives the exit
 /// code. `exit_after` is the time after which `wb` stops by itself. The run
@@ -145,7 +143,8 @@ impl From<io::Error> for RunError {
 /// How the loop of a run ended.
 #[derive(Debug)]
 enum LoopEnd {
-    /// A signal of [`STOP_SIGNALS`] or `exit_after` stopped the loop.
+    /// A signal that stops `wb` (see [`Flags::stop`]) or `exit_after` stopped
+    /// the loop.
     Stopped,
     /// The guardian is gone and cannot start again, or `wb` cannot check it.
     Guardian(GuardianFailure),
@@ -156,7 +155,9 @@ enum LoopEnd {
 /// The flags that the handlers of the signals set.
 #[derive(Debug)]
 struct Flags {
-    /// A signal of [`STOP_SIGNALS`] arrived.
+    /// A signal that stops `wb` arrived: one of
+    /// [`stopsignals::STOP_SIGNALS`], or `SIGQUIT`. `wb` resumes the group,
+    /// then exits.
     stop: Arc<AtomicBool>,
     /// `SIGTSTP` arrived, and the loop did not stop `wb` for it yet.
     suspend: Arc<AtomicBool>,
@@ -168,17 +169,33 @@ struct Flags {
 impl Flags {
     /// Registers the handlers of the signals.
     ///
+    /// `stopsignals` leaves a stop signal that the parent set to ignore as it
+    /// is, thus a run under `nohup` survives a closed terminal. `SIGQUIT`, the
+    /// Ctrl-\\ of a terminal, is not one of its signals, and its default action
+    /// ends `wb` with no resume. Thus `wb` registers it here.
+    ///
     /// # Errors
     ///
     /// Returns the error of the system when a handler cannot be registered.
     fn register() -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        for signal in STOP_SIGNALS {
-            signal_hook::flag::register(signal, Arc::clone(&stop))?;
-        }
+        stopsignals::register_flag(&stop)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SIGQUIT is not a signal of stopsignals, and its default action ends wb with no resume"
+        )]
+        signal_hook::flag::register(SIGQUIT, Arc::clone(&stop))?;
         let suspend = Arc::new(AtomicBool::new(false));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SIGTSTP suspends wb, thus it is not a stop signal"
+        )]
         signal_hook::flag::register(SIGTSTP, Arc::clone(&suspend))?;
         let resumed = Arc::new(AtomicBool::new(false));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SIGCONT continues wb, thus it is not a stop signal"
+        )]
         signal_hook::flag::register(SIGCONT, Arc::clone(&resumed))?;
         Ok(Self {
             stop,
@@ -291,8 +308,15 @@ fn limit_until_end(
     // path out of the run, the status line goes away before the drop of the
     // limiter writes a line, and before `run` prints an error.
     let _eraser = console.eraser();
+    // The list is the same as at the registration: a signal that the parent
+    // set to ignore is still ignored.
+    let stop_way = if stopsignals::signals_to_read().contains(&SIGINT) {
+        StopWay::CtrlC
+    } else {
+        StopWay::Quit { pid: me.pid, owner }
+    };
     // A failed write is ignored: the terminal can be gone.
-    let _ = writeln!(out, "{}", start_line(&name_text, limit));
+    let _ = writeln!(out, "{}", start_line(&name_text, limit, stop_way));
     let started = Instant::now();
     let mut last_tick = started;
     let mut next_tick = started;

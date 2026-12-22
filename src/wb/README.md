@@ -26,7 +26,9 @@ one of them.
 cannot see. A layer deletes the run file only when each resume succeeded. Else the run file stays.
 
 1. **The exit of `wb`.** On Ctrl-C, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` resumes each
-   process that it stopped, and exits. See [How wb limits](#how-wb-limits).
+   process that it stopped, and exits. See [How wb limits](#how-wb-limits). A hangup, a Ctrl-C, or a
+   `SIGTERM` that the parent of `wb` set to ignore stays ignored. Thus `nohup wb node -c 1 &`
+   continues to limit after its terminal closes.
 2. **The guardian.** A `SIGKILL` (`kill -9`), a crash, or an abort of `wb` runs none of its exit
    code. Thus, before its first stop, `wb` starts a copy of itself as its guardian. The guardian
    waits on a pipe that only `wb` holds. When `wb` ends in any way, the kernel closes the pipe. The
@@ -118,8 +120,9 @@ rules of [System processes](#system-processes) still apply to root, unless root 
 `wb` has no `--shell-setup`. It needs nothing from the shell.
 
 Ctrl-C, `SIGTERM`, `SIGHUP`, and `SIGQUIT` stop the limit. `wb` first resumes each process that
-it stopped. Ctrl-Z resumes the processes, then stops `wb`. When `wb` continues (`fg`), the limit
-continues.
+it stopped. A Ctrl-C, a `SIGTERM`, or a `SIGHUP` that the parent of `wb` set to ignore has no effect
+(see [Undo](#undo)). Ctrl-Z resumes the processes, then stops `wb`. When `wb` continues (`fg`), the
+limit continues.
 
 ## Output
 
@@ -128,6 +131,13 @@ line:
 
 ```
 wb: holds node to 1.00 cores (100%). Press Ctrl-C to stop wb and resume each process that it stopped.
+```
+
+If the parent of `wb` set Ctrl-C to ignore, for example for a job of a script, the start line names a
+command in its place. For a run of root, the command starts with `sudo`:
+
+```
+wb: holds node to 1.00 cores (100%). Run `kill -QUIT 4242` to stop wb and resume each process that it stopped.
 ```
 
 If the standard error is a terminal, the run writes one status line each second, in place of the
@@ -264,8 +274,11 @@ limits of that name, and it does not touch the runs of other names.
 If a process stays stopped, the run file stays, so that `wb --status` still shows that process.
 
 If a `wb` still runs after the 5 s, `wb --release` shows its run as `NOT RELEASED`. It then sends no
-more signals to that `wb` or to its processes. For example, a `wb` that `kill -STOP` stopped gets
-the `SIGTERM` only when it continues.
+more signals to that `wb` or to its processes. There are two usual causes:
+
+- `kill -STOP` stopped the `wb`. It gets the `SIGTERM` only when it continues.
+- The parent of the `wb` set `SIGTERM` to ignore. `kill -QUIT <pid>` stops such a `wb`, and it
+  resumes its processes.
 
 ```
 node: wb pid 4242 stopped, and it resumed its processes
@@ -443,8 +456,9 @@ limit of 1 core, the group runs about 10 ms and stops about 130 ms.
 - **A rule changes.** If a rule skips a process that `wb` holds stopped, for example because the
   process is now a job of an interactive shell, `wb` resumes it at once.
 - **The exit.** On `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, and a panic, `wb` sends `SIGCONT` to
-  each process that it stopped, then exits. After a `SIGKILL`, a crash, or an abort, the guardian
-  sends these signals (see [Undo](#undo)). On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
+  each process that it stopped, then exits. A `SIGINT`, a `SIGTERM`, or a `SIGHUP` that the parent
+  of `wb` set to ignore stays ignored. After a `SIGKILL`, a crash, or an abort, the guardian sends
+  each `SIGCONT` (see [Undo](#undo)). On `SIGTSTP` (Ctrl-Z), `wb` resumes the group, then
   stops itself with `SIGSTOP`. A process that refuses its `SIGCONT` stays held: `wb` tries it
   again after `fg` and at the exit, and the exit summary names it while it stays stopped. When
   `wb` continues after a stop, the limit continues with a full budget: the CPU time that the group

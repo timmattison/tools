@@ -30,9 +30,11 @@ thiserror.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 altscreen = { workspace = true, features = ["ratatui"] }
 libc.workspace = true
-signal-hook.workspace = true
+stopsignals.workspace = true
 
 [dev-dependencies]
+# Starts `faulte tui` on a pseudo-terminal, because the view needs a terminal.
+portable-pty.workspace = true
 shellquote.workspace = true
 testcolor.workspace = true
 

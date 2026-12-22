@@ -3058,7 +3058,7 @@ fn counting_filters() -> (Arc<FilterRegistry>, Arc<std::sync::atomic::AtomicUsiz
         crate::types::FilterKind::new(COUNTED_KIND),
         move |events, _| {
             counter.fetch_add(1, Ordering::SeqCst);
-            events.to_vec()
+            Ok(events.to_vec())
         },
     );
     (Arc::new(registry), renders)
