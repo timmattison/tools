@@ -258,6 +258,13 @@ impl Manifest {
         self.plugin_type
     }
 
+    /// The seconds of recent input that a renderer gets. It is 0 when the
+    /// manifest has no `lookback`, and for each type that is not a renderer.
+    #[must_use]
+    pub fn lookback_seconds(&self) -> f64 {
+        0.0
+    }
+
     /// One line of text for the list of plugins.
     #[must_use]
     pub fn description(&self) -> &str {

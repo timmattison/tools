@@ -273,6 +273,65 @@ fn a_text_that_is_not_one_json_object_is_refused() {
     }
 }
 
+/// The text of the valid manifest of a renderer with `lookback` set.
+fn renderer_with_lookback(lookback: impl Into<Value>) -> String {
+    let mut manifest: Value = serde_json::from_str(&with("type", "renderer")).unwrap();
+    manifest
+        .as_object_mut()
+        .unwrap()
+        .insert("lookback".to_owned(), lookback.into());
+    manifest.to_string()
+}
+
+#[test]
+fn an_absent_lookback_is_zero() {
+    for plugin_type in ["filter", "renderer"] {
+        let manifest = Manifest::parse(&with("type", plugin_type)).unwrap();
+        assert_eq!(manifest.lookback_seconds(), 0.0, "{plugin_type}");
+    }
+}
+
+#[test]
+fn a_renderer_gets_its_lookback() {
+    for (lookback, expected) in [(json!(0), 0.0), (json!(3), 3.0), (json!(2.5), 2.5)] {
+        let manifest = Manifest::parse(&renderer_with_lookback(lookback)).unwrap();
+        assert_eq!(manifest.lookback_seconds(), expected);
+    }
+}
+
+#[test]
+fn a_lookback_that_is_not_a_number_of_seconds_is_refused() {
+    let cases = [
+        (json!(null), "is null. Write a number"),
+        (json!("3"), "is a string. Write a number"),
+        (json!(true), "is a boolean. Write a number"),
+        (json!([3]), "is an array. Write a number"),
+        (json!(-1), "is below zero. Write 0 or a larger number"),
+        (json!(-0.001), "is below zero. Write 0 or a larger number"),
+    ];
+    for (lookback, next_step) in cases {
+        assert_refused(&renderer_with_lookback(lookback), "lookback", next_step);
+    }
+}
+
+#[test]
+fn a_lookback_on_a_type_that_is_not_a_renderer_is_refused() {
+    for plugin_type in ["filter", "in-place-filter", "span-filter", "analyzer"] {
+        for lookback in [0, 3] {
+            let mut manifest: Value = serde_json::from_str(&with("type", plugin_type)).unwrap();
+            manifest
+                .as_object_mut()
+                .unwrap()
+                .insert("lookback".to_owned(), lookback.into());
+            assert_refused(
+                &manifest.to_string(),
+                "lookback",
+                "is only for a renderer. Remove it",
+            );
+        }
+    }
+}
+
 #[test]
 fn a_relative_entry_inside_the_folder_is_valid() {
     for entry in [
