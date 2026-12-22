@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{ManifestError, OptionError};
 use crate::fields::{json_type, Fields};
-use crate::options::{parse_options, DeclaredOption, OptionEntry};
+use crate::options::{parse_options, typed_options, DeclaredOption, OptionEntry};
 
 #[cfg(test)]
 mod tests;
@@ -313,8 +313,7 @@ impl Manifest {
         &self,
         project: &Map<String, Value>,
     ) -> Result<Vec<OptionEntry>, OptionError> {
-        let _ = project;
-        Ok(Vec::new())
+        typed_options(&self.name, &self.version, &self.options, project)
     }
 
     /// One line of text for the list of plugins.

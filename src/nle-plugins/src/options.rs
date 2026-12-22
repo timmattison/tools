@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::error::ManifestError;
+use crate::error::{ManifestError, OptionError};
 use crate::fields::{json_type, Fields};
+use crate::manifest::PluginName;
 
 #[cfg(test)]
 mod tests;
@@ -305,6 +306,52 @@ fn check_value(option_type: &OptionType, value: &Value) -> Result<OptionValue, S
             .map(OptionValue::Boolean)
             .ok_or_else(|| format!("is {}. Write `true` or `false`.", json_type(value))),
     }
+}
+
+/// Makes the typed options of one project. See
+/// [`Manifest::typed_options`](crate::Manifest::typed_options).
+///
+/// # Errors
+///
+/// Gives an [`OptionError`] for a key that `declared` does not have, and then
+/// for a value that breaks the rule of its option.
+pub(crate) fn typed_options(
+    plugin: &PluginName,
+    version: &semver::Version,
+    declared: &[DeclaredOption],
+    project: &Map<String, Value>,
+) -> Result<Vec<OptionEntry>, OptionError> {
+    let refuse = |key: &str, problem: String| OptionError {
+        plugin: plugin.clone(),
+        version: version.clone(),
+        key: key.to_owned(),
+        problem,
+    };
+    // This check is first, thus a typo is reported before each bad value.
+    let keys: HashSet<&str> = declared.iter().map(|option| option.key.as_str()).collect();
+    if let Some(key) = project.keys().find(|key| !keys.contains(key.as_str())) {
+        return Err(refuse(
+            key,
+            "is not declared. Remove the key from the project, or install a \
+             version of the plugin that declares it."
+                .to_owned(),
+        ));
+    }
+    declared
+        .iter()
+        .map(|option| {
+            let key = option.key.as_str();
+            let value = match project.get(key) {
+                Some(value) => check_value(&option.option_type, value)
+                    .map_err(|problem| refuse(key, problem))?,
+                None => option.default_value.clone(),
+            };
+            Ok(OptionEntry {
+                key: option.key.clone(),
+                value,
+            })
+        })
+        .collect()
 }
 
 /// Reads the field `options` of a manifest. An absent field is no options.
