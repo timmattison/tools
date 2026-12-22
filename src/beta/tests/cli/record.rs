@@ -82,6 +82,35 @@ fn a_program_that_ignores_a_hangup_does_not_outlive_a_stop() {
     assert_stopped(run, 143);
 }
 
+/// The recorded shell gives its command a process group of its own, and it runs
+/// its trap only after that command ends. Thus the command must get the hangup
+/// too.
+#[test]
+fn a_stop_reaches_the_command_in_the_foreground() {
+    assert_program_handles_the_hangup("set -m\nsh -c 'echo READY; exec sleep 300'");
+}
+
+/// A suspended process does nothing with a SIGHUP until it continues.
+#[test]
+fn a_stop_reaches_a_suspended_program() {
+    assert_program_handles_the_hangup("echo READY\nkill -STOP \"$$\"");
+}
+
+/// Stops the recording of a program that runs `commands`, and asserts that its
+/// trap for SIGHUP ran. A program that gets the SIGKILL does not run its trap.
+fn assert_program_handles_the_hangup(commands: &str) {
+    let program = format!(
+        "#!/bin/sh\ntrap 'echo GOT-HUP; exit' HUP\necho \"$$\" > \"$0.pids\"\n{commands}\n"
+    );
+    let mut run = Run::start(&program, Parent::Plain);
+    run.wait_for(READY);
+    run.signal(libc::SIGTERM);
+    run.assert_exit_code(143);
+    let output = run.recorded_output();
+    assert!(output.contains("GOT-HUP"), "{output:?}");
+    run.assert_no_program_stays();
+}
+
 /// The test reads nothing, so the write of the output blocks when the terminal
 /// is full. Neither the save nor the end of `beta` can wait for that write.
 #[test]

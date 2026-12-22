@@ -264,13 +264,18 @@ fn wait_for_end(
                 status: Some(status),
             });
         }
-        if let Ok(signal) = stops.recv_timeout(GLANCE) {
+        if let Some(signal) = next_stop(stops) {
             return Ok(Ending {
                 stopped_by: Some(signal),
                 status: end_program(program, master)?,
             });
         }
     }
+}
+
+/// Waits one [`GLANCE`] for a signal in `stops`.
+fn next_stop(stops: &Receiver<c_int>) -> Option<c_int> {
+    stops.recv_timeout(GLANCE).ok()
 }
 
 /// Ends `program` as a terminal that closes does, and gives its exit status.
@@ -500,7 +505,9 @@ pub async fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::recorded_size;
+    use super::{next_stop, recorded_size, GLANCE};
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     /// The size of a window that a terminal really holds.
     const REAL: (u16, u16) = (120, 40);
@@ -536,6 +543,17 @@ mod tests {
             recorded_size(Some((120, 0))).is_err(),
             "a window of no rows shows no line"
         );
+    }
+
+    /// No sender stays when the parent ignores each stop signal and the input
+    /// ended. A wait that then returns at once makes its loop use a whole core.
+    #[test]
+    fn a_wait_with_no_sender_takes_the_time_of_a_glance() {
+        let (stop, stops) = mpsc::channel();
+        drop(stop);
+        let start = Instant::now();
+        assert_eq!(next_stop(&stops), None);
+        assert!(start.elapsed() >= GLANCE, "{:?}", start.elapsed());
     }
 
     #[test]
