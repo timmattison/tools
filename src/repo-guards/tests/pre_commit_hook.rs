@@ -1,5 +1,7 @@
 //! Integration tests that run the repo's real `.husky/pre-commit` hook against
-//! throwaway fixtures and assert on its exit status and its output.
+//! throwaway fixtures and assert on its exit status and its output. The tests of
+//! `.husky/pre-push` are at the end of the file. Each one starts a real
+//! `git push` to a bare repository inside its fixture.
 //!
 //! Most of these tests cover *existing* correct behavior of the hook, so a TDD
 //! red phase is impossible for them — they pass immediately against the current
