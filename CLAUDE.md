@@ -953,8 +953,10 @@ while !stop.load(Ordering::SeqCst) {
   which refuses a path that already holds a file or a link. Call `keep` when the
   file is complete, and `remove` when the run fails.
 - `exit_status(signal)` is 128 + the number of the signal. A tool that did not
-  complete its work because of a signal exits with it, for example `swt`. A tool
-  for which a stop is the normal end exits 0, for example `wb` and `faulte tui`.
+  complete its work because of a signal exits with it, for example `swt`. `prgz`
+  is the exception: a run that the first signal stops is a failed run and exits
+  1, and only a second signal gives this status. A tool for which a stop is the
+  normal end exits 0, for example `wb` and `faulte tui`.
 - No call site needs a `#[cfg(unix)]`. On a platform with no Unix signals, the
   functions register nothing, and `first_stop_signal` waits for Ctrl-C.
 

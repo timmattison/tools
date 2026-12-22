@@ -37,7 +37,9 @@
 //! | waits in a future (feature `tokio`) | `first_stop_signal` |
 //!
 //! A tool that did not complete its work because of a signal exits with
-//! [`exit_status`]. A tool for which a stop is the normal end exits 0.
+//! [`exit_status`]. `prgz` is the exception: a run that the first signal stops
+//! is a failed run and exits 1, and only a second signal gives this status. A
+//! tool for which a stop is the normal end exits 0.
 //!
 //! # A platform with no Unix signals
 //!
