@@ -1077,6 +1077,7 @@ impl TerminalState {
     /// `ESC 7`, `CSI s`, and `CSI ? 1048 h` save it. `CSI ? 1049 h` saves it
     /// for the normal screen, then switches to the alternate screen, which has
     /// a save slot of its own.
+    /// RIS and DECSTR put it at the top left.
     pub fn saved_cursor_position(&self) -> (usize, usize) {
         let saved = self.saved_slot();
         (saved.x, saved.y)
@@ -1392,6 +1393,18 @@ impl TerminalState {
         self.use_acs = false;
         self.autowrap = true;
         self.cursor_visible = true;
+    }
+
+    /// Runs a soft reset (DECSTR, `CSI ! p`), as ReallyReset in xterm's
+    /// charproc.c with `full` false. The saved cursor of the current screen
+    /// goes to the top left, with the pen and the character set of the reset.
+    fn soft_reset(&mut self) {
+        self.reset_modes();
+        self.saved[usize::from(self.alt_screen)] = SavedCursor {
+            x: 0,
+            y: 0,
+            ..self.cursor_state()
+        };
     }
 
     /// Tells if the cursor is on a row of the scrolling region. IL and DL do
@@ -1978,9 +1991,8 @@ impl TerminalState {
             return;
         }
 
-        // DECSTR, the soft reset (CSI ! p).
         if intermediates == b"!" && action == 'p' {
-            self.reset_modes();
+            self.soft_reset();
             return;
         }
 
