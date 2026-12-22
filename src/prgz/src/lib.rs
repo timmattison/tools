@@ -350,8 +350,8 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// the last bytes of the stream as well.
 ///
 /// The function refuses to run when `output` names the file at `input`,
-/// checked before the function makes the output file. [`File::create`]
-/// truncates its target, thus a run that skipped this check would truncate
+/// checked before the function opens the output file. That open truncates a
+/// file that is already there, thus a run that skipped this check would truncate
 /// the input file while the open input handle still read it, and it would
 /// write a small gzip stream of nothing over the bytes that the user meant
 /// to keep.
@@ -362,7 +362,9 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// asks a person; a caller that must ask a person, such as a terminal
 /// prompt, owns that interaction and gives the function only the answer. An
 /// `output` that is not yet there needs no answer, thus the function calls
-/// `may_replace` only when `output` exists.
+/// `may_replace` only when `output` exists. If that file goes away before
+/// `may_replace` answers yes, the function makes a new file, as it does for an
+/// `output` that was never there.
 ///
 /// The function refuses an `output` that is a link to a file that is not
 /// there. A run through that link would make the target, and a removal of the
@@ -412,19 +414,29 @@ pub fn compress_file(
             path: path.to_path_buf(),
         });
     }
-    let opened = match fs::metadata(path) {
+    let replaced = match fs::metadata(path) {
         Ok(_) if !may_replace(path) => {
             return Err(CompressError::OutputExists {
                 path: path.to_path_buf(),
             });
         }
-        Ok(_) => File::create(path),
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        Err(_) if path.is_symlink() => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            LINK_TO_NO_FILE,
-        )),
-        Err(_) => output.create(),
+        // This open makes no file. Only `output.create` makes one, because a
+        // file that `output` does not know about is never removed.
+        Ok(_) => File::options().write(true).truncate(true).open(path),
+        Err(error) => Err(error),
+    };
+    let opened = match replaced {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if path.is_symlink() {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    LINK_TO_NO_FILE,
+                ))
+            } else {
+                output.create()
+            }
+        }
+        other => other,
     };
     let target = opened.map_err(|source| CompressError::CreateOutput {
         path: path.to_path_buf(),
