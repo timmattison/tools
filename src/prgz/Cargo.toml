@@ -16,6 +16,10 @@ thiserror.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
+# Closes the terminal of a run, through `testing::pty`.
+gitscratch = { workspace = true, features = ["testing"] }
+libc.workspace = true
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
 
