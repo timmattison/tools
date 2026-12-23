@@ -57,6 +57,9 @@ const CTRL_C: &[u8] = b"\x03";
 /// The key press that declines a cancel at [`CANCEL_QUESTION`].
 const ENTER: &[u8] = b"\r";
 
+/// The exit status of a run that a person canceled.
+const CANCEL_STATUS: i32 = 1;
+
 /// The exit status of a run that SIGHUP stopped: 128 + 1.
 const HANGUP_STATUS: i32 = 129;
 
@@ -121,7 +124,7 @@ const BYTES_FOR_THE_LISTENER: usize = 100;
 /// The pause between two looks at the run.
 const GLANCE: Duration = Duration::from_millis(5);
 
-/// The pause after each byte that [`HeldCopy::cancel`] feeds. The rest of the
+/// The pause after each byte that [`HeldCopy::feed_until`] feeds. The rest of the
 /// source then lasts longer than [`PATIENCE`], which must end the wait first.
 const CANCEL_PAUSE: Duration = Duration::from_millis(10);
 
@@ -553,6 +556,13 @@ impl HeldCopy {
     /// Move the job of a [`Streams::ShellJob`] run to the background, and give
     /// one byte to it, which shows that it runs again.
     fn move_to_background(&mut self) {
+        self.send_to_background();
+        self.feed_and_wait(1);
+    }
+
+    /// Stop the job of a [`Streams::ShellJob`] run, and wait until the shell has
+    /// its terminal again. The shell then continues the job in the background.
+    fn send_to_background(&mut self) {
         // SAFETY: `getpgid` takes the process number by value.
         let group = unsafe { libc::getpgid(self.run.pid()) };
         assert_ne!(group, -1, "getpgid: {}", io::Error::last_os_error());
@@ -564,7 +574,6 @@ impl HeldCopy {
                 // holds its owner.
                 unsafe { libc::tcgetpgrp(terminal) != group }
             });
-        self.feed_and_wait(1);
     }
 
     /// Close each copy of the terminal that the test holds, as a closed window does.
@@ -576,10 +585,16 @@ impl HeldCopy {
 
     /// Give `count` more bytes of the source to `prcp`.
     fn feed(&mut self, count: usize) {
+        self.try_feed(count).unwrap();
+    }
+
+    /// [`Self::feed`], for a run that can end before the write.
+    fn try_feed(&mut self, count: usize) -> io::Result<()> {
         let end = (self.fed + count).min(self.content.len());
         let part = self.content.get(self.fed..end).unwrap();
-        self.feed.as_mut().unwrap().write_all(part).unwrap();
+        self.feed.as_mut().unwrap().write_all(part)?;
         self.fed = end;
+        Ok(())
     }
 
     /// Give `count` more bytes to `prcp`, and wait until the destination holds
@@ -601,21 +616,48 @@ impl HeldCopy {
     }
 
     /// Press Ctrl-C as a signal, and wait until `prcp` asks to confirm the
-    /// cancel. `prcp` looks at the request each time that it gets a part of the
-    /// source.
+    /// cancel.
     fn cancel(&mut self) {
         self.run.send(libc::SIGINT);
+        self.feed_until("prcp must ask to confirm the cancel", |run| {
+            run.text().contains(CANCEL_QUESTION)
+        });
+    }
+
+    /// Give single bytes to `prcp` until `is_done` says yes. `what` names the
+    /// event. `prcp` looks at a cancel request each time that it gets a part of
+    /// the source.
+    fn feed_until(&mut self, what: &str, mut is_done: impl FnMut(&mut Run) -> bool) {
         let deadline = Instant::now() + PATIENCE;
-        while !self.run.text().contains(CANCEL_QUESTION) {
+        while !is_done(&mut self.run) {
             assert!(
                 Instant::now() < deadline && self.fed + 1 < SOURCE_BYTES,
-                "prcp must ask to confirm the cancel. The run wrote: {}",
+                "{what}. The run wrote: {}",
                 self.run.text()
             );
-            self.feed(1);
+            // The run can end between the look and the write.
+            if let Err(error) = self.try_feed(1) {
+                assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+            }
             thread::sleep(CANCEL_PAUSE);
             self.run.look();
         }
+    }
+
+    /// Press Ctrl-C as a signal for a run that cannot use a terminal, and assert
+    /// that it cancels and asks nothing.
+    fn assert_a_cancel_with_no_question(&mut self) {
+        self.run.send(libc::SIGINT);
+        self.feed_until("prcp must end", |run| {
+            run.ended() || run.text().contains(CANCEL_QUESTION)
+        });
+        self.run.look();
+        let text = self.run.text();
+        assert!(
+            !text.contains(CANCEL_QUESTION),
+            "nobody can answer a question. prcp wrote: {text}"
+        );
+        self.assert_final_stop(CANCEL_STATUS);
     }
 
     /// Assert that the run ended with `status`, and that it left no part of the
@@ -820,7 +862,10 @@ fn a_terminate_signal_at_the_overwrite_question_keeps_the_old_file() {
 
 #[test]
 fn a_terminate_signal_at_the_cancel_question_removes_the_partial_file() {
-    let mut copy = HeldCopy::in_progress(&Setup::default());
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
+        ..Setup::default()
+    });
     copy.cancel();
     assert!(
         copy.destination.exists(),
@@ -830,6 +875,41 @@ fn a_terminate_signal_at_the_cancel_question_removes_the_partial_file() {
     copy.run.send(libc::SIGTERM);
 
     copy.assert_final_stop(TERMINATE_STATUS);
+}
+
+// With no terminal, `crossterm` fails each poll at once. A question there gets
+// no answer, and a loop that waits for one uses a full processor.
+#[test]
+fn an_interrupt_with_no_terminal_cancels_the_copy_and_asks_nothing() {
+    let mut copy = HeldCopy::in_progress(&Setup::default());
+
+    copy.assert_a_cancel_with_no_question();
+}
+
+// The keys of the terminal are for a different program, and `kill -INT` of a
+// job asks it to end.
+#[test]
+fn an_interrupt_in_the_background_cancels_the_copy_and_asks_nothing() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::ShellJob,
+        ..Setup::default()
+    });
+    copy.move_to_background();
+
+    copy.assert_a_cancel_with_no_question();
+}
+
+#[test]
+fn a_run_that_goes_to_the_background_at_the_cancel_question_cancels() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::ShellJob,
+        ..Setup::default()
+    });
+    copy.cancel();
+
+    copy.send_to_background();
+
+    copy.assert_final_stop(CANCEL_STATUS);
 }
 
 // The copy gives the mode of the source to the destination as its last step, so
