@@ -1,7 +1,7 @@
 //! The editing state of the app: the edit operations, the project with its
 //! undo and redo history, and the export of the rendered recording.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -695,6 +695,28 @@ impl From<Rendered> for Kept {
     }
 }
 
+/// The renders that the editor keeps of its project in its present state. One
+/// value holds them all, so a change of the state empties them together.
+#[derive(Debug, Default)]
+struct Renders {
+    /// The render of the project, after the check of the last edit or a read
+    /// of the render made it.
+    own: OnceCell<Kept>,
+    /// The recording of the last `render_in` that rendered a copy of the
+    /// project, and its theme. One window has one preview theme, thus one
+    /// theme is sufficient.
+    in_theme: RefCell<Option<(crate::export::Theme, Arc<Recording>)>>,
+}
+
+impl From<Kept> for Renders {
+    fn from(kept: Kept) -> Self {
+        Self {
+            own: kept.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// The check of `Editor::apply` and `Editor::redo`: the rules of
 /// `EditProject::validate`, with no render, so nothing to keep.
 fn validate_without_render(next: &EditProject) -> Result<Option<Kept>, NleError> {
@@ -713,11 +735,10 @@ struct Applied {
 #[derive(Debug)]
 pub struct Editor {
     project: EditProject,
-    /// The recording and the marks of the render of `project`, after the check
-    /// of the last edit or a read of the render made them. Each change of
-    /// `filters`, and each edit that changes the render, empties it, so it never
-    /// holds the render of an earlier state.
-    kept: OnceCell<Kept>,
+    /// The renders of `project`. Each change of `filters`, and each edit that
+    /// changes the render, empties them, so they never hold the render of an
+    /// earlier state.
+    renders: Renders,
     undo: Vec<Applied>,
     redo: Vec<Edit>,
     filters: Arc<FilterRegistry>,
@@ -732,7 +753,7 @@ impl Editor {
         project.validate()?;
         Ok(Self {
             project,
-            kept: OnceCell::new(),
+            renders: Renders::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             filters,
@@ -750,7 +771,7 @@ impl Editor {
     /// new in `filters` applies, and a filter that is gone fails the render.
     pub fn set_filters(&mut self, filters: Arc<FilterRegistry>) {
         self.filters = filters;
-        self.kept = OnceCell::new();
+        self.renders = Renders::default();
     }
 
     /// Apply `edit`. On success the edit goes on the undo history and the
@@ -805,9 +826,9 @@ impl Editor {
         let kept = check(&next)?;
         let before = std::mem::replace(&mut self.project, next);
         if let Some(kept) = kept {
-            self.kept = kept.into();
+            self.renders = kept.into();
         } else if edit.changes_render() {
-            self.kept = OnceCell::new();
+            self.renders = Renders::default();
         }
         self.undo.push(Applied { edit, before });
         Ok(())
@@ -820,7 +841,7 @@ impl Editor {
         };
         self.project = applied.before;
         if applied.edit.changes_render() {
-            self.kept = OnceCell::new();
+            self.renders = Renders::default();
         }
         self.redo.push(applied.edit);
         true
@@ -867,26 +888,37 @@ impl Editor {
     /// rendered this state. A render that fails is not kept, so the next read
     /// renders again.
     fn kept(&self) -> Result<&Kept, NleError> {
-        if let Some(kept) = self.kept.get() {
+        if let Some(kept) = self.renders.own.get() {
             return Ok(kept);
         }
         let rendered = self.filters.render_with_marks(&self.project)?;
-        Ok(self.kept.get_or_init(|| Kept::from(rendered)))
+        Ok(self.renders.own.get_or_init(|| Kept::from(rendered)))
     }
 
     /// The recording of the render of the project as a web page or a video
     /// export in `theme` renders it. The preview uses it. When `theme`
     /// changes no keystroke HUD filter, it is the recording of `render`, so
     /// a kept render gives it with no second render. Else it renders a copy
-    /// of the project, and the editor does not keep that render.
+    /// of the project. The editor keeps that render with its theme until the
+    /// state changes or a call for a different theme replaces it. A render
+    /// that fails is not kept.
     ///
     /// # Errors
     /// Returns the errors of `FilterRegistry::render`.
     pub fn render_in(&self, theme: crate::export::Theme) -> Result<Arc<Recording>, NleError> {
-        match self.project_in(Some(theme)) {
-            None => self.render(),
-            Some(project) => self.filters.render(&project).map(Arc::new),
+        let Some(project) = self.project_in(Some(theme)) else {
+            return self.render();
+        };
+        if let Some((kept_theme, recording)) = &*self.renders.in_theme.borrow() {
+            if *kept_theme == theme {
+                return Ok(Arc::clone(recording));
+            }
         }
+        let recording = Arc::new(self.filters.render(&project)?);
+        self.renders
+            .in_theme
+            .replace(Some((theme, Arc::clone(&recording))));
+        Ok(recording)
     }
 
     /// A copy of the project in which each keystroke HUD filter takes
@@ -933,7 +965,10 @@ impl Editor {
         let (kept, project) = match self.project_in(request.target.theme()) {
             Some(themed) => (None, themed),
             None => (
-                self.kept.get().map(|kept| Arc::clone(&kept.recording)),
+                self.renders
+                    .own
+                    .get()
+                    .map(|kept| Arc::clone(&kept.recording)),
                 self.project.clone(),
             ),
         };
