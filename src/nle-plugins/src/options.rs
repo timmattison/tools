@@ -343,7 +343,8 @@ pub(crate) fn typed_options(
         .map(|option| {
             let key = option.key.as_str();
             let value = match project.get(key) {
-                Some(value) => check_value(&option.option_type, value)
+                Some(value) => option
+                    .check(value)
                     .map_err(|problem| refuse(key, problem))?,
                 None => option.default_value.clone(),
             };
@@ -521,7 +522,7 @@ impl DeclaredOption {
     /// limit of the option, for example "is 11, which is above the maximum 10.
     /// Write 10 or a smaller number." The text has no subject, thus the caller
     /// writes one before it.
-    pub fn check(&self, _value: &Value) -> Result<OptionValue, String> {
-        Ok(self.default_value.clone())
+    pub fn check(&self, value: &Value) -> Result<OptionValue, String> {
+        check_value(&self.option_type, value)
     }
 }
