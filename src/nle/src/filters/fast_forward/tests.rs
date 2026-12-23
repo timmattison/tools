@@ -1184,6 +1184,49 @@ fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
     }
 }
 
+/// `termstate` says which sequences change the scroll region. Thus a sequence
+/// that `termstate` learns, and that the filter does not know, fails this test.
+#[test]
+fn summary_keeps_the_scroll_region_of_each_sequence_that_changes_it() {
+    let mut prepared = termstate::TerminalState::new(10, 6, termstate::TerminalTheme::auto());
+    prepared.process_output("\x1b[2;5r").unwrap();
+    let changing: Vec<String> = crate::ansi::tests::short_sequences()
+        .into_iter()
+        .filter(|sequence| {
+            let mut state = prepared.clone();
+            state.process_output(sequence).unwrap();
+            state.scroll_region() != prepared.scroll_region()
+        })
+        .collect();
+    for known in ["\x1b[1;3r", "\x1b[!p", "\x1bc", "\x1b#8"] {
+        assert!(
+            changing.iter().any(|sequence| sequence == known),
+            "the sweep did not find {known:?}"
+        );
+    }
+
+    let mut failures = Vec::new();
+    for sequence in &changing {
+        let input = vec![
+            out(11.0, "\x1b[2;5ra\r\n"),
+            out(12.0, &format!("{sequence}b\r\n")),
+            out(13.0, "c\r\n"),
+            out(14.0, "d\r\n"),
+        ];
+        let summarized = run_summary(&input, &summary(10.0, 30.0, 1, 1));
+        let full = replayed(24, input.iter().map(|(_, _, data)| data.as_str()));
+        let short = replayed(24, summarized.iter().map(|(_, _, data)| data.as_str()));
+        if short.scroll_region() != full.scroll_region() {
+            failures.push(format!(
+                "{sequence:?}: full {:?}, summary {:?}",
+                full.scroll_region(),
+                short.scroll_region()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// A terminal of 80 columns and `rows` rows that replays `outputs`.
 fn replayed<'a>(
     rows: usize,
