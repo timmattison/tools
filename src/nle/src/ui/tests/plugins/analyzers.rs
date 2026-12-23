@@ -339,6 +339,15 @@ async fn the_window_shows_the_metrics_and_the_markers_of_an_analyzer() {
         page.contains("2 analyzer markers on the edited recording"),
         "{page}"
     );
+    // Tim decided on issue #811 (D-811-2): the chapter panel does not show the
+    // markers. The ruler shows only the chapters of the project.
+    let (_, chapters) = page
+        .split_once("<div class=\"chapters-panel\">")
+        .expect("the chapter panel");
+    let chapters = inside(chapters);
+    assert!(chapters.contains("No chapters yet"), "{chapters}");
+    assert!(!chapters.contains("pause of"), "{chapters}");
+    assert!(!page.contains("class=\"chapter-mark\""), "{page}");
 }
 
 /// The times of an analysis are those of the edited recording, thus each change
