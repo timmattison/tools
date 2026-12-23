@@ -692,6 +692,21 @@ async fn an_edit_stays_with_its_filter_when_a_different_edit_moves_it() {
 }
 
 #[tokio::test]
+async fn save_filter_changes_the_filter_in_edit_and_not_an_equal_one() {
+    let filters = vec![changed_filter(), changed_filter()];
+    let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    let (edit, _) = panel.row_buttons()[1];
+    panel.window.click(edit);
+    panel.set("Count", "8");
+    panel.submit();
+    let saved = AppliedFilter {
+        options: changed_options().with("count", 8),
+        ..changed_filter()
+    };
+    assert_eq!(panel.filters(), [changed_filter(), saved]);
+}
+
+#[tokio::test]
 async fn an_edit_ends_when_the_project_does_not_hold_its_filter() {
     let mut panel = panel_in_edit().await;
     panel.set("Count", "9");
