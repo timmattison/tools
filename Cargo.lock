@@ -9523,9 +9523,11 @@ dependencies = [
  "clap",
  "colored",
  "flate2",
+ "gitscratch",
  "indicatif",
+ "libc",
  "num-format",
- "signal-hook 0.3.18",
+ "stopsignals",
  "tempfile",
  "termbar",
  "testcolor",
@@ -11770,6 +11772,7 @@ dependencies = [
  "libc",
  "signal-hook 0.3.18",
  "stopsignals",
+ "tempfile",
  "tokio",
 ]
 
