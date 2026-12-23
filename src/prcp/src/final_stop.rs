@@ -127,8 +127,10 @@ struct State {
 struct Unfinished {
     /// The path of the file itself. A symlink that leads to it is not part of the path.
     path: PathBuf,
+    /// A second handle of the open file. It gives the identity at the time of the removal,
+    /// because the FAT driver of macOS changes the inode number when a file gets its data.
     /// `None` when the file system gives no identity. The path alone then names the file.
-    identity: Option<NodeIdentity>,
+    file: Option<File>,
 }
 
 impl Unfinished {
@@ -142,9 +144,13 @@ impl Unfinished {
     /// Returns the error of the system when it cannot describe the open file.
     fn of(path: &Path, file: &File) -> io::Result<Option<Self>> {
         let metadata = file.metadata()?;
-        Ok(metadata.is_file().then(|| Self {
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        let has_identity = NodeIdentity::of(&metadata).is_some();
+        Ok(Some(Self {
             path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-            identity: NodeIdentity::of(&metadata),
+            file: has_identity.then(|| file.try_clone()).transpose()?,
         }))
     }
 
@@ -155,9 +161,9 @@ impl Unfinished {
 
     /// [`Self::remove`], with `identity_of` as the reader of each identity.
     fn remove_by(self, identity_of: impl Fn(&fs::Metadata) -> Option<NodeIdentity>) -> Cleanup {
-        let outcome = match fs::symlink_metadata(&self.path).map(|node| identity_of(&node)) {
-            Ok(identity) if identity != self.identity => Outcome::Replaced,
-            Ok(_) => match fs::remove_file(&self.path) {
+        let outcome = match self.is_at_its_path(identity_of) {
+            Ok(false) => Outcome::Replaced,
+            Ok(true) => match fs::remove_file(&self.path) {
                 Ok(()) => Outcome::Removed,
                 Err(error) => Outcome::Failed(error),
             },
@@ -167,6 +173,19 @@ impl Unfinished {
             path: self.path,
             outcome,
         }
+    }
+
+    /// Return true when the path still holds the file. The two identities are of the same
+    /// moment.
+    fn is_at_its_path(
+        &self,
+        identity_of: impl Fn(&fs::Metadata) -> Option<NodeIdentity>,
+    ) -> io::Result<bool> {
+        let Some(file) = &self.file else {
+            return Ok(true);
+        };
+        let at_path = fs::symlink_metadata(&self.path)?;
+        Ok(identity_of(&at_path) == identity_of(&file.metadata()?))
     }
 
     /// Remove the file with `remove` on `remover`, but wait for at most `limit`,
@@ -722,7 +741,7 @@ mod tests {
     fn a_stop_does_not_wait_without_end_for_a_removal_that_blocks() {
         let unfinished = Unfinished {
             path: PathBuf::from("/dest/a"),
-            identity: None,
+            file: None,
         };
         // The sender lives until the end of the test, so nothing ends the removal.
         let (_sender, never) = mpsc::channel::<()>();

@@ -1244,6 +1244,10 @@ async fn main() -> Result<()> {
                     }
                 }
 
+                // The watch holds a handle of the destination. End it before the record, because
+                // the last close of a file can change the modification time that the record keeps.
+                drop(destination_watch);
+
                 // Record the copy and how the loop proved it. The final check compares the
                 // record with the tree, and a move removes a source only after a Blake3 check.
                 match verify_outcome {
@@ -1255,7 +1259,6 @@ async fn main() -> Result<()> {
                     }
                     VerifyOutcome::Failed => {}
                 }
-                drop(destination_watch);
 
                 // Print per-file stats (unless quiet mode, but always show problems)
                 let is_problem = matches!(verify_outcome, VerifyOutcome::Failed);
