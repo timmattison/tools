@@ -110,6 +110,11 @@ pub(super) fn PausesPanel(
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let duration = pause_tool.duration;
+    // A refused text changes no pause, so nothing else renders the panel again.
+    // The panel reads this count, and each refusal changes it. The render then
+    // gives the field the duration of its pause again.
+    let mut refusals = use_signal(|| 0_u64);
+    let _ = refusals.read();
     let marks = loaded
         .read()
         .as_ref()
@@ -141,6 +146,9 @@ pub(super) fn PausesPanel(
                             value: "{mark.duration.get()}",
                             onchange: move |event| {
                                 let outcome = change_duration(loaded, mark.index, &event.value());
+                                if outcome.is_err() {
+                                    refusals.with_mut(|count| *count = count.wrapping_add(1));
+                                }
                                 report(on_result, CHANGE_PAUSE_FAILED_PREFIX, outcome);
                             },
                             onkeydown: keep_keys_in_field,

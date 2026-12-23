@@ -349,7 +349,7 @@ is not below zero. Under it, each pause gets a row, in the order of their times:
   fast-forward between two pauses can then remove the time of the later pause.
   That pause then shows at the start of the removed stretch.
 - A text that is not a duration shows the reason in the banner and changes
-  nothing.
+  nothing. The field then shows the duration of the pause again.
 - An edit that makes the recording end before a pause is refused, for example a
   trim of the last clip, or the **Remove** of a slow speed. Remove the pause
   first.
