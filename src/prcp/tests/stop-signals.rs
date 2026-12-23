@@ -28,7 +28,7 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -105,6 +105,15 @@ wait %1"#;
 
 /// What the destination holds before the run.
 const OLD_CONTENT: &[u8] = b"old content";
+
+/// What a different program puts at the destination path during the run.
+const REPLACEMENT: &[u8] = b"a complete file of a different program";
+
+/// The length of a file that holds only [`REPLACEMENT`].
+const REPLACEMENT_BYTES: u64 = REPLACEMENT.len() as u64;
+
+/// What `prcp` says when it keeps such a file.
+const DIFFERENT_FILE: &str = "now holds a different file";
 
 /// The mode of the source file. `prcp` gives it to the destination as the last
 /// step of the copy.
@@ -406,6 +415,15 @@ fn fill_pipe(end: &mut PipeWriter) {
     set_blocking(end, true);
 }
 
+/// What the destination path is before the run.
+#[derive(Clone, Copy)]
+enum Destination {
+    /// A regular file.
+    File,
+    /// A symlink to a regular file.
+    Link,
+}
+
 /// How a test starts its copy.
 struct Setup<'a> {
     flags: &'a [&'a str],
@@ -414,6 +432,7 @@ struct Setup<'a> {
     worker_threads: Option<&'a str>,
     /// Standard output is a pipe that is full and that nobody reads.
     full_stdout: bool,
+    destination: Destination,
 }
 
 impl Default for Setup<'_> {
@@ -424,6 +443,7 @@ impl Default for Setup<'_> {
             ignored: &[],
             worker_threads: None,
             full_stdout: false,
+            destination: Destination::File,
         }
     }
 }
@@ -449,16 +469,25 @@ impl HeldCopy {
     /// Start `prcp`, and wait until it asks to overwrite the old file.
     fn at_the_overwrite_question(setup: &Setup<'_>) -> Self {
         let temp = TempDir::new().unwrap();
-        let source = temp.path().join("source.bin");
-        let destination = temp.path().join("destination.bin");
+        // `prcp` names a file by its canonical path, and `/var` of macOS is a link.
+        let root = temp.path().canonicalize().unwrap();
+        let source = root.join("source.bin");
+        let destination = root.join("destination.bin");
+        let old_file = match setup.destination {
+            Destination::File => destination.clone(),
+            Destination::Link => root.join("real.bin"),
+        };
         let content: Vec<u8> = (b'a'..=b'z').cycle().take(SOURCE_BYTES).collect();
         fs::write(&source, &content).unwrap();
         fs::set_permissions(&source, Permissions::from_mode(SOURCE_MODE)).unwrap();
-        fs::write(&destination, OLD_CONTENT).unwrap();
-        fs::set_permissions(&destination, Permissions::from_mode(OLD_MODE)).unwrap();
+        fs::write(&old_file, OLD_CONTENT).unwrap();
+        fs::set_permissions(&old_file, Permissions::from_mode(OLD_MODE)).unwrap();
+        if let Destination::Link = setup.destination {
+            std::os::unix::fs::symlink(&old_file, &destination).unwrap();
+        }
 
-        let answers = temp.path().join("answers");
-        let pid_file = temp.path().join("pid");
+        let answers = root.join("answers");
+        let pid_file = root.join("pid");
         let mut command = match setup.streams {
             Streams::Background => {
                 make_fifo(&answers);
@@ -552,6 +581,59 @@ impl HeldCopy {
         fs::rename(&aside, &copy.source).unwrap();
         copy.feed_and_wait(FIRST_PART);
         copy
+    }
+
+    /// Start a move, and wait until its Blake3 check comes next. The check
+    /// cannot come to its end in the time of a test.
+    fn in_an_endless_hash_check() -> Self {
+        let mut copy = Self::in_progress(&Setup {
+            flags: &["--rm"],
+            ..Setup::default()
+        });
+        OpenOptions::new()
+            .write(true)
+            .open(&copy.destination)
+            .unwrap()
+            .set_len(ENDLESS_BYTES)
+            .unwrap();
+        copy.feed_the_rest();
+        let destination = copy.destination.clone();
+        copy.run.wait_until("the copy must come to its end", |_| {
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777 == SOURCE_MODE
+        });
+        copy
+    }
+
+    /// Rename a complete file of `length` bytes over the destination, as a
+    /// different program does. Give the inode number of that file.
+    fn replace_destination(&self, length: u64) -> u64 {
+        let other = self.destination.with_extension("other");
+        fs::write(&other, REPLACEMENT).unwrap();
+        let file = OpenOptions::new().write(true).open(&other).unwrap();
+        file.set_len(length).unwrap();
+        let inode = file.metadata().unwrap().ino();
+        fs::rename(&other, &self.destination).unwrap();
+        inode
+    }
+
+    /// Assert that the run ended with `status`, that it kept the file of
+    /// [`Self::replace_destination`], and that it said so.
+    fn assert_the_replacement_stays(&mut self, inode: u64, status: i32) {
+        let ended = self.run.wait_for_end();
+        let text = self.run.text();
+        assert_eq!(ended.code(), Some(status), "{ended}. prcp wrote: {text}");
+        assert_eq!(
+            fs::metadata(&self.destination).ok().map(|node| node.ino()),
+            Some(inode),
+            "the file of the different program must stay. prcp wrote: {text}"
+        );
+        let mut start = vec![0; REPLACEMENT.len()];
+        File::open(&self.destination)
+            .unwrap()
+            .read_exact(&mut start)
+            .unwrap();
+        assert_eq!(start, REPLACEMENT);
+        assert!(text.contains(DIFFERENT_FILE), "prcp wrote: {text}");
     }
 
     /// Move the job of a [`Streams::ShellJob`] run to the background, and give
@@ -731,6 +813,65 @@ fn a_terminate_signal_that_arrives_with_an_interrupt_is_not_lost() {
 
         copy.assert_final_stop(TERMINATE_STATUS);
     }
+}
+
+#[test]
+fn a_terminate_signal_removes_the_file_behind_a_link_and_keeps_the_link() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        destination: Destination::Link,
+        ..Setup::default()
+    });
+    let real = copy.destination.with_file_name("real.bin");
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+    let text = copy.run.text();
+    assert!(
+        fs::symlink_metadata(&copy.destination).is_ok_and(|node| node.is_symlink()),
+        "the link of the user must stay. prcp wrote: {text}"
+    );
+    assert!(
+        fs::symlink_metadata(&real).is_err(),
+        "the partial file behind the link must be gone. prcp wrote: {text}"
+    );
+    let report = format!("It removed the incomplete file '{}'.", real.display());
+    assert!(text.contains(&report), "prcp wrote: {text}");
+}
+
+#[test]
+fn a_terminate_signal_keeps_a_file_that_replaced_the_destination() {
+    let mut copy = HeldCopy::in_progress(&Setup::default());
+    let inode = copy.replace_destination(REPLACEMENT_BYTES);
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_the_replacement_stays(inode, TERMINATE_STATUS);
+}
+
+#[test]
+fn a_cancel_keeps_a_file_that_replaced_the_destination() {
+    let mut copy = HeldCopy::in_progress(&Setup::default());
+    let inode = copy.replace_destination(REPLACEMENT_BYTES);
+
+    copy.run.send(libc::SIGINT);
+    copy.feed_until("prcp must end", Run::ended);
+
+    copy.assert_the_replacement_stays(inode, CANCEL_STATUS);
+    let text = copy.run.text();
+    assert!(!text.contains("deleted"), "prcp wrote: {text}");
+}
+
+// The check can open the file of the test or the file of `prcp`, because no event
+// shows the open. Both are too long to come to their end before the signal.
+#[test]
+fn a_cancel_of_the_hash_check_keeps_a_file_that_replaced_the_destination() {
+    let mut copy = HeldCopy::in_an_endless_hash_check();
+    let inode = copy.replace_destination(ENDLESS_BYTES);
+
+    copy.run.send(libc::SIGINT);
+
+    copy.assert_the_replacement_stays(inode, CANCEL_STATUS);
 }
 
 // A machine with one processor has one worker thread. The key listener must not
@@ -918,21 +1059,7 @@ fn a_run_that_goes_to_the_background_at_the_cancel_question_cancels() {
 // longer, so that check cannot end before the signal.
 #[test]
 fn a_terminate_signal_during_the_hash_check_removes_the_unverified_file() {
-    let mut copy = HeldCopy::in_progress(&Setup {
-        flags: &["--rm"],
-        ..Setup::default()
-    });
-    OpenOptions::new()
-        .write(true)
-        .open(&copy.destination)
-        .unwrap()
-        .set_len(ENDLESS_BYTES)
-        .unwrap();
-    copy.feed_the_rest();
-    let destination = copy.destination.clone();
-    copy.run.wait_until("the copy must come to its end", |_| {
-        fs::metadata(&destination).unwrap().permissions().mode() & 0o777 == SOURCE_MODE
-    });
+    let mut copy = HeldCopy::in_an_endless_hash_check();
 
     copy.run.send(libc::SIGTERM);
 

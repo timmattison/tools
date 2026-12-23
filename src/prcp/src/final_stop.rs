@@ -351,6 +351,36 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_replaced_the_destination_is_not_removed() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("destination");
+        let other = temp.path().join("other");
+        fs::write(&other, "complete").unwrap();
+        let final_stop = FinalStop::new(Action::Copy);
+        let _watch = final_stop.watch_destination();
+        let _file = final_stop.create_destination(&path).unwrap();
+        fs::rename(&other, &path).unwrap();
+
+        final_stop.remove_unfinished();
+
+        assert_eq!(fs::read_to_string(&path).ok().as_deref(), Some("complete"));
+    }
+
+    // This test must never call a removal: the path is a device of the system.
+    #[cfg(unix)]
+    #[test]
+    fn a_special_file_is_not_a_file_to_remove() {
+        let final_stop = FinalStop::new(Action::Copy);
+        let _watch = final_stop.watch_destination();
+
+        final_stop
+            .create_destination(Path::new("/dev/null"))
+            .unwrap();
+
+        assert!(final_stop.lock().unfinished.is_none());
+    }
+
+    #[test]
     fn the_message_names_the_file_that_the_stop_could_not_remove() {
         let error = io::Error::from(io::ErrorKind::PermissionDenied);
 
