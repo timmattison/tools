@@ -97,9 +97,7 @@ jobs:
         # CARGO_PROFILE_DEV_DEBUG does not change the `package."*"` section of
         # the root Cargo.toml, which gives the dependencies line tables. No
         # environment variable names that section, but a cargo config does. The
-        # file is in the cargo home and not in the checkout, because the
-        # backtrace test of repo-guards must build with the profile of the
-        # manifest, and it has a cargo home of its own.
+        # file is in the cargo home, thus the checkout stays clean.
         run: |
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           mkdir -p "$cargo_home"
