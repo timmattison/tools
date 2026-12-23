@@ -9,6 +9,8 @@ use super::*;
 use crate::plugins::fixtures::{host, install_in, CONFORMANCE, IN_PLACE_FORM, SPAN_FORM};
 use crate::types::{FilterKind, FilterOptions};
 
+mod filters;
+
 /// The text of the section while the plugins load.
 const LOADING: &str = "The plugins load now.";
 /// The longest time that a load of the plugins can take.

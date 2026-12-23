@@ -756,6 +756,17 @@ fn a_check_of_one_value_agrees_with_the_typed_options() {
 }
 
 #[test]
+fn a_typed_value_as_json_gives_the_typed_value_back() {
+    for case in cases() {
+        let option = parsed(&case.option);
+        for value in [case.default, case.set.1] {
+            let json = Value::from(value.clone());
+            assert_eq!(option.check(&json), Ok(value), "{json}");
+        }
+    }
+}
+
+#[test]
 fn a_multi_byte_value_of_the_project_comes_back_unchanged() {
     for text in MULTI_BYTE {
         let entries = typed_options(&one(&typed("string", "")), json!({ "k": text })).unwrap();

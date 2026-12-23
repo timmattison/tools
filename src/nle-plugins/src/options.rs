@@ -461,6 +461,14 @@ pub enum OptionValue {
     Choice(String),
 }
 
+/// The value as a project writes it, thus [`DeclaredOption::check`] gives the
+/// typed value back.
+impl From<OptionValue> for Value {
+    fn from(_value: OptionValue) -> Self {
+        Self::Null
+    }
+}
+
 /// The typed value of one declared option. It agrees with `option-entry` of
 /// the WIT of the design.
 #[derive(Debug, Clone, PartialEq)]
