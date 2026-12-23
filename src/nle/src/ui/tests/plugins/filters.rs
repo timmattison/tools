@@ -644,3 +644,66 @@ async fn save_filter_changes_the_options_of_a_filter_as_one_undo_step() {
     panel.step(HistoryStep::Redo);
     assert_eq!(panel.filters(), [built_in_filter(), saved]);
 }
+
+#[tokio::test]
+async fn cancel_ends_the_edit_and_changes_nothing() {
+    let mut panel = panel_in_edit().await;
+    panel.set("Count", "9");
+    // The render that showed the filter in the form made only Cancel.
+    let [cancel] = panel.window.newest[..] else {
+        panic!("the edit made one button");
+    };
+    panel.window.click(cancel);
+    assert!(!panel.is_in_edit());
+    assert_eq!(panel.value("Count"), "3");
+    assert_eq!(panel.filters(), [built_in_filter(), changed_filter()]);
+}
+
+#[tokio::test]
+async fn an_edit_stays_with_its_filter_when_a_different_edit_moves_it() {
+    let mut panel = panel_in_edit().await;
+    panel.set("Count", "9");
+    panel.apply(Edit::RemoveFilter { index: 0 });
+    assert!(panel.is_in_edit());
+    assert_eq!(panel.value("Count"), "9");
+
+    panel.window.click(panel.add);
+    assert_eq!(panel.banner(), "");
+    let saved = AppliedFilter {
+        options: changed_options().with("count", 9),
+        ..changed_filter()
+    };
+    assert_eq!(panel.filters(), [saved]);
+}
+
+#[tokio::test]
+async fn an_edit_ends_when_the_project_does_not_hold_its_filter() {
+    let mut panel = panel_in_edit().await;
+    panel.set("Count", "9");
+    panel.apply(Edit::ReplaceFilter {
+        index: 1,
+        filter: plugin_filter(WIDGETS, default_options()),
+    });
+    assert!(!panel.is_in_edit());
+    assert_eq!(panel.value("Count"), "3");
+
+    // The undo gives the exact filter back, and the edit with it.
+    panel.step(HistoryStep::Undo);
+    assert!(panel.is_in_edit());
+    assert_eq!(panel.value("Count"), "9");
+}
+
+#[tokio::test]
+async fn a_remove_of_the_filter_in_edit_ends_the_edit() {
+    // The second filter is equal, but it is not the filter in edit.
+    let filters = vec![changed_filter(), changed_filter()];
+    let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    let [(edit, remove), _] = panel.row_buttons()[..] else {
+        panic!("the panel has two rows");
+    };
+    panel.window.click(edit);
+    assert!(panel.is_in_edit());
+    panel.window.click(remove);
+    assert_eq!(panel.filters(), [changed_filter()]);
+    assert!(!panel.is_in_edit());
+}
