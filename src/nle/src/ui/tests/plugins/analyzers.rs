@@ -18,8 +18,6 @@ const HEADING: &str = "<h3>Analyzers</h3>";
 const WAITING: &str = "The analyzers run when the plugins are loaded and the project renders";
 /// The start tag of a row of the panel.
 const ROW: &str = "<div class=\"edit-row\">";
-/// The longest time that a run of the analyzers can take.
-const RUN_LIMIT: Duration = Duration::from_secs(120);
 
 /// A recording of 20 s. With the default of the example, 2 s, it has a pause of
 /// 3 s at 1 s, and a pause of 5 s at 5 s.
@@ -146,14 +144,7 @@ impl Analyzers {
 
     /// Runs the tasks of the app until the run of the analyzers ends.
     async fn run_ends(&mut self) {
-        tokio::time::timeout(RUN_LIMIT, async {
-            while self.window.html().contains(ANALYZERS_RUN) {
-                self.window.dom.wait_for_work().await;
-                self.window.render();
-            }
-        })
-        .await
-        .expect("the run of the analyzers ends");
+        self.window.analyzers_done().await;
     }
 
     /// The analyzers of the project.
@@ -331,7 +322,7 @@ async fn the_window_shows_the_metrics_and_the_markers_of_an_analyzer() {
         panic!("the load made {:?}", window.newest);
     };
     window.click(add);
-    window.settle().await;
+    window.analyzers_done().await;
 
     let page = window.html();
     assert!(!page.contains("role=\"alert\""), "{page}");
@@ -518,7 +509,6 @@ async fn an_analyzer_waits_while_the_project_does_not_render() {
     assert!(!document.page().contains(ANALYZERS_RUN));
 
     document.apply([Edit::RemoveFilter { index: 0 }]);
-    document.window.settle().await;
     document.run_ends().await;
     let rows = document.rows();
     assert!(rows[0].1.contains("Longest pause"), "{rows:?}");
