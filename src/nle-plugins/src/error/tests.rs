@@ -99,3 +99,26 @@ fn each_failure_gives_its_next_step_after_a_call_and_after_a_load() {
         );
     }
 }
+
+/// The text of the error for the answer `answer` of a plugin.
+fn answer_text(answer: &str) -> String {
+    CallFailure::Answer(answer.to_owned()).to_string()
+}
+
+#[test]
+fn an_answered_error_shows_its_lines_and_no_other_control_character() {
+    assert_eq!(
+        answer_text("no \u{1b}[31minput\u{7}\nWrite 日本語.\u{85}"),
+        "answered an error: no \u{fffd}[31minput\u{fffd}\nWrite 日本語.\u{fffd}"
+    );
+}
+
+#[test]
+fn a_long_answered_error_is_cut_between_characters() {
+    let limit = "é".repeat(SHOWN_ANSWER_CHARS);
+    assert_eq!(answer_text(&limit), format!("answered an error: {limit}"));
+    assert_eq!(
+        answer_text(&format!("{limit}é")),
+        format!("answered an error: {limit}…")
+    );
+}

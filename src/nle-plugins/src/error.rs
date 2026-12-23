@@ -14,6 +14,11 @@ const SHOWN_LOG_LINES: usize = 5;
 /// The characters of one log line that the text of a load error shows.
 const SHOWN_LINE_CHARS: usize = 200;
 
+/// The characters of the `Err` answer of a plugin that the text of an error
+/// shows. The answer tells the user what to do, thus the limit is larger than
+/// the limit of a log line.
+const SHOWN_ANSWER_CHARS: usize = 2000;
+
 /// The reason why the editor refuses the manifest of a plugin.
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
