@@ -60,7 +60,7 @@ impl Home {
 
 impl Window {
     /// Runs the tasks of the app until the load of the plugins ends.
-    async fn plugins_loaded(&mut self) {
+    pub(super) async fn plugins_loaded(&mut self) {
         tokio::time::timeout(LOAD_LIMIT, async {
             while self.html().contains(LOADING) {
                 self.dom.wait_for_work().await;

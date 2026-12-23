@@ -5837,10 +5837,13 @@ async fn a_key_with_no_step_changes_nothing() {
     assert!(!window.html().contains("role=\"alert\""));
 
     let mut empty = Window::open(&Fakes::new());
+    // The end of the load changes the Plugins section, thus it comes first.
+    empty.plugins_loaded().await;
+    let before = empty.html();
     for keys in [&UNDO_KEYS, &REDO_KEYS] {
         assert!(empty.press(empty.open_button(), keys));
     }
-    assert_eq!(empty.html(), render_empty_app());
+    assert_eq!(empty.html(), before);
 }
 
 #[tokio::test]
