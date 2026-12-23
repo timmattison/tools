@@ -167,3 +167,23 @@ fn a_stream_takes_each_write_past_the_bound() {
     log.append(&call);
     assert_eq!(log.lines()[0].text.len(), CALL_LOG_BYTES);
 }
+
+#[test]
+fn a_call_that_writes_a_line_tells_each_reader_of_the_log() {
+    let log = PluginLog::default();
+    let mut changes = log.changes();
+    let call = CallLogHandle::default();
+    log.append(&call);
+    assert!(
+        !changes.has_changed().unwrap(),
+        "a call that writes nothing changes no log"
+    );
+    for text in ["one", "two"] {
+        call.write_line(LogSource::Info, text);
+        // The clone is the same log, as in the filter of a plugin.
+        log.clone().append(&call);
+        assert!(changes.has_changed().unwrap(), "after the line {text}");
+        changes.mark_unchanged();
+        assert_eq!(log.lines().last(), Some(&line(LogSource::Info, text)));
+    }
+}

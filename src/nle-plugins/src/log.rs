@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use tokio::io::AsyncWrite;
+use tokio::sync::watch;
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p2::{OutputStream, Pollable, StreamResult};
 
@@ -61,7 +62,11 @@ pub struct LogLine {
 /// The log of one plugin. It lives in memory, as long as a clone of it lives. A
 /// clone reads and writes the same log.
 #[derive(Debug, Clone, Default)]
-pub struct PluginLog(Arc<Mutex<Lines>>);
+pub struct PluginLog {
+    lines: Arc<Mutex<Lines>>,
+    /// Tells each receiver of [`PluginLog::changes`] about new lines.
+    changes: watch::Sender<()>,
+}
 
 /// The lines of a plugin log, with the oldest line first.
 #[derive(Debug, Default)]
@@ -81,14 +86,23 @@ impl PluginLog {
     /// The lines of the log, with the oldest line first.
     #[must_use]
     pub fn lines(&self) -> Vec<LogLine> {
-        lock(&self.0).lines.iter().cloned().collect()
+        lock(&self.lines).lines.iter().cloned().collect()
+    }
+
+    /// A receiver that gets a notice after each call that added a line. A
+    /// window that shows the log waits on it, and it reads
+    /// [`PluginLog::lines`] again after each notice. The wait ends with an
+    /// error when the last clone of the log goes away.
+    #[must_use]
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
     }
 
     /// Moves the lines of one call to the end of the log. The lines of two
     /// calls that run at the same time do not mix.
     pub(crate) fn append(&self, call: &CallLogHandle) {
         let new_lines = std::mem::take(&mut *lock(&call.0)).into_lines();
-        let log = &mut *lock(&self.0);
+        let log = &mut *lock(&self.lines);
         for line in new_lines {
             log.cost += cost(&line);
             log.lines.push_back(line);
