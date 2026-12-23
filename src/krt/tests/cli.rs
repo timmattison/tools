@@ -1,12 +1,13 @@
 //! Black-box coverage for the `krt` command line, driving the real binary.
 //!
 //! The build string is what a user reads when a bug report asks which build
-//! made the trace. It must name the tool, the package version, the commit, and
-//! whether the tree was clean. The test reads the line the binary printed, so
+//! made the trace. It must name the tool and the package version. A release
+//! build also names the commit and whether the tree was clean, and each other
+//! build gives `(dev, unknown)`. The test reads the line the binary printed, so
 //! it covers the whole path from the flag to standard output.
 //!
-//! The commit hash and the status change with every build, so the test asserts
-//! the shape of the line and not its exact text.
+//! The test asserts the shape of the line and not its exact text, so it holds
+//! for both kinds of build.
 //!
 //! The rest of the file covers the resolved configuration. A command line that
 //! names a destination prints the block and exits with success. A command line
