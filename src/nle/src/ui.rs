@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+use dioxus::html::Key;
 use dioxus::prelude::*;
 
 use crate::editor::{Edit, Editor};
@@ -463,6 +464,9 @@ pub(crate) fn App() -> Element {
             // Each key press of the window comes here, except the keys of a
             // text field, which stay in the field.
             onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    pause_tool.turn_off();
+                }
                 if let Some(step) = window_shortcut(&event) {
                     take_step.call(step);
                 }
@@ -479,6 +483,7 @@ pub(crate) fn App() -> Element {
                         transport.reset();
                         view.set(View::default());
                         selection.set(None);
+                        pause_tool.turn_off();
                         error.set(None);
                     }
                     Err(failure) => error.set(Some(format!("{OPEN_FAILED_PREFIX}: {failure}"))),

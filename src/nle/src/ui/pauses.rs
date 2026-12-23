@@ -42,6 +42,14 @@ impl PauseTool {
         self.on.toggle();
     }
 
+    /// Turns the tool off. A tool that is off already gets no write, so
+    /// nothing renders again.
+    pub(super) fn turn_off(mut self) {
+        if *self.on.peek() {
+            self.on.set(false);
+        }
+    }
+
     /// The next pause gets the duration `text`, in seconds.
     pub(super) fn set_duration(mut self, text: String) {
         self.duration.set(text);

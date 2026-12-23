@@ -63,7 +63,8 @@ pub(super) const CUT_FAILED_PREFIX: &str = "Failed to cut the clip";
 /// The text of the button that turns the pause tool on and off.
 const PAUSE_TOOL_LABEL: &str = "Pause Tool";
 /// The text that shows when the pointer is on the Pause Tool button.
-const PAUSE_TOOL_TITLE: &str = "While the tool is on, a click on the timeline adds a pause";
+const PAUSE_TOOL_TITLE: &str =
+    "While the tool is on, a click on the timeline adds a pause. Escape turns the tool off";
 /// The class of the layer of the pause tool over the ruler and the tracks.
 const PAUSE_LAYER_CLASS: &str = "timeline-pause-layer";
 /// The accessible label of the button that zooms out.
