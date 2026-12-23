@@ -3,7 +3,8 @@
 
 use dioxus::prelude::*;
 
-use super::Document;
+use super::{edit_document, Document};
+use crate::timeline::insert_pause;
 use crate::types::Seconds;
 
 /// The first text of the field for the duration of the next pause.
@@ -37,10 +38,9 @@ impl PauseTool {
     }
 
     /// Turns the tool on, or off when it is on.
-    pub(super) fn toggle(self) {}
-
-    /// Turns the tool off.
-    pub(super) fn turn_off(self) {}
+    pub(super) fn toggle(mut self) {
+        self.on.toggle();
+    }
 
     /// The next pause gets the duration `text`, in seconds.
     pub(super) fn set_duration(mut self, text: String) {
@@ -48,12 +48,39 @@ impl PauseTool {
     }
 
     /// Puts a pause at `click`, a time of the project timeline, into the
-    /// project of the open document, as one edit.
+    /// project of the open document, as one edit (see
+    /// `crate::timeline::insert_pause`). The tool gives the pause its duration.
+    /// With no open document, nothing changes and the answer is `Ok`.
+    ///
+    /// # Errors
+    /// Returns the reason when the duration is not a time, when `click` is past
+    /// the end of the edited recording, and when the engine refuses the edit.
     pub(super) fn place(
         self,
-        _loaded: Signal<Option<Document>>,
-        _click: Seconds,
+        loaded: Signal<Option<Document>>,
+        click: Seconds,
     ) -> Result<(), String> {
-        Ok(())
+        let duration = pause_duration(&self.duration.peek())?;
+        let edit = loaded
+            .peek()
+            .as_ref()
+            .map(|open| insert_pause(&open.editor, click, duration));
+        let Some(edit) = edit else {
+            return Ok(());
+        };
+        edit_document(loaded, |_| edit)
     }
+}
+
+/// The duration of a pause that `text` gives, in seconds.
+///
+/// # Errors
+/// Returns the reason when `text` is not a number, and when the number is not a
+/// time: a time is finite and not below zero.
+fn pause_duration(text: &str) -> Result<Seconds, String> {
+    let number: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| "the duration is not a number".to_owned())?;
+    Seconds::new(number).map_err(|failure| failure.to_string())
 }

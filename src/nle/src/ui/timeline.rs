@@ -30,7 +30,7 @@ use dioxus::prelude::*;
 
 use super::annotations::label_of;
 use super::clips::MOVE_FAILED_PREFIX;
-use super::pauses::PauseTool;
+use super::pauses::{PauseTool, ADD_PAUSE_FAILED_PREFIX};
 use super::preview::{RenderedState, Transport};
 use super::{edit_document, Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
@@ -62,6 +62,10 @@ const CUT_TITLE: &str = "Cut each clip under the playhead into two clips at the 
 pub(super) const CUT_FAILED_PREFIX: &str = "Failed to cut the clip";
 /// The text of the button that turns the pause tool on and off.
 const PAUSE_TOOL_LABEL: &str = "Pause Tool";
+/// The text that shows when the pointer is on the Pause Tool button.
+const PAUSE_TOOL_TITLE: &str = "While the tool is on, a click on the timeline adds a pause";
+/// The class of the layer of the pause tool over the ruler and the tracks.
+const PAUSE_LAYER_CLASS: &str = "timeline-pause-layer";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -253,12 +257,13 @@ pub(super) fn TimelineView(
     // Each handler reads the width when the event comes, so a resize that
     // has not rendered yet still counts.
     let current_frame = move || view.peek().frame(Extent::new(duration, *width.peek()));
-    let seek_at = move |client_x: f64| {
+    // The project time under the pointer at `client_x`.
+    let time_at = move |client_x: f64| {
         let frame = current_frame();
         let x = (client_x - *left.peek()).clamp(0.0, frame.width());
-        let time = Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO);
-        transport.seek_project(time, &rendered.peek());
+        Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO)
     };
+    let seek_at = move |client_x: f64| transport.seek_project(time_at(client_x), &rendered.peek());
     // The place of the pointer at `client` for a drag: from the left edge of
     // the area, and from the top of the window.
     let pointer_at = move |client: ClientPoint| Point {
@@ -360,6 +365,8 @@ pub(super) fn TimelineView(
                 {CUT_LABEL}
             }
             button {
+                title: PAUSE_TOOL_TITLE,
+                aria_pressed: pause_tool.is_on(),
                 onclick: move |_| pause_tool.toggle(),
                 {PAUSE_TOOL_LABEL}
             }
@@ -754,6 +761,23 @@ pub(super) fn TimelineView(
                         aria_label: "{row.description}",
                         "{row.label}"
                     }
+                }
+            }
+            // While the pause tool is on, the layer takes each press of the
+            // view, so a click adds a pause and does no work of the ruler, of
+            // a chapter, of a clip, or of a track.
+            if pause_tool.is_on() {
+                div {
+                    class: PAUSE_LAYER_CLASS,
+                    onpointerdown: move |event| {
+                        event.stop_propagation();
+                        if event.trigger_button() != Some(MouseButton::Primary) {
+                            return;
+                        }
+                        let click = time_at(event.client_coordinates().x);
+                        let outcome = pause_tool.place(loaded, click);
+                        show_outcome(banner, ADD_PAUSE_FAILED_PREFIX, outcome);
+                    },
                 }
             }
         }

@@ -148,6 +148,12 @@ body,
   font-size: 12px;
 }
 
+/* The Pause Tool button while the tool is on. */
+.timeline-tools button[aria-pressed="true"] {
+  background: #a6e3a1;
+  color: #1e1e2e;
+}
+
 /* A border would move the padding edge, where the ticks start, 1 px right
    of the box that a wheel event measures from. The ring draws outside the
    box and takes no space. */
@@ -394,6 +400,15 @@ body,
   height: 10px;
   background: #f38ba8;
   clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* The layer of the pause tool: it is over each other part of the view while
+   the tool is on, so each click comes to the tool. */
+.timeline-pause-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  cursor: crosshair;
 }
 
 /* The selection: a translucent box from the top of the tracks to the bottom
