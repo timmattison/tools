@@ -139,7 +139,7 @@ wasmtime with the WIT component model and no layer between.
 | The frame of a renderer | A copy of the full image into the plugin and back, for each frame. | A resource that the host owns. The plugin calls its methods, and no image crosses. |
 | Security fixes | Only after an Extism release. Version 1.41.0 is on wasmtime 49, which gets no fixes. | The host takes each patch of wasmtime directly. |
 | The sandbox | No path and no host when the manifest lists none. A `null` in `allowed_hosts` lets every host. An HTTP host function exists. | Only what the host links. The host links no file and no network interface. |
-| Limits | `timeout_ms`, `memory.max_pages`, and a fuel limit | `StoreLimits`, an epoch deadline, and fuel |
+| Limits | `timeout_ms`, `memory.max_pages`, and a fuel limit | A `ResourceLimiter`, an epoch deadline, and fuel |
 | Calls from many threads | `Plugin::call` takes `&mut self`, and a `Pool` hands out plugins. | A new `Store` for each call, from one `InstancePre`, which is `Clone`, `Send`, and `Sync`. |
 | Guest languages | Official PDKs for Rust, JavaScript, Python, Go, Haskell, AssemblyScript, .NET, C, C++, and Zig | Rust through `wasm32-wasip2` (tier 2 since Rust 1.82), Go through TinyGo and `wit-bindgen-go`, Python through `componentize-py`, C and C++ through `wit-bindgen` and wasi-sdk, JavaScript and TypeScript through `jco componentize` |
 | TypeScript | The JavaScript PDK compiles to WASM with QuickJS-ng: ES2020, no event loop. | `jco componentize` embeds SpiderMonkey, which is about 8 MB in each plugin. |
