@@ -68,6 +68,13 @@ pub struct PluginLog {
     changes: watch::Sender<()>,
 }
 
+impl PartialEq for PluginLog {
+    /// Two values are equal when they are the same log. The lines do not count.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.lines, &other.lines)
+    }
+}
+
 /// The lines of a plugin log, with the oldest line first.
 #[derive(Debug, Default)]
 struct Lines {
