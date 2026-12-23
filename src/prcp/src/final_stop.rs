@@ -160,7 +160,7 @@ impl fmt::Display for Cleanup {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.display();
         match &self.outcome {
-            Outcome::Removed => write!(formatter, "It removed the incomplete file '{path}'."),
+            Outcome::Removed => write!(formatter, "prcp removed the incomplete file '{path}'."),
             Outcome::Replaced => write!(
                 formatter,
                 "The path '{path}' now holds a different file, so prcp did not remove it.\n\
@@ -347,13 +347,7 @@ impl FinalStop {
         let mut state = match self.begin_stop(signal, LOCK_LIMIT) {
             StopStart::Locked(state) => state,
             StopStart::RemovalRuns => return,
-            StopStart::LockNotAvailable => {
-                let stopped = stop_message(signal, None);
-                end_process(
-                    signal,
-                    &format!("{stopped}\n{NO_LOOK_FOR_AN_INCOMPLETE_FILE}"),
-                )
-            }
+            StopStart::LockNotAvailable => end_process(signal, &blocked_message(signal)),
         };
         let cleanup = state.unfinished.take().map(Unfinished::remove);
         let mut message = stop_message(signal, cleanup.as_ref());
@@ -376,6 +370,14 @@ fn stop_message(signal: c_int, cleanup: Option<&Cleanup>) -> String {
     // A text of two lines starts on a line of its own.
     let gap = if cleanup.contains('\n') { '\n' } else { ' ' };
     format!("{stopped}{gap}{cleanup}")
+}
+
+/// Write the message of a final stop that cannot take the lock.
+fn blocked_message(signal: c_int) -> String {
+    format!(
+        "{}\n{NO_LOOK_FOR_AN_INCOMPLETE_FILE}",
+        stop_message(signal, None)
+    )
 }
 
 /// Give the name of a signal that stops the run.
@@ -563,6 +565,16 @@ mod tests {
             .unwrap();
 
         assert!(final_stop.lock().unfinished.is_none());
+    }
+
+    #[test]
+    fn the_message_of_a_blocked_stop_asks_for_a_check_of_the_destination() {
+        assert_eq!(
+            blocked_message(SIGTERM),
+            "prcp stopped because of SIGTERM.\n\
+             prcp did not look for an incomplete file, because the file system does not answer.\n\
+             Do a check of the destination before you use it."
+        );
     }
 
     #[test]

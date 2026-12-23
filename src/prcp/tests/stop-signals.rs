@@ -103,9 +103,6 @@ const IN_THE_FOREGROUND_THEN_BACKGROUND: &str = r#"set -m
 bg
 wait %1"#;
 
-/// What `prcp` says when a final stop cannot look for an incomplete file.
-const CHECK_THE_DESTINATION: &str = "Do a check of the destination before you use it.";
-
 /// The pause before the signal of a run that goes into the open of a FIFO. No
 /// event shows that open. A signal that comes earlier makes the test weaker, and
 /// it cannot make it fail.
@@ -806,7 +803,7 @@ fn assert_that_a_signal_stops_the_copy(signal: c_int, name: &str, status: i32) {
         "a final stop must ask nothing. prcp wrote: {text}"
     );
     let report = format!(
-        "prcp stopped because of {name}. It removed the incomplete file '{}'.",
+        "prcp stopped because of {name}. prcp removed the incomplete file '{}'.",
         copy.destination.display()
     );
     assert!(text.contains(&report), "prcp wrote: {text}");
@@ -856,7 +853,7 @@ fn a_terminate_signal_removes_the_file_behind_a_link_and_keeps_the_link() {
         fs::symlink_metadata(&real).is_err(),
         "the partial file behind the link must be gone. prcp wrote: {text}"
     );
-    let report = format!("It removed the incomplete file '{}'.", real.display());
+    let report = format!("prcp removed the incomplete file '{}'.", real.display());
     assert!(text.contains(&report), "prcp wrote: {text}");
 }
 
@@ -1210,7 +1207,6 @@ fn a_terminate_signal_stops_a_run_that_blocks_in_the_open_of_its_destination() {
         copy.content,
         "the source must stay"
     );
-    assert!(text.contains(CHECK_THE_DESTINATION), "prcp wrote: {text}");
 }
 
 // The run must end also when nobody reads what it writes.
