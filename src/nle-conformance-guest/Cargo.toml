@@ -11,7 +11,9 @@ test = false
 doctest = false
 
 [dependencies]
-nle-plugin-guest.workspace = true
+# Another name for the crate, thus the build is also a test of the export macros
+# in a plugin that renames it.
+guest = { package = "nle-plugin-guest", path = "../nle-plugin-guest" }
 # The functions of WASI that the standard library does not give directly.
 wasip2.workspace = true
 

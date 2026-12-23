@@ -10,9 +10,7 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nle_plugin_guest::{
-    log, Event, EventKind, OptionEntry, OptionValue, Span, SpanContext, SpanFilter,
-};
+use guest::{log, Event, EventKind, OptionEntry, OptionValue, Span, SpanContext, SpanFilter};
 use wasip2::clocks::monotonic_clock;
 use wasip2::random::{insecure, insecure_seed, random};
 
@@ -105,7 +103,7 @@ impl SpanFilter for Conformance {
     }
 }
 
-nle_plugin_guest::export_span_filter!(Conformance);
+guest::export_span_filter!(Conformance);
 
 /// The value of the text option `key`.
 fn text<'a>(options: &'a [OptionEntry], key: &str) -> Result<&'a str, String> {
