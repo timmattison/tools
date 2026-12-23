@@ -127,8 +127,6 @@ const INPUTS: [&str; 9] = [
 #[derive(Clone)]
 struct FiltersInput {
     store: PluginStore,
-    /// The filters of the project at the first render. They need no plugin.
-    filters: Vec<AppliedFilter>,
     /// The document signal of the root.
     loaded: Rc<Cell<Option<Signal<Option<Document>>>>>,
 }
@@ -137,13 +135,7 @@ struct FiltersInput {
 fn filters_root() -> Element {
     let input = use_context::<FiltersInput>();
     let loaded = use_signal(|| {
-        let mut document =
-            Document::open(fixture(), Arc::new(crate::filters::registry())).expect("a document");
-        for (index, filter) in input.filters.into_iter().enumerate() {
-            let edit = Edit::AddFilter { index, filter };
-            document.editor.apply(edit).expect("an edit that applies");
-        }
-        Some(document)
+        Some(Document::open(fixture(), Arc::new(crate::filters::registry())).expect("a document"))
     });
     input.loaded.set(Some(loaded));
     let plugins = use_plugins(input.store, PluginLimits::default(), loaded);
@@ -162,34 +154,41 @@ fn filters_root() -> Element {
 struct Panel {
     window: Window,
     loaded: Signal<Option<Document>>,
-    /// The Add Filter button. A Save Filter button is the same element.
-    add: ElementId,
+    /// The Add Filter button, when a plugin loaded. The Save Filter button is
+    /// the same element.
+    submit: Option<ElementId>,
 }
 
 impl Panel {
     /// The panel of a project with no filter, after the load of the plugins of
     /// `home`.
     async fn open(home: &Home) -> Self {
-        Self::with_filters(home, Vec::new()).await
-    }
-
-    /// The panel of a project with `filters`, after the load of the plugins of
-    /// `home`.
-    async fn with_filters(home: &Home, filters: Vec<AppliedFilter>) -> Self {
         let input = FiltersInput {
             store: home.store(),
-            filters,
             loaded: Rc::default(),
         };
         let dom = VirtualDom::new(filters_root).with_root_context(input.clone());
         let mut window = Window::of(dom);
         window.settle().await;
-        assert!(window.html().contains(HEADING), "{}", window.html());
         Self {
-            add: window.newest[0],
+            submit: window.newest.first().copied(),
             window,
             loaded: input.loaded.take().expect("the root stored its signal"),
         }
+    }
+
+    /// The panel of a project with `filters`, after the load of the plugins of
+    /// `home`. The filters need no plugin.
+    async fn with_filters(home: &Home, filters: Vec<AppliedFilter>) -> Self {
+        let mut panel = Self::open(home).await;
+        let edits = filters.into_iter().enumerate();
+        panel.apply(edits.map(|(index, filter)| Edit::AddFilter { index, filter }));
+        panel
+    }
+
+    /// Clicks Add Filter or Save Filter.
+    fn submit(&mut self) {
+        self.window.click(self.submit.expect("a plugin loaded"));
     }
 
     /// The problem under the widget of the option `label`, or `None`.
@@ -244,16 +243,14 @@ impl Panel {
             .collect()
     }
 
-    /// The Edit button and the Remove button of each row that the load of the
-    /// plugins made. The Add Filter button comes before them.
+    /// The Edit button and the Remove button of each row that the newest render
+    /// made. A row makes its Remove button first, because Edit is conditional.
     fn row_buttons(&self) -> Vec<(ElementId, ElementId)> {
         let buttons = &self.window.newest;
-        assert_eq!(buttons.first(), Some(&self.add), "{buttons:?}");
-        let rows = self.rows().len();
-        assert_eq!(buttons.len(), 1 + 2 * rows, "{buttons:?}");
-        buttons[1..]
+        assert_eq!(buttons.len(), 2 * self.rows().len(), "{buttons:?}");
+        buttons
             .chunks_exact(2)
-            .map(|row| (row[0], row[1]))
+            .map(|row| (row[1], row[0]))
             .collect()
     }
 
@@ -271,13 +268,15 @@ impl Panel {
         cancel
     }
 
-    /// Applies `edit` to the project, as a different panel does.
-    fn apply(&mut self, edit: Edit) {
+    /// Applies `edits` to the project, as a different panel does.
+    fn apply(&mut self, edits: impl IntoIterator<Item = Edit>) {
         let mut loaded = self.loaded;
         self.window.dom.in_runtime(|| {
             loaded.with_mut(|document| {
                 let open = document.as_mut().expect("a document");
-                open.editor.apply(edit).expect("an edit that applies");
+                for edit in edits {
+                    open.editor.apply(edit).expect("an edit that applies");
+                }
             });
         });
         self.window.render();
@@ -324,7 +323,7 @@ fn default_options() -> FilterOptions {
 #[tokio::test]
 async fn add_filter_adds_the_values_of_the_widgets_as_one_undo_step() {
     let mut panel = Panel::open(&home_with(&widgets_manifest())).await;
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     let defaults = plugin_filter(WIDGETS, default_options());
     assert_eq!(panel.filters(), [defaults.clone()]);
@@ -341,7 +340,7 @@ async fn add_filter_adds_the_values_of_the_widgets_as_one_undo_step() {
     ] {
         panel.set(label, text);
     }
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     let changed = AppliedFilter {
         region: FilterRegion::Range {
@@ -466,7 +465,7 @@ async fn a_value_that_breaks_its_rule_shows_its_problem_and_adds_nothing() {
             assert_eq!(panel.problem(other), None, "{case}: {other}");
         }
 
-        panel.window.click(panel.add);
+        panel.submit();
         assert_eq!(panel.filters(), [], "{case}");
         let banner = panel.banner();
         let start = format!("Failed to add the plugin filter: the value of `{label}` {problem}");
@@ -475,7 +474,7 @@ async fn a_value_that_breaks_its_rule_shows_its_problem_and_adds_nothing() {
         panel.set(label, good);
         assert_eq!(panel.problem(label), None, "{label} {good:?}");
     }
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     assert_eq!(panel.filters().len(), 1);
 }
@@ -505,7 +504,7 @@ async fn the_menu_selects_the_plugin_and_shows_its_widgets() {
         panic!("the plugin has one option");
     };
     panel.window.type_into(speed, "2");
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     let region = FilterRegion::Range {
         start: Seconds::ZERO,
@@ -620,7 +619,7 @@ async fn save_filter_changes_the_options_of_a_filter_as_one_undo_step() {
     assert!(menu.starts_with("<select disabled=true>"), "{menu}");
 
     panel.set("Count", "11");
-    panel.window.click(panel.add);
+    panel.submit();
     let banner = panel.banner();
     let start = "Failed to change the plugin filter: the value of `Count` is 11, which is above";
     assert!(banner.starts_with(start), "{banner}");
@@ -628,7 +627,7 @@ async fn save_filter_changes_the_options_of_a_filter_as_one_undo_step() {
     assert!(panel.is_in_edit());
 
     panel.set("Count", "8");
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     let saved = AppliedFilter {
         options: changed_options().with("count", 8),
@@ -663,11 +662,11 @@ async fn cancel_ends_the_edit_and_changes_nothing() {
 async fn an_edit_stays_with_its_filter_when_a_different_edit_moves_it() {
     let mut panel = panel_in_edit().await;
     panel.set("Count", "9");
-    panel.apply(Edit::RemoveFilter { index: 0 });
+    panel.apply([Edit::RemoveFilter { index: 0 }]);
     assert!(panel.is_in_edit());
     assert_eq!(panel.value("Count"), "9");
 
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     let saved = AppliedFilter {
         options: changed_options().with("count", 9),
@@ -680,10 +679,10 @@ async fn an_edit_stays_with_its_filter_when_a_different_edit_moves_it() {
 async fn an_edit_ends_when_the_project_does_not_hold_its_filter() {
     let mut panel = panel_in_edit().await;
     panel.set("Count", "9");
-    panel.apply(Edit::ReplaceFilter {
+    panel.apply([Edit::ReplaceFilter {
         index: 1,
         filter: plugin_filter(WIDGETS, default_options()),
-    });
+    }]);
     assert!(!panel.is_in_edit());
     assert_eq!(panel.value("Count"), "3");
 
@@ -723,10 +722,11 @@ async fn a_filter_with_no_loaded_plugin_has_a_row_with_only_remove() {
     );
     let page = panel.window.html();
     assert!(!page.contains(">Add Filter<"), "{page}");
-    let [first, second] = panel.window.newest[..] else {
+    let [remove, _] = panel.window.newest[..] else {
         panic!("each row has one button: {page}");
     };
-    for (remove, left) in [(first, 1), (second, 0)] {
+    // The next row takes the place of a removed row, and its button too.
+    for left in [1, 0] {
         panel.window.click(remove);
         assert_eq!(panel.banner(), "");
         assert_eq!(panel.filters().len(), left);
@@ -781,7 +781,7 @@ async fn an_edit_shows_each_value_of_the_project_that_breaks_its_rule() {
         "{mode}"
     );
 
-    panel.window.click(panel.add);
+    panel.submit();
     let banner = panel.banner();
     assert!(
         banner.contains("the value of `Argument` is a number"),
@@ -801,7 +801,7 @@ async fn an_edit_shows_each_value_of_the_project_that_breaks_its_rule() {
     }
     let mode = field(&panel.window.html(), "Mode");
     assert!(!mode.contains("turbo"), "{mode}");
-    panel.window.click(panel.add);
+    panel.submit();
     assert_eq!(panel.banner(), "");
     // The new options hold only the keys that the plugin declares.
     assert_eq!(panel.filters(), [plugin_filter(WIDGETS, default_options())]);
