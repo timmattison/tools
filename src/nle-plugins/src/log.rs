@@ -102,6 +102,16 @@ impl PluginLog {
     /// calls that run at the same time do not mix.
     pub(crate) fn append(&self, call: &CallLogHandle) {
         let new_lines = std::mem::take(&mut *lock(&call.0)).into_lines();
+        if new_lines.is_empty() {
+            return;
+        }
+        self.keep(new_lines);
+        // The lock is free again, thus a reader that wakes does not wait.
+        self.changes.send_replace(());
+    }
+
+    /// Adds `new_lines`, and drops the oldest lines past the bound.
+    fn keep(&self, new_lines: Vec<LogLine>) {
         let log = &mut *lock(&self.lines);
         for line in new_lines {
             log.cost += cost(&line);
