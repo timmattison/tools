@@ -25,6 +25,8 @@ walkdir.workspace = true
 # with `fs::copy`, because no process runs it.
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+# Keeps the comments of `.cargo/audit.toml`, which the crate `toml` drops.
+toml_edit.workspace = true
 
 [lints]
 workspace = true

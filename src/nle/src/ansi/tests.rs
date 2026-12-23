@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// Each short escape sequence, for a test that sweeps them all.
+///
+/// The list holds two forms. The first form is `ESC`, at most one
+/// intermediate character (space to `/`), and a final character (`0` to `~`).
+/// With no intermediate character, it leaves out the characters that open a
+/// longer sequence. The second form is `ESC [`, at most one private marker
+/// (`<` to `?`), a short parameter text, at most one intermediate character,
+/// and a final character (`@` to `~`).
+pub(crate) fn short_sequences() -> Vec<String> {
+    let intermediates: Vec<String> = std::iter::once(String::new())
+        .chain((' '..='/').map(String::from))
+        .collect();
+    let mut sequences = Vec::new();
+    for intermediate in &intermediates {
+        for final_char in '0'..='~' {
+            if intermediate.is_empty() && matches!(final_char, '[' | ']' | 'P' | 'X' | '^' | '_') {
+                continue;
+            }
+            sequences.push(format!("\x1b{intermediate}{final_char}"));
+        }
+    }
+    for marker in ["", "<", "=", ">", "?"] {
+        for params in ["", "1;3", "62"] {
+            for intermediate in &intermediates {
+                for final_char in '@'..='~' {
+                    sequences.push(format!("\x1b[{marker}{params}{intermediate}{final_char}"));
+                }
+            }
+        }
+    }
+    sequences
+}
+
 /// The steps of `text`, fed to one reader in chunks.
 fn steps(chunks: &[&str]) -> Vec<Step> {
     let mut scanner = Scanner::new();
@@ -162,6 +195,21 @@ fn an_escape_with_an_intermediate_is_ignored() {
 }
 
 #[test]
+fn only_the_screen_alignment_test_is_done_among_the_escapes_with_an_intermediate() {
+    assert_eq!(
+        steps(&["\x1b#8"]),
+        vec![
+            Step::Pending,
+            Step::Pending,
+            Step::Done(Sequence::AlignmentTest)
+        ]
+    );
+    for other in ["\x1b#3", "\x1b(8", "\x1b##8"] {
+        assert_eq!(steps(&[other]).last(), Some(&Step::Ignored), "{other:?}");
+    }
+}
+
+#[test]
 fn an_operating_system_command_that_an_escape_breaks_stays_and_the_escape_starts_a_new_sequence() {
     let all = steps(&["\x1b]0;title\x1bcx"]);
 
@@ -258,4 +306,28 @@ fn a_private_marker_after_a_parameter_makes_the_sequence_ignored() {
         assert!(sequences(&[text]).is_empty(), "{text:?}");
     }
     assert_eq!(sequences(&["\x1b[>1;2c"]), vec![csi(">1;2", "", 'c', "")]);
+}
+
+#[test]
+fn a_soft_reset_is_decstr_or_decscl_with_a_level_from_61_to_64() {
+    for params in ["", "0", "1;3", "62"] {
+        assert!(csi(params, "!", 'p', "").is_soft_reset(), "{params:?}");
+    }
+    for params in ["61", "62", "64", "62;1", "62:1"] {
+        assert!(csi(params, "\"", 'p', "").is_soft_reset(), "{params:?}");
+    }
+    for params in ["", "60", "65", "?62", "99999999"] {
+        let other = csi(params, "\"", 'p', "");
+        assert!(!other.is_soft_reset(), "{other:?}");
+    }
+    for other in [
+        csi("?", "!", 'p', ""),
+        csi(">1", "!", 'p', ""),
+        csi("", "", 'p', ""),
+        csi("", "!!", 'p', ""),
+        csi("", "!", 'q', ""),
+        Sequence::Escape('c'),
+    ] {
+        assert!(!other.is_soft_reset(), "{other:?}");
+    }
 }
