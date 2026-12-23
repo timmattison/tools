@@ -391,6 +391,16 @@ impl Page {
         self.one("keydown")
     }
 
+    /// The scroll container of the tracks, whose scrollbar sends its presses to
+    /// it: the first element with a pointer down listener after the view.
+    fn tracks_scroller(&self) -> ElementId {
+        let view = self.view();
+        self.with("pointerdown")
+            .into_iter()
+            .find(|id| *id != view)
+            .expect("a scroll container of the tracks")
+    }
+
     /// The area of the tracks: the element with a pointer down listener that
     /// Dioxus creates right after the view, with the template of the view. A
     /// press on it that no clip takes starts a selection.
@@ -2926,6 +2936,38 @@ fn a_press_on_each_part_of_the_view_with_the_pause_tool_only_adds_a_pause() {
             "{name}: {html}"
         );
     }
+}
+
+/// Presses on the scrollbar of the tracks, at the right edge, drags, and
+/// releases. Then it asserts that the press did nothing.
+fn a_press_on_the_scrollbar_changes_nothing(page: &mut Page) {
+    page.set_rate(Rate::FORWARD);
+    let scroller = page.tracks_scroller();
+
+    page.press_at(scroller, x_at(59.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    assert_eq!(page.project().filters, Vec::new());
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert_eq!(page.selection(), None);
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_of_the_tracks_with_the_pause_tool_adds_no_pause() {
+    let mut page = Page::open(Vec::new());
+    page.click_pause_tool();
+
+    a_press_on_the_scrollbar_changes_nothing(&mut page);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_of_the_tracks_seeks_and_selects_nothing() {
+    let mut page = Page::open(Vec::new());
+
+    a_press_on_the_scrollbar_changes_nothing(&mut page);
 }
 
 #[test]
