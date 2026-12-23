@@ -6038,6 +6038,66 @@ async fn a_duration_of_a_pause_that_is_no_time_changes_nothing_and_shows_the_rea
 }
 
 #[tokio::test]
+async fn a_duration_of_a_pause_that_the_engine_refuses_keeps_each_pause() {
+    let mut window = open_recording().await;
+    // Each of the two durations is a time, but their sum is not finite.
+    let longest = "1e308";
+    window.type_into(window.next_pause_field(), longest);
+    window.add_pause(30.0).await;
+    window.type_into(window.next_pause_field(), "1");
+    window.add_pause(10.0).await;
+    let fields = window.newest_listeners_of("change");
+    let [field] = fields[..] else {
+        panic!("the new pause made the fields {fields:?}")
+    };
+    let before = pause_fields(&window);
+
+    window.choose(field, longest);
+
+    let page = window.html();
+    assert!(
+        page.contains("Failed to change the pause: Render failed: "),
+        "{page}"
+    );
+    assert_eq!(pause_fields(&window), before);
+}
+
+#[tokio::test]
+async fn a_removal_of_a_pause_that_the_engine_refuses_keeps_the_pause() {
+    // The keystroke HUD draws the key at 42 s into 40 s to 50 s. The pause then
+    // moves that part to 50 s to 60 s, after the region of the summary. With no
+    // pause, the summary gets a part that a screen filter wrote, and it fails.
+    let mut loaded = fixture();
+    loaded.recording.events.push(Event {
+        time: 42.0,
+        event_type: EventType::Input,
+        data: "k".into(),
+    });
+    let mut window = open_loaded(loaded).await;
+    window.add_keystroke_hud(&HudText {
+        start: "40".to_owned(),
+        end: "50".to_owned(),
+        ..HudText::default()
+    });
+    window.type_into(window.next_pause_field(), "10");
+    window.add_pause(10.0).await;
+    let remove = window.remove_button();
+    window.fast_forward(FastForwardButton::Summarize, "30", "45");
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+
+    window.click(remove);
+
+    let page = window.html();
+    let banner = "Failed to remove the pause: Render failed: ";
+    assert!(page.contains(banner), "{page}");
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("10", &[("0:10.0", "10")])
+    );
+}
+
+#[tokio::test]
 async fn a_refused_text_gives_the_field_of_a_pause_its_duration_again() {
     let (mut window, field, _) = open_with_two_pauses().await;
 
