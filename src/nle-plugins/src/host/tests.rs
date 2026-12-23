@@ -254,6 +254,39 @@ fn the_memory_limit_is_over_the_tables() {
     );
 }
 
+/// The runtime refuses a growth past the maximum that the component declares,
+/// and the plugin continues. That growth takes nothing from the memory limit.
+#[test]
+fn a_growth_past_a_declared_maximum_takes_no_memory() {
+    for (items, grow) in [
+        ("(memory $small 1 1)", "(memory.grow $small (i32.const 10))"),
+        (
+            "(table $small 1 1 funcref)",
+            "(table.grow $small (ref.null func) (i32.const 80000))",
+        ),
+    ] {
+        let fixture = filter(&filter_module(
+            items,
+            &format!(
+                "(local $count i32)
+                (loop $again
+                    (if (i32.ne {grow} (i32.const -1)) (then unreachable))
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $count) (i32.const 3))))
+                i32.const 0"
+            ),
+        ));
+        let Ok(Plugin::Filter(filter)) = fixture.load(LIMITS) else {
+            panic!("the plugin does not load");
+        };
+        let answer = filter.apply(&[], &Map::new());
+        assert!(
+            matches!(&answer, Ok(events) if events.is_empty()),
+            "{answer:?}"
+        );
+    }
+}
+
 /// 100 events share one text of 50,000 bytes in the memory of the plugin. The
 /// host makes a copy for each event, thus the limit also bounds the answer.
 #[test]
