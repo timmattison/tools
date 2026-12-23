@@ -101,8 +101,9 @@ impl OptionError {
 /// [`LoadProblem::Start`] add the next step.
 #[derive(Debug, thiserror::Error)]
 pub enum CallFailure {
-    /// The plugin answered an error.
-    #[error("answered an error: {0}")]
+    /// The plugin answered an error. The field holds the full answer. The text
+    /// of the error shows its start, with no control character.
+    #[error("answered an error: {}", shown_text(.0, SHOWN_ANSWER_CHARS))]
     Answer(String),
     /// The code of the plugin trapped, for example on a Rust panic.
     #[error("trapped: {0}.")]
@@ -305,27 +306,31 @@ fn log_end(log: &[LogLine]) -> String {
     format!(" The last lines of its log are: {}.", lines.join(", "))
 }
 
-/// A log line in backticks. The plugin wrote the text, thus a control
-/// character does not reach a terminal, and a long line is cut.
+/// A log line in backticks. A log line has no line feed.
 fn shown_line(line: &LogLine) -> String {
-    let mut characters = line.text.chars();
-    let shown: String = characters
+    format!("`{}`", shown_text(&line.text, SHOWN_LINE_CHARS))
+}
+
+/// The first `limit` characters of `text`, and `…` when more come after them.
+/// The plugin wrote the text, thus no control character other than the line
+/// feed reaches a terminal or a window.
+fn shown_text(text: &str, limit: usize) -> String {
+    let mut characters = text.chars();
+    let mut shown: String = characters
         .by_ref()
-        .take(SHOWN_LINE_CHARS)
+        .take(limit)
         .map(|character| {
-            if character.is_control() {
+            if character.is_control() && character != '\n' {
                 char::REPLACEMENT_CHARACTER
             } else {
                 character
             }
         })
         .collect();
-    let cut = if characters.next().is_some() {
-        "…"
-    } else {
-        ""
-    };
-    format!("`{shown}{cut}`")
+    if characters.next().is_some() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// The reason why the editor does not load a plugin folder.
