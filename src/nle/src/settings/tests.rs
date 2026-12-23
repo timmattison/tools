@@ -1,5 +1,3 @@
-use std::fs;
-
 use super::*;
 
 /// The limits that a test writes. Each one differs from its default.
