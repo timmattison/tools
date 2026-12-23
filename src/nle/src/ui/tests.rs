@@ -2883,7 +2883,7 @@ async fn the_speed_panel_shows_its_fields_and_the_edited_duration() {
     for text in [
         "Speed",
         "A region that you select on the timeline fills the start and the end.",
-        "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.",
+        "Times are in seconds, on the timeline after the speed changes, idle compressions, fast-forwards, and pauses that you applied before.",
         "Start (s)",
         "End (s)",
         "Apply Speed",
@@ -3482,7 +3482,7 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
     // keystroke HUD panel.
     assert_eq!(page.matches("Start (s)").count(), 4, "{page}");
     assert_eq!(page.matches("End (s)").count(), 4, "{page}");
-    let hint = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
+    let hint = "Times are in seconds, on the timeline after the speed changes, idle compressions, fast-forwards, and pauses that you applied before.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
     let hint = "A region that you select on the timeline fills the start and the end.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
