@@ -67,6 +67,7 @@ fn project_of(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 

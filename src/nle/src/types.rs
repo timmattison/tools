@@ -264,7 +264,7 @@ pub struct TimelineTrack {
     pub clips: Vec<ClipId>,
 }
 
-/// The kind of a filter: its name in the filter registry.
+/// The kind of a filter or of an analyzer: its name in the registry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FilterKind(String);
@@ -282,7 +282,7 @@ impl FilterKind {
     }
 }
 
-/// The options of one filter: a JSON object.
+/// The options of one filter or of one analyzer: a JSON object.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FilterOptions(serde_json::Map<String, serde_json::Value>);
@@ -339,8 +339,17 @@ pub struct AppliedFilter {
     pub options: FilterOptions,
 }
 
-/// An edit project: clips of source recordings placed on tracks, and the
-/// filters that apply to the result. It never changes a source.
+/// An analyzer that the project applies after each render. It reads the edited
+/// recording, and it changes nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedAnalyzer {
+    pub kind: FilterKind,
+    pub options: FilterOptions,
+}
+
+/// An edit project: clips of source recordings placed on tracks, the filters
+/// that apply to the result, and the analyzers that read it. It never changes a
+/// source.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(
     into = "crate::project::ProjectFile",
@@ -354,6 +363,8 @@ pub struct EditProject {
     pub chapters: Vec<ChapterMarker>,
     /// The annotations, in the order that they were added.
     pub annotations: Vec<AnnotationMarker>,
+    /// The analyzers, in the order that they were added.
+    pub analyzers: Vec<AppliedAnalyzer>,
 }
 
 impl Recording {

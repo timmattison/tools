@@ -10,14 +10,14 @@ use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered, TimeMap};
 use crate::types::{
-    AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
-    TimelineTrack, TrackId, Transition,
+    AppliedAnalyzer, AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording,
+    Seconds, TimelineTrack, TrackId, Transition,
 };
 
 /// One edit of a project.
 ///
-/// An edit that names a clip, a track, or a filter index that does not exist
-/// is refused with `NleError::EditError`. So is an edit that adds an id that
+/// An edit that names a clip, a track, or an index of a filter or of an
+/// analyzer that does not exist is refused with `NleError::EditError`. So is an edit that adds an id that
 /// is already in use. An edit that leaves the project in a state that breaks
 /// a rule of `EditProject::validate` is refused with `NleError::InvalidProject`.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +190,23 @@ pub enum Edit {
     UpdateAnnotation {
         /// The new marker.
         annotation: AnnotationMarker,
+    },
+    /// Append an analyzer. No edit of an analyzer changes the render.
+    AddAnalyzer {
+        /// The analyzer to append.
+        analyzer: AppliedAnalyzer,
+    },
+    /// Remove the analyzer at an index.
+    RemoveAnalyzer {
+        /// The index of the analyzer.
+        index: usize,
+    },
+    /// Replace the analyzer at an index.
+    ReplaceAnalyzer {
+        /// The index of the analyzer.
+        index: usize,
+        /// The new analyzer.
+        analyzer: AppliedAnalyzer,
     },
 }
 
@@ -428,6 +445,9 @@ impl Edit {
                 *slot = annotation.clone();
                 Ok(())
             }
+            Self::AddAnalyzer { .. }
+            | Self::RemoveAnalyzer { .. }
+            | Self::ReplaceAnalyzer { .. } => Ok(()),
         }
     }
 }

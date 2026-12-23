@@ -108,6 +108,7 @@ impl TryFrom<ProjectFile> for EditProject {
             filters: file.filters,
             chapters: file.chapters,
             annotations: file.annotations,
+            analyzers: Vec::new(),
         })
     }
 }
@@ -165,6 +166,7 @@ impl EditProject {
             filters: Vec::new(),
             chapters,
             annotations,
+            analyzers: Vec::new(),
         };
         project.validate()?;
         Ok(project)
