@@ -2919,6 +2919,62 @@ fn a_click_with_the_pause_tool_moves_no_playhead_and_selects_and_drags_nothing()
 }
 
 #[test]
+fn a_press_on_each_part_of_the_view_with_the_pause_tool_only_adds_a_pause() {
+    // The part, and how to find its element.
+    type Part = (&'static str, fn(&Page) -> ElementId);
+    let parts: [Part; 4] = [
+        ("the area of the ruler", Page::view),
+        ("the area of the tracks", Page::tracks_area),
+        ("the block of a clip", |page| page.pointer_targets()[1]),
+        ("the label of a chapter", |page| page.pointer_targets()[0]),
+    ];
+    for (name, part) in parts {
+        let mut page = Page::open(vec![chapter(1, 12.0, "Setup")]);
+        page.set_rate(Rate::FORWARD);
+        let target = part(&page);
+        page.click_pause_tool();
+
+        page.press_at(target, x_at(20.0));
+        page.drag_to(x_at(30.0));
+        page.release_at(x_at(30.0));
+
+        assert_eq!(
+            page.project().filters,
+            vec![pause_filter(20.0, 1.0)],
+            "{name}"
+        );
+        assert_eq!(page.project_time(), 0.0, "{name}");
+        assert_eq!(page.rate(), Rate::FORWARD, "{name}");
+        assert_eq!(page.selection(), None, "{name}");
+        assert_eq!(first_clip_start(&page.project()), 0.0, "{name}");
+        // The tool stays on.
+        let html = page.html();
+        assert!(
+            html.contains("aria-pressed=true>Pause Tool</button>"),
+            "{name}: {html}"
+        );
+    }
+}
+
+#[test]
+fn the_pause_tool_puts_no_element_over_the_tracks_for_the_presses() {
+    let mut page = Page::open(Vec::new());
+
+    page.click_pause_tool();
+
+    // An element over the tracks takes the wheel, so the tracks do not
+    // scroll. Such an element needs a listener for its presses.
+    let made: Vec<&Mutation> = page
+        .last
+        .iter()
+        .filter(
+            |edit| matches!(edit, Mutation::NewEventListener { name, .. } if name == "pointerdown"),
+        )
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+}
+
+#[test]
 fn the_pause_tool_button_turns_the_tool_on_and_off() {
     let mut page = Page::open(Vec::new());
     let button = |pressed: bool| format!("aria-pressed={pressed}>Pause Tool</button>");
