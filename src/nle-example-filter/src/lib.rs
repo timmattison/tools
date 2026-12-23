@@ -23,19 +23,31 @@ impl Filter for PauseAfterEnter {
 nle_plugin_guest::export_filter!(PauseAfterEnter);
 
 /// Moves each event by `seconds` for each Enter key before it, and gives the
-/// number of Enter keys.
+/// number of Enter keys. One input can hold more than one Enter key, for example
+/// after a paste.
 fn pause_after_enter(events: Vec<Event>, seconds: f64) -> (Vec<Event>, u32) {
     let mut pauses = 0;
-    let events = events
+    let mut end = 0.0;
+    let mut events: Vec<Event> = events
         .into_iter()
         .map(|event| {
             let time = event.time + f64::from(pauses) * seconds;
-            if event.kind == EventKind::Input && event.data.contains('\r') {
-                pauses += 1;
+            if event.kind == EventKind::Input {
+                event.data.matches('\r').for_each(|_| pauses += 1);
             }
+            end = event.time + f64::from(pauses) * seconds;
             Event { time, ..event }
         })
         .collect();
+    // The editor moves the events after the region as far as the last event of
+    // the region moves. Thus an event with no text holds a pause at the end.
+    if events.last().is_some_and(|last| last.time < end) {
+        events.push(Event {
+            time: end,
+            kind: EventKind::Output,
+            data: String::new(),
+        });
+    }
     (events, pauses)
 }
 
