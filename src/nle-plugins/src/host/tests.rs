@@ -245,6 +245,44 @@ fn a_component_that_traps_at_its_start_does_not_load() {
     assert!(error.contains("trapped"), "{error}");
 }
 
+/// No range exists at the load, thus a shorter range is not a step for the user.
+#[test]
+fn a_load_error_gives_a_step_that_applies_at_the_load() {
+    for module in [
+        filter_module("(memory $a 8) (memory $b 8)", "i32.const 0"),
+        filter_module(
+            "(func $start (loop $loop (br $loop))) (start $start)",
+            "i32.const 0",
+        ),
+    ] {
+        let error = filter(&module).load_error();
+        assert!(!error.contains("range"), "{error}");
+        assert!(
+            error.ends_with(" Tell the author of the plugin."),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_call_error_gives_a_step_that_applies_to_a_call() {
+    let plugin = filter(&filter_module("", "(loop $loop (br $loop)) unreachable"))
+        .load(LIMITS)
+        .expect("the plugin loads");
+    let Plugin::Filter(filter) = plugin else {
+        panic!("the plugin has another form");
+    };
+    let error = filter
+        .apply(&[], &Map::new())
+        .expect_err("the call fails")
+        .to_string();
+    assert!(
+        error.starts_with("the plugin `fixture` 1.2.3 used all of the"),
+        "{error}"
+    );
+    assert!(error.contains("Apply it to a shorter range"), "{error}");
+}
+
 /// Each memory is below the limit, and their sum is not.
 #[test]
 fn the_memory_limit_is_over_all_memories() {
