@@ -89,8 +89,8 @@
 //!
 //! The check and the removal are two steps, see [`CheckedRun`]. The removal
 //! takes a [`Removal`], which only [`FinalStop`](crate::final_stop::FinalStop)
-//! gives. So a SIGHUP or a SIGTERM during the check removes nothing, and one
-//! during the removal waits for its end.
+//! gives, and only for a [`CheckedRun`]. So a SIGHUP or a SIGTERM during the
+//! check removes nothing, and one during the removal waits for its end.
 
 mod destination;
 
@@ -1147,7 +1147,8 @@ mod tests {
         fn finish(self) -> RunReport {
             let final_stop = FinalStop::new(self.action);
             let checked = self.check();
-            checked.finish(&final_stop.start_removal())
+            let removal = final_stop.start_removal(&checked);
+            checked.finish(&removal)
         }
     }
 
@@ -1453,7 +1454,8 @@ mod tests {
         let checked = ledger.check();
 
         assert_originals_exist(&fixture.plan);
-        let report = checked.finish(&final_stop.start_removal());
+        let removal = final_stop.start_removal(&checked);
+        let report = checked.finish(&removal);
         assert!(report.is_complete(), "{report:?}");
         assert!(!fixture.src.exists());
     }

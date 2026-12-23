@@ -27,9 +27,11 @@
 //! A move that stops in the middle of its removal leaves each source in two
 //! parts. So a stop before the removal removes no original, and a stop after the
 //! start of the removal waits for its end. The exit status is the same.
-//! [`FinalStop::start_removal`] is the border between the two.
+//! [`FinalStop::start_removal`] is the border between the two. It takes the result
+//! of the final check, so no removal can start before the check.
 
 use crate::landing::Action;
+use crate::move_gate::CheckedRun;
 use crate::terminal;
 use std::ffi::c_int;
 use std::fs::{self, File};
@@ -178,7 +180,10 @@ impl FinalStop {
 
     /// Start the removal of the originals. When a final stop is in progress, this
     /// call never returns, because the process ends.
-    pub(crate) fn start_removal(&self) -> Removal<'_> {
+    ///
+    /// The caller must have the result of the final check, thus no removal can
+    /// start before the check.
+    pub(crate) fn start_removal(&self, _checked: &CheckedRun<'_>) -> Removal<'_> {
         self.lock().removal = RemovalState::Running(None);
         Removal(self)
     }
@@ -279,7 +284,16 @@ fn tell(message: &str) {
 )]
 mod tests {
     use super::*;
+    use crate::move_gate::RunLedger;
+    use crate::plan::CopyPlan;
     use tempfile::TempDir;
+
+    /// Start the removal of a run that has no sources.
+    fn start_empty_removal(final_stop: &FinalStop) -> Removal<'_> {
+        let plan = CopyPlan::build(&[], Path::new("unused"), false).unwrap();
+        let checked = RunLedger::new(&plan, Action::Move).check();
+        final_stop.start_removal(&checked)
+    }
 
     // `start_removal` takes the lock first, so the lock is what keeps each original.
     #[test]
@@ -295,7 +309,7 @@ mod tests {
     #[test]
     fn a_stop_during_the_removal_waits_and_keeps_the_first_signal() {
         let final_stop = FinalStop::new(Action::Move);
-        let _removal = final_stop.start_removal();
+        let _removal = start_empty_removal(&final_stop);
 
         assert!(final_stop.begin_stop(SIGHUP).is_none());
         assert!(final_stop.begin_stop(SIGTERM).is_none());
@@ -306,7 +320,7 @@ mod tests {
     #[test]
     fn a_stop_after_the_removal_does_not_wait() {
         let final_stop = FinalStop::new(Action::Move);
-        final_stop.start_removal().end(&[]);
+        start_empty_removal(&final_stop).end(&[]);
 
         assert!(final_stop.begin_stop(SIGTERM).is_some());
     }

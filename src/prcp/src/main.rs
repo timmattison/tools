@@ -1352,7 +1352,7 @@ async fn main() -> Result<()> {
         }
     } else {
         let checked = ledger.check();
-        let removal = final_stop.start_removal();
+        let removal = final_stop.start_removal(&checked);
         let report = checked.finish(&removal);
         let errors = report.error_lines();
         let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
