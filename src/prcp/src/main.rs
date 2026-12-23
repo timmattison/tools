@@ -6,11 +6,14 @@
 #![warn(clippy::cast_possible_truncation)] // Warn on lossy casts (e.g., f64 to u64)
 #![warn(clippy::cast_sign_loss)] // Warn when casting signed to unsigned
 #![warn(clippy::cast_precision_loss)] // Warn when casting to float loses precision
+#![deny(clippy::print_stdout)] // println! panics on a closed terminal; use output::out_line!
+#![deny(clippy::print_stderr)] // eprintln! panics on a closed terminal; use output::err_line!
 
 mod final_stop;
 mod landing;
 mod move_gate;
 mod node_identity;
+mod output;
 mod plan;
 
 use anyhow::{Context, Result};
@@ -21,6 +24,7 @@ use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use final_stop::FinalStop;
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
 use move_gate::{FileStamp, RunLedger, Verification};
+use output::{err_line, err_text, out_line};
 use plan::{CopyPlan, EntryKind};
 use termbar::{ProgressStyleBuilder, TerminalWidthWatcher};
 // Blake3 imported via blake3 crate (no Digest trait needed)
@@ -197,6 +201,19 @@ struct RunControl {
     final_stop: Arc<FinalStop>,
 }
 
+/// The longest wait for the end of the key listener. A listener with a terminal
+/// ends in one of its waits for a key, which is 150 ms.
+const KEY_LISTENER_LIMIT: Duration = Duration::from_secs(1);
+
+/// Wait for the end of the key listener, for at most [`KEY_LISTENER_LIMIT`].
+///
+/// The listener lets go of the other end of `ended` when it ends. It never ends
+/// after its terminal closed, because the read of `crossterm` then never
+/// returns. The run goes on without it, and the end of the process ends it.
+async fn wait_for_key_listener(ended: oneshot::Receiver<()>) {
+    let _ = tokio::time::timeout(KEY_LISTENER_LIMIT, ended).await;
+}
+
 /// The wait for the first stop signal, with the signals registered.
 type StopSignal = Pin<Box<dyn Future<Output = io::Result<c_int>> + Send>>;
 
@@ -225,6 +242,9 @@ async fn register_stop_signals() -> io::Result<StopSignal> {
 ///
 /// One wait stays alive from one signal to the next. A new wait for each look
 /// at a timer loses a signal that arrives between two of them.
+///
+/// If a new registration fails, this function shows a warning and ends. `prcp`
+/// then reads no more stop signals.
 async fn obey_stop_signals(
     mut signals: StopSignal,
     shutdown: Arc<AtomicBool>,
@@ -237,8 +257,13 @@ async fn obey_stop_signals(
         } else {
             final_stop.stop(signal);
         }
-        let Ok(next) = next else { return };
-        signals = next;
+        match next {
+            Ok(next) => signals = next,
+            Err(error) => {
+                err_line!("\nWarning: prcp cannot read the stop signals now: {error}");
+                return;
+            }
+        }
     }
 }
 
@@ -455,7 +480,7 @@ fn resolve_sources(patterns: &[PathBuf], literal: bool, recursive: bool) -> Resu
                         } else if path.is_dir() {
                             // Without --recursive, a move would leave the directory behind
                             // and say nothing. Warn so the user sees it.
-                            eprintln!(
+                            err_line!(
                                 "Warning: Skipping directory '{}' ({RECURSIVE_HINT})",
                                 path.display()
                             );
@@ -498,7 +523,7 @@ fn resolve_sources(patterns: &[PathBuf], literal: bool, recursive: bool) -> Resu
 
     // Warn about glob errors even if we found some files
     if !glob_errors.is_empty() {
-        eprintln!(
+        err_line!(
             "Warning: Some paths could not be accessed during glob expansion:\n  {}",
             glob_errors.join("\n  ")
         );
@@ -601,7 +626,7 @@ fn confirm_overwrite(
     // Pause key listener while prompting
     input_active.store(true, Ordering::SeqCst);
 
-    eprint!(
+    err_text!(
         "\nDestination '{}' already exists. Overwrite? (y/N): ",
         dest.display()
     );
@@ -679,7 +704,7 @@ async fn main() -> Result<()> {
 
     // Tell the user about each node that the plan skips, before any copy starts
     for skipped in plan.skipped() {
-        eprintln!(
+        err_line!(
             "Warning: Skipping '{}' ({}): {SKIP_WARNING_TAIL}",
             skipped.path.display(),
             skipped.reason
@@ -705,22 +730,22 @@ async fn main() -> Result<()> {
         landing::Action::Copy
     };
     if let Some(preview) = landing::describe(&plan, action) {
-        eprint!("{preview}");
+        err_text!("{preview}");
         if !args.yes
             && io::stdin().is_terminal()
             && !ask_to_continue(&mut io::stdin().lock(), &mut io::stderr())?
         {
-            println!("{OPERATION_CANCELLED}");
+            out_line!("{OPERATION_CANCELLED}");
             return Ok(());
         }
     }
 
     // Warn about potentially dangerous combination
     if args.rm && args.continue_on_error && total_files > 1 && !args.yes {
-        eprintln!("Warning: Using --rm with --continue-on-error may result in partial moves.");
-        eprintln!("Some source files may be deleted while others remain if errors occur.");
+        err_line!("Warning: Using --rm with --continue-on-error may result in partial moves.");
+        err_line!("Some source files may be deleted while others remain if errors occur.");
         if !ask_to_continue(&mut io::stdin().lock(), &mut io::stderr())? {
-            println!("{OPERATION_CANCELLED}");
+            out_line!("{OPERATION_CANCELLED}");
             return Ok(());
         }
     }
@@ -913,7 +938,7 @@ async fn main() -> Result<()> {
     for (index, entry) in plan.entries().iter().enumerate() {
         // Check for shutdown
         if shutdown.load(Ordering::SeqCst) {
-            eprintln!("\nCopy cancelled by user");
+            err_line!("\nCopy cancelled by user");
             stopped_early = true;
             break;
         }
@@ -1066,7 +1091,7 @@ async fn main() -> Result<()> {
                     }
                     continue;
                 } else {
-                    println!("Copy cancelled");
+                    out_line!("Copy cancelled");
                     stopped_early = true;
                     break;
                 }
@@ -1186,9 +1211,9 @@ async fn main() -> Result<()> {
                         Err(VerifyError::Cancelled) => {
                             // User already confirmed cancellation via prompt inside verify_destination
                             if let Err(e) = fs::remove_file(&dest_path) {
-                                eprintln!("Warning: Failed to remove destination file: {}", e);
+                                err_line!("Warning: Failed to remove destination file: {}", e);
                             } else {
-                                eprintln!("Destination file deleted.");
+                                err_line!("Destination file deleted.");
                             }
                             // Reduce batch total since verify won't complete
                             if let Some(ref pb) = batch_pb {
@@ -1209,7 +1234,7 @@ async fn main() -> Result<()> {
                             }
                         }
                         Err(VerifyError::Failed(error_msg)) => {
-                            eprintln!("\n{}", error_msg);
+                            err_line!("\n{}", error_msg);
                             // Reduce batch total since verify failed
                             if let Some(ref pb) = batch_pb {
                                 current_total_batch_bytes =
@@ -1315,7 +1340,7 @@ async fn main() -> Result<()> {
                     if let Some(ref pb) = batch_pb {
                         pb.finish_and_clear();
                     }
-                    let _ = key_listener_ended.await;
+                    wait_for_key_listener(key_listener_ended).await;
                     let _ = resize_task.await;
                     anyhow::bail!("Failed to copy '{}': {}", source.display(), e);
                 }
@@ -1327,7 +1352,7 @@ async fn main() -> Result<()> {
     // stop the copy of its contents. A run that stopped early leaves them as they are.
     if !stopped_early {
         for (path, error) in plan.apply_directory_permissions() {
-            eprintln!(
+            err_line!(
                 "Warning: Cannot set the permissions of '{}': {}",
                 path.display(),
                 error
@@ -1348,7 +1373,7 @@ async fn main() -> Result<()> {
     }
 
     // Wait for background tasks to finish
-    let _ = key_listener_ended.await;
+    wait_for_key_listener(key_listener_ended).await;
     let _ = resize_task.await;
 
     // Final check: walk the source and the destination again, and report each change
@@ -1357,15 +1382,15 @@ async fn main() -> Result<()> {
     let mut run_report = None;
     if stopped_early {
         if args.rm {
-            eprintln!("{NO_SOURCE_REMOVED_AFTER_STOP}");
+            err_line!("{NO_SOURCE_REMOVED_AFTER_STOP}");
         }
     } else {
         let report = ledger.finish();
         for line in report.error_lines() {
-            eprintln!("{line}");
+            err_line!("{line}");
         }
         if !args.quiet && !report.removed.is_empty() {
-            println!(
+            out_line!(
                 "Moved {} source(s): removed the originals after verification.",
                 report.removed.len()
             );
@@ -1391,7 +1416,7 @@ async fn main() -> Result<()> {
             if !args.no_verify && total_verify_duration > Duration::ZERO {
                 let verify_speed = format_speed(total_bytes_copied, total_verify_duration);
                 let verify_time = format_duration(total_verify_duration);
-                println!(
+                out_line!(
                     "\n{} Copied {} of {} files ({}, copy: {} @ {}, verify: {} @ {})",
                     "Summary:".bold(),
                     successful_copies,
@@ -1404,7 +1429,7 @@ async fn main() -> Result<()> {
                 );
             } else {
                 // Either --no-verify was used, or all verifications failed
-                println!(
+                out_line!(
                     "\n{} Copied {} of {} files ({}, {} @ {})",
                     "Summary:".bold(),
                     successful_copies,
@@ -1416,13 +1441,13 @@ async fn main() -> Result<()> {
             }
         } else {
             // All copies failed - show summary without timing stats
-            println!("\n{} Copied 0 of {} files", "Summary:".bold(), total_files);
+            out_line!("\n{} Copied 0 of {} files", "Summary:".bold(), total_files);
         }
     }
 
     // Report skipped files (when using --skip-existing)
     if !skipped_existing.is_empty() {
-        println!(
+        out_line!(
             "\nSkipped {} file(s) (already exist):",
             skipped_existing.len()
         );
@@ -1431,15 +1456,15 @@ async fn main() -> Result<()> {
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
-            println!("  {}", filename);
+            out_line!("  {}", filename);
         }
     }
 
     // Report failures
     if !failures.is_empty() {
-        eprintln!("\nFailures ({}):", failures.len());
+        err_line!("\nFailures ({}):", failures.len());
         for (path, error) in &failures {
-            eprintln!("  {}: {}", path.display(), error);
+            err_line!("  {}: {}", path.display(), error);
         }
         anyhow::bail!("{} file(s) failed to copy", failures.len());
     }
@@ -1789,7 +1814,7 @@ fn prompt_cancel_copy(destination: &Path, control: &RunControl) -> bool {
 
     // Disable raw mode temporarily to print prompt with proper line handling
     let _ = crossterm::terminal::disable_raw_mode();
-    eprint!(
+    err_text!(
         "\nCancel copy? Partial file '{}' will be deleted. (y/N): ",
         destination.display()
     );
@@ -1820,7 +1845,7 @@ fn prompt_cancel_verification(destination: &Path, control: &RunControl) -> bool 
 
     // Disable raw mode temporarily to print prompt with proper line handling
     let _ = crossterm::terminal::disable_raw_mode();
-    eprint!(
+    err_text!(
         "\nCancel verification? File '{}' will be deleted. (y/N): ",
         destination.display()
     );
@@ -1856,14 +1881,14 @@ fn read_yes_no_with_ctrlc(final_stop: &FinalStop) -> bool {
                         // Ctrl+C means "yes, cancel"
                         // Print newline for clean output
                         let _ = crossterm::terminal::disable_raw_mode();
-                        eprintln!();
+                        err_line!();
                         final_stop.enable_raw_mode();
                         return true;
                     }
                     KeyCode::Enter => {
                         // Print newline for clean output
                         let _ = crossterm::terminal::disable_raw_mode();
-                        eprintln!();
+                        err_line!();
                         final_stop.enable_raw_mode();
                         // Check if input was "y" or "Y"
                         return input.trim().eq_ignore_ascii_case("y");
@@ -1872,14 +1897,14 @@ fn read_yes_no_with_ctrlc(final_stop: &FinalStop) -> bool {
                         input.push(c);
                         // Echo the character
                         let _ = crossterm::terminal::disable_raw_mode();
-                        eprint!("{}", c);
+                        err_text!("{}", c);
                         let _ = io::stderr().flush();
                         final_stop.enable_raw_mode();
                     }
                     KeyCode::Backspace if input.pop().is_some() => {
                         // Erase character from display
                         let _ = crossterm::terminal::disable_raw_mode();
-                        eprint!("\x08 \x08"); // backspace, space, backspace
+                        err_text!("\x08 \x08"); // backspace, space, backspace
                         let _ = io::stderr().flush();
                         final_stop.enable_raw_mode();
                     }
