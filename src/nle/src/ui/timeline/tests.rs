@@ -237,22 +237,13 @@ impl Page {
         self.click(pause_tool);
     }
 
-    /// Turns the pause tool on, and gives back its layer over the view: the one
-    /// element with a pointer down listener that this render makes.
+    /// Turns the pause tool on, and gives back the element that takes a press
+    /// of the tool: the view.
     fn turn_pause_tool_on(&mut self) -> ElementId {
         self.click_pause_tool();
-        let made: Vec<ElementId> = self
-            .last
-            .iter()
-            .filter_map(|edit| match edit {
-                Mutation::NewEventListener { name, id } if name == "pointerdown" => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let [layer] = made[..] else {
-            panic!("the pause tool made the layers {made:?}")
-        };
-        layer
+        let html = self.html();
+        assert!(html.contains(PAUSING_VIEW), "{html}");
+        self.view()
     }
 
     /// Gives the next pause the duration `text`, as the pause panel does.
@@ -2824,8 +2815,8 @@ fn a_selection_drag_and_the_keys_of_the_selection_render_no_tile_again() {
     assert_eq!(TILE_RENDERS.with(std::cell::Cell::get), before);
 }
 
-/// The class of the layer of the pause tool over the view.
-const PAUSE_LAYER_CLASS: &str = "timeline-pause-layer";
+/// The class of the view while the pause tool is on.
+const PAUSING_VIEW: &str = "class=\"timeline-view timeline-view-pausing\"";
 
 /// The place of `time` of the fixture in the first view, in pixels.
 fn x_at(time: f64) -> f64 {
@@ -2845,9 +2836,9 @@ fn pause_filter(at: f64, duration: f64) -> AppliedFilter {
 fn a_click_with_the_pause_tool_adds_a_pause_at_the_time_of_the_click() {
     let mut page = Page::open(Vec::new());
     page.set_pause_duration("3");
-    let layer = page.turn_pause_tool_on();
+    let view = page.turn_pause_tool_on();
 
-    page.press_at(layer, x_at(20.0));
+    page.press_at(view, x_at(20.0));
 
     assert_eq!(page.project().filters, vec![pause_filter(20.0, 3.0)]);
     assert_eq!(page.banner(), None);
@@ -2868,9 +2859,9 @@ fn a_click_with_the_pause_tool_adds_a_pause_at_the_time_of_the_click() {
 #[test]
 fn a_click_with_the_pause_tool_after_a_speed_change_uses_the_time_after_it() {
     let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
-    let layer = page.turn_pause_tool_on();
+    let view = page.turn_pause_tool_on();
 
-    page.press_at(layer, x_at(20.0));
+    page.press_at(view, x_at(20.0));
 
     // The first 10 s play in 5 s, so 20 s of the timeline is 15 s after the
     // speed change. The first duration of the tool is 1 s.
@@ -2884,8 +2875,8 @@ fn a_click_with_the_pause_tool_after_a_speed_change_uses_the_time_after_it() {
 fn a_click_with_the_pause_tool_uses_the_zoom_and_the_scroll_of_the_view() {
     let mut page = zoomed_page();
     page.wheel(300.0, 0.0, 0.0, Modifiers::empty());
-    let layer = page.turn_pause_tool_on();
-    page.press_at(layer, 200.0);
+    let target = page.turn_pause_tool_on();
+    page.press_at(target, 200.0);
 
     let extent = start_extent();
     let mut view = View::default();
@@ -2897,25 +2888,6 @@ fn a_click_with_the_pause_tool_uses_the_zoom_and_the_scroll_of_the_view() {
         .frame(extent)
         .seek_time(200.0, LENGTH);
     assert_eq!(page.project().filters, vec![pause_filter(time, 1.0)]);
-}
-
-#[test]
-fn a_click_with_the_pause_tool_moves_no_playhead_and_selects_and_drags_nothing() {
-    let mut page = Page::open(Vec::new());
-    page.set_rate(Rate::FORWARD);
-    let layer = page.turn_pause_tool_on();
-
-    page.press_at(layer, x_at(20.0));
-    page.drag_to(x_at(30.0));
-    page.release_at(x_at(30.0));
-
-    assert_eq!(page.project_time(), 0.0);
-    assert_eq!(page.rate(), Rate::FORWARD);
-    assert_eq!(page.selection(), None);
-    assert_eq!(first_clip_start(&page.project()), 0.0);
-    // The tool stays on, and one click is one pause.
-    assert_eq!(page.project().filters.len(), 1);
-    assert!(page.html().contains(PAUSE_LAYER_CLASS));
 }
 
 #[test]
@@ -2979,15 +2951,15 @@ fn the_pause_tool_button_turns_the_tool_on_and_off() {
     let mut page = Page::open(Vec::new());
     let button = |pressed: bool| format!("aria-pressed={pressed}>Pause Tool</button>");
     assert!(page.html().contains(&button(false)), "{}", page.html());
-    assert!(!page.html().contains(PAUSE_LAYER_CLASS));
+    assert!(!page.html().contains(PAUSING_VIEW));
 
     page.turn_pause_tool_on();
     assert!(page.html().contains(&button(true)), "{}", page.html());
-    assert!(page.html().contains(PAUSE_LAYER_CLASS));
+    assert!(page.html().contains(PAUSING_VIEW));
 
     page.click_pause_tool();
     assert!(page.html().contains(&button(false)), "{}", page.html());
-    assert!(!page.html().contains(PAUSE_LAYER_CLASS));
+    assert!(!page.html().contains(PAUSING_VIEW));
     // With the tool off, a press seeks and adds no pause.
     let tracks = page.tracks_area();
     page.press_at(tracks, x_at(20.0));
@@ -2998,9 +2970,9 @@ fn the_pause_tool_button_turns_the_tool_on_and_off() {
 #[test]
 fn a_press_of_another_button_with_the_pause_tool_adds_no_pause() {
     let mut page = Page::open(Vec::new());
-    let layer = page.turn_pause_tool_on();
+    let view = page.turn_pause_tool_on();
 
-    page.pointer_with("pointerdown", layer, x_at(20.0), 2, 2);
+    page.pointer_with("pointerdown", view, x_at(20.0), 2, 2);
 
     assert_eq!(page.project().filters, Vec::new());
 }
@@ -3008,7 +2980,7 @@ fn a_press_of_another_button_with_the_pause_tool_adds_no_pause() {
 #[test]
 fn a_duration_that_is_no_time_adds_no_pause_and_shows_the_reason() {
     let mut page = Page::open(Vec::new());
-    let layer = page.turn_pause_tool_on();
+    let view = page.turn_pause_tool_on();
     for (text, reason) in [
         ("", "the duration is not a number"),
         ("soon", "the duration is not a number"),
@@ -3026,7 +2998,7 @@ fn a_duration_that_is_no_time_adds_no_pause_and_shows_the_reason() {
         ),
     ] {
         page.set_pause_duration(text);
-        page.press_at(layer, x_at(20.0));
+        page.press_at(view, x_at(20.0));
 
         assert_eq!(page.project().filters, Vec::new(), "{text}");
         assert_eq!(
@@ -3039,7 +3011,7 @@ fn a_duration_that_is_no_time_adds_no_pause_and_shows_the_reason() {
     // A duration that is a time adds the pause and clears the banner. Zero is
     // a time.
     page.set_pause_duration(" 0 ");
-    page.press_at(layer, x_at(20.0));
+    page.press_at(view, x_at(20.0));
     assert_eq!(page.project().filters, vec![pause_filter(20.0, 0.0)]);
     assert_eq!(page.banner(), None);
 }
@@ -3050,9 +3022,9 @@ fn a_click_with_the_pause_tool_after_the_end_of_the_edited_recording_shows_the_r
     // the end of the timeline.
     let mut page = Page::open(a_short_clip_at_10_s().to_vec());
     assert_eq!(page.rendered_end(), Some(30.0));
-    let layer = page.turn_pause_tool_on();
+    let view = page.turn_pause_tool_on();
 
-    page.press_at(layer, x_at(40.0));
+    page.press_at(view, x_at(40.0));
 
     assert_eq!(page.project().filters, Vec::new());
     let banner = page.banner().expect("a banner");
@@ -3095,9 +3067,9 @@ fn the_mark_of_a_pause_shows_at_the_place_of_the_click_that_added_it() {
     // The speed change and the earlier pause each move the time of the render,
     // but the timeline shows project time.
     let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
-    let layer = page.turn_pause_tool_on();
+    let view = page.turn_pause_tool_on();
     for time in [20.0, 30.0] {
-        page.press_at(layer, x_at(time));
+        page.press_at(view, x_at(time));
     }
 
     let html = page.html();

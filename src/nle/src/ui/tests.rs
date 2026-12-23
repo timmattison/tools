@@ -5866,33 +5866,29 @@ fn the_tooltip_of_each_button_names_its_keys() {
     }
 }
 
-/// The class of the layer that shows while the pause tool is on.
-const PAUSE_LAYER: &str = "class=\"timeline-pause-layer\"";
+/// The class of the view of the timeline while the pause tool is on.
+const PAUSING_VIEW: &str = "class=\"timeline-view timeline-view-pausing\"";
 
 impl Window {
     /// Whether the pause tool is on, read from the page.
     fn pause_tool_is_on(&self) -> bool {
-        self.html().contains(PAUSE_LAYER)
+        self.html().contains(PAUSING_VIEW)
     }
 
-    /// Clicks the Pause Tool button, and gives back the layer of the tool: the
-    /// newest element with a pointer down listener.
+    /// Clicks the Pause Tool button, and gives back the element that takes a
+    /// press of the tool: the view of the timeline.
     fn turn_pause_tool_on(&mut self) -> ElementId {
         self.click(self.pause_tool_button());
         assert!(self.pause_tool_is_on(), "{}", self.html());
-        let layers = self.newest_listeners_of("pointerdown");
-        let [layer] = layers[..] else {
-            panic!("the pause tool made the layers {layers:?}")
-        };
-        layer
+        self.timeline_view()
     }
 
     /// Adds a pause at `seconds` of a project of `FIXTURE_DURATION` seconds,
     /// with a click of the pause tool, and turns the tool off. The view must
     /// show the whole project.
     async fn add_pause(&mut self, seconds: f64) {
-        let layer = self.turn_pause_tool_on();
-        self.pointer_on(layer, "pointerdown", timeline_x(seconds), 1);
+        let view = self.turn_pause_tool_on();
+        self.pointer_on(view, "pointerdown", timeline_x(seconds), 1);
         self.click(self.pause_tool_button());
         self.settle().await;
     }
@@ -6047,8 +6043,8 @@ async fn the_field_of_a_pause_keeps_its_pause_after_a_click_adds_a_later_one() {
     };
 
     // The loss of focus sends the change event after the pointer down.
-    let layer = window.turn_pause_tool_on();
-    window.pointer_on(layer, "pointerdown", timeline_x(30.0), 1);
+    let view = window.turn_pause_tool_on();
+    window.pointer_on(view, "pointerdown", timeline_x(30.0), 1);
     window.choose(field, "5");
 
     assert_eq!(

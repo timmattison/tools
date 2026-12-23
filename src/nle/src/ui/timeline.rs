@@ -66,8 +66,6 @@ const PAUSE_TOOL_LABEL: &str = "Pause Tool";
 /// The text that shows when the pointer is on the Pause Tool button.
 const PAUSE_TOOL_TITLE: &str =
     "While the tool is on, a click on the timeline adds a pause. Escape turns the tool off";
-/// The class of the layer of the pause tool over the ruler and the tracks.
-const PAUSE_LAYER_CLASS: &str = "timeline-pause-layer";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -84,6 +82,11 @@ const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 pub(super) const TRACK_PREFIX: &str = "Track";
 /// The accessible label of the playhead.
 const PLAYHEAD_LABEL: &str = "Playhead";
+/// The class of the area of the ruler and the tracks.
+const VIEW_CLASS: &str = "timeline-view";
+/// The class of the area of the ruler and the tracks while the pause tool is
+/// on. The style sheet gives each part of the area a crosshair.
+const PAUSING_VIEW_CLASS: &str = "timeline-view timeline-view-pausing";
 /// The id of the area of the ruler and the tracks. A scrub, a drag of a clip,
 /// and a region drag capture the pointer on it.
 const VIEW_ID: &str = "nle-timeline-view";
@@ -165,14 +168,16 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// (`EditProject::clips_under`), Cut changes nothing and the banner does not
 /// change. A refusal of the engine shows `CUT_FAILED_PREFIX` in the banner.
 ///
-/// Pause Tool turns `pause_tool` on and off. While the tool is on, a layer over
-/// the ruler and the tracks takes each press. A press of the primary button
-/// adds a pause at the time under the pointer, with one edit (see
-/// `PauseTool::place`), and the tool stays on. The press moves no playhead,
-/// selects nothing, and starts no drag. The wheel and the keys work as before,
-/// because their events go on to the view. A pause that does not apply shows
-/// `ADD_PAUSE_FAILED_PREFIX` in the banner. `App` turns the tool off at Escape
-/// and at a new recording.
+/// Pause Tool turns `pause_tool` on and off. While the tool is on, the press
+/// handler of the area of the ruler and the tracks is the one place that takes
+/// a press. A press of the primary button adds a pause at the time under the
+/// pointer, with one edit (see `PauseTool::place`), and the tool stays on. The
+/// press moves no playhead, selects nothing, and starts no drag. The press
+/// handlers of the tracks, of the block of a clip, and of the label of a
+/// chapter do no work, so their press goes on to the area. No element covers
+/// the tracks, so the wheel scrolls them. The keys work as before. A pause
+/// that does not apply shows `ADD_PAUSE_FAILED_PREFIX` in the banner. `App`
+/// turns the tool off at Escape and at a new recording.
 ///
 /// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
@@ -409,12 +414,19 @@ pub(super) fn TimelineView(
         }
         div {
             id: VIEW_ID,
-            class: "timeline-view",
+            class: if pause_tool.is_on() { PAUSING_VIEW_CLASS } else { VIEW_CLASS },
             tabindex: "0",
             role: "group",
             aria_label: VIEW_LABEL,
             onpointerdown: move |event| {
                 if event.trigger_button() != Some(MouseButton::Primary) {
+                    return;
+                }
+                // With the pause tool on, each press of the area ends here.
+                if pause_tool.is_on() {
+                    let click = time_at(event.client_coordinates().x);
+                    let outcome = pause_tool.place(loaded, click);
+                    show_outcome(banner, ADD_PAUSE_FAILED_PREFIX, outcome);
                     return;
                 }
                 transport.pause();
@@ -634,6 +646,12 @@ pub(super) fn TimelineView(
                 // A press on an empty area of a track starts a region. A
                 // press on a clip stops before it gets here.
                 onpointerdown: move |event| {
+                    // With the pause tool on, the press goes on to the view,
+                    // which adds the pause. The handlers of a clip and of a
+                    // chapter label do the same.
+                    if pause_tool.is_on() {
+                        return;
+                    }
                     event.stop_propagation();
                     if event.trigger_button() != Some(MouseButton::Primary) {
                         return;
@@ -668,6 +686,9 @@ pub(super) fn TimelineView(
                                     // for the playhead. A press of the
                                     // primary button can start a drag.
                                     onpointerdown: move |event| {
+                                        if pause_tool.is_on() {
+                                            return;
+                                        }
                                         event.stop_propagation();
                                         if event.trigger_button() != Some(MouseButton::Primary) {
                                             return;
@@ -755,6 +776,9 @@ pub(super) fn TimelineView(
                         title: "{chapter.description}",
                         aria_label: "{chapter.description}",
                         onpointerdown: move |event| {
+                            if pause_tool.is_on() {
+                                return;
+                            }
                             event.stop_propagation();
                             if event.trigger_button() == Some(MouseButton::Primary) {
                                 transport.seek_chapter(chapter.time, &rendered.peek());
@@ -789,23 +813,6 @@ pub(super) fn TimelineView(
                         aria_label: "{row.description}",
                         "{row.label}"
                     }
-                }
-            }
-            // While the pause tool is on, the layer takes each press of the
-            // view, so a click adds a pause and does no work of the ruler, of
-            // a chapter, of a clip, or of a track.
-            if pause_tool.is_on() {
-                div {
-                    class: PAUSE_LAYER_CLASS,
-                    onpointerdown: move |event| {
-                        event.stop_propagation();
-                        if event.trigger_button() != Some(MouseButton::Primary) {
-                            return;
-                        }
-                        let click = time_at(event.client_coordinates().x);
-                        let outcome = pause_tool.place(loaded, click);
-                        show_outcome(banner, ADD_PAUSE_FAILED_PREFIX, outcome);
-                    },
                 }
             }
         }

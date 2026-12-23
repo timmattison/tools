@@ -171,6 +171,13 @@ body,
   outline: 1px solid #89b4fa;
 }
 
+/* While the pause tool is on, a click on each part of the view adds a pause,
+   so each part has the same cursor. */
+.timeline-view.timeline-view-pausing,
+.timeline-view.timeline-view-pausing * {
+  cursor: crosshair;
+}
+
 .timeline-ruler {
   position: relative;
   height: 24px;
@@ -424,15 +431,6 @@ body,
   font-size: 10px;
   white-space: nowrap;
   pointer-events: auto;
-}
-
-/* The layer of the pause tool: it is over each other part of the view while
-   the tool is on, so each click comes to the tool. */
-.timeline-pause-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 6;
-  cursor: crosshair;
 }
 
 /* The selection: a translucent box from the top of the tracks to the bottom
