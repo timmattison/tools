@@ -574,7 +574,7 @@ pub fn plan(
     let path = find(paths, answers)?;
 
     let progress = Progress::start(waited);
-    let answered = ask(&path, waited, &effort, &model, &progress);
+    let answered = ask(&path, waited, GRACE, &effort, &model, &progress);
     progress.stop();
 
     let answer = answered?;
@@ -622,6 +622,9 @@ struct Answer {
 /// `progress` is the line the run stands behind, and what the run reaches for
 /// goes on it as the run reaches for it.
 ///
+/// `grace` is the longest wait for the pipe that carries the plan of a killed
+/// run. A run of the tool gives [`GRACE`].
+///
 /// The pipe that carries the plan is read to its end on every path out of this
 /// function, and the pipe that carries the complaint on every path that reads
 /// it. A run that outlived `waited` and printed a whole envelope before it was
@@ -648,6 +651,7 @@ struct Answer {
 fn ask(
     path: &str,
     waited: Duration,
+    grace: Duration,
     effort: &Effort,
     model: &ModelName,
     progress: &Progress,
@@ -706,7 +710,7 @@ fn ask(
     // A run that ended on its own is waited for with no bound. A run that was
     // killed gets the grace, because a tool it started can hold the write end
     // open and a wait with no bound would then outlive the deadline it reports.
-    let grace = waiting.as_ref().err().map(|_| GRACE);
+    let grace = waiting.as_ref().err().map(|_| grace);
     let printed = printed
         .and_then(|reading| reading.taken(grace))
         .unwrap_or_default();
@@ -1737,6 +1741,77 @@ owner/b."
         expected.push(MODEL_FLAG.to_string());
         expected.push(DEFAULT_MODEL.to_string());
         assert_eq!(arguments(&effort, &model), expected);
+    }
+
+    /// A killed run pays the grace for the pipe of the plan only. It does not
+    /// wait for the pipe of the complaint, which a process that the run started
+    /// can hold open.
+    ///
+    /// The fake `claude` starts a sleep that drops standard output and keeps
+    /// standard error, and then it replaces itself with a sleep. Thus the pipe
+    /// of the plan closes with the kill, and the pipe of the complaint stays
+    /// open. The grace of this test is much longer than the bound of its wait.
+    /// Thus code that pays the grace for the complaint does not answer inside
+    /// that bound, on a fast machine and on a slow one.
+    #[test]
+    fn a_killed_run_does_not_wait_for_the_pipe_of_the_complaint() {
+        const GRACE_THAT_NO_TEST_WAITS_FOR: Duration = Duration::from_secs(3_600);
+        // A slow machine can kill the fake `claude` before it starts its sleep,
+        // and such a run proves nothing. The next deadline is then longer.
+        const DEADLINES: [Duration; 4] = [
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            Duration::from_secs(25),
+            Duration::from_secs(125),
+        ];
+
+        let home = tempfile::tempdir().expect("a directory for the fake claude");
+        let claude = home.path().join("claude");
+        let holder = home.path().join("holder");
+        let quoted = |path: &std::path::Path| shellquote::shell_quote(&path.to_string_lossy());
+        gitscratch::testing::executable::write_executable(
+            &claude,
+            format!(
+                "#!/bin/sh\nsleep 300 1>/dev/null &\necho \"$!\" > {part}\nmv {part} {holder}\n\
+                 exec sleep 300\n",
+                part = quoted(&home.path().join("holder.part")),
+                holder = quoted(&holder),
+            ),
+        )
+        .expect("the fake claude");
+
+        for waited in DEADLINES {
+            let path = claude.to_string_lossy().into_owned();
+            let (to, from) = mpsc::channel();
+            thread::spawn(move || {
+                let effort = Effort::new(None).expect("the default stands");
+                let model = ModelName::new(None).expect("the default stands");
+                let progress = Progress::start(waited);
+                let answered = ask(
+                    &path,
+                    waited,
+                    GRACE_THAT_NO_TEST_WAITS_FOR,
+                    &effort,
+                    &model,
+                    &progress,
+                );
+                progress.stop();
+                let _ = to.send(answered);
+            });
+            let answered = from.recv_timeout(waited + testwait::EVENT_BOUND);
+
+            let Ok(pid) = std::fs::read_to_string(&holder) else {
+                continue;
+            };
+            let _ = childenv::fixture_command("kill").arg(pid.trim()).status();
+            let answered = answered.expect("the run waits for the pipe of the complaint");
+            assert!(
+                matches!(answered, Err(BuildError::TimedOut { .. })),
+                "{answered:?}"
+            );
+            return;
+        }
+        panic!("the fake claude started no process that holds the pipe of the complaint");
     }
 
     #[test]
