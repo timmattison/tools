@@ -21,7 +21,7 @@ use buildinfo::version_string;
 use clap::Parser;
 use colored::Colorize;
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
-use final_stop::FinalStop;
+use final_stop::{FinalStop, NO_SOURCE_REMOVED_AFTER_STOP};
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
 use move_gate::{FileStamp, RunLedger, Verification};
 use output::{err_line, err_text, out_line};
@@ -542,10 +542,6 @@ const SKIP_WARNING_TAIL: &str = "prcp copies only files, directories, and symlin
 const WALK_ERROR_HEADLINE: &str =
     "Cannot read part of the source tree (use --continue-on-error to copy the rest):";
 
-/// The message for a `--rm` run that stopped before the end of the plan.
-const NO_SOURCE_REMOVED_AFTER_STOP: &str =
-    "No source was removed, because the run stopped before the end.";
-
 /// The failure text for a destination that exists and that prcp did not overwrite.
 const SKIPPED_DESTINATION_EXISTS: &str = "Skipped (destination exists)";
 
@@ -775,7 +771,7 @@ async fn main() -> Result<()> {
     // each copy has its cleanup. SIGINT is the backup of the key listener, for example when
     // raw mode does not capture Ctrl+C. The task runs until the process ends, because a
     // SIGHUP or a SIGTERM must also stop the final check.
-    let final_stop = Arc::new(FinalStop::default());
+    let final_stop = Arc::new(FinalStop::new(action));
     let stop_signals = register_stop_signals()
         .await
         .context("Cannot register the stop signals, so prcp cannot clean up after one")?;
@@ -1379,21 +1375,30 @@ async fn main() -> Result<()> {
     // Final check: walk the source and the destination again, and report each change
     // that prcp did not make. With --rm, the gate then removes the originals of each
     // source that passed. A run that stopped early checks nothing and removes nothing.
+    // A SIGHUP or a SIGTERM during the check ends the process with no source removed. One
+    // during the removal waits for its end, so no source is left in two parts.
     let mut run_report = None;
     if stopped_early {
         if args.rm {
             err_line!("{NO_SOURCE_REMOVED_AFTER_STOP}");
         }
     } else {
-        let report = ledger.finish();
-        for line in report.error_lines() {
-            err_line!("{line}");
-        }
-        if !args.quiet && !report.removed.is_empty() {
-            out_line!(
+        let checked = ledger.check();
+        let removal = final_stop.start_removal();
+        let report = checked.finish(&removal);
+        let errors = report.error_lines();
+        let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
+            format!(
                 "Moved {} source(s): removed the originals after verification.",
                 report.removed.len()
-            );
+            )
+        });
+        removal.end(&[errors.as_slice(), moved.as_slice()].concat());
+        for line in &errors {
+            err_line!("{line}");
+        }
+        if let Some(line) = moved {
+            out_line!("{line}");
         }
         run_report = Some(report);
     }

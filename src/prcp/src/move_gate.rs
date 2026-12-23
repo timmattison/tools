@@ -5,7 +5,7 @@
 //! The Blake3 check in the copy loop proves each copy at the moment that prcp
 //! makes it. It cannot see a person or a program that works in the source or
 //! the destination later in the run. [`RunLedger::new`] thus takes a snapshot
-//! of the destination right before the first copy, and [`RunLedger::finish`]
+//! of the destination right before the first copy, and [`RunLedger::check`]
 //! checks the whole run again after the last copy. A copy reports what the
 //! check finds and fails. A move also keeps the originals of each operand with
 //! a problem. A run that stops early checks nothing and removes nothing.
@@ -86,9 +86,15 @@
 //! children before parents, with `remove_dir`. That call refuses a directory
 //! that is not empty, so a file that appears after the gate also keeps its
 //! directory. The gate collects each removal error and goes on.
+//!
+//! The check and the removal are two steps, see [`CheckedRun`]. The removal
+//! takes a [`Removal`], which only [`FinalStop`](crate::final_stop::FinalStop)
+//! gives. So a SIGHUP or a SIGTERM during the check removes nothing, and one
+//! during the removal waits for its end.
 
 mod destination;
 
+use crate::final_stop::Removal;
 use crate::landing::Action;
 use crate::node_identity::NodeIdentity;
 use crate::plan::{CopyPlan, EntryKind, OperandKind, PlanEntry, TreeSnapshot};
@@ -353,45 +359,20 @@ impl<'a> RunLedger<'a> {
         }
     }
 
-    /// Run the final check for every operand. For a move, then remove the originals of each
-    /// operand that passed. A copy removes nothing.
+    /// Run the final check for every operand. The call removes nothing.
     ///
-    /// The call checks every operand before it removes any. The removal of
-    /// one operand then cannot change the check of another, for example when
-    /// a symlink source points at a file that another operand removes. The
-    /// lists of the report keep operand order.
-    pub(crate) fn finish(self) -> RunReport {
-        let mut report = RunReport {
-            action: self.action,
-            removed: Vec::new(),
-            with_problems: Vec::new(),
-            removal_errors: Vec::new(),
-            operands_with_removal_errors: 0,
-        };
+    /// The check of every operand comes before the first removal. The removal of
+    /// one operand then cannot change the check of another, for example when a
+    /// symlink source points at a file that another operand removes.
+    pub(crate) fn check(self) -> CheckedRun<'a> {
         let last_writers = self.last_writers();
-        let checked: Vec<_> = (0..self.plan.operands().len())
+        let problems = (0..self.plan.operands().len())
             .map(|index| self.find_problems(index, &last_writers))
             .collect();
-        for ((index, operand), problems) in self.plan.operands().iter().enumerate().zip(checked) {
-            if !problems.is_empty() {
-                report.with_problems.push(OperandProblems {
-                    source: operand.source.clone(),
-                    problems,
-                });
-                continue;
-            }
-            if self.action == Action::Copy {
-                continue;
-            }
-            let errors = self.remove_originals(index);
-            if errors.is_empty() {
-                report.removed.push(operand.source.clone());
-            } else {
-                report.operands_with_removal_errors += 1;
-                report.removal_errors.extend(errors);
-            }
+        CheckedRun {
+            ledger: self,
+            problems,
         }
-        report
     }
 
     /// Map each destination path that a file or link entry wrote to the last entry that wrote it.
@@ -618,6 +599,53 @@ impl<'a> RunLedger<'a> {
             }
         }
         errors
+    }
+}
+
+/// A run after its final check, and before the removal of the first original.
+#[derive(Debug)]
+pub(crate) struct CheckedRun<'a> {
+    ledger: RunLedger<'a>,
+    /// The problems of each operand, in operand order.
+    problems: Vec<BTreeMap<PathBuf, Problem>>,
+}
+
+impl CheckedRun<'_> {
+    /// Finish the run, and give its report. For a move, remove the originals of each operand
+    /// that passed the check. A copy removes nothing.
+    ///
+    /// The lists of the report keep operand order. `_removal` proves that no final stop is in
+    /// progress, and it makes the next one wait.
+    pub(crate) fn finish(self, _removal: &Removal<'_>) -> RunReport {
+        let Self { ledger, problems } = self;
+        let mut report = RunReport {
+            action: ledger.action,
+            removed: Vec::new(),
+            with_problems: Vec::new(),
+            removal_errors: Vec::new(),
+            operands_with_removal_errors: 0,
+        };
+        for ((index, operand), problems) in ledger.plan.operands().iter().enumerate().zip(problems)
+        {
+            if !problems.is_empty() {
+                report.with_problems.push(OperandProblems {
+                    source: operand.source.clone(),
+                    problems,
+                });
+                continue;
+            }
+            if ledger.action == Action::Copy {
+                continue;
+            }
+            let errors = ledger.remove_originals(index);
+            if errors.is_empty() {
+                report.removed.push(operand.source.clone());
+            } else {
+                report.operands_with_removal_errors += 1;
+                report.removal_errors.extend(errors);
+            }
+        }
+        report
     }
 }
 
@@ -1111,7 +1139,17 @@ impl fmt::Display for Problem {
 )]
 mod tests {
     use super::*;
+    use crate::final_stop::FinalStop;
     use tempfile::TempDir;
+
+    impl RunLedger<'_> {
+        /// Do the two steps of the end of a run that no signal stops.
+        fn finish(self) -> RunReport {
+            let final_stop = FinalStop::new(self.action);
+            let checked = self.check();
+            checked.finish(&final_stop.start_removal())
+        }
+    }
 
     /// A source tree, a destination path, and the plan between them.
     struct Fixture {
@@ -1404,6 +1442,20 @@ mod tests {
             .join("deep.txt")
             .exists());
         assert!(fixture.dest.join("empty").is_dir());
+    }
+
+    #[test]
+    fn the_final_check_removes_nothing_before_the_removal_starts() {
+        let fixture = sample();
+        let ledger = copy_all(&fixture.plan, &[]);
+        let final_stop = FinalStop::new(Action::Move);
+
+        let checked = ledger.check();
+
+        assert_originals_exist(&fixture.plan);
+        let report = checked.finish(&final_stop.start_removal());
+        assert!(report.is_complete(), "{report:?}");
+        assert!(!fixture.src.exists());
     }
 
     #[test]

@@ -17,10 +17,18 @@
 //!
 //! [`FinalStop::stop`] takes the lock of the state and never gives it back. The
 //! main thread takes the same lock before each step that must not come after
-//! the stop: a new destination file, a question, and a change of the terminal
-//! to raw mode. So no such step can come between the cleanup and the end of
-//! the process.
+//! the stop: a new destination file, a question, a change of the terminal to raw
+//! mode, and the removal of the originals of a move. So no such step can come
+//! between the cleanup and the end of the process.
+//!
+//! # The removal of a move
+//!
+//! A move that stops in the middle of its removal leaves each source in two
+//! parts. So a stop before the removal removes no original, and a stop after the
+//! start of the removal waits for its end. The exit status is the same.
+//! [`FinalStop::start_removal`] is the border between the two.
 
+use crate::landing::Action;
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -39,9 +47,14 @@ const SIGTERM: c_int = 15;
 /// stopped terminal take no text, and they must not keep the process alive.
 const MESSAGE_LIMIT: Duration = Duration::from_secs(1);
 
+/// What a move that stopped early says about its sources.
+pub(crate) const NO_SOURCE_REMOVED_AFTER_STOP: &str =
+    "No source was removed, because the run stopped before the end.";
+
 /// The state of the run that decides what a final stop does.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FinalStop {
+    action: Action,
     state: Mutex<State>,
 }
 
@@ -50,6 +63,20 @@ pub(crate) struct FinalStop {
 struct State {
     /// The destination file that the run makes or checks now. It is not proven.
     unfinished: Option<PathBuf>,
+    /// How far the removal of the originals is.
+    removal: RemovalState,
+}
+
+/// How far the removal of the originals is.
+#[derive(Debug, Default)]
+enum RemovalState {
+    /// Each original is still there.
+    #[default]
+    NotStarted,
+    /// The removal runs. It holds the first signal that arrived since its start.
+    Running(Option<c_int>),
+    /// The removal came to its end.
+    Done,
 }
 
 /// The time in which the run makes one destination file and checks it. After the
@@ -63,7 +90,36 @@ impl Drop for DestinationWatch<'_> {
     }
 }
 
+/// The permission to remove originals. A final stop waits until its end.
+#[must_use = "a final stop waits until the end of the removal"]
+pub(crate) struct Removal<'a>(&'a FinalStop);
+
+impl Removal<'_> {
+    /// End the removal. If a signal arrived since its start, show the lines of
+    /// `report` and end the process with the exit status of that signal.
+    pub(crate) fn end(self, report: &[String]) {
+        let mut state = self.0.lock();
+        let before = std::mem::replace(&mut state.removal, RemovalState::Done);
+        if let RemovalState::Running(Some(signal)) = before {
+            let mut message = stop_message(signal, None);
+            for line in report {
+                message.push('\n');
+                message.push_str(line);
+            }
+            end_process(signal, &message);
+        }
+    }
+}
+
 impl FinalStop {
+    /// Make the state of a run that has made no file yet.
+    pub(crate) fn new(action: Action) -> Self {
+        Self {
+            action,
+            state: Mutex::default(),
+        }
+    }
+
     /// Take the lock. When a final stop has it, this call never returns, because
     /// the process ends.
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -111,47 +167,67 @@ impl FinalStop {
         }
     }
 
+    /// Start the removal of the originals. When a final stop is in progress, this
+    /// call never returns, because the process ends.
+    pub(crate) fn start_removal(&self) -> Removal<'_> {
+        self.lock().removal = RemovalState::Running(None);
+        Removal(self)
+    }
+
+    /// Start a final stop, and give the lock that holds the main thread back.
+    ///
+    /// Return `None` when the removal of the originals runs. The state then keeps
+    /// the first signal, and [`Removal::end`] ends the process.
+    fn begin_stop(&self, signal: c_int) -> Option<MutexGuard<'_, State>> {
+        let mut state = self.lock();
+        if let RemovalState::Running(first) = &mut state.removal {
+            first.get_or_insert(signal);
+            return None;
+        }
+        Some(state)
+    }
+
     /// Obey SIGHUP or SIGTERM: remove the destination file that is not
     /// complete, give the terminal back, and end the process.
     ///
-    /// The removal comes before the message, so a terminal that takes no text
-    /// cannot stop it.
-    pub(crate) fn stop(&self, signal: c_int) -> ! {
-        let mut state = self.lock();
-        let removal = state.unfinished.take().map(|path| {
+    /// The removal of the file comes before the message, so a terminal that takes
+    /// no text cannot stop it. This function returns only when the removal of the
+    /// originals runs, see [`Self::start_removal`].
+    pub(crate) fn stop(&self, signal: c_int) {
+        let Some(mut state) = self.begin_stop(signal) else {
+            return;
+        };
+        let unfinished = state.unfinished.take().map(|path| {
             let result = fs::remove_file(&path);
             (path, result)
         });
-        end(signal, &stop_message(signal, removal))
+        let mut message = stop_message(signal, unfinished);
+        if self.action == Action::Move && matches!(state.removal, RemovalState::NotStarted) {
+            message.push('\n');
+            message.push_str(NO_SOURCE_REMOVED_AFTER_STOP);
+        }
+        end_process(signal, &message)
     }
 }
 
-/// Write the message of a final stop. `removal` holds the destination file that
-/// was not complete, with the result of its removal.
-fn stop_message(signal: c_int, removal: Option<(PathBuf, io::Result<()>)>) -> String {
-    let mut message = format!("prcp stopped because of {}.", signal_name(signal));
-    match removal {
-        None => {}
-        Some((path, Ok(()))) => {
-            message.push_str(&format!(
-                " It removed the incomplete file '{}'.",
-                path.display()
-            ));
+/// Write the message of a final stop. `unfinished` holds the destination file
+/// that was not complete, with the result of its removal.
+fn stop_message(signal: c_int, unfinished: Option<(PathBuf, io::Result<()>)>) -> String {
+    let stopped = format!("prcp stopped because of {}.", signal_name(signal));
+    let Some((path, result)) = unfinished else {
+        return stopped;
+    };
+    let path = path.display();
+    match result {
+        Ok(()) => format!("{stopped} It removed the incomplete file '{path}'."),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            format!("{stopped} The incomplete file '{path}' is already gone.")
         }
-        Some((path, Err(error))) if error.kind() == io::ErrorKind::NotFound => {
-            message.push_str(&format!(
-                " The incomplete file '{}' is already gone.",
-                path.display()
-            ));
-        }
-        Some((path, Err(error))) => {
-            message.push_str(&format!(
-                "\nThe incomplete file '{}' is still there: {error}.\nRemove it before you use the destination.",
-                path.display()
-            ));
-        }
+        Err(error) => format!(
+            "{stopped}\nThe incomplete file '{path}' is still there: {error}.\n\
+             Remove it before you use the destination."
+        ),
     }
-    message
 }
 
 /// Give the name of a signal that stops the run.
@@ -165,7 +241,7 @@ fn signal_name(signal: c_int) -> String {
 
 /// Give the terminal back, show `message`, and end the process with the exit
 /// status of `signal`.
-fn end(signal: c_int, message: &str) -> ! {
+fn end_process(signal: c_int, message: &str) -> ! {
     let _ = crossterm::terminal::disable_raw_mode();
     tell(message);
     std::process::exit(stopsignals::exit_status(signal))
@@ -184,5 +260,87 @@ fn tell(message: &str) {
     });
     if writer.is_ok() {
         let _ = wait.recv_timeout(MESSAGE_LIMIT);
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests use unwrap for brevity and clear failure messages"
+)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    // `start_removal` takes the lock first, so the lock is what keeps each original.
+    #[test]
+    fn a_stop_before_the_removal_holds_the_lock_so_no_removal_starts() {
+        let final_stop = FinalStop::new(Action::Move);
+
+        let stop = final_stop.begin_stop(SIGTERM);
+
+        assert!(stop.is_some(), "the stop must not wait");
+        assert!(final_stop.state.try_lock().is_err());
+    }
+
+    #[test]
+    fn a_stop_during_the_removal_waits_and_keeps_the_first_signal() {
+        let final_stop = FinalStop::new(Action::Move);
+        let _removal = final_stop.start_removal();
+
+        assert!(final_stop.begin_stop(SIGHUP).is_none());
+        assert!(final_stop.begin_stop(SIGTERM).is_none());
+
+        assert!(matches!(
+            final_stop.lock().removal,
+            RemovalState::Running(Some(SIGHUP))
+        ));
+    }
+
+    #[test]
+    fn a_stop_after_the_removal_does_not_wait() {
+        let final_stop = FinalStop::new(Action::Move);
+        final_stop.start_removal().end(&[]);
+
+        assert!(final_stop.begin_stop(SIGTERM).is_some());
+    }
+
+    #[test]
+    fn a_final_stop_knows_the_destination_only_during_its_watch() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("destination");
+        let final_stop = FinalStop::new(Action::Copy);
+
+        let watch = final_stop.watch_destination();
+        final_stop.create_destination(&path).unwrap();
+        assert_eq!(final_stop.lock().unfinished.as_ref(), Some(&path));
+
+        drop(watch);
+        assert_eq!(final_stop.lock().unfinished, None);
+    }
+
+    #[test]
+    fn a_destination_that_the_system_does_not_make_is_not_removed() {
+        let temp = TempDir::new().unwrap();
+        let final_stop = FinalStop::new(Action::Copy);
+        let _watch = final_stop.watch_destination();
+
+        final_stop.create_destination(temp.path()).unwrap_err();
+
+        assert_eq!(final_stop.lock().unfinished, None);
+    }
+
+    #[test]
+    fn the_message_names_the_file_that_the_stop_could_not_remove() {
+        let error = io::Error::from(io::ErrorKind::PermissionDenied);
+
+        let message = stop_message(SIGTERM, Some((PathBuf::from("/dest/a"), Err(error))));
+
+        assert_eq!(
+            message,
+            "prcp stopped because of SIGTERM.\n\
+             The incomplete file '/dest/a' is still there: permission denied.\n\
+             Remove it before you use the destination."
+        );
     }
 }
