@@ -245,6 +245,55 @@ fn a_component_that_traps_at_its_start_does_not_load() {
     assert!(error.contains("trapped"), "{error}");
 }
 
+/// A filter plugin whose start code writes `message` to the `log` import with
+/// the level `error`, and then traps.
+fn filter_that_logs_and_traps_at_its_start(message: &str) -> Fixture {
+    // Each byte is an escape, thus no byte of the message ends the WAT string.
+    let data: String = message
+        .bytes()
+        .map(|byte| format!("\\{byte:02x}"))
+        .collect();
+    let length = message.len();
+    // `_initialize`, and not `start`: an import is not ready in a start
+    // function.
+    let items = format!(
+        r#"(data (i32.const 4096) "{data}")
+        (func (export "_initialize")
+            (call $write (i32.const 3) (i32.const 4096) (i32.const {length}))
+            unreachable)"#
+    );
+    filter(&filter_module(&items, "i32.const 0").replace(
+        "(module",
+        r#"(module (import "nle:plugin/log@0.1.0" "write" (func $write (param i32 i32 i32)))"#,
+    ))
+}
+
+/// The log is the only place that has the message of a panic.
+#[test]
+fn the_load_error_shows_what_the_start_code_wrote() {
+    let message = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7 \u{1b}[31m";
+    let error = filter_that_logs_and_traps_at_its_start(message).load_error();
+    assert!(error.contains("trapped"), "{error}");
+    assert!(error.contains("line 3"), "{error}");
+    assert!(error.contains("line 7"), "{error}");
+    assert!(!error.contains("line 2"), "{error}");
+    assert!(!error.contains('\u{1b}'), "{error:?}");
+    assert!(
+        error.ends_with(" Tell the author of the plugin."),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_load_error_cuts_a_long_log_line_between_characters() {
+    let error = filter_that_logs_and_traps_at_its_start(&"日".repeat(201)).load_error();
+    let shown = format!(
+        " The last lines of its log are: `{}…`. Tell the author of the plugin.",
+        "日".repeat(200)
+    );
+    assert!(error.ends_with(&shown), "{error}");
+}
+
 /// No range exists at the load, thus a shorter range is not a step for the user.
 #[test]
 fn a_load_error_gives_a_step_that_applies_at_the_load() {
