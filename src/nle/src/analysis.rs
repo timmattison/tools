@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::pipeline::Mark;
-use crate::plugins::directory::analyzer_name;
+use crate::plugins::directory::{plugin_of, KIND_PREFIX};
 use crate::types::{AppliedAnalyzer, Event, FilterKind, FilterOptions};
 
 #[cfg(test)]
@@ -77,7 +77,8 @@ impl AnalyzerRegistry {
     /// An analyzer that fails does not stop the others. Its outcome is the
     /// reason, with the next step. These are failures too:
     ///
-    /// - No analyzer has the kind, because its plugin is not loaded.
+    /// - No analyzer has the kind. Its plugin is not loaded, or the kind names no
+    ///   plugin.
     /// - The time of a mark is not finite or is below zero.
     /// - The value of a metric is not finite.
     /// - There are more than [`MAX_ANSWER_ITEMS`] marks or metrics.
@@ -102,11 +103,17 @@ impl AnalyzerRegistry {
 
 /// The reason for an analyzer whose `kind` is not in the registry.
 fn not_loaded(kind: &FilterKind) -> String {
-    let name = analyzer_name(kind);
-    format!(
-        "no analyzer plugin `{name}` is loaded. Put its folder into the plugins directory and \
-         start the editor again, or remove the analyzer."
-    )
+    match plugin_of(kind) {
+        Some(name) => format!(
+            "no analyzer plugin `{name}` is loaded. Put its folder into the plugins directory and \
+             start the editor again, or remove the analyzer."
+        ),
+        None => format!(
+            "the kind `{}` names no plugin, because it has no prefix `{KIND_PREFIX}`. Remove the \
+             analyzer. If its plugin is loaded, add it again.",
+            kind.as_str()
+        ),
+    }
 }
 
 /// The `analysis` as it is, or the reason why the window cannot show it.

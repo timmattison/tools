@@ -18,7 +18,7 @@ mod tests;
 
 /// The start of the kind of each plugin. A built-in kind never holds a
 /// colon, thus a plugin never takes the place of a built-in filter.
-const KIND_PREFIX: &str = "plugin:";
+pub(crate) const KIND_PREFIX: &str = "plugin:";
 
 /// The plugins directory below the data directory of the user.
 const PLUGINS_DIRECTORY: [&str; 2] = ["nle", "plugins"];
