@@ -295,39 +295,36 @@ fn the_example_analyzer_marks_each_pause() {
     let analyze = |options| {
         analyzer_of(&plugin)(&events(), &options).unwrap_or_else(|error| panic!("{error}"))
     };
-    let found = |analysis: Analysis| -> (Vec<(f64, String)>, Vec<(String, f64, Option<String>)>) {
-        (
-            analysis
-                .markers
-                .into_iter()
-                .map(|marker| (marker.time, marker.label))
-                .collect(),
-            analysis
-                .metrics
-                .into_iter()
-                .map(|metric| (metric.name, metric.value, metric.unit))
-                .collect(),
-        )
+    let marker = |time, label: &str| Mark {
+        time,
+        label: label.to_owned(),
     };
-    let metrics = |count, longest| {
-        vec![
-            ("Pauses".to_owned(), count, None),
-            ("Longest pause".to_owned(), longest, Some("s".to_owned())),
-        ]
+    let expected = |markers, count, longest| Analysis {
+        markers,
+        metrics: vec![
+            Metric {
+                name: "Pauses".to_owned(),
+                value: count,
+                unit: None,
+            },
+            Metric {
+                name: "Longest pause".to_owned(),
+                value: longest,
+                unit: Some("s".to_owned()),
+            },
+        ],
     };
-    let marker = |time: f64, label: &str| (time, label.to_owned());
+    let long = marker(3.1, "pause of 4.6 s");
+    let short = marker(7.7, "pause of 2.3 s");
 
     // The default is 2 s.
     assert_eq!(
-        found(analyze(FilterOptions::new())),
-        (
-            vec![marker(3.1, "pause of 4.6 s"), marker(7.7, "pause of 2.3 s")],
-            metrics(2.0, 7.7 - 3.1)
-        )
+        analyze(FilterOptions::new()),
+        expected(vec![long.clone(), short], 2.0, 7.7 - 3.1)
     );
     assert_eq!(
-        found(analyze(FilterOptions::new().with("seconds", 4))),
-        (vec![marker(3.1, "pause of 4.6 s")], metrics(1.0, 7.7 - 3.1))
+        analyze(FilterOptions::new().with("seconds", 4)),
+        expected(vec![long], 1.0, 7.7 - 3.1)
     );
 }
 
