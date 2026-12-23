@@ -15,9 +15,18 @@ form.
 
 | Your filter | `type` | Trait and macro | Example |
 | --- | --- | --- | --- |
-| adds, removes, or changes events, and moves them in time | `filter` | `Filter`, `export_filter!` | [`nle-example-filter`](../nle-example-filter) |
+| adds or removes events, or moves the events that it gets | `filter` | `Filter`, `export_filter!` | [`nle-example-filter`](../nle-example-filter) |
 | changes what the events say, and moves nothing after its region | `in-place-filter` | `InPlaceFilter`, `export_in_place_filter!` | [`nle-example-in-place-filter`](../nle-example-in-place-filter) |
-| changes the length of its region, for example its speed | `span-filter` | `SpanFilter`, `export_span_filter!` | [`nle-example-span-filter`](../nle-example-span-filter) |
+| changes the length of its region, for example its speed or a pause | `span-filter` | `SpanFilter`, `export_span_filter!` | [`nle-example-span-filter`](../nle-example-span-filter) |
+
+**If your filter adds or removes events and also moves events, use the span
+form.** The chapters, the annotations, and the playhead move with the events of
+an event filter only when its answer has as many events as its region. With
+another number, a time inside the region moves in proportion to the last event,
+thus a chapter can go to the other side of an event. A span filter answers the
+knots of its time map, and each time then obeys the knots. `nle-example-filter`
+adds an event only when the last event of its region is an Enter key, and the
+times inside that region then move in proportion.
 
 The files in [`wit/`](wit) are the contract. Their comments give the rules of
 each form.
