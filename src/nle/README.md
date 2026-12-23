@@ -996,11 +996,38 @@ At its start, the editor loads each folder of the plugins directory:
 - The load runs in the background, thus the window opens at once. A recording
   that you open before the load ends gets the plugins when the load ends.
 - A project names the filter of a plugin by the kind `plugin:<name>`. When the
-  plugin is absent, the render fails with an error that names the kind. **The
-  window has no control that adds a plugin filter yet.** Issue #810 adds the
-  panel of the options.
+  plugin is absent, the render fails with an error that names the kind.
 - The editor does not watch the directory. After you add or change a plugin,
   start the editor again.
+
+The **Plugin Filters** panel of the properties panel adds the filter of a plugin
+to the project. It shows for an open recording when a plugin loaded, or when
+the project has a plugin filter. To add a filter:
+
+1. Select the plugin.
+2. Set the start and the end of the region in seconds. Leave both empty for the
+   whole timeline.
+3. Set the options. The editor draws one widget for each option of the
+   manifest, with the label and the help text of the option.
+4. Click **Add Filter**.
+
+| Type of the option | Widget |
+| --- | --- |
+| `number` | A number field, or a slider when the option has `min` and `max` |
+| `integer` | A number field with step 1 |
+| `boolean` | A checkbox |
+| `string` | A text field |
+| `enum` | A select box |
+
+- A value that breaks its type or its limits shows the problem under its widget.
+  The project does not change until you correct the value.
+- When the plugin refuses the values, the error banner shows the reason, and the
+  project does not change.
+- Each plugin filter of the project has a row. **Edit** puts the filter in the
+  form, and **Save Filter** changes it. **Cancel** ends the edit and changes
+  nothing. **Remove** removes the filter.
+- A filter whose plugin did not load has a row with only **Remove**.
+- Undo and Redo work for each change.
 
 The **Plugins** section is at the end of the properties panel, also when no
 recording is open. It shows:

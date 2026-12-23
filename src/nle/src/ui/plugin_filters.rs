@@ -1,7 +1,13 @@
 //! The Plugin Filters panel of the properties panel. Issue #810.
 //!
 //! The panel draws one widget for each option that the manifest of a plugin
-//! declares, thus a plugin gives no interface of its own.
+//! declares, thus a plugin gives no interface of its own. The check of each
+//! value is the check that the host makes before a call.
+//!
+//! The panel keeps only what a person typed. It reads the plugins and the
+//! filters of the project again in each render, thus an undo, an edit of a
+//! different panel, and a new load of the plugins each change what the form
+//! shows.
 
 use std::collections::BTreeMap;
 

@@ -1076,6 +1076,21 @@ each default feature of wasmtime that the host does not use.
 If no filter list exists in the editor when this slice starts, the slice adds a
 small one.
 
+The slice settled these points:
+
+- No list of all filters exists. Each kind of filter has a panel with its own
+  rows, thus the Plugin Filters panel has one row for each plugin filter.
+- The check of a value is the check that the host makes before a call. Thus the
+  panel and the render refuse the same values with the same text.
+- An added or a saved filter sets each declared option, also with its default.
+  Thus a new version of the plugin with a different default does not change an
+  old project. A key that the manifest does not declare goes away.
+- A saved filter keeps its plugin. A filter of a different plugin is a new
+  filter.
+- A filter whose plugin did not load has a row that can only remove it. The
+  removal applies also when the project does not render after it. Else two
+  filters of absent plugins hold each other in the project.
+
 ### Slice 5: Analyzer plugins
 
 - The WIT package gets the `analyzer` interface and the `analyzer-plugin`
