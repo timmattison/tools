@@ -12,7 +12,8 @@ interface analyzer {
         unit: option<string>,
     }
 
-    /// What an analyzer found.
+    /// What an analyzer found. The editor refuses an analysis with more than
+    /// 10,000 markers or more than 10,000 metrics.
     record analysis {
         /// Places on the timeline. Each time is finite and not below zero.
         markers: list<mark>,

@@ -12,9 +12,9 @@ code.
 
 **A rule in this document is a decision.** If the code of a slice disagrees
 with a rule, the code or this document has an error. The slice corrects one of
-the two. The WIT of the three filter worlds is the contract of slice 2. The WIT
-sketches of the analyzer world and the renderer world show the direction, and
-their slices make them final.
+the two. The WIT of the three filter worlds is the contract of slice 2, and the
+WIT of the analyzer world is the contract of slice 5. The WIT sketch of the
+renderer world shows the direction, and its slice makes it final.
 
 ## The decisions
 
@@ -192,23 +192,26 @@ All of the contract is one WIT package, `nle:plugin`. It holds these parts:
 
 The worlds export an interface, not a bare function. The name of an exported
 interface carries the package version, for example
-`nle:plugin/filter@0.1.0`. Thus the host reads the API version of a component
+`nle:plugin/filter@0.1.1`. Thus the host reads the API version of a component
 from its export names before it instantiates the component. The host refuses a
-version that it does not know, with a message that names both versions.
+version that it does not know, with a message that names both versions. It
+knows its own version and each earlier version with the same minor number, thus
+a component for `0.1.0` loads in a host of `0.1.1`.
 
 The WIT files live in the host crate, `src/nle-plugins/wit/`. The Rust guest
 crate reads the same files. There is one copy.
 
-`wasm-tools` 1.263.0 parses all of the WIT blocks of this document as one
-package. A dummy component of each world, from `wasm-tools component embed
---dummy`, exports `nle:plugin/filter@0.1.0`, `nle:plugin/in-place-filter@0.1.0`,
+At the version `0.1.0` of the package, before slice 5, `wasm-tools` 1.263.0
+parsed all of the WIT blocks of this document as one package. A dummy component
+of each world, from `wasm-tools component embed --dummy`, exported
+`nle:plugin/filter@0.1.0`, `nle:plugin/in-place-filter@0.1.0`,
 `nle:plugin/span-filter@0.1.0`, `nle:plugin/analyzer@0.1.0`, or
 `nle:plugin/renderer@0.1.0`.
 
 ### The shared types
 
 ```wit
-package nle:plugin@0.1.0;
+package nle:plugin@0.1.1;
 
 interface types {
     /// The kind of a recording event. It matches `EventType` of beta.
@@ -417,7 +420,7 @@ of step 9 of `SpanFilterFn` in `src/nle/src/pipeline.rs`:
 A filter that moves events at different rates must answer its knots, else the
 playhead moves at the wrong place inside the region. Each built-in span filter
 that changes time answers its knots. Issue #819 added the field before the
-first release of the ABI, thus the version stays 0.1.0.
+first release of the ABI, thus the version stayed 0.1.0.
 
 The host wraps the component in a closure, and it registers that closure in
 `FilterRegistry` like a built-in filter: a `filter` plugin through
@@ -429,28 +432,43 @@ checks, the shift, and the sort stay in the pipeline.
 
 ### The analyzer world
 
-This sketch shows the direction. Slice 5 makes it final.
+Slice 5 made this world final, and it is the contract of an analyzer.
 
 ```wit
+/// An analyzer: it reads the events of the whole timeline, and it changes
+/// nothing.
 interface analyzer {
     use types.{event, mark, option-entry};
 
     /// A named number, for example the count of the commands.
     record metric {
         name: string,
+        /// The value. It is finite.
         value: f64,
+        /// The unit of the value, for example `s`. A count has none.
         unit: option<string>,
     }
 
+    /// What an analyzer found. The editor refuses an analysis with more than
+    /// 10,000 markers or more than 10,000 metrics.
     record analysis {
+        /// Places on the timeline. Each time is finite and not below zero.
         markers: list<mark>,
+        /// Numbers about the whole timeline, in the order that the editor
+        /// shows them.
         metrics: list<metric>,
     }
 
-    /// Reads the events of the whole timeline. It changes nothing.
+    /// The analyzer. It gets the events of the edited recording, after each
+    /// filter of the project, in the order that they play. The times start at
+    /// the start of the edited recording, and the markers use the same times.
+    ///
+    /// The editor calls it after each render. An `err` answer does not fail the
+    /// render: the editor shows the message in the place of the analysis.
     analyze: func(events: list<event>, options: list<option-entry>) -> result<analysis, string>;
 }
 
+/// A plugin whose manifest has the type `analyzer`.
 world analyzer-plugin {
     import log;
     export analyzer;
@@ -461,8 +479,9 @@ The issue gives an analyzer no options. This design gives it options, because
 the manifest of every plugin type declares options, and the settings panel
 works the same for each type.
 
-The editor shows the markers on the timeline (issue #150) and in the chapter
-index (issue #164). It shows the metrics in a panel.
+The editor shows the markers on the timeline (issue #150) and in the panel of
+the analyzers, and it shows the metrics in that panel. The chapter panel does
+not show the markers (issue #811, decision D-811-2).
 
 ### The renderer world
 
@@ -550,8 +569,9 @@ when the export reaches it. An effect that changes with time computes from
 
 ### Failures
 
-Each of these failures stops the call, and the render fails with a
-`NleError::RenderError` that names the plugin, its version, and the cause:
+Each of these failures stops the call. A failure of a filter or of a renderer
+fails the render with a `NleError::RenderError` that names the plugin, its
+version, and the cause:
 
 - The plugin answers `err(message)`. The error shows the first 2,000 characters
   of the message, and U+FFFD for each control character other than a line feed.
@@ -560,6 +580,22 @@ Each of these failures stops the call, and the render fails with a
   backstop.
 - The component does not export the interface of its manifest `type`, or it
   exports a version that the host does not know.
+
+**A failure of an analyzer does not fail the render**, because an analyzer
+changes nothing (issue #811). The failures above, a value of an option that
+breaks its rule, and an absent plugin have this result:
+
+- The render, the preview, the export, and the other analyzers complete as with
+  no failed analyzer.
+- The panel of the analyzers shows the reason below the row of that analyzer.
+  There is no error banner.
+- The timeline shows no marker of that analyzer.
+- The project keeps the analyzer, and it runs again after the next render.
+
+The editor makes three more checks of an analysis, and each one is such a failure.
+The time of a marker must be finite and not below zero. The value of a metric
+must be finite. An analysis has at most 10,000 markers and at most 10,000
+metrics, because the window draws an element for each one.
 
 A write past the bound of the log is not a failure. In one call, the host
 keeps only the first 64 KiB of the bytes that the plugin writes through `log`,
@@ -794,6 +830,10 @@ fails with the existing error of `FilterRegistry`, which names the kind. The
 project does not keep the version of the plugin. A plugin is like a font in a
 document: the project names it, and the machine that opens the project gives
 it.
+
+An analyzer plugin has a kind of the same form, `plugin:<name>`. The project
+keeps it in `AppliedAnalyzer`, in a list of its own. An absent analyzer does not
+fail the render, as [the failures](#failures) tell.
 
 ## Distribution
 
@@ -1102,6 +1142,26 @@ The slice settled these points:
 - The editor runs each applied analyzer after each render, and it shows the
   markers and the metrics in a panel.
 - When the timeline of issue #150 exists, the markers show on it.
+
+The slice settled these points:
+
+- The markers show on the strip under the tracks, which is in the time of the
+  edited recording. They have a color of their own, and a click on a marker does
+  nothing (issue #811, decision D-811-1). Below the strip, their count is a line
+  of its own.
+- Only the panel of the analyzers and the timeline show the markers. The chapter
+  panel does not (issue #811, decision D-811-2).
+- The analyzers run on a background thread, thus the window does not wait for
+  them. They run after each render, after each edit of an analyzer, and after
+  each load of the plugins. An edit of an analyzer does not render the project
+  again.
+- Only one run goes at a time, because each call can take the memory of its
+  limit. The editor never shows the result of a run that a newer render
+  replaced, because its times are those of the old render.
+- A failed analyzer does not fail the render. [The failures](#failures) give the
+  result.
+- The panel of the analyzers and the Plugin Filters panel are one form. An
+  analyzer has no region, because it reads the whole edited recording.
 
 ### Slice 6: Renderer plugins
 

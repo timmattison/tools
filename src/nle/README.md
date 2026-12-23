@@ -6,8 +6,8 @@ metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
 remove the chapter markers and the annotations of the project, and the
 timeline shows them. Under the tracks, the timeline shows the marks of the
-filters on a strip of the edited recording. The window also loads your
-[filter plugins](#filter-plugins).
+filters and the markers of the analyzers on a strip of the edited recording. The
+window also loads your [plugins](#plugins): filters and analyzers.
 
 The preview pane draws the terminal of the edited recording at the playhead,
 the red line on the timeline. **Play** plays
@@ -978,12 +978,15 @@ The limits:
   keys keeps its oldest keys. A terminal of more than 1,048,576 cells fails the
   render.
 
-## Filter plugins
+## Plugins
 
-A filter can also come from a plugin: a folder with a manifest, `plugin.json`,
-and a WASM component. `nle_lib::plugins::load` loads one plugin folder and gives
-a filter of the pipeline. Such a filter obeys the same rules as a built-in
-filter.
+A plugin is a folder with a manifest, `plugin.json`, and a WASM component. It
+gives the editor one of these:
+
+- **A filter.** It obeys the same rules as a built-in filter.
+- **An analyzer.** It reads the edited recording after each render, and it
+  changes nothing. It gives markers and metrics, for example the pauses of the
+  recording and the length of the longest pause.
 
 At its start, the editor loads each folder of the plugins directory:
 
@@ -995,14 +998,17 @@ At its start, the editor loads each folder of the plugins directory:
 - The editor ignores a folder whose name starts with `.`, and it ignores a file.
 - The load runs in the background, thus the window opens at once. A recording
   that you open before the load ends gets the plugins when the load ends.
-- A project names the filter of a plugin by the kind `plugin:<name>`. When the
-  plugin is absent, the render fails with an error that names the kind.
+- A project names a filter or an analyzer of a plugin by the kind
+  `plugin:<name>`. When the plugin of a filter is absent, the render fails with
+  an error that names the kind. An absent analyzer does not fail the render.
 - The editor does not watch the directory. After you add or change a plugin,
   start the editor again.
 
+### Filter plugins
+
 The **Plugin Filters** panel of the properties panel adds the filter of a plugin
-to the project. It shows for an open recording when a plugin loaded, or when
-the project has a plugin filter. To add a filter:
+to the project. It shows for an open recording when a filter plugin loaded, or
+when the project has a plugin filter. To add a filter:
 
 1. Select the plugin.
 2. Set the start and the end of the region in seconds. Leave both empty for the
@@ -1029,6 +1035,37 @@ the project has a plugin filter. To add a filter:
 - A filter whose plugin did not load has a row with only **Remove**.
 - Undo and Redo work for each change.
 
+### Analyzers
+
+The **Analyzers** panel of the properties panel adds an analyzer to the project.
+It shows for an open recording when an analyzer plugin loaded, or when the
+project has an analyzer. The form is the same as in the **Plugin Filters** panel,
+but it has no region, because an analyzer reads the whole edited recording. To add
+an analyzer, select it, set its options, and click **Add Analyzer**.
+
+- The analyzers run in the background after each render, thus the window does not
+  wait for them. They also run after a change of an analyzer and after a load of
+  the plugins. During a run, the panel says `The analyzers run now.`
+- Each analyzer of the project has a row with **Edit** and **Remove**. Its metrics
+  and its markers show below the row.
+- The strip under the tracks shows each marker in teal. The marks of the filters
+  have a different color. The text of a marker shows when the pointer is on it. A
+  click on a marker does nothing.
+- The times of the markers are those of the edited recording. Thus an old marker
+  goes away at the next render, and a new one shows at the end of the run.
+- The project file keeps the analyzers and their options. It does not keep the
+  markers and the metrics.
+- An export does not contain the markers of an analyzer.
+
+**When an analyzer fails, only its own row changes.** A failure is a panic, an
+error of the plugin, a call that passes a limit, an answer that the editor
+refuses, or an absent plugin. The row shows the reason. The render, the preview,
+the export, and the other analyzers complete as with no failed analyzer. The strip
+shows no marker of the failed analyzer. The project keeps it, and it runs again
+after the next render.
+
+### The Plugins section
+
 The **Plugins** section is at the end of the properties panel, also when no
 recording is open. It shows:
 
@@ -1054,8 +1091,9 @@ The rules of each plugin:
 - A plugin gets no file, no network, no environment, no real clock, and no real
   random number. The same input always gives the same output.
 - One unit of fuel is about one WASM instruction. A call that passes a limit, a
-  panic, and an error of the plugin each fail the render, with an error that
-  names the plugin, its version, and the cause.
+  panic, and an error of the plugin each give an error that names the plugin, its
+  version, and the cause. For a filter, this error fails the render. For an
+  analyzer, it shows in the **Analyzers** panel.
 - Each plugin has a log in memory. The host keeps the first 64 KiB that each
   call writes, and the newest 1 MiB of all calls.
 - The compiled code of the plugins is in the directory `nle/wasmtime` of the
