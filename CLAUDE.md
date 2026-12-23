@@ -1279,6 +1279,41 @@ An outer allowance is written `#[expect(lint, reason = "...")]`. `clippy::allow_
 - `repo_guards::workspace_lints` (`src/repo-guards/src/workspace_lints.rs`) - every workspace member manifest declares `[lints]` / `workspace = true`
 - `repo_guards::target_lints` (`src/repo-guards/src/target_lints.rs`) - every target root — library, binary, test, bench, example, build script - declares a position on each lint its crate's lib/bin roots raise. Its companion test asks `cargo metadata` whether that set of roots is the set cargo actually builds, so a target kind the guard never learned about shows up as a set difference instead of a clean report
 
+## Build Profile
+
+A dev build and a test build **must** give line tables, and no more debug info
+than that. The `[profile.dev]` section of the root `Cargo.toml` sets
+`debug = "line-tables-only"`, and that setting also applies to the dependencies.
+
+### Why
+
+Cargo gives full debug info to each crate but a proc macro or a build script by
+default, and each binary and each test binary holds a copy of it. On 2026-12-23,
+this repository wrote 110 GB to the disk of one build host in 142 minutes. For a
+build of the tests of six crates, line tables decreased the target directory
+from 8.39 GB to 5.10 GB, and the executables above 5 MB from 5.67 GB to 2.80 GB.
+
+A panic backtrace still gives the file and the line of each frame. The one cost
+is that a debugger shows no variables. To debug one crate, change the profile
+of one command, and not the manifest:
+
+```bash
+cargo build --config 'profile.dev.package.<name>.debug="full"'
+```
+
+### Guards Enforcing This
+
+- `repo_guards::dev_profile` (`src/repo-guards/src/dev_profile.rs`) — the root
+  manifest gives no crate more than line tables. It reads the dev and the test
+  profile, with each package override and the build override of the two. A dev
+  profile with no `debug` setting fails too, because cargo then gives full
+  debug info. The guard does not read a cargo config file, an environment
+  variable, or a custom profile.
+- `src/repo-guards/tests/dev_profile.rs` also holds the lower limit. It builds
+  a small fixture with the `[profile]` section of the root manifest, and the
+  backtrace of a panic must give the file and the line in a dependency and in a
+  workspace crate. Thus `debug = 0` fails.
+
 ## Tool Indexes
 
 Every binary this workspace builds **must** have exactly one line in the index
