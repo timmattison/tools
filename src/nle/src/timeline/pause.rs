@@ -77,8 +77,7 @@ pub fn insert_pause(editor: &Editor, click: Seconds, duration: Seconds) -> Resul
     let at = pause_point(click, &region, stage).ok_or_else(|| {
         let end = format_clock(stage.time_map.rendered_to_project(stage.end), true);
         NleError::EditError(format!(
-            "the edited recording ends at {end} of the timeline, so a pause cannot start at {}. Click at or before {end}",
-            format_clock(click.get(), true)
+            "the edited recording ends at {end} of the timeline, so a pause cannot start after that time. Click at or before {end}"
         ))
     })?;
     Ok(Edit::AddFilter {
