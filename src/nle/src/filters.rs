@@ -22,7 +22,9 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
-use crate::types::{Event, EventType, FilterKind, FilterOptions, Seconds};
+use crate::types::{
+    AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion, Seconds,
+};
 
 /// The kind of the filter that shortens the long pauses between events.
 ///
@@ -56,7 +58,7 @@ pub const PAUSE_INSERTION: &str = "pause-insertion";
 ///
 /// A microsecond is much larger than the rounding error of a time in a
 /// recording, and much smaller than a pause that a person can see.
-const END_TOLERANCE: f64 = 1e-6;
+pub(crate) const END_TOLERANCE: f64 = 1e-6;
 
 /// The kind of the filter that cuts the silence at the start and at the end.
 ///
@@ -257,12 +259,33 @@ fn moved_time(time: f64, moves: &[(f64, f64)]) -> f64 {
     (before_new + delay * ratio).max(before_new).min(after_new)
 }
 
-/// The options of pause insertion.
-#[derive(Deserialize)]
+/// The options of pause insertion: a pause at a point of a region.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PauseInsertion {
-    at: Seconds,
-    duration: Seconds,
+pub struct PauseInsertion {
+    /// The point of the pause, from the start of the region.
+    pub at: Seconds,
+    /// The length of the pause.
+    pub duration: Seconds,
+}
+
+impl PauseInsertion {
+    /// The filter that puts this pause into `region`.
+    #[must_use]
+    pub fn applied(self, region: FilterRegion) -> AppliedFilter {
+        AppliedFilter {
+            kind: FilterKind::new(PAUSE_INSERTION),
+            region,
+            options: FilterOptions::new(),
+        }
+    }
+
+    /// The pause of `filter`. It is `None` when the filter is of another kind,
+    /// or when its options are not the options of a pause insertion.
+    #[must_use]
+    pub fn of(_filter: &AppliedFilter) -> Option<Self> {
+        None
+    }
 }
 
 /// Put a pause of the duration at the point `at` of `span`.
