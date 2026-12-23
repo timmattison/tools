@@ -1,0 +1,15 @@
+[package]
+name = "nle-example-in-place-filter"
+version = "0.1.0"
+edition.workspace = true
+description = "An example plugin of the NLE editor: a filter of the in-place form"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nle-plugin-guest.workspace = true
+
+[lints]
+workspace = true

@@ -664,7 +664,8 @@ pub struct Editor {
     project: EditProject,
     /// The recording and the marks of the render of `project`, after the check
     /// of the last edit or a read of the render made them. Each change of
-    /// `project` empties it, so it never holds the render of an earlier state.
+    /// `project` or of `filters` empties it, so it never holds the render of an
+    /// earlier state.
     kept: OnceCell<Kept>,
     undo: Vec<Applied>,
     redo: Vec<Edit>,
@@ -691,6 +692,14 @@ impl Editor {
     #[must_use]
     pub fn project(&self) -> &EditProject {
         &self.project
+    }
+
+    /// Take `filters` for each render from now on. The project and the history
+    /// stay. The next read of the render makes it again, thus a filter that is
+    /// new in `filters` applies, and a filter that is gone fails the render.
+    pub fn set_filters(&mut self, filters: Arc<FilterRegistry>) {
+        self.filters = filters;
+        self.kept = OnceCell::new();
     }
 
     /// Apply `edit`. On success the edit goes on the undo history and the

@@ -1596,7 +1596,8 @@ Each job of the Rust checks does these steps:
 2. Install Node.js, at the version that `NODE_VERSION` in the workflow names.
    The tests of `nle` run TypeScript under the real `node`, which needs
    Node.js 22.18 or later.
-3. Install the toolchain and the components that `rust-toolchain.toml` names.
+3. Install the toolchain, the components, and the target `wasm32-wasip2` that
+   `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
 4. Install `cargo-machete` and `cargo-audit`.
 5. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.

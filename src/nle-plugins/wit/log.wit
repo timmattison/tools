@@ -1,0 +1,8 @@
+/// The plugin log of the editor.
+interface log {
+    /// How important a line is.
+    enum level { debug, info, warn, error }
+
+    /// Writes one line to the plugin log of the editor.
+    write: func(level: level, message: string);
+}
