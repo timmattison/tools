@@ -29,6 +29,7 @@
 //! [`FinalStop::start_removal`] is the border between the two.
 
 use crate::landing::Action;
+use crate::terminal;
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -132,11 +133,12 @@ impl FinalStop {
         drop(self.lock());
     }
 
-    /// Change the terminal to raw mode, but not after a final stop gave the
-    /// terminal back. Return true when the terminal is in raw mode.
+    /// Change the terminal to raw mode, but not in the background, and not after a
+    /// final stop gave the terminal back. Return true when the terminal is in raw
+    /// mode.
     pub(crate) fn enable_raw_mode(&self) -> bool {
         let _state = self.lock();
-        crossterm::terminal::enable_raw_mode().is_ok()
+        terminal::is_usable() && crossterm::terminal::enable_raw_mode().is_ok()
     }
 
     /// Start the watch of one destination file. Take it before the copy, and hold

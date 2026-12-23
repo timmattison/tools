@@ -155,7 +155,8 @@ not refuse them.
 - **A move (`--rm`)** that gets one of these two signals before the removal of the originals removes no source, also
   during the final check. After the removal starts, `prcp` finishes it first. The exit status is the same.
 - **`nohup prcp ... &`** keeps its run when the terminal closes, because `prcp` leaves a signal that its parent
-  ignores alone.
+  ignores alone. A run in the background also does not change the terminal or read its keys, so the system does not
+  suspend it. The pause key has no effect there.
 
 **Want a `prmv` shorthand?**
 

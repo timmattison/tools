@@ -15,6 +15,7 @@ mod move_gate;
 mod node_identity;
 mod output;
 mod plan;
+mod terminal;
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;
@@ -812,8 +813,9 @@ async fn main() -> Result<()> {
             }
 
             // Skip event reading while user is being prompted for input
-            // This prevents the key listener from consuming keystrokes meant for stdin
-            if input_active_key_listener.load(Ordering::SeqCst) {
+            // This prevents the key listener from consuming keystrokes meant for stdin.
+            // Also skip it in the background, where the keys are for a different program.
+            if input_active_key_listener.load(Ordering::SeqCst) || !terminal::is_usable() {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -822,7 +824,7 @@ async fn main() -> Result<()> {
             // This provides acceptable latency for Ctrl+C and pause toggle while
             // still reducing idle CPU consumption compared to shorter intervals.
             // Handles both key events (pause/cancel) and resize events (terminal width).
-            // An error means that no terminal is there, so no key can arrive.
+            // An error means that the terminal gives no keys, and a new poll gives it again.
             let Ok(has_event) = event::poll(Duration::from_millis(150)) else {
                 break;
             };
