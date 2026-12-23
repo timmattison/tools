@@ -11,6 +11,14 @@
 //! continuation cell after it (`WIDE_CONTINUATION`). A character of no width,
 //! such as a combining mark, takes no cell.
 //!
+//! The scrolling region obeys the rules of xterm, in its `cursor.c`,
+//! `charproc.c` and `util.c`: LF, VT, FF, IND, NEL, RI, SU, SD, IL, DL, CUU,
+//! CUD, CNL and CPL stop or scroll at the margins as they do there. DECALN
+//! (`ESC # 8`) only resets the region. SD has the two forms `CSI T` and
+//! `CSI ^`. A soft reset (DECSTR or DECSCL) and RIS reset the region. The
+//! emulator has no origin mode (mode 6) and no side margins (mode 69 and
+//! DECSLRM).
+//!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
 //! before a typed key with the screen after the key that erased it.
@@ -402,7 +410,8 @@ impl TerminalTheme {
 /// writer can say the color again in the form that the source used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorSource {
-    /// The default color of the theme. SGR 0, RIS, and a cleared cell give it.
+    /// The default color of the theme. SGR 0, RIS, a soft reset (DECSTR or
+    /// DECSCL), and a cleared cell give it.
     #[default]
     Default,
     /// One of the 16 base colors, from 0 to 15. SGR 30-37 and 40-47 give 0 to
@@ -548,9 +557,18 @@ const SI: u8 = 0x0f;
 const LAST_C0: u8 = 0x1f;
 /// The byte after `ESC` that starts a DCS string.
 const DCS_INTRODUCER: u8 = b'P';
+/// The byte `VT`, the vertical tab. As in xterm, it is a line feed.
+const VT: u8 = 0x0b;
+/// The byte `FF`, the form feed. As in xterm, it is a line feed.
+const FF: u8 = 0x0c;
 /// The bytes that move the parser out of the escape state. Each other byte
 /// runs there, or the parser ignores it.
 const ESCAPE_EXIT: std::ops::RangeInclusive<u8> = 0x20..=0x7e;
+
+/// The levels of DECSCL (`CSI Ps ; Ps " p`) that run a soft reset, as an
+/// xterm with its default ID, VT420. DECSCL with a different or a missing first
+/// parameter does nothing.
+pub const SOFT_RESET_LEVELS: std::ops::RangeInclusive<u16> = 61..=64;
 
 /// The count that parameter `index` of `params` gives: its value, or 1 when
 /// the parameter is missing or 0. A terminal reads a count of 0 as 1.
@@ -1101,7 +1119,8 @@ impl TerminalState {
     }
 
     /// The color that an OSC 4 of the output gave the palette entry `index`, or
-    /// `None` when no OSC 4 set the entry, or when an OSC 104 reset it.
+    /// `None` when no OSC 4 set the entry, or when an OSC 104, a RIS, or a soft
+    /// reset (DECSTR or DECSCL) reset it.
     pub fn palette_override(&self, index: u8) -> Option<(u8, u8, u8)> {
         self.dynamic_palette
             .get(usize::from(index))
@@ -1129,8 +1148,9 @@ impl TerminalState {
         (self.cursor_x, self.cursor_y)
     }
 
-    /// Returns the scrolling region as `(top, bottom)`, counted from zero,
-    /// with both rows included.
+    /// Returns the scrolling region as `(top, bottom)`, counted from zero, with
+    /// both rows included. `CSI Pt ; Pb r` (DECSTBM) sets it. It is the full
+    /// screen after `new`, RIS, a soft reset (DECSTR or DECSCL), and DECALN.
     pub fn scroll_region(&self) -> (usize, usize) {
         (self.scroll_top, self.scroll_bottom)
     }
@@ -1139,7 +1159,8 @@ impl TerminalState {
     /// `(column, row)`, counted from zero. A restore of the cursor goes there.
     /// `ESC 7`, `CSI s`, and `CSI ? 1048 h` save it. `CSI ? 1049 h` saves it
     /// for the normal screen, then switches to the alternate screen, which has
-    /// a save slot of its own.
+    /// a save slot of its own. RIS and a soft reset (DECSTR or DECSCL) put it
+    /// at the top left.
     pub fn saved_cursor_position(&self) -> (usize, usize) {
         let saved = self.saved_slot();
         (saved.x, saved.y)
@@ -1158,7 +1179,8 @@ impl TerminalState {
     }
 
     /// Returns whether autowrap is on (mode 7, DECAWM). `CSI ? 7 h` turns it
-    /// on, and `CSI ? 7 l` turns it off. It is on after `new` and after RIS.
+    /// on, and `CSI ? 7 l` turns it off. It is on after `new`, after RIS, and
+    /// after a soft reset (DECSTR or DECSCL).
     pub fn uses_autowrap(&self) -> bool {
         self.autowrap
     }
@@ -1391,7 +1413,7 @@ impl TerminalState {
     /// in xterm.
     fn line_feed(&mut self) {
         if self.cursor_y == self.scroll_bottom {
-            self.scroll_up();
+            self.move_rows_up(self.scroll_top, 1);
         } else if self.cursor_y + 1 < self.height {
             self.cursor_y += 1;
         }
@@ -1421,6 +1443,81 @@ impl TerminalState {
             0
         };
         self.cursor_y = self.cursor_y.saturating_sub(count).max(limit);
+    }
+
+    /// Sets the scrolling region to the full screen, as resetMargins in
+    /// xterm's charproc.c. The cursor and the cells do not change.
+    fn reset_scroll_region(&mut self) {
+        self.scroll_top = 0;
+        self.scroll_bottom = self.height - 1;
+    }
+
+    /// Gives the pen the default colors and no attribute, as SGR 0.
+    fn reset_pen(&mut self) {
+        self.current_fg = self.theme.foreground;
+        self.current_bg = self.theme.background;
+        self.current_fg_source = ColorSource::Default;
+        self.current_bg_source = ColorSource::Default;
+        self.bold = false;
+        self.italic = false;
+        self.underline = false;
+        self.dim = false;
+        self.blink = false;
+        self.reverse = false;
+        self.hidden = false;
+        self.strikethrough = false;
+    }
+
+    /// Resets the state that a soft reset (DECSTR or DECSCL) and a full reset
+    /// (RIS) both reset, as the common part of ReallyReset in xterm's
+    /// charproc.c: the scrolling region, the pen, the character set, autowrap,
+    /// the visibility of the cursor, and the palette of OSC 4. The cursor, a
+    /// pending wrap, the cells, the alternate screen, and the default colors of
+    /// OSC 10 and OSC 11 do not change.
+    ///
+    /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
+    /// and strikethrough at a soft reset.
+    fn reset_modes(&mut self) {
+        self.reset_scroll_region();
+        self.reset_pen();
+        self.character_sets = CharacterSets::default();
+        self.autowrap = true;
+        self.cursor_visible = true;
+        self.dynamic_palette.fill(None);
+    }
+
+    /// Runs a soft reset (DECSTR or DECSCL), as ReallyReset in xterm's
+    /// charproc.c with `full` false. The saved cursor of the current screen
+    /// goes to the top left, with the pen and the character set of the reset.
+    /// DECSTR is `CSI ! p`. DECSCL is `CSI 61 " p` to `CSI 64 " p`, with the
+    /// levels of `SOFT_RESET_LEVELS`. The emulator has no other state of
+    /// DECSCL: it does not keep the level or the 8-bit controls.
+    fn soft_reset(&mut self) {
+        self.reset_modes();
+        self.saved[usize::from(self.alt_screen)] = SavedCursor {
+            x: 0,
+            y: 0,
+            ..self.cursor_state()
+        };
+    }
+
+    /// Tells if the first parameter of the CSI sequence that runs now is a 0
+    /// that the program wrote. `vte` 0.15 also gives a missing parameter as 0,
+    /// thus this function looks for a digit in the bytes of the sequence.
+    fn first_param_is_a_written_zero(&self, params: &vte::Params) -> bool {
+        params.iter().next().and_then(<[u16]>::first) == Some(&0)
+            && self
+                .pending
+                .iter()
+                .rev()
+                .take_while(|byte| **byte != b'[')
+                .any(u8::is_ascii_digit)
+    }
+
+    /// Tells if the cursor is on a row of the scrolling region. IL and DL do
+    /// nothing when it is not.
+    fn cursor_in_scroll_region(&self) -> bool {
+        (self.scroll_top..=self.scroll_bottom).contains(&self.cursor_y)
     }
 
     /// Marks one row as changed. A row outside the screen is ignored.
@@ -1568,23 +1665,37 @@ impl TerminalState {
         }
     }
 
-    fn scroll_up(&mut self) {
-        self.mark_rows(self.scroll_top, self.scroll_bottom);
-        // Only scroll within the scrolling region
-        for y in (self.scroll_top + 1)..=self.scroll_bottom {
-            for x in 0..self.width {
-                self.grid[y - 1][x] = self.grid[y][x].clone();
-            }
+    /// Moves the rows from `first` to the bottom margin up by `count` rows.
+    /// The rows that become free at the bottom margin are blank. As
+    /// DeleteLine and xtermScroll in xterm's util.c, a `count` above the
+    /// number of these rows is that number.
+    fn move_rows_up(&mut self, first: usize, count: usize) {
+        let last = self.scroll_bottom;
+        self.mark_rows(first, last);
+        let Some(rows) = self.grid.get_mut(first..=last) else {
+            return;
+        };
+        let count = count.min(rows.len());
+        rows.rotate_left(count);
+        for line in (first..=last).rev().take(count) {
+            self.clear_line(line);
         }
+    }
 
-        // Clear the bottom line of the scrolling region
-        for x in 0..self.width {
-            self.grid[self.scroll_bottom][x] = Cell {
-                ch: ' ',
-                fg_color: self.theme.foreground,
-                bg_color: self.theme.background,
-                ..Default::default()
-            };
+    /// Moves the rows from `first` to the bottom margin down by `count` rows.
+    /// The rows that become free at `first` are blank. As InsertLine and
+    /// RevScroll in xterm's util.c, a `count` above the number of these rows
+    /// is that number.
+    fn move_rows_down(&mut self, first: usize, count: usize) {
+        let last = self.scroll_bottom;
+        self.mark_rows(first, last);
+        let Some(rows) = self.grid.get_mut(first..=last) else {
+            return;
+        };
+        let count = count.min(rows.len());
+        rows.rotate_right(count);
+        for line in (first..=last).take(count) {
+            self.clear_line(line);
         }
     }
 
@@ -1665,21 +1776,7 @@ impl TerminalState {
             }
 
             match code {
-                0 => {
-                    // Reset
-                    self.current_fg = self.theme.foreground;
-                    self.current_bg = self.theme.background;
-                    self.current_fg_source = ColorSource::Default;
-                    self.current_bg_source = ColorSource::Default;
-                    self.bold = false;
-                    self.italic = false;
-                    self.underline = false;
-                    self.dim = false;
-                    self.blink = false;
-                    self.reverse = false;
-                    self.hidden = false;
-                    self.strikethrough = false;
-                }
+                0 => self.reset_pen(),
                 1 => self.bold = true,
                 2 => self.dim = true,
                 3 => self.italic = true,
@@ -1834,12 +1931,12 @@ impl TerminalState {
     }
 
     fn execute(&mut self, byte: u8) {
-        // LF, CR, BS and HT move the cursor, so they end a pending wrap.
-        if matches!(byte, b'\n' | b'\r' | b'\x08' | b'\t') {
+        // LF, VT, FF, CR, BS and HT move the cursor, so they end a pending wrap.
+        if matches!(byte, b'\n' | VT | FF | b'\r' | b'\x08' | b'\t') {
             self.wrap_pending = false;
         }
         match byte {
-            b'\n' => self.line_feed(),
+            b'\n' | VT | FF => self.line_feed(),
             b'\r' => {
                 self.cursor_x = 0;
             }
@@ -1923,15 +2020,16 @@ impl TerminalState {
                 // OSC 52 - Clipboard operations - ignore for security
             }
             "104" => {
-                // OSC 104 [; color_index]... ST - Reset color palette entries
-                match params.get(1..).unwrap_or_default() {
-                    // No index resets all of the entries.
-                    [] | [[]] => self.dynamic_palette.fill(None),
-                    indices => {
-                        for index in indices.iter().filter_map(|index| parse_palette_index(index)) {
-                            if let Some(entry) = self.dynamic_palette.get_mut(usize::from(index)) {
-                                *entry = None;
-                            }
+                // OSC 104 [; color_index]... ST - Reset color palette
+                // entries. As in xterm, a missing or empty list resets the
+                // whole palette.
+                let indices = params.get(1..).unwrap_or_default();
+                if indices.iter().all(|index| index.is_empty()) {
+                    self.dynamic_palette.fill(None);
+                } else {
+                    for index in indices.iter().filter_map(|index| parse_palette_index(index)) {
+                        if let Some(entry) = self.dynamic_palette.get_mut(usize::from(index)) {
+                            *entry = None;
                         }
                     }
                 }
@@ -2017,6 +2115,17 @@ impl TerminalState {
             return;
         }
 
+        let decscl = intermediates == b"\""
+            && params
+                .iter()
+                .next()
+                .and_then(<[u16]>::first)
+                .is_some_and(|level| SOFT_RESET_LEVELS.contains(level));
+        if action == 'p' && (intermediates == b"!" || decscl) {
+            self.soft_reset();
+            return;
+        }
+
         // Each arm below is a function with no intermediate. A marker (<, =, >,
         // ?) or a byte from 0x20 to 0x2F makes a different function, for
         // example the kitty keyboard pop CSI < u, which a terminal that does
@@ -2027,7 +2136,8 @@ impl TerminalState {
 
         // Each cursor move and each edit ends a pending wrap. SGR, save
         // cursor, scroll, and the device attributes request do not. DECSTBM
-        // ends it only when it moves the cursor home, in its own arm.
+        // ends it only when it moves the cursor home, and IL and DL end it
+        // only inside the scrolling region, each in its own arm.
         if matches!(
             action,
             'H' | 'f'
@@ -2045,8 +2155,6 @@ impl TerminalState {
                 | 'X'
                 | 'P'
                 | '@'
-                | 'L'
-                | 'M'
                 | 'u'
         ) {
             self.wrap_pending = false;
@@ -2228,52 +2336,39 @@ impl TerminalState {
             'S' => {
                 // Scroll up
                 let count = count_param(params, 0);
-                for _ in 0..count {
-                    self.scroll_up();
-                }
+                self.move_rows_up(self.scroll_top, count);
             }
-            'T' => {
+            // As CASE_TRACK_MOUSE in xterm's charproc.c, a CSI T with more
+            // than one parameter, or with the parameter 0, is a request to
+            // track the highlight of the mouse. It scrolls nothing.
+            'T' if params.len() == 1 && !self.first_param_is_a_written_zero(params) => {
                 // Scroll down: shift content DOWN within scroll region, clear top
                 let count = count_param(params, 0);
-                self.mark_rows(self.scroll_top, self.scroll_bottom);
-                for _ in 0..count {
-                    for y in (self.scroll_top + 1..=self.scroll_bottom).rev() {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y - 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.scroll_top);
-                }
+                self.move_rows_down(self.scroll_top, count);
             }
-            'L' => {
-                // Insert lines
+            // As CASE_SD in xterm's charproc.c, CSI ^ is SD too. It has no
+            // request to track the mouse.
+            '^' => {
                 let count = count_param(params, 0);
-                self.mark_rows(self.cursor_y, self.height.saturating_sub(1));
-                for _ in 0..count {
-                    // Move lines down from current cursor position
-                    for y in (self.cursor_y + 1..self.height).rev() {
-                        for x in 0..self.width {
-                            if y > 0 {
-                                self.grid[y][x] = self.grid[y - 1][x].clone();
-                            }
-                        }
-                    }
-                    self.clear_line(self.cursor_y);
-                }
+                self.move_rows_down(self.scroll_top, count);
             }
-            'M' => {
-                // Delete lines
+            'L' if self.cursor_in_scroll_region() => {
+                // Insert lines (IL). As InsertLine in xterm's util.c, the rows
+                // from the cursor to the bottom margin move down. The
+                // cursor moves to the first column.
+                self.cursor_x = 0;
+                self.wrap_pending = false;
                 let count = count_param(params, 0);
-                self.mark_rows(self.cursor_y, self.height.saturating_sub(1));
-                for _ in 0..count {
-                    // Move lines up from current cursor position
-                    for y in self.cursor_y..(self.height - 1) {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y + 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.height - 1);
-                }
+                self.move_rows_down(self.cursor_y, count);
+            }
+            'M' if self.cursor_in_scroll_region() => {
+                // Delete lines (DL). As DeleteLine in xterm's util.c, the rows
+                // below the cursor move up, to the bottom margin. The
+                // cursor moves to the first column.
+                self.cursor_x = 0;
+                self.wrap_pending = false;
+                let count = count_param(params, 0);
+                self.move_rows_up(self.cursor_y, count);
             }
             'P' => {
                 // Delete characters (clamped to avoid usize underflow)
@@ -2334,6 +2429,12 @@ impl TerminalState {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        // DECALN, the alignment test (ESC # 8). Only its reset of the
+        // scrolling region is here. The emulator does not fill the screen.
+        if intermediates == b"#" && byte == b'8' {
+            self.reset_scroll_region();
+            return;
+        }
         // An intermediate makes a control function of its own: ESC # 8 is
         // DECALN, and ESC ( 7 designates a character set. Thus the final byte
         // is DECSC, DECRC, NEL or a function below only with no intermediate.
@@ -2377,14 +2478,7 @@ impl TerminalState {
             b'M' => {
                 // Reverse Index (RI) - move cursor up, scroll if at top
                 if self.cursor_y == self.scroll_top {
-                    self.mark_rows(self.scroll_top, self.scroll_bottom);
-                    // Scroll down by moving lines down and clearing the top
-                    for y in (self.scroll_top + 1..=self.scroll_bottom).rev() {
-                        for x in 0..self.width {
-                            self.grid[y][x] = self.grid[y - 1][x].clone();
-                        }
-                    }
-                    self.clear_line(self.scroll_top);
+                    self.move_rows_down(self.scroll_top, 1);
                 } else if self.cursor_y > 0 {
                     self.cursor_y -= 1;
                 }
@@ -2404,21 +2498,7 @@ impl TerminalState {
             b'c' => {
                 // Reset terminal (RIS) - full reset
                 self.clear_screen();
-                self.current_fg = self.theme.foreground;
-                self.current_bg = self.theme.background;
-                self.current_fg_source = ColorSource::Default;
-                self.current_bg_source = ColorSource::Default;
-                self.bold = false;
-                self.italic = false;
-                self.underline = false;
-                self.dim = false;
-                self.blink = false;
-                self.reverse = false;
-                self.hidden = false;
-                self.strikethrough = false;
-                self.cursor_visible = true;
-                self.character_sets = CharacterSets::default();
-                self.autowrap = true;
+                self.reset_modes();
                 self.wrap_pending = false;
                 self.alt_screen = false;
                 self.saved = [self.cursor_state(); 2];

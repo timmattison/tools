@@ -1,4 +1,6 @@
-use crate::{line_drawing_glyph, Cell, ColorSource, TerminalState, TerminalTheme};
+use crate::{line_drawing_glyph, Cell, ColorSource, SavedCursor, TerminalState, TerminalTheme};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[test]
 fn test_terminal_theme_creation() {
@@ -35,7 +37,7 @@ fn test_terminal_state() {
 
 #[test]
 fn test_scroll_up_via_newline_at_bottom() {
-    // Tests scroll_up() logic via newline when cursor is at bottom of screen.
+    // Tests the scroll up of a newline when cursor is at bottom of screen.
     let theme = TerminalTheme::auto();
     let mut state = TerminalState::new(10, 3, theme);
 
@@ -312,6 +314,11 @@ fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
         // DECSMBV and DECCARA.
         "\x1b[2 u",
         "\x1b[1;5;10;10;1$r",
+        // Only the one intermediate ! makes DECSTR.
+        "\x1b[p",
+        "\x1b[?p",
+        "\x1b[?!p",
+        "\x1b[!!p",
         // A second intermediate after the ? makes neither DECSET nor DECRST.
         "\x1b[?1049 h",
         "\x1b[?1049 l",
@@ -323,7 +330,8 @@ fn an_esc_with_an_intermediate_is_not_the_control_function_of_its_final_byte() {
     // vte gives the bytes 0x20 to 0x2F after ESC as intermediates. The final
     // bytes 8, 7 and E are DECRC, DECSC and NEL only with no intermediate.
     assert_each_sequence_changes_nothing(&[
-        // DECALN, which this emulator does not do.
+        // DECALN, which resets only the scrolling region here. The region is
+        // the full screen already.
         "\x1b#8",
         // The Swedish set, and the Norwegian and Danish set, in G0. This
         // emulator shows each of them as ASCII.
@@ -1070,7 +1078,6 @@ fn a_missing_or_zero_count_of_a_line_edit_is_one() {
         ("\x1b[S", ["2", "3", "", ""]),
         ("\x1b[0S", ["2", "3", "", ""]),
         ("\x1b[T", ["", "1", "2", "3"]),
-        ("\x1b[0T", ["", "1", "2", "3"]),
     ];
     for (sequence, expected) in cases {
         let mut state = TerminalState::new(10, 6, TerminalTheme::auto());
@@ -1591,6 +1598,357 @@ fn cuu_and_cpl_stop_at_the_top_margin_unless_the_cursor_starts_above_it() {
         ] {
             assert_move_in_region(final_byte, start_row, count, x_row, x_column);
         }
+    }
+}
+
+#[test]
+fn ris_resets_the_scrolling_region() {
+    // As resetMargins in xterm's charproc.c, RIS sets the margins to the full
+    // screen. Thus the line feed on row 4 moves the cursor and scrolls nothing.
+    let mut state = feed_on(80, 6, "\x1b[2;4r\x1bc");
+    assert_eq!(state.scroll_region(), (0, 5));
+
+    state.process_output("1\r\n2\r\n3\x1b[4;1H\n").unwrap();
+    assert_eq!(row_text(&state, 1), "2");
+    assert_eq!(state.get_cursor_position(), (0, 4));
+}
+
+/// A screen of 10 columns and 6 rows. Each row holds its number, counted from
+/// one. Rows 2 to 4 scroll, and `setup` follows the DECSTBM.
+fn numbered_rows_with_a_region(setup: &str) -> TerminalState {
+    feed_on(
+        10,
+        6,
+        &format!("1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[2;4r{setup}"),
+    )
+}
+
+/// The text of each row of `state`, without the trailing blanks.
+fn all_rows(state: &TerminalState) -> Vec<String> {
+    (0..state.height).map(|y| row_text(state, y)).collect()
+}
+
+#[test]
+fn il_and_dl_move_only_the_rows_from_the_cursor_to_the_bottom_margin() {
+    // As InsertLine and DeleteLine in xterm's util.c. The rows above the
+    // cursor and the rows below the region do not change, and they get no
+    // mark. A count larger than the rows that are left clears those rows.
+    let cases: [(usize, &str, [&str; 6], &[usize]); 8] = [
+        (2, "\x1b[M", ["1", "3", "4", "", "5", "6"], &[1, 2, 3]),
+        (2, "\x1b[2M", ["1", "4", "", "", "5", "6"], &[1, 2, 3]),
+        (3, "\x1b[M", ["1", "2", "4", "", "5", "6"], &[2, 3]),
+        (4, "\x1b[99M", ["1", "2", "3", "", "5", "6"], &[3]),
+        (2, "\x1b[L", ["1", "", "2", "3", "5", "6"], &[1, 2, 3]),
+        (2, "\x1b[2L", ["1", "", "", "2", "5", "6"], &[1, 2, 3]),
+        (3, "\x1b[L", ["1", "2", "", "3", "5", "6"], &[2, 3]),
+        (4, "\x1b[99L", ["1", "2", "3", "", "5", "6"], &[3]),
+    ];
+    for (row, sequence, expected, marked) in cases {
+        let mut state = numbered_rows_with_a_region(&format!("\x1b[{row};1H"));
+        state.take_changed_rows();
+        state.process_output(sequence).unwrap();
+        assert_eq!(all_rows(&state), expected, "{sequence:?} on row {row}");
+        assert_eq!(
+            state.take_changed_rows(),
+            marked,
+            "{sequence:?} on row {row}"
+        );
+    }
+}
+
+#[test]
+fn a_count_above_the_rows_costs_no_more_than_the_rows() {
+    // The clamped code takes milliseconds. The code with no clamp takes minutes
+    // in a debug build. Thus a loaded machine does not fail this wide bound.
+    const COUNT_BOUND: Duration = Duration::from_secs(30);
+
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for sequence in ["\x1b[65535L", "\x1b[65535M", "\x1b[65535S", "\x1b[65535T"] {
+            let mut state = feed_on(500, 500, "top\x1b[500;1Hbottom\x1b[H");
+            state.process_output(sequence).unwrap();
+            sender.send((sequence, all_rows(&state))).unwrap();
+        }
+    });
+    let deadline = Instant::now() + COUNT_BOUND;
+    for _ in 0..4 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (sequence, rows) = receiver.recv_timeout(left).unwrap_or_else(|error| {
+            panic!("a count of 65535 was not processed in {COUNT_BOUND:?}: {error}")
+        });
+        assert_eq!(rows, vec![String::new(); 500], "{sequence:?}");
+    }
+}
+
+#[test]
+fn il_and_dl_outside_the_scrolling_region_change_nothing() {
+    // xterm returns from InsertLine and DeleteLine before it changes a state,
+    // thus the cursor stays and a pending wrap stays too. The ten letters
+    // fill a row above the region, or below it, and a wrap is pending.
+    for row in [1, 5, 6] {
+        let setup = format!("\x1b[{row};1Habcdefghij");
+        for sequence in ["\x1b[L", "\x1b[2L", "\x1b[M", "\x1b[2M"] {
+            let mut before = numbered_rows_with_a_region(&setup);
+            assert!(before.is_wrap_pending());
+            before.take_changed_rows();
+            let mut after = before.clone();
+            after.process_output(sequence).unwrap();
+            assert!(after == before, "{sequence:?} on row {row}");
+            assert_eq!(
+                after.take_changed_rows(),
+                Vec::<usize>::new(),
+                "{sequence:?} on row {row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn il_and_dl_in_the_scrolling_region_move_the_cursor_to_the_first_column() {
+    // As InsertLine and DeleteLine in xterm's util.c, which set the column to
+    // the left margin and end a pending wrap. Row 3 is in the region.
+    for sequence in ["\x1b[L", "\x1b[M"] {
+        for setup in ["\x1b[3;5H", "\x1b[3;1Habcdefghij"] {
+            let state = numbered_rows_with_a_region(&format!("{setup}{sequence}"));
+            let case = format!("{sequence:?} after {setup:?}");
+            assert_eq!(state.get_cursor_position(), (0, 2), "{case}");
+            assert!(!state.is_wrap_pending(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn vt_and_ff_do_the_same_as_a_line_feed() {
+    // CASE_VMOT in xterm's charproc.c runs one index for LF, VT and FF. The
+    // cursor starts above, in, at the bottom of, and below the region, on the
+    // last row, and with a pending wrap.
+    for setup in [
+        "\x1b[1;5H",
+        "\x1b[3;5H",
+        "\x1b[4;5H",
+        "\x1b[5;5H",
+        "\x1b[6;5H",
+        "\x1b[4;1Habcdefghij",
+    ] {
+        let line_feed = numbered_rows_with_a_region(&format!("{setup}\nx"));
+        for control in ["\x0b", "\x0c"] {
+            let state = numbered_rows_with_a_region(&format!("{setup}{control}x"));
+            assert!(state == line_feed, "{control:?} after {setup:?}");
+        }
+    }
+}
+
+// Tests of the soft reset (DECSTR or DECSCL).
+
+/// The soft reset (DECSTR).
+const DECSTR: &str = "\x1b[!p";
+
+#[test]
+fn decstr_resets_the_modes_and_the_pen_and_keeps_the_screen() {
+    // As ReallyReset in xterm's charproc.c with `full` false. The cursor goes
+    // to column 5 of row 3 last, because DECSTBM moves it home.
+    let before = feed_on(
+        10,
+        6,
+        &format!("ab\x1b[?25l\x1b[?7l{ALL_ON}\x1b[31;42m\x1b(0\x1b[2;4r\x1b[3;5H"),
+    );
+    let mut after = before.clone();
+    after.take_changed_rows();
+    after.process_output(DECSTR).unwrap();
+
+    assert_eq!(after.scroll_region(), (0, 5));
+    assert!(after.uses_autowrap());
+    assert!(after.is_cursor_visible());
+    // The state that DECSC saves holds the cursor, each part of the pen, and
+    // the character set. A new part of the pen that the reset forgets fails
+    // here.
+    let expected = SavedCursor {
+        x: 4,
+        y: 2,
+        ..TerminalState::new(10, 6, TerminalTheme::auto()).cursor_state()
+    };
+    assert!(after.cursor_state() == expected);
+    assert!(after.grid == before.grid);
+    assert_eq!(after.take_changed_rows(), Vec::<usize>::new());
+    assert_eq!(after.restore_count(), before.restore_count());
+}
+
+#[test]
+fn decscl_with_a_level_from_61_to_64_is_a_soft_reset() {
+    // CASE_DECSCL in xterm's charproc.c runs ReallyReset with `full` false
+    // for a first parameter from 61 to the level of the terminal ID, which is
+    // 64 for the default VT420. Else it does nothing.
+    let before = feed_on(
+        10,
+        6,
+        "ab\x1b[31;42m\x1b[3;3H\x1b7\x1b]4;1;#123456\x07\x1b[?7l\x1b[?25l\x1b[2;4r\x1b[3;5H",
+    );
+    let mut reset = before.clone();
+    reset.process_output(DECSTR).unwrap();
+    assert!(reset != before);
+    for level in ["\x1b[61\"p", "\x1b[62\"p", "\x1b[62;1\"p", "\x1b[64;0\"p"] {
+        let mut after = before.clone();
+        after.process_output(level).unwrap();
+        assert!(after == reset, "{level:?}");
+    }
+    for other in [
+        "\x1b[\"p",
+        "\x1b[0\"p",
+        "\x1b[60\"p",
+        "\x1b[65\"p",
+        "\x1b[1;62\"p",
+        "\x1b[?62\"p",
+        "\x1b[62\"\"p",
+    ] {
+        let mut after = before.clone();
+        after.process_output(other).unwrap();
+        assert!(after == before, "{other:?}");
+    }
+}
+
+#[test]
+fn decstr_keeps_a_pending_wrap() {
+    let state = feed_on(5, 3, &format!("abcde{DECSTR}X"));
+    assert_eq!(row_text(&state, 0), "abcde");
+    assert_eq!(row_text(&state, 1), "X");
+}
+
+#[test]
+fn decstr_puts_the_saved_cursor_of_the_current_screen_at_home() {
+    // ReallyReset in xterm's charproc.c saves the cursor after the reset of
+    // the pen, and then sets the saved row and column to 0. It uses the slot of
+    // the current screen, and the other slot does not change.
+    let save_on_each_screen = "\x1b[31m\x1b(0\x1b[2;3H\x1b7\x1b[?47h\x1b[4;5H\x1b7";
+    let home = TerminalState::new(10, 6, TerminalTheme::auto()).cursor_state();
+    for (leave, current, other) in [("", 1, 0), ("\x1b[?47l", 0, 1)] {
+        let before = feed_on(10, 6, &format!("{save_on_each_screen}{leave}"));
+        let mut after = before.clone();
+        after.process_output(DECSTR).unwrap();
+
+        assert_eq!(after.saved_cursor_position(), (0, 0), "slot {current}");
+        assert!(after.saved[current] == home, "slot {current}");
+        assert!(after.saved[other] == before.saved[other], "slot {other}");
+        assert_eq!(after.alt_screen, before.alt_screen, "slot {current}");
+    }
+}
+
+#[test]
+fn decstr_and_ris_reset_the_palette_that_osc_4_set() {
+    // ReallyReset in xterm's charproc.c resets each color of OSC 4 in both
+    // forms of the reset. The default colors of OSC 10 and OSC 11 stay.
+    let colors = "\x1b]4;1;#123456\x07\x1b]10;#abcdef\x07\x1b]11;#fdf6e3\x07";
+    let new = TerminalState::new(10, 6, TerminalTheme::auto());
+    for reset in [DECSTR, "\x1bc"] {
+        let mut state = feed_on(10, 6, colors);
+        assert!(state.dynamic_palette != new.dynamic_palette);
+        state.process_output(reset).unwrap();
+        assert!(state.dynamic_palette == new.dynamic_palette, "{reset:?}");
+        assert_eq!(state.override_fg, Some((0xab, 0xcd, 0xef)), "{reset:?}");
+        assert_eq!(state.override_bg, Some((0xfd, 0xf6, 0xe3)), "{reset:?}");
+    }
+}
+
+#[test]
+fn osc_104_resets_each_color_of_its_list_or_the_whole_palette() {
+    // ResetAnsiColorRequest in xterm's misc.c resets each color when the list
+    // is missing or empty, and each color of the list in other cases.
+    let colors = "\x1b]4;1;#123456\x07\x1b]4;2;#234567\x07\x1b]4;3;#345678\x07";
+    let new = TerminalState::new(10, 6, TerminalTheme::auto());
+    let set = feed_on(10, 6, colors);
+    for reset in ["\x1b]104\x07", "\x1b]104\x1b\\", "\x1b]104;\x07"] {
+        let mut state = set.clone();
+        state.process_output(reset).unwrap();
+        assert!(state.dynamic_palette == new.dynamic_palette, "{reset:?}");
+    }
+    for (reset, indices) in [
+        ("\x1b]104;1;2\x07", &[1_usize, 2][..]),
+        ("\x1b]104;2\x07", &[2][..]),
+    ] {
+        let mut state = set.clone();
+        state.process_output(reset).unwrap();
+        let mut expected = set.dynamic_palette.clone();
+        for &index in indices {
+            expected[index] = new.dynamic_palette[index];
+        }
+        assert!(state.dynamic_palette == expected, "{reset:?}");
+    }
+}
+
+// Tests of the alignment test (DECALN) and of SD.
+
+#[test]
+fn decaln_resets_only_the_scrolling_region() {
+    // Decision D-847-1 of issue #847: DECALN resets the margins, as in xterm.
+    // It does not fill the screen, and the cursor and a pending wrap stay.
+    let before = numbered_rows_with_a_region("\x1b[31m\x1b[3;1Habcdefghij");
+    let mut after = before.clone();
+    after.process_output("\x1b#8").unwrap();
+    assert_eq!(after.scroll_region(), (0, 5));
+
+    let mut expected = before.clone();
+    expected.scroll_top = 0;
+    expected.scroll_bottom = 5;
+    assert!(after == expected);
+
+    // Only the one intermediate # makes DECALN. ESC # 3 is DECDHL.
+    for other in ["\x1b##8", "\x1b(8", "\x1b#3"] {
+        let mut after = before.clone();
+        after.process_output(other).unwrap();
+        assert!(after == before, "{other:?}");
+    }
+}
+
+#[test]
+fn sd_with_a_zero_or_with_more_than_one_parameter_scrolls_nothing() {
+    // CASE_TRACK_MOUSE in xterm's charproc.c: such a CSI T is a request to
+    // track the highlight of the mouse. Each other CSI T is SD.
+    let before = numbered_rows_with_a_region("");
+    for tracking in ["\x1b[0T", "\x1b[00T", "\x1b[1;2T", "\x1b[1;5;2;1;4T"] {
+        let mut after = before.clone();
+        after.process_output(tracking).unwrap();
+        assert!(after == before, "{tracking:?}");
+    }
+    // A number before the CSI, or a BEL in it, is no parameter.
+    for (scroll, expected) in [
+        ("\x1b[T", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[0\x1b[T", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[\x07T", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[2T", ["1", "", "", "2", "5", "6"]),
+        ("\x1b[10T", ["1", "", "", "", "5", "6"]),
+    ] {
+        let state = numbered_rows_with_a_region(scroll);
+        assert_eq!(all_rows(&state), expected, "{scroll:?}");
+    }
+}
+
+#[test]
+fn sd_has_a_second_form_that_never_tracks_the_mouse() {
+    // CASE_SD in xterm's charproc.c: CSI Ps ^ is SD. It has no request to
+    // track the mouse, thus a 0 counts as 1, and more parameters change
+    // nothing.
+    for (scroll, expected) in [
+        ("\x1b[^", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[0^", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[1;2^", ["1", "", "2", "3", "5", "6"]),
+        ("\x1b[2^", ["1", "", "", "2", "5", "6"]),
+        ("\x1b[99^", ["1", "", "", "", "5", "6"]),
+    ] {
+        let state = numbered_rows_with_a_region(scroll);
+        assert_eq!(all_rows(&state), expected, "{scroll:?}");
+    }
+    // The cursor and a pending wrap stay.
+    let before = numbered_rows_with_a_region("\x1b[3;1Habcdefghij");
+    assert!(before.is_wrap_pending());
+    let mut after = before.clone();
+    after.process_output("\x1b[^").unwrap();
+    assert_eq!(all_rows(&after), ["1", "", "2", "abcdefghij", "5", "6"]);
+    assert_eq!(after.get_cursor_position(), before.get_cursor_position());
+    assert!(after.is_wrap_pending());
+    // A marker or an intermediate makes a different function.
+    for other in ["\x1b[?^", "\x1b[ ^"] {
+        let mut after = before.clone();
+        after.process_output(other).unwrap();
+        assert!(after == before, "{other:?}");
     }
 }
 

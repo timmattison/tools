@@ -1,0 +1,17 @@
+# One pull request each week holds all of the crate updates.
+#
+# `cargo audit` reports only a crate with a known vulnerability. These updates
+# show each crate that has a newer version.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Leave out a version that is less than 7 days old. Without this key, the
+    # limit is 3 days. A security update does not wait.
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ["*"]

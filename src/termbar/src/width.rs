@@ -243,6 +243,10 @@ impl TerminalWidthWatcher {
             tokio::task::spawn(async move {
                 use tokio::signal::unix::{signal, SignalKind};
 
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "SIGWINCH is not a stop signal, and its default action does nothing"
+                )]
                 let mut sigwinch = match signal(SignalKind::window_change()) {
                     Ok(s) => s,
                     Err(_e) => {

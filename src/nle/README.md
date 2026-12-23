@@ -85,8 +85,8 @@ timeline shows the region as a blue band:
 - With no selection, `i` selects from the playhead to the end of the project,
   and `o` selects from the start of the project to the playhead. With a
   selection, they move only one end of it.
-- The selection fills the start and the end of the speed panel. See the text
-  about that panel below.
+- The selection fills the start and the end of the speed panel and of the
+  fast-forward panel. See the text about those panels below.
 - A new recording opens with no selection.
 
 Drag the block of a clip to move the clip in time, or to another track:
@@ -248,8 +248,7 @@ applied before it:
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.
-Type the start and the end of the region in seconds, then click one of three
-buttons:
+Select the region on the timeline, then click one of three buttons:
 
 - **Skip to End** jumps straight to the final state of the region. Each event
   of the region moves to the start of the region, and the region gets no
@@ -291,7 +290,14 @@ buttons:
 
 A button reads only the fields that its mode uses. Each fast-forward gets a row
 with a **Remove** button. The panel does not find a burst of output itself, so
-you give the region by its times.
+you select the region.
+
+**Start (s)** and **End (s)** of the fast-forward panel obey the same rules as
+the two fields of the speed panel. A new selection fills the fields of both
+panels, and you can type other times in each panel. The times that you type in
+one panel do not change the other panel. After **Skip to End**, the selected
+region has no length, so the two fields show the same time. A second
+fast-forward of that region shows the reason in the banner and changes nothing.
 
 The idle panel under the fast-forward panel compresses idle time. The terminal
 is idle when no key is pressed and no cell of the screen changes. A cursor
@@ -795,10 +801,11 @@ An option that the options do not name obeys the recording. An unknown key or
 value fails the render, and the message names it.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
-the state of the recording back at the end. The filter sees only its range,
-thus it takes the state before the range to be the default of a terminal: a
-visible cursor, DECSCUSR 0, and the default color. After a reset of the
-terminal (RIS or DECSTR) in the recording, the filter sets the cursor again.
+the state of the recording back at the end. The filter sees only its range, thus
+it takes the state before the range to be the default of a terminal: a visible
+cursor, DECSCUSR 0, and the default color. After a full reset (RIS) or a soft
+reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets the
+cursor again.
 
 ## The color scheme filter
 
@@ -838,15 +845,14 @@ again.
 
 At the end of a range that does not reach the end of the timeline, the filter
 writes OSC 110, then the default foreground that the recording set, then OSC
-111, then the default background that the recording set, and then the SGR
-colors that the recording set inside the range. A soft reset of the terminal
-(DECSTR) in the range clears those SGR colors, and it keeps the default colors.
+111, then the default background that the recording set, and then the SGR colors
+that the recording set inside the range. A soft reset of the terminal (DECSTR or
+DECSCL) in the range clears those SGR colors, and it keeps the default colors.
 Thus the text after the range has the colors of the recording. The filter sees
 only its range, thus a color that the recording set before the start of the
 range stays as the recording wrote it, until the next SGR in the range. The
 filter does not read OSC 4. A terminal that shows bold text in the bright colors
-does not do so for a converted base color, because that color is a 24-bit
-color.
+does not do so for a converted base color, because that color is a 24-bit color.
 
 ## The viewport filter
 
@@ -896,9 +902,11 @@ column is visible, the filter changes nothing.
 The output shows the screen as `termstate` models it, which is the model of the
 video export of `beta`. A sequence that `termstate` does not model, for example
 the insert mode or a second screen buffer for mode 1049, thus has no effect in
-the output. The filter keeps the OSC sequences (the title, the
-palette, the default colors, and the cursor color), DECSCUSR, mode 12, and BEL.
-The design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+the output. The filter keeps the OSC sequences (the title, the palette, the
+default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
+each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
+of the palette (OSC 104), because the terminal resets the palette there. The
+design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
 region over time cannot go into escape sequences, thus it waits for the export
 of edited recordings (issue #158).
 

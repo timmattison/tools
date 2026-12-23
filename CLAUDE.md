@@ -521,8 +521,9 @@ other crates own, for example the build script of a dependency. So each runner
 starts each cargo command through `without_git_environment` in
 `scripts/without-git-environment.sh`, which removes the whole prefix:
 
-- `scripts/rust-checks.sh` runs the four gates. The pre-commit hook and CI both
-  start it, so a cargo command that you add to it gets the sweep.
+- `scripts/rust-checks.sh` runs the Rust gates. The pre-commit hook, the
+  pre-push hook and CI each start it, so a cargo command that you add to it gets
+  the sweep.
 - `scripts/plugin-checks.sh` runs the checks of the claude CLI on the plugins
   under `plugins/`. The pre-commit hook and CI both start it, and it starts
   each `claude` command through the same function.
@@ -589,7 +590,8 @@ constructor or states an exemption at its site. It does not prove three things:
 - `src/repo-guards/tests/pre_commit_hook.rs` — no cargo command of the hook, of
   the `scripts/rust-checks.sh` that the hook starts, or of `test.sh`, and no
   `claude` command of the `scripts/plugin-checks.sh` that the hook starts, sees
-  a `GIT_` variable, under a fake program that writes its environment to a file
+  a `GIT_` variable, under a fake program that writes its environment to a file.
+  A real `git push` proves the same for each cargo command of `.husky/pre-push`
 - `repo_guards::git_env_sweep` (`src/repo-guards/src/git_env_sweep.rs`) — no
   file cargo compiles removes a `GIT_`-prefixed variable by name. Its companion
   test asks `cargo metadata` whether the read set holds every target root cargo
@@ -887,6 +889,155 @@ that finds no owner proves nothing.
 - `update-aws-credentials` - the read of the credentials
 - `wn` - the read of the chain, and the write of the plan. `WN_NO_CLIPBOARD`
   stays
+
+## Stop Signals
+
+Every tool in this repository that does work after a signal stops it **must**
+register its signals through the `stopsignals` library crate at
+`src/stopsignals/`. A direct registration fails the build.
+
+### Why
+
+SIGHUP, SIGINT and SIGTERM stop a tool. The tools that clean up before they end
+held their own lists of these signals, their own arithmetic for the exit status,
+and their own answers to one question: what does the tool do with a signal that
+its parent set to ignore?
+
+The lists did not agree. `krt` and `prgz` read SIGINT and SIGTERM, but not
+SIGHUP. A closed terminal window, a dropped SSH session, and a killed tmux pane
+send SIGHUP, and its default action ends the process at once. Thus no cleanup
+runs.
+
+The answers did not agree either. `nohup` starts its child with SIGHUP set to
+ignore, and a shell with no job control does the same with SIGINT for a job in
+the background. The person asked for that signal to have no effect. But
+`signal-hook` and `tokio` replace the ignored signal with a handler. Thus
+`nohup wb node -c 1 &` stopped when its terminal closed.
+
+### The Ignore Rule
+
+**A stop signal that the parent set to ignore stays ignored.** Each function of
+`stopsignals` asks the system for the disposition of each signal first, and it
+registers only the signals that the parent did not set to ignore.
+
+The rule also covers the children of the tool. `exec` keeps an ignored signal,
+but it resets a caught signal to its default action. Thus a handler takes the
+protection of `nohup` away from each child too.
+
+### Usage
+
+Take the crate with `stopsignals.workspace = true`, and take the function that
+fits the tool:
+
+| The tool | Function |
+| --- | --- |
+| reads the signals in a thread of its own | `iterator()` |
+| reads a flag in its loop | `register_flag(&flag)` |
+| reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
+| waits in a future (feature `tokio`) | `first_stop_signal()` |
+
+```rust
+let stop = Arc::new(AtomicBool::new(false));
+stopsignals::register_flag(&stop)?;
+while !stop.load(Ordering::SeqCst) {
+    work();
+}
+```
+
+- `iterator()` gives `None` when the parent set each stop signal to ignore.
+- `register_flag_then_exit` ends the process at the second signal, with no
+  cleanup. A run that blocks never comes back to read the flag.
+- `exit_status(signal)` is 128 + the number of the signal. A tool that did not
+  complete its work because of a signal exits with it, for example `swt`. A tool
+  for which a stop is the normal end exits 0, for example `wb` and `faulte tui`.
+- No call site needs a `#[cfg(unix)]`. On a platform with no Unix signals, the
+  functions register nothing, and `first_stop_signal` waits for Ctrl-C.
+
+A test states the dispositions of the binary that it starts. `cargo test` under
+`nohup` gives an ignored SIGHUP to each child, and such a test then measures the
+test run and not the tool. Take the feature `testing` as a dev-dependency:
+
+```rust
+let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_swt"));
+stopsignals::testing::start_with_dispositions(&mut command, &[libc::SIGHUP]);
+```
+
+The second argument holds the signals that the child ignores. An empty list
+models a start from a terminal, and `&[libc::SIGHUP]` models `nohup`.
+
+### The Trap: A Full-Screen Tool Under an Ignored SIGHUP
+
+A tool that keeps SIGHUP ignored gets no signal when its terminal closes. A tool
+that writes to a file continues, and that is the purpose of `nohup`. But a
+full-screen tool has no more work to do, so it must see by itself that its
+terminal is gone.
+
+An event loop of `crossterm` does not see it. `crossterm` reads the closed
+terminal again and again, and that read never returns. `faulte tui` ran at 100%
+CPU after its terminal closed. A thread of `faulte` now looks for `POLLHUP` on
+standard input each second, and it ends the view. A full-screen tool that moves
+to `stopsignals` needs a test that closes its terminal.
+`src/faulte/tests/tui-signals.rs` holds such tests.
+
+### The Ban
+
+`clippy.toml` bans these functions in `disallowed-methods`, which is `deny` in
+the workspace lint set:
+
+- `signal_hook::iterator::SignalsInfo::new`, which is also `Signals::new`
+- `signal_hook::flag::register` and `signal_hook::flag::register_usize`
+- `signal_hook::flag::register_conditional_shutdown` and
+  `signal_hook::flag::register_conditional_default`
+- `tokio::signal::ctrl_c` and `tokio::signal::unix::signal`
+
+A site that registers a different signal states its exemption with
+`#[expect(clippy::disallowed_methods, reason = "...")]`:
+
+- `termbar` - SIGWINCH, which reports a new size of the terminal
+- `wb` - SIGTSTP and SIGCONT, which suspend and continue a run, and SIGQUIT.
+  `wb` registers SIGQUIT also when its parent set it to ignore, because
+  `stopsignals` does not hold that signal
+
+### What the Ban Does Not Prove
+
+- The ban does not name each entrance of `signal-hook`.
+  `SignalsInfo::with_exfiltrator`, `add_signal`, and the functions of
+  `signal_hook::low_level` stay open.
+- A raw `libc::signal` or `libc::sigaction` stays open. `glance` sets its
+  SIGTERM handler with `libc::signal`, because launchd must see the exit status
+  0 when a person stops the status item.
+- Clippy compiles only the code of its own platform. Clippy on Linux does not
+  see a macOS site, and clippy on macOS does not see a `#[cfg(windows)]` site.
+  CI runs clippy on Linux and on macOS.
+- A dependency that registers a signal inside its own code is out of reach.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a direct registration outside
+  `stopsignals` fails the build. `src/repo-guards/tests/stop_signal_ban.rs` runs
+  clippy on a fixture of each banned function and of each syntactic form, and it
+  reads the real `clippy.toml`.
+- `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
+  as `ufa`, repeats each entry of the ban. Clippy reads only the nearest file.
+
+### Tools Currently Using stopsignals
+
+- `swt` - the teardown of a run, through `iterator`, and the exit status
+- `faulte` - the end of `faulte tui`, through `register_flag`
+- `wb` - the end of a limit run, through `register_flag`
+
+### Tools That Still Register Directly
+
+Each of these sites carries an `#[expect]` that names its issue. Remove the line
+here when the tool moves.
+
+- `beta` - issue #659
+- `krt` - issue #660
+- `prgz` - issue #661
+- `prcp` - issue #662
+- `bibibi` - issue #663
+- `subito` - issue #664
+- `popstop` - issue #665
 
 ## Version Information
 
@@ -1379,19 +1530,51 @@ Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
 
 ### Why
 
-The pre-commit hook and CI must run the same checks. When each caller holds
-its own list, the two lists drift apart, and a check that one list lost
-reports nothing. Thus one script holds each list. `scripts/rust-checks.sh`
-holds the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
+The git hooks and CI must take their checks from the same lists. When each
+caller holds its own list, the lists drift apart, and a check that one list lost
+reports nothing. Thus one script holds each list. `scripts/rust-checks.sh` holds
+the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
 checks of the Claude Code plugins under `plugins/`. `.husky/pre-commit` and
-`.github/workflows/ci.yml` each start both scripts. The hook starts a script
-only when a staged path is one that the script reads.
+`.github/workflows/ci.yml` each start both scripts. The pre-commit hook starts a
+script only when a staged path is one that the script reads.
 
-To run the full list by hand, run `./scripts/rust-checks.sh`, then
-`./scripts/plugin-checks.sh`, from the repository root. Do this at the end of a
-TDD run. A `git commit --allow-empty` stages no file, thus the hook runs no
-check in this repository. A step of issue-fleet does not run the full list. It
-obeys [Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
+`.husky/pre-push` runs `scripts/rust-checks.sh` for each push but one that only
+deletes refs, thus the push ends a TDD run. It does not run
+`scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
+that script by hand. To run the full list by hand, run
+`./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from the
+repository root. A `git commit --allow-empty` stages no file, thus the
+pre-commit hook runs no check for it. A step of issue-fleet does not run the
+full list. It obeys
+[Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
+
+### The dependency audit
+
+`scripts/rust-checks.sh` runs `cargo audit`, which fails when a crate of
+`Cargo.lock` has a known vulnerability. The pre-push hook and CI run it. The
+pre-commit hook gives `--skip-audit`, because the audit downloads the RustSec
+database, and a new advisory must not fail a commit that changed no dependency.
+
+- **If `cargo-audit` is not installed, the push stops.** Run
+  `cargo install cargo-audit --locked`. The script never skips the check,
+  because a skipped check reports the same result as a check that passed.
+- **When the audit refuses a push, update the crate** with
+  `cargo update -p <crate>`, or with a new version in the manifest. Obey the
+  7-day cooldown.
+- **If no applicable fix exists, add the advisory to `.cargo/audit.toml`.** Give
+  the entry its own comment, directly above it: the reason, and `Issue #N`, the
+  issue that removes the entry. `src/repo-guards/tests/audit_ignore_list.rs`
+  fails for an entry that names no issue.
+- **Never put `--ignore` on the command line.** The hook and CI then ignore
+  different advisories.
+- **Do not add `--deny warnings`.** `cargo audit` prints the unmaintained,
+  unsound and yanked crates, and it exits 0 for them. A crate becomes
+  unmaintained with no change in this repository, and each push then fails.
+
+The audit does not report a crate that only has a newer version.
+`.github/dependabot.yml` does: Dependabot opens one pull request each week that
+holds all of the crate updates. Its `cooldown` key leaves out each version that
+is less than 7 days old.
 
 ### What CI does
 
@@ -1413,7 +1596,7 @@ Each job of the Rust checks does these steps:
    The tests of `nle` run TypeScript under the real `node`, which needs
    Node.js 22.18 or later.
 3. Install the toolchain and the components that `rust-toolchain.toml` names.
-4. Install `cargo-machete`.
+4. Install `cargo-machete` and `cargo-audit`.
 5. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.
 6. Run `scripts/rust-checks.sh`.
@@ -1437,7 +1620,7 @@ Linux runner is small.
 ### To add a check
 
 - Add a check of the Rust workspace to `scripts/rust-checks.sh`, and a check of
-  a plugin to `scripts/plugin-checks.sh`. Do not add it to the hook or to the
+  a plugin to `scripts/plugin-checks.sh`. Do not add it to a hook or to the
   workflow.
 - If the check needs a tool that the runner does not have, add an install step
   to the workflow.
@@ -1474,12 +1657,15 @@ CI runs `scripts/rust-checks.sh` on each pull request, as
 issue, and it merges only after the CI run is green. Thus a full run in a step
 does the work of CI a second time, and it slows each other step on the machine.
 
+For the same reason, `.husky/pre-push` runs only `cargo audit` when
+`ISSUE_FLEET_RUN` is set. The audit compiles nothing, and it takes some seconds.
+
 ### The Rule
 
-1. Do not run `scripts/rust-checks.sh`, `test.sh`, `cargo test --workspace`,
-   `cargo clippy --workspace`, or a `cargo test` or a `cargo clippy` with no
-   `-p`.
-2. For each crate that the change touches, run the four checks of
+1. Do not run `scripts/rust-checks.sh` without `--only-audit`, `test.sh`,
+   `cargo test --workspace`, `cargo clippy --workspace`, or a `cargo test` or a
+   `cargo clippy` with no `-p`.
+2. For each crate that the change touches, run these four checks of
    `scripts/rust-checks.sh` for that crate, with the same flags and the same
    environment. Each member lives at `src/<crate>`:
 
@@ -1499,10 +1685,12 @@ does the work of CI a second time, and it slows each other step on the machine.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
      compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
-     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.husky/pre-commit`,
-     the scripts that the hook starts, `test.sh`, and each file in a `specs` or
-     `plans` directory. Thus a change to Rust code also needs the tests of
-     `repo-guards`.
+     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.cargo/audit.toml`,
+     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
+     `test.sh`, and each file in a `specs` or `plans` directory. Thus a change to
+     Rust code also needs the tests of `repo-guards`.
+   - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
+     `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
      on both directories, and `vitest run`. Only the msgs block of
@@ -1512,10 +1700,10 @@ does the work of CI a second time, and it slows each other step on the machine.
      pnpm --dir src/msgs/frontend install --frozen-lockfile --prefer-offline
      pnpm --dir src/msgs/frontend run check
      ```
-3. Commit with `--no-verify`. The pre-commit hook runs the full list for each
-   commit that stages a Rust file, a `Cargo.toml`, a `Cargo.lock`,
-   `scripts/rust-checks.sh`, or the `rustfmt.toml` or the `rust-toolchain.toml`
-   at the root.
+3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
+   audit, over the whole workspace, for each commit that stages a Rust file, a
+   `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`, or the `rustfmt.toml`
+   or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing
    `git commit --allow-empty`, and do not run the list by hand in its place.
    The CI run of the pull request ends the TDD run.

@@ -1,5 +1,7 @@
 //! Integration tests that run the repo's real `.husky/pre-commit` hook against
-//! throwaway fixtures and assert on its exit status and its output.
+//! throwaway fixtures and assert on its exit status and its output. The tests of
+//! `.husky/pre-push` are at the end of the file. Each one starts a real
+//! `git push` to a bare repository inside its fixture.
 //!
 //! Most of these tests cover *existing* correct behavior of the hook, so a TDD
 //! red phase is impossible for them — they pass immediately against the current
@@ -610,8 +612,11 @@ struct FakeRecording {
 /// Prefix of the separator line that a fake program writes after each call.
 const CALL_MARKER: &str = "--- call: ";
 
-/// Make a fake `program` in a new directory. It records its environment and its
-/// arguments. It exits 1 when its arguments start with `fails_on`, and else
+/// Prefix of each line that a fake program reads from its standard input.
+const STDIN_MARKER: &str = "--- stdin: ";
+
+/// Make a fake `program` in a new directory. It records its environment, its
+/// arguments, and its standard input. It exits 1 when its arguments start with `fails_on`, and else
 /// zero.
 ///
 /// The script is written with `write_executable` and not with `fs::write`,
@@ -625,7 +630,7 @@ fn install_fake_program(dir: &Path, program: &str, fails_on: Option<&str>) -> Fa
         .map(|prefix| format!("case \"$*\" in '{prefix}'*) exit 1 ;; esac\n"))
         .unwrap_or_default();
     let script = format!(
-        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\n{failure}exit 0\n",
+        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\nsed 's/^/{STDIN_MARKER}/' >> '{log}'\n{failure}exit 0\n",
         log = log.display()
     );
     let fake = bin_dir.join(program);
@@ -658,11 +663,13 @@ fn plant_fake_and_git_variables(command: &mut std::process::Command, fake: &Fake
         .env("GIT_SOMETHING_GIT_INVENTS_LATER", "leaked");
 }
 
-/// The recorded calls, as the arguments of each, and the lines of the
-/// recording that start with `GIT_`.
+/// The recorded calls, as the arguments of each, the lines of the recording
+/// that start with `GIT_`, and the lines that the calls read from their
+/// standard input.
 struct RecordedCalls {
     arguments: Vec<String>,
     git_lines: Vec<String>,
+    stdin_lines: Vec<String>,
 }
 
 /// Read what the fake program recorded.
@@ -678,9 +685,15 @@ fn read_recording(fake: &FakeRecording) -> RecordedCalls {
         .filter(|line| line.starts_with("GIT_"))
         .map(str::to_owned)
         .collect();
+    let stdin_lines = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(STDIN_MARKER))
+        .map(str::to_owned)
+        .collect();
     RecordedCalls {
         arguments,
         git_lines,
+        stdin_lines,
     }
 }
 
@@ -1143,30 +1156,36 @@ const SYMLINK_TARGET: &str = "elsewhere";
 /// Commit `committed` in a new repository in `dir`.
 ///
 /// `git diff --cached` compares the index to `HEAD`, so a removal or an edit
-/// shows only after a commit holds the file. The identity, the signature
-/// setting and the hooks path go on the command line, so the commit reads none
-/// of them from the configuration of this machine, and it writes no
-/// configuration.
+/// shows only after a commit holds the file.
 fn commit_fixture(dir: &Path, committed: &str) {
     git_init_and_stage(dir, &[committed]);
-    run_git(
-        dir,
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "-q",
-            "--no-verify",
-            "-m",
-            "fixture",
-        ],
-    );
+    commit_staged(dir, &[]);
+}
+
+/// Commit the index of the repository in `dir`, with `more_options` for
+/// `git commit`.
+///
+/// The identity, the signature setting and the hooks path go on the command
+/// line, so the commit reads none of them from the configuration of this
+/// machine, and it writes no configuration.
+fn commit_staged(dir: &Path, more_options: &[&str]) {
+    let mut args = vec![
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-q",
+        "--no-verify",
+        "-m",
+        "fixture",
+    ];
+    args.extend_from_slice(more_options);
+    run_git(dir, &args);
 }
 
 /// The status and the path of each staged change, one on each line, as
@@ -1673,4 +1692,400 @@ fn ic_inline_file_in_a_large_commit_runs_the_emit_rgba_tests() {
         [IC_INLINE_CARGO_CALL],
         "{staged} in a large commit must run the emit-rgba tests of ic: {output}"
     );
+}
+
+/// Path to the real pre-push hook under test. It is not canonical, because a
+/// hook that does not exist must show as a push that no check stopped, as
+/// Husky shows it, and not as an error of the fixture.
+fn pre_push_hook_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.husky/pre-push")
+}
+
+/// The variable that names the hook which [`HUSKY_SHIM`] starts.
+const HOOK_UNDER_TEST: &str = "HOOK_UNDER_TEST";
+
+/// The part of `.husky/_/h` that starts a hook. A hook that does not exist
+/// passes, and each other hook runs with `sh -e`.
+const HUSKY_SHIM: &str =
+    "#!/bin/sh\n[ ! -f \"$HOOK_UNDER_TEST\" ] && exit 0\nsh -e \"$HOOK_UNDER_TEST\" \"$@\"\n";
+
+/// The directory, inside a push fixture, that git reads its hooks from.
+const PUSH_HOOKS_DIR: &str = "push-hooks";
+
+/// The bare repository, inside a push fixture, that the fixture pushes to.
+const PUSH_REMOTE: &str = "./remote.git";
+
+/// The branch that a push fixture writes in [`PUSH_REMOTE`].
+const PUSHED_REF: &str = "refs/heads/main";
+
+/// The variable that issue-fleet sets in each of its steps. The tests can run
+/// inside such a step, thus each push starts without it.
+const ISSUE_FLEET_RUN: &str = "ISSUE_FLEET_RUN";
+
+/// A value of [`ISSUE_FLEET_RUN`] for a push in a step of issue-fleet.
+const FLEET_RUN_ID: &str = "F-20261222T125801Z";
+
+/// What one `git push` through the real pre-push hook did.
+struct PushRun {
+    /// True when the push wrote [`PUSHED_REF`] into the remote.
+    accepted: bool,
+    /// The standard output of the push and of the hook, then the standard error.
+    output: String,
+}
+
+/// Make a repository with one commit, the real `scripts/rust-checks.sh`, and an
+/// empty bare repository to push to.
+fn push_fixture() -> PathBuf {
+    let dir = unique_fixture_dir();
+    write_toolchain_and_check_script(&dir);
+    commit_fixture(&dir, "rust-toolchain.toml");
+    run_git(&dir, &["init", "-q", "--bare", PUSH_REMOTE]);
+    let hooks_dir = dir.join(PUSH_HOOKS_DIR);
+    fs::create_dir_all(&hooks_dir).expect("create the hooks directory");
+    write_executable(hooks_dir.join("pre-push"), HUSKY_SHIM).expect("write the husky shim");
+    dir
+}
+
+/// Run a real `git push` in `dir`, a [`push_fixture`], through the real
+/// pre-push hook. The push writes `HEAD` to [`PUSHED_REF`]. `configure`
+/// changes the command before it starts.
+fn push(dir: &Path, configure: impl FnOnce(&mut Command)) -> PushRun {
+    let refspec = format!("HEAD:{PUSHED_REF}");
+    let (succeeded, output) = push_refspecs(dir, &[&refspec], configure);
+    let accepted = run_git(dir, &["ls-remote", PUSH_REMOTE]).contains(PUSHED_REF);
+    assert_eq!(
+        succeeded, accepted,
+        "the status of git push must agree with the refs of the remote: {output}"
+    );
+    PushRun { accepted, output }
+}
+
+/// Run a real `git push` of `refspecs` in `dir`, a [`push_fixture`], through
+/// the real pre-push hook. `configure` changes the command before it starts.
+/// Give back true when git exited zero, and the output of the push and of the
+/// hook.
+fn push_refspecs(
+    dir: &Path,
+    refspecs: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> (bool, String) {
+    let mut command = childenv::fixture_command("git");
+    command
+        .env_remove(ISSUE_FLEET_RUN)
+        .env(HOOK_UNDER_TEST, pre_push_hook_path());
+    configure(&mut command);
+    let completed = command
+        .arg("-C")
+        .arg(dir)
+        .arg("-c")
+        .arg(format!(
+            "core.hooksPath={}",
+            dir.join(PUSH_HOOKS_DIR).display()
+        ))
+        .args(["push", "-q", PUSH_REMOTE])
+        .args(refspecs)
+        .output()
+        .expect("failed to spawn git push");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&completed.stdout),
+        String::from_utf8_lossy(&completed.stderr)
+    );
+    (completed.status.success(), output)
+}
+
+/// The file name of the tool that cargo starts for `cargo audit`.
+const AUDIT_BINARY_NAME: &str = "cargo-audit";
+
+/// The one cargo call of the audit. It has no option. An `--ignore` there hides
+/// an advisory that `.cargo/audit.toml` does not name. With `--deny warnings`,
+/// a push fails when a crate becomes unmaintained and no file changed.
+const AUDIT_CARGO_CALL: &str = "audit";
+
+/// Make a fake `cargo` that exits 1 when its arguments start with `fails_on`,
+/// and a fake `cargo-audit` next to it. The check script looks for the tool on
+/// `PATH`, and the machine that runs this test can lack it.
+fn install_fake_cargo_and_audit(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
+    install_fake_program(dir, AUDIT_BINARY_NAME, None);
+    install_fake_program(dir, "cargo", fails_on)
+}
+
+/// A push must fail when `cargo audit` exits 1, which it does when a crate of
+/// `Cargo.lock` has a known vulnerability. Each other cargo command passes, so
+/// only the audit can refuse the push.
+#[test]
+fn failed_audit_refuses_the_push() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(!accepted, "a failed audit must refuse the push: {output}");
+    assert_eq!(
+        calls.arguments.last().map(String::as_str),
+        Some(AUDIT_CARGO_CALL),
+        "the audit must be the call that refuses the push: {output}"
+    );
+}
+
+/// In a step of issue-fleet, a push must run the audit and no other check, with
+/// no `GIT_` variable, and a failed audit must refuse it. CI runs the full list
+/// on the pull request that issue-fleet opens.
+#[test]
+fn push_of_an_issue_fleet_step_runs_only_the_audit() {
+    for (fails_on, passes) in [(None, true), (Some(AUDIT_CARGO_CALL), false)] {
+        let dir = push_fixture();
+        let cargo = install_fake_cargo_and_audit(&dir, fails_on);
+
+        let PushRun { accepted, output } = push(&dir, |command| {
+            plant_fake_and_git_variables(command, &cargo);
+            command.env(ISSUE_FLEET_RUN, FLEET_RUN_ID);
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
+
+        assert_eq!(
+            calls.arguments,
+            [AUDIT_CARGO_CALL],
+            "a push of a step must run only the audit ({fails_on:?}): {output}"
+        );
+        assert_clean_recording(&calls, &[], "pre-push hook in a step");
+        assert_eq!(
+            accepted, passes,
+            "the audit alone must decide the push of a step ({fails_on:?}): {output}"
+        );
+    }
+}
+
+/// The command that installs the tool of the audit. The check script prints it.
+const AUDIT_INSTALL_COMMAND: &str = "cargo install cargo-audit --locked";
+
+/// With no `cargo-audit` on `PATH`, a push must fail and print the install
+/// command. A run that skips the audit reports the same result as a run whose
+/// audit passed. The script must not install the tool itself.
+///
+/// `PATH` holds only the fake `cargo` and the programs that the push, the hook
+/// and the script run, so a `cargo-audit` of this machine cannot be found.
+#[test]
+fn push_without_cargo_audit_fails_and_prints_the_install_command() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo(&dir);
+    let links = directory_of_links(&dir, &[HUSKY_SHELL, "bash", "dirname", "env", "git", "sed"]);
+    let path = std::env::join_paths([&cargo.bin_dir, &links]).expect("join PATH");
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        command.env("PATH", path);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(
+        output.contains(AUDIT_INSTALL_COMMAND),
+        "the refusal must give the install command: {output}"
+    );
+    assert!(
+        !accepted,
+        "a missing cargo-audit must refuse the push: {output}"
+    );
+    assert!(
+        !calls
+            .arguments
+            .iter()
+            .any(|args| args.contains(AUDIT_BINARY_NAME)),
+        "the check script must not install cargo-audit: {:?}",
+        calls.arguments
+    );
+}
+
+/// The pre-commit hook must run each check of the list but the audit. The audit
+/// downloads the RustSec database, and a new advisory must not fail a commit
+/// that changed no dependency. The fake audit fails, so a hook that starts it
+/// fails too.
+#[test]
+fn commit_of_a_rust_file_does_not_run_the_audit() {
+    let dir = unique_fixture_dir();
+    write_fixture_package(&dir);
+    git_init_and_stage(&dir, &["src/main.rs"]);
+    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+
+    let HookRun { passed, output } = run_hook_with_planted_git_variables(&dir, &cargo);
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(
+        !calls
+            .arguments
+            .iter()
+            .any(|args| args.starts_with(AUDIT_CARGO_CALL)),
+        "the pre-commit hook must not run the audit: {:?}",
+        calls.arguments
+    );
+    assert_clean_recording(
+        &calls,
+        &["fmt", "machete", "clippy", "test"],
+        "pre-commit hook",
+    );
+    assert!(passed, "the commit must pass with a failed audit: {output}");
+}
+
+/// `git push` must run each check of `scripts/rust-checks.sh`, and each cargo
+/// command must run with no `GIT_` variable, also a name that git has never
+/// invented. Git itself exports `GIT_` variables into the hook here, because
+/// the test starts a real push.
+#[test]
+fn push_runs_the_full_list_without_git_variables() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo_and_audit(&dir, None);
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert_clean_recording(
+        &calls,
+        &["fmt", "machete", "audit", "clippy", "test"],
+        "pre-push hook",
+    );
+    assert!(accepted, "the push must pass with a fake cargo: {output}");
+}
+
+/// Git writes the pushed refs to the standard input of a pre-push hook, and it
+/// gives a pre-commit hook an empty one. No check can read those refs, because
+/// a test that starts a tool with an inherited standard input then gives a
+/// different result in a push.
+///
+/// The hook itself reads the refs up to the first one that is not a deletion.
+/// Thus the push updates two refs, and one line stays for a check to read.
+#[test]
+fn push_gives_the_checks_an_empty_standard_input() {
+    let update = format!("HEAD:{PUSHED_REF}");
+    let second_update = format!("HEAD:{OLD_REF_AFTER}");
+    for in_a_step in [false, true] {
+        let dir = push_fixture_with_old_refs();
+        let cargo = install_fake_cargo_and_audit(&dir, None);
+
+        let (succeeded, output) = push_refspecs(&dir, &[&update, &second_update], |command| {
+            plant_fake_and_git_variables(command, &cargo);
+            if in_a_step {
+                command.env(ISSUE_FLEET_RUN, FLEET_RUN_ID);
+            }
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
+
+        assert!(
+            succeeded,
+            "the push must pass with a fake cargo (in a step: {in_a_step}): {output}"
+        );
+        assert_eq!(
+            calls.stdin_lines,
+            [] as [&str; 0],
+            "a cargo command read the refs of the push (in a step: {in_a_step}): {output}"
+        );
+    }
+}
+
+/// A branch of the remote that sorts before [`PUSHED_REF`].
+const OLD_REF_BEFORE: &str = "refs/heads/a-old";
+
+/// A branch of the remote that sorts after [`PUSHED_REF`].
+const OLD_REF_AFTER: &str = "refs/heads/z-old";
+
+/// What the pre-push hook prints for a push that only deletes refs.
+const ONLY_DELETES_MESSAGE: &str =
+    "pre-push: the push only deletes refs and sends no commit, thus no check runs";
+
+/// Make a [`push_fixture`] whose remote holds [`OLD_REF_BEFORE`],
+/// [`PUSHED_REF`] and [`OLD_REF_AFTER`] at the first commit, and then make a
+/// second, empty commit. A push of `HEAD` thus sends a commit, and the remote
+/// has refs to delete.
+fn push_fixture_with_old_refs() -> PathBuf {
+    let dir = push_fixture();
+    for name in [OLD_REF_BEFORE, PUSHED_REF, OLD_REF_AFTER] {
+        let refspec = format!("HEAD:{name}");
+        run_git(&dir, &["push", "-q", "--no-verify", PUSH_REMOTE, &refspec]);
+    }
+    commit_staged(&dir, &["--allow-empty"]);
+    dir
+}
+
+/// A push that only deletes refs sends no commit, so it must run no check, also
+/// in a step of issue-fleet. A check that runs there costs minutes, and a
+/// failed one refuses the deletion. The fake audit fails, so a hook that starts
+/// it refuses the push.
+#[test]
+fn push_that_only_deletes_refs_runs_no_check() {
+    let delete_before = format!(":{OLD_REF_BEFORE}");
+    let delete_after = format!(":{OLD_REF_AFTER}");
+    let pushes: [&[&str]; 2] = [&[&delete_before], &[&delete_before, &delete_after]];
+    for refspecs in pushes {
+        for in_a_step in [false, true] {
+            let dir = push_fixture_with_old_refs();
+            let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+
+            let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
+                plant_fake_and_git_variables(command, &cargo);
+                if in_a_step {
+                    command.env(ISSUE_FLEET_RUN, FLEET_RUN_ID);
+                }
+            });
+            let calls = read_recording(&cargo);
+            let remote_refs = run_git(&dir, &["ls-remote", PUSH_REMOTE]);
+            cleanup(&dir);
+
+            let context = format!("{refspecs:?}, in a step: {in_a_step}");
+            assert_eq!(
+                calls.arguments,
+                [] as [&str; 0],
+                "a push that only deletes refs must run no check ({context}): {output}"
+            );
+            assert!(succeeded, "the push must pass ({context}): {output}");
+            for deleted in refspecs {
+                assert!(
+                    !remote_refs.contains(deleted.trim_start_matches(':')),
+                    "the push must delete {deleted} ({context}): {remote_refs}"
+                );
+            }
+            assert!(
+                output.contains(ONLY_DELETES_MESSAGE),
+                "the hook must say why it runs no check ({context}): {output}"
+            );
+        }
+    }
+}
+
+/// A push that sends a commit must run the full list, also when it deletes a
+/// ref too. Git writes one line for each ref, so the deletion can come before
+/// or after the other line. A push that is up to date gives no line, and it
+/// must run the full list too.
+#[test]
+fn push_that_does_not_only_delete_refs_runs_the_full_list() {
+    let delete_before = format!(":{OLD_REF_BEFORE}");
+    let delete_after = format!(":{OLD_REF_AFTER}");
+    let update = format!("HEAD:{PUSHED_REF}");
+    let up_to_date = format!("HEAD~:{PUSHED_REF}");
+    let pushes: [(&str, &[&str]); 3] = [
+        ("the deletion comes first", &[&delete_before, &update]),
+        ("the deletion comes last", &[&update, &delete_after]),
+        ("the push is up to date", &[&up_to_date]),
+    ];
+    for (name, refspecs) in pushes {
+        let dir = push_fixture_with_old_refs();
+        let cargo = install_fake_cargo_and_audit(&dir, None);
+
+        let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
+            plant_fake_and_git_variables(command, &cargo);
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
+
+        assert_clean_recording(&calls, &["fmt", "machete", "audit", "clippy", "test"], name);
+        assert!(succeeded, "the push must pass ({name}): {output}");
+    }
 }

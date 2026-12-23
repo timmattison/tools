@@ -866,14 +866,24 @@ impl Window {
     /// The text that the Start, End, and Speed fields of the speed panel show,
     /// read from the page.
     fn speed_field_texts(&self) -> [String; 3] {
-        let panel = text_between(&self.html(), "<h3>Speed</h3>", ">Apply Speed</button>");
-        let texts: Vec<String> = panel
+        self.field_texts("<h3>Speed</h3>", ">Apply Speed</button>")
+    }
+
+    /// The text that the Start, End, Speed, First lines, and Last lines fields
+    /// of the fast-forward panel show, read from the page.
+    fn fast_forward_field_texts(&self) -> [String; 5] {
+        self.field_texts("<h3>Fast-Forward</h3>", ">Skip to End</button>")
+    }
+
+    /// The text that each field between `start` and `end` of the page shows.
+    fn field_texts<const N: usize>(&self, start: &str, end: &str) -> [String; N] {
+        let texts: Vec<String> = text_between(&self.html(), start, end)
             .split("<input")
             .skip(1)
             .map(|input| text_between(input, " value=\"", "\""))
             .collect();
         texts.try_into().unwrap_or_else(|texts: Vec<String>| {
-            panic!("the speed panel shows the fields {texts:?}")
+            panic!("the page shows the fields {texts:?} after {start}")
         })
     }
 
@@ -3454,6 +3464,8 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
     assert_eq!(page.matches("End (s)").count(), 4, "{page}");
     let hint = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
+    let hint = "A region that you select on the timeline fills the start and the end.";
+    assert_eq!(page.matches(hint).count(), 2, "{page}");
     assert_eq!(page.matches("Edited duration").count(), 1, "{page}");
     assert_eq!(window.fast_forward_fields().len(), 5);
     assert!(!page.contains("role=\"alert\""), "{page}");
@@ -4134,6 +4146,123 @@ async fn the_typed_times_come_back_when_the_selection_goes_away() {
     window.press_named(window.timeline_view(), Key::Escape);
     window.settle().await;
     assert_eq!(window.speed_field_texts(), ["1", "2", ""]);
+}
+
+#[tokio::test]
+async fn a_selected_region_gets_each_fast_forward_with_no_typed_times() {
+    // The region holds lines 6 to 15. Each case: the button, the mode in the
+    // row, and the duration after the edit.
+    let cases = [
+        (FastForwardButton::SkipToEnd, "skip to end", 55.3),
+        // 10 s at 20 times the speed take 0.5 s.
+        (
+            FastForwardButton::Accelerate,
+            "accelerate at 20\u{d7}",
+            55.8,
+        ),
+        // The summary drops lines 9 to 12, which hold 3 s.
+        (
+            FastForwardButton::Summarize,
+            "summary of the first 3 and the last 3 lines",
+            62.3,
+        ),
+    ];
+    for (button, mode, duration) in cases {
+        let mut loaded = line_recording();
+        loaded.recording.duration = FIXTURE_DURATION;
+        loaded.metadata.duration = FIXTURE_DURATION;
+        let mut window = open_loaded(loaded).await;
+        window.select_region(5.5, 15.5).await;
+        assert_eq!(
+            window.fast_forward_field_texts(),
+            ["5.5", "15.5", "20", "3", "3"]
+        );
+
+        window.click(window.fast_forward_button(button));
+
+        let page = window.html();
+        let row = fast_forward_row(&format!("5.5 s to 15.5 s: {mode}"));
+        assert!(page.contains(&row), "{row} missing in {page}");
+        let edited = edited_row(&format_duration(duration));
+        assert!(page.contains(&edited), "{edited} missing in {page}");
+        assert!(!page.contains("role=\"alert\""), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn a_selection_fills_the_fast_forward_times_after_the_edits_before_it() {
+    let mut window = open_recording().await;
+    window.apply_speed("0", "10", "2");
+
+    // The timeline shows the times before the filters. The speed of 2 on the
+    // first 10 s moves the selected region 5 s to the left.
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["15", "25", "20", "3", "3"]
+    );
+    window.click(window.fast_forward_button(FastForwardButton::Accelerate));
+    let page = window.html();
+    let row = fast_forward_row("15 s to 25 s: accelerate at 20\u{d7}");
+    assert!(page.contains(&row), "{row} missing in {page}");
+    assert!(page.contains(&edited_row(&format_duration(50.8))), "{page}");
+
+    // The region is 0.5 s long now, and its times stay on the same content.
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["15", "15.5", "20", "3", "3"]
+    );
+}
+
+#[tokio::test]
+async fn a_fast_forward_of_a_selection_with_no_length_left_shows_the_reason() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let skip = window.fast_forward_button(FastForwardButton::SkipToEnd);
+    window.click(skip);
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["10", "10", "20", "3", "3"]
+    );
+
+    window.click(skip);
+    let page = window.html();
+    let banner = "Failed to fast-forward: the end must come after the start";
+    assert!(page.contains(banner), "{banner} missing in {page}");
+    assert_eq!(page.matches(": skip to end").count(), 1, "{page}");
+    assert!(page.contains(&edited_row(&format_duration(55.3))), "{page}");
+}
+
+#[tokio::test]
+async fn a_person_types_over_the_times_of_the_selection_in_one_panel_only() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, ..] = window.fast_forward_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["10", "16", "20", "3", "3"]
+    );
+    window.type_into(start_field, "12");
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["12", "16", "20", "3", "3"]
+    );
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+
+    window.click(window.fast_forward_button(FastForwardButton::SkipToEnd));
+    let page = window.html();
+    let row = fast_forward_row("12 s to 16 s: skip to end");
+    assert!(page.contains(&row), "{row} missing in {page}");
+    assert!(page.contains(&edited_row(&format_duration(61.3))), "{page}");
+
+    // A new selection takes the place of the typed times. It comes after the
+    // 4 s that the fast-forward removed.
+    window.select_region(30.0, 40.0).await;
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["26", "36", "20", "3", "3"]
+    );
 }
 
 #[tokio::test]
