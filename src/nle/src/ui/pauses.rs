@@ -3,10 +3,17 @@
 
 use dioxus::prelude::*;
 
+use super::history::keep_keys_in_field;
 use super::{edit_document, Document};
 use crate::timeline::insert_pause;
 use crate::types::Seconds;
 
+/// The heading of the pause panel.
+const PAUSES_HEADING: &str = "Pauses";
+/// The hint of the pause panel.
+const PAUSES_HINT: &str = "Turn on the Pause Tool of the timeline, and click the time of the pause. The new pause gets this duration.";
+/// The label of the field for the duration of the next pause.
+const PAUSE_DURATION_LABEL: &str = "Pause duration (s)";
 /// The first text of the field for the duration of the next pause.
 const DEFAULT_DURATION: &str = "1";
 /// The start of the message for a pause that does not apply.
@@ -77,6 +84,30 @@ impl PauseTool {
             return Ok(());
         };
         edit_document(loaded, |_| edit)
+    }
+}
+
+/// The pause panel: the field for the duration of the next pause of the pause
+/// tool.
+#[component]
+pub(super) fn PausesPanel(pause_tool: PauseTool) -> Element {
+    let duration = pause_tool.duration;
+    rsx! {
+        div { class: "edit-panel",
+            h3 { {PAUSES_HEADING} }
+            p { class: "edit-hint", {PAUSES_HINT} }
+            label { class: "edit-field",
+                {PAUSE_DURATION_LABEL}
+                input {
+                    r#type: "number",
+                    step: "any",
+                    min: "0",
+                    value: "{duration}",
+                    oninput: move |_| {},
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+        }
     }
 }
 

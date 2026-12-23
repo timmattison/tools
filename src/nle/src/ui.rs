@@ -63,7 +63,7 @@ use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod pauses;
-use pauses::{use_pause_tool, PauseTool};
+use pauses::{use_pause_tool, PauseTool, PausesPanel};
 mod timeline;
 use timeline::TimelineView;
 
@@ -515,6 +515,7 @@ pub(crate) fn App() -> Element {
                 loaded,
                 selection,
                 rendered,
+                pause_tool,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -728,6 +729,7 @@ fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
+    pause_tool: PauseTool,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -745,6 +747,7 @@ fn PropertiesPanel(
                 SpeedPanel { loaded, selection, rendered, on_result }
                 FastForwardPanel { loaded, selection, rendered, on_result }
                 IdlePanel { loaded, on_result }
+                PausesPanel { pause_tool }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
                     span { class: "metadata-value", "{edited}" }

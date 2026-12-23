@@ -125,7 +125,7 @@ fn panels_root() -> Element {
     rsx! {
         PreviewPane { rendered, transport, theme }
         Timeline { loaded, rendered, transport, view, selection, pause_tool, banner }
-        PropertiesPanel { loaded, selection, rendered, on_result: |_| {} }
+        PropertiesPanel { loaded, selection, rendered, pause_tool, on_result: |_| {} }
     }
 }
 
@@ -543,16 +543,18 @@ const SPEED_INPUTS: usize = 0;
 const FAST_FORWARD_INPUTS: usize = 3;
 /// The place of the first field of the idle panel.
 const IDLE_INPUTS: usize = 8;
+/// The place of the field of the pause panel for the next pause.
+const PAUSE_INPUTS: usize = 12;
 /// The place of the first field of the redaction panel.
-const REDACTION_INPUTS: usize = 12;
+const REDACTION_INPUTS: usize = 13;
 /// The place of the first field of the color scheme panel.
-const COLOR_SCHEME_INPUTS: usize = 17;
+const COLOR_SCHEME_INPUTS: usize = 18;
 /// The place of the first field of the keystroke HUD panel.
-const HUD_INPUTS: usize = 19;
+const HUD_INPUTS: usize = 20;
 /// The place of the first field of the chapter panel.
-const CHAPTER_INPUTS: usize = 29;
+const CHAPTER_INPUTS: usize = 30;
 /// The place of the first field of the annotation panel.
-const ANNOTATION_INPUTS: usize = 32;
+const ANNOTATION_INPUTS: usize = 33;
 
 /// A window of the app that a test drives: it renders, it clicks, and it
 /// reads the page as text.
@@ -952,7 +954,8 @@ impl Window {
     /// The input listeners that the open render of one recording created, in
     /// creation order: the Start, End, and Speed fields of the speed panel,
     /// then the five fields of the fast-forward panel, then the four fields of
-    /// the idle panel, then the Find, Pattern, Replace with, Replacement text,
+    /// the idle panel, then the field of the pause panel for the next pause,
+    /// then the Find, Pattern, Replace with, Replacement text,
     /// and Events fields of the redaction panel, then the Start and End fields
     /// of the color scheme panel, then the ten fields of the keystroke HUD
     /// panel, then the time, the label, and the search fields of the chapter
@@ -960,7 +963,7 @@ impl Window {
     /// Font scale, Corner radius, and Transition fields of the annotation
     /// panel, and its Fade time, Row, and Column fields. An export bar that
     /// shows no video settings has no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 44] {
+    fn open_inputs(&self) -> [ElementId; 45] {
         self.listeners
             .get("input")
             .cloned()
@@ -995,8 +998,15 @@ impl Window {
         self.open_inputs_at(IDLE_INPUTS)
     }
 
+    /// The field of the pause panel for the duration of the next pause. It
+    /// comes after the four fields of the idle panel.
+    fn next_pause_field(&self) -> ElementId {
+        let [field] = self.open_inputs_at(PAUSE_INPUTS);
+        field
+    }
+
     /// The Find, Pattern, Replace with, Replacement text, and Events fields,
-    /// in this order. They come after the four fields of the idle panel.
+    /// in this order. They come after the field of the pause panel.
     fn redaction_fields(&self) -> [ElementId; 5] {
         self.open_inputs_at(REDACTION_INPUTS)
     }
@@ -5665,13 +5675,14 @@ const REDO_KEYS: Press = Press {
 impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
-    /// four fields of the idle panel, the Pattern and Replacement text fields
+    /// four fields of the idle panel, the field of the pause panel for the next
+    /// pause, the Pattern and Replacement text fields
     /// of the redaction panel, the Start and End fields of the color scheme
     /// panel, the Start, End, Duration, and Fade fields of the keystroke HUD
     /// panel, and the text fields and the text area of the annotation panel.
     /// The two text fields of the export bar show only for a video kind, thus
     /// `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 28] {
+    fn text_fields(&self) -> [ElementId; 29] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [threshold, compress_to, top, bottom] = self.idle_fields();
@@ -5693,6 +5704,7 @@ impl Window {
             compress_to,
             top,
             bottom,
+            self.next_pause_field(),
             pattern,
             replacement,
             color_start,
@@ -5884,6 +5896,170 @@ impl Window {
         self.click(self.pause_tool_button());
         self.settle().await;
     }
+}
+
+/// The part of the page from the heading of the pause panel to the duration
+/// after the edits, which comes after the panel.
+fn pause_panel(window: &Window) -> String {
+    text_between(&window.html(), "<h3>Pauses</h3>", "Edited duration")
+}
+
+/// The label and the value of each field of the pause panel, read from the
+/// page: the field for the next pause, then the field of each pause.
+fn pause_fields(window: &Window) -> Vec<(String, String)> {
+    pause_panel(window)
+        .split("<label class=\"edit-field\">")
+        .skip(1)
+        .map(|field| {
+            let (label, input) = field.split_once("<input").expect("a field with an input");
+            (label.to_owned(), text_between(input, " value=\"", "\""))
+        })
+        .collect()
+}
+
+/// The field for the next pause with `next`, then one field for each pause of
+/// `pauses`: its time as the timeline shows it, and its duration.
+fn expected_pause_fields(next: &str, pauses: &[(&str, &str)]) -> Vec<(String, String)> {
+    let next = ("Pause duration (s)".to_owned(), next.to_owned());
+    let rows = pauses.iter().map(|(time, duration)| {
+        (
+            format!("Pause at {time}, duration (s)"),
+            (*duration).to_owned(),
+        )
+    });
+    std::iter::once(next).chain(rows).collect()
+}
+
+/// A window with a pause of 1 s at 30 s, then one of 1 s at 10 s, and the
+/// field and the Remove button of the pause at 10 s.
+async fn open_with_two_pauses() -> (Window, ElementId, ElementId) {
+    let mut window = open_recording().await;
+    window.add_pause(30.0).await;
+    window.add_pause(10.0).await;
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")])
+    );
+    let fields = window.newest_listeners_of("change");
+    let [field] = fields[..] else {
+        panic!("the new pause made the fields {fields:?}")
+    };
+    let remove = window.remove_button();
+    (window, field, remove)
+}
+
+#[tokio::test]
+async fn the_pause_panel_shows_its_field_before_the_first_pause() {
+    let window = open_recording().await;
+    assert_eq!(pause_fields(&window), expected_pause_fields("1", &[]));
+    let panel = pause_panel(&window);
+    assert!(
+        panel.contains("Turn on the Pause Tool of the timeline, and click the time of the pause. The new pause gets this duration."),
+        "{panel}"
+    );
+}
+
+#[tokio::test]
+async fn the_next_click_uses_the_duration_of_the_pause_panel() {
+    let mut window = open_recording().await;
+    window.type_into(window.next_pause_field(), "2.5");
+    window.add_pause(20.0).await;
+
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("2.5", &[("0:20.0", "2.5")])
+    );
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 7.8s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(pause_fields(&window), expected_pause_fields("2.5", &[]));
+}
+
+#[tokio::test]
+async fn the_field_of_a_pause_changes_its_duration_as_one_edit() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    window.choose(field, "4");
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "4"), ("0:30.0", "1")])
+    );
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 10.3s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn the_same_duration_of_a_pause_adds_no_undo_step() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    window.choose(field, "1.0");
+
+    // The first undo removes the pause at 10 s, which is the last edit.
+    window.click(window.undo_button());
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn a_duration_of_a_pause_that_is_no_time_changes_nothing_and_shows_the_reason() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    for (text, reason) in [
+        ("", "the duration is not a number"),
+        (
+            "-1",
+            "Invalid time: -1 (a time must be finite and not below zero)",
+        ),
+        (
+            "inf",
+            "Invalid time: inf (a time must be finite and not below zero)",
+        ),
+    ] {
+        window.choose(field, text);
+        let page = window.html();
+        let banner = format!("Failed to change the pause: {reason}");
+        assert!(page.contains(&banner), "{text}: {page}");
+        assert_eq!(
+            pause_fields(&window),
+            expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")]),
+            "{text}"
+        );
+    }
+
+    window.choose(field, "2");
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn remove_takes_away_only_its_pause_and_undo_puts_it_back() {
+    let (mut window, _, remove) = open_with_two_pauses().await;
+    window.click(remove);
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:30.0", "1")])
+    );
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 6.3s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn the_keys_of_the_window_do_nothing_in_the_field_of_a_pause() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    assert!(!window.press(field, &UNDO_KEYS));
+    assert_eq!(pause_fields(&window).len(), 3);
 }
 
 #[tokio::test]
