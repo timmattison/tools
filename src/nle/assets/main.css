@@ -862,8 +862,10 @@ h3 {
   border-radius: 1px;
 }
 
-/* A marker of an analyzer. The rule changes the color of the rule above. */
+/* A marker of an analyzer. The rule changes the color of the rule above, and it
+   leaves the top half of the strip to a mark of a filter at the same time. */
 .analyzer-mark {
+  top: 50%;
   background: #94e2d5;
 }
 

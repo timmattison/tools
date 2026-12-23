@@ -1056,9 +1056,10 @@ an analyzer, select it, set its options, and click **Add Analyzer**.
   the plugins. During a run, the panel says `The analyzers run now.`
 - Each analyzer of the project has a row with **Edit** and **Remove**. Its metrics
   and its markers show below the row.
-- The strip under the tracks shows each marker in teal. The marks of the filters
-  have a different color. The text of a marker shows when the pointer is on it. A
-  click on a marker does nothing.
+- The strip under the tracks shows each marker in teal, in its bottom half. The
+  marks of the filters have a different color and the full height, thus both show
+  at one time. The text of a marker shows when the pointer is on it. A click on a
+  marker does nothing.
 - The times of the markers are those of the edited recording. Thus an old marker
   goes away at the next render, and a new one shows at the end of the run.
 - The project file keeps the analyzers and their options. It does not keep the
