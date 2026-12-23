@@ -378,7 +378,15 @@ async fn each_render_runs_the_analyzers_again() {
     );
     // 1 s of 7 s.
     assert_eq!(strip_of(&page), [on_strip("14.29", found)]);
-    // The strip shows the marks of the filter too, with a count of their own.
+    // The strip shows the marks of the filter too, with a count of their own. The
+    // marker comes after them, thus no mark covers it.
+    let strip = "<span class=\"timeline-mark";
+    let ticks: Vec<bool> = page
+        .split(strip)
+        .skip(1)
+        .map(|tick| tick.starts_with(" analyzer-mark"))
+        .collect();
+    assert_eq!(ticks, [false, false, true], "{page}");
     assert!(page.contains("2 marks on the edited recording"), "{page}");
     assert!(
         page.contains("1 analyzer marker on the edited recording"),
@@ -635,6 +643,11 @@ async fn an_analyzer_marker_has_a_color_of_its_own_and_no_click() {
     };
     assert_ne!(color("\n.analyzer-mark"), color("\n.timeline-mark"));
     // The rule of the color comes after the rule that it changes.
+    // An idle period and a pause can start at one time. The marker takes the
+    // bottom half of the strip, thus the mark of the filter shows above it.
+    let top = |selector: &str| text_between(&rule_body(selector), "top: ", ";");
+    assert_eq!(top("\n.timeline-mark"), "0");
+    assert_eq!(top("\n.analyzer-mark"), "50%");
     let selectors = style_selectors();
     let place = |selector: &str| {
         let ends_with = |rule: &&str| rule.ends_with(selector);
