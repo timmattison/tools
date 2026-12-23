@@ -213,10 +213,13 @@ pub enum LoadProblem {
         /// The version of the host.
         known: semver::Version,
     },
-    /// The component imports something that the host does not give.
+    /// The component imports something that the host does not give, or it
+    /// imports it with another type.
     #[error(
-        "{0}. A plugin can import only `nle:plugin/log` and WASI 0.2. Build it without the other \
-         import."
+        "{0}. A plugin can import only `nle:plugin/log` and WASI 0.2, with the types of their WIT \
+         files. Build it without each other import, and with the WIT files of version {version} of \
+         `nle:plugin`.",
+        version = crate::API_VERSION
     )]
     Import(String),
     /// The functions of the interface do not have the types of the WIT package.

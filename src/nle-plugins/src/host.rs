@@ -134,7 +134,7 @@ impl Host {
         let instance = self
             .linker
             .instantiate_pre(&component)
-            .map_err(|error| LoadProblem::Import(error.to_string()))?;
+            .map_err(|error| LoadProblem::Import(format!("{error:#}")))?;
         let loaded = Loaded::new(manifest, Sandbox::new(&self.engine, limits));
         Ok(match plugin_type {
             PluginType::InPlaceFilter => {
