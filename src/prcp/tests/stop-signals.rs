@@ -1351,6 +1351,48 @@ fn a_terminate_signal_stops_a_run_that_blocks_in_the_open_of_its_destination() {
     );
 }
 
+/// Give the signals that the thread of the directory `task` of `/proc` blocks. The
+/// lowest bit stands for signal 1. Give `None` for a thread that ended.
+#[cfg(target_os = "linux")]
+fn blocked_signals(task: &Path) -> Option<u64> {
+    let status = fs::read_to_string(task.join("status")).ok()?;
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
+    u64::from_str_radix(mask?.trim(), 16).ok()
+}
+
+// The system gives a signal of a process to its main thread, unless that thread
+// blocks the signal. A main thread that waits for a stalled mount runs no handler,
+// so the signal then has no effect. A test cannot stall a mount, so this test
+// reads the masks of the threads.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_main_thread_leaves_each_stop_signal_to_a_different_thread() {
+    let copy = HeldCopy::in_progress(&Setup::default());
+    let tasks = PathBuf::from(format!("/proc/{}/task", copy.run.pid()));
+    let main = tasks.join(copy.run.pid().to_string());
+    let others: Vec<PathBuf> = fs::read_dir(&tasks)
+        .unwrap()
+        .map(|task| task.unwrap().path())
+        .filter(|task| *task != main)
+        .collect();
+
+    for signal in stopsignals::STOP_SIGNALS {
+        let bit = 1_u64 << (signal - 1);
+        assert_ne!(
+            blocked_signals(&main).unwrap() & bit,
+            0,
+            "the main thread must block signal {signal}"
+        );
+        assert!(
+            others
+                .iter()
+                .filter_map(|task| blocked_signals(task))
+                .any(|blocked| blocked & bit == 0),
+            "a different thread must take signal {signal}"
+        );
+    }
+}
+
 // The run must end also when nobody reads what it writes.
 #[test]
 fn a_message_that_nobody_reads_does_not_stop_the_end_of_the_run() {
