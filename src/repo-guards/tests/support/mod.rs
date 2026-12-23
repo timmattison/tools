@@ -133,23 +133,25 @@ fn build_fixture(temp: &TempDir, packages: &[Package], forms: &[Form]) -> PathBu
 pub fn isolated_cargo(directory: &Path, target: &Path) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = childenv::fixture_command(cargo);
-    command
-        .current_dir(directory)
-        .env("CARGO_TARGET_DIR", target)
-        .env_remove("RUSTFLAGS")
-        .env_remove("RUSTDOCFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_TARGET")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
-        .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER");
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("CARGO_PROFILE_") {
+        if is_build_setting(&name.to_string_lossy()) {
             command.env_remove(name);
         }
     }
     command
+        .current_dir(directory)
+        .env("CARGO_TARGET_DIR", target);
+    command
+}
+
+/// True when `name` is a variable that changes how cargo builds. Cargo reads
+/// each key of its config from a variable that starts with `CARGO_`.
+/// `CARGO_HOME` is a location and not a setting.
+fn is_build_setting(name: &str) -> bool {
+    name != "CARGO_HOME"
+        && ["CARGO_", "RUSTC", "RUSTDOC", "RUSTFLAGS"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Runs clippy on a workspace whose one member holds `forms` and depends on
