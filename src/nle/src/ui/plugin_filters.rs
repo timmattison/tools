@@ -66,7 +66,8 @@ fn value_of(option_type: &OptionType, text: &str) -> Result<Value, String> {
 /// What a person typed and chose in the panel.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Form {
-    /// The name of the plugin that a person chose. `None` is the first plugin.
+    /// The name of the plugin of the form. `None` is the first plugin, until a
+    /// person chooses a plugin or types in the widget of an option.
     plugin: Option<String>,
     /// The start of the region. Empty with an empty end for the whole timeline.
     start: String,
@@ -94,6 +95,20 @@ impl Form {
                 .find(|manifest| manifest.name().as_str() == name),
             None => manifests.first(),
         }
+    }
+
+    /// A person chose the plugin `name`. Its widgets start at its defaults,
+    /// because the same key in a different plugin is a different option.
+    fn choose_plugin(&mut self, name: String) {
+        self.plugin = Some(name);
+        self.typed.clear();
+    }
+
+    /// A person typed or chose `text` in the widget of the option `key` of the
+    /// plugin `name`.
+    fn type_option(&mut self, name: &str, key: &str, text: String) {
+        self.plugin = Some(name.to_owned());
+        self.typed.insert(key.to_owned(), text);
     }
 
     /// The text and the value of `option`. The check is the one that the host
@@ -156,7 +171,7 @@ pub(super) fn PluginFiltersPanel(
             p { class: "edit-hint", {REGION_HINT} }
             label { class: "edit-field",
                 {PLUGIN_LABEL}
-                select {
+                select { oninput: move |event| form.write().choose_plugin(event.value()),
                     for name in manifests.iter().map(|manifest| manifest.name().as_str()) {
                         option {
                             key: "{name}",
@@ -194,9 +209,10 @@ pub(super) fn PluginFiltersPanel(
                 // widgets, and no widget keeps the limits of an old one.
                 div { key: "{manifest.name()}/{option.key()}",
                     {
-                        let key = option.key().as_str().to_owned();
+                        let name = manifest.name().clone();
+                        let key = option.key().clone();
                         option_field(option, &shown.field(option), move |text| {
-                            form.write().typed.insert(key.clone(), text);
+                            form.write().type_option(name.as_str(), key.as_str(), text);
                         })
                     }
                 }
