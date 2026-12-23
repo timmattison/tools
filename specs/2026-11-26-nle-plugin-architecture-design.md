@@ -553,7 +553,8 @@ when the export reaches it. An effect that changes with time computes from
 Each of these failures stops the call, and the render fails with a
 `NleError::RenderError` that names the plugin, its version, and the cause:
 
-- The plugin answers `err(message)`.
+- The plugin answers `err(message)`. The error shows the first 2,000 characters
+  of the message, and U+FFFD for each control character other than a line feed.
 - The plugin traps, for example on a Rust panic.
 - The call passes its fuel limit, its memory limit, or the deadline of the
   backstop.
@@ -637,8 +638,8 @@ is off by default.
   after the deadline, and only the call that passed its deadline stops. The
   defaults are 1 GiB of memory, 10 billion units of fuel, and 5 minutes. On a
   busy machine, an endless loop used all of the fuel in 6.1 seconds. The limits
-  are a parameter of the load, and issue #809 adds the setting of the editor
-  (issue #808, decision D-808-2).
+  are a parameter of the load, and [the settings of the
+  limits](#the-settings-of-the-limits) give them (issue #808, decision D-808-2).
 - **A cache of compiled code.** A compile with Cranelift costs time at each
   start of the editor. The host turns on the compilation cache of wasmtime
   (the `cache` feature of the crate), with its directory under
@@ -670,9 +671,9 @@ ends.
 - **The host adds a note.** When a call writes past its bound, the last line of
   the call comes from the host, and it gives the number of the bytes that the
   bound dropped.
-- **A person reads the log in the Plugins section of the properties panel**,
-  which slice 3 adds. Until then, a test or a program reads it with
-  `PluginLog::lines`. The author guide tells how.
+- **A person reads the log in the Plugins section of the properties panel.** The
+  log tells the section about each call that added a line, thus new lines show
+  at once. A test or a program reads the log with `PluginLog::lines`.
 
 ### The measurements of slice 2
 
@@ -805,6 +806,41 @@ does not stop the editor. The editor shows each failed folder with its reason.
 If two folders have the same `name`, neither loads, and the error names both
 folders. A development folder of [hot reload](#hot-reload) is the one
 exception.
+
+The load has these rules too:
+
+- The load runs in the background, because a compile takes time, and because the
+  start code of a plugin can run to its limit. A document that opens before the
+  end of the load gets the plugins at that end.
+- A `plugin.json` is a regular file of at most 64 KiB, the limit of
+  [an install](#load-from-a-url). Thus a FIFO or a link to `/dev/zero` does not
+  stop the load.
+- The compare of the names comes before the load of the components. Thus a folder
+  whose component is broken also counts for the rule of the same `name`.
+- The Plugins section at the end of the properties panel shows the result, also
+  with no open recording (issue #809, decision D-809-1): the name, the version,
+  the type, and the description of each plugin, and the reason of each failed
+  folder.
+
+### The settings of the limits
+
+The user changes the limits of one call in the Plugins section. The editor keeps
+them in `<config dir>/nle/settings.json`, and `<config dir>` is
+`dirs::config_dir()`:
+
+```json
+{
+  "plugin_limits": { "memory_mib": 1024, "fuel_billions": 10, "deadline_seconds": 300 }
+}
+```
+
+- An absent file and an absent field give the defaults. The editor refuses an
+  unknown field and a value outside its range. It then shows the reason, and it
+  uses the defaults.
+- The ranges are 1 to 65,536 MiB, 1 to 1,000,000 billion units of fuel, and 1 to
+  86,400 seconds.
+- New limits load all plugins again. Thus a plugin that failed to load at the old
+  limits gets a second try, and the open project renders with the new limits.
 
 ### Load from a URL
 
@@ -1021,7 +1057,8 @@ each default feature of wasmtime that the host does not use.
 - It shows each folder that failed to load, with the reason.
 - It shows [the log](#the-plugin-log) of each loaded plugin in the Plugins
   section of the properties panel.
-- It adds the setting of the limits of one call (issue #808, decision D-808-2).
+- It adds [the settings of the limits](#the-settings-of-the-limits) of one call
+  (issue #808, decision D-808-2).
 - Two folders with the same `name` both fail, and the error names both.
 
 ### Slice 4: The generated settings panel

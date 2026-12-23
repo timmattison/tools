@@ -6,7 +6,8 @@ metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
 remove the chapter markers and the annotations of the project, and the
 timeline shows them. Under the tracks, the timeline shows the marks of the
-filters on a strip of the edited recording.
+filters on a strip of the edited recording. The window also loads your
+[filter plugins](#filter-plugins).
 
 The preview pane draws the terminal of the edited recording at the playhead,
 the red line on the timeline. **Play** plays
@@ -982,12 +983,50 @@ The limits:
 A filter can also come from a plugin: a folder with a manifest, `plugin.json`,
 and a WASM component. `nle_lib::plugins::load` loads one plugin folder and gives
 a filter of the pipeline. Such a filter obeys the same rules as a built-in
-filter. **The window does not load plugins yet.** Issue #809 adds that.
+filter.
+
+At its start, the editor loads each folder of the plugins directory:
+
+| System | Plugins directory | Settings file |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/nle/plugins/` | `~/Library/Application Support/nle/settings.json` |
+| Linux | `$XDG_DATA_HOME/nle/plugins/`, or `~/.local/share/nle/plugins/` | `$XDG_CONFIG_HOME/nle/settings.json`, or `~/.config/nle/settings.json` |
+
+- The editor ignores a folder whose name starts with `.`, and it ignores a file.
+- The load runs in the background, thus the window opens at once. A recording
+  that you open before the load ends gets the plugins when the load ends.
+- A project names the filter of a plugin by the kind `plugin:<name>`. When the
+  plugin is absent, the render fails with an error that names the kind. **The
+  window has no control that adds a plugin filter yet.** Issue #810 adds the
+  panel of the options.
+- The editor does not watch the directory. After you add or change a plugin,
+  start the editor again.
+
+The **Plugins** section is at the end of the properties panel, also when no
+recording is open. It shows:
+
+- Each plugin that loaded, with its name, version, type, and description. Click
+  **Show Log** to read what the plugin wrote. New lines show at once.
+- Each folder that did not load, with the reason. Such a folder stops neither
+  the editor nor the other plugins. When folders have the same plugin name, none
+  of them loads, and the reason names each of them.
+- The limits of one call of a plugin. **Apply Limits** saves them in the
+  settings file and loads the plugins again, thus each log starts empty.
+
+| Limit | Default | Range | Field of `plugin_limits` in the settings file |
+| --- | --- | --- | --- |
+| Memory | 1024 MiB | 1 to 65536 | `memory_mib` |
+| Work | 10 billion units of fuel | 1 to 1000000 | `fuel_billions` |
+| Time | 300 s | 1 to 86400 | `deadline_seconds` |
+
+When the settings file breaks a rule, the error banner shows the reason, and the
+editor uses the defaults. **Apply Limits** then replaces the file.
+
+The rules of each plugin:
 
 - A plugin gets no file, no network, no environment, no real clock, and no real
   random number. The same input always gives the same output.
-- One call can use 10 billion units of fuel (about one unit for each WASM
-  instruction), 1 GiB of memory, and 5 minutes. A call that passes a limit, a
+- One unit of fuel is about one WASM instruction. A call that passes a limit, a
   panic, and an error of the plugin each fail the render, with an error that
   names the plugin, its version, and the cause.
 - Each plugin has a log in memory. The host keeps the first 64 KiB that each
@@ -995,6 +1034,9 @@ filter. **The window does not load plugins yet.** Issue #809 adds that.
 - The compiled code of the plugins is in the directory `nle/wasmtime` of the
   cache directory of the user. You can delete it. The next load then compiles
   the plugins again.
+
+In code, `nle_lib::plugins::directory::load` loads a plugins directory, and
+`nle_lib::plugins::load` loads one plugin folder.
 
 [The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
 install a plugin. The design is in
