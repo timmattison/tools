@@ -132,14 +132,12 @@ fn checked(analysis: Analysis) -> Result<Analysis, String> {
              Tell the author of the plugin."
         ));
     }
-    if let Some(Metric { name, value, .. }) = analysis
-        .metrics
-        .iter()
-        .find(|metric| !metric.value.is_finite())
-    {
+    let values = analysis.metrics.iter().map(|metric| metric.value);
+    if let Some((place, value)) = (1..).zip(values).find(|(_, value)| !value.is_finite()) {
+        let count = analysis.metrics.len();
         return Err(format!(
-            "the analyzer gave the value {value} for the metric `{name}`. A value must be \
-             finite. Tell the author of the plugin."
+            "the analyzer gave the value {value} for metric {place} of {count}. A value must \
+             be finite. Tell the author of the plugin."
         ));
     }
     Ok(analysis)
