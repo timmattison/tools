@@ -159,16 +159,23 @@ async fn a_directory_with_no_plugin_and_a_directory_with_a_problem_say_so() {
     assert!(!page.contains("The directory holds no plugin."), "{page}");
 }
 
+/// The load of the plugins ends before a person opens the recording, thus the
+/// editor gets the plugins at the open and not at the end of the load.
 #[tokio::test]
-async fn the_editor_of_a_new_recording_gets_the_plugins() {
+async fn a_recording_that_opens_after_the_load_gets_the_plugins() {
     let home = Home::new(&[("dilation", SPAN_FORM)]);
     let fakes = fakes_with_recording()
         .dialog(Answer::Ready(Some(PathBuf::from(EXPORT_PICKED))))
         .export(Vec::new(), Answer::Ready(Ok(PathBuf::from(EXPORT_WRITTEN))))
         .plugins(home.store());
-    let mut window = window_with_recording(&fakes).await;
+    let mut window = Window::open(&fakes);
     window.plugins_loaded().await;
-    window.click(window.export_button());
+    // The row of the plugin made a button too, thus `export_button` does not
+    // give the Export button here. It is the first button of the open.
+    let before_open = window.clicks.len();
+    window.click(window.open_button());
+    window.settle().await;
+    window.click(window.clicks[before_open]);
     window.settle().await;
     let script = fakes.script();
     let export = script.exports.first().expect("an export");
