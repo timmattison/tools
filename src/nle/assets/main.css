@@ -794,7 +794,11 @@ h3 {
   font-size: 12px;
 }
 
+/* The reversed column puts the start of the scroll at the end of the text, thus
+   a long log shows its newest line. The order of the lines stays the same. */
 .plugin-log {
+  display: flex;
+  flex-direction: column-reverse;
   max-height: 200px;
   margin-top: 4px;
   padding: 4px 8px;
