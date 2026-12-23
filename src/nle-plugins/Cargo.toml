@@ -20,6 +20,8 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 
 [dev-dependencies]
+# The test of a manifest that is a FIFO starts `mkfifo`.
+childenv.workspace = true
 tempfile.workspace = true
 # The tests build components from the WIT files and from core modules in the
 # text format, thus they need no WASM toolchain.

@@ -30,6 +30,17 @@ pub enum ManifestError {
         /// The error of the operating system.
         source: std::io::Error,
     },
+    /// The file of the manifest is too large.
+    #[error(
+        "{} has more than {limit} bytes. Make the file smaller, for example with shorter texts.",
+        path.display()
+    )]
+    Size {
+        /// The file.
+        path: PathBuf,
+        /// The largest size of a manifest in bytes.
+        limit: u64,
+    },
     /// The text is not JSON, or its top level is not an object.
     #[error("plugin.json is not a JSON object: {0}. Write one valid JSON object in the file.")]
     Json(#[source] serde_json::Error),
@@ -50,7 +61,7 @@ impl ManifestError {
     pub fn field(&self) -> Option<&str> {
         match self {
             Self::Field { field, .. } => Some(field),
-            Self::Read { .. } | Self::Json(_) => None,
+            Self::Read { .. } | Self::Size { .. } | Self::Json(_) => None,
         }
     }
 }

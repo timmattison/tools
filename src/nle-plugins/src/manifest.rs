@@ -27,6 +27,10 @@ const FIELDS: [&str; 7] = [
 /// The largest number of characters in the name of a plugin.
 const MAX_NAME_LENGTH: usize = 64;
 
+/// The largest size of the file of a manifest in bytes. The install from a URL
+/// has the same limit.
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+
 /// The characters that end a line of text.
 const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
