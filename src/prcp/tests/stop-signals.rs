@@ -548,6 +548,25 @@ fn a_hangup_that_the_parent_ignores_does_not_stop_the_copy() {
     copy.assert_complete();
 }
 
+// `crossterm` never returns from a read of a closed terminal, and each write to
+// that terminal fails. Neither one can stop a run whose parent ignores the hangup.
+#[test]
+fn a_closed_terminal_does_not_stop_a_move_whose_parent_ignores_the_hangup() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        flags: &["--rm"],
+        streams: Streams::Terminal,
+        ignored: &[libc::SIGHUP],
+        ..Setup::default()
+    });
+
+    copy.run.close_streams();
+    copy.feed_and_wait(FIRST_PART);
+    copy.feed_the_rest();
+
+    copy.assert_complete();
+    assert!(!copy.source.exists(), "the move must remove its source");
+}
+
 #[test]
 fn a_closed_terminal_removes_the_partial_file() {
     let mut copy = HeldCopy::in_progress(&Setup {
