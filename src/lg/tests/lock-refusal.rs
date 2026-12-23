@@ -25,10 +25,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitscratch::testing::executable::write_executable;
 use lg::place::LOCK_FILE_NAME;
-use support::{code, daemons_of, process_is_gone, stderr, wait_until, Fixture, WAIT_BOUND};
+use support::{
+    code, daemons_of, process_is_gone, stderr, wait_until, Fixture, REQUEST_TIMEOUT, WAIT_BOUND,
+};
 
 /// The arguments of a request that must work after the fix.
-const REQUEST: &[&str] = &["-c", "1", "--name", "after", "--timeout", "30"];
+const REQUEST: &[&str] = &["-c", "1", "--name", "after", "--timeout", REQUEST_TIMEOUT];
 
 /// The indent of each command line of the text.
 const COMMAND_INDENT: &str = "  ";
@@ -50,7 +52,7 @@ fn refusal_from(fixture: &Fixture, program: &Path) -> String {
     let output = fixture
         .command_of(
             program,
-            &["-c", "1", "--name", "refused", "--timeout", "30"],
+            &["-c", "1", "--name", "refused", "--timeout", REQUEST_TIMEOUT],
         )
         .output()
         .expect("lg must start");
@@ -154,7 +156,7 @@ fn a_failed_start_of_the_daemon_gives_the_same_text_as_a_client() {
 #[test]
 fn a_daemon_that_holds_a_lock_file_with_two_names_is_stopped_before_the_rm_step() {
     let fixture = Fixture::new();
-    let output = fixture.lg(&["-c", "1", "--name", "before", "--timeout", "30"]);
+    let output = fixture.lg(&["-c", "1", "--name", "before", "--timeout", REQUEST_TIMEOUT]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     let old = fixture.daemon_pid();
     let lock = lock_of(&fixture);
@@ -215,7 +217,10 @@ fn a_daemon_of_a_copy_of_lg_with_another_name_is_stopped_before_the_rm_step() {
     write_executable(&copy, binary).expect("write the copy of the lg binary");
 
     let output = fixture
-        .command_of(&copy, &["-c", "1", "--name", "before", "--timeout", "30"])
+        .command_of(
+            &copy,
+            &["-c", "1", "--name", "before", "--timeout", REQUEST_TIMEOUT],
+        )
         .output()
         .expect("the copy must start");
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));

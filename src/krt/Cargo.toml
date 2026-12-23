@@ -36,6 +36,7 @@ mockito.workspace = true
 portable-pty.workspace = true
 # Starts each child of the signal tests with a known state of each signal.
 stopsignals = { workspace = true, features = ["testing"] }
+testwait.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 # Sends a signal to a child of a test, and opens the terminal of a test. `krt`

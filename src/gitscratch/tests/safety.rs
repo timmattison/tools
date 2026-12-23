@@ -1024,7 +1024,7 @@ fn replays_without_hanging_or_failing_when_commit_signing_is_enabled() {
     /// genuinely stuck replay is reported in about a minute instead of hanging
     /// the suite until someone notices. The replay it bounds takes well under a
     /// second, so the gap between "slow" and "stuck" is not a close call.
-    const REPLAY_TIMEOUT: Duration = Duration::from_secs(60);
+    const REPLAY_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
     /// A key id no keyring can resolve. This is what makes the guarantee
     /// testable on *any* machine rather than only on one without a working gpg:

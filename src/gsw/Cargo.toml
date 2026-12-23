@@ -41,6 +41,7 @@ libc.workspace = true
 # so the shipped binary has no way to state a cost that no replay measured.
 gitscratch = { workspace = true, features = ["testing"] }
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

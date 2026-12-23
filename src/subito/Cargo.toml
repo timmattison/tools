@@ -27,6 +27,7 @@ bytes.workspace = true
 childenv.workspace = true
 futures.workspace = true
 mockito.workspace = true
+testwait.workspace = true
 tokio-tungstenite.workspace = true
 
 [lints]

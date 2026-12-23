@@ -443,10 +443,10 @@ mod signals {
 
     /// How long that program sleeps for, in seconds.
     ///
-    /// It is far longer than any test here takes, so a child that a test finds
-    /// alive is a child that the signal did not stop. It is short enough that
-    /// a child which escapes a test is gone one minute later.
-    const SLEEP_SECONDS: &str = "60";
+    /// It is far longer than [`DEADLINE`], so a child that a test finds alive is
+    /// a child that the signal did not stop. It is short enough that a child
+    /// which escapes a test is gone ten minutes later.
+    const SLEEP_SECONDS: &str = "600";
 
     /// The shell that makes a child which ignores `SIGTERM`.
     const SHELL: &str = "/bin/sh";
@@ -460,10 +460,10 @@ mod signals {
     /// A child of these tests stops in milliseconds. This bound is what makes
     /// the wait end on a Mac that is short of memory, which is the Mac that
     /// `faulte` is for.
-    const DEADLINE: Duration = Duration::from_secs(10);
+    const DEADLINE: Duration = testwait::EVENT_BOUND;
 
     /// The time between two asks about a child that is stopping.
-    const STEP: Duration = Duration::from_millis(20);
+    const POLL: Duration = Duration::from_millis(20);
 
     /// The greatest age that a child of a test can have, in seconds.
     ///
@@ -524,28 +524,27 @@ mod signals {
             if replaced {
                 return true;
             }
-            thread::sleep(STEP);
+            thread::sleep(POLL);
         }
         false
     }
 
-    /// Gives the number of asks that [`DEADLINE`] holds, one every [`STEP`].
+    /// Gives the number of asks that [`DEADLINE`] holds, one every [`POLL`].
     fn asks() -> u128 {
-        DEADLINE.as_millis() / STEP.as_millis()
+        DEADLINE.as_millis() / POLL.as_millis()
     }
 
     /// Waits for `child` to stop, and gives how it stopped.
     ///
     /// The wait is bounded by [`DEADLINE`]. A test that waits without a bound
-    /// holds its whole run when the behavior under test is broken, which is
-    /// the one time that a test must fail fast.
+    /// holds its whole run when the behavior under test is broken.
     ///
     /// A child that stopped is collected here, so it leaves no zombie behind.
     fn exit_of(child: &mut Child) -> Option<ExitStatus> {
         for _ in 0..asks() {
             match child.try_wait() {
                 Ok(Some(status)) => return Some(status),
-                Ok(None) => thread::sleep(STEP),
+                Ok(None) => thread::sleep(POLL),
                 Err(_) => return None,
             }
         }

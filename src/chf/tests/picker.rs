@@ -22,9 +22,9 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde_json::json;
 
 /// How long a wait lasts. It bounds a hang. No test asserts a duration.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = testwait::EVENT_BOUND;
 /// The pause between two looks at the screen.
-const GLANCE: Duration = Duration::from_millis(20);
+const POLL: Duration = Duration::from_millis(20);
 /// The seconds after which the kernel stops the child, whatever the test does.
 const ALARM_SECONDS: &str = "120";
 /// The Perl program that sets the alarm and then replaces itself with chf.
@@ -197,7 +197,7 @@ impl Picker {
                 "the screen must show {text:?} {times} times, and it showed {:?}",
                 self.shown()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 
@@ -220,7 +220,7 @@ impl Picker {
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
                 while !self.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    thread::sleep(GLANCE);
+                    thread::sleep(POLL);
                 }
                 return status.exit_code();
             }
@@ -229,7 +229,7 @@ impl Picker {
                 "chf must stop, and the screen showed {:?}",
                 self.shown()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 }

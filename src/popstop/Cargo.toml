@@ -34,6 +34,7 @@ objc2-core-foundation = { workspace = true, features = ["CFString"] }
 # the test process held open for writing gives ETXTBSY at its run.
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

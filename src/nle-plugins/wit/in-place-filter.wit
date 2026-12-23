@@ -1,0 +1,28 @@
+/// The in-place form of a filter: it changes what the events of its region say,
+/// and nothing on the timeline moves.
+interface in-place-filter {
+    use types.{event, option-entry};
+
+    /// What an in-place filter knows about its region.
+    record region-view {
+        /// The length of the region in seconds. It is never below zero.
+        length: f64,
+        /// True when nothing of the timeline comes after the region.
+        open: bool,
+    }
+
+    /// The in-place filter. It obeys the steps on `InPlaceFilterFn` in
+    /// `src/nle/src/pipeline.rs`: it gets the events of its region with
+    /// times relative to the region start, and the view of the region. It
+    /// answers new events in the same relative time, each from 0 to the
+    /// length of the region. Nothing on the timeline moves.
+    ///
+    /// An `err` answer fails the render with the message.
+    apply: func(events: list<event>, region: region-view, options: list<option-entry>) -> result<list<event>, string>;
+}
+
+/// A plugin whose manifest has the type `in-place-filter`.
+world in-place-filter-plugin {
+    import log;
+    export in-place-filter;
+}

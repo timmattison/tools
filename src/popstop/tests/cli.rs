@@ -41,8 +41,9 @@ use popstop::message::{did_not_report_within, stale_record, start_time_text};
 use popstop::process::start_time;
 
 /// The time after which a copy stops by itself, as `--exit-after` takes it.
-/// A test ends long before, and this value is the backstop.
-const EXIT_AFTER_SECONDS: &str = "60";
+/// A test ends long before, and this value is the backstop. It is longer than
+/// the waits of one test together, thus no copy ends by itself in a wait.
+const EXIT_AFTER_SECONDS: &str = "600";
 
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
@@ -73,24 +74,24 @@ const PROGRAM_NAME: &str = "popstop";
 /// much larger, because a build machine that runs many tests together starts
 /// a process slowly, and a bound that measures the machine makes a test that
 /// fails for a reason that is not the code.
-const LINE_TIMEOUT: Duration = Duration::from_secs(60);
+const LINE_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The longest time that a test waits for a copy to end.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
+const EXIT_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The time between two looks at a copy that ends.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The time in which a process that got a signal ends.
+/// The quiet time in which a process that got no signal must not end.
 ///
 /// A test that must show that no signal went out looks again for this time
 /// before it decides, because the end of a process comes a moment after the
 /// signal.
-const A_SIGNAL_ARRIVES_WITHIN: Duration = Duration::from_secs(1);
+const QUIET_WITHOUT_A_SIGNAL: Duration = Duration::from_secs(1);
 
 /// The longest time that a test waits for the system to give a copy to the
 /// process that adopts a process whose parent ended.
-const ADOPTION_BOUND: Duration = Duration::from_secs(10);
+const ADOPTION_BOUND: Duration = testwait::EVENT_BOUND;
 
 /// The process ID of the process that adopts a process whose parent ended.
 const ADOPTS_THE_ORPHANS: u32 = 1;
@@ -761,14 +762,14 @@ impl Bystander {
         self.0.try_wait().expect("look at the process").is_none()
     }
 
-    /// Looks at the process for [`A_SIGNAL_ARRIVES_WITHIN`], and tells
+    /// Looks at the process for [`QUIET_WITHOUT_A_SIGNAL`], and tells
     /// whether it still runs at the end. The look ends early when the process
     /// ends.
     ///
     /// A signal that went to the process ends it in that time, thus a test
     /// that must show that no signal went out asks this.
     fn still_runs_after_a_signal_can_arrive(&mut self) -> bool {
-        let deadline = Instant::now() + A_SIGNAL_ARRIVES_WITHIN;
+        let deadline = Instant::now() + QUIET_WITHOUT_A_SIGNAL;
         while self.still_runs() && Instant::now() < deadline {
             thread::sleep(POLL_INTERVAL);
         }

@@ -12,6 +12,8 @@
 //! process, and no test writes that environment, thus the result of a test
 //! does not follow the shell that started it.
 
+#![warn(clippy::print_stdout)]
+#![warn(clippy::print_stderr)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -157,6 +159,14 @@ fn run_with_stdin(command: &mut Command, input: &[u8]) -> Run {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
+}
+
+/// A standard stream that refuses each write: the write end of a pipe that has
+/// no reader. A closed terminal refuses each write too.
+fn unread_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Stdio::from(writer)
 }
 
 /// Make a temporary directory that holds one input file, and answer both the
@@ -539,6 +549,70 @@ fn a_run_over_an_output_that_is_not_there_asks_nothing() {
     );
 }
 
+/// The output file is complete at the time of the report, thus a report that
+/// nobody can read does not change the status.
+#[test]
+fn a_run_whose_report_cannot_be_written_succeeds_and_keeps_the_whole_output() {
+    let bytes = compressible();
+    let (directory, input) = fixture("data.txt", &bytes);
+    let output = directory.path().join("data.txt.gz");
+
+    let answer = run(prgz().arg("--input").arg(&input).stdout(unread_pipe()));
+
+    assert_eq!(
+        answer.code,
+        Some(0),
+        "the run answered a status of {:?} with {}",
+        answer.code,
+        answer.stderr
+    );
+    assert_eq!(gunzip(&output), bytes);
+}
+
+/// Nobody saw the question, thus the `y` that waits on standard input does not
+/// answer it.
+#[test]
+fn a_prompt_that_cannot_be_written_means_no_and_leaves_the_output_untouched() {
+    let (directory, input) = fixture("data.txt", &compressible());
+    let output = directory.path().join("data.txt.gz");
+    let kept = b"the bytes that the user already had".to_vec();
+    std::fs::write(&output, &kept).unwrap();
+    let answer_file = directory.path().join("answer.txt");
+    std::fs::write(&answer_file, b"y\n").unwrap();
+
+    let answer = run(prgz()
+        .arg("--input")
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .stdin(Stdio::from(File::open(&answer_file).unwrap()))
+        .stderr(unread_pipe()));
+
+    assert_eq!(
+        answer.code,
+        Some(FAILURE_STATUS),
+        "the run answered a status of {:?}",
+        answer.code
+    );
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        kept,
+        "the run changed the output file though nobody saw the question"
+    );
+}
+
+#[test]
+fn a_run_with_no_input_flag_whose_help_cannot_be_written_still_fails() {
+    let answer = run(prgz().stderr(unread_pipe()));
+
+    assert_eq!(
+        answer.code,
+        Some(FAILURE_STATUS),
+        "the run answered a status of {:?}",
+        answer.code
+    );
+}
+
 #[test]
 fn a_report_follows_the_locale_of_the_environment() {
     let (_directory, input) = fixture("data.txt", &compressible());
@@ -648,9 +722,13 @@ fn a_report_follows_lang_when_lc_all_is_empty() {
     );
 }
 
-/// The exit status that a shell reports for a process that SIGINT ends
-/// outright. POSIX gives SIGINT the number 2, and the shell convention adds
+/// The exit status that a shell reports for a process that SIGHUP ends
+/// outright. POSIX gives SIGHUP the number 1, and the shell convention adds
 /// 128 to a signal number to report a process that the signal ended.
+const SECOND_SIGHUP_EXIT_STATUS: i32 = 129;
+
+/// The exit status that a shell reports for a process that SIGINT ends
+/// outright. POSIX gives SIGINT the number 2.
 const SECOND_SIGINT_EXIT_STATUS: i32 = 130;
 
 /// The name of the input of the section of the file below. The input is a
@@ -666,31 +744,35 @@ const STALLED_OUTPUT_NAME: &str = "stalled.fifo.gz";
 /// interval keeps a passing test quick.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The time that the test gives a run to stay alive after one SIGINT that a
-/// blocked read keeps the run from answering a second time. This machine
-/// runs many cargo jobs at once, thus the window is generous.
-const STAYS_ALIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+/// The time between two lines of [`StalledRun::feed_until_exit`]. The lines of
+/// a whole [`ENDS_DEADLINE`] have 12,000 bytes together, and the buffer of a
+/// pipe holds 16,384 bytes or more.
+#[cfg(unix)]
+const FEED_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The time that the test gives a run to end after the SIGINT that follows
-/// the first one. The deadline is generous for the same reason as
-/// [`STAYS_ALIVE_WINDOW`].
-const ENDS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// The time in which a run must stay alive after one signal that a blocked read
+/// keeps the run from answering. Nothing must occur in this time.
+const QUIET_AFTER_SIGNAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The time that the test gives a run to end after the signal that must end
+/// it.
+const ENDS_DEADLINE: std::time::Duration = testwait::EVENT_BOUND;
 
 /// The time that the test gives the write end of the FIFO to open. The open
 /// call blocks until the run opens the read end of the same path, thus a run
 /// that never reaches that open call would else block the open call, and the
 /// test, forever.
-const WRITER_OPEN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const WRITER_OPEN_DEADLINE: std::time::Duration = testwait::EVENT_BOUND;
 
 /// The time that the test gives the run to make its output file. The run
 /// makes that file right before it starts the read loop, thus the file
 /// answers whether the run passed every step before that loop: the open of
 /// the stalled input, the check that the output does not name the input, and
 /// the make of the output file itself.
-const OUTPUT_APPEARS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+const OUTPUT_APPEARS_DEADLINE: std::time::Duration = testwait::EVENT_BOUND;
 
 /// The time that the test waits, once the output file answers that the run
-/// passed every step before the read loop, before it sends the first SIGINT.
+/// passed every step before the read loop, before it sends the first signal.
 ///
 /// The steps of the loop still ahead of the run at that point touch no file
 /// and ask the system for nothing: it makes the gzip encoder, it makes the
@@ -748,13 +830,16 @@ fn open_fifo_writer(path: &Path) -> File {
         .expect("the write end of the FIFO did not open")
 }
 
-/// Poll for `path` to exist, up to [`OUTPUT_APPEARS_DEADLINE`], and answer
-/// whether it appeared within that time.
+/// Poll for an empty file at `path`, up to [`OUTPUT_APPEARS_DEADLINE`], and
+/// answer whether it appeared within that time.
+///
+/// The run makes its output file empty, also when a file was already there,
+/// and it writes nothing to that file before its first read returns.
 #[cfg(unix)]
-fn wait_for_file(path: &Path) -> bool {
+fn wait_for_empty_file(path: &Path) -> bool {
     let deadline = std::time::Instant::now() + OUTPUT_APPEARS_DEADLINE;
     while std::time::Instant::now() < deadline {
-        if path.exists() {
+        if std::fs::metadata(path).is_ok_and(|data| data.len() == 0) {
             return true;
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -762,11 +847,11 @@ fn wait_for_file(path: &Path) -> bool {
     false
 }
 
-/// Poll `child` for [`STAYS_ALIVE_WINDOW`] and answer whether it was still
-/// running at the end of the window.
+/// Poll `child` for [`QUIET_AFTER_SIGNAL`] and answer whether it was still
+/// running at the end of that time.
 #[cfg(unix)]
 fn stays_alive(child: &mut std::process::Child) -> bool {
-    let deadline = std::time::Instant::now() + STAYS_ALIVE_WINDOW;
+    let deadline = std::time::Instant::now() + QUIET_AFTER_SIGNAL;
     while std::time::Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return false;
@@ -790,62 +875,195 @@ fn wait_for_exit(child: &mut std::process::Child) -> Option<std::process::ExitSt
     None
 }
 
-/// Send SIGINT to the process named by `pid` with the `kill` command of the
-/// platform.
+/// The content of an output file that is already there before a run starts.
 #[cfg(unix)]
-fn send_sigint(pid: u32) {
-    let status = childenv::fixture_command("kill")
-        .arg("-INT")
-        .arg(pid.to_string())
-        .status()
-        .expect("the platform has no kill command");
-    assert!(status.success(), "kill -INT {pid} failed");
+const EARLIER_CONTENT: &[u8] = b"the bytes that the user already had";
+
+/// The count of columns of the pseudo-terminal of a test. No test reads the
+/// layout of the progress bar, thus each usual width is correct.
+#[cfg(unix)]
+const TERMINAL_COLUMNS: u16 = 80;
+
+/// The shell that puts the output streams of a run on its controlling
+/// terminal, and then replaces itself with the run. The process ID of the
+/// shell is thus the process ID of the run.
+#[cfg(unix)]
+const SHELL: &str = "/bin/sh";
+
+/// The script that [`SHELL`] runs. The first argument after the script is the
+/// program, and the other arguments go to that program.
+#[cfg(unix)]
+const OUTPUT_ON_TERMINAL: &str = "exec \"$0\" \"$@\" >/dev/tty 2>&1";
+
+/// One run whose input is a named pipe that the test holds open.
+///
+/// The run reads each byte that the test gives it, and then its next read
+/// blocks. Thus the run cannot end before the test sends its signal.
+#[cfg(unix)]
+struct StalledRun {
+    /// The process of the run.
+    process: KillOnDrop,
+    /// The write end of the input. A drop of it is the end of the input.
+    writer: Option<File>,
+    /// The path of the output file.
+    output: PathBuf,
+    /// The directory that holds the input and the output.
+    _directory: TempDir,
+}
+
+#[cfg(unix)]
+impl StalledRun {
+    /// Start a run that inherits each signal of `ignored` as ignored.
+    fn start(ignored: &[std::ffi::c_int]) -> Self {
+        Self::start_command(prgz(), ignored, None)
+    }
+
+    /// Start a run that replaces an output file that is already there.
+    fn start_over_an_output() -> Self {
+        let mut command = prgz();
+        command.arg("--yes");
+        Self::start_command(command, &[], Some(EARLIER_CONTENT))
+    }
+
+    /// Start `command` over a new named pipe, and wait until the run is at its
+    /// read of that pipe.
+    ///
+    /// The run inherits each signal of `ignored` as ignored, and each other
+    /// stop signal at its default action. `earlier` is the content of an output
+    /// file that is there before the run starts.
+    fn start_command(
+        mut command: Command,
+        ignored: &[std::ffi::c_int],
+        earlier: Option<&[u8]>,
+    ) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join(STALLED_INPUT_NAME);
+        let output = directory.path().join(STALLED_OUTPUT_NAME);
+        mkfifo(&input);
+        if let Some(earlier) = earlier {
+            std::fs::write(&output, earlier).unwrap();
+        }
+        command
+            .arg("--input")
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .stdout(Stdio::null());
+        stopsignals::testing::start_with_dispositions(&mut command, ignored);
+        let process = KillOnDrop(command.spawn().expect("the run did not start"));
+        // The command can hold a copy of the terminal of the test. A closed
+        // terminal needs each copy closed.
+        drop(command);
+
+        // The open call of the write end blocks until the run opens the read
+        // end of the same path, thus its return also tells the test that the
+        // run passed its own open and moved on toward the read that never
+        // returns.
+        let writer = open_fifo_writer(&input);
+        assert!(
+            wait_for_empty_file(&output),
+            "the run never made its output file, thus the test could not tell \
+             that the run passed every step before the read that never returns"
+        );
+        std::thread::sleep(SETTLE_BEFORE_FIRST_SIGNAL);
+        Self {
+            process,
+            writer: Some(writer),
+            output,
+            _directory: directory,
+        }
+    }
+
+    /// Send `signal` to the run with the `kill` command of the platform.
+    fn send(&self, signal: std::ffi::c_int) {
+        let pid = self.process.0.id();
+        let status = childenv::fixture_command("kill")
+            .arg(format!("-{signal}"))
+            .arg(pid.to_string())
+            .status()
+            .expect("the platform has no kill command");
+        assert!(status.success(), "kill -{signal} {pid} failed");
+    }
+
+    /// Give the run one more line of input at each look at its state, until it
+    /// ends. Answer its exit status, or `None` when the deadline passes first.
+    ///
+    /// A run that a signal stops reads the stop flag before its next read, thus
+    /// one line is sufficient after the signal arrives. The lines together are
+    /// smaller than the buffer of a pipe, thus no write here blocks. A run that
+    /// already ended gives a write error, which says nothing about the run.
+    fn feed_until_exit(&mut self) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + ENDS_DEADLINE;
+        while std::time::Instant::now() < deadline {
+            if let Some(writer) = &mut self.writer {
+                let _ = writer.write_all(COMPRESSIBLE_LINE);
+            }
+            if let Ok(Some(status)) = self.process.0.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(FEED_POLL);
+        }
+        None
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_stop_signal_removes_the_part_file_and_fails_the_run() {
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        let mut run = StalledRun::start(&[]);
+
+        run.send(signal);
+        let status = run
+            .feed_until_exit()
+            .unwrap_or_else(|| panic!("the run did not end after signal {signal}"));
+
+        assert_eq!(
+            status.code(),
+            Some(FAILURE_STATUS),
+            "signal {signal} ended the run with {status:?}"
+        );
+        assert!(
+            !run.output.exists(),
+            "signal {signal} left a part of a gzip stream on the disk"
+        );
+    }
+}
+
+/// `nohup` starts its child with SIGHUP set to ignore.
+#[cfg(unix)]
+#[test]
+fn a_hangup_that_the_parent_ignores_does_not_stop_the_run() {
+    let bytes = compressible();
+    let mut run = StalledRun::start(&[libc::SIGHUP]);
+
+    run.send(libc::SIGHUP);
+    let mut writer = run.writer.take().unwrap();
+    writer.write_all(&bytes).unwrap();
+    drop(writer);
+    let status = wait_for_exit(&mut run.process.0).expect("the run did not end with its input");
+
+    assert!(status.success(), "the run ended with {status:?}");
+    assert_eq!(gunzip(&run.output), bytes);
 }
 
 #[cfg(unix)]
 #[test]
 fn a_first_stop_signal_that_cannot_land_leaves_the_process_alive_and_a_second_one_ends_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join(STALLED_INPUT_NAME);
-    let output = directory.path().join(STALLED_OUTPUT_NAME);
-    mkfifo(&input);
+    let mut run = StalledRun::start(&[]);
 
-    let child = prgz()
-        .arg("--input")
-        .arg(&input)
-        .arg("--output")
-        .arg(&output)
-        .spawn()
-        .expect("the run did not start");
-    let mut guard = KillOnDrop(child);
-    let pid = guard.0.id();
-
-    // The open call of the write end blocks until the run opens the read
-    // end of the same path, thus its return also tells the test that the
-    // run passed its own open and moved on toward the read that never
-    // returns.
-    let writer = open_fifo_writer(&input);
-
+    run.send(libc::SIGINT);
     assert!(
-        wait_for_file(&output),
-        "the run never made its output file, thus the test could not tell \
-         that the run passed every step before the read that never returns"
-    );
-    std::thread::sleep(SETTLE_BEFORE_FIRST_SIGNAL);
-
-    send_sigint(pid);
-    assert!(
-        stays_alive(&mut guard.0),
+        stays_alive(&mut run.process.0),
         "the run ended after one SIGINT, though its read of the stalled \
          input never returns and never gives the run a second look at the \
          stop flag; a wrong order of registration answers the first signal \
          instead of the second"
     );
 
-    send_sigint(pid);
-    let status = wait_for_exit(&mut guard.0)
+    run.send(libc::SIGINT);
+    let status = wait_for_exit(&mut run.process.0)
         .expect("the run did not end within the deadline after the second SIGINT");
-    drop(writer);
 
     assert_eq!(
         status.code(),
@@ -854,8 +1072,97 @@ fn a_first_stop_signal_that_cannot_land_leaves_the_process_alive_and_a_second_on
          process ended by SIGINT reports"
     );
     assert!(
-        output.exists(),
+        run.output.exists(),
         "the second SIGINT left no output file on the disk, though no \
          cleanup runs on that path"
+    );
+}
+
+/// A closed terminal can send two hangups to a run in the foreground. No person
+/// is there to remove the part file after them.
+#[cfg(unix)]
+#[test]
+fn a_second_hangup_removes_the_part_file_and_ends_a_run_that_a_read_blocks() {
+    let mut run = StalledRun::start(&[]);
+
+    run.send(libc::SIGHUP);
+    assert!(
+        stays_alive(&mut run.process.0),
+        "the run ended after one SIGHUP, though its read never returns"
+    );
+
+    run.send(libc::SIGHUP);
+    let status = wait_for_exit(&mut run.process.0)
+        .expect("the run did not end within the deadline after the second SIGHUP");
+
+    assert_eq!(
+        status.code(),
+        Some(SECOND_SIGHUP_EXIT_STATUS),
+        "the run ended with a status of {status:?}"
+    );
+    assert!(
+        !run.output.exists(),
+        "the second SIGHUP left a part of a gzip stream on the disk"
+    );
+}
+
+/// The run did not make this output file, thus no signal removes it.
+#[cfg(unix)]
+#[test]
+fn a_second_hangup_leaves_an_output_file_that_was_already_there() {
+    let mut run = StalledRun::start_over_an_output();
+
+    run.send(libc::SIGHUP);
+    assert!(
+        stays_alive(&mut run.process.0),
+        "the run ended after one SIGHUP, though its read never returns"
+    );
+
+    run.send(libc::SIGHUP);
+    let status = wait_for_exit(&mut run.process.0)
+        .expect("the run did not end within the deadline after the second SIGHUP");
+
+    assert_eq!(
+        status.code(),
+        Some(SECOND_SIGHUP_EXIT_STATUS),
+        "the run ended with a status of {status:?}"
+    );
+    assert!(
+        run.output.exists(),
+        "the second SIGHUP removed an output file that the run did not make"
+    );
+}
+
+/// The kernel sends the hangup here, and each write to the terminal fails after
+/// it. A run that panics on such a write ends with a different status.
+#[cfg(unix)]
+#[test]
+fn a_closed_terminal_removes_the_part_file() {
+    let terminal = gitscratch::testing::pty::Pty::open(TERMINAL_COLUMNS);
+    let binary = prgz();
+    let mut command = childenv::fixture_command(SHELL);
+    command
+        .args(["-c", OUTPUT_ON_TERMINAL])
+        .arg(binary.get_program());
+    terminal.give_as_controlling_terminal(&mut command);
+    let mut run = StalledRun::start_command(command, &[], None);
+
+    drop(terminal);
+    let status = run
+        .feed_until_exit()
+        .expect("the run did not end after its terminal closed");
+
+    // The count of the hangups is the choice of the kernel. One hangup stops
+    // the run between two blocks, and a second one ends it at once.
+    assert!(
+        matches!(
+            status.code(),
+            Some(FAILURE_STATUS | SECOND_SIGHUP_EXIT_STATUS)
+        ),
+        "the run ended with a status of {status:?}"
+    );
+    assert!(
+        !run.output.exists(),
+        "the closed terminal left a part of a gzip stream on the disk"
     );
 }

@@ -736,6 +736,37 @@ fn a_value_that_breaks_the_rule_of_its_option_is_refused() {
 }
 
 #[test]
+fn a_check_of_one_value_agrees_with_the_typed_options() {
+    for case in cases() {
+        let option = parsed(&case.option);
+        let (value, expected) = case.set;
+        assert_eq!(option.check(&value), Ok(expected), "{option:?}");
+
+        let (wrong_type, next_step) = case.wrong_type;
+        let mut bad = case.outside;
+        bad.extend([(wrong_type, next_step), (Value::Null, next_step)]);
+        for (value, next_step) in bad {
+            let problem = option.check(&value).expect_err(&value.to_string());
+            assert!(problem.contains(next_step), "{value}: {problem}");
+            // The two callers write a different subject before the same text.
+            let refused = typed_options(&one(&case.option), json!({ "k": value })).unwrap_err();
+            assert_eq!(refused.problem, problem);
+        }
+    }
+}
+
+#[test]
+fn a_typed_value_as_json_gives_the_typed_value_back() {
+    for case in cases() {
+        let option = parsed(&case.option);
+        for value in [case.default, case.set.1] {
+            let json = Value::from(value.clone());
+            assert_eq!(option.check(&json), Ok(value), "{json}");
+        }
+    }
+}
+
+#[test]
 fn a_multi_byte_value_of_the_project_comes_back_unchanged() {
     for text in MULTI_BYTE {
         let entries = typed_options(&one(&typed("string", "")), json!({ "k": text })).unwrap();
