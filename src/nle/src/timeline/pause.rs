@@ -18,7 +18,8 @@ use crate::types::{AppliedFilter, FilterRegion, Seconds};
 /// A pause of a project, as the timeline and the pause panel show it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PauseMark {
-    /// The index of the filter of the pause in the filters of the project.
+    /// The index of the filter of the pause in the filters of the project. A
+    /// new pause goes to the end of the list, so a click changes no index.
     pub index: usize,
     /// The project time of the pause in seconds, or `None` when the project
     /// does not render, because the pause then has no place.
@@ -56,12 +57,11 @@ pub fn pause_marks(editor: &Editor) -> Vec<PauseMark> {
 /// The edit that puts a pause of `duration` at `click`, a project time, into
 /// the project of `editor`.
 ///
-/// The pause has the region `All`. Its filter goes to the end of the filter
-/// list, but before the pauses at the end of the list that are at or before
-/// `click`. The new filter moves only the times at or after `click`, so it
-/// moves none of those pauses, and they do not move it. A new duration of a
-/// pause, or its removal, moves no other pause (see `resize_pause` and
-/// `remove_pause`).
+/// The pause has the region `All`. Its filter always goes to the end of the
+/// filter list, so the index of an earlier filter does not change. The new
+/// filter changes no stage of an earlier filter, so it moves no pause. A new
+/// duration of a pause, or its removal, moves no other pause (see
+/// `resize_pause` and `remove_pause`).
 ///
 /// # Errors
 /// Returns the errors of the render of the project, and `NleError::EditError`
@@ -69,18 +69,7 @@ pub fn pause_marks(editor: &Editor) -> Vec<PauseMark> {
 /// such a pause (see `crate::filters::PAUSE_INSERTION`).
 pub fn insert_pause(editor: &Editor, click: Seconds, duration: Seconds) -> Result<Edit, NleError> {
     let stages = editor.rendered_stages()?;
-    let filters = &editor.project().filters;
-    let earlier = filters
-        .iter()
-        .zip(stages)
-        .rev()
-        .take_while(|(filter, stage)| {
-            filter.region == FilterRegion::All
-                && PauseInsertion::of(filter)
-                    .is_some_and(|pause| pause_time(pause, &filter.region, stage) <= click.get())
-        })
-        .count();
-    let index = filters.len() - earlier;
+    let index = editor.project().filters.len();
     let region = FilterRegion::All;
     let stage = stages.get(index).ok_or_else(|| {
         NleError::RenderError(format!("the render has no timeline for filter {index}"))
