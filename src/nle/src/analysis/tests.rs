@@ -132,15 +132,17 @@ fn an_answer_with_a_time_or_a_value_that_is_out_of_range_is_a_failure() {
         );
     }
     for value in [f64::NAN, f64::NEG_INFINITY] {
+        // The plugin gives the name, thus the reason holds the place and not a
+        // text with no limit.
         let reason = outcome(Analysis {
-            metrics: vec![metric(value)],
+            metrics: vec![metric(1.0), metric(value), metric(2.0)],
             ..Analysis::default()
         })
         .unwrap_err();
         assert_eq!(
             reason,
             format!(
-                "the analyzer gave the value {value} for the metric `Café`. A value must be \
+                "the analyzer gave the value {value} for metric 2 of 3. A value must be \
                  finite. Tell the author of the plugin."
             )
         );
