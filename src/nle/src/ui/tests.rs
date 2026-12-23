@@ -5882,8 +5882,7 @@ impl Window {
         self.html().contains(PAUSING_VIEW)
     }
 
-    /// Clicks the Pause Tool button, and gives back the element that takes a
-    /// press of the tool: the view of the timeline.
+    /// Clicks the Pause Tool button, and gives back the view of the timeline.
     fn turn_pause_tool_on(&mut self) -> ElementId {
         self.click(self.pause_tool_button());
         assert!(self.pause_tool_is_on(), "{}", self.html());

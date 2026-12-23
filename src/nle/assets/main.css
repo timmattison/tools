@@ -171,8 +171,7 @@ body,
   outline: 1px solid #89b4fa;
 }
 
-/* While the pause tool is on, a click on each part of the view adds a pause,
-   so each part has the same cursor. */
+/* While the pause tool is on, each part of the view has the same cursor. */
 .timeline-view.timeline-view-pausing,
 .timeline-view.timeline-view-pausing * {
   cursor: crosshair;

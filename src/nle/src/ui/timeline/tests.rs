@@ -237,8 +237,7 @@ impl Page {
         self.click(pause_tool);
     }
 
-    /// Turns the pause tool on, and gives back the element that takes a press
-    /// of the tool: the view.
+    /// Turns the pause tool on, and gives back the view.
     fn turn_pause_tool_on(&mut self) -> ElementId {
         self.click_pause_tool();
         let html = self.html();
@@ -2903,7 +2902,7 @@ fn a_click_with_the_pause_tool_uses_the_zoom_and_the_scroll_of_the_view() {
 }
 
 #[test]
-fn a_press_on_each_part_of_the_view_with_the_pause_tool_only_adds_a_pause() {
+fn a_press_on_the_ruler_or_the_tracks_with_the_pause_tool_only_adds_a_pause() {
     // The part, and how to find its element.
     type Part = (&'static str, fn(&Page) -> ElementId);
     let parts: [Part; 4] = [
