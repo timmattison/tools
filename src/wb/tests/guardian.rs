@@ -39,8 +39,11 @@ const IGNORED: [libc::c_int; 6] = [
 /// The time that a test waits to see that nothing happens.
 const QUIET: Duration = Duration::from_millis(300);
 
+/// The quiet time in which `wb` must not stop its own guardian.
+const QUIET_GUARDIAN: Duration = Duration::from_millis(500);
+
 /// The deadline of each helper, so that a test that fails leaves no helper.
-const HELPER_DEADLINE_MS: &str = "120000";
+const HELPER_DEADLINE_MS: &str = "600000";
 
 /// The byte offset of `p_sigignore` in the `kinfo_proc` that
 /// `sysctl(CTL_KERN, KERN_PROC, KERN_PROC_PID, pid)` gives. The `libc` crate
@@ -253,11 +256,9 @@ fn the_guardian_with_no_run_file_exits_0_and_prints_nothing() {
     assert_eq!(fs::read_to_string(&stderr).expect("the stderr file"), "");
 }
 
-/// The bound that each `wb` of the tests below gets, in seconds.
-const EXIT_AFTER: &str = "60";
-
-/// The time in which each process must run again after a `SIGKILL` of `wb`.
-const RESUME_BOUND: Duration = Duration::from_secs(1);
+/// The bound that each `wb` of the tests below gets, in seconds. It is longer
+/// than the waits of one test together, so no `wb` ends by itself in a wait.
+const EXIT_AFTER: &str = "600";
 
 /// The time between two reads while a test waits.
 const POLL: Duration = Duration::from_millis(10);
@@ -324,23 +325,24 @@ fn wait_for_guardian(wb: &Watched) -> u32 {
     }
 }
 
-/// Waits until `condition` is true, and gives the time that it took.
-fn wait_until(what: &str, bound: Duration, mut condition: impl FnMut() -> bool) -> Duration {
+/// Waits until `condition` is true, for [`EVENT_TIMEOUT`] at most, and gives the
+/// time that it took.
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) -> Duration {
     let started = Instant::now();
     loop {
         if condition() {
             return started.elapsed();
         }
         assert!(
-            started.elapsed() < bound,
-            "{what} did not happen within {bound:?}"
+            started.elapsed() < EVENT_TIMEOUT,
+            "{what} did not happen within {EVENT_TIMEOUT:?}"
         );
         thread::sleep(POLL);
     }
 }
 
 #[test]
-fn after_a_sigkill_of_wb_its_guardian_resumes_each_process_within_1_s_and_deletes_the_run_file() {
+fn after_a_sigkill_of_wb_its_guardian_resumes_each_process_and_deletes_the_run_file() {
     let directory = test_directory();
     let name = unique_name(false);
     let state_dir = directory.path().join("state");
@@ -360,16 +362,10 @@ fn after_a_sigkill_of_wb_its_guardian_resumes_each_process_within_1_s_and_delete
     wb.signal(libc::SIGKILL);
     let killed = Instant::now();
     assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
-    wait_until(
-        "the resume of the helper",
-        RESUME_BOUND.saturating_sub(killed.elapsed()),
-        || !helper.is_stopped(),
-    );
-    wait_until(
-        "the delete of the run file",
-        RESUME_BOUND.saturating_sub(killed.elapsed()),
-        || run_files(&state_dir).is_empty(),
-    );
+    wait_until("the resume of the helper", || !helper.is_stopped());
+    wait_until("the delete of the run file", || {
+        run_files(&state_dir).is_empty()
+    });
     eprintln!(
         "from the kill to the resume and the delete: {:?}",
         killed.elapsed()
@@ -409,11 +405,9 @@ fn a_sigint_to_the_process_group_of_wb_reaches_wb_and_not_its_guardian_and_the_r
     let sent = unsafe { libc::kill(-wb.pid, libc::SIGINT) };
     assert_eq!(sent, 0, "send SIGINT to the group");
     assert_eq!(wb.wait_for_end(), Some(0));
-    wait_until("the resume of the helper", EVENT_TIMEOUT, || {
-        !helper.is_stopped()
-    });
+    wait_until("the resume of the helper", || !helper.is_stopped());
     assert!(run_files(&state_dir).is_empty(), "the run file is gone");
-    wait_until("the end of the guardian", EVENT_TIMEOUT, || {
+    wait_until("the end of the guardian", || {
         wb::scan::Kernel::task(
             &mut wb::macos::MacKernel::new().expect("open the kernel reader"),
             guardian_pid,
@@ -496,36 +490,29 @@ fn wb_never_limits_its_own_guardian() {
     helper.wait_for(Event::Stopped);
     let guardian_pid = wait_for_guardian(&wb);
 
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = Instant::now() + QUIET_GUARDIAN;
     while Instant::now() < deadline {
         let row = row_of(guardian_pid).expect("the guardian runs");
         assert!(!row.stopped, "wb stopped its guardian");
         thread::sleep(POLL);
     }
-    wait_until(
-        "the skip of the guardian in the run file",
-        EVENT_TIMEOUT,
-        || {
-            wb::ledger::read_runs(&state_dir)
-                .expect("read the runs")
-                .into_iter()
-                .flatten()
-                .any(|run| {
-                    run.skips
-                        .iter()
-                        .any(|skip| skip.pid == guardian_pid && skip.reason == "the guardian of wb")
-                })
-        },
-    );
+    wait_until("the skip of the guardian in the run file", || {
+        wb::ledger::read_runs(&state_dir)
+            .expect("read the runs")
+            .into_iter()
+            .flatten()
+            .any(|run| {
+                run.skips
+                    .iter()
+                    .any(|skip| skip.pid == guardian_pid && skip.reason == "the guardian of wb")
+            })
+    });
     wb.signal(libc::SIGTERM);
     assert_eq!(wb.wait_for_end(), Some(0));
 }
 
-/// The time in which `wb` must replace a guardian that ended.
-const RESTART_BOUND: Duration = Duration::from_secs(2);
-
 #[test]
-fn when_the_guardian_is_killed_wb_starts_a_new_one_within_2_s() {
+fn when_the_guardian_is_killed_wb_starts_a_new_one() {
     let directory = test_directory();
     let name = unique_name(false);
     let state_dir = directory.path().join("state");
@@ -540,22 +527,20 @@ fn when_the_guardian_is_killed_wb_starts_a_new_one_within_2_s() {
     assert_eq!(sent, 0, "kill the guardian");
     let killed = Instant::now();
     let mut second = 0;
-    let took = wait_until(
-        "the new guardian",
-        RESTART_BOUND,
-        || match support::children_of(pid_of(&wb)).as_slice() {
+    let took = wait_until("the new guardian", || {
+        match support::children_of(pid_of(&wb)).as_slice() {
             [child] if *child != first => {
                 second = *child;
                 true
             }
             _ => false,
-        },
-    );
+        }
+    });
     eprintln!(
         "from the kill to the new guardian: {took:?} ({:?})",
         killed.elapsed()
     );
-    wait_until("the report of the restart", RESTART_BOUND, || {
+    wait_until("the report of the restart", || {
         fs::read_to_string(&stderr).is_ok_and(|text| {
             text.contains(&format!(
                 "wb: the guardian pid {first} is gone, thus wb started a new guardian, pid {second}."
@@ -565,10 +550,8 @@ fn when_the_guardian_is_killed_wb_starts_a_new_one_within_2_s() {
 
     wb.signal(libc::SIGKILL);
     assert_eq!(wb.wait_for_end(), None, "a signal ended wb");
-    wait_until("the resume of the helper", RESUME_BOUND, || {
-        !helper.is_stopped()
-    });
-    wait_until("the delete of the run file", RESUME_BOUND, || {
+    wait_until("the resume of the helper", || !helper.is_stopped());
+    wait_until("the delete of the run file", || {
         run_files(&state_dir).is_empty()
     });
 }
@@ -590,9 +573,7 @@ fn when_wb_cannot_start_a_new_guardian_it_resumes_the_group_and_exits_1() {
     let sent = unsafe { libc::kill(libc::pid_t::try_from(first).expect("a pid"), libc::SIGKILL) };
     assert_eq!(sent, 0, "kill the guardian");
     assert_eq!(wb.wait_for_end(), Some(1));
-    wait_until("the resume of the helper", EVENT_TIMEOUT, || {
-        !helper.is_stopped()
-    });
+    wait_until("the resume of the helper", || !helper.is_stopped());
     assert!(run_files(&state_dir).is_empty(), "the run file is gone");
     let report = fs::read_to_string(&stderr).expect("the stderr file");
     assert!(

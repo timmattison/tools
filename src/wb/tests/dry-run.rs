@@ -45,7 +45,7 @@ const PARENT_HELPER: &str = "helper_parent";
 /// report ends at the first line of the next report, also the time that it
 /// waits for that next line. A report comes each second, and a loaded machine
 /// can delay one.
-const REPORT_TIMEOUT: Duration = Duration::from_secs(20);
+const REPORT_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The prefix of each line of a report that names a skipped process.
 const SKIPPED_PREFIX: &str = "  skipped pid ";
@@ -379,8 +379,8 @@ fn parse_skipped(rest: &str) -> (u32, String) {
 /// The count of the busy processes of the CPU test.
 const BUSY_COUNT: usize = 2;
 
-/// The deadline of the busy processes of the CPU test.
-const BUSY_DEADLINE: Duration = Duration::from_millis(3_000);
+/// The time that each busy process of the CPU test runs.
+const BUSY_LIFE: Duration = Duration::from_millis(3_000);
 
 /// The CPU use that the reports give agrees with the CPU time that the
 /// kernel gives for the busy processes when they end.
@@ -404,7 +404,7 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     assert_eq!(first.processes, 0, "no busy process yet: {first:?}");
 
     let mut busy: Vec<Running> = (0..BUSY_COUNT)
-        .map(|_| start_busy(&program, BUSY_DEADLINE))
+        .map(|_| start_busy(&program, BUSY_LIFE))
         .collect();
     // The deadline ends each busy process. A thread of its own waits on each
     // busy process, so that each wait looks at its child while the child

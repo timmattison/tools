@@ -54,11 +54,13 @@ const WARMUP: Duration = Duration::from_secs(1);
 /// The length of the window of a measured helper.
 const WINDOW: Duration = Duration::from_secs(5);
 
-/// The bound that each `wb` of these tests gets, in seconds.
-const EXIT_AFTER: &str = "60";
+/// The bound that each `wb` of these tests gets, in seconds. It is longer than
+/// the waits of one test together, so no `wb` ends by itself in a wait.
+const EXIT_AFTER: &str = "600";
 
-/// The deadline of a helper of these tests.
-const HELPER_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a helper of these tests. It is long for the same reason as
+/// [`EXIT_AFTER`].
+const HELPER_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The time that a test keeps `wb` stopped from outside while the group runs.
 /// It is shorter than [`STOP_GAP`], thus only the `SIGCONT` restarts the
@@ -68,7 +70,7 @@ const _: () = assert!(OUTSIDE_STOP.as_millis() < STOP_GAP.as_millis());
 
 /// The count of the times that a test stops `wb` from outside. A limit that
 /// does not restart at `SIGCONT` adds the CPU time of each run to one debt.
-/// At 0.01 cores, ten runs of [`OUTSIDE_STOP`] make a debt longer than
+/// At 0.005 cores, ten runs of [`OUTSIDE_STOP`] make a debt longer than
 /// [`EVENT_TIMEOUT`] when the busy member gets more than about 7% of a core.
 /// One run makes such a debt only above about 60% of a core.
 const OUTSIDE_STOPS: u32 = 10;
@@ -172,7 +174,7 @@ fn start_limit_ignoring(
 }
 
 /// The time that a test waits for a file to appear.
-const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+const FILE_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The time between two reads while a test waits for a file.
 const FILE_POLL: Duration = Duration::from_millis(10);
@@ -441,7 +443,7 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&directory.path().join("state"), &name, &["-p", "1"]);
+    let wb = start_limit(&directory.path().join("state"), &name, &["-p", "0.5"]);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
 
@@ -458,8 +460,8 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
         // Only a tick of wb after the SIGCONT stops the member again.
         busy.wait_for(Event::Stopped);
     }
-    // At 0.01 cores, a stop that holds the use of one scan period lasts about
-    // 1 s, thus a second stop comes soon. A debt of the runs while wb was
+    // At 0.005 cores, a stop that holds the use of one scan period lasts about
+    // 2 s, thus a second stop comes soon. A debt of the runs while wb was
     // stopped holds the member stopped past EVENT_TIMEOUT. The wait does not
     // see each `Continued` of the member (see `Event::Continued`), thus the
     // test waits for the second stop.
@@ -1089,7 +1091,7 @@ fn holds_skip(file: &Path, pid: u32, reason: &str) -> bool {
 fn a_protection_skip_is_in_the_run_file_and_on_stderr_once() {
     let mut sleeper_command = childenv::fixture_command("/bin/sleep");
     sleeper_command
-        .arg("30")
+        .arg("600")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let sleeper = Watched::start(sleeper_command);
