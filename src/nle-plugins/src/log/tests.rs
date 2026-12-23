@@ -66,6 +66,28 @@ fn a_stream_makes_whole_lines_when_the_other_stream_writes_between_them() {
     );
 }
 
+/// A tab is normal in a log line. Each other control character becomes U+FFFD.
+#[test]
+fn a_line_of_the_log_holds_no_control_character_other_than_a_tab() {
+    let lines = lines_of(|call| {
+        call.write_bytes(
+            LogSource::Stderr,
+            "\u{1b}[31mred\u{1b}[0m\tcafé\r\n".as_bytes(),
+        );
+        call.write_line(LogSource::Info, "a\0b\u{7f}\u{85}日本語\tc");
+    });
+    assert_eq!(
+        lines,
+        [
+            line(
+                LogSource::Stderr,
+                "\u{fffd}[31mred\u{fffd}[0m\tcafé\u{fffd}"
+            ),
+            line(LogSource::Info, "a\u{fffd}b\u{fffd}\u{fffd}日本語\tc"),
+        ]
+    );
+}
+
 #[test]
 fn the_three_sources_of_one_call_share_one_bound() {
     let row = "x".repeat(1023);
@@ -166,4 +188,31 @@ fn a_stream_takes_each_write_past_the_bound() {
     let log = PluginLog::default();
     log.append(&call);
     assert_eq!(log.lines()[0].text.len(), CALL_LOG_BYTES);
+}
+
+#[test]
+fn a_call_that_writes_a_line_tells_each_reader_of_the_log() {
+    let log = PluginLog::default();
+    let mut changes = log.changes();
+    let call = CallLogHandle::default();
+    log.append(&call);
+    assert!(
+        !changes.has_changed().unwrap(),
+        "a call that writes nothing changes no log"
+    );
+    for text in ["one", "two"] {
+        call.write_line(LogSource::Info, text);
+        // The clone is the same log, as in the filter of a plugin.
+        log.clone().append(&call);
+        assert!(changes.has_changed().unwrap(), "after the line {text}");
+        changes.mark_unchanged();
+        assert_eq!(log.lines().last(), Some(&line(LogSource::Info, text)));
+    }
+}
+
+#[test]
+fn a_log_is_equal_only_to_a_clone_of_itself() {
+    let log = PluginLog::default();
+    assert_eq!(log, log.clone());
+    assert_ne!(log, PluginLog::default());
 }

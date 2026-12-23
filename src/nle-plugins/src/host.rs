@@ -9,7 +9,7 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Store, Strategy};
 
 use crate::abi;
 use crate::error::{HostError, LoadError, LoadProblem};
-use crate::manifest::{PluginFolder, PluginType};
+use crate::manifest::{Manifest, PluginFolder, PluginType};
 use crate::plugin::{FilterPlugin, InPlaceFilterPlugin, Loaded, Plugin, SpanFilterPlugin};
 use crate::sandbox::{self, CallState, Limits, Sandbox};
 
@@ -97,13 +97,26 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Gives a [`LoadError`] when the manifest breaks a rule, when the plugin is
-    /// not a filter, or when its component does not agree with the API of this
-    /// host.
+    /// Gives a [`LoadError`] when the manifest breaks a rule, when `entry` does
+    /// not give a regular file inside the folder, when the plugin is not a
+    /// filter, or when its component does not agree with the API of this host.
     pub fn load(&self, folder: &Path, limits: Limits) -> Result<Plugin, LoadError> {
-        let folder = PluginFolder::open(folder)?;
-        let manifest = folder.manifest().clone();
-        self.load_component(&folder, limits)
+        self.load_folder(&PluginFolder::open(folder)?, limits)
+    }
+
+    /// Loads the filter plugin in `folder` as [`Host::load`] does, and does not
+    /// read the manifest again. An editor that compares the names of its plugins
+    /// first loads the same name that it compared.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`LoadError`] when `entry` does not give a regular file inside
+    /// the folder, when the plugin is not a filter, or when its component does
+    /// not agree with the API of this host.
+    pub fn load_folder(&self, folder: &PluginFolder, limits: Limits) -> Result<Plugin, LoadError> {
+        let manifest = folder.manifest();
+        let component = folder.component()?;
+        self.load_component(manifest.clone(), &component, limits)
             .map_err(|problem| LoadError::Plugin {
                 plugin: manifest.name().clone(),
                 version: manifest.version().clone(),
@@ -111,8 +124,12 @@ impl Host {
             })
     }
 
-    fn load_component(&self, folder: &PluginFolder, limits: Limits) -> Result<Plugin, LoadProblem> {
-        let manifest = folder.manifest().clone();
+    fn load_component(
+        &self,
+        manifest: Manifest,
+        path: &Path,
+        limits: Limits,
+    ) -> Result<Plugin, LoadProblem> {
         let plugin_type = manifest.plugin_type();
         if !matches!(
             plugin_type,
@@ -120,7 +137,6 @@ impl Host {
         ) {
             return Err(LoadProblem::Type(plugin_type));
         }
-        let path = folder.component();
         let bytes = std::fs::read(path).map_err(|source| LoadProblem::Read {
             path: path.to_path_buf(),
             source,

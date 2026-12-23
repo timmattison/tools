@@ -1,5 +1,5 @@
-//! The gzip-aware JSON load and the atomic JSON save that a recording and an
-//! edit project share.
+//! The gzip-aware JSON load and the atomic JSON save of each kind of file that
+//! the editor keeps.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -11,7 +11,7 @@ use crate::error::NleError;
 
 /// Load a value from a JSON file, auto-detecting gzip compression via magic bytes.
 ///
-/// `noun` names the kind of file (`"recording"` or `"project"`) in the messages.
+/// `noun` names the kind of file in the messages, for example `"recording"`.
 ///
 /// # Errors
 /// Returns `NleError::LoadError` when the file cannot be opened or read,
@@ -55,7 +55,7 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path, noun: &str) -> Result<T, Nl
 
 /// Save a value as JSON to a file, optionally using gzip compression.
 ///
-/// `noun` names the kind of file (`"recording"` or `"project"`) in the messages.
+/// `noun` names the kind of file in the messages, for example `"recording"`.
 ///
 /// The data goes to a temp file in the directory of `path`. The temp file
 /// is synced, given the mode of the old file, and renamed over `path`, so

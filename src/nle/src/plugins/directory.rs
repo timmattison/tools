@@ -1,0 +1,184 @@
+//! The plugins directory: it loads each plugin folder of the user, and it keeps
+//! the reason for each folder that does not load.
+
+use std::cell::LazyCell;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
+
+use super::{load_folder, LoadedPlugin};
+use crate::pipeline::FilterRegistry;
+use crate::types::FilterKind;
+
+#[cfg(test)]
+mod tests;
+
+/// The start of the kind of each plugin filter. A built-in kind never holds a
+/// colon, thus a plugin never takes the place of a built-in filter.
+const KIND_PREFIX: &str = "plugin:";
+
+/// The plugins directory below the data directory of the user.
+const PLUGINS_DIRECTORY: [&str; 2] = ["nle", "plugins"];
+
+/// A folder of the plugins directory that did not load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedFolder {
+    /// The path of the folder.
+    pub folder: PathBuf,
+    /// The fact, and then the next step.
+    pub reason: String,
+}
+
+/// What a load of the plugins directory gave.
+#[derive(Clone, Default)]
+pub struct InstalledPlugins {
+    /// Each plugin that loaded, in the order of the folder names.
+    pub loaded: Vec<LoadedPlugin>,
+    /// Each folder that did not load, in the order of the folder names.
+    pub failed: Vec<FailedFolder>,
+    /// The reason why the editor cannot read the directory itself.
+    pub problem: Option<String>,
+}
+
+impl InstalledPlugins {
+    /// A registry with each filter that ships with the app, and each plugin
+    /// under its [`kind`].
+    #[must_use]
+    pub fn registry(&self) -> FilterRegistry {
+        let mut registry = crate::filters::registry();
+        for plugin in &self.loaded {
+            plugin
+                .filter
+                .register(&mut registry, kind(plugin.manifest.name()));
+        }
+        registry
+    }
+
+    /// Adds a folder that did not load.
+    fn fail(&mut self, folder: PathBuf, reason: String) {
+        self.failed.push(FailedFolder { folder, reason });
+    }
+}
+
+/// The plugins directory of the user, `<data dir>/nle/plugins`, or `None` when
+/// the system names no data directory.
+#[must_use]
+pub fn path() -> Option<PathBuf> {
+    dirs::data_dir().map(|mut directory| {
+        directory.extend(PLUGINS_DIRECTORY);
+        directory
+    })
+}
+
+/// The kind of the filter of the plugin `name`: `plugin:<name>`.
+#[must_use]
+pub fn kind(name: &PluginName) -> FilterKind {
+    FilterKind::new(format!("{KIND_PREFIX}{name}"))
+}
+
+/// Loads each plugin folder in `directory`. Each call of a plugin gets
+/// `limits`.
+///
+/// - A folder whose name starts with `.` is not a plugin folder, and neither is
+///   a file. An install writes into such a folder until it is complete.
+/// - A folder that fails to load does not stop the load of the others.
+/// - When two folders have the same plugin name, neither loads. Each folder with
+///   a valid manifest counts, also when its component is absent or broken.
+/// - A directory that does not exist holds no plugin.
+///
+/// `host` gives the host of the plugins. The load calls it only when a folder
+/// has a valid manifest, because the start of the host takes time.
+#[must_use]
+pub fn load<'h>(
+    directory: &Path,
+    limits: Limits,
+    host: impl FnOnce() -> Result<&'h Host, &'h HostError>,
+) -> InstalledPlugins {
+    let folders = match plugin_folders(directory) {
+        Ok(folders) => folders,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return InstalledPlugins {
+                problem: Some(format!(
+                    "cannot read the plugins directory {}: {error}. Make sure that it is a \
+                     directory that you can read, and start the editor again.",
+                    directory.display()
+                )),
+                ..InstalledPlugins::default()
+            }
+        }
+    };
+    let mut plugins = InstalledPlugins::default();
+    let mut opened = Vec::new();
+    for path in folders {
+        match PluginFolder::open(&path) {
+            Ok(folder) => opened.push((path, folder)),
+            Err(error) => plugins.fail(path, error.to_string()),
+        }
+    }
+    // The first folder that needs the host starts it, and each other one takes
+    // the same answer.
+    let host = LazyCell::new(host);
+    for (path, folder) in &opened {
+        let outcome = refuse_a_shared_name(&opened, folder).and_then(|()| {
+            let host = (*host).map_err(ToString::to_string)?;
+            load_folder(host, folder, limits).map_err(|error| error.to_string())
+        });
+        match outcome {
+            Ok(plugin) => plugins.loaded.push(plugin),
+            Err(reason) => plugins.fail(path.clone(), reason),
+        }
+    }
+    plugins.failed.sort_by(|a, b| a.folder.cmp(&b.folder));
+    plugins
+}
+
+/// The plugin folders in `directory`, in the order of their names. A broken
+/// link counts as a folder, thus the user sees why it does not load.
+fn plugin_folders(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
+        let other = fs::metadata(&path).is_ok_and(|metadata| !metadata.is_dir());
+        if !hidden && !other {
+            folders.push(path);
+        }
+    }
+    folders.sort();
+    Ok(folders)
+}
+
+/// Refuses `folder` when more than one of the `opened` folders has its plugin
+/// name. The reason names each of them.
+fn refuse_a_shared_name(
+    opened: &[(PathBuf, PluginFolder)],
+    folder: &PluginFolder,
+) -> Result<(), String> {
+    let name = folder.manifest().name();
+    let mut same: Vec<String> = opened
+        .iter()
+        .filter(|(_, other)| other.manifest().name() == name)
+        .map(|(path, _)| format!("`{}`", folder_name(path)))
+        .collect();
+    match same.pop() {
+        Some(last) if !same.is_empty() => Err(format!(
+            "the folders {} and {last} have the same plugin name `{name}`, thus none of them \
+             loads. Keep one of them, or give each plugin its own `name` in plugin.json. Then \
+             start the editor again.",
+            same.join(", ")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The name of the folder at `path`, for a person to read.
+#[must_use]
+pub fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}

@@ -248,9 +248,15 @@ cp -R dist/hide-input ~/.local/share/nle/plugins/
 A project names the filter by the kind `plugin:<name>`, for example
 `plugin:hide-input`.
 
-**The editor does not read this directory yet.** Issue #809 adds the load of the
-directory to the editor. Until then, only a test or a program that uses
-`nle-plugins` runs a plugin.
+Then start the editor again, because it does not watch the directory.
+The **Plugins** section of the properties panel shows each plugin that loaded,
+and each folder that did not load with the reason. The editor ignores a folder
+whose name starts with `.`. Two folders with the same `name` in `plugin.json` do
+not load.
+
+**The window has no control that adds a plugin filter to a project yet.** Issue
+#810 adds it. Until then, a test or a program that uses `nle` or `nle-plugins`
+runs a plugin.
 
 ## What a plugin can do
 
@@ -266,7 +272,7 @@ from one call to the next, and the same input always gives the same answer.
 | Threads | None. |
 | WASI | Version 0.2. A component that imports WASI 0.3 does not load. |
 
-One call has these limits:
+One call has these limits. The user can change them in the **Plugins** section:
 
 | Limit | Default | Notes |
 | --- | --- | --- |
@@ -277,7 +283,8 @@ One call has these limits:
 A call that passes a limit fails the render. The error names the plugin, its
 version, and the limit. An `Err` answer and a panic also fail the render. The
 editor shows the text of an `Err` answer to the user, thus write in it what the
-user can do.
+user can do. The text can have more than one line. The editor shows its first
+2,000 characters, and it shows each other control character as U+FFFD.
 
 ## The log
 
@@ -290,7 +297,10 @@ panic.
   the plugin.
 - The host keeps the newest 1 MiB of each plugin in memory. Each plugin has a
   log of its own.
-- Read the log with `plugin.log().lines()`, as the test above does.
+- Each control character other than a tab becomes U+FFFD. Thus write no ANSI
+  colors to the log.
+- In the editor, click **Show Log** of the plugin in the **Plugins** section. In
+  a test, read the log with `plugin.log().lines()`, as the test above does.
 - When the component does not start, no plugin exists. The load error shows the
   last 5 lines of the log, and `LoadProblem::Start` holds all of them.
 

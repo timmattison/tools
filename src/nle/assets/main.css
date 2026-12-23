@@ -765,6 +765,48 @@ h3 {
   font-size: 13px;
 }
 
+/* One plugin, or one folder that did not load, in the Plugins section. */
+.plugin {
+  padding: 6px 0;
+  border-bottom: 1px solid #313244;
+  font-size: 13px;
+}
+
+.plugin-name {
+  margin-right: 8px;
+  color: #cdd6f4;
+  font-weight: 600;
+}
+
+.plugin-facts {
+  color: #6c7086;
+}
+
+/* A path or a reason has no space for a long stretch, and a reason can hold
+   line feeds. */
+.plugin-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.plugin-failure {
+  color: #f38ba8;
+  font-size: 12px;
+}
+
+/* The reversed column puts the start of the scroll at the end of the text, thus
+   a long log shows its newest line. The order of the lines stays the same. */
+.plugin-log {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 200px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  overflow: auto;
+  background: #1e1e2e;
+  font-size: 12px;
+}
+
 /* The strip of the marks under the timeline: one bar for the edited
    recording, and one tick for each mark, in its place on the bar. */
 .mark-strip {

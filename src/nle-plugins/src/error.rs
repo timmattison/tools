@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::log::LogLine;
+use crate::log::{visible, LogLine};
 use crate::manifest::{PluginName, PluginType};
 
 #[cfg(test)]
@@ -13,6 +13,11 @@ const SHOWN_LOG_LINES: usize = 5;
 
 /// The characters of one log line that the text of a load error shows.
 const SHOWN_LINE_CHARS: usize = 200;
+
+/// The characters of the `Err` answer of a plugin that the text of an error
+/// shows. The answer tells the user what to do, thus the limit is larger than
+/// the limit of a log line.
+const SHOWN_ANSWER_CHARS: usize = 2000;
 
 /// The reason why the editor refuses the manifest of a plugin.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +34,17 @@ pub enum ManifestError {
         path: PathBuf,
         /// The error of the operating system.
         source: std::io::Error,
+    },
+    /// The file of the manifest is too large.
+    #[error(
+        "{} has more than {limit} bytes. Make the file smaller, for example with shorter texts.",
+        path.display()
+    )]
+    Size {
+        /// The file.
+        path: PathBuf,
+        /// The largest size of a manifest in bytes.
+        limit: u64,
     },
     /// The text is not JSON, or its top level is not an object.
     #[error("plugin.json is not a JSON object: {0}. Write one valid JSON object in the file.")]
@@ -50,7 +66,7 @@ impl ManifestError {
     pub fn field(&self) -> Option<&str> {
         match self {
             Self::Field { field, .. } => Some(field),
-            Self::Read { .. } | Self::Json(_) => None,
+            Self::Read { .. } | Self::Size { .. } | Self::Json(_) => None,
         }
     }
 }
@@ -85,8 +101,10 @@ impl OptionError {
 /// [`LoadProblem::Start`] add the next step.
 #[derive(Debug, thiserror::Error)]
 pub enum CallFailure {
-    /// The plugin answered an error.
-    #[error("answered an error: {0}")]
+    /// The plugin answered an error. The field holds the full answer. The text
+    /// of the error shows its start, with no control character other than the
+    /// line feed.
+    #[error("answered an error: {}", shown_text(.0, SHOWN_ANSWER_CHARS, '\n'))]
     Answer(String),
     /// The code of the plugin trapped, for example on a Rust panic.
     #[error("trapped: {0}.")]
@@ -289,27 +307,25 @@ fn log_end(log: &[LogLine]) -> String {
     format!(" The last lines of its log are: {}.", lines.join(", "))
 }
 
-/// A log line in backticks. The plugin wrote the text, thus a control
-/// character does not reach a terminal, and a long line is cut.
+/// A log line in backticks, with its tabs.
 fn shown_line(line: &LogLine) -> String {
-    let mut characters = line.text.chars();
-    let shown: String = characters
+    format!("`{}`", shown_text(&line.text, SHOWN_LINE_CHARS, '\t'))
+}
+
+/// The first `limit` characters of `text`, and `…` when more come after them.
+/// The plugin wrote the text, thus no control character other than `kept`
+/// reaches a terminal or a window.
+fn shown_text(text: &str, limit: usize, kept: char) -> String {
+    let mut characters = text.chars();
+    let mut shown: String = characters
         .by_ref()
-        .take(SHOWN_LINE_CHARS)
-        .map(|character| {
-            if character.is_control() {
-                char::REPLACEMENT_CHARACTER
-            } else {
-                character
-            }
-        })
+        .take(limit)
+        .map(|character| visible(character, kept))
         .collect();
-    let cut = if characters.next().is_some() {
-        "…"
-    } else {
-        ""
-    };
-    format!("`{shown}{cut}`")
+    if characters.next().is_some() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// The reason why the editor does not load a plugin folder.

@@ -8,13 +8,18 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use nle_plugins::{abi, Host, Limits, LoadError, Manifest, Plugin, PluginLog};
+use nle_plugins::{abi, Host, Limits, LoadError, Manifest, Plugin, PluginFolder, PluginLog};
 
 use crate::pipeline::{
-    FilterFn, InPlaceFilterFn, Knot, Mark, RegionView, Span, SpanContext, SpanFilterFn,
+    FilterFn, FilterRegistry, InPlaceFilterFn, Knot, Mark, RegionView, Span, SpanContext,
+    SpanFilterFn,
 };
-use crate::types::{Event, EventType};
+use crate::types::{Event, EventType, FilterKind};
 
+pub mod directory;
+#[cfg(test)]
+pub(crate) mod fixtures;
+pub mod store;
 #[cfg(test)]
 mod tests;
 
@@ -30,12 +35,37 @@ pub enum PluginFilter {
     Span(Arc<SpanFilterFn>),
 }
 
+impl PluginFilter {
+    /// Registers the filter in `registry` under `kind`, with the function of its
+    /// form.
+    pub fn register(&self, registry: &mut FilterRegistry, kind: FilterKind) {
+        match self {
+            Self::Events(filter) => {
+                let filter = Arc::clone(filter);
+                registry.register(kind, move |events, options| filter(events, options));
+            }
+            Self::InPlace(filter) => {
+                let filter = Arc::clone(filter);
+                registry.register_in_place(kind, move |events, region, options| {
+                    filter(events, region, options)
+                });
+            }
+            Self::Span(filter) => {
+                let filter = Arc::clone(filter);
+                registry.register_span(kind, move |span, context, options| {
+                    filter(span, context, options)
+                });
+            }
+        }
+    }
+}
+
 /// A plugin that the editor loaded.
 #[derive(Clone)]
 pub struct LoadedPlugin {
     /// The manifest of the plugin.
     pub manifest: Manifest,
-    /// What the plugin wrote, over all of its calls.
+    /// What the plugin wrote, over its load and all of its calls.
     pub log: PluginLog,
     /// The filter. An error of it names the plugin, its version, and the cause.
     pub filter: PluginFilter,
@@ -48,7 +78,16 @@ pub struct LoadedPlugin {
 /// Gives a [`LoadError`] when the manifest breaks a rule, when the plugin is not
 /// a filter, or when its component does not agree with the plugin API.
 pub fn load(host: &Host, folder: &Path, limits: Limits) -> Result<LoadedPlugin, LoadError> {
-    let plugin = host.load(folder, limits)?;
+    load_folder(host, &PluginFolder::open(folder)?, limits)
+}
+
+/// Loads the filter plugin in `folder`, whose manifest is open already.
+fn load_folder(
+    host: &Host,
+    folder: &PluginFolder,
+    limits: Limits,
+) -> Result<LoadedPlugin, LoadError> {
+    let plugin = host.load_folder(folder, limits)?;
     Ok(LoadedPlugin {
         manifest: plugin.manifest().clone(),
         log: plugin.log().clone(),

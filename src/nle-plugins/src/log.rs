@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use tokio::io::AsyncWrite;
+use tokio::sync::watch;
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p2::{OutputStream, Pollable, StreamResult};
 
@@ -54,14 +55,25 @@ pub struct LogLine {
     /// Where the line comes from.
     pub source: LogSource,
     /// The text of the line, with no end of line. A byte that is not UTF-8 is
-    /// U+FFFD.
+    /// U+FFFD, and each control character other than a tab is also U+FFFD.
     pub text: String,
 }
 
 /// The log of one plugin. It lives in memory, as long as a clone of it lives. A
 /// clone reads and writes the same log.
 #[derive(Debug, Clone, Default)]
-pub struct PluginLog(Arc<Mutex<Lines>>);
+pub struct PluginLog {
+    lines: Arc<Mutex<Lines>>,
+    /// Tells each receiver of [`PluginLog::changes`] about new lines.
+    changes: watch::Sender<()>,
+}
+
+impl PartialEq for PluginLog {
+    /// Two values are equal when they are the same log. The lines do not count.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.lines, &other.lines)
+    }
+}
 
 /// The lines of a plugin log, with the oldest line first.
 #[derive(Debug, Default)]
@@ -81,14 +93,33 @@ impl PluginLog {
     /// The lines of the log, with the oldest line first.
     #[must_use]
     pub fn lines(&self) -> Vec<LogLine> {
-        lock(&self.0).lines.iter().cloned().collect()
+        lock(&self.lines).lines.iter().cloned().collect()
+    }
+
+    /// A receiver that gets a notice after each call that added a line. A
+    /// window that shows the log waits on it, and it reads
+    /// [`PluginLog::lines`] again after each notice. The wait ends with an
+    /// error when the last clone of the log goes away.
+    #[must_use]
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
     }
 
     /// Moves the lines of one call to the end of the log. The lines of two
     /// calls that run at the same time do not mix.
     pub(crate) fn append(&self, call: &CallLogHandle) {
         let new_lines = std::mem::take(&mut *lock(&call.0)).into_lines();
-        let log = &mut *lock(&self.0);
+        if new_lines.is_empty() {
+            return;
+        }
+        self.keep(new_lines);
+        // The lock is free again, thus a reader that wakes does not wait.
+        self.changes.send_replace(());
+    }
+
+    /// Adds `new_lines`, and drops the oldest lines past the bound.
+    fn keep(&self, new_lines: Vec<LogLine>) {
+        let log = &mut *lock(&self.lines);
         for line in new_lines {
             log.cost += cost(&line);
             log.lines.push_back(line);
@@ -106,6 +137,17 @@ impl PluginLog {
 /// complete before its lock ends, thus the value is usable.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `character`, or U+FFFD when it is a control character other than `kept`.
+/// The plugin wrote the text, thus no control character reaches a terminal or a
+/// window. A caller keeps the one control character that its text needs.
+pub(crate) fn visible(character: char, kept: char) -> char {
+    if character.is_control() && character != kept {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        character
+    }
 }
 
 /// What one call wrote.
@@ -180,7 +222,10 @@ impl CallLog {
             .into_iter()
             .map(|(source, text)| LogLine {
                 source,
-                text: String::from_utf8_lossy(&text).into_owned(),
+                text: String::from_utf8_lossy(&text)
+                    .chars()
+                    .map(|character| visible(character, '\t'))
+                    .collect(),
             })
             .collect();
         if dropped > 0 {

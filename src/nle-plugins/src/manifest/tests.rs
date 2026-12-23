@@ -394,7 +394,9 @@ fn plugin_folder(folder: &Path, entry: &str) {
 
 /// Makes sure that `folder` is refused for its `entry`, with `next_step`.
 fn assert_entry_refused(folder: &Path, next_step: &str) {
-    let error = PluginFolder::open(folder).expect_err(next_step);
+    let error = PluginFolder::open(folder)
+        .and_then(|plugin| plugin.component())
+        .expect_err(next_step);
     assert_eq!(error.field(), Some("entry"), "{error}");
     let message = error.to_string();
     assert!(message.contains(next_step), "{message}");
@@ -411,7 +413,7 @@ fn a_plugin_folder_gives_the_manifest_and_the_canonical_component() {
 
     assert_eq!(plugin.manifest().name().as_str(), "my-filter");
     assert_eq!(
-        plugin.component(),
+        plugin.component().unwrap(),
         root.path()
             .canonicalize()
             .unwrap()
@@ -437,6 +439,71 @@ fn a_manifest_that_is_not_utf8_cannot_be_read() {
     let error = PluginFolder::open(root.path()).unwrap_err();
     assert!(matches!(error, ManifestError::Read { .. }), "{error}");
     assert!(error.to_string().contains("UTF-8"), "{error}");
+}
+
+/// The text of a valid manifest, with spaces at its end to make `length` bytes.
+fn manifest_of_length(length: usize) -> String {
+    let mut text = with("entry", "plugin.wasm");
+    text.push_str(&" ".repeat(length - text.len()));
+    text
+}
+
+#[test]
+fn a_manifest_over_the_size_limit_is_refused() {
+    let limit = usize::try_from(MAX_MANIFEST_BYTES).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    plugin_folder(root.path(), "plugin.wasm");
+    fs::write(root.path().join("plugin.wasm"), "component").unwrap();
+    let file = root.path().join(Manifest::FILE_NAME);
+
+    fs::write(&file, manifest_of_length(limit)).unwrap();
+    PluginFolder::open(root.path()).expect("a manifest at the limit is valid");
+
+    fs::write(&file, manifest_of_length(limit + 1)).unwrap();
+    let error = PluginFolder::open(root.path()).expect_err("one byte over the limit");
+    assert!(matches!(error, ManifestError::Size { .. }), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("more than 65536 bytes"), "{message}");
+    assert!(message.contains("Make the file smaller"), "{message}");
+}
+
+/// A directory is the special file that each system has. A FIFO takes the same
+/// path, and an open of a FIFO waits for a writer.
+#[test]
+fn a_manifest_that_is_not_a_regular_file_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join(Manifest::FILE_NAME)).unwrap();
+    let error = PluginFolder::open(root.path()).unwrap_err();
+    assert!(matches!(error, ManifestError::Read { .. }), "{error}");
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+}
+
+/// The time that the open of a folder with a FIFO can take.
+#[cfg(unix)]
+const OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_is_a_fifo_does_not_stop_the_open() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(Manifest::FILE_NAME);
+    let made = childenv::fixture_command("mkfifo")
+        .arg(&file)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+
+    let (sender, answer) = std::sync::mpsc::channel();
+    let folder = root.path().to_path_buf();
+    // The thread is not joined. A failed test leaves it at the open of the FIFO.
+    std::thread::spawn(move || {
+        sender.send(PluginFolder::open(&folder).map(drop)).ok();
+    });
+    let error = answer
+        .recv_timeout(OPEN_LIMIT)
+        .expect("the open must not wait for a writer")
+        .expect_err("a FIFO is not a manifest");
+    assert!(error.to_string().contains("not a regular file"), "{error}");
 }
 
 #[test]
@@ -502,7 +569,7 @@ mod links {
         symlink("real.wasm", root.path().join("plugin.wasm")).unwrap();
         let plugin = PluginFolder::open(root.path()).unwrap();
         assert_eq!(
-            plugin.component(),
+            plugin.component().unwrap(),
             root.path().canonicalize().unwrap().join("real.wasm")
         );
     }
@@ -517,7 +584,7 @@ mod links {
         symlink(&folder, &link).unwrap();
         let plugin = PluginFolder::open(&link).unwrap();
         assert_eq!(
-            plugin.component(),
+            plugin.component().unwrap(),
             folder.canonicalize().unwrap().join("plugin.wasm")
         );
     }
