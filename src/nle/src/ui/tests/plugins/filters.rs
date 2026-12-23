@@ -78,26 +78,26 @@ async fn each_option_type_shows_its_widget_with_its_label_and_its_help() {
     let window = open_with_plugins(&home_with(&widgets_manifest())).await;
     let page = window.html();
     for (label, widget) in [
-        ("Argument", "<input type=\"text\" value=\"\"/>"),
+        ("Argument", "<input type=\"text\" value=\"\" aria-invalid=false/>"),
         (
             "Count",
-            "<input type=\"number\" step=\"1\" min=\"1\" max=\"10\" value=\"3\"/>",
+            "<input type=\"number\" step=\"1\" min=\"1\" max=\"10\" value=\"3\" aria-invalid=false/>",
         ),
         (
             "Level",
-            "<input type=\"range\" step=\"0.5\" min=\"0\" max=\"100\" value=\"50\"/>\
+            "<input type=\"range\" step=\"0.5\" min=\"0\" max=\"100\" value=\"50\" aria-invalid=false/>\
              <span class=\"plugin-option-value\">50</span>",
         ),
-        ("Loud", "<input type=\"checkbox\" checked=true/>"),
+        ("Loud", "<input type=\"checkbox\" checked=true aria-invalid=false/>"),
         (
             "Mode",
-            "<select><option value=\"fast\" selected=true>fast</option>\
+            "<select aria-invalid=false><option value=\"fast\" selected=true>fast</option>\
              <option value=\"slow\">slow</option></select>",
         ),
-        ("Probe", "<input type=\"text\" value=\"echo\"/>"),
+        ("Probe", "<input type=\"text\" value=\"echo\" aria-invalid=false/>"),
         (
             "Rate",
-            "<input type=\"number\" step=\"any\" min=\"0.5\" value=\"1.5\"/>",
+            "<input type=\"number\" step=\"any\" min=\"0.5\" value=\"1.5\" aria-invalid=false/>",
         ),
     ] {
         assert_eq!(field(&page, label), widget, "{label}");

@@ -78,7 +78,8 @@ struct Form {
 }
 
 /// One option in the form: the text that its widget shows, and the value of
-/// that text or its problem.
+/// that text, or the reason why the option refuses it. The reason comes after a
+/// subject, for example "the value".
 struct Field {
     text: String,
     value: Result<Value, String>,
@@ -95,21 +96,20 @@ impl Form {
         }
     }
 
-    /// The text and the value of `option`.
+    /// The text and the value of `option`. The check is the one that the host
+    /// makes before each call, thus the panel refuses what the render refuses.
     fn field(&self, option: &DeclaredOption) -> Field {
         let option_type = option.option_type();
-        match self.typed.get(option.key().as_str()) {
-            Some(text) => Field {
-                text: text.clone(),
-                value: value_of(option_type, text),
-            },
+        let (text, value) = match self.typed.get(option.key().as_str()) {
+            Some(text) => (text.clone(), value_of(option_type, text)),
             None => {
                 let value = Value::from(option.default_value().clone());
-                Field {
-                    text: text_of(option_type, &value),
-                    value: Ok(value),
-                }
+                (text_of(option_type, &value), Ok(value))
             }
+        };
+        Field {
+            text,
+            value: value.and_then(|value| option.check(&value).map(|_| value)),
         }
     }
 
@@ -215,27 +215,38 @@ pub(super) fn PluginFiltersPanel(
     }
 }
 
-/// The widget of `option` with its label and its help text. The widget shows
-/// `field`, and `set` gets each text that a person types or chooses.
+/// The widget of `option` with its label, its help text, and the problem of its
+/// value. The widget shows `field`, and `set` gets each text that a person types
+/// or chooses.
 fn option_field(
     option: &DeclaredOption,
     field: &Field,
     set: impl FnMut(String) + 'static,
 ) -> Element {
+    let problem = field.value.as_ref().err();
     rsx! {
         label { class: "edit-field",
             {option.label()}
-            {widget(option.option_type(), &field.text, set)}
+            {widget(option.option_type(), &field.text, problem.is_some(), set)}
         }
         if let Some(help) = option.help() {
             p { class: "edit-hint plugin-text", {help} }
+        }
+        if let Some(problem) = problem {
+            p { class: "plugin-failure plugin-text", "The value {problem}" }
         }
     }
 }
 
 /// The widget of an option of the type `option_type` that shows `text`, by the
-/// table of the options of the design. `set` gets each new text.
-fn widget(option_type: &OptionType, text: &str, mut set: impl FnMut(String) + 'static) -> Element {
+/// table of the options of the design. `invalid` marks a value with a problem.
+/// `set` gets each new text.
+fn widget(
+    option_type: &OptionType,
+    text: &str,
+    invalid: bool,
+    mut set: impl FnMut(String) + 'static,
+) -> Element {
     // The webview limits the value of a slider to the limits that it knows,
     // thus each `value` comes after them.
     match option_type {
@@ -250,20 +261,32 @@ fn widget(option_type: &OptionType, text: &str, mut set: impl FnMut(String) + 's
                 min: "{min}",
                 max: "{max}",
                 value: "{text}",
+                aria_invalid: invalid,
                 oninput: move |event| set(event.value()),
             }
             span { class: "plugin-option-value", {text} }
         },
-        &OptionType::Number { min, max, step } => {
-            number_field(text, step_text(step), limit_text(min), limit_text(max), set)
-        }
-        &OptionType::Integer { min, max } => {
-            number_field(text, "1".to_owned(), limit_text(min), limit_text(max), set)
-        }
+        &OptionType::Number { min, max, step } => number_field(
+            text,
+            invalid,
+            step_text(step),
+            limit_text(min),
+            limit_text(max),
+            set,
+        ),
+        &OptionType::Integer { min, max } => number_field(
+            text,
+            invalid,
+            "1".to_owned(),
+            limit_text(min),
+            limit_text(max),
+            set,
+        ),
         OptionType::Boolean => rsx! {
             input {
                 r#type: "checkbox",
                 checked: text == true.to_string(),
+                aria_invalid: invalid,
                 onchange: move |event| set(event.checked().to_string()),
             }
         },
@@ -273,12 +296,13 @@ fn widget(option_type: &OptionType, text: &str, mut set: impl FnMut(String) + 's
             input {
                 r#type: "text",
                 value: "{text}",
+                aria_invalid: invalid,
                 oninput: move |event| set(event.value()),
                 onkeydown: keep_keys_in_field,
             }
         },
         OptionType::Enum { values } => rsx! {
-            select { oninput: move |event| set(event.value()),
+            select { aria_invalid: invalid, oninput: move |event| set(event.value()),
                 for value in values {
                     option { key: "{value}", value: "{value}", selected: value == text, {value.as_str()} }
                 }
@@ -288,9 +312,11 @@ fn widget(option_type: &OptionType, text: &str, mut set: impl FnMut(String) + 's
 }
 
 /// A number field that shows `text`. The webview steps the value by `step` from
-/// `min` to `max`, but a person can type each number. `set` gets each new text.
+/// `min` to `max`, but a person can type each number. `invalid` marks a value
+/// with a problem. `set` gets each new text.
 fn number_field(
     text: &str,
+    invalid: bool,
     step: String,
     min: Option<String>,
     max: Option<String>,
@@ -303,6 +329,7 @@ fn number_field(
             min,
             max,
             value: "{text}",
+            aria_invalid: invalid,
             oninput: move |event| set(event.value()),
             onkeydown: keep_keys_in_field,
         }
