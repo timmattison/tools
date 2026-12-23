@@ -8,13 +8,14 @@ use std::{fs, io};
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 
 use super::{load_folder, LoadedPlugin, PluginWork};
+use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
 use crate::types::FilterKind;
 
 #[cfg(test)]
 mod tests;
 
-/// The start of the kind of each plugin filter. A built-in kind never holds a
+/// The start of the kind of each plugin. A built-in kind never holds a
 /// colon, thus a plugin never takes the place of a built-in filter.
 const KIND_PREFIX: &str = "plugin:";
 
@@ -42,8 +43,8 @@ pub struct InstalledPlugins {
 }
 
 impl InstalledPlugins {
-    /// A registry with each filter that ships with the app, and each plugin
-    /// under its [`kind`].
+    /// A registry with each filter that ships with the app, and each filter
+    /// plugin under its [`kind`].
     #[must_use]
     pub fn registry(&self) -> FilterRegistry {
         let mut registry = crate::filters::registry();
@@ -53,6 +54,12 @@ impl InstalledPlugins {
             }
         }
         registry
+    }
+
+    /// A registry with each analyzer plugin under its [`kind`].
+    #[must_use]
+    pub fn analyzers(&self) -> AnalyzerRegistry {
+        AnalyzerRegistry::new()
     }
 
     /// Adds a folder that did not load.
@@ -71,14 +78,14 @@ pub fn path() -> Option<PathBuf> {
     })
 }
 
-/// The kind of the filter of the plugin `name`: `plugin:<name>`.
+/// The kind of the filter or of the analyzer of the plugin `name`: `plugin:<name>`.
 #[must_use]
 pub fn kind(name: &PluginName) -> FilterKind {
     FilterKind::new(format!("{KIND_PREFIX}{name}"))
 }
 
-/// The name of the plugin of a filter of the kind `kind`, or `None` for a
-/// built-in filter. No plugin with this name has to be there.
+/// The name of the plugin of a filter or of an analyzer of the kind `kind`, or
+/// `None` for a built-in filter. No plugin with this name has to be there.
 #[must_use]
 pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)

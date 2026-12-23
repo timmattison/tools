@@ -778,6 +778,37 @@ fn the_edits_of_the_analyzers_change_their_list_and_each_one_is_one_undo_step() 
     }
 }
 
+/// A render can take many seconds, and an analyzer changes nothing in it. Thus
+/// an edit of an analyzer, its undo, and its redo keep the render of the project.
+#[test]
+fn an_edit_of_an_analyzer_keeps_the_render() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let render = editor.render().unwrap();
+    let same = |editor: &Editor| Arc::ptr_eq(&editor.render().unwrap(), &render);
+
+    for edit in [
+        Edit::AddAnalyzer {
+            analyzer: analyzer("a"),
+        },
+        Edit::ReplaceAnalyzer {
+            index: 0,
+            analyzer: analyzer("b"),
+        },
+        Edit::RemoveAnalyzer { index: 0 },
+    ] {
+        editor.apply(edit.clone()).unwrap();
+        assert!(same(&editor), "{edit:?}");
+        assert!(editor.undo());
+        assert!(same(&editor), "the undo of {edit:?}");
+        assert!(editor.redo().unwrap());
+        assert!(same(&editor), "the redo of {edit:?}");
+    }
+
+    let id = TrackId(99);
+    editor.apply(Edit::AddTrack { id }).unwrap();
+    assert!(!same(&editor), "a different edit makes the render again");
+}
+
 #[test]
 fn an_edit_of_an_analyzer_past_the_end_fails() {
     let mut editor = Editor::new(project(), registry()).unwrap();
