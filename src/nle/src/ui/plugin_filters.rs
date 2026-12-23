@@ -145,7 +145,7 @@ impl Form {
     /// The form as it is for a project with these `filters`. An undo, a redo, or
     /// a Remove can take the target away, and then the form is the empty form.
     /// A redo that gives the target back gives the edit back too.
-    fn for_filters(&self, filters: &[AppliedFilter]) -> Self {
+    fn for_project(&self, filters: &[AppliedFilter], _manifests: &[Manifest]) -> Self {
         let mut form = self.clone();
         if let Some(target) = &mut form.target {
             match target.place(filters) {
@@ -309,7 +309,9 @@ impl Panel {
         let filters = document
             .as_ref()
             .map_or(&[][..], |open| &open.editor.project().filters[..]);
-        self.form.read().for_filters(filters)
+        self.form
+            .read()
+            .for_project(filters, &self.plugins.manifests())
     }
 
     /// Makes `change` to the form that the panel shows.
@@ -623,3 +625,6 @@ fn step_text(step: Option<f64>) -> String {
 fn limit_text(limit: Option<impl ToString>) -> Option<String> {
     limit.map(|limit| limit.to_string())
 }
+
+#[cfg(test)]
+mod tests;
