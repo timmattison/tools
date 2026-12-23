@@ -324,6 +324,7 @@ fn a_recording_that_ignores_the_hangup_continues_with_no_terminal() {
 const SHELL_AT_A_PROMPT: &str = r#"#!/bin/sh
 echo "$$" > "$0.pids"
 unset ENV
+unset HISTFILE
 PS1='READY ' HOME="${0%/*}" exec sh -i
 "#;
 
