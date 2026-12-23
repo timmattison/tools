@@ -125,10 +125,11 @@ fn panels_root() -> Element {
     let selection = use_signal(|| None::<Selected>);
     let banner = use_signal(|| None::<String>);
     let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
+    let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, selection, banner }
-        PropertiesPanel { loaded, selection, rendered, plugins, on_result: |_| {} }
+        Timeline { loaded, rendered, analyses, transport, view, selection, banner }
+        PropertiesPanel { loaded, selection, rendered, plugins, analyses, on_result: |_| {} }
     }
 }
 

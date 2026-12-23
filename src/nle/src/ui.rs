@@ -41,6 +41,7 @@ use crate::pipeline::{FilterRegistry, Mark};
 use crate::timeline::{Selected, View};
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
+use analyzers::{use_analyses, Analyses, AnalyzersPanel};
 use annotations::AnnotationsPanel;
 use chapters::ChaptersPanel;
 
@@ -49,6 +50,7 @@ use crate::types::{LoadedRecording, RecordingMetadata};
 use export::SaveDialog;
 use region_fields::use_region_fields;
 
+mod analyzers;
 mod color_scheme;
 mod history;
 mod keystroke_hud;
@@ -460,6 +462,7 @@ pub(crate) fn App() -> Element {
     let mut selection = use_signal(|| None::<Selected>);
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
+    let analyses = use_analyses(loaded, move || plugins.analyzers());
     // A step that changed the project clears the banner, as an edit does.
     let take_step = use_callback(move |step: HistoryStep| match step_history(loaded, step) {
         Ok(true) => error.set(None),
@@ -517,12 +520,13 @@ pub(crate) fn App() -> Element {
                 }
             }
             PreviewPane { rendered, transport, theme }
-            Timeline { loaded, rendered, transport, view, selection, banner: error }
+            Timeline { loaded, rendered, analyses, transport, view, selection, banner: error }
             PropertiesPanel {
                 loaded,
                 selection,
                 rendered,
                 plugins,
+                analyses,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -630,6 +634,7 @@ fn pick_and_load(
 fn Timeline(
     loaded: Signal<Option<Document>>,
     rendered: ReadSignal<RenderedState>,
+    analyses: Analyses,
     transport: Transport,
     view: Signal<View>,
     selection: Signal<Option<Selected>>,
@@ -649,7 +654,7 @@ fn Timeline(
                     }
                 }
                 TimelineView { loaded, view, selection, rendered, transport, banner }
-                {mark_strip(open)}
+                {mark_strip(open, analyses)}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
@@ -672,7 +677,7 @@ fn summary(open: &Document) -> String {
 /// count of the marks. The text of a mark shows when the pointer is on it.
 /// There is no strip when the render has no mark or fails. The properties
 /// panel shows the error of a render that fails.
-fn mark_strip(open: &Document) -> Element {
+fn mark_strip(open: &Document, _analyses: Analyses) -> Element {
     let (Ok(duration), Ok(marks)) = (
         open.editor.rendered_duration(),
         open.editor.rendered_marks(),
@@ -738,6 +743,7 @@ fn PropertiesPanel(
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
     plugins: Plugins,
+    analyses: Analyses,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -766,6 +772,7 @@ fn PropertiesPanel(
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
                 {rsx! { PluginFiltersPanel { key: "{serial}", loaded, plugins, on_result } }}
+                {rsx! { AnalyzersPanel { key: "{serial}", loaded, plugins, analyses, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {

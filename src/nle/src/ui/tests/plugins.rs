@@ -9,6 +9,7 @@ use super::*;
 use crate::plugins::fixtures::{host, install_in, CONFORMANCE, IN_PLACE_FORM, SPAN_FORM};
 use crate::types::{FilterKind, FilterOptions};
 
+mod analyzers;
 mod filters;
 
 /// The text of the section while the plugins load.
@@ -71,6 +72,31 @@ impl Window {
         })
         .await
         .expect("the load of the plugins ends");
+    }
+
+    /// Applies `edits` to the project of `loaded`, as a panel does.
+    fn apply_edits(
+        &mut self,
+        mut loaded: Signal<Option<Document>>,
+        edits: impl IntoIterator<Item = Edit>,
+    ) {
+        self.dom.in_runtime(|| {
+            loaded.with_mut(|document| {
+                let open = document.as_mut().expect("a document");
+                for edit in edits {
+                    open.editor.apply(edit).expect("an edit that applies");
+                }
+            });
+        });
+        self.render();
+    }
+
+    /// Makes one step of the undo history of `loaded`, as the Undo button and the
+    /// Redo button do.
+    fn make_step(&mut self, loaded: Signal<Option<Document>>, step: HistoryStep) {
+        let changed = self.dom.in_runtime(|| step_history(loaded, step));
+        assert_eq!(changed, Ok(true), "{step:?}");
+        self.render();
     }
 
     /// The Memory, Work, and Time fields. The first render creates them before

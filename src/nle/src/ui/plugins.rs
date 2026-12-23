@@ -17,6 +17,7 @@ use nle_plugins::{LogSource, Manifest, PluginLog};
 use super::history::keep_keys_in_field;
 use super::plugin_form::PluginList;
 use super::{report, Document};
+use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
 use crate::plugins::directory::{folder_name, InstalledPlugins};
 use crate::plugins::store::PluginStore;
@@ -101,6 +102,12 @@ impl Plugins {
             .filter(|manifest| list.takes(manifest.plugin_type()))
             .cloned()
             .collect()
+    }
+
+    /// The analyzers of the last load. The answer is `None` while a load runs. A
+    /// component that calls this function renders again at the end of a load.
+    pub(super) fn analyzers(self) -> Option<Arc<AnalyzerRegistry>> {
+        None
     }
 
     /// Whether a load runs. A component that calls this function renders again at
