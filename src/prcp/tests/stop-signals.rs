@@ -103,6 +103,9 @@ const IN_THE_FOREGROUND_THEN_BACKGROUND: &str = r#"set -m
 bg
 wait %1"#;
 
+/// What `prcp` says when a final stop cannot look for an incomplete file.
+const CHECK_THE_DESTINATION: &str = "Do a check of the destination before you use it.";
+
 /// The pause before the signal of a run that goes into the open of a FIFO. No
 /// event shows that open. A signal that comes earlier makes the test weaker, and
 /// it cannot make it fail.
@@ -1207,6 +1210,7 @@ fn a_terminate_signal_stops_a_run_that_blocks_in_the_open_of_its_destination() {
         copy.content,
         "the source must stay"
     );
+    assert!(text.contains(CHECK_THE_DESTINATION), "prcp wrote: {text}");
 }
 
 // The run must end also when nobody reads what it writes.

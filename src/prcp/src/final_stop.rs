@@ -27,6 +27,11 @@
 //! mode, and the removal of the originals of a move. So no such step can come
 //! between the cleanup and the end of the process.
 //!
+//! The main thread can also keep the lock without end, because it holds the lock
+//! in a system call: the open of a destination, or the removal of a file. So a
+//! final stop waits for the lock for at most [`LOCK_LIMIT`]. After that time, it
+//! ends the process and looks for no incomplete file.
+//!
 //! # The removal of a move
 //!
 //! A move that stops in the middle of its removal leaves each source in two
@@ -44,9 +49,9 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The hangup. `libc` has no SIGHUP on Windows, and POSIX fixes the number.
 const SIGHUP: c_int = 1;
@@ -57,6 +62,18 @@ const SIGTERM: c_int = 15;
 /// How long the end of the process waits for its message. A full pipe and a
 /// stopped terminal take no text, and they must not keep the process alive.
 const MESSAGE_LIMIT: Duration = Duration::from_secs(1);
+
+/// How long a final stop waits for the lock. The main thread can block in a
+/// system call while it holds the lock.
+const LOCK_LIMIT: Duration = Duration::from_secs(1);
+
+/// The pause between two tries of a final stop to take the lock.
+const LOCK_PAUSE: Duration = Duration::from_millis(5);
+
+/// What a final stop says when it cannot take the lock.
+const NO_LOOK_FOR_AN_INCOMPLETE_FILE: &str =
+    "prcp did not look for an incomplete file, because the file system does not answer.\n\
+     Do a check of the destination before you use it.";
 
 /// What a move that stopped early says about its sources.
 pub(crate) const NO_SOURCE_REMOVED_AFTER_STOP: &str =
@@ -173,6 +190,17 @@ enum RemovalState {
     Done,
 }
 
+/// What a final stop finds when it starts.
+#[derive(Debug)]
+enum StopStart<'a> {
+    /// The stop has the lock, and the main thread cannot go on.
+    Locked(MutexGuard<'a, State>),
+    /// The removal of the originals runs, and [`Removal::end`] ends the process.
+    RemovalRuns,
+    /// The main thread keeps the lock, for example in a system call that does not return.
+    LockNotAvailable,
+}
+
 /// The time in which the run makes one destination file and checks it. After the
 /// drop, a final stop keeps that file.
 #[must_use = "a final stop keeps the destination file after the drop of this value"]
@@ -226,6 +254,20 @@ impl FinalStop {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Take the lock, but wait for at most `limit`. Return `None` when the lock
+    /// stays taken.
+    fn lock_within(&self, limit: Duration) -> Option<MutexGuard<'_, State>> {
+        let start = Instant::now();
+        loop {
+            match self.state.try_lock() {
+                Ok(state) => return Some(state),
+                Err(TryLockError::Poisoned(error)) => return Some(error.into_inner()),
+                Err(TryLockError::WouldBlock) if start.elapsed() >= limit => return None,
+                Err(TryLockError::WouldBlock) => thread::sleep(LOCK_PAUSE),
+            }
+        }
+    }
+
     /// Return when no final stop is in progress. Call this before each question,
     /// so that a run that ends asks nothing.
     pub(crate) fn wait_if_stopping(&self) {
@@ -276,17 +318,20 @@ impl FinalStop {
         Removal(self)
     }
 
-    /// Start a final stop, and give the lock that holds the main thread back.
+    /// Start a final stop, and take the lock that holds the main thread back.
+    /// Wait for the lock for at most `limit`.
     ///
-    /// Return `None` when the removal of the originals runs. The state then keeps
-    /// the first signal, and [`Removal::end`] ends the process.
-    fn begin_stop(&self, signal: c_int) -> Option<MutexGuard<'_, State>> {
-        let mut state = self.lock();
+    /// When the removal of the originals runs, the state keeps the first signal,
+    /// and [`Removal::end`] ends the process.
+    fn begin_stop(&self, signal: c_int, limit: Duration) -> StopStart<'_> {
+        let Some(mut state) = self.lock_within(limit) else {
+            return StopStart::LockNotAvailable;
+        };
         if let RemovalState::Running(first) = &mut state.removal {
             first.get_or_insert(signal);
-            return None;
+            return StopStart::RemovalRuns;
         }
-        Some(state)
+        StopStart::Locked(state)
     }
 
     /// Obey SIGHUP or SIGTERM: remove the destination file that is not
@@ -295,9 +340,20 @@ impl FinalStop {
     /// The removal of the file comes before the message, so a terminal that takes
     /// no text cannot stop it. This function returns only when the removal of the
     /// originals runs, see [`Self::start_removal`].
+    ///
+    /// When the lock stays taken for [`LOCK_LIMIT`], this function removes no
+    /// file, says so, and ends the process.
     pub(crate) fn stop(&self, signal: c_int) {
-        let Some(mut state) = self.begin_stop(signal) else {
-            return;
+        let mut state = match self.begin_stop(signal, LOCK_LIMIT) {
+            StopStart::Locked(state) => state,
+            StopStart::RemovalRuns => return,
+            StopStart::LockNotAvailable => {
+                let stopped = stop_message(signal, None);
+                end_process(
+                    signal,
+                    &format!("{stopped}\n{NO_LOOK_FOR_AN_INCOMPLETE_FILE}"),
+                )
+            }
         };
         let cleanup = state.unfinished.take().map(Unfinished::remove);
         let mut message = stop_message(signal, cleanup.as_ref());
@@ -378,9 +434,12 @@ mod tests {
     fn a_stop_before_the_removal_holds_the_lock_so_no_removal_starts() {
         let final_stop = FinalStop::new(Action::Move);
 
-        let stop = final_stop.begin_stop(SIGTERM);
+        let stop = final_stop.begin_stop(SIGTERM, Duration::ZERO);
 
-        assert!(stop.is_some(), "the stop must not wait");
+        assert!(
+            matches!(stop, StopStart::Locked(_)),
+            "the stop must not wait"
+        );
         assert!(final_stop.state.try_lock().is_err());
     }
 
@@ -389,8 +448,12 @@ mod tests {
         let final_stop = FinalStop::new(Action::Move);
         let _removal = start_empty_removal(&final_stop);
 
-        assert!(final_stop.begin_stop(SIGHUP).is_none());
-        assert!(final_stop.begin_stop(SIGTERM).is_none());
+        for signal in [SIGHUP, SIGTERM] {
+            assert!(matches!(
+                final_stop.begin_stop(signal, Duration::ZERO),
+                StopStart::RemovalRuns
+            ));
+        }
 
         assert_eq!(final_stop.lock().end_removal(), Some(SIGHUP));
     }
@@ -400,7 +463,39 @@ mod tests {
         let final_stop = FinalStop::new(Action::Move);
         start_empty_removal(&final_stop).end(&[]);
 
-        assert!(final_stop.begin_stop(SIGTERM).is_some());
+        assert!(matches!(
+            final_stop.begin_stop(SIGTERM, Duration::ZERO),
+            StopStart::Locked(_)
+        ));
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_without_end_for_a_lock_that_stays_taken() {
+        let final_stop = FinalStop::new(Action::Copy);
+        let _taken = final_stop.lock();
+
+        assert!(matches!(
+            final_stop.begin_stop(SIGTERM, Duration::ZERO),
+            StopStart::LockNotAvailable
+        ));
+    }
+
+    #[test]
+    fn a_stop_takes_the_lock_that_a_panic_poisoned() {
+        let final_stop = FinalStop::new(Action::Copy);
+        thread::scope(|scope| {
+            let panicked = scope.spawn(|| {
+                let _state = final_stop.lock();
+                std::panic::resume_unwind(Box::new("a panic with the lock"));
+            });
+            assert!(panicked.join().is_err());
+        });
+        assert!(final_stop.state.is_poisoned());
+
+        assert!(matches!(
+            final_stop.begin_stop(SIGTERM, Duration::ZERO),
+            StopStart::Locked(_)
+        ));
     }
 
     #[test]
