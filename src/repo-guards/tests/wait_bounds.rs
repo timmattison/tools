@@ -429,6 +429,64 @@ fn only_the_files_below_tests_are_read() {
     assert_eq!(report.files(), [PathBuf::from("src/one/tests/cli.rs")]);
 }
 
+#[test]
+fn a_qualified_path_finds_the_item_of_its_module() {
+    let report = audit(&[
+        (
+            "tests/support/mod.rs",
+            "use std::time::Duration;\n\
+             pub const LINE_TIMEOUT: Duration = Duration::from_secs(2);\n\
+             pub const LIMIT: Duration = Duration::from_secs(3);\n\
+             pub fn read(text: &str, limit: Duration) { wait_for(limit); }\n",
+        ),
+        (
+            "tests/cli.rs",
+            "mod support;\n\
+             use std::time::Duration;\n\
+             const LINE_TIMEOUT: Duration = support::LINE_TIMEOUT;\n\
+             const LIMIT: Duration = Duration::from_secs(60);\n\
+             fn read(limit: Duration, text: &str) { wait_for(limit); }\n\
+             #[test]\n\
+             fn waits() {\n\
+             receiver.recv_timeout(LINE_TIMEOUT);\n\
+             receiver.recv_timeout(support::LIMIT);\n\
+             support::read(\"a\", Duration::from_secs(4));\n\
+             }\n",
+        ),
+    ]);
+
+    assert_eq!(
+        found(&report),
+        [
+            (Some("LINE_TIMEOUT"), TWO_SECONDS),
+            (None, Duration::from_secs(4)),
+            (Some("LIMIT"), Duration::from_secs(3)),
+        ],
+        "{report}"
+    );
+}
+
+#[test]
+fn a_path_of_self_finds_the_item_of_its_file() {
+    let report = audit(&[
+        (
+            "tests/cli.rs",
+            "struct Limits;\n\
+             impl Limits {\n\
+             const EVENT: Duration = Duration::from_secs(90);\n\
+             fn waits() { receiver.recv_timeout(Self::EVENT); }\n\
+             }\n",
+        ),
+        (
+            "tests/other.rs",
+            "const EVENT: Duration = Duration::from_secs(2);\n\
+             fn rests() { std::thread::sleep(EVENT); }\n",
+        ),
+    ]);
+
+    assert!(report.is_compliant(), "{report}");
+}
+
 // ---------------------------------------------------------------------------
 // The refusals.
 // ---------------------------------------------------------------------------
