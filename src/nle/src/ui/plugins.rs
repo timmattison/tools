@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use nle_plugins::{LogSource, PluginLog};
+use nle_plugins::{LogSource, Manifest, PluginLog};
 
 use super::history::keep_keys_in_field;
 use super::{report, Document};
@@ -86,6 +86,18 @@ impl Plugins {
                 .as_ref()
                 .map_or_else(crate::filters::registry, InstalledPlugins::registry),
         )
+    }
+
+    /// The manifest of each plugin of the last load, in the order of the folder
+    /// names. There is none while a load runs. A component that calls this
+    /// function renders again at the end of a load.
+    pub(super) fn manifests(self) -> Vec<Manifest> {
+        self.installed
+            .read()
+            .iter()
+            .flat_map(|installed| &installed.loaded)
+            .map(|plugin| plugin.manifest.clone())
+            .collect()
     }
 
     /// Loads the plugins, and gives their filters to the editor of the open

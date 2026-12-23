@@ -464,8 +464,13 @@ pub enum OptionValue {
 /// The value as a project writes it, thus [`DeclaredOption::check`] gives the
 /// typed value back.
 impl From<OptionValue> for Value {
-    fn from(_value: OptionValue) -> Self {
-        Self::Null
+    fn from(value: OptionValue) -> Self {
+        match value {
+            OptionValue::Number(number) => number.into(),
+            OptionValue::Integer(number) => number.into(),
+            OptionValue::Boolean(value) => value.into(),
+            OptionValue::Text(text) | OptionValue::Choice(text) => text.into(),
+        }
     }
 }
 
