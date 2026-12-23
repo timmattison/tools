@@ -5,19 +5,27 @@ use std::time::{Duration, Instant};
 use serde_json::Map;
 use tempfile::TempDir;
 use wit_component::{ComponentEncoder, StringEncoding};
-use wit_parser::Resolve;
+use wit_parser::{LiftLowerAbi, ManglingAndAbi, Resolve, WorldId};
 
 use super::*;
-use crate::{CallError, CallFailure};
+use crate::abi::{Analysis, Event, EventKind, Mark, Metric};
+use crate::{AnalyzerPlugin, CallError, CallFailure};
 
 /// The WIT package. The file with the `package` line is first.
-const WIT: [&str; 5] = [
+const WIT: [&str; 6] = [
     include_str!("../../wit/types.wit"),
     include_str!("../../wit/log.wit"),
     include_str!("../../wit/filter.wit"),
     include_str!("../../wit/in-place-filter.wit"),
     include_str!("../../wit/span-filter.wit"),
+    include_str!("../../wit/analyzer.wit"),
 ];
+
+/// The WIT package of the first version of the plugin API.
+const FIRST_WIT: &str = include_str!("nle-plugin-0.1.0.wit");
+
+/// The version of `FIRST_WIT`.
+const FIRST_VERSION: Version = Version::new(0, 1, 0);
 
 /// The limits of the tests: 1 MiB of memory.
 const LIMITS: Limits = Limits {
@@ -66,18 +74,32 @@ impl Fixture {
 /// `items` is more items of the module, and `body` is the body of `apply`. The
 /// body `i32.const 0` answers no event, because the memory holds only zeros.
 fn filter_module(items: &str, body: &str) -> String {
+    module_of("filter", "apply", &API_VERSION, items, body)
+}
+
+/// The text of a core module that exports `function` of the interface
+/// `interface` in `version`. The function takes a list of events and a list of
+/// options, and it answers the address of a result.
+fn module_of(
+    interface: &str,
+    function: &str,
+    version: &Version,
+    items: &str,
+    body: &str,
+) -> String {
     format!(
         r#"(module
             (memory (export "memory") 1)
             (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) i32.const 1024)
             {items}
-            (func (export "nle:plugin/filter@0.1.0#apply") (param i32 i32 i32 i32) (result i32)
+            (func (export "nle:plugin/{interface}@{version}#{function}")
+                (param $events i32) (param $event_count i32) (param i32 i32) (result i32)
                 {body}))"#
     )
 }
 
-/// The component of `world` in the WIT package `wit`, from a core module.
-fn component(wit: &str, world: &str, module: &str) -> Vec<u8> {
+/// The WIT package of the world `world` in `wit`.
+fn world_of(wit: &str, world: &str) -> (Resolve, WorldId) {
     let mut resolve = Resolve::default();
     let package = resolve
         .push_str("nle-plugin.wit", wit)
@@ -85,8 +107,19 @@ fn component(wit: &str, world: &str, module: &str) -> Vec<u8> {
     let world = resolve
         .select_world(&[package], Some(world))
         .expect("the package has the world");
-    let mut module = wat::parse_str(module).expect("the core module is valid");
-    wit_component::embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8)
+    (resolve, world)
+}
+
+/// The component of `world` in the WIT package `wit`, from a core module.
+fn component(wit: &str, world: &str, module: &str) -> Vec<u8> {
+    let (resolve, world) = world_of(wit, world);
+    let module = wat::parse_str(module).expect("the core module is valid");
+    encoded(&resolve, world, module)
+}
+
+/// The component of `world` from the bytes of the core module `module`.
+fn encoded(resolve: &Resolve, world: WorldId, mut module: Vec<u8>) -> Vec<u8> {
+    wit_component::embed_component_metadata(&mut module, resolve, world, StringEncoding::UTF8)
         .expect("the module takes the metadata");
     ComponentEncoder::default()
         .module(&module)
@@ -138,12 +171,63 @@ fn a_component_of_another_form_does_not_load() {
     assert!(error.contains("`nle:plugin/span-filter`"), "{error}");
 }
 
-/// The host knows only 0.1.0. A newer patch can have functions that this host
-/// does not give.
+/// A user does not build an old plugin again. Its export and its import name the
+/// first version, and the host of a newer patch gives both.
+#[test]
+fn a_filter_of_the_first_api_version_loads_and_answers() {
+    // It writes "old" to the log, and it answers no event.
+    let module = module_of(
+        "filter",
+        "apply",
+        &FIRST_VERSION,
+        r#"(data (i32.const 4096) "old")"#,
+        "(call $write (i32.const 1) (i32.const 4096) (i32.const 3)) i32.const 0",
+    )
+    .replace(
+        "(module",
+        r#"(module (import "nle:plugin/log@0.1.0" "write" (func $write (param i32 i32 i32)))"#,
+    );
+    let plugin = Fixture::new("filter", &component(FIRST_WIT, "filter-plugin", &module))
+        .load(LIMITS)
+        .expect("the plugin loads");
+    let log = plugin.log().clone();
+    let Plugin::Filter(filter) = plugin else {
+        panic!("the plugin has another form");
+    };
+
+    let answer = filter
+        .apply(&[], &Map::new())
+        .expect("the plugin gives an answer");
+
+    assert_eq!(answer, []);
+    let lines: Vec<String> = log.lines().into_iter().map(|line| line.text).collect();
+    assert_eq!(lines, ["old"]);
+}
+
+#[test]
+fn a_plugin_of_the_first_api_version_loads_in_each_form() {
+    for form in ["filter", "in-place-filter", "span-filter"] {
+        let (resolve, world) = world_of(FIRST_WIT, &format!("{form}-plugin"));
+        let module = wit_component::dummy_module(
+            &resolve,
+            world,
+            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
+        );
+        let component = encoded(&resolve, world, module);
+        if let Err(error) = Fixture::new(form, &component).load(LIMITS) {
+            panic!("{form}: {error}");
+        }
+    }
+}
+
+/// The host knows 0.1.1 and the versions before it. A newer patch can have
+/// functions that this host does not give.
 #[test]
 fn a_component_of_an_unknown_api_version_does_not_load() {
-    for version in ["0.2.0", "0.1.1", "1.0.0"] {
-        let edit = |text: &str| text.replace("@0.1.0", &format!("@{version}"));
+    assert_eq!(API_VERSION, Version::new(0, 1, 1));
+    let known = format!("@{API_VERSION}");
+    for version in ["0.2.0", "0.1.2", "1.0.0"] {
+        let edit = |text: &str| text.replace(&known, &format!("@{version}"));
         let component = component(
             &edit(&WIT.concat()),
             "filter-plugin",
@@ -151,7 +235,7 @@ fn a_component_of_an_unknown_api_version_does_not_load() {
         );
         let error = Fixture::new("filter", &component).load_error();
         assert!(error.contains(version), "{error}");
-        assert!(error.contains("knows version 0.1.0"), "{error}");
+        assert!(error.contains("knows version 0.1.1"), "{error}");
     }
 }
 
@@ -208,17 +292,113 @@ fn a_component_with_another_type_of_the_log_does_not_load() {
     );
     let module = filter_module("", "i32.const 0").replace(
         "(module",
-        r#"(module (import "nle:plugin/log@0.1.0" "write" (func $write (param i32 i32)))"#,
+        &format!(
+            r#"(module (import "nle:plugin/log@{API_VERSION}" "write" (func $write (param i32 i32)))"#
+        ),
     );
     let error = Fixture::new("filter", &component(&wit, "filter-plugin", &module)).load_error();
     assert!(error.contains("`write` has the wrong type"), "{error}");
-    assert!(error.contains("the WIT files of version 0.1.0"), "{error}");
+    assert!(
+        error.contains(&format!("the WIT files of version {API_VERSION}")),
+        "{error}"
+    );
 }
 
 #[test]
-fn a_plugin_that_is_no_filter_does_not_load() {
-    let error = Fixture::new("analyzer", b"").load_error();
-    assert!(error.contains("the type `analyzer`"), "{error}");
+fn a_renderer_does_not_load() {
+    let error = Fixture::new("renderer", b"").load_error();
+    assert!(
+        error.contains(
+            "it has the type `renderer`, and this editor runs only filters and analyzers. Update \
+             the editor."
+        ),
+        "{error}"
+    );
+}
+
+/// An analyzer plugin whose function has the body `body`. `items` is more items
+/// of its module.
+fn analyzer(items: &str, body: &str) -> Fixture {
+    let module = module_of("analyzer", "analyze", &API_VERSION, items, body);
+    Fixture::new(
+        "analyzer",
+        &component(&WIT.concat(), "analyzer-plugin", &module),
+    )
+}
+
+/// The analyzer in `fixture`.
+fn loaded_analyzer(fixture: &Fixture) -> AnalyzerPlugin {
+    match fixture.load(LIMITS) {
+        Ok(Plugin::Analyzer(analyzer)) => analyzer,
+        Ok(_) => panic!("the plugin has another type"),
+        Err(error) => panic!("the plugin does not load: {error}"),
+    }
+}
+
+/// The module keeps its answer in its memory: the result at 64, one marker at
+/// 128, two metrics at 256, and the texts at 512. The value of the first metric
+/// is the count of the events that the call got.
+#[test]
+fn an_analyzer_plugin_loads_and_answers() {
+    let fixture = analyzer(
+        r#"(data (i32.const 64) (i32 0 128 1 256 2))
+        (data (i32.const 128) (f64 1.5) (i32 512 9))
+        (data (i32.const 256) (i32 528 6) (f64 0) (i32 0 0 0 0))
+        (data (i32.const 288) (i32 536 5) (f64 2.25) (i32 1 544 1 0))
+        (data (i32.const 512) "日本語")
+        (data (i32.const 528) "Events")
+        (data (i32.const 536) "Pause")
+        (data (i32.const 544) "s")"#,
+        "(f64.store (i32.const 264) (f64.convert_i32_u (local.get $event_count)))
+        i32.const 64",
+    );
+    let event = Event {
+        time: 0.5,
+        kind: EventKind::Output,
+        data: "🎉".to_owned(),
+    };
+
+    let analysis = loaded_analyzer(&fixture)
+        .analyze(&[event.clone(), event], &Map::new())
+        .expect("the plugin gives an answer");
+
+    assert_eq!(
+        analysis,
+        Analysis {
+            markers: vec![Mark {
+                time: 1.5,
+                label: "日本語".to_owned(),
+            }],
+            metrics: vec![
+                Metric {
+                    name: "Events".to_owned(),
+                    value: 2.0,
+                    unit: None,
+                },
+                Metric {
+                    name: "Pause".to_owned(),
+                    value: 2.25,
+                    unit: Some("s".to_owned()),
+                },
+            ],
+        }
+    );
+}
+
+/// The call names the type of the plugin, thus the error of an analyzer gives no
+/// range as its step.
+#[test]
+fn a_failed_call_of_an_analyzer_names_the_plugin_and_no_range() {
+    let error = loaded_analyzer(&analyzer("", "(loop $loop (br $loop)) unreachable"))
+        .analyze(&[], &Map::new())
+        .expect_err("the call fails")
+        .to_string();
+
+    assert!(
+        error.starts_with("the plugin `fixture` 1.2.3 used all of the"),
+        "{error}"
+    );
+    assert!(error.contains("Increase this limit"), "{error}");
 }
 
 /// Two runs of these instructions can give different results.
@@ -264,7 +444,10 @@ fn filter_that_logs_and_traps_at_its_start(message: &str) -> Fixture {
     );
     filter(&filter_module(&items, "i32.const 0").replace(
         "(module",
-        r#"(module (import "nle:plugin/log@0.1.0" "write" (func $write (param i32 i32 i32)))"#,
+        &format!(
+            r#"(module
+            (import "nle:plugin/log@{API_VERSION}" "write" (func $write (param i32 i32 i32)))"#
+        ),
     ))
 }
 

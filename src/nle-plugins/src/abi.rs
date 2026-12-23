@@ -1,7 +1,7 @@
 //! The types of the WIT package `nle:plugin` on the side of the host.
 //!
-//! `wasmtime` generates them from the files in `wit/`. The three worlds share
-//! one set of the types of the interfaces `types` and `log`.
+//! `wasmtime` generates them from the files in `wit/`. The worlds share one set
+//! of the types of the interfaces `types` and `log`.
 
 pub(crate) mod filter {
     wasmtime::component::bindgen!({
@@ -35,8 +35,21 @@ pub(crate) mod span_filter {
     });
 }
 
+pub(crate) mod analyzer {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "analyzer-plugin",
+        additional_derives: [PartialEq],
+        with: {
+            "nle:plugin/types": super::filter::nle::plugin::types,
+            "nle:plugin/log": super::filter::nle::plugin::log,
+        },
+    });
+}
+
 pub(crate) use filter::nle::plugin::{log, types};
 
+pub use analyzer::exports::nle::plugin::analyzer::{Analysis, Metric};
 pub use in_place_filter::exports::nle::plugin::in_place_filter::RegionView;
 pub use span_filter::exports::nle::plugin::span_filter::{Span, SpanContext, TerminalSize};
 pub use types::{Event, EventKind, Knot, Mark};

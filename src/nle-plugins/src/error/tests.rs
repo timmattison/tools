@@ -5,6 +5,7 @@ use crate::{LogSource, Manifest};
 
 const TELL_THE_AUTHOR: &str = " Tell the author of the plugin.";
 const SHORTER_RANGE: &str = " Apply it to a shorter range, or tell the author of the plugin.";
+const LARGER_LIMIT: &str = " Increase this limit of the plugins, or tell the author of the plugin.";
 const TRY_AGAIN: &str = " Try again.";
 const EDITOR_BUG: &str =
     " This is a bug in the editor, and its cause needs a debug session. No fix is known.";
@@ -80,6 +81,7 @@ fn each_failure_gives_its_next_step_after_a_call_and_after_a_load() {
         let call = CallError::Call {
             plugin: manifest.name().clone(),
             version: semver::Version::new(1, 2, 3),
+            plugin_type: PluginType::Filter,
             failure,
         };
         assert_eq!(
@@ -96,6 +98,57 @@ fn each_failure_gives_its_next_step_after_a_call_and_after_a_load() {
         assert_eq!(
             load.to_string(),
             format!("its component does not start: it {fact}{after_load}")
+        );
+    }
+}
+
+/// An analyzer reads the whole timeline, thus a shorter range is not a step for
+/// the user. A failure that a range does not change keeps its step.
+#[test]
+fn a_failed_call_of_an_analyzer_gives_a_step_with_no_range() {
+    let rows = [
+        (
+            CallFailure::Fuel { limit: 1000 },
+            " It has a loop that does not end, or the recording is too long for it. Increase \
+             this limit of the plugins, or tell the author of the plugin.",
+        ),
+        (
+            CallFailure::Memory {
+                asked: 2048,
+                limit: 1024,
+            },
+            LARGER_LIMIT,
+        ),
+        (CallFailure::Data { limit: 1024 }, LARGER_LIMIT),
+        (
+            CallFailure::Deadline {
+                limit: Duration::from_secs(5),
+            },
+            LARGER_LIMIT,
+        ),
+        (CallFailure::Answer("no input".to_owned()), ""),
+        (
+            CallFailure::Exit,
+            " The cause is a defect in the plugin. Tell the author of the plugin.",
+        ),
+    ];
+    let manifest = Manifest::parse(
+        r#"{"name": "fixture", "version": "1.2.3", "type": "analyzer",
+            "description": "A fixture.", "entry": "./plugin.wasm"}"#,
+    )
+    .expect("the manifest is valid");
+
+    for (failure, step) in rows {
+        let fact = failure.to_string();
+        let call = CallError::Call {
+            plugin: manifest.name().clone(),
+            version: manifest.version().clone(),
+            plugin_type: manifest.plugin_type(),
+            failure,
+        };
+        assert_eq!(
+            call.to_string(),
+            format!("the plugin `fixture` 1.2.3 {fact}{step}")
         );
     }
 }

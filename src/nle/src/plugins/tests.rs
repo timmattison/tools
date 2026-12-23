@@ -31,13 +31,19 @@ fn load_with(package: &str, limits: Limits) -> LoadedPlugin {
     load(host(), folder.path(), limits).unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// The filter of `plugin`.
+fn filter_of(plugin: &LoadedPlugin) -> &PluginFilter {
+    match &plugin.work {
+        PluginWork::Filter(filter) => filter,
+        PluginWork::Analyzer(_) => panic!("the plugin is no filter"),
+    }
+}
+
 /// The filter of an example, in a registry.
 fn registry(package: &str) -> FilterRegistry {
     let mut registry = FilterRegistry::new();
     let plugin = load_with(package, Limits::default());
-    plugin
-        .filter
-        .register(&mut registry, FilterKind::new(PLUGIN_KIND));
+    filter_of(&plugin).register(&mut registry, FilterKind::new(PLUGIN_KIND));
     registry
 }
 
@@ -102,7 +108,7 @@ fn region() -> Span {
 /// span or the error, and the plugin with its log.
 fn probe_with(name: &str, argument: &str, limits: Limits) -> (Result<Span, String>, LoadedPlugin) {
     let plugin = load_with(CONFORMANCE, limits);
-    let PluginFilter::Span(filter) = &plugin.filter else {
+    let PluginFilter::Span(filter) = filter_of(&plugin) else {
         panic!("the conformance plugin has the span form");
     };
     let events = events();
@@ -365,9 +371,7 @@ fn an_error_of_the_plugin_fails_the_render() {
     let folder = install(CONFORMANCE);
     let plugin = load(host(), folder.path(), Limits::default()).expect("the plugin loads");
     let mut registry = FilterRegistry::new();
-    plugin
-        .filter
-        .register(&mut registry, FilterKind::new(PLUGIN_KIND));
+    filter_of(&plugin).register(&mut registry, FilterKind::new(PLUGIN_KIND));
     let run = |options| {
         let filter = applied(PLUGIN_KIND, FilterRegion::All, options);
         registry

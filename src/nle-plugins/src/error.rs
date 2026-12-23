@@ -210,6 +210,8 @@ pub enum CallError {
         plugin: PluginName,
         /// The version of the plugin.
         version: semver::Version,
+        /// The type of the plugin. Only a filter has a range.
+        plugin_type: PluginType,
         /// The cause.
         failure: CallFailure,
     },

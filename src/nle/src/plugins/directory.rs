@@ -7,7 +7,7 @@ use std::{fs, io};
 
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 
-use super::{load_folder, LoadedPlugin};
+use super::{load_folder, LoadedPlugin, PluginWork};
 use crate::pipeline::FilterRegistry;
 use crate::types::FilterKind;
 
@@ -48,9 +48,9 @@ impl InstalledPlugins {
     pub fn registry(&self) -> FilterRegistry {
         let mut registry = crate::filters::registry();
         for plugin in &self.loaded {
-            plugin
-                .filter
-                .register(&mut registry, kind(plugin.manifest.name()));
+            if let PluginWork::Filter(filter) = &plugin.work {
+                filter.register(&mut registry, kind(plugin.manifest.name()));
+            }
         }
         registry
     }

@@ -39,7 +39,7 @@ wasip2 = "1"
 # The tests of nle-plugins build components with these crates. The version is the
 # one that wasmtime 48 uses, thus the build holds one copy.
 wat = "~1.254"
-wit-component = "0.254"
+wit-component = { version = "0.254", features = ["dummy-module"] }
 wit-parser = "0.254"
 
 # Async runtime
