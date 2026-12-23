@@ -28,7 +28,7 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -102,6 +102,11 @@ const IN_THE_FOREGROUND_THEN_BACKGROUND: &str = r#"set -m
 /bin/sh -c 'echo "$$" > "$PID_FILE"; exec "$0" "$@"' "$0" "$@"
 bg
 wait %1"#;
+
+/// The pause before the signal of a run that goes into the open of a FIFO. No
+/// event shows that open. A signal that comes earlier makes the test weaker, and
+/// it cannot make it fail.
+const UNTIL_THE_OPEN_BLOCKS: Duration = Duration::from_millis(100);
 
 /// What the destination holds before the run.
 const OLD_CONTENT: &[u8] = b"old content";
@@ -422,6 +427,8 @@ enum Destination {
     File,
     /// A symlink to a regular file.
     Link,
+    /// A FIFO that nobody reads. Its open for a write blocks.
+    Fifo,
 }
 
 /// How a test starts its copy.
@@ -474,14 +481,19 @@ impl HeldCopy {
         let source = root.join("source.bin");
         let destination = root.join("destination.bin");
         let old_file = match setup.destination {
-            Destination::File => destination.clone(),
+            Destination::File | Destination::Fifo => destination.clone(),
             Destination::Link => root.join("real.bin"),
         };
         let content: Vec<u8> = (b'a'..=b'z').cycle().take(SOURCE_BYTES).collect();
         fs::write(&source, &content).unwrap();
         fs::set_permissions(&source, Permissions::from_mode(SOURCE_MODE)).unwrap();
-        fs::write(&old_file, OLD_CONTENT).unwrap();
-        fs::set_permissions(&old_file, Permissions::from_mode(OLD_MODE)).unwrap();
+        if let Destination::Fifo = setup.destination {
+            // It gets no old content, because a write to a FIFO blocks.
+            make_fifo(&destination);
+        } else {
+            fs::write(&old_file, OLD_CONTENT).unwrap();
+            fs::set_permissions(&old_file, Permissions::from_mode(OLD_MODE)).unwrap();
+        }
         if let Destination::Link = setup.destination {
             std::os::unix::fs::symlink(&old_file, &destination).unwrap();
         }
@@ -566,6 +578,13 @@ impl HeldCopy {
 
     /// Start `prcp`, and wait until it copied [`FIRST_PART`] and wants more.
     fn in_progress(setup: &Setup<'_>) -> Self {
+        let mut copy = Self::with_the_source_open(setup);
+        copy.feed_and_wait(FIRST_PART);
+        copy
+    }
+
+    /// Start `prcp`, allow the overwrite, and wait until it has its source open.
+    fn with_the_source_open(setup: &Setup<'_>) -> Self {
         let mut copy = Self::at_the_overwrite_question(setup);
         let aside = copy.source.with_extension("aside");
         fs::rename(&copy.source, &aside).unwrap();
@@ -579,7 +598,6 @@ impl HeldCopy {
             });
         copy.feed = feed;
         fs::rename(&aside, &copy.source).unwrap();
-        copy.feed_and_wait(FIRST_PART);
         copy
     }
 
@@ -1163,6 +1181,32 @@ fn an_interrupt_that_the_person_confirms_removes_the_partial_file() {
     copy.run.type_until(CTRL_C, "the run must end", Run::ended);
 
     copy.assert_final_stop(1);
+}
+
+// The open of a FIFO for a write blocks until a reader comes. The run holds the
+// lock of the final stop during that open.
+#[test]
+fn a_terminate_signal_stops_a_run_that_blocks_in_the_open_of_its_destination() {
+    let mut copy = HeldCopy::with_the_source_open(&Setup {
+        destination: Destination::Fifo,
+        ..Setup::default()
+    });
+    thread::sleep(UNTIL_THE_OPEN_BLOCKS);
+
+    copy.run.send(libc::SIGTERM);
+
+    let ended = copy.run.wait_for_end();
+    let text = copy.run.text();
+    assert_eq!(ended.code(), Some(TERMINATE_STATUS), "{ended}: {text}");
+    assert!(
+        fs::symlink_metadata(&copy.destination).is_ok_and(|node| node.file_type().is_fifo()),
+        "the FIFO of the user must stay. prcp wrote: {text}"
+    );
+    assert_eq!(
+        fs::read(&copy.source).unwrap(),
+        copy.content,
+        "the source must stay"
+    );
 }
 
 // The run must end also when nobody reads what it writes.
