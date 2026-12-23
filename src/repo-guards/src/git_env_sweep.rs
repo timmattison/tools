@@ -151,9 +151,10 @@
 //! Within a member, the read set is the Rust cargo compiles, which is not every
 //! `.rs` file on disk. Everything under `src` is read, and so is a build
 //! script. Under `tests`, `benches` and `examples`, the files at the top are
-//! read and a subdirectory is read only when it holds a `mod.rs` or a
+//! read and a subdirectory is read whole only when it holds a `mod.rs` or a
 //! `main.rs` — cargo's own convention for a directory that is a module or a
-//! target, rather than one that holds data.
+//! target, rather than one that holds data. A file of a different subdirectory
+//! is read when a `mod` declaration of a file already read names it.
 //!
 //! That distinction is load-bearing rather than tidy. `src/cdva/tests/fixtures`
 //! holds Rust that `cdva` reads as *input*, two files of which are invalid on
@@ -196,8 +197,9 @@ const LIBRARY_TREE: &str = "src";
 
 /// The member directories whose top-level Rust files are each a target root.
 ///
-/// A subdirectory of one of these is read only when it looks like a module or a
-/// target; see [`MODULE_ROOTS`].
+/// A subdirectory of one of these is read whole only when it looks like a module
+/// or a target; see [`MODULE_ROOTS`]. In a different subdirectory, only the
+/// files that a `mod` declaration names are read.
 const TARGET_TREES: [&str; 3] = ["tests", "benches", "examples"];
 
 /// The conventional build script, at the member root.
@@ -206,8 +208,8 @@ const BUILD_RS: &str = "build.rs";
 /// What a subdirectory of a target tree holds when it is Rust rather than data.
 ///
 /// `mod.rs` makes it a module of a sibling target, and `main.rs` makes it a
-/// target of its own. A directory holding neither is data the tests read, and
-/// cargo never compiles it.
+/// target of its own. A directory holding neither is data the tests read, unless
+/// a `mod` declaration names a file of it.
 const MODULE_ROOTS: [&str; 2] = ["mod.rs", "main.rs"];
 
 /// One deliberate removal of a `GIT_` variable by name.
@@ -534,9 +536,12 @@ pub fn source_files(repo_root: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> 
             files.push(build);
         }
 
+        let mut targets = Vec::new();
         for tree in TARGET_TREES {
-            read_target_tree(&dir.join(tree), &mut files)?;
+            read_target_tree(&dir.join(tree), &mut targets)?;
         }
+        follow_modules(&mut targets)?;
+        files.append(&mut targets);
     }
 
     let mut relative: Vec<PathBuf> = files
@@ -605,6 +610,86 @@ fn read_target_tree(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), GitEnvSw
     }
 
     Ok(())
+}
+
+/// Append each module file that a file of `files` declares and that the walk of
+/// the target trees did not reach.
+///
+/// Cargo compiles a module file wherever its declaration points, so a file in a
+/// subdirectory with no [`MODULE_ROOTS`] entry is Rust when a `#[path]` names
+/// it, or when it sits in the directory that the 2018 edition names after its
+/// parent module.
+fn follow_modules(files: &mut Vec<PathBuf>) -> Result<(), GitEnvSweepError> {
+    let mut seen: BTreeSet<PathBuf> = files.iter().cloned().collect();
+    let mut next = 0;
+    while let Some(file) = files.get(next).cloned() {
+        next += 1;
+        for module in declared_modules(&file)? {
+            if seen.insert(module.clone()) {
+                files.push(module);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The module files that the `mod name;` declarations of `file` name.
+///
+/// A `#[path]` names its file, so that file is returned even when it is absent,
+/// and the read of it then refuses. With no `#[path]`, one declaration has more
+/// than one possible file, so only the files that exist are returned.
+fn declared_modules(file: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> {
+    let source = fs::read_to_string(file).map_err(|source| GitEnvSweepError::ReadSource {
+        path: file.to_path_buf(),
+        source,
+    })?;
+    let parsed = syn::parse_file(&source).map_err(|source| GitEnvSweepError::ParseSource {
+        path: file.to_path_buf(),
+        source,
+    })?;
+
+    let beside = file.with_file_name("");
+    let below = file.with_extension("");
+    let mut modules = Vec::new();
+    for item in parsed.items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        if module.content.is_some() {
+            continue;
+        }
+        if let Some(path) = module.attrs.iter().find_map(path_attribute) {
+            modules.push(beside.join(path));
+            continue;
+        }
+        let name = module.ident.to_string();
+        modules.extend(
+            [&beside, &below]
+                .into_iter()
+                .flat_map(|dir| {
+                    [
+                        dir.join(&name).with_extension(RS),
+                        dir.join(&name).join(MODULE_ROOTS[0]),
+                    ]
+                })
+                .filter(|path| path.is_file()),
+        );
+    }
+    Ok(modules)
+}
+
+/// The file that a `#[path = "…"]` attribute names.
+fn path_attribute(attribute: &syn::Attribute) -> Option<String> {
+    let syn::Meta::NameValue(pair) = &attribute.meta else {
+        return None;
+    };
+    match &pair.value {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(path),
+            ..
+        }) if pair.path.is_ident("path") => Some(path.value()),
+        _ => None,
+    }
 }
 
 /// True for a Rust source file.
