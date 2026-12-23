@@ -131,7 +131,8 @@ struct FiltersInput {
     loaded: Rc<Cell<Option<Signal<Option<Document>>>>>,
 }
 
-/// A test root that shows the banner and the Plugin Filters panel of a document.
+/// A test root that shows the banner and the Plugin Filters panel of a document,
+/// and `LOADING` while the plugins load.
 fn filters_root() -> Element {
     let input = use_context::<FiltersInput>();
     let loaded = use_signal(|| {
@@ -142,6 +143,9 @@ fn filters_root() -> Element {
     let mut banner = use_signal(|| None::<String>);
     rsx! {
         div { role: "alert", {banner().unwrap_or_default()} }
+        if plugins.is_loading() {
+            p { {LOADING} }
+        }
         PluginFiltersPanel {
             loaded,
             plugins,
@@ -169,7 +173,7 @@ impl Panel {
         };
         let dom = VirtualDom::new(filters_root).with_root_context(input.clone());
         let mut window = Window::of(dom);
-        window.settle().await;
+        window.plugins_loaded().await;
         Self {
             submit: window.newest.first().copied(),
             window,

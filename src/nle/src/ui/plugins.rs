@@ -100,6 +100,12 @@ impl Plugins {
             .collect()
     }
 
+    /// Whether a load runs. A component that calls this function renders again at
+    /// the start and at the end of a load.
+    pub(super) fn is_loading(self) -> bool {
+        self.installed.read().is_none()
+    }
+
     /// Loads the plugins, and gives their filters to the editor of the open
     /// document.
     async fn load(mut self) {
@@ -288,7 +294,7 @@ fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> 
         defaults.fuel_billions(),
         defaults.deadline_seconds(),
     );
-    let loading = plugins.installed.read().is_none();
+    let loading = plugins.is_loading();
     rsx! {
         p { class: "edit-hint", "{hint}" }
         for (label , range , mut text) in [
