@@ -815,8 +815,9 @@ The load has these rules too:
 - A `plugin.json` is a regular file of at most 64 KiB, the limit of
   [an install](#load-from-a-url). Thus a FIFO or a link to `/dev/zero` does not
   stop the load.
-- The compare of the names comes before the load of the components. Thus a folder
-  whose component is broken also counts for the rule of the same `name`.
+- The compare of the names comes before the check of the components. Thus each
+  folder with a valid `plugin.json` counts for the rule of the same `name`, also
+  when its component is absent or broken.
 - The Plugins section at the end of the properties panel shows the result, also
   with no open recording (issue #809, decision D-809-1): the name, the version,
   the type, and the description of each plugin, and the reason of each failed

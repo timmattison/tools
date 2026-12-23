@@ -394,7 +394,9 @@ fn plugin_folder(folder: &Path, entry: &str) {
 
 /// Makes sure that `folder` is refused for its `entry`, with `next_step`.
 fn assert_entry_refused(folder: &Path, next_step: &str) {
-    let error = PluginFolder::open(folder).expect_err(next_step);
+    let error = PluginFolder::open(folder)
+        .and_then(|plugin| plugin.component())
+        .expect_err(next_step);
     assert_eq!(error.field(), Some("entry"), "{error}");
     let message = error.to_string();
     assert!(message.contains(next_step), "{message}");
@@ -411,7 +413,7 @@ fn a_plugin_folder_gives_the_manifest_and_the_canonical_component() {
 
     assert_eq!(plugin.manifest().name().as_str(), "my-filter");
     assert_eq!(
-        plugin.component(),
+        plugin.component().unwrap(),
         root.path()
             .canonicalize()
             .unwrap()
@@ -567,7 +569,7 @@ mod links {
         symlink("real.wasm", root.path().join("plugin.wasm")).unwrap();
         let plugin = PluginFolder::open(root.path()).unwrap();
         assert_eq!(
-            plugin.component(),
+            plugin.component().unwrap(),
             root.path().canonicalize().unwrap().join("real.wasm")
         );
     }
@@ -582,7 +584,7 @@ mod links {
         symlink(&folder, &link).unwrap();
         let plugin = PluginFolder::open(&link).unwrap();
         assert_eq!(
-            plugin.component(),
+            plugin.component().unwrap(),
             folder.canonicalize().unwrap().join("plugin.wasm")
         );
     }

@@ -83,7 +83,8 @@ pub fn kind(name: &PluginName) -> FilterKind {
 /// - A folder whose name starts with `.` is not a plugin folder, and neither is
 ///   a file. An install writes into such a folder until it is complete.
 /// - A folder that fails to load does not stop the load of the others.
-/// - When two folders have the same plugin name, neither loads.
+/// - When two folders have the same plugin name, neither loads. Each folder with
+///   a valid manifest counts, also when its component is absent or broken.
 /// - A directory that does not exist holds no plugin.
 ///
 /// `host` gives the host of the plugins. The load calls it only when a folder

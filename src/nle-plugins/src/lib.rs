@@ -7,8 +7,9 @@
 //! plugin that breaks a rule, and each error gives the next step to the author
 //! of the plugin.
 //!
-//! [`PluginFolder::open`] reads an installed plugin and checks the path of its
-//! component. [`Manifest::parse`] reads only the text of a manifest.
+//! [`PluginFolder::open`] reads the manifest of an installed plugin, and
+//! [`PluginFolder::component`] checks the path of its component.
+//! [`Manifest::parse`] reads only the text of a manifest.
 //!
 //! A manifest also declares the options of its plugin. Each option has a type
 //! and a default, and the manifest is refused when a default breaks the rule of
