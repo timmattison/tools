@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::pipeline::Mark;
+use crate::plugins::directory::plugin_of;
 use crate::types::{AppliedAnalyzer, Event, FilterKind, FilterOptions};
 
 #[cfg(test)]
@@ -83,9 +84,63 @@ impl AnalyzerRegistry {
     #[must_use]
     pub fn run(
         &self,
-        _events: &[Event],
-        _applied: &[AppliedAnalyzer],
+        events: &[Event],
+        applied: &[AppliedAnalyzer],
     ) -> Vec<Result<Analysis, String>> {
-        Vec::new()
+        applied
+            .iter()
+            .map(|analyzer| {
+                let run = self
+                    .analyzers
+                    .get(&analyzer.kind)
+                    .ok_or_else(|| not_loaded(&analyzer.kind))?;
+                run(events, &analyzer.options).and_then(checked)
+            })
+            .collect()
     }
+}
+
+/// The reason for an analyzer whose `kind` is not in the registry.
+fn not_loaded(kind: &FilterKind) -> String {
+    let name = plugin_of(kind).unwrap_or(kind.as_str());
+    format!(
+        "no analyzer plugin `{name}` is loaded. Put its folder into the plugins directory and \
+         start the editor again, or remove the analyzer."
+    )
+}
+
+/// The `analysis` as it is, or the reason why the window cannot show it.
+fn checked(analysis: Analysis) -> Result<Analysis, String> {
+    for (count, items) in [
+        (analysis.markers.len(), "markers"),
+        (analysis.metrics.len(), "metrics"),
+    ] {
+        if count > MAX_ANSWER_ITEMS {
+            return Err(format!(
+                "the analyzer gave {count} {items}, and the most is {MAX_ANSWER_ITEMS}. Change \
+                 its options to get fewer, or tell the author of the plugin."
+            ));
+        }
+    }
+    if let Some(Mark { time, .. }) = analysis
+        .markers
+        .iter()
+        .find(|marker| !(marker.time.is_finite() && marker.time >= 0.0))
+    {
+        return Err(format!(
+            "the analyzer gave a marker at {time} s. A time must be finite and not below zero. \
+             Tell the author of the plugin."
+        ));
+    }
+    if let Some(Metric { name, value, .. }) = analysis
+        .metrics
+        .iter()
+        .find(|metric| !metric.value.is_finite())
+    {
+        return Err(format!(
+            "the analyzer gave the value {value} for the metric `{name}`. A value must be \
+             finite. Tell the author of the plugin."
+        ));
+    }
+    Ok(analysis)
 }
