@@ -261,6 +261,26 @@ impl Run {
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal must go");
     }
 
+    /// Stop the process, send `signals`, and let it continue. All of them then
+    /// wait for the process at the same time.
+    fn send_together(&self, signals: &[c_int]) {
+        self.send(libc::SIGSTOP);
+        let pid = libc::pid_t::try_from(self.child.id()).unwrap();
+        let mut status = 0;
+        // SAFETY: `waitpid` writes one number to a live variable. With
+        // `WUNTRACED`, it returns for the stop and does not reap the process.
+        let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED) };
+        assert!(
+            waited == pid && libc::WIFSTOPPED(status),
+            "the run must stop: {}",
+            io::Error::last_os_error()
+        );
+        for &signal in signals {
+            self.send(signal);
+        }
+        self.send(libc::SIGCONT);
+    }
+
     /// Tell whether the process ended.
     fn ended(&mut self) -> bool {
         self.child.try_wait().unwrap().is_some()
@@ -577,6 +597,20 @@ fn a_hangup_removes_the_partial_file_and_asks_nothing() {
 #[test]
 fn a_terminate_signal_removes_the_partial_file_and_asks_nothing() {
     assert_that_a_signal_stops_the_copy(libc::SIGTERM, "SIGTERM", TERMINATE_STATUS);
+}
+
+// The task that reads the signals gets SIGINT first, and SIGTERM is ready at the
+// same time. A wait that drops SIGTERM there loses it in most runs, but not in
+// each one. Thus the test does more than one copy.
+#[test]
+fn a_terminate_signal_that_arrives_with_an_interrupt_is_not_lost() {
+    for _ in 0..5 {
+        let mut copy = HeldCopy::in_progress(&Setup::default());
+
+        copy.run.send_together(&[libc::SIGINT, libc::SIGTERM]);
+
+        copy.assert_final_stop(TERMINATE_STATUS);
+    }
 }
 
 // A machine with one processor has one worker thread. The key listener must not
