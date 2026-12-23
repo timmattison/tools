@@ -28,8 +28,7 @@ event. Thus a chapter can go to the other side of an event.
 
 If your filter adds or removes events and also moves events, use the span form.
 A span filter answers the knots of its time map, and each time then obeys the
-knots. `nle-example-filter` adds an event only when the last event of its region
-is an Enter key, and the times inside that region then move in proportion.
+knots.
 
 The files in [`wit/`](wit) are the contract. Their comments give the rules of
 each form.
@@ -167,7 +166,7 @@ and its label:
 
 ```json
 "options": {
-  "seconds": { "type": "number", "default": 1.0, "min": 0.0, "label": "Pause (seconds)" }
+  "seconds": { "type": "number", "default": 0.1, "min": 0.01, "label": "Grid step (seconds)" }
 }
 ```
 
