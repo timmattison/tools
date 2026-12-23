@@ -1078,8 +1078,8 @@ small one.
 
 The slice settled these points:
 
-- No list of all filters exists. Each kind of filter has a panel with its own
-  rows, thus the Plugin Filters panel has one row for each plugin filter.
+- No list of all filters exists. A panel has rows only for its own kind of
+  filter, thus the Plugin Filters panel has one row for each plugin filter.
 - The check of a value is the check that the host makes before a call. Thus the
   panel and the render refuse the same values with the same text.
 - An added or a saved filter sets each declared option, also with its default.

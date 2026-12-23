@@ -776,7 +776,7 @@ rewrites the escape sequences that set the cursor in the output events. Thus
 it. The video export of `beta` draws only a block cursor, shown or hidden, thus
 it shows the visibility but not the shape, the blink, or the color.
 
-The window has no control for filters yet. A project file names the filter in
+The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
 
 ```json
