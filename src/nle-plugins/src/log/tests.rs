@@ -66,6 +66,28 @@ fn a_stream_makes_whole_lines_when_the_other_stream_writes_between_them() {
     );
 }
 
+/// A tab is normal in a log line. Each other control character becomes U+FFFD.
+#[test]
+fn a_line_of_the_log_holds_no_control_character_other_than_a_tab() {
+    let lines = lines_of(|call| {
+        call.write_bytes(
+            LogSource::Stderr,
+            "\u{1b}[31mred\u{1b}[0m\tcafé\r\n".as_bytes(),
+        );
+        call.write_line(LogSource::Info, "a\0b\u{7f}\u{85}日本語\tc");
+    });
+    assert_eq!(
+        lines,
+        [
+            line(
+                LogSource::Stderr,
+                "\u{fffd}[31mred\u{fffd}[0m\tcafé\u{fffd}"
+            ),
+            line(LogSource::Info, "a\u{fffd}b\u{fffd}\u{fffd}日本語\tc"),
+        ]
+    );
+}
+
 #[test]
 fn the_three_sources_of_one_call_share_one_bound() {
     let row = "x".repeat(1023);
