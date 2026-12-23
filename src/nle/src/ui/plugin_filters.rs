@@ -142,10 +142,17 @@ impl Form {
         }
     }
 
-    /// The form as it is for a project with these `filters`. An undo, a redo, or
-    /// a Remove can take the target away, and then the form is the empty form.
-    /// A redo that gives the target back gives the edit back too.
-    fn for_project(&self, filters: &[AppliedFilter], _manifests: &[Manifest]) -> Self {
+    /// The form as it is for a project with these `filters` and the plugins of
+    /// the `manifests`. It is the empty form in two cases:
+    ///
+    /// - An undo, a redo, or a Remove took the target away. A redo that gives the
+    ///   target back gives the edit back too.
+    /// - The plugin of the form is not there. New limits load the plugins again,
+    ///   and the form comes back with its plugin.
+    fn for_project(&self, filters: &[AppliedFilter], manifests: &[Manifest]) -> Self {
+        if self.plugin.is_some() && self.manifest(manifests).is_none() {
+            return Self::default();
+        }
         let mut form = self.clone();
         if let Some(target) = &mut form.target {
             match target.place(filters) {
