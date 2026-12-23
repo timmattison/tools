@@ -804,7 +804,7 @@ async fn a_filter_with_no_loaded_plugin_has_a_row_with_only_remove() {
 
 /// A new version of a plugin can refuse the values of an old project.
 #[tokio::test]
-async fn an_edit_shows_each_value_of_the_project_that_breaks_its_rule() {
+async fn a_row_and_an_edit_show_each_value_of_the_project_that_breaks_its_rule() {
     let broken = FilterOptions::new()
         .with("argument", 5)
         .with("count", 3.0)
@@ -815,6 +815,9 @@ async fn an_edit_shows_each_value_of_the_project_that_breaks_its_rule() {
         .with("rate", 0.25);
     let filters = vec![plugin_filter(WIDGETS, broken.clone())];
     let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    let row = "widgets: the whole timeline, Argument 5, Count 3.0, Level high, Loud true, \
+               Mode turbo, Rate 0.25";
+    assert_eq!(panel.rows(), [row]);
     let [(edit, _)] = panel.row_buttons()[..] else {
         panic!("the panel has one row");
     };
