@@ -38,6 +38,15 @@
 //! to a local variable, and to a parameter. The name of one part does not excuse
 //! a sum, and the name of a count says nothing about the time that it multiplies.
 //!
+//! # What a name means
+//!
+//! A bare name, and a path that starts from `Self` or `self`, means the item of
+//! its file, or else the items of the other files. The guard does not resolve a
+//! different qualifier, thus such a path can mean the item of each file. The
+//! shortest time of a constant wins. Two items with one name can thus refuse a
+//! correct test, and a rename of one of them removes the report. The initializer
+//! of a constant never means that constant.
+//!
 //! # What is read
 //!
 //! The guard reads the files below `src/<crate>/tests` that
@@ -408,11 +417,12 @@ impl<T: Default> ByName<T> {
 
     /// The items that `name` can mean in `file`: its own item, or else the items
     /// of the other files, because a test file takes its helpers from a module.
-    fn find(&self, file: usize, name: &str) -> Vec<&T> {
+    /// A `qualified` name can mean the item of each file.
+    fn find(&self, file: usize, name: &str, qualified: bool) -> Vec<&T> {
         let Some(items) = self.0.get(name) else {
             return Vec::new();
         };
-        match items.get(&file) {
+        match items.get(&file).filter(|_| !qualified) {
             Some(item) => vec![item],
             None => items.values().collect(),
         }
@@ -643,9 +653,21 @@ impl<'f> Definitions<'f> {
             definitions.visit_file(tree);
         }
         // A constant can use a different constant, so this runs until no value
-        // changes. A value changes at most one time for each step between a
-        // constant and its literals.
-        while definitions.evaluate_constants() {}
+        // changes. A chain of constants needs at most one run for each constant.
+        // Constants with one name can use each other, and their values then
+        // change in each run, thus the number of the runs has a limit.
+        let constants: usize = definitions
+            .constants
+            .0
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(Vec::len)
+            .sum();
+        for _ in 0..=constants {
+            if !definitions.evaluate_constants() {
+                break;
+            }
+        }
         definitions
     }
 
@@ -656,7 +678,10 @@ impl<'f> Definitions<'f> {
         for (name, files) in &mut self.constants.0 {
             for (file, constants) in files {
                 for constant in constants {
-                    let scope = Scope::new(&before, *file);
+                    let scope = Scope {
+                        initializer: Some(constant.initializer),
+                        ..Scope::new(&before, *file)
+                    };
                     let mut value = scope.evaluate(constant.initializer);
                     if let Value::Time(known) | Value::Number(known) = &mut value {
                         known.short_on_purpose = is_short_on_purpose(name);
@@ -724,6 +749,8 @@ struct Scope<'a> {
     constants: &'a ByName<Vec<Constant<'a>>>,
     file: usize,
     locals: BTreeMap<String, Value>,
+    /// The initializer of the constant that the scope evaluates.
+    initializer: Option<&'a Expr>,
 }
 
 impl<'a> Scope<'a> {
@@ -732,6 +759,7 @@ impl<'a> Scope<'a> {
             constants,
             file,
             locals: BTreeMap::new(),
+            initializer: None,
         }
     }
 
@@ -773,11 +801,22 @@ impl<'a> Scope<'a> {
                 return value.clone();
             }
         }
+        let qualifier = path.segments.iter().rev().nth(1);
+        let qualified = is_qualified(
+            qualifier
+                .map(|segment| segment.ident.to_string())
+                .as_deref(),
+        );
         let shortest = self
             .constants
-            .find(self.file, &name)
+            .find(self.file, &name, qualified)
             .into_iter()
             .flatten()
+            .filter(|constant| {
+                !self
+                    .initializer
+                    .is_some_and(|own| std::ptr::eq(own, constant.initializer))
+            })
             .filter_map(|constant| match &constant.value {
                 Value::Time(known) | Value::Number(known) => Some((known.amount, &constant.value)),
                 _ => None,
@@ -884,6 +923,11 @@ fn qualifier(function: &Expr) -> Option<String> {
     }
 }
 
+/// True for a qualifier that can name a different file.
+fn is_qualified(qualifier: Option<&str>) -> bool {
+    qualifier.is_some_and(|name| !matches!(name, "Self" | "self"))
+}
+
 /// The walk of the test files of one member.
 struct Walk<'a> {
     scope: Scope<'a>,
@@ -980,7 +1024,7 @@ impl<'a> Walk<'a> {
     ) {
         let waits = has_word(name, &WAIT_WORDS);
         let mut limits = BTreeMap::new();
-        for found in self.limits.find(self.file, name) {
+        for found in self.limits.find(self.file, name, is_qualified(owner)) {
             limits.extend(found);
         }
         let is_product = owner.is_some_and(|owner| !DEADLINE_HOLDERS.contains(&owner))

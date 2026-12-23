@@ -487,6 +487,29 @@ fn a_path_of_self_finds_the_item_of_its_file() {
     assert!(report.is_compliant(), "{report}");
 }
 
+#[test]
+fn constants_of_one_name_that_subtract_each_other_give_a_verdict() {
+    // Each run changes the two values again. The number of the runs has a limit.
+    let user = "const LIMIT: Duration = \
+                Duration::from_secs(100).saturating_sub(support::LIMIT);\n\
+                fn waits() { receiver.recv_timeout(LIMIT); }\n";
+    let report = audit(&[
+        (
+            "tests/support/mod.rs",
+            "pub const LIMIT: Duration = Duration::from_secs(60);\n",
+        ),
+        ("tests/a.rs", user),
+        ("tests/b.rs", user),
+    ]);
+
+    for file in ["src/one/tests/a.rs", "src/one/tests/b.rs"] {
+        assert!(
+            report.files().iter().any(|read| read == Path::new(file)),
+            "{report}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The refusals.
 // ---------------------------------------------------------------------------
