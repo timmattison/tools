@@ -15,18 +15,21 @@ form.
 
 | Your filter | `type` | Trait and macro | Example |
 | --- | --- | --- | --- |
-| adds or removes events, or moves the events that it gets | `filter` | `Filter`, `export_filter!` | [`nle-example-filter`](../nle-example-filter) |
-| changes what the events say, and moves nothing after its region | `in-place-filter` | `InPlaceFilter`, `export_in_place_filter!` | [`nle-example-in-place-filter`](../nle-example-in-place-filter) |
+| moves the events that it gets, and keeps their number | `filter` | `Filter`, `export_filter!` | [`nle-example-filter`](../nle-example-filter) |
+| changes, adds, or removes events, and moves nothing | `in-place-filter` | `InPlaceFilter`, `export_in_place_filter!` | [`nle-example-in-place-filter`](../nle-example-in-place-filter) |
 | changes the length of its region, for example its speed or a pause | `span-filter` | `SpanFilter`, `export_span_filter!` | [`nle-example-span-filter`](../nle-example-span-filter) |
 
-**If your filter adds or removes events and also moves events, use the span
-form.** The chapters, the annotations, and the playhead move with the events of
-an event filter only when its answer has as many events as its region. With
-another number, a time inside the region moves in proportion to the last event,
-thus a chapter can go to the other side of an event. A span filter answers the
-knots of its time map, and each time then obeys the knots. `nle-example-filter`
-adds an event only when the last event of its region is an Enter key, and the
-times inside that region then move in proportion.
+**Use the event form only if your filter answers as many events as it gets.**
+The editor moves everything after the region as far as the last event of the
+region moves. Thus an event filter that removes the last event of its region, or
+adds an event after it, moves the rest of the timeline. A time inside the
+region, for example the time of a chapter, then moves in proportion to the last
+event. Thus a chapter can go to the other side of an event.
+
+If your filter adds or removes events and also moves events, use the span form.
+A span filter answers the knots of its time map, and each time then obeys the
+knots. `nle-example-filter` adds an event only when the last event of its region
+is an Enter key, and the times inside that region then move in proportion.
 
 The files in [`wit/`](wit) are the contract. Their comments give the rules of
 each form.
@@ -57,16 +60,21 @@ each form.
 3. Write the filter in `src/lib.rs`. Implement the trait of your form, and give
    the type to the macro of your form.
 
-   The event form gets the events of its region and the options:
+   The plugin `hide-input` has the in-place form. It gets the events of its
+   region, a view of the region, and the options:
 
    ```rust
-   use nle_plugin_guest::{Event, EventKind, Filter, OptionEntry};
+   use nle_plugin_guest::{Event, EventKind, InPlaceFilter, OptionEntry, RegionView};
 
    /// Removes what the user typed.
    struct HideInput;
 
-   impl Filter for HideInput {
-       fn apply(events: Vec<Event>, _options: Vec<OptionEntry>) -> Result<Vec<Event>, String> {
+   impl InPlaceFilter for HideInput {
+       fn apply(
+           events: Vec<Event>,
+           _region: RegionView,
+           _options: Vec<OptionEntry>,
+       ) -> Result<Vec<Event>, String> {
            Ok(events
                .into_iter()
                .filter(|event| event.kind != EventKind::Input)
@@ -74,36 +82,32 @@ each form.
        }
    }
 
-   nle_plugin_guest::export_filter!(HideInput);
+   nle_plugin_guest::export_in_place_filter!(HideInput);
    ```
 
-   The in-place form also gets a view of its region: its length, and `open`.
-   `open` is true when nothing of the timeline comes after the region.
+   The view gives the length of the region, and `open`. `open` is true when
+   nothing of the timeline comes after the region.
+   [`nle-example-in-place-filter`](../nle-example-in-place-filter/src/lib.rs)
+   uses the two values to add an event at the end of a range.
+
+   The event form gets the events and the options, and no view of the region:
 
    ```rust
-   use nle_plugin_guest::{Event, EventKind, InPlaceFilter, OptionEntry, RegionView};
+   use nle_plugin_guest::{Event, Filter, OptionEntry};
 
-   /// Shows the cursor again at the end of a range.
-   struct ShowCursor;
+   /// Moves each event to the nearest tenth of a second.
+   struct SnapToTenths;
 
-   impl InPlaceFilter for ShowCursor {
-       fn apply(
-           mut events: Vec<Event>,
-           region: RegionView,
-           _options: Vec<OptionEntry>,
-       ) -> Result<Vec<Event>, String> {
-           if !region.open {
-               events.push(Event {
-                   time: region.length,
-                   kind: EventKind::Output,
-                   data: "\x1b[?25h".to_owned(),
-               });
+   impl Filter for SnapToTenths {
+       fn apply(mut events: Vec<Event>, _options: Vec<OptionEntry>) -> Result<Vec<Event>, String> {
+           for event in &mut events {
+               event.time = (event.time * 10.0).round() / 10.0;
            }
            Ok(events)
        }
    }
 
-   nle_plugin_guest::export_in_place_filter!(ShowCursor);
+   nle_plugin_guest::export_filter!(SnapToTenths);
    ```
 
    The span form gets the region with its length and its marks, and the context
@@ -150,7 +154,7 @@ each form.
    {
      "name": "hide-input",
      "version": "0.1.0",
-     "type": "filter",
+     "type": "in-place-filter",
      "description": "Removes what the user typed",
      "entry": "./plugin.wasm"
    }
@@ -193,7 +197,7 @@ Write the test in `tests/component.rs`:
 ```rust
 use std::path::Path;
 
-use nle_plugins::abi::{Event, EventKind};
+use nle_plugins::abi::{Event, EventKind, RegionView};
 use nle_plugins::{Host, Limits, Plugin};
 
 #[test]
@@ -202,13 +206,14 @@ fn the_component_removes_the_input() {
     let plugin = host
         .load(Path::new("dist/hide-input"), Limits::default())
         .unwrap_or_else(|error| panic!("{error}"));
-    let Plugin::Filter(filter) = &plugin else {
+    let Plugin::InPlaceFilter(filter) = &plugin else {
         panic!("the plugin has another form");
     };
     let event = |kind, data: &str| Event { time: 0.5, kind, data: data.to_owned() };
     let events = [event(EventKind::Input, "ls"), event(EventKind::Output, "ls")];
+    let region = RegionView { length: 1.0, open: false };
     let answer = filter
-        .apply(&events, &serde_json::Map::new())
+        .apply(&events, region, &serde_json::Map::new())
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(answer, [event(EventKind::Output, "ls")]);
     for line in plugin.log().lines() {

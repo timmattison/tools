@@ -5,18 +5,22 @@
 //!
 //! | Form | `type` in `plugin.json` | Trait | Macro |
 //! | --- | --- | --- | --- |
-//! | It changes the events of its region | `filter` | [`Filter`] | [`export_filter!`] |
-//! | It changes what the events say, and nothing moves | `in-place-filter` | [`InPlaceFilter`] | [`export_in_place_filter!`] |
+//! | It moves the events of its region, and keeps their number | `filter` | [`Filter`] | [`export_filter!`] |
+//! | It changes, adds, or removes events, and nothing moves | `in-place-filter` | [`InPlaceFilter`] | [`export_in_place_filter!`] |
 //! | It changes the length of its region | `span-filter` | [`SpanFilter`] | [`export_span_filter!`] |
 //!
 //! ```
-//! use nle_plugin_guest::{Event, EventKind, Filter, OptionEntry};
+//! use nle_plugin_guest::{Event, EventKind, InPlaceFilter, OptionEntry, RegionView};
 //!
 //! /// Removes what the user typed.
 //! struct HideInput;
 //!
-//! impl Filter for HideInput {
-//!     fn apply(events: Vec<Event>, _options: Vec<OptionEntry>) -> Result<Vec<Event>, String> {
+//! impl InPlaceFilter for HideInput {
+//!     fn apply(
+//!         events: Vec<Event>,
+//!         _region: RegionView,
+//!         _options: Vec<OptionEntry>,
+//!     ) -> Result<Vec<Event>, String> {
 //!         Ok(events
 //!             .into_iter()
 //!             .filter(|event| event.kind != EventKind::Input)
@@ -24,7 +28,7 @@
 //!     }
 //! }
 //!
-//! nle_plugin_guest::export_filter!(HideInput);
+//! nle_plugin_guest::export_in_place_filter!(HideInput);
 //! # fn main() {}
 //! ```
 //!
