@@ -1019,6 +1019,7 @@ dependencies = [
  "signal-hook 0.3.18",
  "tempfile",
  "termbar",
+ "testwait",
  "textfit",
  "unicode-width",
 ]
@@ -1694,6 +1695,7 @@ dependencies = [
  "serde_json",
  "shellquote",
  "tempfile",
+ "testwait",
  "textfit",
  "unicode-width",
  "wait-timeout",
@@ -2670,6 +2672,7 @@ dependencies = [
  "shellsetup",
  "tempfile",
  "testcolor",
+ "testwait",
 ]
 
 [[package]]
@@ -3552,6 +3555,7 @@ dependencies = [
  "serde_json",
  "shellquote",
  "tempfile",
+ "testwait",
  "thiserror 2.0.21",
  "toml 0.8.23",
  "unicode-width",
@@ -3897,6 +3901,7 @@ dependencies = [
  "stopsignals",
  "termsize",
  "testcolor",
+ "testwait",
  "textfit",
  "thiserror 2.0.21",
 ]
@@ -4570,6 +4575,7 @@ dependencies = [
  "tempfile",
  "termbar",
  "testcolor",
+ "testwait",
  "unicode-width",
 ]
 
@@ -5512,6 +5518,7 @@ dependencies = [
  "shellquote",
  "tempfile",
  "testcolor",
+ "testwait",
 ]
 
 [[package]]
@@ -5739,6 +5746,7 @@ dependencies = [
  "termsize",
  "termwindow",
  "testcolor",
+ "testwait",
  "textfit",
  "unicode-width",
 ]
@@ -6089,6 +6097,7 @@ name = "httpfile"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "testwait",
  "tiny_http",
 ]
 
@@ -6239,6 +6248,7 @@ dependencies = [
  "serde_json",
  "termgfx",
  "termion",
+ "testwait",
  "unicode-width",
 ]
 
@@ -7084,6 +7094,7 @@ dependencies = [
  "sysinfo",
  "termgfx",
  "termsize",
+ "testwait",
  "thiserror 2.0.21",
  "trippy-core",
  "trippy-dns",
@@ -7155,6 +7166,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shellquote",
+ "testwait",
  "unicode-width",
 ]
 
@@ -7773,6 +7785,7 @@ dependencies = [
  "tauri-runtime",
  "tauri-utils",
  "tempfile",
+ "testwait",
  "thiserror 2.0.21",
  "toml 0.8.23",
  "yaml-rust2",
@@ -8682,6 +8695,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
+ "testwait",
  "thiserror 2.0.21",
  "which",
 ]
@@ -9353,6 +9367,7 @@ dependencies = [
  "shellquote",
  "signal-hook 0.3.18",
  "tempfile",
+ "testwait",
  "thiserror 2.0.21",
 ]
 
@@ -9531,6 +9546,7 @@ dependencies = [
  "tempfile",
  "termbar",
  "testcolor",
+ "testwait",
  "thiserror 2.0.21",
 ]
 
@@ -11516,6 +11532,7 @@ dependencies = [
  "percent-encoding",
  "portplz-core",
  "tempfile",
+ "testwait",
  "thiserror 2.0.21",
  "tiny_http",
 ]
@@ -11879,6 +11896,7 @@ dependencies = [
  "rumqttc",
  "serde_json",
  "sha2 0.10.9",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
@@ -11947,6 +11965,7 @@ dependencies = [
  "stopsignals",
  "tempfile",
  "testcolor",
+ "testwait",
 ]
 
 [[package]]
@@ -12679,6 +12698,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "testwait",
  "thiserror 2.0.21",
 ]
 
@@ -14338,6 +14358,7 @@ dependencies = [
  "tempfile",
  "termbar",
  "testcolor",
+ "testwait",
  "thiserror 2.0.21",
 ]
 
@@ -14358,6 +14379,7 @@ dependencies = [
  "shellquote",
  "tempfile",
  "termsize",
+ "testwait",
  "thiserror 2.0.21",
  "unicode-width",
  "url",
@@ -15464,11 +15486,13 @@ dependencies = [
  "libc",
  "regex",
  "serde_json",
+ "shellquote",
  "sysclip",
  "tempfile",
  "termsize",
  "termwindow",
  "testcolor",
+ "testwait",
  "textfit",
  "thiserror 2.0.21",
  "unicode-width",
