@@ -1,7 +1,7 @@
 //! An example analyzer. It marks each pause of the recording, and it measures
 //! the longest one. An analyzer changes no event.
 
-use nle_plugin_guest::{Analysis, Analyzer, Event, OptionEntry, OptionValue};
+use nle_plugin_guest::{Analysis, Analyzer, Event, Mark, Metric, OptionEntry, OptionValue};
 
 struct FindPauses;
 
@@ -23,17 +23,42 @@ nle_plugin_guest::export_analyzer!(FindPauses);
 /// Marks the start of each pause. A pause is a time of `seconds` or more between
 /// two events. The metrics are the count of the pauses and the length of the
 /// longest one, which is 0 when there is no pause.
-fn find_pauses(_events: &[Event], _seconds: f64) -> Analysis {
+fn find_pauses(events: &[Event], seconds: f64) -> Analysis {
+    let mut markers = Vec::new();
+    let mut count = 0.0;
+    let mut longest = 0.0_f64;
+    for (event, next) in events.iter().zip(events.iter().skip(1)) {
+        let length = next.time - event.time;
+        if length >= seconds {
+            count += 1.0;
+            longest = longest.max(length);
+            markers.push(Mark {
+                time: event.time,
+                label: format!("pause of {length:.1} s"),
+            });
+        }
+    }
     Analysis {
-        markers: Vec::new(),
-        metrics: Vec::new(),
+        markers,
+        metrics: vec![
+            Metric {
+                name: "Pauses".to_owned(),
+                value: count,
+                unit: None,
+            },
+            Metric {
+                name: "Longest pause".to_owned(),
+                value: longest,
+                unit: Some("s".to_owned()),
+            },
+        ],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nle_plugin_guest::{EventKind, Mark, Metric};
+    use nle_plugin_guest::EventKind;
 
     fn event(time: f64) -> Event {
         Event {
