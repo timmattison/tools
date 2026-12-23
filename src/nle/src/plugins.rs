@@ -83,17 +83,18 @@ pub struct LoadedPlugin {
     pub work: PluginWork,
 }
 
-/// Loads the filter plugin in `folder`. Each call of its filter gets `limits`.
+/// Loads the plugin in `folder`. Each call of the plugin gets `limits`.
 ///
 /// # Errors
 ///
-/// Gives a [`LoadError`] when the manifest breaks a rule, when the plugin is not
-/// a filter, or when its component does not agree with the plugin API.
+/// Gives a [`LoadError`] when the manifest breaks a rule, when the host does not
+/// run the type of the plugin, or when its component does not agree with the
+/// plugin API.
 pub fn load(host: &Host, folder: &Path, limits: Limits) -> Result<LoadedPlugin, LoadError> {
     load_folder(host, &PluginFolder::open(folder)?, limits)
 }
 
-/// Loads the filter plugin in `folder`, whose manifest is open already.
+/// Loads the plugin in `folder`, whose manifest is open already.
 fn load_folder(
     host: &Host,
     folder: &PluginFolder,
