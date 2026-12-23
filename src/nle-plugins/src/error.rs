@@ -104,7 +104,7 @@ pub enum CallFailure {
     /// The plugin answered an error. The field holds the full answer. The text
     /// of the error shows its start, with no control character other than the
     /// line feed.
-    #[error("answered an error: {}", shown_text(.0, SHOWN_ANSWER_CHARS))]
+    #[error("answered an error: {}", shown_text(.0, SHOWN_ANSWER_CHARS, '\n'))]
     Answer(String),
     /// The code of the plugin trapped, for example on a Rust panic.
     #[error("trapped: {0}.")]
@@ -307,20 +307,20 @@ fn log_end(log: &[LogLine]) -> String {
     format!(" The last lines of its log are: {}.", lines.join(", "))
 }
 
-/// A log line in backticks. A log line has no line feed.
+/// A log line in backticks, with its tabs.
 fn shown_line(line: &LogLine) -> String {
-    format!("`{}`", shown_text(&line.text, SHOWN_LINE_CHARS))
+    format!("`{}`", shown_text(&line.text, SHOWN_LINE_CHARS, '\t'))
 }
 
 /// The first `limit` characters of `text`, and `…` when more come after them.
-/// The plugin wrote the text, thus no control character other than the line
-/// feed reaches a terminal or a window.
-fn shown_text(text: &str, limit: usize) -> String {
+/// The plugin wrote the text, thus no control character other than `kept`
+/// reaches a terminal or a window.
+fn shown_text(text: &str, limit: usize, kept: char) -> String {
     let mut characters = text.chars();
     let mut shown: String = characters
         .by_ref()
         .take(limit)
-        .map(|character| visible(character, '\n'))
+        .map(|character| visible(character, kept))
         .collect();
     if characters.next().is_some() {
         shown.push('…');
