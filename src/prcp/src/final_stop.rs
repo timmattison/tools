@@ -150,7 +150,12 @@ impl Unfinished {
 
     /// Remove the file, but only when its path still holds it.
     fn remove(self) -> Cleanup {
-        let outcome = match NodeIdentity::of_node(&self.path) {
+        self.remove_by(NodeIdentity::of)
+    }
+
+    /// [`Self::remove`], with `identity_of` as the reader of each identity.
+    fn remove_by(self, identity_of: impl Fn(&fs::Metadata) -> Option<NodeIdentity>) -> Cleanup {
+        let outcome = match fs::symlink_metadata(&self.path).map(|node| identity_of(&node)) {
             Ok(identity) if identity != self.identity => Outcome::Replaced,
             Ok(_) => match fs::remove_file(&self.path) {
                 Ok(()) => Outcome::Removed,
@@ -687,6 +692,30 @@ mod tests {
                 path.display()
             )
         );
+    }
+
+    // The FAT driver of macOS makes the inode number of a file from the place of its
+    // data. So the number changes when an empty file gets its first byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_inode_number_changes_with_its_first_byte_is_removed() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("destination");
+        let mut file = File::create(&path).unwrap();
+        let unfinished = Unfinished::of(&path, &file).unwrap().unwrap();
+        file.write_all(b"data").unwrap();
+        let with_data = NodeIdentity::of_node(temp.path()).unwrap();
+
+        let cleanup = unfinished.remove_by(|node| {
+            if node.len() == 0 {
+                NodeIdentity::of(node)
+            } else {
+                with_data
+            }
+        });
+
+        assert!(matches!(cleanup.outcome, Outcome::Removed), "{cleanup}");
+        assert!(!path.exists());
     }
 
     #[test]
