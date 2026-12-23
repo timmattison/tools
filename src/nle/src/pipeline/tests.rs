@@ -3666,18 +3666,22 @@ fn two_stages_share_one_time_map_when_the_filter_between_them_changes_no_time() 
     let mut registry = FilterRegistry::new();
     registry.register_span(kind("halve"), knotted(&[], -2.0));
     registry.register_in_place(kind("same in place"), |events, _, _| Ok(events.to_vec()));
+    // A redaction is a span filter that changes no time.
+    registry.register_span(kind("same span"), knotted(&[], 0.0));
 
     let rendered = registry
         .render_with_marks(&one_clip_project(vec![
             range("halve", 2.0, 6.0),
             all("same in place"),
+            all("same span"),
         ]))
         .unwrap();
 
-    let [_, before, after] = &rendered.stages[..] else {
-        panic!("three stages expected: {:?}", rendered.stages);
+    let [_, halved, after_in_place, after_span] = &rendered.stages[..] else {
+        panic!("four stages expected: {:?}", rendered.stages);
     };
-    assert!(Arc::ptr_eq(&before.time_map, &after.time_map));
+    assert!(Arc::ptr_eq(&halved.time_map, &after_in_place.time_map));
+    assert!(Arc::ptr_eq(&halved.time_map, &after_span.time_map));
 }
 
 #[test]
