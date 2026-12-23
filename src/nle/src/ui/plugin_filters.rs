@@ -3,13 +3,17 @@
 //! The panel draws one widget for each option that the manifest of a plugin
 //! declares, thus a plugin gives no interface of its own.
 
+use std::collections::BTreeMap;
+
 use dioxus::prelude::*;
-use nle_plugins::{DeclaredOption, OptionType};
+use nle_plugins::{DeclaredOption, Manifest, OptionType};
 use serde_json::Value;
 
 use super::history::keep_keys_in_field;
 use super::plugins::Plugins;
-use super::{Document, END_LABEL, REGION_HINT, START_LABEL};
+use super::{add_filter, region_from_fields, Document, END_LABEL, REGION_HINT, START_LABEL};
+use crate::plugins::directory::kind;
+use crate::types::{AppliedFilter, FilterOptions};
 
 /// The heading of the panel.
 const PLUGIN_FILTERS_HEADING: &str = "Plugin Filters";
@@ -17,6 +21,10 @@ const PLUGIN_FILTERS_HEADING: &str = "Plugin Filters";
 const PLUGIN_LABEL: &str = "Plugin";
 /// The text of the button that adds a filter.
 const ADD_LABEL: &str = "Add Filter";
+/// The start of the message for a filter that the panel does not add.
+const ADD_FAILED_PREFIX: &str = "Failed to add the plugin filter";
+/// The problem of a text that is no number.
+const NOT_A_NUMBER: &str = "is not a number. Write a number.";
 /// The step of a field that takes each number.
 const ANY_STEP: &str = "any";
 
@@ -33,15 +41,113 @@ fn text_of(option_type: &OptionType, value: &Value) -> String {
     }
 }
 
-/// The Plugin Filters panel. `on_result` gets the outcome of each edit.
+/// The JSON value of the `text` in the widget of an option of the type
+/// `option_type`, or the problem of a text that is no value of that type.
+fn value_of(option_type: &OptionType, text: &str) -> Result<Value, String> {
+    let number = || {
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())
+            .map(Value::from)
+            .ok_or_else(|| NOT_A_NUMBER.to_owned())
+    };
+    match option_type {
+        OptionType::Number { .. } => number(),
+        OptionType::Integer { .. } => text
+            .trim()
+            .parse::<i64>()
+            .map_or_else(|_| number(), |integer| Ok(integer.into())),
+        OptionType::Boolean => Ok((text == true.to_string()).into()),
+        OptionType::String { .. } | OptionType::Enum { .. } => Ok(text.into()),
+    }
+}
+
+/// What a person typed and chose in the panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Form {
+    /// The name of the plugin that a person chose. `None` is the first plugin.
+    plugin: Option<String>,
+    /// The start of the region. Empty with an empty end for the whole timeline.
+    start: String,
+    /// The end of the region.
+    end: String,
+    /// The text of each widget that a person changed, by the key of its option.
+    /// It is the exact text, thus a "1.0" on the way to "1.05" stays.
+    typed: BTreeMap<String, String>,
+}
+
+/// One option in the form: the text that its widget shows, and the value of
+/// that text or its problem.
+struct Field {
+    text: String,
+    value: Result<Value, String>,
+}
+
+impl Form {
+    /// The manifest of the plugin of the form.
+    fn manifest<'m>(&self, manifests: &'m [Manifest]) -> Option<&'m Manifest> {
+        match &self.plugin {
+            Some(name) => manifests
+                .iter()
+                .find(|manifest| manifest.name().as_str() == name),
+            None => manifests.first(),
+        }
+    }
+
+    /// The text and the value of `option`.
+    fn field(&self, option: &DeclaredOption) -> Field {
+        let option_type = option.option_type();
+        match self.typed.get(option.key().as_str()) {
+            Some(text) => Field {
+                text: text.clone(),
+                value: value_of(option_type, text),
+            },
+            None => {
+                let value = Value::from(option.default_value().clone());
+                Field {
+                    text: text_of(option_type, &value),
+                    value: Ok(value),
+                }
+            }
+        }
+    }
+
+    /// The filter of the form for the plugin of `manifest`, or the reason why
+    /// the fields do not make one. The filter sets each declared option, thus a
+    /// new version of the plugin with a different default does not change it.
+    fn filter(&self, manifest: &Manifest) -> Result<AppliedFilter, String> {
+        let region = region_from_fields(&self.start, &self.end)?;
+        let mut options = FilterOptions::new();
+        for option in manifest.options() {
+            let value = self
+                .field(option)
+                .value
+                .map_err(|problem| format!("the value of `{}` {problem}", option.label()))?;
+            options = options.with(option.key().as_str(), value);
+        }
+        Ok(AppliedFilter {
+            kind: kind(manifest.name()),
+            region,
+            options,
+        })
+    }
+}
+
+/// The Plugin Filters panel: the menu of the plugins, two fields for a region,
+/// one widget for each option of the plugin, and the button that adds the
+/// filter. `on_result` gets the outcome of each Add Filter. With no plugin,
+/// there is no panel.
 #[component]
 pub(super) fn PluginFiltersPanel(
     loaded: Signal<Option<Document>>,
     plugins: Plugins,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
+    let mut form = use_signal(Form::default);
     let manifests = plugins.manifests();
-    let Some(manifest) = manifests.first() else {
+    let shown = form();
+    let Some(manifest) = shown.manifest(&manifests) else {
         return rsx! {};
     };
     rsx! {
@@ -61,38 +167,65 @@ pub(super) fn PluginFiltersPanel(
                     }
                 }
             }
-            for label in [START_LABEL, END_LABEL] {
-                label { class: "edit-field", key: "{label}",
-                    {label}
-                    input {
-                        r#type: "number",
-                        step: ANY_STEP,
-                        min: "0",
-                        value: "",
-                        onkeydown: keep_keys_in_field,
-                    }
+            label { class: "edit-field",
+                {START_LABEL}
+                input {
+                    r#type: "number",
+                    step: ANY_STEP,
+                    min: "0",
+                    value: "{shown.start}",
+                    oninput: move |event| form.write().start = event.value(),
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+            label { class: "edit-field",
+                {END_LABEL}
+                input {
+                    r#type: "number",
+                    step: ANY_STEP,
+                    min: "0",
+                    value: "{shown.end}",
+                    oninput: move |event| form.write().end = event.value(),
+                    onkeydown: keep_keys_in_field,
                 }
             }
             for option in manifest.options() {
                 // The name is in the key, thus a different plugin gets new
                 // widgets, and no widget keeps the limits of an old one.
-                div { key: "{manifest.name()}/{option.key()}", {option_field(option)} }
+                div { key: "{manifest.name()}/{option.key()}",
+                    {
+                        let key = option.key().as_str().to_owned();
+                        option_field(option, &shown.field(option), move |text| {
+                            form.write().typed.insert(key.clone(), text);
+                        })
+                    }
+                }
             }
-            button { {ADD_LABEL} }
+            button {
+                onclick: {
+                    let manifest = manifest.clone();
+                    move |_| {
+                        let change = form.read().filter(&manifest);
+                        add_filter(loaded, on_result, ADD_FAILED_PREFIX, change);
+                    }
+                },
+                {ADD_LABEL}
+            }
         }
     }
 }
 
-/// The widget of `option` with its label, and its help text.
-fn option_field(option: &DeclaredOption) -> Element {
-    let text = text_of(
-        option.option_type(),
-        &Value::from(option.default_value().clone()),
-    );
+/// The widget of `option` with its label and its help text. The widget shows
+/// `field`, and `set` gets each text that a person types or chooses.
+fn option_field(
+    option: &DeclaredOption,
+    field: &Field,
+    set: impl FnMut(String) + 'static,
+) -> Element {
     rsx! {
         label { class: "edit-field",
             {option.label()}
-            {widget(option.option_type(), &text)}
+            {widget(option.option_type(), &field.text, set)}
         }
         if let Some(help) = option.help() {
             p { class: "edit-hint plugin-text", {help} }
@@ -101,8 +234,8 @@ fn option_field(option: &DeclaredOption) -> Element {
 }
 
 /// The widget of an option of the type `option_type` that shows `text`, by the
-/// table of the options of the design.
-fn widget(option_type: &OptionType, text: &str) -> Element {
+/// table of the options of the design. `set` gets each new text.
+fn widget(option_type: &OptionType, text: &str, mut set: impl FnMut(String) + 'static) -> Element {
     // The webview limits the value of a slider to the limits that it knows,
     // thus each `value` comes after them.
     match option_type {
@@ -117,25 +250,35 @@ fn widget(option_type: &OptionType, text: &str) -> Element {
                 min: "{min}",
                 max: "{max}",
                 value: "{text}",
+                oninput: move |event| set(event.value()),
             }
             span { class: "plugin-option-value", {text} }
         },
         &OptionType::Number { min, max, step } => {
-            number_field(text, step_text(step), limit_text(min), limit_text(max))
+            number_field(text, step_text(step), limit_text(min), limit_text(max), set)
         }
         &OptionType::Integer { min, max } => {
-            number_field(text, "1".to_owned(), limit_text(min), limit_text(max))
+            number_field(text, "1".to_owned(), limit_text(min), limit_text(max), set)
         }
         OptionType::Boolean => rsx! {
-            input { r#type: "checkbox", checked: text == true.to_string() }
+            input {
+                r#type: "checkbox",
+                checked: text == true.to_string(),
+                onchange: move |event| set(event.checked().to_string()),
+            }
         },
         // The attribute `maxlength` counts UTF-16 units, but `max_length` counts
         // characters. Thus the field takes each text, and the check refuses it.
         OptionType::String { .. } => rsx! {
-            input { r#type: "text", value: "{text}", onkeydown: keep_keys_in_field }
+            input {
+                r#type: "text",
+                value: "{text}",
+                oninput: move |event| set(event.value()),
+                onkeydown: keep_keys_in_field,
+            }
         },
         OptionType::Enum { values } => rsx! {
-            select {
+            select { oninput: move |event| set(event.value()),
                 for value in values {
                     option { key: "{value}", value: "{value}", selected: value == text, {value.as_str()} }
                 }
@@ -145,8 +288,14 @@ fn widget(option_type: &OptionType, text: &str) -> Element {
 }
 
 /// A number field that shows `text`. The webview steps the value by `step` from
-/// `min` to `max`, but a person can type each number.
-fn number_field(text: &str, step: String, min: Option<String>, max: Option<String>) -> Element {
+/// `min` to `max`, but a person can type each number. `set` gets each new text.
+fn number_field(
+    text: &str,
+    step: String,
+    min: Option<String>,
+    max: Option<String>,
+    mut set: impl FnMut(String) + 'static,
+) -> Element {
     rsx! {
         input {
             r#type: "number",
@@ -154,6 +303,7 @@ fn number_field(text: &str, step: String, min: Option<String>, max: Option<Strin
             min,
             max,
             value: "{text}",
+            oninput: move |event| set(event.value()),
             onkeydown: keep_keys_in_field,
         }
     }

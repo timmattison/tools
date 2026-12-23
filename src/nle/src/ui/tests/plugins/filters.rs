@@ -111,8 +111,7 @@ async fn each_option_type_shows_its_widget_with_its_label_and_its_help() {
 
 /// The labels of the fields that send `input` events, in the order of their
 /// creation. The checkbox of `Loud` sends `change` events.
-const INPUTS: [&str; 9] = [
-    "Plugin",
+const INPUTS: [&str; 8] = [
     "Start (s)",
     "End (s)",
     "Argument",
