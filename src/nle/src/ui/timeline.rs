@@ -30,6 +30,7 @@ use dioxus::prelude::*;
 
 use super::annotations::label_of;
 use super::clips::MOVE_FAILED_PREFIX;
+use super::pauses::PauseTool;
 use super::preview::{RenderedState, Transport};
 use super::{edit_document, Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
@@ -59,6 +60,8 @@ const CUT_LABEL: &str = "Cut";
 const CUT_TITLE: &str = "Cut each clip under the playhead into two clips at the playhead";
 /// The start of the message for a cut that the engine does not apply.
 pub(super) const CUT_FAILED_PREFIX: &str = "Failed to cut the clip";
+/// The text of the button that turns the pause tool on and off.
+const PAUSE_TOOL_LABEL: &str = "Pause Tool";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -173,6 +176,7 @@ pub(super) fn TimelineView(
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
+    pause_tool: PauseTool,
     banner: Signal<Option<String>>,
 ) -> Element {
     let mut width = use_signal(|| START_WIDTH);
@@ -354,6 +358,10 @@ pub(super) fn TimelineView(
                     show_outcome(banner, CUT_FAILED_PREFIX, outcome);
                 },
                 {CUT_LABEL}
+            }
+            button {
+                onclick: move |_| pause_tool.toggle(),
+                {PAUSE_TOOL_LABEL}
             }
             button {
                 aria_label: ZOOM_OUT_LABEL,

@@ -61,6 +61,8 @@ use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
+mod pauses;
+use pauses::{use_pause_tool, PauseTool};
 mod timeline;
 use timeline::TimelineView;
 
@@ -443,6 +445,7 @@ pub(crate) fn App() -> Element {
     let mut view = use_signal(View::default);
     // The region that a person selected on the timeline, or `None`.
     let mut selection = use_signal(|| None::<Selected>);
+    let pause_tool = use_pause_tool();
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
     // A step that changed the project clears the banner, as an edit does.
@@ -502,7 +505,7 @@ pub(crate) fn App() -> Element {
                 }
             }
             PreviewPane { rendered, transport, theme }
-            Timeline { loaded, rendered, transport, view, selection, banner: error }
+            Timeline { loaded, rendered, transport, view, selection, pause_tool, banner: error }
             PropertiesPanel {
                 loaded,
                 selection,
@@ -617,6 +620,7 @@ fn Timeline(
     transport: Transport,
     view: Signal<View>,
     selection: Signal<Option<Selected>>,
+    pause_tool: PauseTool,
     banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
@@ -632,7 +636,7 @@ fn Timeline(
                         "{SIZE_WARNING_PREFIX} {size.width}x{size.height}, {SIZE_WARNING_SUFFIX}"
                     }
                 }
-                TimelineView { loaded, view, selection, rendered, transport, banner }
+                TimelineView { loaded, view, selection, rendered, transport, pause_tool, banner }
                 {mark_strip(open)}
             } else {
                 div { class: "placeholder", "No recording loaded" }

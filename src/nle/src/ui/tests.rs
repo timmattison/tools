@@ -118,12 +118,13 @@ fn panels_root() -> Element {
     let transport = preview::use_transport();
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
+    let pause_tool = use_pause_tool();
     let view = use_signal(View::default);
     let selection = use_signal(|| None::<Selected>);
     let banner = use_signal(|| None::<String>);
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, selection, banner }
+        Timeline { loaded, rendered, transport, view, selection, pause_tool, banner }
         PropertiesPanel { loaded, selection, rendered, on_result: |_| {} }
     }
 }
@@ -584,6 +585,8 @@ struct Window {
     play: Option<ElementId>,
     /// The Stop button, when a test noted it.
     stop: Option<ElementId>,
+    /// The Pause Tool button of the timeline, when a test noted it.
+    pause_tool: Option<ElementId>,
     /// The Zoom in button of the timeline, when a test noted it.
     zoom_in: Option<ElementId>,
 }
@@ -612,6 +615,7 @@ impl Window {
             add_hud: None,
             play: None,
             stop: None,
+            pause_tool: None,
             zoom_in: None,
         };
         window.note_listeners(&edits);
@@ -1066,13 +1070,13 @@ impl Window {
     /// Time of the idle panel, Apply Redaction of the redaction panel, Apply
     /// Color Scheme of the color scheme panel, Add Keystroke HUD of the
     /// keystroke HUD panel, Add Chapter of the chapter panel, Add Annotation and
-    /// the two presets of the annotation panel, the Add Track, Cut, Zoom out,
-    /// Zoom in, and Fit buttons of the timeline, then Play and Stop of the
-    /// preview toolbar. The properties panel mounts before the timeline, and
+    /// the two presets of the annotation panel, the Add Track, Cut, Pause Tool,
+    /// Zoom out, Zoom in, and Fit buttons of the timeline, then Play and Stop of
+    /// the preview toolbar. The properties panel mounts before the timeline, and
     /// the timeline before the preview toolbar, as for the input listeners. Each more clip adds the two
     /// buttons of its row, and a recording with chapters adds the buttons of its
     /// rows, thus this list is for a recording with one clip and no chapter.
-    fn load_buttons(&self) -> [ElementId; 21] {
+    fn load_buttons(&self) -> [ElementId; 22] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -1110,8 +1114,8 @@ impl Window {
     }
 
     /// Notes the Apply Speed, Skip to End, Accelerate, Summarize, Compress
-    /// Idle Time, Apply Redaction, Apply Color Scheme, Add Keystroke HUD, Zoom
-    /// in, Play, and Stop buttons of the render of an open recording.
+    /// Idle Time, Apply Redaction, Apply Color Scheme, Add Keystroke HUD, Pause
+    /// Tool, Zoom in, Play, and Stop buttons of the render of an open recording.
     /// `Window::load_buttons` gives their order, thus the recording must hold
     /// one clip and no chapter. The speed panel, the fast-forward panel, the
     /// idle panel, and the redaction panel come in the order of the page.
@@ -1132,7 +1136,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, zoom_in, _, play, stop] =
+        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, pause_tool, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
@@ -1140,6 +1144,7 @@ impl Window {
         self.redact = Some(redact);
         self.apply_color = Some(apply_color);
         self.add_hud = Some(add_hud);
+        self.pause_tool = Some(pause_tool);
         self.zoom_in = Some(zoom_in);
         self.play = Some(play);
         self.stop = Some(stop);
@@ -1195,6 +1200,11 @@ impl Window {
     /// The Stop button. `open_recording` noted it.
     fn stop_button(&self) -> ElementId {
         self.stop.expect("a window with an open recording")
+    }
+
+    /// The Pause Tool button of the timeline. `open_recording` noted it.
+    fn pause_tool_button(&self) -> ElementId {
+        self.pause_tool.expect("a window with an open recording")
     }
 
     /// The Zoom in button of the timeline. `open_recording` noted it.
