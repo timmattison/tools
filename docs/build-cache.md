@@ -47,7 +47,7 @@ The measurements are from 2026-12-23 on the host 99-ts, with `mbx` 2.5.1-lfl.2 a
 | the same build, second worktree | after issue #968 | 78 | 0 | 0 |
 | `cargo test --no-run` for `buildinfo` and the 91 packages that depend on it, new worktree at a commit that the cache did not see | after issue #968 | 1,674 | 177 | 0 |
 
-`mbx explain --last` named `BUILD_GIT_HASH`, or the artifact of `buildinfo`, for the misses of the first row. It named neither of them for the 177 misses of the last row.
+`mbx explain --last` named `BUILD_GIT_HASH`, or the artifact of `buildinfo`, for three of the four misses of the first row. The fourth is the build script of `buildinfo`. `mbx` gave no cause for it, and it is a hit in the second row, where only the stamp is different. For the 177 misses of the last row, `mbx explain --last` named neither of the two.
 
 ### Misses with a different cause
 
