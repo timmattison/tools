@@ -89,6 +89,17 @@ const SHELL: &str = "/bin/sh";
 /// read the terminal. The shell ends with the status of the job.
 const IN_THE_BACKGROUND: &str = r#"set -m; "$0" "$@" < "$ANSWERS" & wait "$!""#;
 
+/// The script that starts `prcp` as a foreground job of a terminal, so that the
+/// test can move it to the background, as Ctrl-Z and `bg` do. The inner shell
+/// writes its process number to the file of `$PID_FILE`, and `exec` gives that
+/// number to `prcp`. After the job stops, `bg` continues it. The shell ends with
+/// the status of the job. A `dash` shell also ends when the system suspends the
+/// job again. The status is then 128 + the number of that signal.
+const IN_THE_FOREGROUND_THEN_BACKGROUND: &str = r#"set -m
+/bin/sh -c 'echo "$$" > "$PID_FILE"; exec "$0" "$@"' "$0" "$@"
+bg
+wait %1"#;
+
 /// What the destination holds before the run.
 const OLD_CONTENT: &[u8] = b"old content";
 
@@ -131,6 +142,9 @@ enum Streams {
     Terminal,
     /// The same terminal, but a shell has it and the run is a job in the background.
     Background,
+    /// The same terminal, and the run is the foreground job of a shell that can
+    /// move it to the background.
+    ShellJob,
 }
 
 /// One run of `prcp`. The process is killed when the test lets it go.
@@ -144,10 +158,18 @@ struct Run {
     pipe: Option<PipeWriter>,
     /// Each byte that the run wrote so far.
     seen: Vec<u8>,
+    /// The process of `prcp`, when it is a job of the shell that `child` is.
+    job: Option<libc::pid_t>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
+        // The shell reaps its job only before its own end. So the number of the
+        // job is safe to use while the shell runs.
+        if let (Some(job), Ok(None)) = (self.job, self.child.try_wait()) {
+            // SAFETY: `kill` takes both arguments by value.
+            unsafe { libc::kill(job, libc::SIGKILL) };
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -184,7 +206,7 @@ impl Run {
                     Some(writer),
                 )
             }
-            Streams::Terminal | Streams::Background => {
+            Streams::Terminal | Streams::Background | Streams::ShellJob => {
                 let (master, slave) = open_terminal();
                 // SAFETY: `login_tty` makes a session, claims the terminal, and
                 // copies the descriptor to the three streams. Each step is one
@@ -213,6 +235,7 @@ impl Run {
             input: Some(input),
             pipe,
             seen: Vec::new(),
+            job: None,
         }
     }
 
@@ -262,11 +285,18 @@ impl Run {
         });
     }
 
-    /// Send `signal` to the process.
+    /// Give the process number of `prcp`.
+    fn pid(&self) -> libc::pid_t {
+        self.job
+            .unwrap_or_else(|| libc::pid_t::try_from(self.child.id()).unwrap())
+    }
+
+    /// Send `signal` to the process of `prcp`.
     fn send(&self, signal: c_int) {
-        let pid = libc::pid_t::try_from(self.child.id()).unwrap();
-        // SAFETY: `kill` takes both arguments by value. The process is a child
-        // that no wait reaped, so the number still belongs to it.
+        let pid = self.pid();
+        // SAFETY: `kill` takes both arguments by value. The process is a child,
+        // or the job of a shell that waits for it. No wait reaped it, so the
+        // number still belongs to it.
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal must go");
     }
 
@@ -424,17 +454,30 @@ impl HeldCopy {
         fs::set_permissions(&destination, Permissions::from_mode(OLD_MODE)).unwrap();
 
         let answers = temp.path().join("answers");
-        let mut command = if setup.streams == Streams::Background {
-            make_fifo(&answers);
-            let mut shell = childenv::fixture_command(SHELL);
-            shell.env("ANSWERS", &answers).args([
-                "-c",
-                IN_THE_BACKGROUND,
-                env!("CARGO_BIN_EXE_prcp"),
-            ]);
-            shell
-        } else {
-            childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"))
+        let pid_file = temp.path().join("pid");
+        let mut command = match setup.streams {
+            Streams::Background => {
+                make_fifo(&answers);
+                let mut shell = childenv::fixture_command(SHELL);
+                shell.env("ANSWERS", &answers).args([
+                    "-c",
+                    IN_THE_BACKGROUND,
+                    env!("CARGO_BIN_EXE_prcp"),
+                ]);
+                shell
+            }
+            Streams::ShellJob => {
+                let mut shell = childenv::fixture_command(SHELL);
+                shell.env("PID_FILE", &pid_file).args([
+                    "-c",
+                    IN_THE_FOREGROUND_THEN_BACKGROUND,
+                    env!("CARGO_BIN_EXE_prcp"),
+                ]);
+                shell
+            }
+            Streams::Pipes | Streams::Terminal => {
+                childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"))
+            }
         };
         command
             .env("COLUMNS", TEST_COLUMNS)
@@ -462,6 +505,14 @@ impl HeldCopy {
                 let is_open = writer.is_some();
                 run.input = writer.or(run.input.take());
                 is_open
+            });
+        }
+        if setup.streams == Streams::ShellJob {
+            run.wait_until("the job must write its process number", |run| {
+                run.job = fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|line| line.strip_suffix('\n')?.parse().ok());
+                run.job.is_some()
             });
         }
         run.wait_until("prcp must ask to overwrite", |run| {
@@ -497,6 +548,23 @@ impl HeldCopy {
         fs::rename(&aside, &copy.source).unwrap();
         copy.feed_and_wait(FIRST_PART);
         copy
+    }
+
+    /// Move the job of a [`Streams::ShellJob`] run to the background, and give
+    /// one byte to it, which shows that it runs again.
+    fn move_to_background(&mut self) {
+        // SAFETY: `getpgid` takes the process number by value.
+        let group = unsafe { libc::getpgid(self.run.pid()) };
+        assert_ne!(group, -1, "getpgid: {}", io::Error::last_os_error());
+        self.run.send(libc::SIGSTOP);
+        let terminal = self.keys.as_ref().unwrap().as_raw_fd();
+        self.run
+            .wait_until("the shell must take its terminal back", |_| {
+                // SAFETY: `tcgetpgrp` takes the descriptor by value, and `keys`
+                // holds its owner.
+                unsafe { libc::tcgetpgrp(terminal) != group }
+            });
+        self.feed_and_wait(1);
     }
 
     /// Close each copy of the terminal that the test holds, as a closed window does.
@@ -691,6 +759,35 @@ fn a_run_in_the_background_does_not_touch_the_terminal() {
         copy.feed_and_wait(1);
         thread::sleep(GLANCE);
     }
+    copy.feed_the_rest();
+
+    copy.assert_complete();
+}
+
+// A copy of one file is in raw mode. The system suspends a job in the background
+// that changes the mode of its terminal, and the stop gives the terminal back.
+#[test]
+fn a_terminate_signal_stops_a_run_that_went_to_the_background_in_raw_mode() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::ShellJob,
+        ..Setup::default()
+    });
+    copy.move_to_background();
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+}
+
+// The end of the copy also gives the terminal back.
+#[test]
+fn a_run_that_went_to_the_background_in_raw_mode_completes() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::ShellJob,
+        ..Setup::default()
+    });
+    copy.move_to_background();
+
     copy.feed_the_rest();
 
     copy.assert_complete();
