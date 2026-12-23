@@ -1720,6 +1720,69 @@ fn render_in_with_no_hud_gives_the_kept_render_with_no_second_render() {
     assert_eq!(render_count(&renders), 1);
 }
 
+/// The preview uses `render_in`. A theme that is not the theme of a HUD filter
+/// renders a copy of the project, and an analyzer changes nothing in that copy.
+#[test]
+fn an_edit_of_an_analyzer_keeps_the_render_in_a_theme() {
+    let theme = crate::export::Theme::Dracula;
+    let mut editor = hud_editor(None);
+    let themed = editor.render_in(theme).unwrap();
+    assert_ne!(
+        themed,
+        editor.render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    let same = |editor: &Editor| Arc::ptr_eq(&editor.render_in(theme).unwrap(), &themed);
+
+    let analyzer = analyzer("a");
+    editor.apply(Edit::AddAnalyzer { analyzer }).unwrap();
+    assert!(same(&editor), "the edit");
+    assert!(editor.undo());
+    assert!(same(&editor), "the undo");
+    assert!(editor.redo().unwrap());
+    assert!(same(&editor), "the redo");
+}
+
+/// A kept render in a theme must be the render of the present state, of the
+/// present filters, and of the theme of the call.
+#[test]
+fn the_render_in_a_theme_is_never_an_old_one() {
+    use crate::export::Theme;
+
+    let mut editor = hud_editor(None);
+    for theme in [Theme::Dracula, Theme::Monokai, Theme::Dracula] {
+        assert_eq!(
+            editor.render_in(theme).unwrap(),
+            hud_editor(Some(theme.as_str())).render().unwrap(),
+            "{theme:?}"
+        );
+    }
+
+    let themed = |editor: &Editor| editor.render_in(Theme::Dracula).unwrap();
+    let fresh = |editor: &Editor| {
+        let project = editor.project().clone();
+        themed(&Editor::new(project, Arc::new(crate::filters::registry())).unwrap())
+    };
+    let assert_new = |editor: &Editor, old: &Arc<Recording>, step: &str| {
+        let new = themed(editor);
+        assert!(!Arc::ptr_eq(&new, old), "{step}");
+        assert_eq!(new, fresh(editor), "{step}");
+        new
+    };
+
+    let mut old = themed(&editor);
+    editor.apply(dilation(2.0, 2.0)).unwrap();
+    old = assert_new(&editor, &old, "the edit");
+    assert!(editor.undo());
+    old = assert_new(&editor, &old, "the undo");
+    assert!(editor.redo().unwrap());
+    old = assert_new(&editor, &old, "the redo");
+    editor.apply_renderable(dilation(2.0, 4.0)).unwrap();
+    old = assert_new(&editor, &old, "the edit with a render");
+    editor.set_filters(Arc::new(crate::filters::registry()));
+    assert_new(&editor, &old, "the new filters");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the_export_theme() {
