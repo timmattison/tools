@@ -3948,7 +3948,8 @@ async fn a_click_and_a_drag_on_the_timeline_move_the_preview() {
 async fn the_timeline_has_no_range_input_for_the_playhead() {
     let window = open_recording().await;
     let page = window.html();
-    // The stylesheet names the range inputs of the Plugin Filters panel.
+    // The stylesheet names the range inputs of the form that the Plugin Filters
+    // panel and the Analyzers panel share.
     let (_, page) = page.split_once("</style>").expect("the stylesheet");
     assert!(!page.contains("type=\"range\""), "{page}");
     assert!(!page.contains("class=\"playhead\""), "{page}");

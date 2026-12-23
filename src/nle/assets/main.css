@@ -842,7 +842,8 @@ h3 {
 }
 
 /* The strip of the marks under the timeline: one bar for the edited
-   recording, and one tick for each mark, in its place on the bar. */
+   recording, and one tick for each mark of a filter and for each marker of an
+   analyzer, in its place on the bar. */
 .mark-strip {
   position: relative;
   height: 12px;
