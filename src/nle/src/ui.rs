@@ -8,7 +8,7 @@
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
 //! panel, the keystroke HUD panel, the Plugin Filters panel of the
-//! `plugin_filters` module, the chapter panel, and the annotation panel. Below
+//! `plugin_form` module, the chapter panel, and the annotation panel. Below
 //! them, also with no recording, it holds the Plugins section of the `plugins`
 //! module. The speed panel and the fast-forward panel take their region from
 //! the selection of the timeline, through the `region_fields` module, which
@@ -58,14 +58,14 @@ use history::{
 
 mod clips;
 use clips::ClipsPanel;
-mod plugin_filters;
+mod plugin_form;
 mod plugins;
 mod preview;
 use crate::plugins::store::PluginStore;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
-use plugin_filters::PluginFiltersPanel;
+use plugin_form::PluginFiltersPanel;
 use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod timeline;
@@ -1109,15 +1109,19 @@ fn add_filter(
     prefix: &str,
     change: Result<AppliedFilter, String>,
 ) {
-    let outcome = change.and_then(|filter| {
-        edit_document(loaded, |project| {
-            Ok(Edit::AddFilter {
-                index: new_filter_index(&project.filters, &filter),
-                filter,
-            })
-        })
-    });
+    let outcome = change.and_then(|filter| insert_filter(loaded, filter));
     report(on_result, prefix, outcome);
+}
+
+/// Adds `filter` to the filter list of the open document, at the index of
+/// `new_filter_index`. The answer is that of `edit_document`.
+fn insert_filter(loaded: Signal<Option<Document>>, filter: AppliedFilter) -> Result<(), String> {
+    edit_document(loaded, |project| {
+        Ok(Edit::AddFilter {
+            index: new_filter_index(&project.filters, &filter),
+            filter,
+        })
+    })
 }
 
 /// The index in `filters` where the panels put a new `filter`. A redaction

@@ -15,6 +15,7 @@ use dioxus::prelude::*;
 use nle_plugins::{LogSource, Manifest, PluginLog};
 
 use super::history::keep_keys_in_field;
+use super::plugin_form::PluginList;
 use super::{report, Document};
 use crate::pipeline::FilterRegistry;
 use crate::plugins::directory::{folder_name, InstalledPlugins};
@@ -88,15 +89,17 @@ impl Plugins {
         )
     }
 
-    /// The manifest of each plugin of the last load, in the order of the folder
-    /// names. There is none while a load runs. A component that calls this
+    /// The manifest of each plugin of the last load that belongs to `list`, in the
+    /// order of the folder names. There is none while a load runs. A component that calls this
     /// function renders again at the end of a load.
-    pub(super) fn manifests(self) -> Vec<Manifest> {
+    pub(super) fn manifests(self, list: PluginList) -> Vec<Manifest> {
         self.installed
             .read()
             .iter()
             .flat_map(|installed| &installed.loaded)
-            .map(|plugin| plugin.manifest.clone())
+            .map(|plugin| &plugin.manifest)
+            .filter(|manifest| list.takes(manifest.plugin_type()))
+            .cloned()
             .collect()
     }
 
