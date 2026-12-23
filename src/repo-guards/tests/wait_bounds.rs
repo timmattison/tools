@@ -396,3 +396,32 @@ fn a_test_file_that_is_not_rust_refuses() {
 fn the_shared_limit_is_not_below_the_minimum_of_the_guard() {
     assert!(testwait::EVENT_BOUND >= wait_bounds::MINIMUM);
 }
+
+/// The root of this repository.
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("resolve the repository root")
+}
+
+#[test]
+fn no_wait_of_this_workspace_is_too_short() {
+    let root = repo_root();
+    let report = wait_bounds::audit(&root).expect("the audit reaches a verdict");
+
+    // A clean report proves nothing when the audit did not read a test file.
+    let pattern = root.join("src/*/tests/*.rs");
+    let unread: Vec<PathBuf> = glob::glob(pattern.to_str().expect("a UTF-8 path"))
+        .expect("a correct pattern")
+        .map(|path| path.expect("a readable path"))
+        .filter(|path| {
+            let relative = path.strip_prefix(&root).expect("a path of the repository");
+            !report.files().iter().any(|read| read == relative)
+        })
+        .collect();
+    assert!(!report.files().is_empty());
+    assert!(unread.is_empty(), "the audit did not read {unread:?}");
+
+    assert!(report.is_compliant(), "{report}");
+}
