@@ -173,6 +173,11 @@ fn a_short_deadline_is_refused() {
         "let start = Instant::now();\nwhile Instant::now() < start + Duration::from_secs(2) {}",
         "let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();",
         "let limit = Duration::from_secs(2);\nlet deadline = Instant::now() + limit;",
+        "let mut end = Instant::now();\nend += Duration::from_secs(2);",
+        "let deadline = Some(Instant::now() + Duration::from_secs(2));",
+        "let deadline = overall.min(Instant::now() + Duration::from_secs(2));",
+        "let deadline = std::cmp::min(overall, Instant::now() + Duration::from_secs(2));",
+        "let deadline = Box::new(Instant::now() + Duration::from_secs(2));",
     ] {
         assert_literal(body, TWO_SECONDS);
     }
