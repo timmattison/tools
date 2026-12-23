@@ -766,18 +766,22 @@ impl<'a> Scope<'a> {
         let Some(name) = callee(&call.func) else {
             return Value::Unknown;
         };
-        let argument = || {
-            call.args
-                .first()
-                .map_or(Value::Unknown, |argument| self.evaluate(argument))
-        };
+        let argument = || self.evaluate_first(&call.args);
         match name.as_str() {
             "now" => Value::Instant,
-            "Some" => argument(),
+            "Some" | "from" => argument(),
+            "new" if qualifier(&call.func).is_some_and(|name| name == "Duration") => {
+                let nanos = call
+                    .args
+                    .last()
+                    .map_or(Value::Unknown, |n| self.evaluate(n));
+                Operation::Add.apply(argument().times_unit(NANOS_PER_SEC), nanos.times_unit(1.0))
+            }
             "from_nanos" => argument().times_unit(1.0),
             "from_micros" => argument().times_unit(NANOS_PER_MICRO),
             "from_millis" => argument().times_unit(NANOS_PER_MILLI),
-            "from_secs" | "from_secs_f64" | "from_secs_f32" => argument().times_unit(NANOS_PER_SEC),
+            "from_secs" | "from_secs_f64" | "from_secs_f32" | "try_from_secs_f64"
+            | "try_from_secs_f32" => argument().times_unit(NANOS_PER_SEC),
             "from_mins" => argument().times_unit(60.0 * NANOS_PER_SEC),
             "from_hours" => argument().times_unit(3_600.0 * NANOS_PER_SEC),
             _ => Value::Unknown,
@@ -799,9 +803,23 @@ impl<'a> Scope<'a> {
             "as_millis" => receiver.in_unit(NANOS_PER_MILLI),
             "as_micros" => receiver.in_unit(NANOS_PER_MICRO),
             "as_nanos" => receiver.in_unit(1.0),
-            "clone" | "expect" | "into" | "unwrap" | "unwrap_or" | "unwrap_or_default"
-            | "unwrap_or_else" => receiver,
+            "clone" | "expect" | "into" | "unwrap" | "unwrap_or_default" => receiver,
+            // The fallback is the one time that the guard can compute.
+            "unwrap_or" | "unwrap_or_else" if receiver == Value::Unknown => {
+                self.evaluate_first(&call.args)
+            }
+            "unwrap_or" | "unwrap_or_else" => receiver,
             _ => Value::Unknown,
+        }
+    }
+
+    /// The value of the first argument of a call, or of the body of a closure in
+    /// that position.
+    fn evaluate_first(&self, arguments: &Punctuated<Expr, Token![,]>) -> Value {
+        match arguments.first() {
+            Some(Expr::Closure(closure)) => self.evaluate(&closure.body),
+            Some(argument) => self.evaluate(argument),
+            None => Value::Unknown,
         }
     }
 }
@@ -819,6 +837,18 @@ fn number(literal: &Lit) -> Option<f64> {
 fn callee(function: &Expr) -> Option<String> {
     match function {
         Expr::Path(path) => path.path.segments.last().map(|last| last.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// The name before the last name of the path that a call names: `Duration` for
+/// `std::time::Duration::new`.
+fn qualifier(function: &Expr) -> Option<String> {
+    match function {
+        Expr::Path(path) => {
+            let mut names = path.path.segments.iter().rev();
+            names.nth(1).map(|segment| segment.ident.to_string())
+        }
         _ => None,
     }
 }
