@@ -15,7 +15,8 @@ use super::*;
 use crate::filters::time_dilation;
 use crate::pipeline::{FilterRegistry, TerminalSize};
 use crate::types::{
-    AppliedFilter, EditProject, FilterKind, FilterOptions, FilterRegion, Recording, Seconds,
+    AppliedFilter, ChapterId, ChapterMarker, EditProject, FilterKind, FilterOptions, FilterRegion,
+    Recording, Seconds,
 };
 
 /// The plugin of each form, and the plugin of the sandbox tests.
@@ -302,35 +303,58 @@ fn the_example_in_place_filter_gets_the_region_from_the_pipeline() {
 }
 
 #[test]
-fn the_example_event_filter_moves_the_later_events() {
+fn the_example_event_filter_moves_each_event_to_the_grid() {
     let registry = registry(EVENT_FORM);
     let filter = applied(
         PLUGIN_KIND,
         FilterRegion::All,
-        FilterOptions::new().with("seconds", 2.0),
+        FilterOptions::new().with("seconds", 0.5),
     );
     let run = registry
         .run(events(), &[filter])
         .unwrap_or_else(|error| panic!("{error}"));
     let times: Vec<f64> = run.iter().map(|event| event.time).collect();
-    assert_eq!(times, [0.0, 1.25, 5.1, 9.7, 12.0]);
+    assert_eq!(times, [0.0, 1.5, 3.0, 7.5, 10.0]);
 }
 
-/// The Enter key is the only event of the region. The events after the region
-/// move by the pause.
+/// The filter keeps the number of the events. Thus the pipeline moves a chapter
+/// with its event, also when the last event of the region is an Enter key.
 #[test]
-fn the_example_event_filter_adds_a_pause_at_the_end_of_its_region() {
+fn the_example_event_filter_keeps_a_chapter_at_its_event() {
     let registry = registry(EVENT_FORM);
-    let filter = applied(
+    let recording = Recording {
+        duration: 10.0,
+        events: vec![
+            event(0.0, EventType::Output, "$ "),
+            event(1.2, EventType::Input, "ls"),
+            event(3.1, EventType::Output, "ls"),
+            event(6.0, EventType::Input, "\r"),
+            event(10.0, EventType::Output, "\r\n"),
+        ],
+        ..Recording::test_fixture()
+    };
+    let mut project = EditProject::from_recording(Arc::new(recording)).expect("a valid recording");
+    project.chapters.push(ChapterMarker {
+        id: ChapterId(1),
+        time: Seconds::new(3.1).expect("the time is valid"),
+        label: "the listing".to_owned(),
+    });
+    project.filters = vec![applied(
         PLUGIN_KIND,
-        range(1.0, 3.0),
-        FilterOptions::new().with("seconds", 2.0),
-    );
-    let run = registry
-        .run(events(), &[filter])
+        range(0.0, 8.0),
+        FilterOptions::new().with("seconds", 0.5),
+    )];
+    let rendered = registry
+        .render(&project)
         .unwrap_or_else(|error| panic!("{error}"));
-    let times: Vec<f64> = run.iter().map(|event| event.time).collect();
-    assert_eq!(times, [0.0, 1.25, 3.25, 5.1, 9.7, 12.0]);
+    let chapters: Vec<f64> = rendered
+        .chapters
+        .iter()
+        .map(|chapter| chapter.time)
+        .collect();
+    assert_eq!(chapters, [3.0]);
+    let times: Vec<f64> = rendered.events.iter().map(|event| event.time).collect();
+    assert_eq!(times, [0.0, 1.0, 3.0, 6.0, 10.0]);
 }
 
 #[test]
