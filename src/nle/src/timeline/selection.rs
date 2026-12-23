@@ -5,8 +5,8 @@
 //! The keys `i` and `o` set the start and the end at the playhead
 //! (`Selection::with_start` and `Selection::with_end`). A drag selects the
 //! region between the time of the press and the time of the pointer
-//! (`RegionDrag`). The speed panel takes its start and its end from the region,
-//! through the time map of the render.
+//! (`RegionDrag`). The speed panel and the fast-forward panel take their start
+//! and their end from the region, through the time map of the render.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
