@@ -67,4 +67,23 @@ mod tests {
         assert_eq!(times, [0.0, 1.0, 1.5, 2.5, 4.0]);
         assert_eq!(pauses, 2);
     }
+
+    /// The editor moves the events after the region as far as the last event of
+    /// the answer moves.
+    #[test]
+    fn an_enter_key_at_the_end_adds_an_empty_event_after_its_pause() {
+        let enter = event(1.0, EventKind::Input, "\r");
+        let (events, pauses) = pause_after_enter(vec![enter.clone()], 0.5);
+        assert_eq!(events, [enter, event(1.5, EventKind::Output, "")]);
+        assert_eq!(pauses, 1);
+    }
+
+    #[test]
+    fn each_enter_key_of_one_input_adds_a_pause() {
+        let pasted = event(1.0, EventKind::Input, "ls\rpwd\r");
+        let output = event(2.0, EventKind::Output, "$ ");
+        let (events, pauses) = pause_after_enter(vec![pasted, output], 0.5);
+        assert_eq!(events[1].time, 3.0);
+        assert_eq!(pauses, 2);
+    }
 }

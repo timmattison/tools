@@ -316,6 +316,23 @@ fn the_example_event_filter_moves_the_later_events() {
     assert_eq!(times, [0.0, 1.25, 5.1, 9.7, 12.0]);
 }
 
+/// The Enter key is the only event of the region. The events after the region
+/// move by the pause.
+#[test]
+fn the_example_event_filter_adds_a_pause_at_the_end_of_its_region() {
+    let registry = registry(EVENT_FORM);
+    let filter = applied(
+        PLUGIN_KIND,
+        range(1.0, 3.0),
+        FilterOptions::new().with("seconds", 2.0),
+    );
+    let run = registry
+        .run(events(), &[filter])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let times: Vec<f64> = run.iter().map(|event| event.time).collect();
+    assert_eq!(times, [0.0, 1.25, 3.25, 5.1, 9.7, 12.0]);
+}
+
 #[test]
 fn two_calls_with_the_same_input_give_the_same_answer() {
     for name in ["surroundings", "echo", "nan"] {
