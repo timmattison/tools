@@ -187,3 +187,10 @@ fn a_call_that_writes_a_line_tells_each_reader_of_the_log() {
         assert_eq!(log.lines().last(), Some(&line(LogSource::Info, text)));
     }
 }
+
+#[test]
+fn a_log_is_equal_only_to_a_clone_of_itself() {
+    let log = PluginLog::default();
+    assert_eq!(log, log.clone());
+    assert_ne!(log, PluginLog::default());
+}

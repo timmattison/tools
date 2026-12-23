@@ -89,7 +89,7 @@ impl Window {
         for (field, text) in self.limit_fields().into_iter().zip(texts) {
             self.type_into(field, text);
         }
-        self.click(self.menu_button(4, APPLY_LIMITS));
+        self.click(self.apply_limits_button());
     }
 
     /// The message of the error banner.
@@ -295,6 +295,11 @@ async fn new_limits_go_into_the_settings_file_and_load_the_plugins_again() {
     let home = Home::new(&[("dilation", SPAN_FORM)]);
     let mut window = home.open();
     assert!(window.button_is_disabled(APPLY_LIMITS), "during a load");
+    window.click(window.apply_limits_button());
+    assert!(
+        !home.settings().exists(),
+        "a click during a load does nothing"
+    );
     window.plugins_loaded().await;
     assert_eq!(window.limit_texts(), ["1024", "10", "300"]);
     assert!(!window.button_is_disabled(APPLY_LIMITS));
@@ -322,7 +327,7 @@ async fn new_limits_go_into_the_settings_file_and_load_the_plugins_again() {
     next.plugins_loaded().await;
     let page = next.html();
     assert!(page.contains(&name("time-dilation")), "{page}");
-    assert!(!page.contains("did not load"), "{page}");
+    assert!(!page.contains(&facts("did not load")), "{page}");
 }
 
 #[tokio::test]

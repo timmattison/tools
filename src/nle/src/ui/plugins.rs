@@ -12,11 +12,12 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
+use nle_plugins::{LogSource, PluginLog};
 
 use super::history::keep_keys_in_field;
 use super::{report, Document};
 use crate::pipeline::FilterRegistry;
-use crate::plugins::directory::InstalledPlugins;
+use crate::plugins::directory::{folder_name, InstalledPlugins};
 use crate::plugins::store::PluginStore;
 use crate::settings::{PluginLimits, Settings};
 
@@ -24,6 +25,16 @@ use crate::settings::{PluginLimits, Settings};
 const PLUGINS_HEADING: &str = "Plugins";
 /// The text of the section while the plugins load.
 const LOADING_PLUGINS: &str = "The plugins load now.";
+/// The text of the section when the plugins directory holds no plugin.
+const NO_PLUGIN: &str = "The directory holds no plugin.";
+/// The fact after the name of a folder that did not load.
+const DID_NOT_LOAD: &str = "did not load";
+/// The text of the button that shows the log of a plugin.
+const SHOW_LOG_LABEL: &str = "Show Log";
+/// The text of the button that hides the log of a plugin.
+const HIDE_LOG_LABEL: &str = "Hide Log";
+/// The text of a log with no line.
+const EMPTY_LOG: &str = "The plugin wrote nothing.";
 /// The label of the field for the memory of one call.
 const MEMORY_LABEL: &str = "Memory (MiB)";
 /// The label of the field for the work of one call.
@@ -141,8 +152,110 @@ pub(super) fn PluginsPanel(
 
 /// One row for each plugin that loaded, then one row for each folder that did
 /// not load.
-fn installed_rows(_installed: &InstalledPlugins) -> Element {
-    rsx! {}
+fn installed_rows(installed: &InstalledPlugins) -> Element {
+    let empty = installed.loaded.is_empty() && installed.failed.is_empty();
+    rsx! {
+        if let Some(problem) = &installed.problem {
+            p { class: "plugin-failure plugin-text", "{problem}" }
+        } else if empty {
+            p { class: "edit-hint", {NO_PLUGIN} }
+        }
+        div {
+            for plugin in &installed.loaded {
+                PluginRow {
+                    key: "{plugin.manifest.name()}",
+                    name: plugin.manifest.name().to_string(),
+                    facts: format!("{}, {}", plugin.manifest.version(), plugin.manifest.plugin_type()),
+                    description: plugin.manifest.description().to_owned(),
+                    log: plugin.log.clone(),
+                }
+            }
+        }
+        div {
+            for failed in &installed.failed {
+                div {
+                    key: "{failed.folder.display()}",
+                    class: "plugin",
+                    title: "{failed.folder.display()}",
+                    span { class: "plugin-name", "{folder_name(&failed.folder)}" }
+                    span { class: "plugin-facts", {DID_NOT_LOAD} }
+                    p { class: "plugin-failure plugin-text", "{failed.reason}" }
+                }
+            }
+        }
+    }
+}
+
+/// The row of one plugin: its name, its version and its type (`facts`), its
+/// description, and the button that shows its log.
+#[component]
+fn PluginRow(name: String, facts: String, description: String, log: PluginLog) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div { class: "plugin",
+            span { class: "plugin-name", "{name}" }
+            span { class: "plugin-facts", "{facts}" }
+            p { class: "plugin-text", "{description}" }
+            button {
+                aria_expanded: "{open}",
+                onclick: move |_| open.toggle(),
+                if open() {
+                    {HIDE_LOG_LABEL}
+                } else {
+                    {SHOW_LOG_LABEL}
+                }
+            }
+            if open() {
+                LogView { log }
+            }
+        }
+    }
+}
+
+/// The lines of `log`, each with its source. A line that a render adds shows at
+/// once.
+#[component]
+fn LogView(log: PluginLog) -> Element {
+    let mut changes_seen = use_signal(|| 0_u64);
+    // A load gives a plugin a new log, thus the task starts again for it.
+    use_resource(use_reactive((&log,), move |(log,)| async move {
+        let mut changes = log.changes();
+        drop(log);
+        loop {
+            // The first pass reads a line that came before the receiver.
+            changes_seen += 1;
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }));
+    // This read subscribes, thus each change renders the log again.
+    changes_seen();
+    let lines: Vec<String> = log
+        .lines()
+        .into_iter()
+        .map(|line| format!("{}: {}", source_label(line.source), line.text))
+        .collect();
+    rsx! {
+        if lines.is_empty() {
+            p { class: "edit-hint", {EMPTY_LOG} }
+        } else {
+            pre { class: "plugin-log", {lines.join("\n")} }
+        }
+    }
+}
+
+/// The name of the source of a log line.
+fn source_label(source: LogSource) -> &'static str {
+    match source {
+        LogSource::Debug => "debug",
+        LogSource::Info => "info",
+        LogSource::Warn => "warn",
+        LogSource::Error => "error",
+        LogSource::Stdout => "stdout",
+        LogSource::Stderr => "stderr",
+        LogSource::Host => "host",
+    }
 }
 
 /// The three limits of one call, and the button that applies them. The button

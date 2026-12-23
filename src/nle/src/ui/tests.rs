@@ -689,32 +689,39 @@ impl Window {
         self.note_listeners(&edits);
     }
 
+    /// The Apply Limits button of the Plugins section. It is the first click
+    /// listener of the first render, because the properties panel mounts before
+    /// the menu bar.
+    fn apply_limits_button(&self) -> ElementId {
+        self.first_render[0]
+    }
+
     /// The button of the menu bar at `position`. The first render creates the
-    /// click listeners of the menu bar in this order: Open Recording, Add
-    /// Recording, Undo, Redo.
+    /// click listeners of the menu bar after the Apply Limits button, in this
+    /// order: Open Recording, Add Recording, Undo, Redo.
     fn menu_button(&self, position: usize, name: &str) -> ElementId {
         self.first_render
-            .get(position)
+            .get(position + 1)
             .copied()
             .unwrap_or_else(|| panic!("no {name} button in {:?}", self.first_render))
     }
 
-    /// The Open Recording button. It is the first click listener of the first render.
+    /// The Open Recording button, the first button of the menu bar.
     fn open_button(&self) -> ElementId {
         self.menu_button(0, OPEN_LABEL)
     }
 
-    /// The Add Recording button. It is the second click listener of the first render.
+    /// The Add Recording button, the second button of the menu bar.
     fn add_button(&self) -> ElementId {
         self.menu_button(1, ADD_LABEL)
     }
 
-    /// The Undo button. It is the third click listener of the first render.
+    /// The Undo button, the third button of the menu bar.
     fn undo_button(&self) -> ElementId {
         self.menu_button(2, UNDO_TEXT)
     }
 
-    /// The Redo button. It is the fourth click listener of the first render.
+    /// The Redo button, the fourth button of the menu bar.
     fn redo_button(&self) -> ElementId {
         self.menu_button(3, REDO_TEXT)
     }
@@ -1522,7 +1529,7 @@ async fn app_with_no_recording_has_an_enabled_open_button_and_no_dialog() {
     let fakes = Fakes::new();
     let window = Window::open(&fakes);
     assert!(!window.open_is_disabled(), "{}", window.html());
-    // Open Recording, Add Recording, Undo, Redo, and Apply Limits.
+    // Apply Limits, Open Recording, Add Recording, Undo, and Redo.
     assert_eq!(window.first_render.len(), 5);
     assert_eq!((fakes.picks(), fakes.loads().len()), (0, 0));
 }

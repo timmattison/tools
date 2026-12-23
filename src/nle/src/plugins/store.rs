@@ -12,6 +12,15 @@ use crate::settings::{PluginLimits, Settings};
 #[cfg(test)]
 mod tests;
 
+/// The reason why no plugin loads when the system names no data directory.
+const NO_DATA_DIRECTORY: &str = "the system names no data directory, thus the editor finds no \
+     plugin. Set the variable HOME, and start the editor again.";
+
+/// The reason why the settings are not saved when the system names no
+/// configuration directory.
+const NO_CONFIG_DIRECTORY: &str = "the system names no configuration directory. Set the variable \
+     HOME, and start the editor again.";
+
 /// The function that gives the host. It runs only when a plugin needs the host.
 type HostFn = fn() -> Result<&'static Host, &'static HostError>;
 
@@ -55,20 +64,42 @@ impl PluginStore {
     ///
     /// Gives the error of [`Settings::load`].
     pub fn settings(&self) -> Result<Settings, NleError> {
-        Ok(Settings::default())
+        self.settings
+            .as_deref()
+            .map_or_else(|| Ok(Settings::default()), Settings::load)
     }
 
     /// Saves `settings` for the next start of the editor.
     ///
     /// # Errors
     ///
-    /// Gives the error of [`Settings::save`].
-    pub fn save_settings(&self, _settings: &Settings) -> Result<(), NleError> {
-        Ok(())
+    /// Gives the error of [`Settings::save`], and an `NleError::SettingsError`
+    /// when the system names no configuration directory.
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), NleError> {
+        match &self.settings {
+            Some(path) => settings.save(path),
+            None => Err(NleError::SettingsError(NO_CONFIG_DIRECTORY.to_owned())),
+        }
     }
 
-    /// Loads each plugin of the directory. Each call of a plugin gets `limits`.
-    pub async fn load(&self, _limits: PluginLimits) -> InstalledPlugins {
-        InstalledPlugins::default()
+    /// Loads each plugin of the directory on a blocking thread, because the
+    /// compile of a component takes time. Each call of a plugin gets `limits`.
+    pub async fn load(&self, limits: PluginLimits) -> InstalledPlugins {
+        let problem = |problem: String| InstalledPlugins {
+            problem: Some(problem),
+            ..InstalledPlugins::default()
+        };
+        let Some(directory) = self.directory.clone() else {
+            return problem(NO_DATA_DIRECTORY.to_owned());
+        };
+        let host = self.host;
+        crate::commands::run_blocking(move || Ok(directory::load(&directory, limits.into(), host)))
+            .await
+            .unwrap_or_else(|error| {
+                problem(format!(
+                "{error}. This is a bug in the editor, and its cause needs a debug session. No \
+                 fix is known."
+            ))
+            })
     }
 }
