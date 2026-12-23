@@ -1,10 +1,11 @@
 //! The stop that nobody can decline: SIGHUP and SIGTERM.
 //!
 //! SIGINT is a cancel request. It sets a flag, and `prcp` asks a person to
-//! confirm the cancel when it can use a terminal. SIGHUP and SIGTERM are different. After a hangup, no
-//! terminal is there to answer a question, and a program that sends SIGTERM
-//! answers none. So these two signals end the run: `prcp` removes the
-//! destination file that is not complete, and exits with 129 or 143.
+//! confirm the cancel when it can use a terminal. SIGHUP and SIGTERM are
+//! different. After a hangup, no terminal is there to answer a question, and a
+//! program that sends SIGTERM answers none. So these two signals end the run:
+//! `prcp` removes the destination file that is not complete, and exits with 129
+//! or 143.
 //!
 //! # The signal task ends the process
 //!

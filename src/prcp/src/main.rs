@@ -10,6 +10,7 @@
 #![deny(clippy::print_stderr)] // eprintln! panics on a closed terminal; use output::err_line!
 
 mod final_stop;
+mod key_turn;
 mod landing;
 mod move_gate;
 mod node_identity;
@@ -24,6 +25,7 @@ use colored::Colorize;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use final_stop::{FinalStop, NO_SOURCE_REMOVED_AFTER_STOP};
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
+use key_turn::KeyTurn;
 use move_gate::{FileStamp, RunLedger, Verification};
 use output::{err_line, err_text, out_line};
 use plan::{CopyPlan, EntryKind};
@@ -193,8 +195,8 @@ impl Drop for PartialFileGuard<'_> {
 
 /// What a step of the run needs before it makes a file or asks a question.
 struct RunControl {
-    /// Pauses the key listener while a question waits for its answer.
-    input_active: Arc<AtomicBool>,
+    /// Gives the keys to a question, so that the key listener does not read them.
+    keys: Arc<KeyTurn>,
     /// The stop on SIGHUP or SIGTERM, which no question can decline.
     final_stop: Arc<FinalStop>,
 }
@@ -575,7 +577,7 @@ fn confirm_overwrite(
     dest: &Path,
     args: &Args,
     raw_mode_guard: &mut RawModeGuard<'_>,
-    input_active: &AtomicBool,
+    keys: &KeyTurn,
 ) -> Result<bool> {
     if args.yes {
         return Ok(true);
@@ -586,8 +588,9 @@ fn confirm_overwrite(
 
     raw_mode_guard.final_stop.wait_if_stopping();
 
-    // Pause key listener while prompting
-    input_active.store(true, Ordering::SeqCst);
+    // The key listener must not read the answer. The guard gives the keys back
+    // on each exit.
+    let _keys = keys.take();
 
     err_text!(
         "\nDestination '{}' already exists. Overwrite? (y/N): ",
@@ -601,12 +604,15 @@ fn confirm_overwrite(
     let mut input = String::new();
     io::stdin().read_line(&mut input)?;
 
-    // Re-enable raw mode and resume key listener
+    // Re-enable raw mode
     raw_mode_guard.restore();
-    input_active.store(false, Ordering::SeqCst);
 
     Ok(input.trim().eq_ignore_ascii_case("y"))
 }
+
+/// The longest time that a question waits for the key listener. A listener whose
+/// terminal closed never leaves `crossterm`.
+const LISTENER_LIMIT: Duration = Duration::from_secs(5);
 
 /// The question that lets a person stop the run before the first copy.
 const CONTINUE_QUESTION: &str = "Continue? (y/N): ";
@@ -719,15 +725,15 @@ async fn main() -> Result<()> {
     // Set up key listener done flag (only set when operation is truly complete)
     let key_listener_done = Arc::new(AtomicBool::new(false));
 
-    // Set up input active flag (pauses key listener while prompting user)
-    let input_active = Arc::new(AtomicBool::new(false));
+    // The key listener and each question take turns to read the keys.
+    let keys = Arc::new(KeyTurn::new(LISTENER_LIMIT));
 
     // Set up pause/resume handling
     let paused = Arc::new(AtomicBool::new(false));
     let (tx, mut rx) = mpsc::unbounded_channel();
     let shutdown_key_listener = shutdown.clone();
     let done_key_listener = key_listener_done.clone();
-    let input_active_key_listener = input_active.clone();
+    let keys_key_listener = keys.clone();
 
     // Set up terminal width watcher for dynamic resize handling.
     // Uses the termbar library for consistent width detection and SIGWINCH handling.
@@ -747,7 +753,7 @@ async fn main() -> Result<()> {
         final_stop.clone(),
     ));
     let control = RunControl {
-        input_active: input_active.clone(),
+        keys: keys.clone(),
         final_stop: final_stop.clone(),
     };
 
@@ -777,18 +783,18 @@ async fn main() -> Result<()> {
                 break;
             }
 
-            // Skip event reading while user is being prompted for input
-            // This prevents the key listener from consuming keystrokes meant for stdin.
-            if input_active_key_listener.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-
             // Poll with 150ms timeout to balance CPU usage and key responsiveness.
             // This provides acceptable latency for Ctrl+C and pause toggle while
             // still reducing idle CPU consumption compared to shorter intervals.
             // Handles both key events (pause/cancel) and resize events (terminal width).
-            match terminal::next_event(Duration::from_millis(150)) {
+            // A question has the keys while it is open. They are not for the listener then.
+            let Some(next) =
+                keys_key_listener.listen(|| terminal::next_event(Duration::from_millis(150)))
+            else {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            match next {
                 Ok(Some(Event::Key(key_event))) => match key_event.code {
                     KeyCode::Char(' ') => {
                         let _ = tx.send(());
@@ -945,7 +951,7 @@ async fn main() -> Result<()> {
         if let EntryKind::Symlink { target } = &entry.kind {
             let dest = &entry.destination;
             if fs::symlink_metadata(dest).is_ok() {
-                if !confirm_overwrite(dest, &args, &mut raw_mode_guard, &input_active)? {
+                if !confirm_overwrite(dest, &args, &mut raw_mode_guard, &keys)? {
                     if args.skip_existing {
                         skipped_existing.push(entry.source.clone());
                         ledger.record_existing_kept(index);
@@ -1023,7 +1029,7 @@ async fn main() -> Result<()> {
         // Check if destination exists
         if dest_path.exists() {
             let should_overwrite =
-                confirm_overwrite(&dest_path, &args, &mut raw_mode_guard, &input_active)?;
+                confirm_overwrite(&dest_path, &args, &mut raw_mode_guard, &keys)?;
 
             if !should_overwrite {
                 // When --skip-existing is used, track as skipped (not a failure)
@@ -1807,8 +1813,8 @@ fn confirm_cancel(question: &str, control: &RunControl) -> bool {
         return true;
     }
 
-    // Pause key listener while we handle input ourselves
-    control.input_active.store(true, Ordering::SeqCst);
+    // The key listener must not read the answer.
+    let _keys = control.keys.take();
 
     // Disable raw mode temporarily to print prompt with proper line handling
     terminal::leave_raw_mode();
@@ -1819,12 +1825,7 @@ fn confirm_cancel(question: &str, control: &RunControl) -> bool {
     control.final_stop.enable_raw_mode();
 
     // Read user response using crossterm events
-    let confirmed = read_yes_no_with_ctrlc(&control.final_stop);
-
-    // Resume key listener
-    control.input_active.store(false, Ordering::SeqCst);
-
-    confirmed
+    read_yes_no_with_ctrlc(&control.final_stop)
 }
 
 /// Read a yes/no response using crossterm events.
