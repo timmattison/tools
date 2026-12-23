@@ -150,6 +150,8 @@ fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
     write_broken(&folder("analyzer"), "counter", "analyzer");
     write_broken(&folder("component"), "broken", "filter");
     fs::create_dir(folder("empty")).expect("an empty folder");
+    write_broken(&folder("no-component"), "lost", "filter");
+    fs::remove_file(folder("no-component").join("plugin.wasm")).expect("no component");
     fs::create_dir(folder("typo")).expect("a folder");
     fs::write(folder("typo").join("plugin.json"), r#"{"nam": "x"}"#).expect("a manifest");
 
@@ -160,6 +162,7 @@ fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
         ("analyzer", "the type `analyzer`"),
         ("component", "is not a usable WASM component"),
         ("empty", "Make sure that the plugin folder holds"),
+        ("no-component", "Put the component at that path"),
         ("typo", "`nam`"),
     ];
     assert_eq!(failures.len(), expected.len(), "{failures:?}");
@@ -194,6 +197,59 @@ fn folders_with_one_plugin_name_all_fail_and_each_error_names_them() {
         };
         assert!(reason.contains(name), "{folder}: {reason}");
         assert!(reason.contains(together), "{folder}: {reason}");
+    }
+}
+
+/// A folder with a valid manifest counts for the rule of the same name, also
+/// when its entry does not give a usable component.
+#[test]
+fn a_folder_with_an_unusable_entry_counts_for_the_rule_of_the_same_name() {
+    let outside = tempfile::tempdir().expect("a temporary folder");
+    let target = outside.path().join("outside.wasm");
+    fs::write(&target, "not a component").expect("a file outside the plugins");
+    type Spoil<'a> = (&'a str, Box<dyn Fn(&Path) + 'a>);
+    let ways: Vec<Spoil<'_>> = vec![
+        (
+            "an absent component",
+            Box::new(|component| fs::remove_file(component).expect("no component")),
+        ),
+        (
+            "a component that is a directory",
+            Box::new(|component| {
+                fs::remove_file(component).expect("no component");
+                fs::create_dir(component).expect("a directory");
+            }),
+        ),
+        #[cfg(unix)]
+        (
+            "a link that leaves the plugin folder",
+            Box::new(|component| {
+                fs::remove_file(component).expect("no component");
+                std::os::unix::fs::symlink(&target, component).expect("a link");
+            }),
+        ),
+    ];
+    for (way, spoil) in &ways {
+        let directory = directory(&[("old", SPAN_FORM), ("other", EVENT_FORM)]);
+        let new = directory.path().join("new");
+        write_broken(&new, "time-dilation", "filter");
+        spoil(&new.join("plugin.wasm"));
+
+        let plugins = load_all(&directory);
+        assert_eq!(names(&plugins), ["snap-to-grid"], "{way}");
+        let failures = failures(&plugins);
+        let folders: Vec<&str> = failures.iter().map(|(folder, _)| folder.as_str()).collect();
+        assert_eq!(folders, ["new", "old"], "{way}");
+        for (folder, reason) in &failures {
+            assert!(
+                reason.contains("`time-dilation`"),
+                "{way}: {folder}: {reason}"
+            );
+            assert!(
+                reason.contains("`new` and `old`"),
+                "{way}: {folder}: {reason}"
+            );
+        }
     }
 }
 
