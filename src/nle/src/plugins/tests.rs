@@ -317,25 +317,24 @@ fn two_calls_with_the_same_input_give_the_same_answer() {
     }
 }
 
-/// The plugin gets each field of the span and of its context.
 #[test]
-fn a_span_and_its_context_cross_the_boundary() {
+fn a_span_crosses_the_boundary() {
     let span = probe("echo", "").expect("the probe answers");
     assert_eq!(span.events, events()[1..3]);
     assert_eq!(span.length, 5.0);
     assert_eq!(span.marks[0].label, "a mark \u{1f389}");
+}
 
-    let context = &probe_lines("context", "")[0];
-    for part in [
-        "\"$ \"",
-        "7.7",
-        "EventKind::Input",
-        "width: 132",
-        "height: 43",
-        "screen-rewritten: true",
-    ] {
-        assert!(context.contains(part), "no {part} in {context}");
-    }
+/// The plugin gets each field of the context in the place of that field.
+#[test]
+fn the_context_of_a_span_crosses_the_boundary() {
+    let events_of = |name| probe(name, "").expect("the probe answers").events;
+    assert_eq!(events_of("before"), events()[..1]);
+    assert_eq!(events_of("after"), events()[3..]);
+    assert_eq!(
+        probe_lines("context", ""),
+        ["width 132", "height 43", "screen rewritten true"]
+    );
 }
 
 /// The file exists and the port has a listener, thus only the sandbox makes the

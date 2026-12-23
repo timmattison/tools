@@ -34,7 +34,23 @@ impl SpanFilter for Conformance {
                 write_past_the_bound();
                 return Ok(region);
             }
-            "context" => vec![format!("{context:?}")],
+            "before" => {
+                return Ok(Span {
+                    events: context.before,
+                    ..region
+                })
+            }
+            "after" => {
+                return Ok(Span {
+                    events: context.after,
+                    ..region
+                })
+            }
+            "context" => vec![
+                format!("width {}", context.size.width),
+                format!("height {}", context.size.height),
+                format!("screen rewritten {}", context.screen_rewritten),
+            ],
             "surroundings" => surroundings(),
             "file" => vec![
                 outcome(File::open(argument)),
