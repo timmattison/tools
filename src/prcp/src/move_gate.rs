@@ -1145,7 +1145,7 @@ mod tests {
     impl RunLedger<'_> {
         /// Do the two steps of the end of a run that no signal stops.
         fn finish(self) -> RunReport {
-            let final_stop = FinalStop::new(self.action);
+            let final_stop = FinalStop::new(self.action).unwrap();
             let checked = self.check();
             let removal = final_stop.start_removal(&checked);
             checked.finish(&removal)
@@ -1449,7 +1449,7 @@ mod tests {
     fn the_final_check_removes_nothing_before_the_removal_starts() {
         let fixture = sample();
         let ledger = copy_all(&fixture.plan, &[]);
-        let final_stop = FinalStop::new(Action::Move);
+        let final_stop = FinalStop::new(Action::Move).unwrap();
 
         let checked = ledger.check();
 

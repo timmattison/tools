@@ -42,6 +42,9 @@
 //! for at most [`REMOVAL_LIMIT`], and then ends the process and says that the file
 //! can still be there.
 //!
+//! The removal and the message thus each need a thread of their own. At the time of
+//! the signal, the system can refuse to make one, so [`FinalStop::new`] starts both.
+//!
 //! The end of the process is not always possible. A FUSE file system, for example
 //! `sshfs`, holds a process in a call that its server did not answer, also after
 //! SIGKILL.
@@ -103,6 +106,11 @@ pub(crate) const NO_SOURCE_REMOVED_AFTER_STOP: &str =
 pub(crate) struct FinalStop {
     action: Action,
     state: Mutex<State>,
+    /// Removes the incomplete file. A removal can block this thread without end.
+    remover: StandbyThread,
+    /// Writes the message. It is not `remover`, because the message must come also
+    /// when the removal blocks.
+    messenger: StandbyThread,
 }
 
 /// What the lock of a [`FinalStop`] protects.
@@ -156,18 +164,21 @@ impl Unfinished {
         }
     }
 
-    /// Remove the file with `remove`, but wait for at most `limit`, because a
-    /// file system that does not answer blocks a removal without end.
+    /// Remove the file with `remove` on `remover`, but wait for at most `limit`,
+    /// because a file system that does not answer blocks a removal without end.
     fn remove_within(
         self,
+        remover: &StandbyThread,
         limit: Duration,
         remove: impl FnOnce(Self) -> Cleanup + Send + 'static,
     ) -> Cleanup {
         let path = self.path.clone();
-        answer_within(limit, move || remove(self)).unwrap_or(Cleanup {
-            path,
-            outcome: Outcome::NoAnswer,
-        })
+        remover
+            .answer_within(limit, move || remove(self))
+            .unwrap_or(Cleanup {
+                path,
+                outcome: Outcome::NoAnswer,
+            })
     }
 }
 
@@ -263,7 +274,8 @@ impl Removal<'_> {
         let mut state = self.0.lock();
         if let Some(signal) = state.end_removal() {
             let lines: String = report.iter().flat_map(|line| ["\n", line]).collect();
-            end_process(signal, &(stop_message(signal, None) + &lines));
+            self.0
+                .end_process(signal, &(stop_message(signal, None) + &lines));
         }
     }
 }
@@ -280,12 +292,19 @@ impl State {
 }
 
 impl FinalStop {
-    /// Make the state of a run that has made no file yet.
-    pub(crate) fn new(action: Action) -> Self {
-        Self {
+    /// Make the state of a run that has made no file yet, and start the threads
+    /// that a final stop needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when it makes no thread.
+    pub(crate) fn new(action: Action) -> io::Result<Self> {
+        Ok(Self {
             action,
             state: Mutex::default(),
-        }
+            remover: StandbyThread::start()?,
+            messenger: StandbyThread::start()?,
+        })
     }
 
     /// Take the lock. When a final stop has it, this call never returns, because
@@ -387,18 +406,73 @@ impl FinalStop {
         let mut state = match self.begin_stop(signal, LOCK_LIMIT) {
             StopStart::Locked(state) => state,
             StopStart::RemovalRuns => return,
-            StopStart::LockNotAvailable => end_process(signal, &blocked_message(signal)),
+            StopStart::LockNotAvailable => self.end_process(signal, &blocked_message(signal)),
         };
         let cleanup = state
             .unfinished
             .take()
-            .map(|file| file.remove_within(REMOVAL_LIMIT, Unfinished::remove));
+            .map(|file| file.remove_within(&self.remover, REMOVAL_LIMIT, Unfinished::remove));
         let mut message = stop_message(signal, cleanup.as_ref());
         if self.action == Action::Move && matches!(state.removal, RemovalState::NotStarted) {
             message.push('\n');
             message.push_str(NO_SOURCE_REMOVED_AFTER_STOP);
         }
-        end_process(signal, &message)
+        self.end_process(signal, &message)
+    }
+
+    /// Give the terminal back, show `message`, and end the process with the exit
+    /// status of `signal`.
+    fn end_process(&self, signal: c_int, message: &str) -> ! {
+        terminal::leave_raw_mode();
+        self.tell(message);
+        std::process::exit(stopsignals::exit_status(signal))
+    }
+
+    /// Write `message` to standard error, and wait for at most [`MESSAGE_LIMIT`].
+    ///
+    /// The write can block without end. The main thread can also hold the lock of
+    /// standard error in such a write.
+    fn tell(&self, message: &str) {
+        let text = format!("\n{message}\n");
+        let _ = self.messenger.answer_within(MESSAGE_LIMIT, move || {
+            io::stderr().write_all(text.as_bytes())
+        });
+    }
+}
+
+/// The work that a [`StandbyThread`] does.
+type Work = Box<dyn FnOnce() + Send>;
+
+/// A thread that waits for work, so that the work needs no new thread. It ends
+/// when this value is gone and its last work is done.
+#[derive(Debug)]
+struct StandbyThread(mpsc::Sender<Work>);
+
+impl StandbyThread {
+    /// Start the thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when it makes no thread.
+    fn start() -> io::Result<Self> {
+        let (give, take) = mpsc::channel::<Work>();
+        thread::Builder::new().spawn(move || take.into_iter().for_each(|work| work()))?;
+        Ok(Self(give))
+    }
+
+    /// Do `work` on this thread, and give its result. Return `None` when the result
+    /// does not come in `limit`.
+    fn answer_within<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (answer, wait) = mpsc::channel();
+        let work = move || {
+            let _ = answer.send(work());
+        };
+        self.0.send(Box::new(work)).ok()?;
+        wait.recv_timeout(limit).ok()
     }
 }
 
@@ -472,39 +546,6 @@ fn signal_name(signal: c_int) -> String {
     }
 }
 
-/// Give the terminal back, show `message`, and end the process with the exit
-/// status of `signal`.
-fn end_process(signal: c_int, message: &str) -> ! {
-    terminal::leave_raw_mode();
-    tell(message);
-    std::process::exit(stopsignals::exit_status(signal))
-}
-
-/// Write `message` to standard error, and wait for at most [`MESSAGE_LIMIT`].
-///
-/// The write can block without end. The main thread can also hold the lock of
-/// standard error in such a write.
-fn tell(message: &str) {
-    let text = format!("\n{message}\n");
-    let _ = answer_within(MESSAGE_LIMIT, move || {
-        io::stderr().write_all(text.as_bytes())
-    });
-}
-
-/// Do `work` on a thread of its own, and give its result. Return `None` when the
-/// result does not come in `limit`, or when the system makes no thread.
-fn answer_within<T: Send + 'static>(
-    limit: Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let (answer, wait) = mpsc::channel();
-    let worker = thread::Builder::new().spawn(move || {
-        let _ = answer.send(work());
-    });
-    worker.ok()?;
-    wait.recv_timeout(limit).ok()
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -529,7 +570,7 @@ mod tests {
     // `start_removal` takes the lock first, so the lock is what keeps each original.
     #[test]
     fn a_stop_before_the_removal_holds_the_lock_so_no_removal_starts() {
-        let final_stop = FinalStop::new(Action::Move);
+        let final_stop = FinalStop::new(Action::Move).unwrap();
 
         let stop = final_stop.begin_stop(SIGTERM, Duration::ZERO);
 
@@ -542,7 +583,7 @@ mod tests {
 
     #[test]
     fn a_stop_during_the_removal_waits_and_keeps_the_first_signal() {
-        let final_stop = FinalStop::new(Action::Move);
+        let final_stop = FinalStop::new(Action::Move).unwrap();
         let _removal = start_empty_removal(&final_stop);
 
         for signal in [SIGHUP, SIGTERM] {
@@ -557,7 +598,7 @@ mod tests {
 
     #[test]
     fn a_stop_after_the_removal_does_not_wait() {
-        let final_stop = FinalStop::new(Action::Move);
+        let final_stop = FinalStop::new(Action::Move).unwrap();
         start_empty_removal(&final_stop).end(&[]);
 
         assert!(matches!(
@@ -568,7 +609,7 @@ mod tests {
 
     #[test]
     fn a_stop_does_not_wait_without_end_for_a_lock_that_stays_taken() {
-        let final_stop = FinalStop::new(Action::Copy);
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
         let _taken = final_stop.lock();
 
         assert!(matches!(
@@ -579,7 +620,7 @@ mod tests {
 
     #[test]
     fn a_stop_takes_the_lock_that_a_panic_poisoned() {
-        let final_stop = FinalStop::new(Action::Copy);
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
         thread::scope(|scope| {
             let panicked = scope.spawn(|| {
                 let _state = final_stop.lock();
@@ -599,7 +640,7 @@ mod tests {
     fn a_final_stop_knows_the_destination_only_during_its_watch() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("destination");
-        let final_stop = FinalStop::new(Action::Copy);
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
 
         let watch = final_stop.watch_destination();
         final_stop.create_destination(&path).unwrap();
@@ -615,7 +656,7 @@ mod tests {
     #[test]
     fn a_destination_that_the_system_does_not_make_is_not_removed() {
         let temp = TempDir::new().unwrap();
-        let final_stop = FinalStop::new(Action::Copy);
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
         let _watch = final_stop.watch_destination();
 
         final_stop.create_destination(temp.path()).unwrap_err();
@@ -629,7 +670,7 @@ mod tests {
         let path = temp.path().join("destination");
         let other = temp.path().join("other");
         fs::write(&other, "complete").unwrap();
-        let final_stop = FinalStop::new(Action::Copy);
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
         let _watch = final_stop.watch_destination();
         let _file = final_stop.create_destination(&path).unwrap();
         fs::rename(&other, &path).unwrap();
@@ -657,7 +698,8 @@ mod tests {
         // The sender lives until the end of the test, so nothing ends the removal.
         let (_sender, never) = mpsc::channel::<()>();
 
-        let cleanup = unfinished.remove_within(Duration::ZERO, move |file| {
+        let remover = StandbyThread::start().unwrap();
+        let cleanup = unfinished.remove_within(&remover, Duration::ZERO, move |file| {
             let _ = never.recv_timeout(HANG_LIMIT);
             Cleanup {
                 path: file.path,
@@ -674,13 +716,29 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_that_blocks_does_not_hold_the_message() {
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
+        // The sender lives until the end of the test, so nothing ends the removal.
+        let (_sender, never) = mpsc::channel::<()>();
+        let blocked = final_stop
+            .remover
+            .answer_within(Duration::ZERO, move || never.recv().is_ok());
+        assert_eq!(blocked, None);
+
+        let told = final_stop.messenger.answer_within(HANG_LIMIT, || "told");
+
+        assert_eq!(told, Some("told"));
+    }
+
+    #[test]
     fn a_removal_that_does_not_block_gives_its_result() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("destination");
         let file = File::create(&path).unwrap();
         let unfinished = Unfinished::of(&path, &file).unwrap().unwrap();
 
-        let cleanup = unfinished.remove_within(HANG_LIMIT, Unfinished::remove);
+        let remover = StandbyThread::start().unwrap();
+        let cleanup = unfinished.remove_within(&remover, HANG_LIMIT, Unfinished::remove);
 
         assert!(matches!(cleanup.outcome, Outcome::Removed), "{cleanup}");
         assert!(!path.exists());
@@ -690,7 +748,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_special_file_is_not_a_file_to_remove() {
-        let final_stop = FinalStop::new(Action::Copy);
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
         let _watch = final_stop.watch_destination();
 
         final_stop

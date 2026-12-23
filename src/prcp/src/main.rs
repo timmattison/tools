@@ -748,7 +748,10 @@ async fn main() -> Result<()> {
     // each copy has its cleanup. SIGINT is the backup of the key listener, for example when
     // raw mode does not capture Ctrl+C. The task runs until the process ends, because a
     // SIGHUP or a SIGTERM must also stop the final check.
-    let final_stop = Arc::new(FinalStop::new(action));
+    let final_stop = Arc::new(FinalStop::new(action).context(
+        "Cannot start the threads that clean up after a stop signal. Stop some other programs, \
+         or increase the process limit (ulimit -u), and run prcp again",
+    )?);
     let stop_signals = stopsignals::StopSignals::register()
         .context("Cannot register the stop signals, so prcp cannot clean up after one")?;
     // The main thread makes the copy, so it can wait for a stalled mount. A signal must then
