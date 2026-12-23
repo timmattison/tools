@@ -1888,12 +1888,12 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
-     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.cargo/audit.toml`,
-     `docs/build-cache.md`,
-     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
-     `test.sh`, and each file in a `specs` or `plans` directory. Thus a change to
-     Rust code also needs the tests of `repo-guards`.
+     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
+     each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
+     `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
+     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, and each file
+     in a `specs` or `plans` directory. Thus a change to Rust code also needs the
+     tests of `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or
