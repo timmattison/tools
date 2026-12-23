@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
-use crate::pipeline::{FilterRegistry, Mark, Rendered, TimeMap};
+use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
 use crate::types::{
     AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
     TimelineTrack, TrackId, Transition,
@@ -625,13 +625,14 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
 }
 
 /// What the editor keeps of the render of its project: the recording, the
-/// marks, and the time map. The recording and the time map are shared, so the
-/// preview holds them with no copy.
+/// marks, the time map, and the stages. The recording and the time map are
+/// shared, so the preview holds them with no copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
     time_map: Arc<TimeMap>,
+    stages: Vec<Stage>,
 }
 
 impl From<Rendered> for Kept {
@@ -640,6 +641,7 @@ impl From<Rendered> for Kept {
             recording: Arc::new(rendered.recording),
             marks: rendered.marks,
             time_map: Arc::new(rendered.time_map),
+            stages: rendered.stages,
         }
     }
 }
@@ -916,6 +918,17 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_time_map(&self) -> Result<Arc<TimeMap>, NleError> {
         self.kept().map(|kept| Arc::clone(&kept.time_map))
+    }
+
+    /// The stages of the render of the project in its present state: entry `i`
+    /// is the timeline that filter `i` of the project gets, and the last entry
+    /// is the timeline of the rendered recording (see
+    /// `crate::pipeline::Rendered::stages`).
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_stages(&self) -> Result<&[Stage], NleError> {
+        self.kept().map(|kept| kept.stages.as_slice())
     }
 
     /// Write the rendered recording of this state to `path`.

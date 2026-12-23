@@ -1449,6 +1449,22 @@ fn the_time_map_is_kept_with_the_render_of_the_state() {
 }
 
 #[test]
+fn rendered_stages_gives_the_timeline_that_each_filter_gets() {
+    let mut editor = dilation_editor();
+    editor.apply_renderable(dilation(4.0, 2.0)).unwrap();
+
+    let ends: Vec<f64> = editor
+        .rendered_stages()
+        .unwrap()
+        .iter()
+        .map(|stage| stage.end)
+        .collect();
+
+    // The clip is 5 s long, and the first 4 s play in 2 s.
+    assert_eq!(ends, vec![5.0, 3.0]);
+}
+
+#[test]
 fn an_edit_that_renders_gives_its_duration_and_its_marks_in_one_render() {
     let (filters, renders) = marking_registry();
     let mut editor = Editor::new(project(), filters).unwrap();

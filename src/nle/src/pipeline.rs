@@ -302,6 +302,24 @@ pub struct Rendered {
     /// no filter that changes time has a map with no knot, which gives each
     /// time as it gets it.
     pub time_map: TimeMap,
+    /// The stages of the timeline: entry `i` is the timeline after the first
+    /// `i` filters of the project, which is the timeline that filter `i`
+    /// gets. The first entry is the timeline before the filters, and the last
+    /// one is the timeline of the recording. Thus a project with `n` filters
+    /// has `n + 1` stages.
+    pub stages: Vec<Stage>,
+}
+
+/// The times of the timeline between two filters of a project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage {
+    /// The map from a time of the project timeline to a time of this timeline,
+    /// and back. Two stages share one map when the filter between them changes
+    /// no time.
+    pub time_map: Arc<TimeMap>,
+    /// The end of this timeline, in seconds. It is the length of the region
+    /// `All` of the next filter.
+    pub end: f64,
 }
 
 /// A span filter: a pure function from a region and its length to new events
@@ -1424,6 +1442,7 @@ impl FilterRegistry {
             },
             marks: timeline.marks,
             time_map: timeline.time_map,
+            stages: Vec::new(),
         })
     }
 }

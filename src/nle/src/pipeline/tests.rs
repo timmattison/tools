@@ -3618,6 +3618,68 @@ fn filters_that_change_no_time_give_a_time_map_with_no_knot() {
     assert!(map.knots().is_empty(), "{map:?}");
 }
 
+/// The end of each of the stages of `rendered`, in order.
+fn stage_ends(rendered: &Rendered) -> Vec<f64> {
+    rendered.stages.iter().map(|stage| stage.end).collect()
+}
+
+#[test]
+fn a_render_gives_the_timeline_that_each_filter_gets_and_the_one_after_the_last() {
+    // The first filter makes 2 s to 6 s two times faster. The second one
+    // cuts the stretch from 1 s to 3 s of its own timeline.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_span(kind("cut"), knotted(&[(1.0, 1.0), (3.0, 1.0)], -2.0));
+    let project = one_clip_project(vec![range("halve", 2.0, 6.0), all("cut")]);
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+
+    assert_eq!(stage_ends(&rendered), vec![10.0, 8.0, 6.0]);
+    let [first, second, last] = &rendered.stages[..] else {
+        panic!("three stages expected: {:?}", rendered.stages);
+    };
+    // The first filter gets the timeline of the project.
+    first.time_map.assert_to_rendered(&[(4.0, 4.0), (8.0, 8.0)]);
+    // The second filter gets the timeline after the first one.
+    second
+        .time_map
+        .assert_to_rendered(&[(1.0, 1.0), (4.0, 3.0), (8.0, 6.0)]);
+    second
+        .time_map
+        .assert_to_project(&[(1.0, 1.0), (3.0, 4.0), (6.0, 8.0)]);
+    // The last stage is the timeline of the recording.
+    assert_eq!(*last.time_map, rendered.time_map);
+    assert_eq!(last.end, rendered.recording.duration);
+}
+
+#[test]
+fn a_render_with_no_filter_has_one_stage() {
+    let rendered = FilterRegistry::new()
+        .render_with_marks(&one_clip_project(Vec::new()))
+        .unwrap();
+
+    assert_eq!(stage_ends(&rendered), vec![10.0]);
+}
+
+#[test]
+fn two_stages_share_one_time_map_when_the_filter_between_them_changes_no_time() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_in_place(kind("same in place"), |events, _, _| Ok(events.to_vec()));
+
+    let rendered = registry
+        .render_with_marks(&one_clip_project(vec![
+            range("halve", 2.0, 6.0),
+            all("same in place"),
+        ]))
+        .unwrap();
+
+    let [_, before, after] = &rendered.stages[..] else {
+        panic!("three stages expected: {:?}", rendered.stages);
+    };
+    assert!(Arc::ptr_eq(&before.time_map, &after.time_map));
+}
+
 #[test]
 fn a_span_filter_gets_no_knot() {
     let seen = TestArc::new(Mutex::new(Vec::new()));
