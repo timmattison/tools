@@ -112,6 +112,11 @@ fn a_literal_in_a_wait_call_is_refused() {
         "stream.set_read_timeout(Some(Duration::from_secs(2)));",
         "child.wait_or_kill(&Duration::from_millis(2_000));",
         "wait_for(std::time::Duration::from_secs_f64(2.0));",
+        "wait_for(Duration::new(1, 1_000_000_000));",
+        "wait_for(Duration::try_from_secs_f64(2.0).unwrap());",
+        "wait_for(Duration::from_secs(u64::from(2_u32)));",
+        "wait_for(configured.unwrap_or(Duration::from_secs(2)));",
+        "wait_for(configured.unwrap_or_else(|| Duration::from_secs(2)));",
     ] {
         assert_literal(body, TWO_SECONDS);
     }
@@ -337,6 +342,8 @@ fn a_time_that_limits_no_wait_passes() {
         "let start = Instant::now();\nassert!(Instant::now() >= start + Duration::from_secs(2));",
         // A look that does not wait.
         "receiver.recv_timeout(Duration::ZERO);",
+        // A constructor of a different type.
+        "wait_for(Version::new(2, 0));",
         // Text is not code.
         "// receiver.recv_timeout(Duration::from_secs(2));\nlet text = \"recv_timeout(Duration::from_secs(2))\";",
     ] {
