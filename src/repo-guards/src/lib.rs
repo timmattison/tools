@@ -30,3 +30,5 @@ pub mod tool_index;
 pub mod trippy_wall;
 pub mod wait_bounds;
 pub mod workspace_lints;
+
+pub use cargo::MetadataError;
