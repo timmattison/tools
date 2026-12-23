@@ -25,14 +25,13 @@ fn a_form_whose_plugin_is_not_loaded_is_the_empty_form_until_the_plugin_loads() 
         ..Form::default()
     };
     typed.type_option("first", "count", "5".to_owned());
-    let filter = typed.filter(&manifest("first")).expect("a filter");
-    let in_edit = Form::of_filter("first", 0, filter.clone());
-    let [first, second] = ["first", "second"].map(manifest);
+    let filters = [typed.filter(&manifest("first")).expect("a filter")];
+    let in_edit = Form::of_filter("first", 0, filters[0].clone());
+    let both = ["second", "first"].map(manifest);
     for form in [typed, in_edit] {
-        let shown = |manifests: &[Manifest]| form.for_project(&[filter.clone()], manifests);
-        assert_eq!(shown(&[second.clone(), first.clone()]), form);
-        assert_eq!(shown(&[second.clone()]), Form::default());
+        assert_eq!(form.for_project(&filters, &both), form);
+        assert_eq!(form.for_project(&filters, &both[..1]), Form::default());
         // No plugin is there during a load.
-        assert_eq!(shown(&[]), Form::default());
+        assert_eq!(form.for_project(&filters, &[]), Form::default());
     }
 }

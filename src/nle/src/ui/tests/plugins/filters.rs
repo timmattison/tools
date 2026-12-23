@@ -197,16 +197,13 @@ impl Panel {
         let (_, after) = page
             .split_once(&format!("<label class=\"edit-field\">{label}"))
             .unwrap_or_else(|| panic!("no field {label} in {page}"));
+        let (widget, below) = after.split_once("</label>").expect("the end of the label");
         // The help text and the problem come before the next field or button.
-        let end = after
-            .find("<label")
+        let below = ["<label", "<button"]
             .into_iter()
-            .chain(after.find("<button"))
-            .min()
-            .expect("a button after the fields");
-        let (widget, below) = after[..end]
-            .split_once("</label>")
-            .expect("the end of the label");
+            .fold(below, |below, next| {
+                below.split_once(next).map_or(below, |(below, _)| below)
+            });
         let problem = below
             .split_once("<p class=\"plugin-failure plugin-text\">")
             .map(|(_, problem)| text_between(problem, "", "</p>"));
@@ -248,10 +245,8 @@ impl Panel {
     fn row_buttons(&self) -> Vec<(ElementId, ElementId)> {
         let buttons = &self.window.newest;
         assert_eq!(buttons.len(), 2 * self.rows().len(), "{buttons:?}");
-        buttons
-            .chunks_exact(2)
-            .map(|row| (row[1], row[0]))
-            .collect()
+        let rows = buttons.as_chunks().0.iter();
+        rows.map(|&[remove, edit]| (edit, remove)).collect()
     }
 
     /// The value of the input of the field with the text `label`.
@@ -326,7 +321,7 @@ async fn add_filter_adds_the_values_of_the_widgets_as_one_undo_step() {
     panel.submit();
     assert_eq!(panel.banner(), "");
     let defaults = plugin_filter(WIDGETS, default_options());
-    assert_eq!(panel.filters(), [defaults.clone()]);
+    assert_eq!(panel.filters(), std::slice::from_ref(&defaults));
 
     for (label, text) in [
         ("Start (s)", "10"),
