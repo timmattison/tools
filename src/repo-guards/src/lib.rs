@@ -18,6 +18,7 @@
 // intra-doc link inside those headers.
 pub mod alternate_screen;
 pub mod arboard_wall;
+pub mod build_scripts;
 mod cargo;
 pub mod clippy_superset;
 pub mod dev_profile;

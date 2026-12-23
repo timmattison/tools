@@ -1,4 +1,8 @@
-//! Tests of the stamp that the build script of `buildinfo` writes.
+//! Tests of `repo_guards::build_scripts`, and of the stamp that the build script
+//! of `buildinfo` writes.
+//!
+//! Each guard fixture is a real cargo workspace, and the real `audit_with` reads
+//! it through `cargo metadata`.
 //!
 //! Each stamp test copies the real `buildinfo` into a small workspace in a
 //! fixture repository, builds a program that prints its version string, and
@@ -14,6 +18,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gitscratch::testing::TestRepo;
+use repo_guards::build_scripts::{
+    audit, audit_with, AllowedScript, BuildScriptsError, Report, RECORD_FILE,
+};
 use serde_json::Value;
 use support::{isolated_cargo, repository_root, write};
 use tempfile::TempDir;
@@ -255,4 +262,182 @@ fn a_release_build_names_the_commit_of_the_checkout() {
     commit_unrelated_change(&repo);
     let second = build(repo.path(), target.path(), Profile::Release);
     assert_eq!(second.version, format!("0.1.0 ({}, clean)", head(&repo)));
+}
+
+/// The allow list of the guard fixtures.
+const ALLOWED: [AllowedScript; 1] = [AllowedScript {
+    package: "stamp",
+    pattern: "a build script names the commit",
+}];
+
+/// A record file that holds the record of [`ALLOWED`].
+const RECORDS: &str = "# Cache\n\n## Recorded exceptions\n\n### `stamp`: a build script names the commit\n\n- **Reason:** a test.\n";
+
+/// A workspace with one member for each `(name, extra)` pair. `extra` goes into
+/// the `[package]` table. Each member has a file `build.rs` when `scripts` names
+/// the member. The record file holds `records`.
+fn workspace(members: &[(&str, &str)], scripts: &[&str], records: &str) -> TempDir {
+    let temp = TempDir::new().expect("create the temporary directory");
+    let root = temp.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"src/*\"]\n",
+    );
+    write(root, RECORD_FILE, records);
+    for (name, extra) in members {
+        write(
+            root,
+            &format!("src/{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{extra}"
+            ),
+        );
+        write(root, &format!("src/{name}/src/lib.rs"), "");
+        if scripts.contains(name) {
+            write(root, &format!("src/{name}/build.rs"), "fn main() {}\n");
+        }
+    }
+    temp
+}
+
+/// The verdict about `temp` with the allow list [`ALLOWED`].
+fn verdict(temp: &TempDir) -> Report {
+    audit_with(temp.path(), &ALLOWED).expect("the audit reaches a verdict")
+}
+
+/// The names of the packages that `report` refuses.
+fn offenders(report: &Report) -> Vec<&str> {
+    report
+        .offenders()
+        .iter()
+        .map(|offender| offender.package.as_str())
+        .collect()
+}
+
+#[test]
+fn an_allowed_script_with_a_record_is_compliant() {
+    let temp = workspace(&[("stamp", ""), ("plain", "")], &["stamp"], RECORDS);
+    let report = verdict(&temp);
+    assert!(report.is_compliant(), "{report}");
+    assert_eq!(report.members_examined(), 2);
+}
+
+#[test]
+fn a_build_script_that_the_list_does_not_name_is_refused() {
+    let temp = workspace(
+        &[("stamp", ""), ("other", "")],
+        &["stamp", "other"],
+        RECORDS,
+    );
+    let report = verdict(&temp);
+    assert_eq!(offenders(&report), ["other"]);
+    assert!(!report.is_compliant());
+}
+
+/// Cargo finds the script through the manifest, thus a different file name does
+/// not hide it.
+#[test]
+fn a_build_script_with_a_different_file_name_is_refused() {
+    let temp = workspace(
+        &[("stamp", ""), ("other", "build = \"tools/stamp.rs\"\n")],
+        &["stamp"],
+        RECORDS,
+    );
+    write(temp.path(), "src/other/tools/stamp.rs", "fn main() {}\n");
+    assert_eq!(offenders(&verdict(&temp)), ["other"]);
+}
+
+#[test]
+fn a_file_build_rs_that_cargo_does_not_run_is_compliant() {
+    let temp = workspace(
+        &[("stamp", ""), ("other", "build = false\n")],
+        &["stamp", "other"],
+        RECORDS,
+    );
+    let report = verdict(&temp);
+    assert!(report.is_compliant(), "{report}");
+}
+
+#[test]
+fn an_entry_whose_package_has_no_build_script_is_stale() {
+    for members in [&[("stamp", "")], &[("plain", "")]] {
+        let report = verdict(&workspace(members, &[], RECORDS));
+        assert_eq!(report.stale(), ALLOWED, "{members:?}");
+        assert!(!report.is_compliant());
+    }
+}
+
+#[test]
+fn an_entry_with_no_record_is_refused() {
+    let heading = "### `stamp`: a build script names the commit\n";
+    for records in [
+        "## Recorded exceptions\n".to_owned(),
+        // The record of a different package, and a different pattern.
+        "## Recorded exceptions\n\n### `other`: a build script names the commit\n".to_owned(),
+        "## Recorded exceptions\n\n### `stamp`: a different pattern\n".to_owned(),
+        // A record outside the section, before it and after it.
+        format!("## Rules\n\n{heading}\n## Recorded exceptions\n"),
+        format!("## Recorded exceptions\n\n## Rules\n\n{heading}"),
+        // An example of a record is not a record.
+        format!("## Recorded exceptions\n\n```markdown\n{heading}```\n"),
+        "## Recorded exceptions\n\nstamp: a build script names the commit\n".to_owned(),
+    ] {
+        let report = verdict(&workspace(&[("stamp", "")], &["stamp"], &records));
+        assert_eq!(report.unrecorded(), ALLOWED, "{records}");
+        assert!(!report.is_compliant());
+    }
+}
+
+#[test]
+fn the_message_names_each_fault_and_gives_the_correction() {
+    let temp = workspace(&[("other", "")], &["other"], "## Recorded exceptions\n");
+    let message = verdict(&temp).to_string();
+    for part in [
+        "src/other/build.rs",
+        // The stale entry, and the entry with no record.
+        "stamp",
+        "### `stamp`: a build script names the commit",
+        "ALLOWED_BUILD_SCRIPTS",
+        RECORD_FILE,
+    ] {
+        assert!(message.contains(part), "no {part:?} in:\n{message}");
+    }
+}
+
+#[test]
+fn a_record_file_that_the_guard_cannot_use_is_a_refusal() {
+    let temp = workspace(&[("stamp", "")], &["stamp"], "# Cache\n\n## Rules\n");
+    let error = audit_with(temp.path(), &ALLOWED).expect_err("no section is a refusal");
+    assert!(
+        matches!(error, BuildScriptsError::NoRecordSection),
+        "{error}"
+    );
+
+    fs::remove_file(temp.path().join(RECORD_FILE)).expect("remove the record file");
+    let error = audit_with(temp.path(), &ALLOWED).expect_err("no file is a refusal");
+    assert!(
+        matches!(error, BuildScriptsError::RecordFile { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_workspace_with_no_member_is_a_refusal() {
+    let temp = workspace(&[], &[], RECORDS);
+    // Cargo refuses a pattern that matches nothing, but it accepts an empty list.
+    write(temp.path(), "Cargo.toml", "[workspace]\nmembers = []\n");
+    let error = audit_with(temp.path(), &[]).expect_err("no member is a refusal");
+    assert!(matches!(error, BuildScriptsError::NoMembers), "{error}");
+}
+
+#[test]
+fn each_build_script_of_this_workspace_has_a_recorded_exception() {
+    let report = audit(&repository_root()).expect("the audit reaches a verdict");
+    assert!(report.is_compliant(), "{report}");
+    assert!(
+        report.members_examined() > 50,
+        "the audit read only {} members",
+        report.members_examined()
+    );
 }
