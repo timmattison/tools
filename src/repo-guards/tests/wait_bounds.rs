@@ -110,7 +110,7 @@ fn a_literal_in_a_wait_call_is_refused() {
         "wait_for(\"ready\", Duration::from_secs(2));",
         "tokio::time::timeout(Duration::from_secs(2), task).await;",
         "stream.set_read_timeout(Some(Duration::from_secs(2)));",
-        "child.finish_within(&Duration::from_millis(2_000));",
+        "child.wait_or_kill(&Duration::from_millis(2_000));",
         "wait_for(std::time::Duration::from_secs_f64(2.0));",
     ] {
         assert_literal(body, TWO_SECONDS);
@@ -327,6 +327,7 @@ fn a_time_that_limits_no_wait_passes() {
         "let sample = Sample { elapsed: Duration::from_secs(2), at: 5 };",
         "let later = clock + Duration::from_secs(2);",
         "assert_eq!(format(Duration::from_secs(2)), \"2s\");",
+        "assert_eq!(text, did_not_report_within(Duration::from_secs(2)));",
         // An option of the code under test.
         "let load = Load::start(2, Instant::now() + Duration::from_secs(2));",
         "let options = Options { timeout: Duration::from_secs(2) };",
