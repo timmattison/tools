@@ -293,15 +293,31 @@ fn home() -> Home {
     home
 }
 
-#[tokio::test]
-async fn the_window_shows_the_metrics_and_the_markers_of_an_analyzer() {
-    let home = Home::new(&[("pauses", ANALYZER), ("dilation", SPAN_FORM)]);
+/// The window of the app with `loaded`, after a load of the plugins of `home`
+/// with `limits`. The first load can end before or after the open of the
+/// recording. This load ends after it, thus the newest render made the buttons of
+/// the plugins and of their forms, and no other button.
+async fn window_after_a_load(
+    home: &Home,
+    loaded: LoadedRecording,
+    limits: [&str; LIMIT_INPUTS],
+) -> Window {
     let fakes = Fakes::new()
         .pick(picked())
-        .load(Answer::Ready(Ok(recording_with_pauses())))
+        .load(Answer::Ready(Ok(loaded)))
         .plugins(home.store());
     let mut window = window_with_recording(&fakes).await;
     window.plugins_loaded().await;
+    window.apply_limits(limits);
+    window.plugins_loaded().await;
+    window
+}
+
+#[tokio::test]
+async fn the_window_shows_the_metrics_and_the_markers_of_an_analyzer() {
+    let home = Home::new(&[("pauses", ANALYZER), ("dilation", SPAN_FORM)]);
+    let limits = ["1024", "10", "300"];
+    let mut window = window_after_a_load(&home, recording_with_pauses(), limits).await;
     let page = window.html();
     // Each panel has only the plugins of its list.
     for (heading, plugin) in [
@@ -410,17 +426,8 @@ async fn new_limits_run_the_analyzers_again() {
     let mut loaded = recording_with_pauses();
     loaded.recording.events[0].event_type = EventType::Input;
     loaded.recording.events[0].data = "x".repeat(4 << 20);
-    let fakes = Fakes::new()
-        .pick(picked())
-        .load(Answer::Ready(Ok(loaded)))
-        .plugins(home.store());
-    let mut window = window_with_recording(&fakes).await;
-    window.plugins_loaded().await;
-    // The first load can end before or after the open of the recording. This
-    // load ends after it, thus it makes the Show Log button of the plugin, then
-    // the button of the form.
-    window.apply_limits(["4", "10", "300"]);
-    window.plugins_loaded().await;
+    let mut window = window_after_a_load(&home, loaded, ["4", "10", "300"]).await;
+    // The Show Log button of the plugin, then the button of the form.
     let [_, add] = window.newest[..] else {
         panic!("the load made {:?}", window.newest);
     };
