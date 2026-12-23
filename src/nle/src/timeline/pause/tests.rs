@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use super::*;
 use crate::filters::time_dilation::{self, Speed};
-use crate::filters::PauseInsertion;
 use crate::pipeline::{Knot, TimeMap};
 use crate::types::{
     AppliedFilter, Clip, ClipId, Event, EventType, Recording, TimelineTrack, TrackId, Transition,
@@ -172,8 +171,9 @@ fn the_point_of_a_pause_in_a_range_counts_from_the_start_of_the_range() {
 
 #[test]
 fn a_click_outside_the_region_gives_no_point() {
-    let at =
-        |click: f64, region: &FilterRegion, stage: &Stage| pause_point(seconds(click), region, stage);
+    let at = |click: f64, region: &FilterRegion, stage: &Stage| {
+        pause_point(seconds(click), region, stage)
+    };
 
     // After the end of the timeline, before the range, and after the range.
     assert_eq!(at(8.0, &FilterRegion::All, &unchanged(7.0)), None);
