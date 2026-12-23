@@ -373,6 +373,9 @@ fn a_plugin_sees_fixed_surroundings() {
             format!("monotonic {}", FIXED_TIME.as_nanos()),
             "elapsed 0ns".to_owned(),
             "random 1020304050607".to_owned(),
+            "insecure random 1020304050607".to_owned(),
+            // The seed of the hash maps of the plugin.
+            "insecure seed (696e5f7365656421, 6e6c655f706c7567)".to_owned(),
         ]
     );
 }

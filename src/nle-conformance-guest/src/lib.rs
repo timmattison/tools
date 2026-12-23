@@ -14,7 +14,7 @@ use nle_plugin_guest::{
     log, Event, EventKind, OptionEntry, OptionValue, Span, SpanContext, SpanFilter,
 };
 use wasip2::clocks::monotonic_clock;
-use wasip2::random::random;
+use wasip2::random::{insecure, insecure_seed, random};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const MIB: usize = 1024 * 1024;
@@ -141,6 +141,8 @@ fn surroundings() -> Vec<String> {
         format!("monotonic {}", monotonic_clock::now()),
         format!("elapsed {:?}", start.elapsed()),
         format!("random {:x}", random::get_random_u64()),
+        format!("insecure random {:x}", insecure::get_insecure_random_u64()),
+        format!("insecure seed {:x?}", insecure_seed::insecure_seed()),
     ]
 }
 
