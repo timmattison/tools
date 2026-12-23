@@ -6,12 +6,16 @@ edition.workspace = true
 [dependencies]
 childenv.workspace = true
 glob.workspace = true
-proc-macro2.workspace = true
+# `span-locations` gives the line of a wait that is too short.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 pulldown-cmark.workspace = true
 # The doc-links guard parses the JSON Lines that `cargo doc` writes, so this is
 # library code rather than test scaffolding. It stays available to the tests.
 serde_json.workspace = true
-syn.workspace = true
+# `printing` gives the span of an expression.
+syn = { workspace = true, features = ["printing"] }
+# The guard of the wait limits reads the value of `EVENT_BOUND`.
+testwait.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 # Walks each workspace member for Rust source, so the git-environment guard

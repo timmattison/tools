@@ -27,4 +27,5 @@ pub mod op_wall;
 pub mod target_lints;
 pub mod tool_index;
 pub mod trippy_wall;
+pub mod wait_bounds;
 pub mod workspace_lints;

@@ -1,0 +1,397 @@
+//! Guard tests for `repo_guards::wait_bounds::audit`.
+//!
+//! Each fixture test writes a real workspace on disk and gives it to the real
+//! `audit()`. Each fixture holds one syntactic form, because each form is a
+//! separate way for the guard to see nothing. The forms that the guard must not
+//! report have the same weight: sample data, a product option, and the argument
+//! of a `sleep` are not limits of a wait.
+//!
+//! Parallel safety: each fixture lives in its own `tempfile::TempDir`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use repo_guards::wait_bounds::{self, Report, WaitBoundsError};
+use tempfile::TempDir;
+
+/// Writes `text` to `root/relative`, and makes the parent directories.
+fn write(root: &Path, relative: &str, text: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().expect("a fixture path has a parent"))
+        .expect("create the fixture directory");
+    fs::write(&path, text).expect("write the fixture file");
+}
+
+/// A workspace with one member, whose files are `files`. Each path starts at the
+/// directory of the member.
+fn workspace(files: &[(&str, &str)]) -> TempDir {
+    let temp = TempDir::new().expect("create the temporary directory");
+    let root = temp.path();
+    write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");
+    write(
+        root,
+        "src/one/Cargo.toml",
+        "[package]\nname = \"one\"\nedition = \"2021\"\n",
+    );
+    write(root, "src/one/src/lib.rs", "");
+    for (relative, text) in files {
+        write(root, &format!("src/one/{relative}"), text);
+    }
+    temp
+}
+
+/// The verdict for a member whose files are `files`.
+fn audit(files: &[(&str, &str)]) -> Report {
+    let fixture = workspace(files);
+    wait_bounds::audit(fixture.path()).expect("the audit reaches a verdict")
+}
+
+/// The verdict for one test function whose body is `body`.
+fn audit_body(body: &str) -> Report {
+    audit(&[(
+        "tests/cli.rs",
+        &format!("#[test]\nfn waits() {{\n{body}\n}}\n"),
+    )])
+}
+
+/// Each offender as its constant, or `None` for a value with no constant, and
+/// its time.
+fn found(report: &Report) -> Vec<(Option<&str>, Duration)> {
+    report
+        .offenders()
+        .iter()
+        .map(|offender| (offender.constant(), offender.time()))
+        .collect()
+}
+
+/// Asserts that the body of a test holds one wait of `time` with no constant.
+fn assert_literal(body: &str, time: Duration) {
+    let report = audit_body(body);
+    assert_eq!(found(&report), [(None, time)], "{body}\n{report}");
+}
+
+/// Asserts that the guard reports nothing in the body of a test.
+fn assert_clean(body: &str) {
+    let report = audit_body(body);
+    assert!(report.is_compliant(), "{body}\n{report}");
+}
+
+const TWO_SECONDS: Duration = Duration::from_secs(2);
+
+// ---------------------------------------------------------------------------
+// The forms that the guard refuses.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_constant_whose_name_says_timeout_is_refused() {
+    let report = audit(&[(
+        "tests/cli.rs",
+        "use std::time::Duration;\n\nconst LINE_TIMEOUT: Duration = Duration::from_secs(5);\n",
+    )]);
+
+    assert_eq!(
+        found(&report),
+        [(Some("LINE_TIMEOUT"), Duration::from_secs(5))],
+        "{report}"
+    );
+    let offender = &report.offenders()[0];
+    assert_eq!(offender.path(), Path::new("src/one/tests/cli.rs"));
+    assert_eq!(offender.line(), 3);
+}
+
+#[test]
+fn a_literal_in_a_wait_call_is_refused() {
+    let report = audit_body("    receiver.recv_timeout(Duration::from_secs(2)).unwrap();");
+    assert_eq!(found(&report), [(None, TWO_SECONDS)], "{report}");
+    assert_eq!(report.offenders()[0].line(), 3);
+
+    for body in [
+        "wait_for(\"ready\", Duration::from_secs(2));",
+        "tokio::time::timeout(Duration::from_secs(2), task).await;",
+        "stream.set_read_timeout(Some(Duration::from_secs(2)));",
+        "child.finish_within(&Duration::from_millis(2_000));",
+        "wait_for(std::time::Duration::from_secs_f64(2.0));",
+    ] {
+        assert_literal(body, TWO_SECONDS);
+    }
+}
+
+#[test]
+fn a_constant_in_a_wait_call_is_refused_whatever_its_name_says() {
+    let report = audit(&[(
+        "tests/cli.rs",
+        "const PATIENT: Duration = Duration::from_secs(2);\n\
+         #[test]\nfn waits() {\n    receiver.recv_timeout(PATIENT);\n    other.recv_timeout(PATIENT);\n}\n",
+    )]);
+    assert_eq!(
+        found(&report),
+        [(Some("PATIENT"), TWO_SECONDS)],
+        "one constant is one offender, and its line is the line of the constant: {report}"
+    );
+    assert_eq!(report.offenders()[0].line(), 1);
+}
+
+#[test]
+fn a_constant_of_a_different_test_file_is_refused() {
+    let report = audit(&[
+        (
+            "tests/support/mod.rs",
+            "pub struct Limits;\nimpl Limits {\n    pub const EVENT: Duration = Duration::from_secs(2);\n}\n\
+             pub const LINE_SECS: u64 = 5;\n",
+        ),
+        (
+            "tests/cli.rs",
+            "mod support;\n#[test]\nfn waits() {\n    \
+             receiver.recv_timeout(support::Limits::EVENT);\n    \
+             receiver.recv_timeout(Duration::from_secs(support::LINE_SECS));\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        found(&report),
+        [
+            (Some("EVENT"), TWO_SECONDS),
+            (Some("LINE_SECS"), Duration::from_secs(5)),
+        ],
+        "{report}"
+    );
+    assert_eq!(
+        report.offenders()[0].path(),
+        Path::new("src/one/tests/support/mod.rs")
+    );
+}
+
+#[test]
+fn a_short_deadline_is_refused() {
+    for body in [
+        "let deadline = Instant::now() + Duration::from_secs(2);",
+        "let start = Instant::now();\nwhile Instant::now() < start + Duration::from_secs(2) {}",
+        "let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();",
+        "let limit = Duration::from_secs(2);\nlet deadline = Instant::now() + limit;",
+    ] {
+        assert_literal(body, TWO_SECONDS);
+    }
+}
+
+#[test]
+fn a_comparison_with_an_elapsed_time_is_refused() {
+    for body in [
+        "assert!(start.elapsed() < Duration::from_secs(2));",
+        "assert!(Duration::from_secs(2) >= start.elapsed(), \"it took {:?}\", start.elapsed());",
+        "while start.elapsed() < Duration::from_secs(2) { look(); }",
+        "if start.elapsed() > Duration::from_secs(2) { panic!(\"no line came\"); }",
+        "assert!(start.elapsed().as_millis() < 2_000);",
+        "let elapsed = start.elapsed();\nassert!(done && elapsed <= Duration::from_secs(2));",
+        "let took = Instant::now() - Instant::now();\nassert!(took < Duration::from_secs(2));",
+        "assert!(run.elapsed < Duration::from_secs(2));",
+        "let (output, waited) = run();\nassert!(waited < Duration::from_secs(2));",
+        "let base = start.elapsed();\nassert!(start.elapsed() < base + Duration::from_secs(2));",
+    ] {
+        assert_literal(body, TWO_SECONDS);
+    }
+}
+
+#[test]
+fn a_limit_that_a_helper_of_the_tests_waits_for_is_refused() {
+    let report = audit(&[
+        (
+            "tests/support/mod.rs",
+            "pub fn read(needle: &str, limit: Duration) {\n    let end = Instant::now() + limit;\n}\n\
+             pub fn read_all(limit: Duration) { read(\"all\", limit); }\n\
+             pub fn read_secs(secs: u64) { read_all(Duration::from_secs(secs)); }\n\
+             pub fn look(times: usize) { wait_for(times); }\n\
+             pub fn until(end: Instant) { while Instant::now() < end {} }\n",
+        ),
+        (
+            "tests/cli.rs",
+            "mod support;\n#[test]\nfn waits() {\n    \
+             support::read(\"a\", Duration::from_secs(1));\n    \
+             support::read_all(Duration::from_secs(2));\n    \
+             support::read_secs(3);\n    \
+             support::look(4);\n    \
+             support::until(Instant::now() + Duration::from_secs(5));\n}\n",
+        ),
+    ]);
+    let times: Vec<u64> = report
+        .offenders()
+        .iter()
+        .map(|offender| offender.time().as_secs())
+        .collect();
+    assert_eq!(times, [1, 2, 3, 5], "{report}");
+}
+
+#[test]
+fn a_wait_in_the_body_of_a_macro_is_refused() {
+    for body in [
+        "assert!(receiver.recv_timeout(Duration::from_secs(2)).is_ok(), \"no line\");",
+        "assert!(matches!(receiver.recv_timeout(Duration::from_secs(2)), Ok(line) if line.is_empty()));",
+        "check! { let line = receiver.recv_timeout(Duration::from_secs(2)); drop(line); }",
+        "tokio::select! {\n    line = read() => drop(line),\n    \
+         () = wait_for(Duration::from_secs(2)) => panic!(\"no line\"),\n}",
+    ] {
+        assert_literal(body, TWO_SECONDS);
+    }
+}
+
+#[test]
+fn a_time_that_arithmetic_makes_short_is_refused() {
+    for body in [
+        "receiver.recv_timeout(Duration::from_secs(1) * 2);",
+        "receiver.recv_timeout(Duration::from_secs(1) + Duration::from_millis(1_000));",
+        "receiver.recv_timeout(testwait::EVENT_BOUND / 30);",
+        "receiver.recv_timeout(remaining.min(Duration::from_secs(2)));",
+        "receiver.recv_timeout(Duration::from_secs(2).saturating_sub(spent));",
+    ] {
+        assert_literal(body, TWO_SECONDS);
+    }
+}
+
+#[test]
+fn a_quiet_name_that_also_names_a_limit_is_refused() {
+    let report = audit(&[(
+        "tests/cli.rs",
+        "const SETTLE_TIMEOUT: Duration = Duration::from_secs(2);\n\
+         #[test]\nfn waits() { receiver.recv_timeout(SETTLE_TIMEOUT); }\n",
+    )]);
+    assert_eq!(
+        found(&report),
+        [(Some("SETTLE_TIMEOUT"), TWO_SECONDS)],
+        "{report}"
+    );
+}
+
+#[test]
+fn the_report_tells_what_to_do() {
+    let report = audit_body("receiver.recv_timeout(Duration::from_secs(2));").to_string();
+    for part in [
+        "src/one/tests/cli.rs:3",
+        "2s",
+        "recv_timeout",
+        "testwait::EVENT_BOUND",
+        "QUIET",
+        "SETTLE",
+        "POLL",
+    ] {
+        assert!(
+            report.contains(part),
+            "the report names {part:?}:\n{report}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The forms that the guard does not refuse.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_quiet_time_a_settle_time_and_a_poll_interval_pass() {
+    let report = audit(&[(
+        "tests/cli.rs",
+        "const QUIET: Duration = Duration::from_millis(500);\n\
+         const SETTLE_BEFORE_SIGNAL: Duration = Duration::from_millis(300);\n\
+         const POLL_INTERVAL: Duration = Duration::from_millis(20);\n\
+         const QUIET_MS: u64 = 500;\n\
+         fn stays_silent(quiet: Duration) { receiver.recv_timeout(quiet); }\n\
+         #[test]\nfn waits() {\n    \
+         assert!(receiver.recv_timeout(QUIET).is_err());\n    \
+         assert!(receiver.recv_timeout(Duration::from_millis(QUIET_MS)).is_err());\n    \
+         let settled = Instant::now() + SETTLE_BEFORE_SIGNAL;\n    \
+         while start.elapsed() < QUIET * 2 {}\n    \
+         lines.wait_timeout(guard, remaining.min(POLL_INTERVAL));\n    \
+         stays_silent(QUIET);\n}\n",
+    )]);
+    assert!(report.is_compliant(), "{report}");
+}
+
+#[test]
+fn a_limit_of_60_seconds_or_more_passes() {
+    for body in [
+        "receiver.recv_timeout(testwait::EVENT_BOUND);",
+        "receiver.recv_timeout(testwait::EVENT_BOUND * 2);",
+        "receiver.recv_timeout(Duration::from_secs(60));",
+        "receiver.recv_timeout(Duration::from_millis(60_000));",
+        "receiver.recv_timeout(Duration::from_mins(1));",
+        "let deadline = Instant::now() + Duration::from_secs(600);",
+        "assert!(start.elapsed().as_secs() < 60);",
+    ] {
+        assert_clean(body);
+    }
+}
+
+#[test]
+fn a_time_that_limits_no_wait_passes() {
+    for body in [
+        // The argument of a sleep.
+        "thread::sleep(Duration::from_secs(2));",
+        // Sample data and virtual time.
+        "let sample = Sample { elapsed: Duration::from_secs(2), at: 5 };",
+        "let later = clock + Duration::from_secs(2);",
+        "assert_eq!(format(Duration::from_secs(2)), \"2s\");",
+        // An option of the code under test.
+        "let load = Load::start(2, Instant::now() + Duration::from_secs(2));",
+        "let options = Options { timeout: Duration::from_secs(2) };",
+        // The least time that a run must take.
+        "assert!(start.elapsed() >= Duration::from_secs(2));",
+        "assert!(Duration::from_secs(2) < start.elapsed());",
+        "let start = Instant::now();\nassert!(Instant::now() >= start + Duration::from_secs(2));",
+        // A look that does not wait.
+        "receiver.recv_timeout(Duration::ZERO);",
+        // Text is not code.
+        "// receiver.recv_timeout(Duration::from_secs(2));\nlet text = \"recv_timeout(Duration::from_secs(2))\";",
+    ] {
+        assert_clean(body);
+    }
+}
+
+#[test]
+fn a_constant_that_is_an_option_of_the_product_passes() {
+    let report = audit(&[(
+        "tests/cli.rs",
+        "const SHORT_TIMEOUT: Duration = Duration::from_secs(1);\n\
+         #[test]\nfn options() { read(\"command\", SHORT_TIMEOUT); }\n",
+    )]);
+    assert!(report.is_compliant(), "{report}");
+}
+
+#[test]
+fn only_the_files_below_tests_are_read() {
+    let report = audit(&[
+        (
+            "src/worker.rs",
+            "#[cfg(test)]\nmod tests {\n    fn waits() { r.recv_timeout(Duration::from_secs(2)); }\n}\n",
+        ),
+        ("tests/cli.rs", "#[test]\nfn nothing() {}\n"),
+    ]);
+    assert!(report.is_compliant(), "{report}");
+    assert_eq!(report.files(), [PathBuf::from("src/one/tests/cli.rs")]);
+}
+
+// ---------------------------------------------------------------------------
+// The refusals.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_workspace_with_no_test_file_refuses() {
+    let fixture = workspace(&[]);
+    let error = wait_bounds::audit(fixture.path()).expect_err("no file gives no verdict");
+    assert!(
+        matches!(error, WaitBoundsError::NoTestFiles { members: 1 }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_test_file_that_is_not_rust_refuses() {
+    let fixture = workspace(&[("tests/cli.rs", "fn broken( {\n")]);
+    let error = wait_bounds::audit(fixture.path()).expect_err("a broken file gives no verdict");
+    assert!(error.to_string().contains("cli.rs"), "{error}");
+}
+
+// ---------------------------------------------------------------------------
+// This workspace.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_shared_limit_is_not_below_the_minimum_of_the_guard() {
+    assert!(testwait::EVENT_BOUND >= wait_bounds::MINIMUM);
+}
