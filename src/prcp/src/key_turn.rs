@@ -79,6 +79,10 @@ impl Drop for KeysTaken<'_> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "each expect names a step of the test, and a failure of one is a broken test"
+)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
