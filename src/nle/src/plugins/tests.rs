@@ -163,7 +163,26 @@ fn plugin_on(region: FilterRegion) -> AppliedFilter {
     applied(PLUGIN_KIND, region, FilterOptions::new())
 }
 
-/// Runs a probe of the conformance plugin over [`events`]. The answer is the
+/// The region of the probes: two of the [`events`]. The pipeline gives no knots
+/// to a filter, but this region has them, thus the probe `echo` answers knots
+/// inside its region.
+fn region() -> Span {
+    let knots = [(0.0, 0.0), (1.0, 1.0), (1.0, 3.0), (5.0, 7.0)];
+    Span {
+        events: events()[1..3].to_vec(),
+        length: 5.0,
+        marks: vec![Mark {
+            time: 2.0,
+            label: "a mark \u{1f389}".to_owned(),
+        }],
+        knots: knots
+            .into_iter()
+            .map(|(before, after)| Knot { before, after })
+            .collect(),
+    }
+}
+
+/// Runs a probe of the conformance plugin over [`region`]. The answer is the
 /// span or the error, and the plugin with its log.
 fn probe_with(name: &str, argument: &str, limits: Limits) -> (Result<Span, String>, LoadedPlugin) {
     let plugin = load_with(CONFORMANCE, limits);
@@ -171,20 +190,9 @@ fn probe_with(name: &str, argument: &str, limits: Limits) -> (Result<Span, Strin
         panic!("the conformance plugin has the span form");
     };
     let events = events();
-    let (before, rest) = events.split_at(1);
-    let (region, after) = rest.split_at(2);
-    let span = Span {
-        events: region.to_vec(),
-        length: 5.0,
-        marks: vec![Mark {
-            time: 2.0,
-            label: "a mark \u{1f389}".to_owned(),
-        }],
-        knots: Vec::new(),
-    };
     let context = SpanContext {
-        before,
-        after,
+        before: &events[..1],
+        after: &events[3..],
         size: TerminalSize {
             width: 132,
             height: 43,
@@ -194,7 +202,7 @@ fn probe_with(name: &str, argument: &str, limits: Limits) -> (Result<Span, Strin
     let options = FilterOptions::new()
         .with("probe", name)
         .with("argument", argument);
-    let answer = filter(span, context, &options);
+    let answer = filter(region(), context, &options);
     (answer, plugin)
 }
 
@@ -317,12 +325,10 @@ fn two_calls_with_the_same_input_give_the_same_answer() {
     }
 }
 
+/// The plugin gets each field of the span, and the pipeline gets it back.
 #[test]
 fn a_span_crosses_the_boundary() {
-    let span = probe("echo", "").expect("the probe answers");
-    assert_eq!(span.events, events()[1..3]);
-    assert_eq!(span.length, 5.0);
-    assert_eq!(span.marks[0].label, "a mark \u{1f389}");
+    assert_eq!(probe("echo", ""), Ok(region()));
 }
 
 /// The plugin gets each field of the context in the place of that field.
