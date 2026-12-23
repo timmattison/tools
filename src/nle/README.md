@@ -183,7 +183,9 @@ recording continues:
   pause. It is 1 s at first.
 - A pause makes the edited recording longer. The timeline shows the times
   before the filters, so it does not become longer, and the green line of the
-  pause stays at the time of the click.
+  pause stays at the time of the click. A click in a stretch that a filter
+  removed, for example with **Skip to End**, puts the pause and its line at the
+  start of that stretch.
 - The clips can play for less time than the timeline is long, for example when a
   short clip ends a long clip. A click after the end of the edited recording
   adds no pause, and the banner gives the reason.

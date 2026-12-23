@@ -323,6 +323,16 @@ fn a_click_after_a_speed_change_puts_the_pause_at_the_content_under_the_click() 
 }
 
 #[test]
+fn a_click_in_a_removed_stretch_puts_the_pause_at_the_start_of_the_stretch() {
+    let skip = fast_forward::applied(range(10.0, 20.0), Mode::SkipToEnd);
+    let mut editor = editor_with(vec![skip]);
+
+    click(&mut editor, 15.0, 3.0);
+
+    assert_places(&editor, &[(10.0, 3.0)]);
+}
+
+#[test]
 fn a_click_past_the_end_of_the_edited_recording_makes_no_filter_and_names_the_end() {
     // The clip on the second track starts at 5 s and ends the first clip. It
     // ends at 7 s, so the edited recording ends there.
