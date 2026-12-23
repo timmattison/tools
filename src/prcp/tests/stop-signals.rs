@@ -26,6 +26,7 @@
 use std::ffi::{c_int, CString};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -174,6 +175,9 @@ struct Run {
     input: Option<File>,
     /// A copy of the end that the run writes its messages to, when that is a pipe.
     pipe: Option<PipeWriter>,
+    /// The end of the terminal that a program has. It keeps the mode after the
+    /// end of the run.
+    terminal: Option<OwnedFd>,
     /// Each byte that the run wrote so far.
     seen: Vec<u8>,
     /// The process of `prcp`, when it is a job of the shell that `child` is.
@@ -226,6 +230,7 @@ impl Run {
             }
             Streams::Terminal | Streams::Background | Streams::ShellJob => {
                 let (master, slave) = open_terminal();
+                let terminal = slave.try_clone().unwrap();
                 // SAFETY: `login_tty` makes a session, claims the terminal, and
                 // copies the descriptor to the three streams. Each step is one
                 // system call, and the closure does not allocate.
@@ -239,7 +244,9 @@ impl Run {
                 }
                 let child = command.spawn().expect("the prcp binary must start");
                 let input = master.try_clone().unwrap();
-                Self::new(child, master, input, None)
+                let mut run = Self::new(child, master, input, None);
+                run.terminal = Some(terminal);
+                run
             }
         }
     }
@@ -252,6 +259,7 @@ impl Run {
             output: Some(output),
             input: Some(input),
             pipe,
+            terminal: None,
             seen: Vec::new(),
             job: None,
         }
@@ -301,6 +309,20 @@ impl Run {
             }
             false
         });
+    }
+
+    /// Tell whether the terminal is in raw mode. A shell needs the other mode.
+    fn terminal_is_raw(&self) -> bool {
+        let terminal = self.terminal.as_ref().unwrap();
+        let mut mode = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: `tcgetattr` writes one `termios` to a live variable, and the
+        // result says if it did.
+        let mode = unsafe {
+            let read = libc::tcgetattr(terminal.as_raw_fd(), mode.as_mut_ptr());
+            assert_eq!(read, 0, "tcgetattr: {}", io::Error::last_os_error());
+            mode.assume_init()
+        };
+        mode.c_lflag & libc::ICANON == 0
     }
 
     /// Give the process number of `prcp`.
@@ -682,6 +704,7 @@ impl HeldCopy {
         self.keys = None;
         self.run.input = None;
         self.run.output = None;
+        self.run.terminal = None;
     }
 
     /// Give `count` more bytes of the source to `prcp`.
@@ -906,6 +929,24 @@ fn a_terminate_signal_stops_a_run_that_has_one_worker_thread() {
     copy.run.send(libc::SIGTERM);
 
     copy.assert_final_stop(TERMINATE_STATUS);
+}
+
+#[test]
+fn a_terminate_signal_gives_the_terminal_back() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
+        ..Setup::default()
+    });
+    copy.run
+        .wait_until("the copy must be in raw mode", |run| run.terminal_is_raw());
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+    assert!(
+        !copy.run.terminal_is_raw(),
+        "the shell of the user must get its terminal back"
+    );
 }
 
 // This test also passes without the final stop. It fails after a plain
