@@ -45,8 +45,9 @@ const POLL: Duration = Duration::from_millis(10);
 
 /// How long a check stalls once it has announced itself. Only a floor matters:
 /// it has to outlast everything the test does between noticing the announcement
-/// and the run ending, so the signal cannot land after the check is over.
-const CHECK_HOLD_SECONDS: u32 = 30;
+/// and the run ending. Thus the signal cannot land after the check is over, and
+/// a `swt` that waits for the check to end does not end before [`DEADLINE`].
+const CHECK_HOLD_SECONDS: u64 = testwait::PARTNER_LIFE.as_secs();
 
 /// Basename of the lock file inside a repository's shared git directory.
 const LOCK_FILE: &str = "swt.lock";
