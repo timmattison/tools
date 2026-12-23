@@ -739,6 +739,25 @@ async fn a_remove_of_the_filter_in_edit_ends_the_edit() {
     assert!(!panel.is_in_edit());
 }
 
+#[tokio::test]
+async fn a_remove_of_a_different_filter_keeps_the_edit() {
+    let filters = vec![plugin_filter(WIDGETS, default_options()), changed_filter()];
+    let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    let [(_, remove), (edit, _)] = panel.row_buttons()[..] else {
+        panic!("the panel has two rows");
+    };
+    panel.window.click(edit);
+    panel.set("Count", "9");
+    panel.window.click(remove);
+    assert!(panel.is_in_edit());
+    panel.submit();
+    let saved = AppliedFilter {
+        options: changed_options().with("count", 9),
+        ..changed_filter()
+    };
+    assert_eq!(panel.filters(), [saved]);
+}
+
 /// A person removes the filters of absent plugins one at a time, thus a Remove
 /// applies also when the project does not render after it.
 #[tokio::test]
