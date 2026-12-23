@@ -112,6 +112,10 @@ fn a_literal_in_a_wait_call_is_refused() {
         "stream.set_read_timeout(Some(Duration::from_secs(2)));",
         "child.wait_or_kill(&Duration::from_millis(2_000));",
         "wait_for(std::time::Duration::from_secs_f64(2.0));",
+        "wait_for(Duration::from_nanos(2_000_000_000));",
+        "wait_for(Duration::from_micros(2_000_000));",
+        "wait_for(Duration::from_mins(1) / 30);",
+        "wait_for(Duration::from_hours(1) / 1_800);",
         "wait_for(Duration::new(1, 1_000_000_000));",
         "wait_for(Duration::try_from_secs_f64(2.0).unwrap());",
         "wait_for(Duration::from_secs(u64::from(2_u32)));",
@@ -127,11 +131,16 @@ fn a_constant_in_a_wait_call_is_refused_whatever_its_name_says() {
     let report = audit(&[(
         "tests/cli.rs",
         "const PATIENT: Duration = Duration::from_secs(2);\n\
-         #[test]\nfn waits() {\n    receiver.recv_timeout(PATIENT);\n    other.recv_timeout(PATIENT);\n}\n",
+         static LINE: Duration = Duration::from_secs(5);\n\
+         #[test]\nfn waits() {\n    receiver.recv_timeout(PATIENT);\n    other.recv_timeout(PATIENT);\n    \
+         other.recv_timeout(LINE);\n}\n",
     )]);
     assert_eq!(
         found(&report),
-        [(Some("PATIENT"), TWO_SECONDS)],
+        [
+            (Some("PATIENT"), TWO_SECONDS),
+            (Some("LINE"), Duration::from_secs(5)),
+        ],
         "one constant is one offender, and its line is the line of the constant: {report}"
     );
     assert_eq!(report.offenders()[0].line(), 1);
@@ -190,7 +199,10 @@ fn a_comparison_with_an_elapsed_time_is_refused() {
         "assert!(Duration::from_secs(2) >= start.elapsed(), \"it took {:?}\", start.elapsed());",
         "while start.elapsed() < Duration::from_secs(2) { look(); }",
         "if start.elapsed() > Duration::from_secs(2) { panic!(\"no line came\"); }",
+        "assert!(start.elapsed().as_secs() < 2);",
         "assert!(start.elapsed().as_millis() < 2_000);",
+        "assert!(start.elapsed().as_micros() < 2_000_000);",
+        "assert!(start.elapsed().as_nanos() < 2_000_000_000);",
         "let elapsed = start.elapsed();\nassert!(done && elapsed <= Duration::from_secs(2));",
         "let took = Instant::now() - Instant::now();\nassert!(took < Duration::from_secs(2));",
         "assert!(run.elapsed < Duration::from_secs(2));",
@@ -210,7 +222,9 @@ fn a_limit_that_a_helper_of_the_tests_waits_for_is_refused() {
              pub fn read_all(limit: Duration) { read(\"all\", limit); }\n\
              pub fn read_secs(secs: u64) { read_all(Duration::from_secs(secs)); }\n\
              pub fn look(times: usize) { wait_for(times); }\n\
-             pub fn until(end: Instant) { while Instant::now() < end {} }\n",
+             pub fn until(end: Instant) { while Instant::now() < end {} }\n\
+             impl Reader { pub fn line(&self, limit: Duration) { wait_for(limit); } }\n\
+             pub trait Lines { fn last(&self, limit: Duration) { wait_for(limit); } }\n",
         ),
         (
             "tests/cli.rs",
@@ -219,7 +233,9 @@ fn a_limit_that_a_helper_of_the_tests_waits_for_is_refused() {
              support::read_all(Duration::from_secs(2));\n    \
              support::read_secs(3);\n    \
              support::look(4);\n    \
-             support::until(Instant::now() + Duration::from_secs(5));\n}\n",
+             support::until(Instant::now() + Duration::from_secs(5));\n    \
+             reader.line(Duration::from_secs(6));\n    \
+             reader.last(Duration::from_secs(7));\n}\n",
         ),
     ]);
     let times: Vec<u64> = report
@@ -227,7 +243,7 @@ fn a_limit_that_a_helper_of_the_tests_waits_for_is_refused() {
         .iter()
         .map(|offender| offender.time().as_secs())
         .collect();
-    assert_eq!(times, [1, 2, 3, 5], "{report}");
+    assert_eq!(times, [1, 2, 3, 5, 6, 7], "{report}");
 }
 
 #[test]
@@ -374,6 +390,7 @@ fn a_time_that_limits_no_wait_passes() {
         "let options = Options { timeout: Duration::from_secs(2) };",
         // The least time that a run must take.
         "assert!(start.elapsed() >= Duration::from_secs(2));",
+        "debug_assert!(start.elapsed() >= Duration::from_secs(2));",
         "assert!(Duration::from_secs(2) < start.elapsed());",
         "let start = Instant::now();\nassert!(Instant::now() >= start + Duration::from_secs(2));",
         // A look that does not wait.
