@@ -5686,16 +5686,18 @@ impl Window {
     /// pause, the Pattern and Replacement text fields
     /// of the redaction panel, the Start and End fields of the color scheme
     /// panel, the Start, End, Duration, and Fade fields of the keystroke HUD
-    /// panel, and the text fields and the text area of the annotation panel.
+    /// panel, the time, the label, and the search fields of the chapter panel,
+    /// and the text fields and the text area of the annotation panel.
     /// The two text fields of the export bar show only for a video kind, thus
     /// `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 29] {
+    fn text_fields(&self) -> [ElementId; 32] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [threshold, compress_to, top, bottom] = self.idle_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
         let [hud_start, hud_end, _, hud_duration, hud_fade, ..] = self.hud_fields();
+        let [chapter_time, chapter_label, chapter_search] = self.chapter_fields();
         let [a_start, a_duration, a_text, font_scale, corner_radius, fade, row, column] =
             self.annotation_fields();
         [
@@ -5720,6 +5722,9 @@ impl Window {
             hud_end,
             hud_duration,
             hud_fade,
+            chapter_time,
+            chapter_label,
+            chapter_search,
             a_start,
             a_duration,
             a_text,
