@@ -128,8 +128,9 @@ const GLANCE: Duration = Duration::from_millis(5);
 /// source then lasts longer than [`PATIENCE`], which must end the wait first.
 const CANCEL_PAUSE: Duration = Duration::from_millis(10);
 
-/// How long a typed key has before the test types it again. The key listener
-/// of `prcp` can take a key that a person types right after a question appears.
+/// How long a typed key has before the test types it again. `prcp` changes the
+/// mode of the terminal right after a question appears, and a key that comes
+/// before that change can get lost.
 const TYPE_AGAIN: Duration = Duration::from_secs(1);
 
 /// Held during each spawn, and while a new terminal or pipe can still leak into

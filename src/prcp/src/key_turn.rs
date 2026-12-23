@@ -13,7 +13,6 @@ pub(crate) struct KeyTurn {
     /// Wakes a question when the listener ends its wait.
     listener_left: Condvar,
     /// The longest time that a question waits for the listener.
-    #[expect(dead_code, reason = "the next change waits for the listener")]
     limit: Duration,
 }
 
@@ -55,9 +54,16 @@ impl KeyTurn {
         Some(event)
     }
 
-    /// Give the keys to a question.
+    /// Give the keys to a question. Return when the listener is out of its wait,
+    /// or after the limit of [`Self::new`]. No new wait of the listener starts
+    /// from the start of this call to the drop of the guard.
     pub(crate) fn take(&self) -> KeysTaken<'_> {
-        self.state().question_open = true;
+        let mut state = self.state();
+        state.question_open = true;
+        drop(
+            self.listener_left
+                .wait_timeout_while(state, self.limit, |state| state.listener_waits),
+        );
         KeysTaken { turn: self }
     }
 
