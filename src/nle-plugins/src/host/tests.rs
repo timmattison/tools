@@ -220,13 +220,14 @@ fn a_plugin_of_the_first_api_version_loads_in_each_form() {
     }
 }
 
-/// The host knows 0.1.1 and the versions before it. A newer patch can have
-/// functions that this host does not give.
+/// The host knows 0.1.1 and the earlier versions with the same minor number. A
+/// newer patch can have functions that this host does not give. By the rule of
+/// cargo, 0.0.9 is not compatible with 0.1.1.
 #[test]
 fn a_component_of_an_unknown_api_version_does_not_load() {
     assert_eq!(API_VERSION, Version::new(0, 1, 1));
     let known = format!("@{API_VERSION}");
-    for version in ["0.2.0", "0.1.2", "1.0.0"] {
+    for version in ["0.0.9", "0.2.0", "0.1.2", "1.0.0"] {
         let edit = |text: &str| text.replace(&known, &format!("@{version}"));
         let component = component(
             &edit(&WIT.concat()),
