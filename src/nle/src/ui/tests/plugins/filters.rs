@@ -704,6 +704,22 @@ async fn an_edit_ends_when_the_project_does_not_hold_its_filter() {
     assert_eq!(panel.value("Count"), "9");
 }
 
+/// Each added filter is equal to the filter that was in edit before the undo.
+#[tokio::test]
+async fn an_add_filter_does_not_bring_an_ended_edit_back() {
+    let mut panel = Panel::open(&home_with(&widgets_manifest())).await;
+    panel.submit();
+    let (edit, _) = panel.row_buttons()[0];
+    panel.window.click(edit);
+    panel.set("Count", "9");
+    panel.step(HistoryStep::Undo);
+    for added in 1..=2 {
+        panel.submit();
+        assert!(!panel.is_in_edit());
+        assert_eq!(panel.filters().len(), added);
+    }
+}
+
 #[tokio::test]
 async fn a_remove_of_the_filter_in_edit_ends_the_edit() {
     // The second filter is equal, but it is not the filter in edit.
