@@ -17,7 +17,7 @@ use super::{mark_text, Document};
 use crate::analysis::{Analysis, AnalyzerRegistry, Metric};
 use crate::commands::run_blocking;
 use crate::pipeline::Mark;
-use crate::plugins::directory::plugin_of;
+use crate::plugins::directory::analyzer_name;
 use crate::types::{AppliedAnalyzer, Recording};
 
 /// The text below an analyzer while no run is possible.
@@ -166,8 +166,7 @@ impl Analyses {
             analyzers
                 .filter_map(|(analyzer, outcome)| Some((analyzer, outcome.as_ref().ok()?)))
                 .flat_map(|(analyzer, analysis)| {
-                    let kind = &analyzer.kind;
-                    let name = plugin_of(kind).unwrap_or(kind.as_str());
+                    let name = analyzer_name(&analyzer.kind);
                     let markers = analysis.marks.iter().cloned();
                     markers.map(|marker| (name.to_owned(), marker))
                 })

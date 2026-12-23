@@ -24,8 +24,8 @@ use super::{
     END_LABEL, REGION_HINT, REMOVE_LABEL, START_LABEL,
 };
 use crate::editor::Edit;
-use crate::plugins::directory::{kind, plugin_of};
-use crate::types::{AppliedAnalyzer, AppliedFilter, FilterKind, FilterOptions, FilterRegion};
+use crate::plugins::directory::{analyzer_name, kind, plugin_of};
+use crate::types::{AppliedAnalyzer, AppliedFilter, FilterOptions, FilterRegion};
 
 /// The label of the menu of the plugins.
 const PLUGIN_LABEL: &str = "Plugin";
@@ -133,13 +133,6 @@ enum Item {
 }
 
 impl Item {
-    fn kind(&self) -> &FilterKind {
-        match self {
-            Self::Filter(filter) => &filter.kind,
-            Self::Analyzer(analyzer) => &analyzer.kind,
-        }
-    }
-
     fn options(&self) -> &FilterOptions {
         match self {
             Self::Filter(filter) => &filter.options,
@@ -384,14 +377,16 @@ impl Form {
     }
 }
 
-/// One item of the list in the project whose kind is of a plugin.
+/// One item of the list in the project that has a row: a filter of a plugin, or
+/// an analyzer.
 struct Row {
     /// The index of the item in its list of the project.
     index: usize,
-    /// The name of the plugin.
+    /// The name of the plugin, or the complete kind of an analyzer with no prefix
+    /// `plugin:`.
     name: String,
-    /// The name of the plugin, the region of a filter, and each option that is
-    /// not the default.
+    /// The `name`, the region of a filter, and each option that is not the
+    /// default.
     text: String,
     item: Item,
     /// Whether the plugin is there. Else no manifest tells the options, thus the
@@ -399,14 +394,18 @@ struct Row {
     loaded: bool,
 }
 
-/// One row for each of the `items` whose kind is of a plugin. The other items
-/// have no row, but they keep their place in the index.
+/// One row for each filter of a plugin and for each analyzer of the `items`. A
+/// built-in filter has no row, but it keeps its place in the index.
 fn rows_of(items: Vec<Item>, manifests: &[Manifest]) -> Vec<Row> {
     items
         .into_iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            let name = plugin_of(item.kind())?.to_owned();
+            let name = match &item {
+                Item::Filter(filter) => plugin_of(&filter.kind)?,
+                Item::Analyzer(analyzer) => analyzer_name(&analyzer.kind),
+            }
+            .to_owned();
             let mut text = match item.region() {
                 Some(region) => format!("{name}: {}", region_text(region)),
                 None => name.clone(),
@@ -621,8 +620,9 @@ impl Panel {
 
     /// The panel: the menu of the plugins, two fields for the region of a filter,
     /// one widget for each option of the plugin, the button that adds or saves
-    /// the item, and one row for each item of a plugin. `detail` gives what shows
-    /// below the row of the item at an index of the list.
+    /// the item, and one row for each filter of a plugin and for each analyzer.
+    /// `detail` gives what shows below the row of the item at an index of the
+    /// list.
     ///
     /// `on_result` gets the outcome of each edit of the project. Edit and Cancel
     /// change no project, so they send nothing. With no plugin, there is no form,

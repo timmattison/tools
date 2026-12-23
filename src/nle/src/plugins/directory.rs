@@ -92,10 +92,20 @@ pub fn kind(name: &PluginName) -> FilterKind {
 }
 
 /// The name of the plugin of a filter or of an analyzer of the kind `kind`, or
-/// `None` for a built-in filter. No plugin with this name has to be there.
+/// `None` for a kind with no prefix `plugin:`, as a built-in filter has. No
+/// plugin with this name has to be there.
 #[must_use]
 pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)
+}
+
+/// The name that the window shows for an analyzer of the kind `kind`: the name of
+/// its plugin, or the complete kind when the kind has no prefix `plugin:`. No
+/// built-in analyzer exists, thus such an analyzer always fails, and the window
+/// must show it.
+#[must_use]
+pub fn analyzer_name(kind: &FilterKind) -> &str {
+    plugin_of(kind).unwrap_or(kind.as_str())
 }
 
 /// Loads each plugin folder in `directory`. Each call of a plugin gets

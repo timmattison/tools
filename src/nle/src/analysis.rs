@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::pipeline::Mark;
-use crate::plugins::directory::plugin_of;
+use crate::plugins::directory::analyzer_name;
 use crate::types::{AppliedAnalyzer, Event, FilterKind, FilterOptions};
 
 #[cfg(test)]
@@ -102,7 +102,7 @@ impl AnalyzerRegistry {
 
 /// The reason for an analyzer whose `kind` is not in the registry.
 fn not_loaded(kind: &FilterKind) -> String {
-    let name = plugin_of(kind).unwrap_or(kind.as_str());
+    let name = analyzer_name(kind);
     format!(
         "no analyzer plugin `{name}` is loaded. Put its folder into the plugins directory and \
          start the editor again, or remove the analyzer."
