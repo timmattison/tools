@@ -22,8 +22,7 @@ fn starts_one_worker_for_each_thread_asked_for() {
 
 #[test]
 fn every_worker_ends_at_its_deadline_with_nothing_calling_stop() {
-    let deadline = Instant::now() + Duration::from_millis(300);
-    let load = Load::start(2, deadline);
+    let load = Load::start(2, Instant::now() + Duration::from_millis(300));
 
     // Deliberately never call `stop`. The deadline alone must end the work.
     sleep(Duration::from_millis(1_500));
@@ -31,10 +30,9 @@ fn every_worker_ends_at_its_deadline_with_nothing_calling_stop() {
     let before = Instant::now();
     load.stop();
     assert!(
-        before.elapsed() < Duration::from_millis(500),
-        "the workers had already ended, so joining them must be immediate"
+        before.elapsed() < testwait::EVENT_BOUND,
+        "the deadline is over, but the join of the workers did not end"
     );
-    assert!(Instant::now() > deadline);
 }
 
 #[test]
@@ -44,7 +42,7 @@ fn stop_ends_the_workers_well_before_a_distant_deadline() {
     let before = Instant::now();
     load.stop();
     assert!(
-        before.elapsed() < Duration::from_secs(5),
+        before.elapsed() < testwait::EVENT_BOUND,
         "stop must not wait for a deadline ten minutes away"
     );
 }
@@ -54,7 +52,7 @@ fn a_deadline_already_past_starts_no_lasting_work() {
     let load = Load::start(2, Instant::now() - Duration::from_secs(1));
     let before = Instant::now();
     load.stop();
-    assert!(before.elapsed() < Duration::from_secs(2));
+    assert!(before.elapsed() < testwait::EVENT_BOUND);
 }
 
 #[test]

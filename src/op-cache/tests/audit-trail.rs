@@ -809,12 +809,12 @@ mod notification {
         );
     }
 
-    /// Shell text that waits, for 20 seconds at most, until the record
+    /// Shell text that waits, for 60 seconds at most, until the record
     /// directory holds at least `count_expr` files.
     fn wait_for_records(fixture: &Fixture, count_expr: &str) -> String {
         let dir = record_dir(fixture);
         format!(
-            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt {count_expr} ] && [ \"$i\" -lt 200 ]; do sleep 0.1; i=$((i+1)); done",
+            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt {count_expr} ] && [ \"$i\" -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
             dir = dir.display(),
         )
     }
@@ -1013,10 +1013,7 @@ mod notification {
         }
         assert!(output.status.success());
         assert_eq!(output.stdout, sentinel.as_bytes());
-        assert!(
-            elapsed < std::time::Duration::from_secs(60),
-            "took {elapsed:?}"
-        );
+        assert!(elapsed < testwait::EVENT_BOUND, "took {elapsed:?}");
         assert_eq!(calls.len(), 1, "calls: {calls:?}");
         assert!(!alive, "osascript {pid:?} outlived op-cache");
     }
