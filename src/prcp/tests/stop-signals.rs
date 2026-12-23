@@ -1,0 +1,630 @@
+//! End-to-end tests of the signals that stop a run. SIGINT is a cancel request
+//! that a question can confirm. SIGHUP and SIGTERM are a final stop.
+//!
+//! Each test sends its signal in the middle of a real copy, so the copy must
+//! not end before the signal. The question that `prcp` asks before it
+//! overwrites a file holds the run while the test puts a FIFO at the path of
+//! the source. `prcp` then reads its source from the test, and the copy goes on
+//! only when the test feeds it. The test puts the source file back at once, so
+//! the final check finds the file that it expects.
+
+#![cfg(unix)]
+// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
+#![warn(clippy::panic)]
+#![deny(clippy::unimplemented)]
+#![warn(clippy::cast_possible_truncation)]
+#![warn(clippy::cast_sign_loss)]
+#![warn(clippy::cast_precision_loss)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "each unwrap and expect here acts on the temporary directory, the pipe, or the terminal that the test just made, or on the spawn of the freshly built binary. A failure of one is a broken harness, not the behavior under test"
+)]
+
+use std::ffi::{c_int, CString};
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, PipeWriter, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+/// Terminal width that every run states, so the layout does not depend on the real terminal.
+const TEST_COLUMNS: &str = "80";
+
+/// The variable that sets the number of worker threads of the runtime. A
+/// machine with one processor gives the same number.
+const WORKER_THREADS: &str = "TOKIO_WORKER_THREADS";
+
+/// The end of the question that `prcp` asks before it overwrites a file.
+const OVERWRITE_QUESTION: &str = "Overwrite? (y/N): ";
+
+/// The start of the question that confirms a cancel of the copy.
+const CANCEL_QUESTION: &str = "Cancel copy?";
+
+/// The key press that confirms a cancel at [`CANCEL_QUESTION`].
+const CTRL_C: &[u8] = b"\x03";
+
+/// The key press that declines a cancel at [`CANCEL_QUESTION`].
+const ENTER: &[u8] = b"\r";
+
+/// The exit status of a run that SIGHUP stopped: 128 + 1.
+const HANGUP_STATUS: i32 = 129;
+
+/// The exit status of a run that SIGTERM stopped: 128 + 15.
+const TERMINATE_STATUS: i32 = 143;
+
+/// The number of bytes in the source file. A FIFO holds more on each system.
+const SOURCE_BYTES: usize = 8 * 1024;
+
+/// The number of bytes that `prcp` copied when a test sends its signal.
+const FIRST_PART: usize = 1024;
+
+/// What the destination holds before the run.
+const OLD_CONTENT: &[u8] = b"old content";
+
+/// The mode of the source file. `prcp` gives it to the destination as the last
+/// step of the copy.
+const SOURCE_MODE: u32 = 0o640;
+
+/// The mode of the destination before the run.
+const OLD_MODE: u32 = 0o600;
+
+/// How long a wait lasts. It bounds a hang. No test asserts a duration.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The pause between two looks at the run.
+const GLANCE: Duration = Duration::from_millis(5);
+
+/// How long a typed key has before the test types it again. The key listener
+/// of `prcp` can take a key that a person types right after a question appears.
+const TYPE_AGAIN: Duration = Duration::from_secs(1);
+
+/// Held during each spawn, and while a new terminal or pipe can still leak into
+/// a child of a different test. A leaked copy keeps a closed terminal open.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// What the standard streams of a run are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Streams {
+    /// Pipes, in a session with no terminal, as a service runs `prcp`.
+    Pipes,
+    /// One terminal, which also is the controlling terminal of the run.
+    Terminal,
+}
+
+/// One run of `prcp`. The process is killed when the test lets it go.
+struct Run {
+    child: Child,
+    /// The end that gives what the run writes. A read of it does not block.
+    output: Option<File>,
+    /// The end that takes the answers of the test.
+    input: Option<File>,
+    /// A copy of the end that the run writes its messages to, when that is a pipe.
+    pipe: Option<PipeWriter>,
+    /// Each byte that the run wrote so far.
+    seen: Vec<u8>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Run {
+    /// Start `command` with its streams on `streams`, and with each stop signal
+    /// at its default action, except the ones of `ignored`.
+    fn start(mut command: Command, streams: Streams, ignored: &[c_int]) -> Self {
+        stopsignals::testing::start_with_dispositions(&mut command, ignored);
+        let _alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        match streams {
+            Streams::Pipes => {
+                // SAFETY: `setsid` is async-signal-safe, and an error of the
+                // system holds only a number, thus the closure does not allocate.
+                unsafe {
+                    command.pre_exec(|| {
+                        if libc::setsid() == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let (reader, writer) = io::pipe().unwrap();
+                command
+                    .stdin(Stdio::piped())
+                    .stderr(writer.try_clone().unwrap());
+                let mut child = command.spawn().expect("the prcp binary must start");
+                let input = File::from(OwnedFd::from(child.stdin.take().unwrap()));
+                Self::new(
+                    child,
+                    File::from(OwnedFd::from(reader)),
+                    input,
+                    Some(writer),
+                )
+            }
+            Streams::Terminal => {
+                let (master, slave) = open_terminal();
+                // SAFETY: `login_tty` makes a session, claims the terminal, and
+                // copies the descriptor to the three streams. Each step is one
+                // system call, and the closure does not allocate.
+                unsafe {
+                    command.pre_exec(move || {
+                        if libc::login_tty(slave.as_raw_fd()) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let child = command.spawn().expect("the prcp binary must start");
+                let input = master.try_clone().unwrap();
+                Self::new(child, master, input, None)
+            }
+        }
+    }
+
+    /// Hold a started process and the two ends of its streams.
+    fn new(child: Child, output: File, input: File, pipe: Option<PipeWriter>) -> Self {
+        set_blocking(&output, false);
+        Self {
+            child,
+            output: Some(output),
+            input: Some(input),
+            pipe,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Keep what the run wrote since the last look.
+    fn look(&mut self) {
+        let mut chunk = [0_u8; 4096];
+        while let Some(Ok(count @ 1..)) = self.output.as_mut().map(|end| end.read(&mut chunk)) {
+            self.seen.extend(chunk.iter().take(count));
+        }
+    }
+
+    /// Give what the run wrote so far, as text without ANSI codes.
+    fn text(&self) -> String {
+        testcolor::strip_ansi(&String::from_utf8_lossy(&self.seen))
+    }
+
+    /// Look at the run until `is_done` says yes. `what` names the event.
+    fn wait_until(&mut self, what: &str, mut is_done: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            self.look();
+            if is_done(self) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the wait took too long: {what}. The run wrote: {}",
+                self.text()
+            );
+            thread::sleep(GLANCE);
+        }
+    }
+
+    /// Type `keys` until `is_done` says yes. See [`TYPE_AGAIN`].
+    fn type_until(&mut self, keys: &[u8], what: &str, mut is_done: impl FnMut(&mut Self) -> bool) {
+        let mut next = Instant::now();
+        self.wait_until(what, |run| {
+            if is_done(run) {
+                return true;
+            }
+            if Instant::now() >= next {
+                // The run can end between the look and the write.
+                let _ = run.input.as_mut().unwrap().write_all(keys);
+                next = Instant::now() + TYPE_AGAIN;
+            }
+            false
+        });
+    }
+
+    /// Send `signal` to the process.
+    fn send(&self, signal: c_int) {
+        let pid = libc::pid_t::try_from(self.child.id()).unwrap();
+        // SAFETY: `kill` takes both arguments by value. The process is a child
+        // that no wait reaped, so the number still belongs to it.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal must go");
+    }
+
+    /// Tell whether the process ended.
+    fn ended(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
+    /// Wait until the process ends, and give its status.
+    fn wait_for_end(&mut self) -> ExitStatus {
+        self.wait_until("the run must end", Self::ended);
+        self.look();
+        self.child.wait().unwrap()
+    }
+
+    /// Close each copy of the streams that the test holds. For a terminal, this is
+    /// what a closed window does.
+    fn close_streams(&mut self) {
+        self.output = None;
+        self.input = None;
+    }
+}
+
+/// Set whether a read or a write of `end` blocks.
+fn set_blocking(end: &impl AsRawFd, blocking: bool) {
+    // SAFETY: `fcntl` with these two commands reads no pointer, and the
+    // descriptor is open, because the caller holds its owner.
+    let done = unsafe {
+        let flags = libc::fcntl(end.as_raw_fd(), libc::F_GETFL);
+        let flags = if blocking {
+            flags & !libc::O_NONBLOCK
+        } else {
+            flags | libc::O_NONBLOCK
+        };
+        libc::fcntl(end.as_raw_fd(), libc::F_SETFL, flags)
+    };
+    assert_ne!(done, -1, "fcntl: {}", io::Error::last_os_error());
+}
+
+/// Open a terminal. Give the end of the person and the end of the program.
+fn open_terminal() -> (File, OwnedFd) {
+    let (mut master, mut slave): (c_int, c_int) = (-1, -1);
+    // SAFETY: `openpty` writes one descriptor to each of the first two pointers,
+    // and both point at a live variable. A null pointer asks for the default.
+    let result = unsafe {
+        libc::openpty(
+            &raw mut master,
+            &raw mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0, "openpty: {}", io::Error::last_os_error());
+    for end in [master, slave] {
+        // SAFETY: `fcntl` with `F_SETFD` reads no pointer, and `openpty` just
+        // opened the descriptor.
+        let flagged = unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_ne!(flagged, -1, "fcntl: {}", io::Error::last_os_error());
+    }
+    // SAFETY: `openpty` opened both descriptors for this call, and nothing else
+    // owns them.
+    unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) }
+}
+
+/// Make a FIFO at `path`.
+fn make_fifo(path: &Path) {
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a C string that lives for the whole call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+}
+
+/// Write to the pipe `end` until it holds no more, so that the next write of
+/// the run blocks.
+fn fill_pipe(end: &mut PipeWriter) {
+    set_blocking(end, false);
+    while end.write(&[b'.'; 512]).is_ok() {}
+    set_blocking(end, true);
+}
+
+/// How a test starts its copy.
+struct Setup<'a> {
+    flags: &'a [&'a str],
+    streams: Streams,
+    ignored: &'a [c_int],
+    worker_threads: Option<&'a str>,
+}
+
+impl Default for Setup<'_> {
+    fn default() -> Self {
+        Self {
+            flags: &[],
+            streams: Streams::Pipes,
+            ignored: &[],
+            worker_threads: None,
+        }
+    }
+}
+
+/// A copy of one file over an old file.
+struct HeldCopy {
+    _temp: TempDir,
+    source: PathBuf,
+    destination: PathBuf,
+    content: Vec<u8>,
+    run: Run,
+    /// The end of the FIFO that `prcp` reads as its source.
+    feed: Option<File>,
+    /// The number of bytes that went into `feed`.
+    fed: usize,
+}
+
+impl HeldCopy {
+    /// Start `prcp`, and wait until it asks to overwrite the old file.
+    fn at_the_overwrite_question(setup: &Setup<'_>) -> Self {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source.bin");
+        let destination = temp.path().join("destination.bin");
+        let content: Vec<u8> = (b'a'..=b'z').cycle().take(SOURCE_BYTES).collect();
+        fs::write(&source, &content).unwrap();
+        fs::set_permissions(&source, Permissions::from_mode(SOURCE_MODE)).unwrap();
+        fs::write(&destination, OLD_CONTENT).unwrap();
+        fs::set_permissions(&destination, Permissions::from_mode(OLD_MODE)).unwrap();
+
+        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"));
+        command
+            .env("COLUMNS", TEST_COLUMNS)
+            .env("TERM", "xterm-256color")
+            .env_remove(WORKER_THREADS)
+            .stdout(Stdio::null())
+            .args(setup.flags)
+            .arg(&source)
+            .arg(&destination);
+        if let Some(count) = setup.worker_threads {
+            command.env(WORKER_THREADS, count);
+        }
+        let mut run = Run::start(command, setup.streams, setup.ignored);
+        run.wait_until("prcp must ask to overwrite", |run| {
+            run.text().contains(OVERWRITE_QUESTION)
+        });
+        Self {
+            _temp: temp,
+            source,
+            destination,
+            content,
+            run,
+            feed: None,
+            fed: 0,
+        }
+    }
+
+    /// Start `prcp`, and wait until it copied [`FIRST_PART`] and wants more.
+    fn in_progress(setup: &Setup<'_>) -> Self {
+        let mut copy = Self::at_the_overwrite_question(setup);
+        let aside = copy.source.with_extension("aside");
+        fs::rename(&copy.source, &aside).unwrap();
+        make_fifo(&copy.source);
+        // An open of a FIFO for a write fails until a reader opens it.
+        let fifo = copy.source.clone();
+        let mut feed = None;
+        copy.run
+            .type_until(b"y\n", "prcp must open its source", |_| {
+                feed = OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo)
+                    .ok();
+                feed.is_some()
+            });
+        copy.feed = feed;
+        fs::rename(&aside, &copy.source).unwrap();
+        copy.feed_and_wait(FIRST_PART);
+        copy
+    }
+
+    /// Give `count` more bytes of the source to `prcp`.
+    fn feed(&mut self, count: usize) {
+        let end = (self.fed + count).min(self.content.len());
+        let part = self.content.get(self.fed..end).unwrap();
+        self.feed.as_mut().unwrap().write_all(part).unwrap();
+        self.fed = end;
+    }
+
+    /// Give `count` more bytes to `prcp`, and wait until the destination holds
+    /// them.
+    fn feed_and_wait(&mut self, count: usize) {
+        self.feed(count);
+        let copied = self.content.get(..self.fed).unwrap();
+        let destination = &self.destination;
+        self.run
+            .wait_until("the destination must hold each byte that prcp got", |_| {
+                fs::read(destination).is_ok_and(|bytes| bytes == copied)
+            });
+    }
+
+    /// Give the rest of the source to `prcp`, and end the source.
+    fn feed_the_rest(&mut self) {
+        self.feed(SOURCE_BYTES);
+        self.feed = None;
+    }
+
+    /// Press Ctrl-C as a signal, and wait until `prcp` asks to confirm the
+    /// cancel. `prcp` looks at the request each time that it gets a part of the
+    /// source.
+    fn cancel(&mut self) {
+        self.run.send(libc::SIGINT);
+        let deadline = Instant::now() + PATIENCE;
+        while !self.run.text().contains(CANCEL_QUESTION) {
+            assert!(
+                Instant::now() < deadline && self.fed + 1 < SOURCE_BYTES,
+                "prcp must ask to confirm the cancel. The run wrote: {}",
+                self.run.text()
+            );
+            self.feed(1);
+            thread::sleep(GLANCE);
+            self.run.look();
+        }
+    }
+
+    /// Assert that the run ended with `status`, and that it left no part of the
+    /// destination and the whole source.
+    fn assert_final_stop(&mut self, status: i32) {
+        let ended = self.run.wait_for_end();
+        let text = self.run.text();
+        assert_eq!(ended.code(), Some(status), "{ended}. prcp wrote: {text}");
+        assert!(
+            !self.destination.exists(),
+            "the partial destination file must be gone. prcp wrote: {text}"
+        );
+        assert_eq!(
+            fs::read(&self.source).unwrap(),
+            self.content,
+            "the source must stay"
+        );
+    }
+
+    /// Assert that the run ended well, and that the destination is complete.
+    fn assert_complete(&mut self) {
+        let ended = self.run.wait_for_end();
+        let text = self.run.text();
+        assert_eq!(ended.code(), Some(0), "{ended}. prcp wrote: {text}");
+        assert!(
+            fs::read(&self.destination).unwrap() == self.content,
+            "the destination must be complete. prcp wrote: {text}"
+        );
+    }
+}
+
+/// Send `signal` in the middle of a copy, and assert the final stop.
+fn assert_that_a_signal_stops_the_copy(signal: c_int, name: &str, status: i32) {
+    let mut copy = HeldCopy::in_progress(&Setup::default());
+
+    copy.run.send(signal);
+
+    copy.assert_final_stop(status);
+    let text = copy.run.text();
+    assert!(
+        !text.contains(CANCEL_QUESTION),
+        "a final stop must ask nothing. prcp wrote: {text}"
+    );
+    let report = format!(
+        "prcp stopped because of {name}. It removed the incomplete file '{}'.",
+        copy.destination.display()
+    );
+    assert!(text.contains(&report), "prcp wrote: {text}");
+}
+
+#[test]
+fn a_hangup_removes_the_partial_file_and_asks_nothing() {
+    assert_that_a_signal_stops_the_copy(libc::SIGHUP, "SIGHUP", HANGUP_STATUS);
+}
+
+#[test]
+fn a_terminate_signal_removes_the_partial_file_and_asks_nothing() {
+    assert_that_a_signal_stops_the_copy(libc::SIGTERM, "SIGTERM", TERMINATE_STATUS);
+}
+
+// A machine with one processor has one worker thread. The key listener must not
+// keep the task that reads the signals from it.
+#[test]
+fn a_terminate_signal_stops_a_run_that_has_one_worker_thread() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        worker_threads: Some("1"),
+        ..Setup::default()
+    });
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+}
+
+// This test also passes without the final stop. It fails after a plain
+// registration of SIGHUP, which replaces the ignored signal with a handler.
+#[test]
+fn a_hangup_that_the_parent_ignores_does_not_stop_the_copy() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        ignored: &[libc::SIGHUP],
+        ..Setup::default()
+    });
+
+    copy.run.send(libc::SIGHUP);
+    for _ in 0..5 {
+        copy.feed_and_wait(FIRST_PART);
+    }
+    copy.feed_the_rest();
+
+    copy.assert_complete();
+}
+
+#[test]
+fn a_closed_terminal_removes_the_partial_file() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
+        ..Setup::default()
+    });
+
+    copy.run.close_streams();
+
+    copy.assert_final_stop(HANGUP_STATUS);
+}
+
+#[test]
+fn a_terminate_signal_at_the_overwrite_question_keeps_the_old_file() {
+    let mut copy = HeldCopy::at_the_overwrite_question(&Setup::default());
+
+    copy.run.send(libc::SIGTERM);
+
+    let ended = copy.run.wait_for_end();
+    let text = copy.run.text();
+    assert_eq!(ended.code(), Some(TERMINATE_STATUS), "{ended}: {text}");
+    assert_eq!(fs::read(&copy.destination).unwrap(), OLD_CONTENT);
+    assert!(!text.contains("removed"), "prcp wrote: {text}");
+}
+
+#[test]
+fn a_terminate_signal_at_the_cancel_question_removes_the_partial_file() {
+    let mut copy = HeldCopy::in_progress(&Setup::default());
+    copy.cancel();
+    assert!(
+        copy.destination.exists(),
+        "the question must come before the removal"
+    );
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+}
+
+#[test]
+fn an_interrupt_that_the_person_declines_does_not_stop_the_copy() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
+        ..Setup::default()
+    });
+    copy.cancel();
+
+    // prcp reads nothing at the question, so these bytes arrive only after a no.
+    copy.feed(FIRST_PART);
+    let copied = copy.content.get(..copy.fed).unwrap();
+    let destination = &copy.destination;
+    copy.run
+        .type_until(ENTER, "the copy must continue after a no", |_| {
+            fs::read(destination).is_ok_and(|bytes| bytes == copied)
+        });
+    copy.feed_the_rest();
+
+    copy.assert_complete();
+}
+
+#[test]
+fn an_interrupt_that_the_person_confirms_removes_the_partial_file() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
+        ..Setup::default()
+    });
+    copy.cancel();
+
+    copy.run.type_until(CTRL_C, "the run must end", Run::ended);
+
+    copy.assert_final_stop(1);
+}
+
+// The run must end also when nobody reads what it writes.
+#[test]
+fn a_message_that_nobody_reads_does_not_stop_the_end_of_the_run() {
+    let mut copy = HeldCopy::in_progress(&Setup::default());
+    let _unread = copy.run.output.take();
+    fill_pipe(copy.run.pipe.as_mut().unwrap());
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+}

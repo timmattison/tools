@@ -9481,6 +9481,7 @@ dependencies = [
  "glob",
  "indicatif",
  "libc",
+ "stopsignals",
  "tempfile",
  "termbar",
  "testcolor",
