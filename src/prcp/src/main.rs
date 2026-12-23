@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::Parser;
 use colored::Colorize;
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyModifiers};
 use final_stop::{FinalStop, NO_SOURCE_REMOVED_AFTER_STOP};
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
 use move_gate::{FileStamp, RunLedger, Verification};
@@ -779,8 +779,7 @@ async fn main() -> Result<()> {
 
             // Skip event reading while user is being prompted for input
             // This prevents the key listener from consuming keystrokes meant for stdin.
-            // Also skip it in the background, where the keys are for a different program.
-            if input_active_key_listener.load(Ordering::SeqCst) || !terminal::is_usable() {
+            if input_active_key_listener.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -789,32 +788,28 @@ async fn main() -> Result<()> {
             // This provides acceptable latency for Ctrl+C and pause toggle while
             // still reducing idle CPU consumption compared to shorter intervals.
             // Handles both key events (pause/cancel) and resize events (terminal width).
-            // An error means that the terminal gives no keys, and a new poll gives it again.
-            let Ok(has_event) = event::poll(Duration::from_millis(150)) else {
-                break;
-            };
-            if has_event {
-                if let Ok(event) = event::read() {
-                    match event {
-                        Event::Key(key_event) => match key_event.code {
-                            KeyCode::Char(' ') => {
-                                let _ = tx.send(());
-                            }
-                            KeyCode::Char('c')
-                                if key_event.modifiers.contains(KeyModifiers::CONTROL) =>
-                            {
-                                // Just set the flag, don't break - user may decline cancellation
-                                shutdown_key_listener.store(true, Ordering::SeqCst);
-                            }
-                            _ => {}
-                        },
-                        Event::Resize(width, _) => {
-                            // Update terminal width for progress bar resizing
-                            let _ = term_width_tx_key.send(width);
-                        }
-                        _ => {}
+            match terminal::next_event(Duration::from_millis(150)) {
+                Ok(Some(Event::Key(key_event))) => match key_event.code {
+                    KeyCode::Char(' ') => {
+                        let _ = tx.send(());
                     }
+                    KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+                        // Just set the flag, don't break - user may decline cancellation
+                        shutdown_key_listener.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                },
+                Ok(Some(Event::Resize(width, _))) => {
+                    // Update terminal width for progress bar resizing
+                    let _ = term_width_tx_key.send(width);
                 }
+                Ok(_) => {}
+                // In the background, the keys are for a different program.
+                Err(terminal::NoEvents::NotUsable) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                // The terminal gives no keys, and a new read gives the error again.
+                Err(terminal::NoEvents::Failed) => break,
             }
         }
     });
@@ -1775,52 +1770,49 @@ fn verify_destination(
 
 /// Prompt user to confirm copy cancellation.
 ///
-/// Returns true if user confirms cancellation, false to continue.
-/// Uses crossterm event reading to capture Ctrl+C as a key event (not SIGINT).
-/// Pressing Ctrl+C at this prompt is treated as confirmation to cancel.
+/// Returns true when the run cancels, false to continue. See
+/// [`confirm_cancel`].
 fn prompt_cancel_copy(destination: &Path, control: &RunControl) -> bool {
-    control.final_stop.wait_if_stopping();
-
-    // Pause key listener while we handle input ourselves
-    control.input_active.store(true, Ordering::SeqCst);
-
-    // Disable raw mode temporarily to print prompt with proper line handling
-    terminal::leave_raw_mode();
-    err_text!(
-        "\nCancel copy? Partial file '{}' will be deleted. (y/N): ",
-        destination.display()
-    );
-    let _ = io::stderr().flush();
-
-    // Re-enable raw mode to capture Ctrl+C as key event (not SIGINT)
-    control.final_stop.enable_raw_mode();
-
-    // Read user response using crossterm events
-    let confirmed = read_yes_no_with_ctrlc(&control.final_stop);
-
-    // Resume key listener
-    control.input_active.store(false, Ordering::SeqCst);
-
-    confirmed
+    confirm_cancel(
+        &format!(
+            "\nCancel copy? Partial file '{}' will be deleted. (y/N): ",
+            destination.display()
+        ),
+        control,
+    )
 }
 
 /// Prompt user to confirm verification cancellation.
 ///
-/// Returns true if user confirms cancellation, false to continue/resume.
-/// Uses crossterm event reading to capture Ctrl+C as a key event (not SIGINT).
-/// Pressing Ctrl+C at this prompt is treated as confirmation to cancel.
+/// Returns true when the run cancels, false to continue. See
+/// [`confirm_cancel`].
 fn prompt_cancel_verification(destination: &Path, control: &RunControl) -> bool {
+    confirm_cancel(
+        &format!(
+            "\nCancel verification? File '{}' will be deleted. (y/N): ",
+            destination.display()
+        ),
+        control,
+    )
+}
+
+/// Ask `question`, and tell whether the run cancels.
+///
+/// A run that cannot use its terminal cancels and asks nothing, because nobody
+/// can answer. Uses crossterm event reading to capture Ctrl+C as a key event
+/// (not SIGINT). Pressing Ctrl+C at the question confirms the cancel.
+fn confirm_cancel(question: &str, control: &RunControl) -> bool {
     control.final_stop.wait_if_stopping();
+    if !terminal::is_usable() {
+        return true;
+    }
 
     // Pause key listener while we handle input ourselves
     control.input_active.store(true, Ordering::SeqCst);
 
     // Disable raw mode temporarily to print prompt with proper line handling
     terminal::leave_raw_mode();
-    err_text!(
-        "\nCancel verification? File '{}' will be deleted. (y/N): ",
-        destination.display()
-    );
+    err_text!("{question}");
     let _ = io::stderr().flush();
 
     // Re-enable raw mode to capture Ctrl+C as key event (not SIGINT)
@@ -1837,52 +1829,57 @@ fn prompt_cancel_verification(destination: &Path, control: &RunControl) -> bool 
 
 /// Read a yes/no response using crossterm events.
 /// Returns true for 'y'/'Y' or Ctrl+C, false for any other input followed by Enter.
+/// Also returns true when the terminal gives no more events, for example after
+/// the run goes to the background.
 fn read_yes_no_with_ctrlc(final_stop: &FinalStop) -> bool {
     let mut input = String::new();
 
     loop {
-        if event::poll(Duration::from_millis(100)).unwrap_or(false) {
-            if let Ok(Event::Key(key_event)) = event::read() {
-                // Only process key press events, not release events
-                if key_event.kind != crossterm::event::KeyEventKind::Press {
-                    continue;
-                }
+        let key_event = match terminal::next_event(Duration::from_millis(100)) {
+            Ok(Some(Event::Key(key_event))) => key_event,
+            Ok(_) => continue,
+            // Nobody can answer the question now.
+            Err(_) => return true,
+        };
 
-                match key_event.code {
-                    KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                        // Ctrl+C means "yes, cancel"
-                        // Print newline for clean output
-                        terminal::leave_raw_mode();
-                        err_line!();
-                        final_stop.enable_raw_mode();
-                        return true;
-                    }
-                    KeyCode::Enter => {
-                        // Print newline for clean output
-                        terminal::leave_raw_mode();
-                        err_line!();
-                        final_stop.enable_raw_mode();
-                        // Check if input was "y" or "Y"
-                        return input.trim().eq_ignore_ascii_case("y");
-                    }
-                    KeyCode::Char(c) => {
-                        input.push(c);
-                        // Echo the character
-                        terminal::leave_raw_mode();
-                        err_text!("{}", c);
-                        let _ = io::stderr().flush();
-                        final_stop.enable_raw_mode();
-                    }
-                    KeyCode::Backspace if input.pop().is_some() => {
-                        // Erase character from display
-                        terminal::leave_raw_mode();
-                        err_text!("\x08 \x08"); // backspace, space, backspace
-                        let _ = io::stderr().flush();
-                        final_stop.enable_raw_mode();
-                    }
-                    _ => {}
-                }
+        // Only process key press events, not release events
+        if key_event.kind != crossterm::event::KeyEventKind::Press {
+            continue;
+        }
+
+        match key_event.code {
+            KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+                // Ctrl+C means "yes, cancel"
+                // Print newline for clean output
+                terminal::leave_raw_mode();
+                err_line!();
+                final_stop.enable_raw_mode();
+                return true;
             }
+            KeyCode::Enter => {
+                // Print newline for clean output
+                terminal::leave_raw_mode();
+                err_line!();
+                final_stop.enable_raw_mode();
+                // Check if input was "y" or "Y"
+                return input.trim().eq_ignore_ascii_case("y");
+            }
+            KeyCode::Char(c) => {
+                input.push(c);
+                // Echo the character
+                terminal::leave_raw_mode();
+                err_text!("{}", c);
+                let _ = io::stderr().flush();
+                final_stop.enable_raw_mode();
+            }
+            KeyCode::Backspace if input.pop().is_some() => {
+                // Erase character from display
+                terminal::leave_raw_mode();
+                err_text!("\x08 \x08"); // backspace, space, backspace
+                let _ = io::stderr().flush();
+                final_stop.enable_raw_mode();
+            }
+            _ => {}
         }
     }
 }

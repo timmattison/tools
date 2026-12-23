@@ -11,6 +11,9 @@ use std::fs::File;
 use std::io::{self, IsTerminal};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
+use std::time::Duration;
+
+use crossterm::event::Event;
 
 /// The terminal that `crossterm` uses when standard input is not one.
 #[cfg(unix)]
@@ -37,6 +40,32 @@ pub(crate) fn leave_raw_mode() {
         // A terminal that refuses the change takes no other one either.
         let _ = crossterm::terminal::disable_raw_mode();
     }
+}
+
+/// Why [`next_event`] cannot give the events of the terminal.
+pub(crate) enum NoEvents {
+    /// [`is_usable`] says no. That can change, for example after `fg`.
+    NotUsable,
+    /// The terminal gave an error, and a new read gives it again.
+    Failed,
+}
+
+/// Wait at most `limit` for an event of the terminal, but only when
+/// [`is_usable`] says so. `Ok(None)` means that no event came in `limit`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the one entrance, and it asks is_usable first"
+)]
+pub(crate) fn next_event(limit: Duration) -> Result<Option<Event>, NoEvents> {
+    if !is_usable() {
+        return Err(NoEvents::NotUsable);
+    }
+    if !crossterm::event::poll(limit).map_err(|_| NoEvents::Failed)? {
+        return Ok(None);
+    }
+    crossterm::event::read()
+        .map(Some)
+        .map_err(|_| NoEvents::Failed)
 }
 
 /// Tell whether this process can use its terminal now.
