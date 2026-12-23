@@ -5,10 +5,10 @@ use crate::{LogSource, Manifest};
 
 const TELL_THE_AUTHOR: &str = " Tell the author of the plugin.";
 const SHORTER_RANGE: &str = " Apply it to a shorter range, or tell the author of the plugin.";
-const LARGER_LIMIT: &str = " Increase this limit of the plugins, or tell the author of the plugin.";
 const TRY_AGAIN: &str = " Try again.";
 const EDITOR_BUG: &str =
     " This is a bug in the editor, and its cause needs a debug session. No fix is known.";
+const LARGER_LIMIT: &str = " Increase this limit of the plugins, or tell the author of the plugin.";
 
 /// Each comparison is of the whole text, because each text ends with the empty
 /// step.

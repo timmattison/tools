@@ -1,6 +1,6 @@
 /// The contract between the NLE editor and its plugins. The design is in
 /// `specs/2026-11-26-nle-plugin-architecture-design.md`, section "The ABI".
-package nle:plugin@0.1.0;
+package nle:plugin@0.1.1;
 
 /// The records that more than one interface uses.
 interface types {

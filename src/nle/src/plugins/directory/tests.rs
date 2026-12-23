@@ -147,7 +147,7 @@ fn write_broken(folder: &Path, name: &str, plugin_type: &str) {
 fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
     let directory = directory(&[("a-good", EVENT_FORM), ("z-good", SPAN_FORM)]);
     let folder = |name: &str| directory.path().join(name);
-    write_broken(&folder("analyzer"), "counter", "analyzer");
+    write_broken(&folder("renderer"), "key-overlay", "renderer");
     write_broken(&folder("component"), "broken", "filter");
     fs::create_dir(folder("empty")).expect("an empty folder");
     write_broken(&folder("no-component"), "lost", "filter");
@@ -159,10 +159,10 @@ fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
     assert_eq!(names(&plugins), ["snap-to-grid", "time-dilation"]);
     let failures = failures(&plugins);
     let expected = [
-        ("analyzer", "the type `analyzer`"),
         ("component", "is not a usable WASM component"),
         ("empty", "Make sure that the plugin folder holds"),
         ("no-component", "Put the component at that path"),
+        ("renderer", "the type `renderer`"),
         ("typo", "`nam`"),
     ];
     assert_eq!(failures.len(), expected.len(), "{failures:?}");
