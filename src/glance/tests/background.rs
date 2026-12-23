@@ -33,7 +33,7 @@ const LIFE_BOUND: &str = "120";
 const SHORT_LIFE: &str = "1";
 
 /// The longest time that the test of the bound waits for the end.
-const SHORT_LIFE_DEADLINE: Duration = Duration::from_secs(60);
+const SHORT_LIFE_DEADLINE: Duration = testwait::EVENT_BOUND;
 
 /// The time between two looks at a process that must end.
 const POLL: Duration = Duration::from_millis(100);

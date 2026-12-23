@@ -26,6 +26,7 @@ unicode-width.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
 libc.workspace = true
 serde_json.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

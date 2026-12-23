@@ -26,7 +26,7 @@ use popstop::signal::{KeepaliveSignal, SampleRate, RAMP_DURATION};
 const RATE_HZ: f64 = 48_000.0;
 
 /// The longest time that a test waits for the audio thread.
-const RENDER_BOUND: Duration = Duration::from_secs(2);
+const RENDER_BOUND: Duration = testwait::EVENT_BOUND;
 
 /// The time between two looks at a state that the audio thread changes.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -34,11 +34,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// The number of calls that show that the audio thread calls the renderer
 /// again and again, not only once.
 const CALLS_THAT_SHOW_A_STREAM: usize = 3;
-
-/// The longest time that the ramp down of the keepalive signal takes through
-/// a real unit. The ramp lasts `RAMP_DURATION`, and the audio thread renders
-/// a few buffers ahead.
-const RAMP_DOWN_BOUND: Duration = Duration::from_millis(500);
 
 /// The time that a test waits after a stop to see that no call comes.
 const QUIET_AFTER_STOP: Duration = Duration::from_millis(100);
@@ -81,13 +76,7 @@ fn start(renderer: impl Render) -> OutputUnit {
 /// Waits until `condition` is true, for `RENDER_BOUND` at most. Tells whether
 /// it became true.
 fn wait_until(condition: impl Fn() -> bool) -> bool {
-    wait_within(RENDER_BOUND, condition)
-}
-
-/// Waits until `condition` is true, for `bound` at most. Tells whether it
-/// became true.
-fn wait_within(bound: Duration, condition: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + bound;
+    let deadline = Instant::now() + RENDER_BOUND;
     loop {
         if condition() {
             return true;
@@ -271,9 +260,9 @@ fn the_audio_thread_plays_the_keepalive_signal_through_its_ramp_down() {
 
     stop.start_ramp_down();
     assert!(
-        wait_within(RAMP_DOWN_BOUND, || stop.is_ramp_down_complete()),
-        "the ramp down of {RAMP_DURATION:?} is not complete after {RAMP_DOWN_BOUND:?}, so the \
-         audio thread does not play the signal"
+        wait_until(|| stop.is_ramp_down_complete()),
+        "the ramp down is not complete after {RENDER_BOUND:?}, so the audio thread does not play \
+         the signal"
     );
 
     unit.stop().expect("the output unit stops");

@@ -32,6 +32,7 @@ unicode-width.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
 portable-pty.workspace = true
 tempfile.workspace = true
+testwait.workspace = true
 wait-timeout.workspace = true
 
 [lints]

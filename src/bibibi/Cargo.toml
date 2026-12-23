@@ -22,6 +22,7 @@ signal-hook.workspace = true
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
 libc.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

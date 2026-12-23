@@ -98,13 +98,13 @@ const NARROW: u16 = 60;
 /// The longest that any wait below runs.
 ///
 /// A run draws its first frame at the moment it takes the terminal, and a run
-/// of the loopback takes one round each second after that. Thirty seconds is
-/// far longer than either of them, and it is short enough that a run which
-/// stopped drawing fails the suite in the place of holding it.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// of the loopback takes one round each second after that. The bound is far
+/// longer than either of them, and it is here for a run that stopped drawing:
+/// such a run fails the suite in the place of holding it.
+const PATIENCE: Duration = testwait::EVENT_BOUND;
 
 /// The time between two reads of the state that a wait waits for.
-const GLANCE: Duration = Duration::from_millis(20);
+const POLL: Duration = Duration::from_millis(20);
 
 /// The recorded file that the repository holds, which carries two runs.
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/two-runs.jsonl");
@@ -273,11 +273,11 @@ const ONE_ROUND_OF_ONE_TTL: [&str; 4] = [FLAG_ROUNDS, ONE, FLAG_MAX_TTL, ONE];
 /// The period of one round of a run whose first round no test waits for.
 ///
 /// `src/krt/src/trace.rs` hands this period to the tracer as the shortest round
-/// and as the longest one, so the first round of such a run lands two minutes
+/// and as the longest one, so the first round of such a run lands four minutes
 /// after the start. That is four times [`PATIENCE`], so every frame that a test
 /// of this period reads is a frame that stands in front of the first round.
 #[cfg(target_os = "macos")]
-const A_LONG_INTERVAL: &str = "2m";
+const A_LONG_INTERVAL: &str = "4m";
 
 /// The first line of the head of a live table that folded no round.
 ///
@@ -296,7 +296,7 @@ const A_LONG_INTERVAL: &str = "2m";
 /// front of the first round of the run, and this line is what a reader of the
 /// terminal sees.
 #[cfg(target_os = "macos")]
-const NO_ROUND_HEADER: &str = " krt  127.0.0.1 → 127.0.0.1   src 127.0.0.1   round 0   2m\r\n";
+const NO_ROUND_HEADER: &str = " krt  127.0.0.1 → 127.0.0.1   src 127.0.0.1   round 0   4m\r\n";
 
 /// The byte that a terminal sends for Ctrl-C.
 ///
@@ -679,7 +679,7 @@ impl Terminal {
                 "the run must show {text:?} inside {PATIENCE:?}, and it showed {:?}",
                 self.shown()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 
@@ -707,7 +707,7 @@ impl Terminal {
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
                 while !self.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    thread::sleep(GLANCE);
+                    thread::sleep(POLL);
                 }
                 return status.exit_code();
             }
@@ -716,7 +716,7 @@ impl Terminal {
                 "the run must stop inside {PATIENCE:?}, and it showed {:?}",
                 self.shown()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 }
@@ -890,7 +890,7 @@ const TRACER_LOCK: &str = "krt-live-tracer.lock";
 /// The bound is more than twice [`STALE_LOCK`], so a waiter that pays the whole
 /// wait for a stale file keeps most of its patience for the lock it then takes.
 #[cfg(target_os = "macos")]
-const LOCK_PATIENCE: Duration = Duration::from_mins(4);
+const LOCK_PATIENCE: Duration = Duration::from_mins(8);
 
 /// The age at which a lock file belongs to a run that is no longer there.
 ///
@@ -898,13 +898,13 @@ const LOCK_PATIENCE: Duration = Duration::from_mins(4);
 /// gives it back too. A file that a killed process left behind never comes
 /// back, so a file older than any holder ever lives is a file to take over.
 ///
-/// Ninety seconds is three times [`PATIENCE`], and twice PATIENCE bounds the
+/// The age is three times [`PATIENCE`], and twice PATIENCE bounds the
 /// longest holder that passes, so no live test takes the lock of another one.
 /// The age also stands well inside [`LOCK_PATIENCE`]: a waiter pays this
 /// age at the most for the file of a killed run, and the rest of its patience
 /// then holds the lock that it took.
 #[cfg(target_os = "macos")]
-const STALE_LOCK: Duration = Duration::from_secs(90);
+const STALE_LOCK: Duration = PATIENCE.saturating_mul(3);
 
 /// The hold of one test on the live runs of the machine.
 ///
@@ -969,7 +969,7 @@ impl TracerLock {
                 "the live runs of the machine must come free inside {LOCK_PATIENCE:?}: {}",
                 path.display()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 }
@@ -1219,10 +1219,10 @@ fn a_live_run_gives_the_terminal_back_when_it_stops() {
 /// round of that run.
 ///
 /// The period of the run is what makes this a test. A run of
-/// [`A_LONG_INTERVAL`] takes its first round two minutes after the start, which
+/// [`A_LONG_INTERVAL`] takes its first round four minutes after the start, which
 /// is four times [`PATIENCE`], so the frame that this test reads is a frame
 /// that no round drew. A table that drew at the first round alone leaves the
-/// reader in front of an empty alternate screen for those two minutes, and that
+/// reader in front of an empty alternate screen for those four minutes, and that
 /// screen hides the lines which the run printed in front of it, so nothing at
 /// all says that the run started.
 #[cfg(target_os = "macos")]

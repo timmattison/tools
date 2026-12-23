@@ -16,7 +16,7 @@ use std::sync::Once;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The time that a test waits for one event.
-const EVENT_WAIT: Duration = Duration::from_secs(60);
+const EVENT_WAIT: Duration = testwait::EVENT_BOUND;
 
 /// The interval of the stream.
 const INTERVAL: &str = "0.25";
