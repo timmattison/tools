@@ -747,7 +747,7 @@ fn PropertiesPanel(
                 SpeedPanel { loaded, selection, rendered, on_result }
                 FastForwardPanel { loaded, selection, rendered, on_result }
                 IdlePanel { loaded, on_result }
-                PausesPanel { pause_tool }
+                PausesPanel { loaded, pause_tool, on_result }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
                     span { class: "metadata-value", "{edited}" }

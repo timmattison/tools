@@ -1,11 +1,17 @@
-//! The pause tool of the timeline. A click on the timeline while the tool is
-//! on puts a pause at the time of the click.
+//! The pause tool of the timeline, and the pause panel of the properties
+//! panel. A click on the timeline while the tool is on puts a pause at the time
+//! of the click, with the duration that the panel holds. The panel also changes
+//! the duration of each pause of the project, and removes it. Each change is one
+//! edit of the project, so one undo takes it back. The math of the times is in
+//! `crate::timeline`.
 
 use dioxus::prelude::*;
 
 use super::history::keep_keys_in_field;
-use super::{edit_document, Document};
-use crate::timeline::insert_pause;
+use super::{edit_document, report, Document, REMOVE_LABEL};
+use crate::editor::Edit;
+use crate::format::format_clock;
+use crate::timeline::{insert_pause, pause_marks, resize_pause, PauseMark};
 use crate::types::Seconds;
 
 /// The heading of the pause panel.
@@ -18,6 +24,10 @@ const PAUSE_DURATION_LABEL: &str = "Pause duration (s)";
 const DEFAULT_DURATION: &str = "1";
 /// The start of the message for a pause that does not apply.
 pub(super) const ADD_PAUSE_FAILED_PREFIX: &str = "Failed to add a pause";
+/// The start of the message for a new duration of a pause that does not apply.
+const CHANGE_PAUSE_FAILED_PREFIX: &str = "Failed to change the pause";
+/// The start of the message for a pause that the engine does not remove.
+const REMOVE_PAUSE_FAILED_PREFIX: &str = "Failed to remove the pause";
 
 /// The state of the pause tool: whether it is on, and the duration of the next
 /// pause. The timeline and the pause panel share it.
@@ -88,10 +98,22 @@ impl PauseTool {
 }
 
 /// The pause panel: the field for the duration of the next pause of the pause
-/// tool.
+/// tool, and one row for each pause of the project, in the order of their
+/// times. A row has a field that changes the duration of its pause, and a
+/// Remove button. Each change and each Remove is one edit, and `on_result` gets
+/// its outcome.
 #[component]
-pub(super) fn PausesPanel(pause_tool: PauseTool) -> Element {
+pub(super) fn PausesPanel(
+    loaded: Signal<Option<Document>>,
+    pause_tool: PauseTool,
+    on_result: EventHandler<Result<(), String>>,
+) -> Element {
     let duration = pause_tool.duration;
+    let marks = loaded
+        .read()
+        .as_ref()
+        .map(|open| pause_marks(&open.editor))
+        .unwrap_or_default();
     rsx! {
         div { class: "edit-panel",
             h3 { {PAUSES_HEADING} }
@@ -103,12 +125,67 @@ pub(super) fn PausesPanel(pause_tool: PauseTool) -> Element {
                     step: "any",
                     min: "0",
                     value: "{duration}",
-                    oninput: move |_| {},
+                    oninput: move |event| pause_tool.set_duration(event.value()),
                     onkeydown: keep_keys_in_field,
+                }
+            }
+            for mark in marks {
+                div { class: "edit-row", key: "{mark.index}",
+                    label { class: "edit-field",
+                        {pause_label(&mark)}
+                        input {
+                            r#type: "number",
+                            step: "any",
+                            min: "0",
+                            value: "{mark.duration.get()}",
+                            onchange: move |event| {
+                                let outcome = change_duration(loaded, mark.index, &event.value());
+                                report(on_result, CHANGE_PAUSE_FAILED_PREFIX, outcome);
+                            },
+                            onkeydown: keep_keys_in_field,
+                        }
+                    }
+                    button {
+                        onclick: move |_| {
+                            let remove = Edit::RemoveFilter { index: mark.index };
+                            let outcome = edit_document(loaded, |_| Ok(remove));
+                            report(on_result, REMOVE_PAUSE_FAILED_PREFIX, outcome);
+                        },
+                        {REMOVE_LABEL}
+                    }
                 }
             }
         }
     }
+}
+
+/// The label of the field of the pause `mark`: its time, as the timeline shows
+/// it. A pause of a project that does not render has no time.
+fn pause_label(mark: &PauseMark) -> String {
+    mark.time.map_or_else(
+        || "Pause, duration (s)".to_owned(),
+        |time| format!("Pause at {}, duration (s)", format_clock(time, true)),
+    )
+}
+
+/// Gives the pause at `index` in the filters of the project the duration
+/// `text`, in seconds, as one edit. A duration that the pause has already makes
+/// no edit, so no empty undo step appears.
+///
+/// # Errors
+/// Returns the reason when `text` is not a time, and when the engine refuses
+/// the edit.
+fn change_duration(
+    loaded: Signal<Option<Document>>,
+    index: usize,
+    text: &str,
+) -> Result<(), String> {
+    let duration = pause_duration(text)?;
+    let edit = loaded
+        .peek()
+        .as_ref()
+        .and_then(|open| resize_pause(open.editor.project(), index, duration));
+    edit.map_or(Ok(()), |edit| edit_document(loaded, |_| Ok(edit)))
 }
 
 /// The duration of a pause that `text` gives, in seconds.
