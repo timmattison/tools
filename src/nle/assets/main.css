@@ -402,6 +402,30 @@ body,
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
+/* A pause: a line at its time. Its label is over the bars of the annotations,
+   which are 14 px high at the bottom of the view. */
+.pause-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  border-left: 1px solid #a6e3a1;
+  pointer-events: none;
+}
+
+.pause-mark-label {
+  position: absolute;
+  bottom: 16px;
+  left: 2px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: #a6e3a1;
+  color: #1e1e2e;
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
 /* The layer of the pause tool: it is over each other part of the view while
    the tool is on, so each click comes to the tool. */
 .timeline-pause-layer {

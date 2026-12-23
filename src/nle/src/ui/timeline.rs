@@ -37,10 +37,10 @@ use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
-    wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip, KeyAction,
-    Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction,
-    WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    density_path, has_handles, key_action, pause_marks, ruler_ticks, size_marks, tile_width,
+    visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip,
+    KeyAction, PauseMark, Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View,
+    Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -253,6 +253,10 @@ pub(super) fn TimelineView(
         .annotations
         .iter()
         .filter_map(|marker| AnnotationRow::of(marker, frame))
+        .collect();
+    let pauses: Vec<PauseRow> = pause_marks(&open.editor)
+        .iter()
+        .filter_map(|mark| PauseRow::of(mark, frame))
         .collect();
 
     // Each handler reads the width when the event comes, so a resize that
@@ -764,6 +768,19 @@ pub(super) fn TimelineView(
                     }
                 }
             }
+            for row in pauses {
+                div {
+                    key: "{row.key}",
+                    class: "pause-mark",
+                    style: "left: {row.x}px;",
+                    span {
+                        class: "pause-mark-label",
+                        title: "{row.description}",
+                        aria_label: "{row.description}",
+                        "{row.label}"
+                    }
+                }
+            }
             // While the pause tool is on, the layer takes each press of the
             // view, so a click adds a pause and does no work of the ruler, of
             // a chapter, of a clip, or of a track.
@@ -1154,6 +1171,37 @@ impl AnnotationRow {
                 format_clock(start, true),
                 format_clock(end, true)
             ),
+        })
+    }
+}
+
+/// A pause as the view draws it.
+struct PauseRow {
+    /// The index of the filter of the pause, as the key of the element.
+    key: usize,
+    /// The place of the mark in the window, in pixels.
+    x: f64,
+    /// The length of the pause, as the label of the mark.
+    label: String,
+    /// The pause in one sentence, for the pointer and for a screen reader.
+    description: String,
+}
+
+impl PauseRow {
+    /// The row of `mark` in `frame`, or `None` for a pause outside the window
+    /// and for a pause with no place on the timeline.
+    fn of(mark: &PauseMark, frame: Frame) -> Option<Self> {
+        let time = mark.time?;
+        let x = frame.x_of(time);
+        if !(0.0..=frame.width()).contains(&x) {
+            return None;
+        }
+        let label = format!("{} s", mark.duration.get());
+        Some(Self {
+            key: mark.index,
+            x,
+            description: format!("Pause of {label} at {}", format_clock(time, true)),
+            label,
         })
     }
 }
