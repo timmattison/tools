@@ -970,8 +970,11 @@ impl<'a> Walk<'a> {
             } else if waits {
                 self.limit(self.evaluate(argument), argument, role);
             }
-            // The code under test takes this deadline as an option.
-            if !is_product || self.deadline(argument).is_none() {
+            if is_product && self.deadline(argument).is_some() {
+                // The code under test takes this deadline as an option. Only the
+                // sum passes, and the walk still goes into its two parts.
+                visit::visit_expr(self, argument);
+            } else {
                 self.visit_expr(argument);
             }
         }
