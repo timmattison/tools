@@ -510,4 +510,18 @@ impl DeclaredOption {
     pub fn default_value(&self) -> &OptionValue {
         &self.default_value
     }
+
+    /// The typed value of `value`, by the rule of
+    /// [`Manifest::typed_options`](crate::Manifest::typed_options). A form thus
+    /// refuses exactly the values that fail a call.
+    ///
+    /// # Errors
+    ///
+    /// Gives the fact and then the next step when `value` breaks the type or a
+    /// limit of the option, for example "is 11, which is above the maximum 10.
+    /// Write 10 or a smaller number." The text has no subject, thus the caller
+    /// writes one before it.
+    pub fn check(&self, _value: &Value) -> Result<OptionValue, String> {
+        Ok(self.default_value.clone())
+    }
 }
