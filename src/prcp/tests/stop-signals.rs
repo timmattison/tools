@@ -105,6 +105,10 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The pause between two looks at the run.
 const GLANCE: Duration = Duration::from_millis(5);
 
+/// The pause after each byte that [`HeldCopy::cancel`] feeds. The rest of the
+/// source then lasts longer than [`PATIENCE`], which must end the wait first.
+const CANCEL_PAUSE: Duration = Duration::from_millis(10);
+
 /// How long a typed key has before the test types it again. The key listener
 /// of `prcp` can take a key that a person types right after a question appears.
 const TYPE_AGAIN: Duration = Duration::from_secs(1);
@@ -536,7 +540,7 @@ impl HeldCopy {
                 self.run.text()
             );
             self.feed(1);
-            thread::sleep(GLANCE);
+            thread::sleep(CANCEL_PAUSE);
             self.run.look();
         }
     }
