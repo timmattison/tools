@@ -25,7 +25,7 @@
 
 use std::ffi::{c_int, CString};
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, PipeWriter, Read, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -62,6 +62,13 @@ const HANGUP_STATUS: i32 = 129;
 
 /// The exit status of a run that SIGTERM stopped: 128 + 15.
 const TERMINATE_STATUS: i32 = 143;
+
+/// What a final stop of a move says when the originals are all there.
+const NO_SOURCE_REMOVED: &str = "No source was removed, because the run stopped before the end.";
+
+/// The number of links in the tree of the removal test. A copy of a link writes
+/// no data, so the tree is cheap, but its removal takes many system calls.
+const LINKS: usize = 5_000;
 
 /// The number of bytes in the source file. A FIFO holds more on each system.
 const SOURCE_BYTES: usize = 8 * 1024;
@@ -327,6 +334,8 @@ struct Setup<'a> {
     streams: Streams,
     ignored: &'a [c_int],
     worker_threads: Option<&'a str>,
+    /// Standard output is a pipe that is full and that nobody reads.
+    full_stdout: bool,
 }
 
 impl Default for Setup<'_> {
@@ -336,6 +345,7 @@ impl Default for Setup<'_> {
             streams: Streams::Pipes,
             ignored: &[],
             worker_threads: None,
+            full_stdout: false,
         }
     }
 }
@@ -343,6 +353,8 @@ impl Default for Setup<'_> {
 /// A copy of one file over an old file.
 struct HeldCopy {
     _temp: TempDir,
+    /// The end that reads a full standard output. A close of it ends the block.
+    _unread: Option<PipeReader>,
     source: PathBuf,
     destination: PathBuf,
     content: Vec<u8>,
@@ -377,12 +389,20 @@ impl HeldCopy {
         if let Some(count) = setup.worker_threads {
             command.env(WORKER_THREADS, count);
         }
+        let unread = setup.full_stdout.then(|| {
+            let _alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (reader, mut writer) = io::pipe().unwrap();
+            fill_pipe(&mut writer);
+            command.stdout(writer);
+            reader
+        });
         let mut run = Run::start(command, setup.streams, setup.ignored);
         run.wait_until("prcp must ask to overwrite", |run| {
             run.text().contains(OVERWRITE_QUESTION)
         });
         Self {
             _temp: temp,
+            _unread: unread,
             source,
             destination,
             content,
@@ -632,6 +652,71 @@ fn a_terminate_signal_during_the_hash_check_removes_the_unverified_file() {
     copy.run.send(libc::SIGTERM);
 
     copy.assert_final_stop(TERMINATE_STATUS);
+    let text = copy.run.text();
+    assert!(text.contains(NO_SOURCE_REMOVED), "prcp wrote: {text}");
+}
+
+// The full pipe holds the run at the line that reports the move.
+#[test]
+fn a_terminate_signal_after_the_removal_ends_the_run_and_reports_no_kept_source() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        flags: &["--rm"],
+        full_stdout: true,
+        ..Setup::default()
+    });
+    copy.feed_the_rest();
+    let source = copy.source.clone();
+    copy.run
+        .wait_until("the move must remove its source", |_| !source.exists());
+
+    copy.run.send(libc::SIGTERM);
+
+    let ended = copy.run.wait_for_end();
+    let text = copy.run.text();
+    assert_eq!(ended.code(), Some(TERMINATE_STATUS), "{ended}: {text}");
+    assert_eq!(fs::read(&copy.destination).unwrap(), copy.content);
+    assert!(!text.contains(NO_SOURCE_REMOVED), "prcp wrote: {text}");
+}
+
+// The signal goes out when the first original is gone. The run can come to its
+// end before the signal arrives, and it then exits with 0. In each case, all of
+// the originals must be gone, so the speed of the machine cannot fail the test.
+#[test]
+fn a_terminate_signal_during_the_removal_lets_the_removal_finish() {
+    let temp = TempDir::new().unwrap();
+    let source = temp.path().join("source");
+    let destination = temp.path().join("destination");
+    fs::create_dir(&source).unwrap();
+    for number in 0..LINKS {
+        std::os::unix::fs::symlink("nowhere", source.join(format!("{number:04}"))).unwrap();
+    }
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"));
+    command
+        .env("COLUMNS", TEST_COLUMNS)
+        .stdout(Stdio::null())
+        .args(["--rm", "-R", "-q", "-y"])
+        .arg(&source)
+        .arg(&destination);
+    let mut run = Run::start(command, Streams::Pipes, &[]);
+    let first = source.join("0000");
+    let deadline = Instant::now() + PATIENCE;
+    while fs::symlink_metadata(&first).is_ok() {
+        assert!(Instant::now() < deadline, "the move must remove its source");
+        thread::yield_now();
+    }
+
+    run.send(libc::SIGTERM);
+
+    let ended = run.wait_for_end();
+    let text = run.text();
+    assert!(
+        matches!(ended.code(), Some(0 | TERMINATE_STATUS)),
+        "{ended}: {text}"
+    );
+    let kept = fs::read_dir(&source).map_or(0, Iterator::count);
+    assert_eq!(kept, 0, "the removal must finish. prcp wrote: {text}");
+    assert!(!source.exists(), "the directory must be gone too: {text}");
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), LINKS);
 }
 
 #[test]
