@@ -19,6 +19,10 @@
 //! whose read of a closed terminal never returns. So [`FinalStop::stop`] does
 //! the whole stop on the task that reads the signals.
 //!
+//! The signal must also arrive. The system gives it to the main thread first, and
+//! a thread that waits for a stalled mount runs no handler. So the main thread
+//! blocks the stop signals, see [`leave_stop_signals_to_other_threads`].
+//!
 //! # The lock
 //!
 //! [`FinalStop::stop`] takes the lock of the state and never gives it back. The
@@ -58,6 +62,8 @@ use std::ffi::c_int;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
@@ -394,6 +400,46 @@ impl FinalStop {
         }
         end_process(signal, &message)
     }
+}
+
+/// Block each stop signal on the thread that calls this function, so that the
+/// system gives the signal to a different thread of the process.
+///
+/// Call this on the main thread after the start of the runtime. A new thread gets
+/// the mask of the thread that starts it, so an earlier call blocks the signals on
+/// the worker threads too, and then no thread takes them.
+///
+/// # Errors
+///
+/// Returns the error of the system when it does not change the mask.
+#[cfg(unix)]
+pub(crate) fn leave_stop_signals_to_other_threads() -> io::Result<()> {
+    let mut signals = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` makes the set complete before any other call reads it,
+    // and each pointer points at that live variable. A null pointer asks for no
+    // copy of the old mask.
+    let error = unsafe {
+        libc::sigemptyset(signals.as_mut_ptr());
+        for signal in stopsignals::STOP_SIGNALS {
+            libc::sigaddset(signals.as_mut_ptr(), signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, signals.as_ptr(), std::ptr::null_mut())
+    };
+    if error == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(error))
+    }
+}
+
+/// A platform with no Unix signals gives none to a thread.
+///
+/// # Errors
+///
+/// Returns no error on this platform.
+#[cfg(not(unix))]
+pub(crate) fn leave_stop_signals_to_other_threads() -> io::Result<()> {
+    Ok(())
 }
 
 /// Write the message of a final stop. `cleanup` tells what happened to the

@@ -751,6 +751,11 @@ async fn main() -> Result<()> {
     let final_stop = Arc::new(FinalStop::new(action));
     let stop_signals = stopsignals::StopSignals::register()
         .context("Cannot register the stop signals, so prcp cannot clean up after one")?;
+    // The main thread makes the copy, so it can wait for a stalled mount. A signal must then
+    // go to a different thread.
+    final_stop::leave_stop_signals_to_other_threads().context(
+        "Cannot block the stop signals on the main thread, so prcp cannot clean up after one",
+    )?;
     task::spawn(obey_stop_signals(
         stop_signals,
         shutdown.clone(),
