@@ -20,6 +20,7 @@ pub mod alternate_screen;
 pub mod arboard_wall;
 mod cargo;
 pub mod clippy_superset;
+pub mod dev_profile;
 pub mod doc_links;
 pub mod doc_placement;
 pub mod git_env_sweep;
