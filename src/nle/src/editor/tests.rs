@@ -2296,3 +2296,43 @@ fn a_cut_of_two_clips_on_two_tracks_keeps_the_render() {
     assert_cuts_keep_the_render(&mut editor, &[7.0]);
     assert_eq!(editor.project().clips.len(), 4);
 }
+
+// Tests of `Editor::set_filters`.
+
+/// A registry whose filter `shift` moves each event later by `seconds`.
+fn shifting(seconds: f64) -> Arc<FilterRegistry> {
+    let mut registry = FilterRegistry::new();
+    registry.register(FilterKind::new("shift"), move |events, _| {
+        Ok(events
+            .iter()
+            .map(|event| crate::types::Event {
+                time: event.time + seconds,
+                ..event.clone()
+            })
+            .collect())
+    });
+    Arc::new(registry)
+}
+
+#[test]
+fn a_new_registry_renders_the_project_again_and_keeps_the_history() {
+    let first_time = |editor: &Editor| editor.render().map(|recording| recording.events[0].time);
+    let mut editor = Editor::new(project(), Arc::new(FilterRegistry::new())).unwrap();
+    editor
+        .apply(Edit::AddFilter {
+            index: 0,
+            filter: filter("shift"),
+        })
+        .unwrap();
+    let start = project().clips[0].source.events[0].time;
+    assert!(first_time(&editor).is_err(), "no filter has the kind");
+
+    editor.set_filters(shifting(1.0));
+    assert_eq!(first_time(&editor).unwrap(), start + 1.0);
+    // The editor keeps the render, and a new registry must not show the old one.
+    editor.set_filters(shifting(2.0));
+    assert_eq!(first_time(&editor).unwrap(), start + 2.0);
+
+    assert!(editor.undo());
+    assert_eq!(first_time(&editor).unwrap(), start);
+}

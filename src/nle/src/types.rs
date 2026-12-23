@@ -307,6 +307,12 @@ impl FilterOptions {
         self.0.get(key)
     }
 
+    /// The options as a JSON object.
+    #[must_use]
+    pub fn as_object(&self) -> &serde_json::Map<String, serde_json::Value> {
+        &self.0
+    }
+
     /// Parse the options as the type `O`.
     ///
     /// # Errors

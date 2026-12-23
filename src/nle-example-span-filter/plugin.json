@@ -1,0 +1,17 @@
+{
+  "name": "time-dilation",
+  "version": "0.1.0",
+  "type": "span-filter",
+  "description": "Plays a region faster or slower",
+  "entry": "./plugin.wasm",
+  "options": {
+    "speed": {
+      "type": "number",
+      "default": 1.0,
+      "min": 0.01,
+      "max": 100.0,
+      "label": "Speed",
+      "help": "2 plays the region twice as fast, and 0.5 plays it at half speed."
+    }
+  }
+}
