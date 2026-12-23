@@ -1,5 +1,5 @@
-//! The conformance test of the filter plugins. It builds the example plugins
-//! and one plugin that tries to leave the sandbox, and it runs them.
+//! The conformance test of the plugins. It builds the example plugins and one
+//! plugin that tries to leave the sandbox, and it runs them.
 
 use std::fs;
 use std::net::TcpListener;
@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use nle_plugins::{LogSource, CALL_LOG_BYTES, FIXED_TIME};
 
 use super::fixtures::{
-    build, components, host, install, CONFORMANCE, EVENT_FORM, IN_PLACE_FORM, SPAN_FORM,
+    build, components, host, install, install_conformance_analyzer_in, ANALYZER, CONFORMANCE,
+    EVENT_FORM, IN_PLACE_FORM, SPAN_FORM,
 };
 use super::*;
 use crate::filters::time_dilation;
@@ -276,6 +277,123 @@ fn the_example_event_filter_keeps_a_chapter_at_its_event() {
     assert_eq!(chapters, [3.0]);
     let times: Vec<f64> = rendered.events.iter().map(|event| event.time).collect();
     assert_eq!(times, [0.0, 1.0, 3.0, 6.0, 10.0]);
+}
+
+/// The analyzer of `plugin`.
+fn analyzer_of(plugin: &LoadedPlugin) -> &AnalyzerFn {
+    match &plugin.work {
+        PluginWork::Analyzer(analyzer) => analyzer.as_ref(),
+        PluginWork::Filter(_) => panic!("the plugin is no analyzer"),
+    }
+}
+
+/// The events have the times 0, 1.25, 3.1, 7.7, and 10, thus three of the four
+/// gaps are 1.9 s or more.
+#[test]
+fn the_example_analyzer_marks_each_pause() {
+    let plugin = load_with(ANALYZER, Limits::default());
+    let analyze = |options| {
+        analyzer_of(&plugin)(&events(), &options).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let found = |analysis: Analysis| -> (Vec<(f64, String)>, Vec<(String, f64, Option<String>)>) {
+        (
+            analysis
+                .markers
+                .into_iter()
+                .map(|marker| (marker.time, marker.label))
+                .collect(),
+            analysis
+                .metrics
+                .into_iter()
+                .map(|metric| (metric.name, metric.value, metric.unit))
+                .collect(),
+        )
+    };
+    let metrics = |count, longest| {
+        vec![
+            ("Pauses".to_owned(), count, None),
+            ("Longest pause".to_owned(), longest, Some("s".to_owned())),
+        ]
+    };
+    let marker = |time: f64, label: &str| (time, label.to_owned());
+
+    // The default is 2 s.
+    assert_eq!(
+        found(analyze(FilterOptions::new())),
+        (
+            vec![marker(3.1, "pause of 4.6 s"), marker(7.7, "pause of 2.3 s")],
+            metrics(2.0, 7.7 - 3.1)
+        )
+    );
+    assert_eq!(
+        found(analyze(FilterOptions::new().with("seconds", 4))),
+        (vec![marker(3.1, "pause of 4.6 s")], metrics(1.0, 7.7 - 3.1))
+    );
+}
+
+/// The answer of the conformance plugin as an analyzer of [`events`].
+fn analyzer_probe(name: &str, argument: &str, limits: Limits) -> Result<Analysis, String> {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    install_conformance_analyzer_in(folder.path());
+    let plugin = load(host(), folder.path(), limits).unwrap_or_else(|error| panic!("{error}"));
+    let options = FilterOptions::new()
+        .with("probe", name)
+        .with("argument", argument);
+    analyzer_of(&plugin)(&events(), &options)
+}
+
+/// The analyzer gets each event, and the editor gets each marker and each metric.
+#[test]
+fn the_events_and_the_analysis_cross_the_boundary() {
+    let markers = events()
+        .into_iter()
+        .map(|event| Mark {
+            time: event.time,
+            label: event.data,
+        })
+        .collect();
+    let metrics = vec![Metric {
+        name: "events".to_owned(),
+        value: 5.0,
+        unit: Some("日本語 🎉".to_owned()),
+    }];
+    assert_eq!(
+        analyzer_probe("echo", "日本語 🎉", Limits::default()),
+        Ok(Analysis { markers, metrics })
+    );
+}
+
+/// A trap, an `err` answer, and each limit give one text with the plugin, the
+/// cause, and a next step that applies to an analyzer.
+#[test]
+fn each_failure_of_an_analyzer_names_the_plugin_and_its_cause() {
+    let limits = Limits {
+        memory_bytes: 64 << 20,
+        deadline: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let short = Limits {
+        deadline: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    components();
+    for (probe, limits, cause) in [
+        ("error", limits, "answered an error: no 日本語"),
+        ("trap", limits, "trapped"),
+        ("exit", limits, "called `exit`"),
+        ("loop", limits, "units of fuel"),
+        ("memory", limits, "bytes of memory"),
+        ("host-time", short, "did not end in 0.2 s"),
+    ] {
+        let error = without_a_wait(move || analyzer_probe(probe, "no 日本語", limits))
+            .expect_err("the analyzer fails");
+        assert!(
+            error.starts_with("the plugin `conformance` 0.1.0 "),
+            "{probe}: {error}"
+        );
+        assert!(error.contains(cause), "{probe}: {error}");
+        assert!(!error.contains("range"), "{probe}: {error}");
+    }
 }
 
 #[test]

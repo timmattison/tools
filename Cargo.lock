@@ -8013,6 +8013,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nle-example-analyzer"
+version = "0.1.0"
+dependencies = [
+ "nle-plugin-guest",
+]
+
+[[package]]
 name = "nle-example-filter"
 version = "0.1.0"
 dependencies = [

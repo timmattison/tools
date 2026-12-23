@@ -1,0 +1,10 @@
+{
+  "name": "find-pauses",
+  "version": "0.1.0",
+  "type": "analyzer",
+  "description": "Marks each pause of the recording, and measures the longest one",
+  "entry": "./plugin.wasm",
+  "options": {
+    "seconds": { "type": "number", "default": 2, "min": 0.1, "label": "Shortest pause (seconds)" }
+  }
+}
