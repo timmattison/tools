@@ -48,8 +48,19 @@ pub(crate) struct FinalStop {
 /// What the lock of a [`FinalStop`] protects.
 #[derive(Debug, Default)]
 struct State {
-    /// The destination file that the run makes now. It is not complete.
+    /// The destination file that the run makes or checks now. It is not proven.
     unfinished: Option<PathBuf>,
+}
+
+/// The time in which the run makes one destination file and checks it. After the
+/// drop, a final stop keeps that file.
+#[must_use = "a final stop keeps the destination file after the drop of this value"]
+pub(crate) struct DestinationWatch<'a>(&'a FinalStop);
+
+impl Drop for DestinationWatch<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unfinished = None;
+    }
 }
 
 impl FinalStop {
@@ -72,8 +83,14 @@ impl FinalStop {
         crossterm::terminal::enable_raw_mode().is_ok()
     }
 
+    /// Start the watch of one destination file. Take it before the copy, and hold
+    /// it until the Blake3 check of the file has its result.
+    pub(crate) fn watch_destination(&self) -> DestinationWatch<'_> {
+        DestinationWatch(self)
+    }
+
     /// Make the destination file, or empty an old one. From now on, a final stop
-    /// removes it.
+    /// removes it, until the [`DestinationWatch`] of the caller ends.
     ///
     /// # Errors
     ///
@@ -92,11 +109,6 @@ impl FinalStop {
             // The caller already ends the copy for a different reason.
             let _ = fs::remove_file(path);
         }
-    }
-
-    /// Say that the destination file is complete. A final stop keeps it.
-    pub(crate) fn keep_destination(&self) {
-        self.lock().unfinished = None;
     }
 
     /// Obey SIGHUP or SIGTERM: remove the destination file that is not

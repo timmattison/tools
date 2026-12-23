@@ -161,6 +161,7 @@ impl<'a> PartialFileGuard<'a> {
 
     /// Defuse the guard and return the file for final operations.
     /// After calling this, the guard will NOT clean up the destination file on drop.
+    /// A final stop still removes the file, until the watch of the caller ends.
     /// Returns the file so the caller can perform final flush/sync operations.
     ///
     /// # Panics
@@ -171,7 +172,6 @@ impl<'a> PartialFileGuard<'a> {
     )]
     fn defuse(mut self) -> File {
         self.defused = true;
-        self.final_stop.keep_destination();
         self.file
             .take()
             .expect("PartialFileGuard: file already consumed")
@@ -1112,7 +1112,9 @@ async fn main() -> Result<()> {
             ),
         );
 
-        // Perform the copy
+        // Perform the copy. A final stop removes the destination file until its check has a
+        // result, because a file that no check proved looks like a complete one.
+        let destination_watch = final_stop.watch_destination();
         let result = copy_with_progress(
             source,
             &dest_path,
@@ -1254,6 +1256,7 @@ async fn main() -> Result<()> {
                     }
                     VerifyOutcome::Failed => {}
                 }
+                drop(destination_watch);
 
                 // Print per-file stats (unless quiet mode, but always show problems)
                 let is_problem = matches!(verify_outcome, VerifyOutcome::Failed);
