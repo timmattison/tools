@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::Manifest;
+use crate::{LogSource, Manifest};
 
 const TELL_THE_AUTHOR: &str = " Tell the author of the plugin.";
 const SHORTER_RANGE: &str = " Apply it to a shorter range, or tell the author of the plugin.";
@@ -120,5 +120,25 @@ fn a_long_answered_error_is_cut_between_characters() {
     assert_eq!(
         answer_text(&format!("{limit}é")),
         format!("answered an error: {limit}…")
+    );
+}
+
+/// A log line keeps its tabs, thus the text of a load error keeps them too.
+#[test]
+fn a_load_error_shows_the_tabs_of_its_log_and_no_other_control_character() {
+    let load = LoadProblem::Start {
+        failure: CallFailure::Exit,
+        log: vec![LogLine {
+            source: LogSource::Stderr,
+            text: "a\tb \u{1b}[31m日本語\n".to_owned(),
+        }],
+    };
+    let fact = CallFailure::Exit.to_string();
+    assert_eq!(
+        load.to_string(),
+        format!(
+            "its component does not start: it {fact} The last lines of its log are: \
+             `a\tb \u{fffd}[31m日本語\u{fffd}`.{TELL_THE_AUTHOR}"
+        )
     );
 }
