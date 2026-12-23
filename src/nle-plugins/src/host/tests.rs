@@ -198,6 +198,23 @@ fn a_component_with_an_unknown_import_does_not_load() {
     assert!(error.contains("launch"), "{error}");
 }
 
+/// A plugin can import the log, thus the error must name the function whose type
+/// differs.
+#[test]
+fn a_component_with_another_type_of_the_log_does_not_load() {
+    let wit = WIT.concat().replace(
+        "write: func(level: level, message: string)",
+        "write: func(message: string)",
+    );
+    let module = filter_module("", "i32.const 0").replace(
+        "(module",
+        r#"(module (import "nle:plugin/log@0.1.0" "write" (func $write (param i32 i32)))"#,
+    );
+    let error = Fixture::new("filter", &component(&wit, "filter-plugin", &module)).load_error();
+    assert!(error.contains("`write` has the wrong type"), "{error}");
+    assert!(error.contains("the WIT files of version 0.1.0"), "{error}");
+}
+
 #[test]
 fn a_plugin_that_is_no_filter_does_not_load() {
     let error = Fixture::new("analyzer", b"").load_error();
