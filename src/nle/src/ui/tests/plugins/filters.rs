@@ -707,3 +707,102 @@ async fn a_remove_of_the_filter_in_edit_ends_the_edit() {
     assert_eq!(panel.filters(), [changed_filter()]);
     assert!(!panel.is_in_edit());
 }
+
+/// A person removes the filters of absent plugins one at a time, thus a Remove
+/// applies also when the project does not render after it.
+#[tokio::test]
+async fn a_filter_with_no_loaded_plugin_has_a_row_with_only_remove() {
+    let filters = vec![
+        plugin_filter("gone", FilterOptions::new().with("speed", 2)),
+        plugin_filter("空", FilterOptions::new()),
+    ];
+    let mut panel = Panel::with_filters(&Home::new(&[]), filters).await;
+    assert_eq!(
+        panel.rows(),
+        ["gone", "空"].map(|name| format!("{name}: the whole timeline, the plugin is not loaded"))
+    );
+    let page = panel.window.html();
+    assert!(!page.contains(">Add Filter<"), "{page}");
+    let [first, second] = panel.window.newest[..] else {
+        panic!("each row has one button: {page}");
+    };
+    for (remove, left) in [(first, 1), (second, 0)] {
+        panel.window.click(remove);
+        assert_eq!(panel.banner(), "");
+        assert_eq!(panel.filters().len(), left);
+    }
+    // With no plugin and no filter of a plugin, there is no panel.
+    let page = panel.window.html();
+    assert!(!page.contains(HEADING), "{page}");
+}
+
+/// A new version of a plugin can refuse the values of an old project.
+#[tokio::test]
+async fn an_edit_shows_each_value_of_the_project_that_breaks_its_rule() {
+    let broken = FilterOptions::new()
+        .with("argument", 5)
+        .with("count", 3.0)
+        .with("level", "high")
+        .with("loud", "true")
+        .with("mode", "turbo")
+        .with("old", "a key that the plugin does not declare")
+        .with("rate", 0.25);
+    let filters = vec![plugin_filter(WIDGETS, broken.clone())];
+    let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    let [(edit, _)] = panel.row_buttons()[..] else {
+        panic!("the panel has one row");
+    };
+    panel.window.click(edit);
+    for (label, problem) in [
+        ("Argument", "is a number. Write a string."),
+        (
+            "Count",
+            "is a number, but not a plain integer in the range.",
+        ),
+        ("Level", "is a string. Write a number."),
+        ("Loud", "is a string. Write `true` or `false`."),
+        ("Mode", "is not a permitted value."),
+        ("Rate", "is 0.25, which is below the minimum 0.5."),
+    ] {
+        let shown = panel.problem(label).unwrap_or_else(|| panic!("{label}"));
+        assert!(
+            shown.starts_with(&format!("The value {problem}")),
+            "{label}: {shown}"
+        );
+    }
+    // The project does not set `probe`, thus its widget shows the default.
+    assert_eq!(panel.problem("Probe"), None);
+    assert_eq!(panel.value("Probe"), "echo");
+    // A menu that shows "fast" for "turbo" sends no event when a person selects
+    // "fast". Thus the menu shows the value of the project.
+    let mode = field(&panel.window.html(), "Mode");
+    assert!(
+        mode.contains("<option value=\"turbo\" disabled=true selected=true>turbo</option>"),
+        "{mode}"
+    );
+
+    panel.window.click(panel.add);
+    let banner = panel.banner();
+    assert!(
+        banner.contains("the value of `Argument` is a number"),
+        "{banner}"
+    );
+    assert_eq!(panel.filters(), [plugin_filter(WIDGETS, broken)]);
+
+    for (label, text) in [
+        ("Argument", ""),
+        ("Count", "3"),
+        ("Level", "50"),
+        ("Loud", "true"),
+        ("Mode", "fast"),
+        ("Rate", "1.5"),
+    ] {
+        panel.set(label, text);
+    }
+    let mode = field(&panel.window.html(), "Mode");
+    assert!(!mode.contains("turbo"), "{mode}");
+    panel.window.click(panel.add);
+    assert_eq!(panel.banner(), "");
+    // The new options hold only the keys that the plugin declares.
+    assert_eq!(panel.filters(), [plugin_filter(WIDGETS, default_options())]);
+}
