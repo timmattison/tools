@@ -80,6 +80,15 @@ const FIRST_PART: usize = 1024;
 /// The file is sparse, so it uses almost no space on the disk.
 const ENDLESS_BYTES: u64 = 1 << 40;
 
+/// The shell that starts a run in the background.
+const SHELL: &str = "/bin/sh";
+
+/// The script that starts `prcp` as a background job of a terminal, as a person
+/// does with `&`. `set -m` gives the job a process group of its own. Standard
+/// input is the FIFO of `$ANSWERS`, because a job in the background must not
+/// read the terminal. The shell ends with the status of the job.
+const IN_THE_BACKGROUND: &str = r#"set -m; "$0" "$@" < "$ANSWERS" & wait "$!""#;
+
 /// What the destination holds before the run.
 const OLD_CONTENT: &[u8] = b"old content";
 
@@ -111,6 +120,8 @@ enum Streams {
     Pipes,
     /// One terminal, which also is the controlling terminal of the run.
     Terminal,
+    /// The same terminal, but a shell has it and the run is a job in the background.
+    Background,
 }
 
 /// One run of `prcp`. The process is killed when the test lets it go.
@@ -164,7 +175,7 @@ impl Run {
                     Some(writer),
                 )
             }
-            Streams::Terminal => {
+            Streams::Terminal | Streams::Background => {
                 let (master, slave) = open_terminal();
                 // SAFETY: `login_tty` makes a session, claims the terminal, and
                 // copies the descriptor to the three streams. Each step is one
@@ -261,13 +272,6 @@ impl Run {
         self.look();
         self.child.wait().unwrap()
     }
-
-    /// Close each copy of the streams that the test holds. For a terminal, this is
-    /// what a closed window does.
-    fn close_streams(&mut self) {
-        self.output = None;
-        self.input = None;
-    }
 }
 
 /// Set whether a read or a write of `end` blocks.
@@ -320,6 +324,15 @@ fn make_fifo(path: &Path) {
     assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
 }
 
+/// Open the FIFO at `path` for a write. Give `None` until a reader opens it.
+fn open_fifo(path: &Path) -> Option<File> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()
+}
+
 /// Write to the pipe `end` until it holds no more, so that the next write of
 /// the run blocks.
 fn fill_pipe(end: &mut PipeWriter) {
@@ -361,6 +374,8 @@ struct HeldCopy {
     destination: PathBuf,
     content: Vec<u8>,
     run: Run,
+    /// Types into the terminal of the run. Without a terminal, this is standard input.
+    keys: Option<File>,
     /// The end of the FIFO that `prcp` reads as its source.
     feed: Option<File>,
     /// The number of bytes that went into `feed`.
@@ -379,7 +394,19 @@ impl HeldCopy {
         fs::write(&destination, OLD_CONTENT).unwrap();
         fs::set_permissions(&destination, Permissions::from_mode(OLD_MODE)).unwrap();
 
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"));
+        let answers = temp.path().join("answers");
+        let mut command = if setup.streams == Streams::Background {
+            make_fifo(&answers);
+            let mut shell = childenv::fixture_command(SHELL);
+            shell.env("ANSWERS", &answers).args([
+                "-c",
+                IN_THE_BACKGROUND,
+                env!("CARGO_BIN_EXE_prcp"),
+            ]);
+            shell
+        } else {
+            childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"))
+        };
         command
             .env("COLUMNS", TEST_COLUMNS)
             .env("TERM", "xterm-256color")
@@ -399,6 +426,15 @@ impl HeldCopy {
             reader
         });
         let mut run = Run::start(command, setup.streams, setup.ignored);
+        let keys = run.input.as_ref().unwrap().try_clone().unwrap();
+        if setup.streams == Streams::Background {
+            run.wait_until("the job must open its answers", |run| {
+                let writer = open_fifo(&answers);
+                let is_open = writer.is_some();
+                run.input = writer.or(run.input.take());
+                is_open
+            });
+        }
         run.wait_until("prcp must ask to overwrite", |run| {
             run.text().contains(OVERWRITE_QUESTION)
         });
@@ -409,6 +445,7 @@ impl HeldCopy {
             destination,
             content,
             run,
+            keys: Some(keys),
             feed: None,
             fed: 0,
         }
@@ -420,22 +457,24 @@ impl HeldCopy {
         let aside = copy.source.with_extension("aside");
         fs::rename(&copy.source, &aside).unwrap();
         make_fifo(&copy.source);
-        // An open of a FIFO for a write fails until a reader opens it.
         let fifo = copy.source.clone();
         let mut feed = None;
         copy.run
             .type_until(b"y\n", "prcp must open its source", |_| {
-                feed = OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&fifo)
-                    .ok();
+                feed = open_fifo(&fifo);
                 feed.is_some()
             });
         copy.feed = feed;
         fs::rename(&aside, &copy.source).unwrap();
         copy.feed_and_wait(FIRST_PART);
         copy
+    }
+
+    /// Close each copy of the terminal that the test holds, as a closed window does.
+    fn close_terminal(&mut self) {
+        self.keys = None;
+        self.run.input = None;
+        self.run.output = None;
     }
 
     /// Give `count` more bytes of the source to `prcp`.
@@ -585,12 +624,32 @@ fn a_closed_terminal_does_not_stop_a_move_whose_parent_ignores_the_hangup() {
         ..Setup::default()
     });
 
-    copy.run.close_streams();
+    copy.close_terminal();
     copy.feed_and_wait(FIRST_PART);
     copy.feed_the_rest();
 
     copy.assert_complete();
     assert!(!copy.source.exists(), "the move must remove its source");
+}
+
+// The system suspends a job in the background that changes the mode of its
+// terminal or reads it. A shell that exits sends SIGTERM to a suspended job, and
+// `nohup` does not protect from that signal.
+#[test]
+fn a_run_in_the_background_does_not_touch_the_terminal() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Background,
+        ..Setup::default()
+    });
+
+    let keys = copy.keys.as_mut().unwrap();
+    keys.write_all(b"a line for the shell\n").unwrap();
+    for _ in 0..5 {
+        copy.feed_and_wait(FIRST_PART);
+    }
+    copy.feed_the_rest();
+
+    copy.assert_complete();
 }
 
 #[test]
@@ -600,7 +659,7 @@ fn a_closed_terminal_removes_the_partial_file() {
         ..Setup::default()
     });
 
-    copy.run.close_streams();
+    copy.close_terminal();
 
     copy.assert_final_stop(HANGUP_STATUS);
 }
