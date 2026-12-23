@@ -3005,3 +3005,78 @@ fn a_click_with_the_pause_tool_after_the_end_of_the_edited_recording_shows_the_r
         "{banner}"
     );
 }
+
+/// The edit that adds a pause of `duration` at the point `at` of the timeline,
+/// as the first filter of the project.
+fn pause_edit(at: f64, duration: f64) -> Edit {
+    Edit::AddFilter {
+        index: 0,
+        filter: pause_filter(at, duration),
+    }
+}
+
+/// The start tag of the mark of a pause at `x` in the window, in pixels.
+fn pause_mark_at(x: f64) -> String {
+    format!("class=\"pause-mark\" style=\"left: {x}px;\"")
+}
+
+#[test]
+fn a_pause_shows_a_mark_with_its_duration_at_its_time() {
+    let mut page = Page::open(vec![pause_edit(20.0, 2.5)]);
+    let html = page.html();
+    // 20 pixels each second put 20 seconds at 400 pixels.
+    assert!(html.contains(&pause_mark_at(400.0)), "{html}");
+    assert!(html.contains(">2.5 s</span>"), "{html}");
+    assert!(html.contains("Pause of 2.5 s at 0:20.0"), "{html}");
+
+    page.undo_all();
+    let html = page.html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+#[test]
+fn the_mark_of_a_pause_shows_at_the_place_of_the_click_that_added_it() {
+    // The speed change and the earlier pause each move the time of the render,
+    // but the timeline shows project time.
+    let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
+    let layer = page.turn_pause_tool_on();
+    for time in [20.0, 30.0] {
+        page.press_at(layer, x_at(time));
+    }
+
+    let html = page.html();
+    for time in [20.0, 30.0] {
+        assert!(
+            html.contains(&pause_mark_at(x_at(time))),
+            "{time} in {html}"
+        );
+    }
+    assert_eq!(html.matches("class=\"pause-mark\"").count(), 2, "{html}");
+}
+
+#[test]
+fn a_zoom_moves_the_mark_of_a_pause_and_hides_a_mark_outside_the_window() {
+    let mut page = Page::open(vec![pause_edit(20.0, 1.0)]);
+    page.key("+", Modifiers::empty());
+    let x = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent())
+        .x_of(20.0);
+    let html = page.html();
+    assert!(html.contains(&pause_mark_at(x)), "{html}");
+
+    // Each more zoom at the center, 30 s, moves the mark to the left.
+    for _ in 0..10 {
+        page.key("+", Modifiers::empty());
+    }
+    let html = page.html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+#[test]
+fn a_pause_of_a_project_that_does_not_render_shows_no_mark() {
+    // The pause starts after the end of the recording, so the render fails and
+    // the pause has no place on the timeline.
+    let html = Page::open(vec![pause_edit(LENGTH + 10.0, 1.0)]).html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
