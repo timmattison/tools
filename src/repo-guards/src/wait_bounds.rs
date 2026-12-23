@@ -35,7 +35,8 @@
 //! source of such a wait is the same as the source of a wait for an event, so
 //! the name must tell them apart. A name passes when it has one of
 //! [`SHORT_WORDS`] and none of [`LIMIT_WORDS`]. The rule applies to a constant,
-//! to a local variable, and to a parameter.
+//! to a local variable, and to a parameter. The name of one part does not excuse
+//! a sum, and the name of a count says nothing about the time that it multiplies.
 //!
 //! # What is read
 //!
@@ -444,12 +445,18 @@ impl Known {
         }
     }
 
-    /// The result of an operation on `self` and `other`.
-    fn combine(self, other: Self, amount: f64) -> Self {
+    /// The result of `operation` on `self` and `other`. A part with a short name
+    /// is not the origin of a result that is not `short_on_purpose`.
+    fn combine(self, other: Self, operation: Operation, short_on_purpose: bool) -> Self {
+        let amount = operation.amount(self.amount, other.amount);
+        let origin = |part: Self| {
+            let blamed = short_on_purpose || !part.short_on_purpose;
+            part.origin.filter(|_| blamed)
+        };
         Self {
             amount,
-            short_on_purpose: self.short_on_purpose || other.short_on_purpose,
-            origin: self.origin.or(other.origin),
+            short_on_purpose,
+            origin: origin(self).or_else(|| origin(other)),
         }
     }
 }
@@ -559,6 +566,19 @@ impl Operation {
         }
     }
 
+    /// True when the result for `left` and `right` is short on purpose. For a
+    /// product and a quotient, `left` is the time, because the name of a count,
+    /// such as `POLL_ATTEMPTS`, says nothing about the time.
+    fn is_short_on_purpose(self, left: &Known, right: &Known) -> bool {
+        match self {
+            Self::Add => [left, right]
+                .iter()
+                .all(|part| part.short_on_purpose || part.amount <= 0.0),
+            Self::Shorter => left.short_on_purpose || right.short_on_purpose,
+            Self::Subtract | Self::Multiply | Self::Divide => left.short_on_purpose,
+        }
+    }
+
     /// The result for two values. When one side is unknown, the result is the
     /// longest time that the other side permits.
     fn apply(self, left: Value, right: Value) -> Value {
@@ -566,15 +586,19 @@ impl Operation {
         match (self, left, right) {
             (Self::Subtract, Instant, Instant) => Elapsed { unit: None },
             (_, Instant, _) => Unknown,
+            // No side of a product of two numbers is the time.
+            (Self::Multiply | Self::Divide, Number(a), Number(b)) => {
+                Number(a.combine(b, self, false))
+            }
             (_, Number(a), Number(b)) => {
-                let amount = self.amount(a.amount, b.amount);
-                Number(a.combine(b, amount))
+                let short = self.is_short_on_purpose(&a, &b);
+                Number(a.combine(b, self, short))
             }
             (Self::Add | Self::Subtract | Self::Shorter, Time(a), Time(b))
             | (Self::Multiply | Self::Divide, Time(a), Number(b))
-            | (Self::Multiply, Number(a), Time(b)) => {
-                let amount = self.amount(a.amount, b.amount);
-                Time(a.combine(b, amount))
+            | (Self::Multiply, Number(b), Time(a)) => {
+                let short = self.is_short_on_purpose(&a, &b);
+                Time(a.combine(b, self, short))
             }
             // An elapsed time gives no allowance, so the other side is all of it.
             (Self::Add, Elapsed { .. }, time @ Time(_))
