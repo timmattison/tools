@@ -244,6 +244,45 @@ impl Panel {
             .collect()
     }
 
+    /// The Edit button and the Remove button of each row that the load of the
+    /// plugins made. The Add Filter button comes before them.
+    fn row_buttons(&self) -> Vec<(ElementId, ElementId)> {
+        let buttons = &self.window.newest;
+        assert_eq!(buttons.first(), Some(&self.add), "{buttons:?}");
+        let rows = self.rows().len();
+        assert_eq!(buttons.len(), 1 + 2 * rows, "{buttons:?}");
+        buttons[1..]
+            .chunks_exact(2)
+            .map(|row| (row[0], row[1]))
+            .collect()
+    }
+
+    /// The value of the input of the field with the text `label`.
+    fn value(&self, label: &str) -> String {
+        text_between(&field(&self.window.html(), label), " value=\"", "\"")
+    }
+
+    /// Whether the form changes a filter of the project. Else it adds one.
+    fn is_in_edit(&self) -> bool {
+        let page = self.window.html();
+        let [add, save, cancel] =
+            [">Add Filter<", ">Save Filter<", ">Cancel<"].map(|button| page.contains(button));
+        assert_eq!([add, save], [!cancel, cancel], "{page}");
+        cancel
+    }
+
+    /// Applies `edit` to the project, as a different panel does.
+    fn apply(&mut self, edit: Edit) {
+        let mut loaded = self.loaded;
+        self.window.dom.in_runtime(|| {
+            loaded.with_mut(|document| {
+                let open = document.as_mut().expect("a document");
+                open.editor.apply(edit).expect("an edit that applies");
+            });
+        });
+        self.window.render();
+    }
+
     /// The filters of the project.
     fn filters(&self) -> Vec<AppliedFilter> {
         self.window.dom.in_runtime(|| {
@@ -503,17 +542,8 @@ async fn each_plugin_filter_has_a_row_and_remove_takes_it_away() {
     let home = home_with(&widgets_manifest());
     let filters = vec![
         plugin_filter(WIDGETS, default_options()),
-        crate::filters::time_dilation::applied(
-            FilterRegion::All,
-            Speed::new(2.0).expect("a speed"),
-        ),
-        AppliedFilter {
-            region: FilterRegion::Range {
-                start: Seconds::new(1.5).expect("a time"),
-                end: Seconds::new(20.0).expect("a time"),
-            },
-            ..plugin_filter(WIDGETS, changed_options())
-        },
+        built_in_filter(),
+        changed_filter(),
     ];
     let mut panel = Panel::with_filters(&home, filters.clone()).await;
     let first = "widgets: the whole timeline";
@@ -521,10 +551,10 @@ async fn each_plugin_filter_has_a_row_and_remove_takes_it_away() {
                   Level 12.5, Loud false, Mode slow, Rate 2";
     assert_eq!(panel.rows(), [first, second]);
 
-    // Each row has a Remove button, after the Add button.
-    let buttons = panel.window.newest.clone();
-    assert_eq!(buttons.len(), 1 + 2, "{buttons:?}");
-    panel.window.click(buttons[2]);
+    let [_, (_, remove)] = panel.row_buttons()[..] else {
+        panic!("the panel has two rows");
+    };
+    panel.window.click(remove);
     assert_eq!(panel.banner(), "");
     assert_eq!(panel.rows(), [first]);
     assert_eq!(panel.filters(), filters[..2]);
@@ -534,4 +564,83 @@ async fn each_plugin_filter_has_a_row_and_remove_takes_it_away() {
     assert_eq!(panel.filters(), filters);
     panel.step(HistoryStep::Redo);
     assert_eq!(panel.filters(), filters[..2]);
+}
+
+/// The time dilation filter of the editor on the whole timeline. It is no
+/// plugin filter.
+fn built_in_filter() -> AppliedFilter {
+    crate::filters::time_dilation::applied(FilterRegion::All, Speed::new(2.0).expect("a speed"))
+}
+
+/// A `widgets` filter from 1.5 s to 20 s with `changed_options`.
+fn changed_filter() -> AppliedFilter {
+    AppliedFilter {
+        region: FilterRegion::Range {
+            start: Seconds::new(1.5).expect("a time"),
+            end: Seconds::new(20.0).expect("a time"),
+        },
+        ..plugin_filter(WIDGETS, changed_options())
+    }
+}
+
+/// The panel of a project with a built-in filter and `changed_filter`, after a
+/// click on the Edit button of the one row.
+async fn panel_in_edit() -> Panel {
+    let filters = vec![built_in_filter(), changed_filter()];
+    let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    assert!(!panel.is_in_edit());
+    let [(edit, _)] = panel.row_buttons()[..] else {
+        panic!("the panel has one row");
+    };
+    panel.window.click(edit);
+    assert!(panel.is_in_edit());
+    panel
+}
+
+#[tokio::test]
+async fn save_filter_changes_the_options_of_a_filter_as_one_undo_step() {
+    let mut panel = panel_in_edit().await;
+    let page = panel.window.html();
+    for (label, text) in [
+        ("Start (s)", "1.5"),
+        ("End (s)", "20"),
+        ("Argument", "日本語 🎉"),
+        ("Count", "7"),
+        ("Level", "12.5"),
+        ("Probe", "echo"),
+        ("Rate", "2"),
+    ] {
+        assert_eq!(panel.value(label), text, "{label}");
+    }
+    assert!(!field(&page, "Loud").contains("checked"), "{page}");
+    let slow = menu_option("slow", "slow", true);
+    assert!(field(&page, "Mode").contains(&slow), "{page}");
+    // A different plugin is a different filter, thus the menu is off.
+    let menu = field(&page, "Plugin");
+    assert!(menu.starts_with("<select disabled=true>"), "{menu}");
+
+    panel.set("Count", "11");
+    panel.window.click(panel.add);
+    let banner = panel.banner();
+    let start = "Failed to change the plugin filter: the value of `Count` is 11, which is above";
+    assert!(banner.starts_with(start), "{banner}");
+    assert_eq!(panel.filters(), [built_in_filter(), changed_filter()]);
+    assert!(panel.is_in_edit());
+
+    panel.set("Count", "8");
+    panel.window.click(panel.add);
+    assert_eq!(panel.banner(), "");
+    let saved = AppliedFilter {
+        options: changed_options().with("count", 8),
+        ..changed_filter()
+    };
+    assert_eq!(panel.filters(), [built_in_filter(), saved.clone()]);
+    assert!(!panel.is_in_edit());
+    assert_eq!(panel.value("Count"), "3");
+    assert_eq!(panel.value("Start (s)"), "");
+
+    panel.step(HistoryStep::Undo);
+    assert_eq!(panel.filters(), [built_in_filter(), changed_filter()]);
+    panel.step(HistoryStep::Redo);
+    assert_eq!(panel.filters(), [built_in_filter(), saved]);
 }
