@@ -65,10 +65,9 @@ impl Fixture {
     /// A command for the real binary with a hermetic environment.
     fn command(&self) -> Command {
         let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
-        // A failed execve of one PATH entry makes execvp go on to the next entry,
-        // so a real `op` further along PATH would run. /usr/bin holds `git`;
-        // neither it nor /bin holds an `op`. The PATH of the test process is
-        // never read.
+        // /usr/bin holds `git`, and it can also hold a real `op`. Thus a test
+        // whose fake `op` cannot start sets PATH again. The PATH of the test
+        // process is never read.
         let mut path = self.path("bin").into_os_string();
         path.push(":/usr/bin:/bin");
         command
@@ -300,8 +299,16 @@ fn unstartable_op_writes_spawn_error_pairs() {
     let interpreter = unique_token("interpreter");
     let script = fixture.path("bin").join("op");
     write_executable(&script, format!("#!/nonexistent/{interpreter}\n")).expect("write script");
+    // A failed execve of one PATH entry makes execvp go on to the next entry, so
+    // a real `op` further along PATH would run. This PATH has one entry.
+    fixture.install_script("git", "exec /usr/bin/git \"$@\"");
 
-    let output = fixture.read(REFERENCE);
+    let output = fixture
+        .command()
+        .env("PATH", fixture.path("bin"))
+        .args(["read", REFERENCE])
+        .output()
+        .expect("run op-cache");
 
     assert!(!output.status.success(), "op-cache should fail");
     let records = records(&audit_text(&fixture));
