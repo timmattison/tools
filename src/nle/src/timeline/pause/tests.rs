@@ -4,8 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
+use crate::filters::color_scheme::{self, ColorScheme};
+use crate::filters::fast_forward::{self, Acceleration, Mode};
+use crate::filters::idle_compression::{self, IdleCompression};
+use crate::filters::keystroke_hud::{self, HudOptions};
+use crate::filters::redaction::{self, Find, Redaction, Replacement};
 use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{Knot, TimeMap};
+use crate::preview::PreviewTheme;
 use crate::types::{
     AppliedFilter, Clip, ClipId, Event, EventType, Recording, TimelineTrack, TrackId, Transition,
 };
@@ -126,6 +132,94 @@ fn index_at(editor: &Editor, time: f64) -> usize {
         })
         .expect("a pause at the time")
         .index
+}
+
+/// Gives the pause at `time` of `editor` the length `duration`, as the pause
+/// panel does.
+fn resize(editor: &mut Editor, time: f64, duration: f64) {
+    let index = index_at(editor, time);
+    let edit = resize_pause(editor.project(), index, seconds(duration)).unwrap();
+    editor.apply_renderable(edit).unwrap();
+}
+
+/// Removes the pause at `time` of `editor`, as the pause panel does.
+fn remove(editor: &mut Editor, time: f64) {
+    let index = index_at(editor, time);
+    editor
+        .apply_renderable(Edit::RemoveFilter { index })
+        .unwrap();
+}
+
+/// Each kind of filter that a panel of the window can add between two clicks,
+/// with a name. No one removes the time 10 s or 20 s of the project.
+fn filters_between_clicks() -> Vec<(&'static str, AppliedFilter)> {
+    let redaction = Redaction::new(Find::Text("5;".to_owned()), Replacement::Asterisks, false);
+    let accelerate = Mode::Accelerate(Acceleration::new(2.0).unwrap());
+    let idle = IdleCompression::new(0.5, 0.25).unwrap();
+    vec![
+        (
+            "redaction",
+            redaction::applied(FilterRegion::All, &redaction.unwrap()),
+        ),
+        (
+            "color scheme",
+            color_scheme::applied(FilterRegion::All, &ColorScheme::new(PreviewTheme::Dracula)),
+        ),
+        (
+            "keystroke HUD",
+            keystroke_hud::applied(FilterRegion::All, &HudOptions::default()),
+        ),
+        (
+            "speed",
+            time_dilation::applied(range(0.0, 5.0), Speed::new(2.0).unwrap()),
+        ),
+        (
+            "fast-forward that skips to the end",
+            fast_forward::applied(range(0.0, 5.0), Mode::SkipToEnd),
+        ),
+        (
+            "fast-forward that accelerates",
+            fast_forward::applied(range(0.0, 5.0), accelerate),
+        ),
+        (
+            "idle compression before the pauses",
+            idle_compression::applied(range(0.0, 5.0), idle),
+        ),
+        (
+            "idle compression after the pauses",
+            idle_compression::applied(range(40.0, 50.0), idle),
+        ),
+    ]
+}
+
+/// An editor with a pause of 2 s at 10 s, then `between`, then a pause of 1 s
+/// at 20 s.
+fn two_pauses_around(between: AppliedFilter) -> Editor {
+    let mut editor = editor_with(Vec::new());
+    click(&mut editor, 10.0, 2.0);
+    let index = editor.project().filters.len();
+    editor
+        .apply_renderable(Edit::AddFilter {
+            index,
+            filter: between,
+        })
+        .unwrap();
+    click(&mut editor, 20.0, 1.0);
+    editor
+}
+
+/// Asserts that `places` of `editor` is `expected` for the filter `name`.
+fn assert_places_with(name: &str, editor: &Editor, expected: &[(f64, f64)]) {
+    let got = places(editor);
+    let close = got.len() == expected.len()
+        && got
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a.0 - b.0).abs() <= TOLERANCE && (a.1 - b.1).abs() <= TOLERANCE);
+    assert!(
+        close,
+        "{name}: expected the pauses {expected:?}, got {got:?}"
+    );
 }
 
 /// A stage that ends at 55 s, after the first 10 s of 60 s play in 5 s.
@@ -405,4 +499,52 @@ fn a_new_duration_keeps_the_point_and_the_region_of_the_pause() {
     assert_eq!(resize_pause(project, 1, seconds(2.0)), None);
     assert_eq!(resize_pause(project, 0, seconds(4.5)), None);
     assert_eq!(resize_pause(project, 2, seconds(4.5)), None);
+}
+
+#[test]
+fn a_change_of_a_pause_moves_no_later_pause_after_another_filter() {
+    for (name, between) in filters_between_clicks() {
+        let mut editor = two_pauses_around(between.clone());
+        assert_places_with(name, &editor, &[(10.0, 2.0), (20.0, 1.0)]);
+        resize(&mut editor, 10.0, 10.0);
+        assert_places_with(name, &editor, &[(10.0, 10.0), (20.0, 1.0)]);
+
+        let mut editor = two_pauses_around(between);
+        remove(&mut editor, 10.0);
+        assert_places_with(name, &editor, &[(20.0, 1.0)]);
+    }
+}
+
+#[test]
+fn the_removal_of_a_pause_keeps_a_pause_at_the_end_of_the_recording() {
+    let mut editor = editor_with(Vec::new());
+    click(&mut editor, 10.0, 2.0);
+    editor
+        .apply_renderable(Edit::AddFilter {
+            index: 1,
+            filter: first_ten_seconds_twice_as_fast(),
+        })
+        .unwrap();
+    click(&mut editor, LENGTH, 1.0);
+
+    remove(&mut editor, 10.0);
+
+    assert_places(&editor, &[(LENGTH, 1.0)]);
+}
+
+#[test]
+fn one_undo_takes_back_a_new_duration_and_the_later_points() {
+    let redaction = filters_between_clicks().remove(0).1;
+    let mut editor = two_pauses_around(redaction.clone());
+    let before = editor.project().filters.clone();
+
+    resize(&mut editor, 10.0, 10.0);
+
+    // The later pause got a new point.
+    assert_eq!(
+        editor.project().filters,
+        vec![pause(10.0, 10.0), redaction, pause(30.0, 1.0)]
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.project().filters, before);
 }
