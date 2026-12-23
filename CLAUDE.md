@@ -257,7 +257,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   `cdknuke`, and the end-to-end tests of a dry run and a real run
 - `nwt` - the usage error that clap gives for the removed `--tmux` flag
 - `prcp` - the `--shell-setup` refusal and help tests, and the end-to-end tests of
-  `-R`, the landing preview, and the final check
+  `-R`, the landing preview, the final check, and the stop signals
 - `prgz` - render tests of the closing report
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
@@ -1036,6 +1036,8 @@ A site that registers a different signal states its exemption with
 - `wb` - the end of a limit run, through `register_flag`
 - `prgz` - the stop of a compression, through
   `register_flag_then_exit_with_partial_file`
+- `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
+  SIGINT, through `first_stop_signal`
 
 ### Tools That Still Register Directly
 
@@ -1044,7 +1046,6 @@ here when the tool moves.
 
 - `beta` - issue #659
 - `krt` - issue #660
-- `prcp` - issue #662
 - `bibibi` - issue #663
 - `subito` - issue #664
 - `popstop` - issue #665

@@ -14,6 +14,7 @@ Copy files with a beautiful progress bar: `prcp <source>... <destination>`
 - Elapsed time, ETA, and completion percentage
 - Pause/resume with spacebar
 - Ctrl+C to cancel cleanly with proper terminal cleanup
+- A closed terminal, a dropped SSH session, or a `kill` leaves no partial file (see below)
 - 16MB buffer size for efficient copying
 - Preserves file permissions
 - Wildcard/glob support (e.g., `prcp *.txt backup/`)
@@ -143,6 +144,18 @@ A move refuses, before the first copy, two sources that overlap. A source that i
 one case, and a source given twice is the other. `prcp` names both paths and the fix: give only the outer directory,
 or give the source once. A `**` glob with `-R` can give such sources without you typing them. A copy (no `--rm`) does
 not refuse them.
+
+**Signals**
+
+- **Ctrl+C (SIGINT)** is a cancel request. While `prcp` copies or verifies a file, it asks you to confirm the
+  cancel, and it continues when you say no.
+- **SIGHUP and SIGTERM** are a final stop. A closed terminal and a dropped SSH session send SIGHUP, and `kill` sends
+  SIGTERM. `prcp` asks nothing. It removes the destination file that it copies or verifies at that moment, and it
+  exits with 129 (SIGHUP) or 143 (SIGTERM). The files that it completed before stay.
+- **A move (`--rm`)** that gets one of these two signals before the removal of the originals removes no source, also
+  during the final check. After the removal starts, `prcp` finishes it first. The exit status is the same.
+- **`nohup prcp ... &`** keeps its run when the terminal closes, because `prcp` leaves a signal that its parent
+  ignores alone.
 
 **Want a `prmv` shorthand?**
 
