@@ -29,6 +29,11 @@ impl Loaded {
         }
     }
 
+    /// The log of the plugin, over its load and all of its calls.
+    pub(crate) fn log(&self) -> &PluginLog {
+        &self.log
+    }
+
     /// Runs `body` in the sandbox, with the log of this plugin.
     pub(crate) fn run<R: Send>(
         &self,
@@ -197,6 +202,6 @@ impl Plugin {
     /// The log of the plugin, over its load and all of its calls.
     #[must_use]
     pub fn log(&self) -> &PluginLog {
-        &self.loaded().log
+        self.loaded().log()
     }
 }

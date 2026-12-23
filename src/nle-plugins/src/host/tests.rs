@@ -268,6 +268,19 @@ fn filter_that_logs_and_traps_at_its_start(message: &str) -> Fixture {
     ))
 }
 
+#[test]
+fn the_load_error_holds_each_line_of_the_start_code() {
+    let fixture = filter_that_logs_and_traps_at_its_start("1\n2\n3\n4\n5\n6\n7");
+    let Err(LoadError::Plugin { problem, .. }) = fixture.load(LIMITS) else {
+        panic!("the load did not fail at the component");
+    };
+    let LoadProblem::Start { log, .. } = *problem else {
+        panic!("the component failed for another cause: {problem}");
+    };
+    let lines: Vec<&str> = log.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(lines, ["1", "2", "3", "4", "5", "6", "7"]);
+}
+
 /// The log is the only place that has the message of a panic.
 #[test]
 fn the_load_error_shows_what_the_start_code_wrote() {

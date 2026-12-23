@@ -278,6 +278,8 @@ panic.
 - The host keeps the newest 1 MiB of each plugin in memory. Each plugin has a
   log of its own.
 - Read the log with `plugin.log().lines()`, as the test above does.
+- When the component does not start, no plugin exists. The load error shows the
+  last 5 lines of the log, and `LoadProblem::Start` holds all of them.
 
 ## Other languages
 

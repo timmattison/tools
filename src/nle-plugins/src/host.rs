@@ -213,6 +213,9 @@ fn check_instance(
             let instance = instance.instantiate(&mut *store)?;
             Ok(bindings(store, &instance))
         })
-        .map_err(LoadProblem::Start)?
+        .map_err(|failure| LoadProblem::Start {
+            failure,
+            log: loaded.log().lines(),
+        })?
         .map_err(interface)
 }

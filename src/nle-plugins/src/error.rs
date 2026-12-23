@@ -2,7 +2,14 @@
 
 use std::path::PathBuf;
 
+use crate::log::LogLine;
 use crate::manifest::{PluginName, PluginType};
+
+/// The lines at the end of a log that the text of a load error shows.
+const SHOWN_LOG_LINES: usize = 5;
+
+/// The characters of one log line that the text of a load error shows.
+const SHOWN_LINE_CHARS: usize = 200;
 
 /// The reason why the editor refuses the manifest of a plugin.
 #[derive(Debug, thiserror::Error)]
@@ -152,7 +159,7 @@ impl CallFailure {
     }
 
     /// The next step after a failed load. It differs from the step of a call:
-    /// at the load no range exists, and the plugin has no log to read. A
+    /// at the load no range exists, and the error itself shows the log. A
     /// failure of the editor or of the system keeps the step of a call.
     fn load_step(&self) -> &'static str {
         match self {
@@ -254,8 +261,52 @@ pub enum LoadProblem {
     )]
     Interface(String),
     /// The component does not start.
-    #[error("its component does not start: it {0}{step}", step = .0.load_step())]
-    Start(#[source] CallFailure),
+    #[error(
+        "its component does not start: it {failure}{}{}",
+        log_end(.log),
+        .failure.load_step()
+    )]
+    Start {
+        /// The cause.
+        #[source]
+        failure: CallFailure,
+        /// Each line that the start code wrote, with the oldest line first.
+        log: Vec<LogLine>,
+    },
+}
+
+/// The last lines of `log`, for the text of a load error. A text that is not
+/// empty starts with one space.
+fn log_end(log: &[LogLine]) -> String {
+    if log.is_empty() {
+        return String::new();
+    }
+    let first = log.len().saturating_sub(SHOWN_LOG_LINES);
+    let lines: Vec<String> = log.iter().skip(first).map(shown_line).collect();
+    format!(" The last lines of its log are: {}.", lines.join(", "))
+}
+
+/// A log line in backticks. The plugin wrote the text, thus a control
+/// character does not reach a terminal, and a long line is cut.
+fn shown_line(line: &LogLine) -> String {
+    let mut characters = line.text.chars();
+    let shown: String = characters
+        .by_ref()
+        .take(SHOWN_LINE_CHARS)
+        .map(|character| {
+            if character.is_control() {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                character
+            }
+        })
+        .collect();
+    let cut = if characters.next().is_some() {
+        "…"
+    } else {
+        ""
+    };
+    format!("`{shown}{cut}`")
 }
 
 /// The reason why the editor does not load a plugin folder.
