@@ -709,6 +709,37 @@ async fn an_analyzer_with_no_loaded_plugin_has_a_row_with_only_remove() {
     assert!(!page.contains("role=\"alert\""), "{page}");
 }
 
+/// No built-in analyzer exists, thus an analyzer with a kind that has no prefix
+/// `plugin:` always fails. A person who edited the project file can make one.
+#[tokio::test]
+async fn an_analyzer_of_a_kind_with_no_prefix_has_a_row_with_its_reason_and_remove() {
+    let mut document = Analyzers::open(&home()).await;
+    document
+        .analyze([AppliedAnalyzer {
+            kind: FilterKind::new(PAUSES),
+            options: FilterOptions::new(),
+        }])
+        .await;
+
+    let rows = document.rows();
+    let [(text, below)] = rows.as_slice() else {
+        panic!("not one row for the analyzer: {}", document.page());
+    };
+    assert_eq!(text, PAUSES);
+    assert!(below.contains("class=\"plugin-failure"), "{below}");
+    assert!(
+        below.contains("no analyzer plugin `find-pauses` is loaded"),
+        "{below}"
+    );
+
+    let [_, remove] = document.row_buttons();
+    document.window.click(remove);
+    assert_eq!(document.applied(), []);
+    let page = document.page();
+    assert_eq!(rows_of(&page), []);
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
 /// Tim decided on issue #811: the markers are on the strip under the tracks, with
 /// a color of their own, and with no click.
 #[tokio::test]
