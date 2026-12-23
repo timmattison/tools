@@ -50,6 +50,7 @@
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![warn(clippy::missing_docs_in_private_items)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -57,6 +58,8 @@
 )]
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+#[cfg(target_os = "macos")]
+use rustix::process::{kill_process, Pid, Signal};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -191,6 +194,18 @@ const FLAG_INTERVAL: &str = "--interval";
 #[cfg(target_os = "macos")]
 const FLAG_ROUNDS: &str = "--rounds";
 
+/// The flag that names the time which stops a run.
+#[cfg(target_os = "macos")]
+const FLAG_DURATION: &str = "--duration";
+
+/// The time after which each live run ends itself.
+///
+/// A test run that somebody kills drops nothing, and this bound then ends the
+/// runs that it left. The value stands above four times [`PATIENCE`], which
+/// bounds a test that passes, and under [`STALE_LOCK`].
+#[cfg(target_os = "macos")]
+const LIFE_OF_A_RUN: &str = "260s";
+
 /// The flag that names the last TTL that a round probes.
 #[cfg(target_os = "macos")]
 const FLAG_MAX_TTL: &str = "--max-ttl";
@@ -247,11 +262,11 @@ const TWO: &str = "2";
 #[cfg(target_os = "macos")]
 const FIVE: &str = "5";
 
-/// The period of one round of the collision test.
+/// A period that makes the rounds of a run come fast.
 ///
-/// The two runs of that test record [`FIVE`] rounds each, so this period puts
-/// the whole test inside one second. Every other live test of this file takes
-/// the period that `krt` holds by default.
+/// The two runs of the collision test record [`FIVE`] rounds each, so this
+/// period puts that whole test inside one second. A test of an ignored hangup
+/// waits for new rounds, and it takes this period too.
 #[cfg(target_os = "macos")]
 const A_SHORT_INTERVAL: &str = "200ms";
 
@@ -259,8 +274,8 @@ const A_SHORT_INTERVAL: &str = "200ms";
 ///
 /// The round limit is what stops such a run, and it is what bounds the wait of
 /// each test that takes these flags. One of those waits carries no deadline of
-/// its own, so a reader who takes the round limit away leaves a test that holds
-/// every commit of the repository.
+/// its own, so a reader who takes the round limit away leaves a test that waits
+/// for [`LIFE_OF_A_RUN`] and then fails.
 ///
 /// The TTL limit is what makes the status line of that round read the same in
 /// each run. The tracer holds more than one TTL in the air at a time, and the
@@ -520,6 +535,24 @@ const TERMINAL_SIGNALS: [&str; 9] = [
     "ALACRITTY_SOCKET",
 ];
 
+/// The path of the binary that cargo built for these tests.
+const KRT: &str = env!("CARGO_BIN_EXE_krt");
+
+/// The shell that sets a signal to ignore and then replaces itself with `krt`.
+/// An ignored signal stays ignored after `exec`.
+#[cfg(target_os = "macos")]
+const SHELL: &str = "/bin/sh";
+
+/// The script that starts `krt` on a terminal as `nohup` does. `nohup` itself
+/// moves standard output off the terminal, and the run then draws no table.
+#[cfg(target_os = "macos")]
+const IGNORE_A_HANGUP: &str = "trap '' HUP; exec \"$0\" \"$@\"";
+
+/// The byte of the key that shows the list of the keys. The table draws a frame
+/// at that key.
+#[cfg(target_os = "macos")]
+const LIST_KEY: u8 = b'?';
+
 /// One run of `krt` under a pseudo terminal, and the text that terminal showed.
 ///
 /// The terminal carries standard output, standard error, and standard input of
@@ -530,17 +563,29 @@ const TERMINAL_SIGNALS: [&str; 9] = [
 /// child to write and the test has other work while it waits. Every wait of the
 /// test reads the bytes that the thread collected, under the lock.
 struct Terminal {
-    /// The hold on the terminal. The drop of it closes the terminal.
-    _master: Box<dyn MasterPty + Send>,
-    /// Where a key of the test goes.
+    /// The hold on the terminal. The drop of it closes the terminal, together
+    /// with the drop of [`Terminal::keys`] and the end of the reader.
     ///
-    /// Only the macOS tests press a key, but each run holds the writer for its
-    /// whole life, thus the field stays on every platform.
+    /// Only the macOS tests close a terminal and press a key, but each run holds
+    /// this field and the three below it for its whole life, thus they stand on
+    /// every platform.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only the macOS tests close a terminal")
+    )]
+    master: Option<Box<dyn MasterPty + Send>>,
+    /// Where a key of the test goes.
     #[cfg_attr(
         not(target_os = "macos"),
         expect(dead_code, reason = "only the macOS tests press a key")
     )]
-    keys: Box<dyn Write + Send>,
+    keys: Option<Box<dyn Write + Send>>,
+    /// Makes the thread of the reader stop at its next read.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only the macOS tests close a terminal")
+    )]
+    stop_reading: Arc<AtomicBool>,
     /// Every byte that the terminal showed.
     shown: Arc<Mutex<Vec<u8>>>,
     /// Whether the terminal closed, which is the end of the text it showed.
@@ -561,6 +606,22 @@ impl Terminal {
 
     /// Starts such a run under a terminal that reports `report`.
     fn open_reporting(columns: u16, report: Report, arguments: &[&str]) -> Self {
+        Self::open_program(KRT, columns, report, arguments)
+    }
+
+    /// Starts such a run with `SIGHUP` set to ignore.
+    #[cfg(target_os = "macos")]
+    fn open_ignoring_a_hangup(columns: u16, arguments: &[&str]) -> Self {
+        let line: Vec<&str> = ["-c", IGNORE_A_HANGUP, KRT]
+            .into_iter()
+            .chain(arguments.iter().copied())
+            .collect();
+        Self::open_program(SHELL, columns, A_PLAIN_TERMINAL, &line)
+    }
+
+    /// Starts `program` with `arguments` under a terminal that reports `report`.
+    /// `portable-pty` puts each stop signal at its default action first.
+    fn open_program(program: &str, columns: u16, report: Report, arguments: &[&str]) -> Self {
         let (pixel_width, pixel_height) = report.pixels;
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -574,7 +635,7 @@ impl Terminal {
             clippy::disallowed_methods,
             reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
         )]
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_krt"));
+        let mut command = CommandBuilder::new(program);
         for name in
             childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
         {
@@ -610,8 +671,10 @@ impl Terminal {
             .expect("the pseudo terminal must answer with a writer");
         let shown = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
+        let stop_reading = Arc::new(AtomicBool::new(false));
         let filled = Arc::clone(&shown);
         let ended = Arc::clone(&closed);
+        let stopped = Arc::clone(&stop_reading);
         thread::spawn(move || {
             let mut chunk = [0_u8; 4096];
             // A closed terminal answers a read with no bytes, and it answers
@@ -625,12 +688,19 @@ impl Terminal {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .extend_from_slice(&chunk[..read]);
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
             }
+            // The reader is a copy of the terminal, so it goes first. A test
+            // that sees `closed` then holds the last copy.
+            drop(reader);
             ended.store(true, Ordering::SeqCst);
         });
         Self {
-            _master: pair.master,
-            keys,
+            master: Some(pair.master),
+            keys: Some(keys),
+            stop_reading,
             shown,
             closed,
             child,
@@ -686,10 +756,47 @@ impl Terminal {
     /// Writes one key into the terminal.
     #[cfg(target_os = "macos")]
     fn press(&mut self, key: u8) {
-        self.keys
-            .write_all(&[key])
+        let keys = self.keys.as_mut().expect("the terminal must be open");
+        keys.write_all(&[key])
             .expect("the pseudo terminal must take the key");
-        self.keys.flush().expect("the key must reach the run");
+        keys.flush().expect("the key must reach the run");
+    }
+
+    /// Sends `signal` to the run of the terminal.
+    ///
+    /// The shell of [`Terminal::open_ignoring_a_hangup`] replaces itself with
+    /// `krt`, so the process identifier of the child is the one of `krt`.
+    #[cfg(target_os = "macos")]
+    fn send(&self, signal: Signal) {
+        let id = self
+            .child
+            .process_id()
+            .expect("the run must have a process identifier");
+        let id = i32::try_from(id).expect("the process identifier must fit");
+        let pid = Pid::from_raw(id).expect("the process identifier must not be zero");
+        kill_process(pid, signal).expect("the signal must go out");
+    }
+
+    /// Closes the terminal, as a closed terminal window does.
+    ///
+    /// Each copy of the terminal must close, and the thread of the reader holds
+    /// one. That thread waits in a read, so a key makes the table draw a frame,
+    /// and the read then ends.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the reader does not stop inside [`PATIENCE`].
+    #[cfg(target_os = "macos")]
+    fn close(&mut self) {
+        self.stop_reading.store(true, Ordering::SeqCst);
+        self.press(LIST_KEY);
+        let deadline = Instant::now() + PATIENCE;
+        while !self.closed.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the reader must stop");
+            thread::sleep(POLL);
+        }
+        drop(self.keys.take());
+        drop(self.master.take());
     }
 
     /// Waits for the run to stop, and answers the code it stopped with.
@@ -827,6 +934,78 @@ impl Recording {
             .collect()
     }
 
+    /// Every record that arrived in the file so far.
+    ///
+    /// The run writes while this reads, so a line that does not parse is a line
+    /// that did not arrive yet.
+    fn arrived(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(&self.path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect()
+    }
+
+    /// The number of rounds that arrived in the file so far.
+    fn round_count(&self) -> usize {
+        self.arrived()
+            .iter()
+            .filter(|record| {
+                record.get(TYPE_FIELD).and_then(serde_json::Value::as_str) == Some(ROUND_RECORD)
+            })
+            .count()
+    }
+
+    /// Waits until the file holds a round.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Recording::wait_for_rounds`] does.
+    fn wait_for_a_round(&self) {
+        self.wait_for_rounds(1);
+    }
+
+    /// Waits until the file holds two rounds more than it holds at this call.
+    ///
+    /// A test calls this after a signal that the run must ignore. One round can
+    /// be in progress when a signal arrives, so a run that the signal stopped
+    /// can record that one. It never records the second one.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Recording::wait_for_rounds`] does.
+    fn wait_for_two_more_rounds(&self) {
+        self.wait_for_rounds(self.round_count() + 2);
+    }
+
+    /// Waits until the file of a live run holds `count` rounds.
+    ///
+    /// # Panics
+    ///
+    /// Panics at once when the file holds an `end` record, because such a run
+    /// records no more rounds. Panics when [`PATIENCE`] runs out.
+    fn wait_for_rounds(&self, count: usize) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let ended = self.arrived().iter().any(|record| {
+                record.get(TYPE_FIELD).and_then(serde_json::Value::as_str) == Some(END_RECORD)
+            });
+            let held = self.round_count();
+            assert!(
+                !ended,
+                "the run must go on to {count} rounds, and it stopped with {held}"
+            );
+            if held >= count {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the run must record {count} rounds inside {PATIENCE:?}, and its file holds {held}"
+            );
+            thread::sleep(POLL);
+        }
+    }
+
     /// Why the `end` record of the file says the run stopped, and `None` when
     /// the file holds no such record.
     fn end_reason(&self) -> Option<String> {
@@ -879,32 +1058,34 @@ const TRACER_LOCK: &str = "krt-live-tracer.lock";
 
 /// The longest that a wait for the live runs of the machine runs.
 ///
-/// One holder takes a few seconds. A live test carries two waits of
-/// [`PATIENCE`], one for the first frame and one for the stop, so twice
+/// One holder takes a few seconds. A live test carries four waits of
+/// [`PATIENCE`] at the most, one for the first frame, one for the close of the
+/// terminal, one for two more rounds, and one for the stop, so four times
 /// PATIENCE bounds a holder that passes. The test of two runs at one time waits
 /// for no frame, and the round limit of its two runs stops both of them inside
 /// a second. Two test binaries of the live tests of this file therefore take
 /// well under this bound, and a wait that reaches it says that something
 /// outside these tests holds the lock.
 ///
-/// The bound is more than twice [`STALE_LOCK`], so a waiter that pays the whole
-/// wait for a stale file keeps most of its patience for the lock it then takes.
+/// The bound is twice [`STALE_LOCK`], so a waiter that pays the whole
+/// wait for a stale file keeps half of its patience for the lock it then takes.
 #[cfg(target_os = "macos")]
-const LOCK_PATIENCE: Duration = Duration::from_mins(8);
+const LOCK_PATIENCE: Duration = Duration::from_mins(10);
 
 /// The age at which a lock file belongs to a run that is no longer there.
 ///
 /// A holder gives the lock back at the end of its test, and the panic of a test
 /// gives it back too. A file that a killed process left behind never comes
 /// back, so a file older than any holder ever lives is a file to take over.
+/// [`LIFE_OF_A_RUN`] ended each run of that process before this age.
 ///
-/// The age is three times [`PATIENCE`], and twice PATIENCE bounds the
+/// The age is five times [`PATIENCE`], and four times PATIENCE bounds the
 /// longest holder that passes, so no live test takes the lock of another one.
 /// The age also stands well inside [`LOCK_PATIENCE`]: a waiter pays this
 /// age at the most for the file of a killed run, and the rest of its patience
 /// then holds the lock that it took.
 #[cfg(target_os = "macos")]
-const STALE_LOCK: Duration = PATIENCE.saturating_mul(3);
+const STALE_LOCK: Duration = PATIENCE.saturating_mul(5);
 
 /// The hold of one test on the live runs of the machine.
 ///
@@ -1009,12 +1190,30 @@ fn stale(path: &Path) -> bool {
 /// Twice the age is therefore the bound. A waiter that pays the whole wait for
 /// a stale file keeps half of its patience at the least, and that half is what
 /// it holds the lock with.
+///
+/// The age also has a lower bound. A killed test run leaves a `krt` that ends
+/// itself after [`LIFE_OF_A_RUN`]. If the lock went stale before that moment,
+/// the run of the waiter would stand beside that `krt`. The life itself stands
+/// above four times [`PATIENCE`], so no run ends itself in a test that passes.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_waiter_that_takes_a_stale_lock_over_keeps_patience_for_the_run_it_starts() {
     assert!(
         LOCK_PATIENCE >= STALE_LOCK * 2,
         "the patience of a waiter must stand clear of the age of a stale lock: {LOCK_PATIENCE:?} against {STALE_LOCK:?}"
+    );
+    let life = LIFE_OF_A_RUN
+        .strip_suffix('s')
+        .and_then(|seconds| seconds.parse().ok())
+        .map(Duration::from_secs)
+        .expect("the life of a run is a whole number of seconds");
+    assert!(
+        life > PATIENCE * 4,
+        "a run must outlive a test that passes: {life:?} against four times {PATIENCE:?}"
+    );
+    assert!(
+        life < STALE_LOCK,
+        "a run of a killed test must end before its lock goes stale: {life:?} against {STALE_LOCK:?}"
     );
 }
 
@@ -1040,7 +1239,7 @@ struct LiveRun {
 /// start a run that reaches the network. The run stays offline for the reason
 /// that the file documentation states: the destination is of the loopback
 /// network, [`FLAG_SOURCE`] names the loopback, and [`FLAG_NO_DNS`] looks
-/// nothing up.
+/// nothing up. [`LIFE_OF_A_RUN`] stands here too, so each live run has a bound.
 #[cfg(target_os = "macos")]
 fn live_arguments<'a>(destination: &'a str, output: &'a str, flags: &[&'a str]) -> Vec<&'a str> {
     let mut arguments = vec![
@@ -1048,6 +1247,8 @@ fn live_arguments<'a>(destination: &'a str, output: &'a str, flags: &[&'a str]) 
         FLAG_SOURCE,
         LOOPBACK,
         FLAG_NO_DNS,
+        FLAG_DURATION,
+        LIFE_OF_A_RUN,
         FLAG_OUTPUT,
         output,
     ];
@@ -1155,6 +1356,155 @@ fn the_q_key_stops_a_live_run_and_writes_the_end_record_of_a_quit() {
 #[test]
 fn ctrl_c_stops_a_live_run_and_writes_the_end_record_of_a_quit() {
     a_key_stops_a_live_run("krt-terminal-ctrl-c", CTRL_C);
+}
+
+/// Runs `krt` with its standard output on no terminal. Sends `signal` after the
+/// first round, and gives the exit code of the run. A run that the signal ended
+/// has none.
+#[cfg(target_os = "macos")]
+fn exit_code_after(signal: Signal, recording: &Recording) -> Option<i32> {
+    let mut run = Killed::start(&[], recording, &[]);
+    recording.wait_for_a_round();
+    run.send(signal);
+    run.wait_for_exit()
+}
+
+/// A live run with its standard output on no terminal. The drop kills the run,
+/// so that a test which fails leaves no tracer.
+#[cfg(target_os = "macos")]
+struct Killed {
+    /// The run.
+    run: process::Child,
+    /// The hold on the live runs of the machine. A field drops after the
+    /// [`Drop`] of its struct, so the run stops before the hold goes back.
+    _lock: TracerLock,
+}
+
+#[cfg(target_os = "macos")]
+impl Killed {
+    /// Starts `krt` with `flags` and with each signal of `ignored` set to
+    /// ignore.
+    fn start(ignored: &[Signal], recording: &Recording, flags: &[&str]) -> Self {
+        let lock = TracerLock::take();
+        let output = recording.argument();
+        let mut command = childenv::fixture_command(KRT);
+        command
+            .args(live_arguments(LOOPBACK, &output, flags))
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null());
+        let ignored: Vec<i32> = ignored.iter().map(|signal| signal.as_raw()).collect();
+        stopsignals::testing::start_with_dispositions(&mut command, &ignored);
+        Self {
+            run: command.spawn().expect("the binary must start"),
+            _lock: lock,
+        }
+    }
+
+    /// Sends `signal` to the run.
+    fn send(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.run), signal).expect("the signal must go out");
+    }
+
+    /// Waits for the run to stop, and gives its exit code. A run that a signal
+    /// ended has none.
+    ///
+    /// # Panics
+    ///
+    /// Panics when [`PATIENCE`] runs out.
+    fn wait_for_exit(&mut self) -> Option<i32> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(status) = self.run.try_wait().expect("the state of the run") {
+                return status.code();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the run must stop inside {PATIENCE:?}"
+            );
+            thread::sleep(POLL);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.run.kill();
+        let _ = self.run.wait();
+    }
+}
+
+/// A hangup stops a run that draws no table, and the run closes its file with
+/// the exit code of a `SIGTERM`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hangup_closes_the_file_and_exits_as_sigterm_does() {
+    let codes = [Signal::TERM, Signal::HUP].map(|signal| {
+        let recording = Recording::at("krt-terminal-signal");
+        let code = exit_code_after(signal, &recording);
+        assert_eq!(
+            recording.end_reason().as_deref(),
+            Some(QUIT_REASON),
+            "{signal:?} must close the file"
+        );
+        code
+    });
+    assert_eq!(codes, [Some(0), Some(0)]);
+}
+
+/// `nohup` starts `krt` with `SIGHUP` set to ignore, and such a run goes on to
+/// record rounds after a hangup.
+///
+/// The run has no round limit. If it reaches [`LIFE_OF_A_RUN`] before the hangup
+/// arrives, its file closes with a different reason and the test fails.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hangup_that_the_parent_ignores_does_not_stop_a_live_run() {
+    let recording = Recording::at("krt-terminal-nohup");
+    let flags = [FLAG_INTERVAL, A_SHORT_INTERVAL];
+    let mut run = Killed::start(&[Signal::HUP], &recording, &flags);
+    recording.wait_for_a_round();
+    run.send(Signal::HUP);
+    recording.wait_for_two_more_rounds();
+    run.send(Signal::TERM);
+    assert_eq!(run.wait_for_exit(), Some(0));
+    assert_eq!(recording.end_reason().as_deref(), Some(QUIT_REASON));
+}
+
+/// A live run whose terminal window closes writes the record that closes it.
+///
+/// The closed terminal fails each write and each read of the run, and neither
+/// of the two may hold back that record or change the exit code.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_live_run_whose_terminal_closes_closes_its_file() {
+    let recording = Recording::at("krt-terminal-closed");
+    let mut run = live_run(&recording);
+    run.terminal.close();
+    assert_eq!(run.terminal.wait_for_exit(), EXIT_SUCCESS);
+    assert_eq!(recording.end_reason().as_deref(), Some(QUIT_REASON));
+}
+
+/// A live run that ignores the hangup outlives its terminal, and it goes on to
+/// record rounds.
+///
+/// The run has no round limit. If it reaches [`LIFE_OF_A_RUN`] before its
+/// terminal closes, its file closes with a different reason and the test fails.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_live_run_that_ignores_the_hangup_outlives_its_terminal() {
+    let recording = Recording::at("krt-terminal-closed-nohup");
+    let _lock = TracerLock::take();
+    let output = recording.argument();
+    let flags = [FLAG_INTERVAL, A_SHORT_INTERVAL];
+    let mut terminal =
+        Terminal::open_ignoring_a_hangup(WIDE, &live_arguments(LOOPBACK, &output, &flags));
+    terminal.wait_for(COLUMN_HEADER_START);
+    terminal.close();
+    recording.wait_for_two_more_rounds();
+    terminal.send(Signal::TERM);
+    assert_eq!(terminal.wait_for_exit(), EXIT_SUCCESS);
+    assert_eq!(recording.end_reason().as_deref(), Some(QUIT_REASON));
 }
 
 /// A live run holds the terminal until it stops, and then gives it back.

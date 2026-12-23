@@ -19,13 +19,19 @@
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![warn(clippy::missing_docs_in_private_items)]
+// `println!` and `eprintln!` panic when the terminal is gone. A run that records
+// prints through `say` and `warn`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod graph;
 mod hunt;
+mod keyboard;
 mod live;
 mod names;
 mod record;
 mod run;
+#[cfg(test)]
+mod signal_tests;
 mod source;
 mod stats;
 mod status;
@@ -44,17 +50,22 @@ use record::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The name that starts every message that `krt` writes to standard error.
 const PROGRAM: &str = "krt";
+
+/// The exit code of a run that did its work, and of a run that the user
+/// stopped.
+const EXIT_SUCCESS: i32 = 0;
 
 /// The exit code of a failure.
 const EXIT_FAILURE: i32 = 1;
@@ -1435,56 +1446,34 @@ fn host_name_or(reported: Option<String>) -> String {
         .unwrap_or_else(|| UNKNOWN.to_owned())
 }
 
-/// The signals that stop a run.
-///
-/// SIGINT is the Ctrl-C of the terminal, and SIGTERM is the polite kill.
-/// SIGKILL is the one signal that no program handles, and `krt` does not
-/// pretend otherwise.
-#[cfg(unix)]
-const TERMINATION_SIGNALS: [std::os::raw::c_int; 2] =
-    [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
-
-// No test calls `stop_flag`. The registration changes the whole process, so a
-// test that called it would take the Ctrl-C of `cargo test` away from the test
-// runner. `user_stopped` carries the behavior that a test drives.
-
-/// A flag that a termination signal sets.
+/// A flag that each stop signal sets: SIGHUP, SIGINT, and SIGTERM.
 ///
 /// The run loop reads the flag once per turn of its loop. A run that the user
 /// stops therefore writes the record that closes it and flushes the file. A run
 /// that registers no handler loses that record, because the signal ends the
-/// process where it stands.
+/// process where it stands. A closed terminal window and a dropped SSH session
+/// send SIGHUP, so all three signals take this one path.
+///
+/// [`stopsignals`] holds the list of the signals, and it holds the rule that a
+/// signal which the parent set to ignore stays ignored. `nohup` starts `krt`
+/// with SIGHUP set to ignore, and such a run goes on when its terminal closes.
+///
+/// A platform with no Unix signals registers nothing, so nothing sets the flag.
+/// The user of such a platform stops a run with the `q` key or with Ctrl-C,
+/// which the key handler of the live table reads. A run there that draws no
+/// table reads no key, and only a limit of the command line stops such a run.
+///
+/// The registration changes the whole process. A test that called this function
+/// in the process of `cargo test` would take the Ctrl-C of the test runner
+/// away, so the tests of `signal_tests.rs` call it in a child.
 ///
 /// # Errors
 ///
 /// Returns the reason when the platform refuses the registration.
-#[cfg(unix)]
 fn stop_flag() -> std::io::Result<Arc<AtomicBool>> {
     let flag = Arc::new(AtomicBool::new(false));
-    for signal in TERMINATION_SIGNALS {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #660"
-        )]
-        signal_hook::flag::register(signal, Arc::clone(&flag))?;
-    }
+    stopsignals::register_flag(&flag)?;
     Ok(flag)
-}
-
-/// A flag that a termination signal sets.
-///
-/// This platform registers no handler, so nothing sets the flag. The user of
-/// this platform stops a run with the `q` key or with Ctrl-C, which the key
-/// handler of the live table reads. A run of this platform that draws no table
-/// reads no key, and only a limit of the command line stops such a run.
-///
-/// # Errors
-///
-/// Returns no reason. The result holds the shape of the unix build, so one call
-/// site serves both platforms.
-#[cfg(not(unix))]
-fn stop_flag() -> std::io::Result<Arc<AtomicBool>> {
-    Ok(Arc::new(AtomicBool::new(false)))
 }
 
 /// Answers whether the user stopped the run.
@@ -1992,13 +1981,13 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
     // no line of the display covers it.
     let (source, warning) = source_from(source::discover(config.source, target.addr), target.addr);
     if let Some(warning) = warning {
-        eprintln!("{PROGRAM}: {warning}");
+        warn(&warning);
     }
     let path = source::output_path(config.output.as_deref(), source.addr, destination);
     let mut writer = record::Writer::append(&path).map_err(|error| {
         TraceFailure::new(&format!("{}: {error}", path.display()), EXIT_WRITE_FAILED)
     })?;
-    println!("{RECORDING_TO} {}", path.display());
+    say(&format_args!("{RECORDING_TO} {}", path.display()));
 
     let run = RunId::at(Utc::now());
     // A trace starts one tracer, so nothing waits for its thread. The thread
@@ -2033,7 +2022,28 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
         // A trace of one destination is no hunt, so no mine drew it.
         mine: None,
     };
+    record_trace(config, &start, rounds, resolver, &path, &mut writer)
+}
 
+/// Records the rounds of one tracer, from the registration of the stop signals
+/// to the line that closes the run.
+///
+/// [`trace()`] holds each step that needs a privilege or the network, and this
+/// function holds none of them. A test therefore drives this function with
+/// rounds that no tracer sent, on a platform that withholds the privilege of a
+/// raw socket too.
+///
+/// # Errors
+///
+/// Returns the reason and the exit code of the fault that stopped the run.
+fn record_trace(
+    config: &ResolvedConfig,
+    start: &RunRecord,
+    rounds: Receiver<RoundRecord>,
+    resolver: Box<dyn names::Resolver>,
+    path: &Path,
+    writer: &mut record::Writer<record::RecordFile>,
+) -> Result<run::Outcome, TraceFailure> {
     let flag = stop_flag().map_err(|error| {
         TraceFailure::new(
             &format!("the stop signal did not register: {error}"),
@@ -2057,14 +2067,14 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
         // A bare `_` in its place drops the guard where it stands, which gives
         // the terminal back before the first frame draws on it. The two spell
         // almost the same, and one of them is a defect.
-        let (mut screen, _guard) = screen_of(config, &start, &path)?;
+        let (mut screen, _guard) = screen_of(config, start, path)?;
         run::record(
-            &start,
+            start,
             rounds,
             limits,
             &|| user_stopped(&flag),
             namer,
-            &mut writer,
+            writer,
             screen.as_mut(),
         )
         .map_err(|error| {
@@ -2075,7 +2085,7 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
             TraceFailure::new(&error, code)
         })?
     };
-    println!("{}", closing_line(&outcome, &path));
+    say(&closing_line(&outcome, path));
     Ok(outcome)
 }
 
@@ -2155,7 +2165,7 @@ impl hunt::Probes for SystemProbes<'_> {
         target: Ipv4Addr,
         run: &RunId,
         lane: trace::Lane,
-    ) -> Result<std::sync::mpsc::Receiver<RoundRecord>, String> {
+    ) -> Result<Receiver<RoundRecord>, String> {
         // The tracer that ran last in this lane stops first. Two tracers of one
         // lane carry one probe identifier and one source port, so the second
         // one would read the answers of the first.
@@ -2215,20 +2225,14 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         IpAddr::V4(first),
     );
     if let Some(warning) = warning {
-        eprintln!("{PROGRAM}: {warning}");
+        warn(&warning);
     }
     let path = source::output_path(config.output.as_deref(), source.addr, HUNT_FILE_LABEL);
     let mut writer = record::Writer::append(&path).map_err(|error| {
         TraceFailure::new(&format!("{}: {error}", path.display()), EXIT_WRITE_FAILED)
     })?;
-    println!("{RECORDING_TO} {}", path.display());
+    say(&format_args!("{RECORDING_TO} {}", path.display()));
 
-    let flag = stop_flag().map_err(|error| {
-        TraceFailure::new(
-            &format!("the stop signal did not register: {error}"),
-            EXIT_FAILURE,
-        )
-    })?;
     let mut probes = SystemProbes {
         config,
         privilege,
@@ -2241,6 +2245,38 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         config: run_config(config, privilege),
         host: host_name(),
     };
+    let mut sources = hunt::Sources {
+        draw,
+        probes: &mut probes,
+        resolver: Rc::from(resolver),
+    };
+    record_hunt(plan, &facts, &mut sources, &path, &mut writer)
+}
+
+/// Records the destinations of one hunt, from the registration of the stop
+/// signals to the line that names the recorded file.
+///
+/// [`hunt()`] holds each step that needs a privilege or the network, and this
+/// function holds none of them, for the reason that [`record_trace`] states.
+///
+/// # Errors
+///
+/// Returns the reason and the exit code of the fault that stopped the hunt,
+/// with the summary of the rounds that finished when the loop of the hunt
+/// started.
+fn record_hunt(
+    plan: &HuntConfig,
+    facts: &hunt::Facts,
+    sources: &mut hunt::Sources<'_>,
+    path: &Path,
+    writer: &mut record::Writer<record::RecordFile>,
+) -> Result<hunt::Summary, HuntFailure> {
+    let flag = stop_flag().map_err(|error| {
+        TraceFailure::new(
+            &format!("the stop signal did not register: {error}"),
+            EXIT_FAILURE,
+        )
+    })?;
     // One value carries both bounds, so the loop of the hunt and the indicator
     // that shows it can hold no numbers that disagree.
     let bounds = hunt::Bounds {
@@ -2255,11 +2291,6 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         name_grace: name_grace(),
         include_partial: plan.include_partial,
     };
-    let mut sources = hunt::Sources {
-        draw,
-        probes: &mut probes,
-        resolver: Rc::from(resolver),
-    };
     // The indicator shows what the hunt is doing while it runs. A hunt takes
     // minutes and draws no live table, so a hunt without one prints nothing
     // between the line above and the summary at the end.
@@ -2271,11 +2302,11 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         live::SystemClock,
     );
     let summary = hunt::record(
-        &facts,
+        facts,
         &hunt_plan,
-        &mut sources,
+        sources,
         &|| user_stopped(&flag),
-        &mut writer,
+        writer,
         &mut status,
     )
     .map_err(|stopped| {
@@ -2290,7 +2321,7 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
             failure: TraceFailure::new(&stopped.fault, code),
         }
     })?;
-    println!("{RECORDED} {}", path.display());
+    say(&format_args!("{RECORDED} {}", path.display()));
     Ok(summary)
 }
 
@@ -2360,10 +2391,18 @@ fn screen_of(
         capabilities.draws_images_by_name(),
         termgfx::cell_pixels(),
     );
+    // The thread of the keys starts after the session took raw mode. A key that
+    // arrives in front of raw mode stays in the line that the terminal edits.
+    let keyboard = keyboard::Keyboard::watch().map_err(|error| {
+        TraceFailure::new(
+            &format!("the keys of the terminal do not read: {error}"),
+            EXIT_FAILURE,
+        )
+    })?;
     let table = live::Table::new(
         facts,
         std::io::stdout(),
-        live::Keyboard,
+        keyboard,
         live::Window::new(columns, rows),
         live::Look {
             paint: paint_of(std::env::var_os("NO_COLOR").is_some()),
@@ -2373,50 +2412,75 @@ fn screen_of(
     Ok((Box::new(table), Some(guard)))
 }
 
-fn main() {
-    // The parse handles `--version`, `-V`, and `--help` on its own. A
-    // contradiction between two flags leaves the parser, so `clap` writes it to
-    // standard error in the style of every other error of a command line.
-    let cli = Cli::parse();
-    let config = match cli.resolve() {
-        Ok(config) => config,
-        Err(message) => Cli::command()
-            .error(clap::error::ErrorKind::ValueValidation, message)
-            .exit(),
-    };
-    if let Some(plan) = config.hunt {
-        // The block names what the hunt will do, and then the hunt does it.
-        print!("{config}");
-        // The table of the rounds that finished prints either way, and the
-        // reason that stopped the hunt follows it. A fault at the fifth round
-        // of eight took nothing away from the four rounds in front of it.
-        let (summary, failure) = match hunt(&config, &plan) {
-            Ok(summary) => (Some(Box::new(summary)), None),
-            Err(stopped) => (stopped.summary, Some(stopped.failure)),
-        };
-        if let Some(summary) = summary {
-            for line in summary.lines() {
-                println!("{line}");
-            }
-        }
-        if let Some(failure) = failure {
-            eprintln!("{PROGRAM}: {}", failure.reason);
-            std::process::exit(failure.code);
-        }
-        return;
+/// Prints one line of a run that records.
+///
+/// A write that fails stops nothing. The recording is the purpose of the tool,
+/// and the line is one view of it. A terminal that is gone fails each write, and
+/// `println!` answers such a fault with a panic, which ends the run and changes
+/// its exit code. The lint `clippy::print_stdout` therefore refuses that macro
+/// in this crate.
+fn say(line: &dyn fmt::Display) {
+    drop(writeln!(std::io::stdout(), "{line}"));
+}
+
+/// Prints the block of the configuration that a run resolved, by the rule of
+/// [`say`].
+fn say_block(config: &ResolvedConfig) {
+    for line in config.to_string().lines() {
+        say(&line);
     }
-    let Some(path) = config.replay.as_deref() else {
-        // The block names what the run will do, and then the run does it.
-        print!("{config}");
-        if let Err(failure) = trace(&config) {
-            eprintln!("{PROGRAM}: {}", failure.reason);
-            std::process::exit(failure.code);
-        }
-        return;
+}
+
+/// Prints one message of a run that records to standard error, by the rule of
+/// [`say`].
+fn warn(message: &dyn fmt::Display) {
+    drop(writeln!(std::io::stderr(), "{PROGRAM}: {message}"));
+}
+
+/// Prints the fault of a trace that a fault stopped, and answers the exit code
+/// of the process.
+fn report_trace(result: &Result<run::Outcome, TraceFailure>) -> i32 {
+    let Err(failure) = result else {
+        return EXIT_SUCCESS;
     };
+    warn(&failure.reason);
+    failure.code
+}
+
+/// Prints what a hunt found, and answers the exit code of the process.
+///
+/// The table of the rounds that finished prints either way, and the reason that
+/// stopped the hunt follows it. A fault at the fifth round of eight took
+/// nothing away from the four rounds in front of it.
+fn report_hunt(result: Result<hunt::Summary, HuntFailure>) -> i32 {
+    let (summary, failure) = match result {
+        Ok(summary) => (Some(Box::new(summary)), None),
+        Err(stopped) => (stopped.summary, Some(stopped.failure)),
+    };
+    if let Some(summary) = summary {
+        for line in summary.lines() {
+            say(&line);
+        }
+    }
+    let Some(failure) = failure else {
+        return EXIT_SUCCESS;
+    };
+    warn(&failure.reason);
+    failure.code
+}
+
+/// Prints the frame of one run of a recorded file, with its warnings.
+///
+/// A replay that folds no run ends the process with [`EXIT_FAILURE`].
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the frame is the whole purpose of a replay, so a replay whose frame does not print must not end with success"
+)]
+fn print_replay(path: &Path, wanted: Option<&str>) {
     // The warning comes before the outcome, so a reader of standard error sees
     // the state of the file before the answer that state produced.
-    let result = replay(path, config.run.as_deref(), ui::frame_columns());
+    let result = replay(path, wanted, ui::frame_columns());
     if let Some(warning) = result.warning {
         eprintln!("{PROGRAM}: {warning}");
     }
@@ -2436,6 +2500,30 @@ fn main() {
             std::process::exit(EXIT_FAILURE);
         }
     }
+}
+
+fn main() {
+    // The parse handles `--version`, `-V`, and `--help` on its own. A
+    // contradiction between two flags leaves the parser, so `clap` writes it to
+    // standard error in the style of every other error of a command line.
+    let cli = Cli::parse();
+    let config = match cli.resolve() {
+        Ok(config) => config,
+        Err(message) => Cli::command()
+            .error(clap::error::ErrorKind::ValueValidation, message)
+            .exit(),
+    };
+    if let Some(plan) = config.hunt {
+        // The block names what the hunt will do, and then the hunt does it.
+        say_block(&config);
+        std::process::exit(report_hunt(hunt(&config, &plan)));
+    }
+    let Some(path) = config.replay.as_deref() else {
+        // The block names what the run will do, and then the run does it.
+        say_block(&config);
+        std::process::exit(report_trace(&trace(&config)));
+    };
+    print_replay(path, config.run.as_deref());
 }
 
 #[cfg(test)]
