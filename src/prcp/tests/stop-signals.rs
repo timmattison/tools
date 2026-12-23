@@ -67,6 +67,10 @@ const SOURCE_BYTES: usize = 8 * 1024;
 /// The number of bytes that `prcp` copied when a test sends its signal.
 const FIRST_PART: usize = 1024;
 
+/// A size that a Blake3 check does not read to its end in the time of a test.
+/// The file is sparse, so it uses almost no space on the disk.
+const ENDLESS_BYTES: u64 = 1 << 40;
+
 /// What the destination holds before the run.
 const OLD_CONTENT: &[u8] = b"old content";
 
@@ -577,6 +581,32 @@ fn a_terminate_signal_at_the_cancel_question_removes_the_partial_file() {
         copy.destination.exists(),
         "the question must come before the removal"
     );
+
+    copy.run.send(libc::SIGTERM);
+
+    copy.assert_final_stop(TERMINATE_STATUS);
+}
+
+// The copy gives the mode of the source to the destination as its last step, so
+// that mode shows that the Blake3 check comes next. The test made the destination
+// longer, so that check cannot end before the signal.
+#[test]
+fn a_terminate_signal_during_the_hash_check_removes_the_unverified_file() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        flags: &["--rm"],
+        ..Setup::default()
+    });
+    OpenOptions::new()
+        .write(true)
+        .open(&copy.destination)
+        .unwrap()
+        .set_len(ENDLESS_BYTES)
+        .unwrap();
+    copy.feed_the_rest();
+    let destination = copy.destination.clone();
+    copy.run.wait_until("the copy must come to its end", |_| {
+        fs::metadata(&destination).unwrap().permissions().mode() & 0o777 == SOURCE_MODE
+    });
 
     copy.run.send(libc::SIGTERM);
 
