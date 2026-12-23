@@ -111,7 +111,8 @@ async fn each_option_type_shows_its_widget_with_its_label_and_its_help() {
 
 /// The labels of the fields that send `input` events, in the order of their
 /// creation. The checkbox of `Loud` sends `change` events.
-const INPUTS: [&str; 8] = [
+const INPUTS: [&str; 9] = [
+    "Plugin",
     "Start (s)",
     "End (s)",
     "Argument",
@@ -412,4 +413,49 @@ async fn a_value_that_breaks_its_rule_shows_its_problem_and_adds_nothing() {
     panel.window.click(panel.add);
     assert_eq!(panel.banner(), "");
     assert_eq!(panel.filters().len(), 1);
+}
+
+#[tokio::test]
+async fn the_menu_selects_the_plugin_and_shows_its_widgets() {
+    let home = home_with(&widgets_manifest());
+    install_in(SPAN_FORM, &home.plugins().join("dilation"));
+    let mut panel = Panel::open(&home).await;
+    let menu = |selected: &str| {
+        let options = [WIDGETS, "time-dilation"]
+            .map(|name| menu_option(name, name, name == selected))
+            .concat();
+        format!("<select>{options}</select>")
+    };
+    assert_eq!(field(&panel.window.html(), "Plugin"), menu(WIDGETS));
+    panel.set("Count", "11");
+    panel.set("Start (s)", "0");
+    panel.set("End (s)", "10");
+
+    panel.set("Plugin", "time-dilation");
+    let page = panel.window.html();
+    assert_eq!(field(&page, "Plugin"), menu("time-dilation"));
+    assert!(!page.contains(">Count<"), "{page}");
+    assert!(page.contains("2 plays the region twice as fast"), "{page}");
+    let [speed] = panel.window.newest_listeners_of("input")[..] else {
+        panic!("the plugin has one option");
+    };
+    panel.window.type_into(speed, "2");
+    panel.window.click(panel.add);
+    assert_eq!(panel.banner(), "");
+    let region = FilterRegion::Range {
+        start: Seconds::ZERO,
+        end: Seconds::new(10.0).expect("a time"),
+    };
+    let dilation = AppliedFilter {
+        region,
+        ..plugin_filter("time-dilation", FilterOptions::new().with("speed", 2.0))
+    };
+    assert_eq!(panel.filters(), [dilation]);
+
+    // A different plugin can have an option with the same key, thus no text of
+    // an option goes from one plugin to the other.
+    panel.set("Plugin", WIDGETS);
+    assert_eq!(panel.problem("Count"), None);
+    let count = field(&panel.window.html(), "Count");
+    assert!(count.contains("value=\"3\""), "{count}");
 }
