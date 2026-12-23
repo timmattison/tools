@@ -402,6 +402,37 @@ mod tests {
         }
     }
 
+    /// `portcul kill <port>` stops each process of the list. A client that is
+    /// connected from a port, the accepted side of a connection, and a UDP
+    /// socket do not listen, so none of them can be in the list.
+    #[test]
+    fn collect_listeners_holds_only_sockets_that_listen() {
+        use std::net::{TcpListener, TcpStream, UdpSocket};
+
+        let own_ports = || -> Vec<u16> {
+            collect_listeners()
+                .expect("the list of the listeners can be read")
+                .iter()
+                .filter(|listener| listener.pid.as_u32() == std::process::id())
+                .map(|listener| listener.port)
+                .collect()
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a TCP port");
+        let address = listener.local_addr().expect("the listener has an address");
+        let client = TcpStream::connect(address).expect("connect to the listener");
+        let (server, _) = listener.accept().expect("accept the connection");
+        let datagram = UdpSocket::bind("127.0.0.1:0").expect("bind a UDP port");
+
+        assert_eq!(own_ports(), [address.port()], "only the listener listens");
+
+        // No other test of this crate opens a socket, so this process listens
+        // on no port after the listener is closed.
+        drop(listener);
+        assert_eq!(own_ports(), [0_u16; 0], "no open socket listens");
+        drop((client, server, datagram));
+    }
+
     /// A PID that no process can have, so a real kill(2) of it gives ESRCH.
     ///
     /// It is above the PID limit of each kernel: 99999 on macOS, and
