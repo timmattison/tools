@@ -32,6 +32,16 @@
 //! final stop waits for the lock for at most [`LOCK_LIMIT`]. After that time, it
 //! ends the process and looks for no incomplete file.
 //!
+//! # A file system that does not answer
+//!
+//! The removal of the incomplete file can block too. So a final stop waits for it
+//! for at most [`REMOVAL_LIMIT`], and then ends the process and says that the file
+//! can still be there.
+//!
+//! The end of the process is not always possible. A FUSE file system, for example
+//! `sshfs`, holds a process in a call that its server did not answer, also after
+//! SIGKILL.
+//!
 //! # The removal of a move
 //!
 //! A move that stops in the middle of its removal leaves each source in two
@@ -144,10 +154,14 @@ impl Unfinished {
     /// file system that does not answer blocks a removal without end.
     fn remove_within(
         self,
-        _limit: Duration,
+        limit: Duration,
         remove: impl FnOnce(Self) -> Cleanup + Send + 'static,
     ) -> Cleanup {
-        remove(self)
+        let path = self.path.clone();
+        answer_within(limit, move || remove(self)).unwrap_or(Cleanup {
+            path,
+            outcome: Outcome::NoAnswer,
+        })
     }
 }
 
@@ -166,6 +180,8 @@ enum Outcome {
     Removed,
     /// The path holds a different file, which stays.
     Replaced,
+    /// The removal did not end in its time.
+    NoAnswer,
     Failed(io::Error),
 }
 
@@ -178,6 +194,11 @@ impl fmt::Display for Cleanup {
                 formatter,
                 "The path '{path}' now holds a different file, so prcp did not remove it.\n\
                  Make sure that this file is complete before you use it."
+            ),
+            Outcome::NoAnswer => write!(
+                formatter,
+                "prcp could not remove the incomplete file '{path}' in time, so the file can still be there.\n\
+                 Do a check of the destination before you use it."
             ),
             Outcome::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
                 write!(formatter, "The incomplete file '{path}' is already gone.")
@@ -415,18 +436,27 @@ fn end_process(signal: c_int, message: &str) -> ! {
 
 /// Write `message` to standard error, and wait for at most [`MESSAGE_LIMIT`].
 ///
-/// The write has a thread of its own, because it can block without end. The
-/// main thread can also hold the lock of standard error in such a write.
+/// The write can block without end. The main thread can also hold the lock of
+/// standard error in such a write.
 fn tell(message: &str) {
     let text = format!("\n{message}\n");
-    let (written, wait) = mpsc::channel();
-    let writer = thread::Builder::new().spawn(move || {
-        let _ = io::stderr().write_all(text.as_bytes());
-        let _ = written.send(());
+    let _ = answer_within(MESSAGE_LIMIT, move || {
+        io::stderr().write_all(text.as_bytes())
     });
-    if writer.is_ok() {
-        let _ = wait.recv_timeout(MESSAGE_LIMIT);
-    }
+}
+
+/// Do `work` on a thread of its own, and give its result. Return `None` when the
+/// result does not come in `limit`, or when the system makes no thread.
+fn answer_within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (answer, wait) = mpsc::channel();
+    let worker = thread::Builder::new().spawn(move || {
+        let _ = answer.send(work());
+    });
+    worker.ok()?;
+    wait.recv_timeout(limit).ok()
 }
 
 #[cfg(test)]

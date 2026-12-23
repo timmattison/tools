@@ -152,9 +152,10 @@ not refuse them.
   cannot ask, so it cancels at once.
 - **SIGHUP and SIGTERM** are a final stop. A closed terminal and a dropped SSH session send SIGHUP, and `kill` sends
   SIGTERM. `prcp` asks nothing. It removes the destination file that it copies or verifies at that moment, and it
-  exits with 129 (SIGHUP) or 143 (SIGTERM). The files that it completed before stay. When the file system does not
-  answer (for example a stalled mount, or a FIFO with no reader), `prcp` ends after about 1 second. The exit status is
-  the same, and an incomplete file can stay.
+  exits with 129 (SIGHUP) or 143 (SIGTERM). The files that it completed before stay.
+- **When the file system does not answer** (for example a stalled mount, or a FIFO with no reader), a final stop waits
+  for about 1 second. Then `prcp` says that an incomplete file can stay, and it exits with the same status. A stalled
+  FUSE mount, for example `sshfs`, can hold the process until its server answers, also after `kill -9`.
 - **A cancel and a final stop remove only the file that `prcp` opened.** For a destination that is a symlink, `prcp`
   removes the file and keeps the link. It keeps a different file that replaced its own file, and it says so.
 - **A move (`--rm`)** that gets one of these two signals before the removal of the originals removes no source, also
