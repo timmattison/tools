@@ -208,16 +208,18 @@ impl From<Span> for abi::Span {
     }
 }
 
+impl From<abi::Mark> for Mark {
+    fn from(abi::Mark { time, label }: abi::Mark) -> Self {
+        Self { time, label }
+    }
+}
+
 impl From<abi::Span> for Span {
     fn from(span: abi::Span) -> Self {
         Self {
             events: from_plugin(span.events),
             length: span.length,
-            marks: span
-                .marks
-                .into_iter()
-                .map(|abi::Mark { time, label }| Mark { time, label })
-                .collect(),
+            marks: span.marks.into_iter().map(Into::into).collect(),
             knots: span
                 .knots
                 .into_iter()
@@ -230,11 +232,7 @@ impl From<abi::Span> for Span {
 impl From<abi::Analysis> for Analysis {
     fn from(analysis: abi::Analysis) -> Self {
         Self {
-            markers: analysis
-                .markers
-                .into_iter()
-                .map(|abi::Mark { time, label }| Mark { time, label })
-                .collect(),
+            markers: analysis.markers.into_iter().map(Into::into).collect(),
             metrics: analysis
                 .metrics
                 .into_iter()
