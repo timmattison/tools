@@ -127,6 +127,8 @@ const INPUTS: [&str; 9] = [
 #[derive(Clone)]
 struct FiltersInput {
     store: PluginStore,
+    /// The filters of the project at the first render. They need no plugin.
+    filters: Vec<AppliedFilter>,
     /// The document signal of the root.
     loaded: Rc<Cell<Option<Signal<Option<Document>>>>>,
 }
@@ -135,7 +137,13 @@ struct FiltersInput {
 fn filters_root() -> Element {
     let input = use_context::<FiltersInput>();
     let loaded = use_signal(|| {
-        Some(Document::open(fixture(), Arc::new(crate::filters::registry())).expect("a document"))
+        let mut document =
+            Document::open(fixture(), Arc::new(crate::filters::registry())).expect("a document");
+        for (index, filter) in input.filters.into_iter().enumerate() {
+            let edit = Edit::AddFilter { index, filter };
+            document.editor.apply(edit).expect("an edit that applies");
+        }
+        Some(document)
     });
     input.loaded.set(Some(loaded));
     let plugins = use_plugins(input.store, PluginLimits::default(), loaded);
@@ -159,10 +167,18 @@ struct Panel {
 }
 
 impl Panel {
-    /// The panel after the load of the plugins of `home`.
+    /// The panel of a project with no filter, after the load of the plugins of
+    /// `home`.
     async fn open(home: &Home) -> Self {
+        Self::with_filters(home, Vec::new()).await
+    }
+
+    /// The panel of a project with `filters`, after the load of the plugins of
+    /// `home`.
+    async fn with_filters(home: &Home, filters: Vec<AppliedFilter>) -> Self {
         let input = FiltersInput {
             store: home.store(),
+            filters,
             loaded: Rc::default(),
         };
         let dom = VirtualDom::new(filters_root).with_root_context(input.clone());
@@ -216,6 +232,16 @@ impl Panel {
                 self.window.choose(checkbox, text);
             }
         }
+    }
+
+    /// The texts of the rows of the filters.
+    fn rows(&self) -> Vec<String> {
+        self.window
+            .html()
+            .split("<div class=\"edit-row\"><span class=\"plugin-text\">")
+            .skip(1)
+            .map(|row| text_between(row, "", "</span>"))
+            .collect()
     }
 
     /// The filters of the project.
@@ -458,4 +484,54 @@ async fn the_menu_selects_the_plugin_and_shows_its_widgets() {
     assert_eq!(panel.problem("Count"), None);
     let count = field(&panel.window.html(), "Count");
     assert!(count.contains("value=\"3\""), "{count}");
+}
+
+/// The options of a filter that differs from the defaults of `widgets` in each
+/// option but `probe`.
+fn changed_options() -> FilterOptions {
+    default_options()
+        .with("argument", "日本語 🎉")
+        .with("count", 7)
+        .with("level", 12.5)
+        .with("loud", false)
+        .with("mode", "slow")
+        .with("rate", 2.0)
+}
+
+#[tokio::test]
+async fn each_plugin_filter_has_a_row_and_remove_takes_it_away() {
+    let home = home_with(&widgets_manifest());
+    let filters = vec![
+        plugin_filter(WIDGETS, default_options()),
+        crate::filters::time_dilation::applied(
+            FilterRegion::All,
+            Speed::new(2.0).expect("a speed"),
+        ),
+        AppliedFilter {
+            region: FilterRegion::Range {
+                start: Seconds::new(1.5).expect("a time"),
+                end: Seconds::new(20.0).expect("a time"),
+            },
+            ..plugin_filter(WIDGETS, changed_options())
+        },
+    ];
+    let mut panel = Panel::with_filters(&home, filters.clone()).await;
+    let first = "widgets: the whole timeline";
+    let second = "widgets: 1.5 s to 20 s, Argument \u{201c}日本語 🎉\u{201d}, Count 7, \
+                  Level 12.5, Loud false, Mode slow, Rate 2";
+    assert_eq!(panel.rows(), [first, second]);
+
+    // Each row has a Remove button, after the Add button.
+    let buttons = panel.window.newest.clone();
+    assert_eq!(buttons.len(), 1 + 2, "{buttons:?}");
+    panel.window.click(buttons[2]);
+    assert_eq!(panel.banner(), "");
+    assert_eq!(panel.rows(), [first]);
+    assert_eq!(panel.filters(), filters[..2]);
+
+    panel.step(HistoryStep::Undo);
+    assert_eq!(panel.rows(), [first, second]);
+    assert_eq!(panel.filters(), filters);
+    panel.step(HistoryStep::Redo);
+    assert_eq!(panel.filters(), filters[..2]);
 }
