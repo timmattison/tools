@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use crate::log::LogLine;
 use crate::manifest::{PluginName, PluginType};
 
+#[cfg(test)]
+mod tests;
+
 /// The lines at the end of a log that the text of a load error shows.
 const SHOWN_LOG_LINES: usize = 5;
 
