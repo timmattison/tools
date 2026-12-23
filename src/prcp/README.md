@@ -14,7 +14,7 @@ Copy files with a beautiful progress bar: `prcp <source>... <destination>`
 - Elapsed time, ETA, and completion percentage
 - Pause/resume with spacebar
 - Ctrl+C to cancel cleanly with proper terminal cleanup
-- A closed terminal, a dropped SSH session, or a `kill` leaves no partial file (see below)
+- A closed terminal, a dropped SSH session, or a `kill` removes the partial file (see below for the limits)
 - 16MB buffer size for efficient copying
 - Preserves file permissions
 - Wildcard/glob support (e.g., `prcp *.txt backup/`)
