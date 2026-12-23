@@ -379,11 +379,16 @@ fn parse_skipped(rest: &str) -> (u32, String) {
 /// The count of the busy processes of the CPU test.
 const BUSY_COUNT: usize = 2;
 
-/// The time that each busy process of the CPU test runs.
-const BUSY_LIFE: Duration = Duration::from_millis(3_000);
+/// The count of the reports that must count both busy processes before the
+/// test ends them. Three reports give about 3 s of CPU time to each process.
+const BUSY_REPORTS: usize = 3;
 
 /// The CPU use that the reports give agrees with the CPU time that the
 /// kernel gives for the busy processes when they end.
+///
+/// The busy processes run until [`BUSY_REPORTS`] reports counted both of
+/// them, and then the test closes their standard input. Thus a stall of `wb`
+/// or of a start only makes the test longer.
 ///
 /// Each busy process uses one core when the machine has a free core. On a
 /// loaded machine it gets less, thus the test compares the reports with the
@@ -404,17 +409,34 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     assert_eq!(first.processes, 0, "no busy process yet: {first:?}");
 
     let mut busy: Vec<Running> = (0..BUSY_COUNT)
-        .map(|_| start_busy(&program, BUSY_LIFE))
+        .map(|_| start_busy(&program, testwait::PARTNER_LIFE))
         .collect();
-    // The deadline ends each busy process. A thread of its own waits on each
-    // busy process, so that each wait looks at its child while the child
-    // runs. The wait counts each stop that it sees, and each continue, which
-    // shows a stop that a SIGCONT ended before the wait saw it.
+    // A thread of its own waits on each busy process, so that each wait
+    // looks at its child while the child runs. The wait counts each stop that
+    // it sees, and each continue, which shows a stop that a SIGCONT ended
+    // before the wait saw it. The end of its standard input ends each busy
+    // process, thus this thread takes the pipes before the waits start.
+    let mut during = Vec::new();
     let finished: Vec<Finished> = thread::scope(|scope| {
+        // The pipes live in this closure. When a read of a report panics, the
+        // unwind drops them, the busy processes end, and the scope can join
+        // its threads.
+        let inputs: Vec<_> = busy
+            .iter_mut()
+            .map(|process| process.input.take())
+            .collect();
         let waits: Vec<_> = busy
             .iter_mut()
-            .map(|process| scope.spawn(move || process.finish_at_deadline()))
+            .map(|process| scope.spawn(move || process.finish()))
             .collect();
+        let give_up = Instant::now() + REPORT_TIMEOUT;
+        let mut counted = 0;
+        while counted < BUSY_REPORTS && Instant::now() < give_up {
+            let report = reports.next();
+            counted += usize::from(report.processes == BUSY_COUNT);
+            during.push(report);
+        }
+        drop(inputs);
         waits
             .into_iter()
             .map(|wait| {
@@ -425,14 +447,14 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     });
 
     // A quiet report counts only after a busy one: the report after `first`
-    // covers a window that ended before the busy processes started. The busy
-    // processes ended before this loop, thus two quiet reports after a busy
-    // one show that the reports covered all of their CPU time. With no busy
-    // report, the loop stops after REPORT_TIMEOUT, and the assertions fail.
+    // can cover a window that ended before the busy processes started. The
+    // busy processes ended before this loop, thus two quiet reports after a
+    // busy one show that the reports covered all of their CPU time. With no
+    // busy report, the loop stops after REPORT_TIMEOUT, and the assertions
+    // fail.
     let give_up = Instant::now() + REPORT_TIMEOUT;
-    let mut during = Vec::new();
     let mut quiet = 0;
-    let mut busy_seen = false;
+    let mut busy_seen = during.iter().any(|report| report.processes > 0);
     while quiet < 2 && (busy_seen || Instant::now() < give_up) {
         let report = reports.next();
         busy_seen |= report.processes > 0;
@@ -449,7 +471,7 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
         assert_eq!(
             result.exit_code,
             Some(0),
-            "it ended at its deadline: {result:?}"
+            "it ended at the end of its standard input: {result:?}"
         );
     }
     let most = during.iter().map(|report| report.processes).max();
@@ -463,17 +485,6 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
         "the reports give {reported:.2} core seconds, and the kernel gives {used:.2}: \
          {during:#?}"
     );
-}
-
-impl Running {
-    /// Waits until the child ends at its own deadline, with its standard
-    /// input still open.
-    fn finish_at_deadline(&mut self) -> Finished {
-        let input = self.input.take();
-        let finished = self.finish();
-        drop(input);
-        finished
-    }
 }
 
 /// A process matches only on its exact name, also when the name is longer
