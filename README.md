@@ -70,6 +70,13 @@ A shared Rust library that runs a child program with a time limit. It drains std
 so a chatty child cannot fill a pipe. It kills and reaps a child that does not finish in time, so a hung child
 cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 
+### nle-plugins and nle-plugin-guest
+The two sides of a filter plugin of `nle`. `nle-plugins` loads a plugin folder and runs its WASM component in a
+sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate that the author of a
+plugin uses.
+
+See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
+
 ## The tools
 
 - [aa](src/aa/README.md) — Quickly prints your AWS caller identity as JSON, no pager.

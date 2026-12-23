@@ -1,0 +1,11 @@
+{
+  "name": "conformance",
+  "version": "0.1.0",
+  "type": "span-filter",
+  "description": "Tries to leave the sandbox, for the tests of the host",
+  "entry": "./plugin.wasm",
+  "options": {
+    "probe": { "type": "string", "default": "echo", "label": "What the plugin does" },
+    "argument": { "type": "string", "default": "", "label": "The argument of the probe" }
+  }
+}

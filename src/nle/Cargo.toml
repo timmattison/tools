@@ -25,6 +25,8 @@ termstate = { workspace = true }
 # The width of a character in terminal cells, for the runs of the screen model,
 # and for the width of a match that the redaction filter masks.
 unicode-width = { workspace = true }
+# The host of the WASM filter plugins.
+nle-plugins = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 # Every child process starts through childenv::command, because clippy.toml

@@ -36,13 +36,31 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The crate has no WASM runtime, and it does not run a plugin.
+//! [`Host::load`] loads a plugin folder, and it gives a [`Plugin`] that runs the
+//! component in a sandbox. The plugin gets no file, no network, no environment,
+//! and no real clock, and [`Limits`] bounds its memory, its work, and its time.
+//! [`Plugin::log`] gives what the plugin wrote.
 
+// `Component::deserialize` of wasmtime trusts the bytes that it reads, and it is
+// `unsafe`. This lint thus also keeps that function out of the host.
+#![forbid(unsafe_code)]
+
+pub mod abi;
 mod error;
 mod fields;
+mod host;
+mod log;
 mod manifest;
 mod options;
+mod plugin;
+mod sandbox;
 
-pub use error::{ManifestError, OptionError};
+pub use error::{
+    CallError, CallFailure, HostError, LoadError, LoadProblem, ManifestError, OptionError,
+};
+pub use host::{Host, API_VERSION};
+pub use log::{LogLine, LogSource, PluginLog, CALL_LOG_BYTES, PLUGIN_LOG_BYTES};
 pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
 pub use options::{DeclaredOption, OptionEntry, OptionKey, OptionType, OptionValue};
+pub use plugin::{FilterPlugin, InPlaceFilterPlugin, Plugin, SpanFilterPlugin};
+pub use sandbox::{Limits, FIXED_TIME};

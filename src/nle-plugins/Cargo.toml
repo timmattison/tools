@@ -2,18 +2,30 @@
 name = "nle-plugins"
 version = "0.1.0"
 edition.workspace = true
-description = "The plugins of the NLE editor: the manifest and the typed options"
+description = "The plugins of the NLE editor: the manifest, the typed options, and the WASM host"
 license = "MIT"
 
 [dependencies]
+# The buffer that wasmtime-wasi gives to a standard output.
+bytes.workspace = true
+dirs.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
+# The writer that wasmtime-wasi asks of a standard output.
+tokio.workspace = true
 unicode-width.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The tests build components from the WIT files and from core modules in the
+# text format, thus they need no WASM toolchain.
+wat.workspace = true
+wit-component.workspace = true
+wit-parser.workspace = true
 
 [lints]
 workspace = true

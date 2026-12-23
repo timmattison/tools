@@ -1,0 +1,55 @@
+/// The span form of a filter: it changes the length of its region.
+interface span-filter {
+    use types.{event, knot, mark, option-entry};
+
+    /// A region of the timeline.
+    record span {
+        /// The events of the region, with times relative to its start.
+        events: list<event>,
+        /// The length of the region in seconds.
+        length: f64,
+        /// The marks of the region, with times relative to its start.
+        marks: list<mark>,
+        /// The knots of the time map of the filter, with times relative to
+        /// the start of the region. The host gives none.
+        knots: list<knot>,
+    }
+
+    /// The size of a terminal, in cells.
+    record terminal-size {
+        width: u16,
+        height: u16,
+    }
+
+    /// What a span filter knows about the timeline outside its region.
+    record span-context {
+        /// The events before the region, at their times on the timeline, in
+        /// the order that they play.
+        before: list<event>,
+        /// The events after the region, at their times on the timeline before
+        /// the pipeline moves them, in the order that they play.
+        after: list<event>,
+        /// The size of the terminal that the events draw on.
+        size: terminal-size,
+        /// True when a screen filter at an earlier step rewrote an event of
+        /// the region. The output that it rewrote holds no line feed.
+        screen-rewritten: bool,
+    }
+
+    /// The span filter. It obeys the steps on `SpanFilterFn` in
+    /// `src/nle/src/pipeline.rs`: it gets the events, the length, and the
+    /// marks of its region, and the context of the region. It answers new
+    /// events, a new length, the marks of its result, and the knots of its
+    /// time map. It moves each mark that it keeps as it moves time, and it can
+    /// add marks. The pipeline moves the events and the marks after the region
+    /// by the change in the length.
+    ///
+    /// An `err` answer fails the render with the message.
+    apply: func(region: span, context: span-context, options: list<option-entry>) -> result<span, string>;
+}
+
+/// A plugin whose manifest has the type `span-filter`.
+world span-filter-plugin {
+    import log;
+    export span-filter;
+}
