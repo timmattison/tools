@@ -73,6 +73,17 @@ fn field(page: &str, label: &str) -> String {
     )
 }
 
+/// The markup below the field with the text `label`: its help text and its
+/// problem. It ends at the next field or at the first button.
+fn below_field(page: &str, label: &str) -> String {
+    let panel = panel(page);
+    let (_, field) = panel
+        .split_once(&format!("<label class=\"edit-field\">{label}"))
+        .unwrap_or_else(|| panic!("no field {label} in {panel}"));
+    let (_, below) = field.split_once("</label>").expect("the end of the label");
+    below.split("<label").next().unwrap_or_default().to_owned()
+}
+
 #[tokio::test]
 async fn each_option_type_shows_its_widget_with_its_label_and_its_help() {
     let window = open_with_plugins(&home_with(&widgets_manifest())).await;
@@ -101,6 +112,8 @@ async fn each_option_type_shows_its_widget_with_its_label_and_its_help() {
         ),
     ] {
         assert_eq!(field(&page, label), widget, "{label}");
+        let below = below_field(&page, label);
+        assert_eq!(below.contains(PROBE_HELP), label == "Probe", "{label}: {below}");
     }
     // The menu of the plugins, Start, and End, and then one field for each
     // option.
@@ -198,17 +211,8 @@ impl Panel {
     /// The problem under the widget of the option `label`, or `None`.
     fn problem(&self, label: &str) -> Option<String> {
         let page = self.window.html();
-        let (_, after) = page
-            .split_once(&format!("<label class=\"edit-field\">{label}"))
-            .unwrap_or_else(|| panic!("no field {label} in {page}"));
-        let (widget, below) = after.split_once("</label>").expect("the end of the label");
-        // The help text and the problem come before the next field or button.
-        let below = ["<label", "<button"]
-            .into_iter()
-            .fold(below, |below, next| {
-                below.split_once(next).map_or(below, |(below, _)| below)
-            });
-        let problem = below
+        let widget = field(&page, label);
+        let problem = below_field(&page, label)
             .split_once("<p class=\"plugin-failure plugin-text\">")
             .map(|(_, problem)| text_between(problem, "", "</p>"));
         assert_eq!(
