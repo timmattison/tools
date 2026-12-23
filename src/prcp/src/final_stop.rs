@@ -101,14 +101,20 @@ impl Removal<'_> {
     /// `report` and end the process with the exit status of that signal.
     pub(crate) fn end(self, report: &[String]) {
         let mut state = self.0.lock();
-        let before = std::mem::replace(&mut state.removal, RemovalState::Done);
-        if let RemovalState::Running(Some(signal)) = before {
-            let mut message = stop_message(signal, None);
-            for line in report {
-                message.push('\n');
-                message.push_str(line);
-            }
-            end_process(signal, &message);
+        if let Some(signal) = state.end_removal() {
+            let lines: String = report.iter().flat_map(|line| ["\n", line]).collect();
+            end_process(signal, &(stop_message(signal, None) + &lines));
+        }
+    }
+}
+
+impl State {
+    /// Set the removal to its end, and give the first signal since its start.
+    #[must_use = "the process must end with the exit status of this signal"]
+    fn end_removal(&mut self) -> Option<c_int> {
+        match std::mem::replace(&mut self.removal, RemovalState::Done) {
+            RemovalState::Running(first) => first,
+            RemovalState::NotStarted | RemovalState::Done => None,
         }
     }
 }
@@ -294,10 +300,7 @@ mod tests {
         assert!(final_stop.begin_stop(SIGHUP).is_none());
         assert!(final_stop.begin_stop(SIGTERM).is_none());
 
-        assert!(matches!(
-            final_stop.lock().removal,
-            RemovalState::Running(Some(SIGHUP))
-        ));
+        assert_eq!(final_stop.lock().end_removal(), Some(SIGHUP));
     }
 
     #[test]
