@@ -335,6 +335,8 @@ fn render_empty_app() -> String {
 const MAX_SETTLE_ROUNDS: usize = 50;
 /// The longest that one round of `settle` waits for work.
 const SETTLE_ROUND_TIMEOUT: Duration = Duration::from_millis(100);
+/// The text below an analyzer during a run.
+const ANALYZERS_RUN: &str = "The analyzers run now.";
 /// The text of the Open Recording button.
 const OPEN_LABEL: &str = "Open Recording";
 /// The text of the Add Recording button.
@@ -1304,8 +1306,16 @@ impl Window {
     }
 
     /// Runs the tasks of the app until they have no more work, and renders
-    /// after each round. Each wait has a bound.
+    /// after each round. Each wait has a bound. A run of the analyzers on its
+    /// thread gives no work until it ends, thus this wait can end before it.
+    ///
+    /// # Panics
+    /// When the analyzers run.
     async fn settle(&mut self) {
+        assert!(
+            !self.html().contains(ANALYZERS_RUN),
+            "`settle` does not wait for the end of a run of the analyzers"
+        );
         for _ in 0..MAX_SETTLE_ROUNDS {
             if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, self.dom.wait_for_work())
                 .await

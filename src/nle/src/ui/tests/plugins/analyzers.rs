@@ -14,8 +14,6 @@ use crate::types::AppliedAnalyzer;
 const PAUSES: &str = "find-pauses";
 /// The heading of the panel.
 const HEADING: &str = "<h3>Analyzers</h3>";
-/// The text below an analyzer during a run.
-const RUNNING: &str = "The analyzers run now.";
 /// The text below an analyzer while no run is possible.
 const WAITING: &str = "The analyzers run when the plugins are loaded and the project renders";
 /// The start tag of a row of the panel.
@@ -149,7 +147,7 @@ impl Analyzers {
     /// Runs the tasks of the app until the run of the analyzers ends.
     async fn run_ends(&mut self) {
         tokio::time::timeout(RUN_LIMIT, async {
-            while self.window.html().contains(RUNNING) {
+            while self.window.html().contains(ANALYZERS_RUN) {
                 self.window.dom.wait_for_work().await;
                 self.window.render();
             }
@@ -368,7 +366,7 @@ async fn each_render_runs_the_analyzers_again() {
         filter: idle_compression::applied(FilterRegion::All, idle),
     }]);
     let page = document.page();
-    assert!(page.contains(RUNNING), "{page}");
+    assert!(page.contains(ANALYZERS_RUN), "{page}");
     assert_eq!(strip_of(&page), [], "an old marker has an old time");
     document.run_ends().await;
 
@@ -485,7 +483,7 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
     document.apply([Edit::AddAnalyzer { analyzer: gate }]);
     document.window.settle().await;
     let page = document.page();
-    assert!(page.contains(RUNNING), "{page}");
+    assert!(page.contains(ANALYZERS_RUN), "{page}");
 
     let speed = Speed::new(2.0).expect("the speed is valid");
     document.apply([Edit::AddFilter {
@@ -496,7 +494,7 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
     release.send(()).expect("the first run waits");
     document.window.settle().await;
     let page = document.page();
-    assert!(page.contains(RUNNING), "{page}");
+    assert!(page.contains(ANALYZERS_RUN), "{page}");
     assert!(!page.contains("Last event"), "{page}");
 
     release.send(()).expect("the second run waits");
@@ -517,7 +515,7 @@ async fn an_analyzer_waits_while_the_project_does_not_render() {
     }]);
     let rows = document.rows();
     assert!(rows[0].1.contains(WAITING), "{rows:?}");
-    assert!(!document.page().contains(RUNNING));
+    assert!(!document.page().contains(ANALYZERS_RUN));
 
     document.apply([Edit::RemoveFilter { index: 0 }]);
     document.window.settle().await;
