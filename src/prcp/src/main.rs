@@ -218,7 +218,7 @@ async fn wait_for_key_listener(ended: oneshot::Receiver<()>) {
 /// Obey each stop signal until the run ends.
 ///
 /// SIGINT sets `shutdown`, the cancel request that a question can confirm. Each
-/// other stop signal is a final stop, and this function does not return from it.
+/// other stop signal is a final stop, see [`FinalStop::stop`].
 ///
 /// One registration serves the whole run, so no signal is lost between two
 /// waits, or when two signals arrive at the same time.
