@@ -8,8 +8,10 @@
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
 //! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. The speed panel takes its region from the selection of the timeline,
-//! through the `region_fields` module. The open document lives in the state of
+//! panel. The speed panel and the fast-forward panel take their region from the
+//! selection of the timeline, through the `region_fields` module, which also
+//! renders the top of those two panels: the heading, the hints, and the Start
+//! and End fields. The open document lives in the state of
 //! `App`: the `Editor` of its project, and the metadata of the recording file
 //! that it came from.
 //!
@@ -87,15 +89,6 @@ const ADD_FAILED_PREFIX: &str = "Failed to add recording";
 
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
-/// The hint under the heading of the speed panel and the fast-forward panel.
-/// A new speed change, idle compression, or fast-forward goes to the end of the
-/// list of the project (`new_filter_index`), and the pipeline runs the list in
-/// order, so this rule holds for both panels.
-const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
-/// The hint of the speed panel, whose region comes from the selection of the
-/// timeline (`RegionFields`).
-const SELECTION_HINT: &str =
-    "A region that you select on the timeline fills the start and the end.";
 /// The hint of a panel whose region can be the whole timeline: the color
 /// scheme panel and the keystroke HUD panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
@@ -717,9 +710,10 @@ fn mark_text(mark: &Mark) -> String {
 /// fast-forward panel, the idle panel, the duration after all edits, the
 /// redaction panel, the color scheme panel, the keystroke HUD panel, the
 /// chapter panel, and the annotation panel. `selection` holds the region that
-/// a person selected on the timeline, and the speed panel takes its region from
-/// it, through the time map of `rendered`. `on_result` gets the outcome of each
-/// edit: `Ok`, or the message of the banner.
+/// a person selected on the timeline. The speed panel and the fast-forward
+/// panel take their region from it, through the time map of `rendered`.
+/// `on_result` gets the outcome of each edit: `Ok`, or the message of the
+/// banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
@@ -740,7 +734,7 @@ fn PropertiesPanel(
                 {metadata_rows(&metadata)}
                 ClipsPanel { loaded, on_result }
                 SpeedPanel { loaded, selection, rendered, on_result }
-                FastForwardPanel { loaded, on_result }
+                FastForwardPanel { loaded, selection, rendered, on_result }
                 IdlePanel { loaded, on_result }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
@@ -762,10 +756,10 @@ fn PropertiesPanel(
 }
 
 /// The speed panel: three fields for a region and a speed, the button that
-/// applies them, and the time dilation filters of the project. A region that a
-/// person selects on the timeline (`selection`) fills the Start and End fields
-/// with its times on `rendered` (see `RegionFields`). `on_result` gets the outcome of each Apply Speed and
-/// each Remove.
+/// applies them, and the time dilation filters of the project. `RegionFields`
+/// renders the Start and End fields. A region that a person selects on the
+/// timeline (`selection`) fills them with its times on `rendered`. `on_result`
+/// gets the outcome of each Apply Speed and each Remove.
 #[component]
 fn SpeedPanel(
     loaded: Signal<Option<Document>>,
@@ -777,33 +771,9 @@ fn SpeedPanel(
     let [start, end] = region.texts();
     let mut speed = use_signal(String::new);
     let rows = speed_rows(&loaded.read());
-    rsx! {
-        div { class: "edit-panel",
-            h3 { {SPEED_HEADING} }
-            p { class: "edit-hint", {SELECTION_HINT} }
-            p { class: "edit-hint", {EDIT_TIMES_HINT} }
-            label { class: "edit-field",
-                {START_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{start}",
-                    oninput: move |event| region.type_start(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
-            label { class: "edit-field",
-                {END_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{end}",
-                    oninput: move |event| region.type_end(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
+    region.panel(
+        SPEED_HEADING,
+        rsx! {
             label { class: "edit-field",
                 {SPEED_LABEL}
                 input {
@@ -823,32 +793,36 @@ fn SpeedPanel(
                 {APPLY_SPEED_LABEL}
             }
             {filter_rows(loaded, on_result, SPEED_FAILED_PREFIX, rows)}
-        }
-    }
+        },
+    )
 }
 
 /// The fast-forward panel: five fields for a region and the settings of the
 /// three modes, one button for each mode, and the fast-forward filters of the
-/// project. A button reads only the fields that its mode uses. `on_result`
+/// project. A button reads only the fields that its mode uses. `RegionFields`
+/// renders the Start and End fields. A region that a person selects on the
+/// timeline (`selection`) fills them with its times on `rendered`. `on_result`
 /// gets the outcome of each button and each Remove.
 #[component]
 fn FastForwardPanel(
     loaded: Signal<Option<Document>>,
+    selection: Signal<Option<Selected>>,
+    rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let mut start = use_signal(String::new);
-    let mut end = use_signal(String::new);
+    let region = use_region_fields(selection, rendered);
     let mut acceleration = use_signal(|| DEFAULT_ACCELERATION.to_owned());
     let mut first = use_signal(|| DEFAULT_SUMMARY_LINES.to_owned());
     let mut last = use_signal(|| DEFAULT_SUMMARY_LINES.to_owned());
     let rows = fast_forward_rows(&loaded.read());
     // Reads the fields and adds the filter of `button` at the end of the list.
     let add = move |button: FastForwardButton| {
+        let [start, end] = region.texts();
         let change = fast_forward_change(
             button,
             &FastForwardFields {
-                start: &start.read(),
-                end: &end.read(),
+                start: &start,
+                end: &end,
                 speed: &acceleration.read(),
                 first: &first.read(),
                 last: &last.read(),
@@ -856,32 +830,9 @@ fn FastForwardPanel(
         );
         add_filter(loaded, on_result, FAST_FORWARD_FAILED_PREFIX, change);
     };
-    rsx! {
-        div { class: "edit-panel",
-            h3 { {FAST_FORWARD_HEADING} }
-            p { class: "edit-hint", {EDIT_TIMES_HINT} }
-            label { class: "edit-field",
-                {START_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{start}",
-                    oninput: move |event| start.set(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
-            label { class: "edit-field",
-                {END_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{end}",
-                    oninput: move |event| end.set(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
+    region.panel(
+        FAST_FORWARD_HEADING,
+        rsx! {
             label { class: "edit-field",
                 {ACCELERATION_LABEL}
                 input {
@@ -921,8 +872,8 @@ fn FastForwardPanel(
                 button { onclick: move |_| add(FastForwardButton::Summarize), {SUMMARIZE_LABEL} }
             }
             {filter_rows(loaded, on_result, FAST_FORWARD_FAILED_PREFIX, rows)}
-        }
-    }
+        },
+    )
 }
 
 /// The idle panel: four fields for the settings of an idle compression of the
