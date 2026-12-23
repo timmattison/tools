@@ -97,6 +97,10 @@ A program at its prompt or a program that reads lines then gets the end of its
 input, again each second. Thus a shell ends after its command. A line that you
 typed but did not submit does not run.
 
+If you type an unfinished here-document during a command of `bash` or `zsh`, the
+shell does not run it on Linux. On macOS, `bash` can run such a here-document.
+With `zsh` on macOS, the recording can continue until a signal stops `beta`.
+
 A command of an interactive shell that reads single keys, for example an editor
 or a second shell, gets no key, because a key can change or interrupt its work.
 The recording then continues until that command ends, or until a signal stops
