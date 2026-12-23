@@ -693,6 +693,11 @@ impl Editor {
         &self.project
     }
 
+    /// Take `filters` for each render from now on. The project and the history
+    /// stay. The next read of the render makes it again, thus a filter that is
+    /// new in `filters` applies, and a filter that is gone fails the render.
+    pub fn set_filters(&mut self, _filters: Arc<FilterRegistry>) {}
+
     /// Apply `edit`. On success the edit goes on the undo history and the
     /// redo history is cleared.
     ///

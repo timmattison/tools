@@ -12,6 +12,7 @@ pub mod plugins;
 pub mod preview;
 mod project;
 mod repaint;
+pub mod settings;
 mod splice;
 pub mod timeline;
 pub mod types;
