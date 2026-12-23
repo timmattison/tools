@@ -344,12 +344,17 @@ fn a_click_past_the_end_of_the_edited_recording_makes_no_filter_and_names_the_en
         .unwrap();
     assert_eq!(editor.rendered_duration().unwrap(), 7.0);
 
-    let refused = insert_pause(&editor, seconds(9.0), seconds(1.0));
+    // The text of a time has tenths of a second. A click at 7.02 s thus has the
+    // text of the end, so the message names only the end.
+    for click in [9.0, 7.02] {
+        let refused = insert_pause(&editor, seconds(click), seconds(1.0));
 
-    assert_eq!(
-        refused.unwrap_err().to_string(),
-        "Edit refused: the edited recording ends at 0:07.0 of the timeline, so a pause cannot start at 0:09.0. Click at or before 0:07.0"
-    );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "Edit refused: the edited recording ends at 0:07.0 of the timeline, so a pause cannot start after that time. Click at or before 0:07.0",
+            "{click} s"
+        );
+    }
     // The end itself takes a pause.
     click(&mut editor, 7.0, 1.0);
     assert_eq!(editor.rendered_duration().unwrap(), 8.0);
