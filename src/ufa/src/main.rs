@@ -2239,8 +2239,10 @@ mod version_tests {
         });
 
         assert!(
-            hash == "unknown" || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit())),
-            "--version must carry a 7-character git hash (or \"unknown\"), got {hash:?}"
+            matches!(hash, "dev" | "unknown")
+                || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit())),
+            "--version must carry a 7-character git hash (or \"dev\" in a build that is not a \
+             release build, or \"unknown\"), got {hash:?}"
         );
         assert!(
             matches!(status, "clean" | "dirty" | "unknown"),

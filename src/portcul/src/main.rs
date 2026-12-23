@@ -357,8 +357,10 @@ mod tests {
             "Version string should contain git info in parentheses: {version}"
         );
         assert!(
-            version.contains("clean") || version.contains("dirty"),
-            "Version string should contain clean/dirty status: {version}"
+            ["clean", "dirty", "(dev, unknown)"]
+                .iter()
+                .any(|state| version.contains(state)),
+            "Version string should contain clean/dirty status, or the dev stamp: {version}"
         );
     }
 }

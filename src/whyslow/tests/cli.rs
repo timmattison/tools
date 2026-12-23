@@ -102,8 +102,9 @@ fn version_names_the_tool_the_release_and_the_build() {
         .split_once(", ")
         .unwrap_or_else(|| panic!("the build facts hold a hash and a state: {build:?}"));
     assert!(
-        hash == "unknown" || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit())),
-        "the hash is 7 hex digits or unknown: {hash:?}"
+        matches!(hash, "dev" | "unknown")
+            || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit())),
+        "the hash is 7 hex digits, dev, or unknown: {hash:?}"
     );
     assert!(
         ["clean", "dirty", "unknown"].contains(&state),

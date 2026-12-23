@@ -48,6 +48,10 @@ const HASH_LENGTH: usize = 7;
 /// The text `buildinfo` writes for a field it cannot read from git.
 const UNKNOWN: &str = "unknown";
 
+/// The text `buildinfo` writes for the hash of a build that is not a release
+/// build. Only a release build names its commit.
+const DEV: &str = "dev";
+
 /// The words `buildinfo` writes for the state of the working tree.
 const STATUS_WORDS: [&str; 3] = ["clean", "dirty", UNKNOWN];
 
@@ -164,12 +168,12 @@ fn assert_flag_prints_the_build_string(flag: &str) {
         );
     };
 
-    let hash_is_valid = *hash == UNKNOWN
+    let hash_is_valid = [DEV, UNKNOWN].contains(hash)
         || (hash.chars().count() == HASH_LENGTH
             && hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
     assert!(
         hash_is_valid,
-        "`krt {flag}` must print {HASH_LENGTH} lowercase hexadecimal characters or `{UNKNOWN}` for the hash, but it printed {hash:?}"
+        "`krt {flag}` must print {HASH_LENGTH} lowercase hexadecimal characters, `{DEV}`, or `{UNKNOWN}` for the hash, but it printed {hash:?}"
     );
 
     assert!(

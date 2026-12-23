@@ -1153,7 +1153,7 @@ crate takes `testwait` as a dev-dependency.
 
 ## Version Information
 
-All tools in this repository **must** display version information including git hash and dirty status when `--version` or `-V` is used.
+All tools in this repository **must** display version information when `--version` or `-V` is used. A release build gives the git hash and the dirty status. Each other build gives the fixed stamp `(dev, unknown)`.
 
 ### Why
 
@@ -1169,7 +1169,25 @@ Consistent version information helps with:
 toolname 0.1.0 (abc1234, clean)
 toolname 0.1.0 (abc1234, dirty)
 toolname 0.1.0 (unknown, unknown)  # when git unavailable
+toolname 0.1.0 (dev, unknown)      # dev and test builds
 ```
+
+### Only a Release Build Names Its Commit
+
+`cargo install` makes a release build, thus an installed tool names its commit.
+A dev build and a test build do not, because the stamp is an input of each crate
+that depends on `buildinfo`. When the stamp held the commit, each commit made
+cargo compile 91 crates again, and no build cache could share them between
+worktrees. See [docs/build-cache.md](docs/build-cache.md) for the rule and for
+the cost of the release stamp.
+
+The build script of `buildinfo` reads the profile from `PROFILE`, which cargo
+sets to `release` for the release profile and for each profile that inherits
+from it. `src/repo-guards/tests/build_scripts.rs` builds both stamps in a
+fixture repository.
+
+A test that reads a version line accepts `dev` as the hash, and it never
+compares the line with the commit of the checkout.
 
 ### Rust Tools
 
@@ -1188,8 +1206,8 @@ struct Cli {
 
 The `version_string!()` macro captures at compile time:
 - Package version from Cargo.toml
-- Git commit hash (7 characters)
-- Dirty/clean status
+- Git commit hash (7 characters), or `dev` in a build that is not a release build
+- Dirty/clean status, or `unknown` in a build that is not a release build
 
 For tools without clap, add a manual check:
 

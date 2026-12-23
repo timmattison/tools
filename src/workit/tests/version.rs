@@ -11,9 +11,10 @@ use regex::Regex;
 /// The shape clap prints for `version = version_string!()`: the binary name,
 /// the crate version, then the seven-character git hash and the state of the
 /// working tree, in parentheses. Both halves inside the parentheses read
-/// `unknown` when the build could not reach git.
+/// `unknown` when the build could not reach git. Only a release build names its
+/// commit, and each other build reads `(dev, unknown)`.
 const VERSION_PATTERN: &str =
-    r"^workit \d+\.\d+\.\d+ \((?:[0-9a-f]{7}|unknown), (?:clean|dirty|unknown)\)$";
+    r"^workit \d+\.\d+\.\d+ \((?:[0-9a-f]{7}|dev|unknown), (?:clean|dirty|unknown)\)$";
 
 #[test]
 fn version_reports_the_git_hash_and_the_dirty_status() {

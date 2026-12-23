@@ -136,6 +136,10 @@ const HASH_LENGTH: usize = 7;
 /// of the state.
 const UNKNOWN: &str = "unknown";
 
+/// What a build that is not a release build says in place of the hash. Only a
+/// release build names its commit.
+const DEV: &str = "dev";
+
 /// What the version line says about the tree the build came from.
 const BUILD_STATES: [&str; 3] = ["clean", "dirty", UNKNOWN];
 
@@ -798,11 +802,11 @@ fn the_version_flag_writes_the_build_string() {
     );
     // The characters are counted and never the bytes, because a hash that is
     // not a hash can hold anything at all.
-    let hash_is_short = hash == UNKNOWN
+    let hash_is_short = [DEV, UNKNOWN].contains(&hash)
         || (hash.chars().count() == HASH_LENGTH && hash.chars().all(|c| c.is_ascii_hexdigit()));
     assert!(
         hash_is_short,
-        "the hash is {HASH_LENGTH} hexadecimal characters or `{UNKNOWN}`: {hash:?}"
+        "the hash is {HASH_LENGTH} hexadecimal characters, `{DEV}`, or `{UNKNOWN}`: {hash:?}"
     );
     assert!(
         BUILD_STATES.contains(&state),

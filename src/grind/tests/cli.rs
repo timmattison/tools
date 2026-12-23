@@ -1224,10 +1224,11 @@ fn assert_version_line(line: &str) {
         .unwrap_or_else(|| panic!("the build must be a hash and a state, got {inner:?}"));
 
     // `unknown` is the documented stand-in for a build made where git could not
-    // be consulted, so it is a legal hash - but nothing else short of a real
+    // be consulted, and `dev` is the one for a build that is not a release
+    // build. So both are legal hashes - but nothing else short of a real
     // abbreviated commit id is.
     assert!(
-        hash == "unknown"
+        ["dev", "unknown"].contains(&hash)
             || (hash.chars().count() == HASH_LENGTH && hash.chars().all(|c| c.is_ascii_hexdigit())),
         "the build must name the commit it came from as a {HASH_LENGTH}-character \
          hash, got {hash:?} in {line:?}"
