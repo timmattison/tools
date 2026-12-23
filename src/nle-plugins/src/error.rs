@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::log::LogLine;
+use crate::log::{visible, LogLine};
 use crate::manifest::{PluginName, PluginType};
 
 #[cfg(test)]
@@ -320,13 +320,7 @@ fn shown_text(text: &str, limit: usize) -> String {
     let mut shown: String = characters
         .by_ref()
         .take(limit)
-        .map(|character| {
-            if character.is_control() && character != '\n' {
-                char::REPLACEMENT_CHARACTER
-            } else {
-                character
-            }
-        })
+        .map(|character| visible(character, '\n'))
         .collect();
     if characters.next().is_some() {
         shown.push('…');

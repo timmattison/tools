@@ -55,7 +55,7 @@ pub struct LogLine {
     /// Where the line comes from.
     pub source: LogSource,
     /// The text of the line, with no end of line. A byte that is not UTF-8 is
-    /// U+FFFD.
+    /// U+FFFD, and each control character other than a tab is also U+FFFD.
     pub text: String,
 }
 
@@ -139,6 +139,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `character`, or U+FFFD when it is a control character other than `kept`.
+/// The plugin wrote the text, thus no control character reaches a terminal or a
+/// window. A caller keeps the one control character that its text needs.
+pub(crate) fn visible(character: char, kept: char) -> char {
+    if character.is_control() && character != kept {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        character
+    }
+}
+
 /// What one call wrote.
 #[derive(Debug, Default)]
 struct CallLog {
@@ -211,7 +222,10 @@ impl CallLog {
             .into_iter()
             .map(|(source, text)| LogLine {
                 source,
-                text: String::from_utf8_lossy(&text).into_owned(),
+                text: String::from_utf8_lossy(&text)
+                    .chars()
+                    .map(|character| visible(character, '\t'))
+                    .collect(),
             })
             .collect();
         if dropped > 0 {

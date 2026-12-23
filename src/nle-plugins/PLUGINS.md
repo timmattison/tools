@@ -297,6 +297,8 @@ panic.
   the plugin.
 - The host keeps the newest 1 MiB of each plugin in memory. Each plugin has a
   log of its own.
+- Each control character other than a tab becomes U+FFFD. Thus write no ANSI
+  colors to the log.
 - In the editor, click **Show Log** of the plugin in the **Plugins** section. In
   a test, read the log with `plugin.log().lines()`, as the test above does.
 - When the component does not start, no plugin exists. The load error shows the

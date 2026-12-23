@@ -667,7 +667,8 @@ ends.
   levels of `log`, standard output, standard error, or the host. The lines of
   two calls that run at the same time do not mix.
 - **The host drops a character that the bound cuts.** A byte that is not UTF-8
-  becomes U+FFFD.
+  becomes U+FFFD, and each control character other than a tab also becomes
+  U+FFFD.
 - **The host adds a note.** When a call writes past its bound, the last line of
   the call comes from the host, and it gives the number of the bytes that the
   bound dropped.
