@@ -85,8 +85,8 @@ timeline shows the region as a blue band:
 - With no selection, `i` selects from the playhead to the end of the project,
   and `o` selects from the start of the project to the playhead. With a
   selection, they move only one end of it.
-- The selection fills the start and the end of the speed panel. See the text
-  about that panel below.
+- The selection fills the start and the end of the speed panel and of the
+  fast-forward panel. See the text about those panels below.
 - A new recording opens with no selection.
 
 Drag the block of a clip to move the clip in time, or to another track:
@@ -248,8 +248,7 @@ applied before it:
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.
-Type the start and the end of the region in seconds, then click one of three
-buttons:
+Select the region on the timeline, then click one of three buttons:
 
 - **Skip to End** jumps straight to the final state of the region. Each event
   of the region moves to the start of the region, and the region gets no
@@ -291,7 +290,14 @@ buttons:
 
 A button reads only the fields that its mode uses. Each fast-forward gets a row
 with a **Remove** button. The panel does not find a burst of output itself, so
-you give the region by its times.
+you select the region.
+
+**Start (s)** and **End (s)** of the fast-forward panel obey the same rules as
+the two fields of the speed panel. A new selection fills the fields of both
+panels, and you can type other times in each panel. The times that you type in
+one panel do not change the other panel. After **Skip to End**, the selected
+region has no length, so the two fields show the same time. A second
+fast-forward of that region shows the reason in the banner and changes nothing.
 
 The idle panel under the fast-forward panel compresses idle time. The terminal
 is idle when no key is pressed and no cell of the screen changes. A cursor
