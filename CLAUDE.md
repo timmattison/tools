@@ -1106,8 +1106,9 @@ variable and of a parameter.
 compiles, and it reads the body of each macro call. It refuses a time below 60 s
 in three positions:
 
-- An argument of a call with `wait`, `timeout` or `deadline` in its name, or of
-  a helper of the tests that waits for that parameter.
+- An argument of a call whose name has the word `wait`, `timeout` or `deadline`
+  between its underscores, or of a helper of the tests that waits for that
+  parameter. `recv_timeout` has such a word, and `await_line` does not.
 - A deadline: an instant plus a time.
 - A comparison with an elapsed time.
 
