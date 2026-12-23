@@ -3,6 +3,7 @@
 
 use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
@@ -59,7 +60,13 @@ impl InstalledPlugins {
     /// A registry with each analyzer plugin under its [`kind`].
     #[must_use]
     pub fn analyzers(&self) -> AnalyzerRegistry {
-        AnalyzerRegistry::new()
+        let mut registry = AnalyzerRegistry::new();
+        for plugin in &self.loaded {
+            if let PluginWork::Analyzer(analyzer) = &plugin.work {
+                registry.register(kind(plugin.manifest.name()), Arc::clone(analyzer));
+            }
+        }
+        registry
     }
 
     /// Adds a folder that did not load.

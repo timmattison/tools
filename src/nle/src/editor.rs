@@ -245,6 +245,15 @@ impl Edit {
         })
     }
 
+    /// Whether the render of the project can differ after this edit. An analyzer
+    /// reads the render, thus no edit of an analyzer changes it.
+    fn changes_render(&self) -> bool {
+        !matches!(
+            self,
+            Self::AddAnalyzer { .. } | Self::RemoveAnalyzer { .. } | Self::ReplaceAnalyzer { .. }
+        )
+    }
+
     /// Apply this edit to `project`. It may leave `project` half changed when
     /// it fails, so the caller gives it a copy. It does not validate the
     /// result.
@@ -706,8 +715,8 @@ pub struct Editor {
     project: EditProject,
     /// The recording and the marks of the render of `project`, after the check
     /// of the last edit or a read of the render made them. Each change of
-    /// `project` or of `filters` empties it, so it never holds the render of an
-    /// earlier state.
+    /// `filters`, and each edit that changes the render, empties it, so it never
+    /// holds the render of an earlier state.
     kept: OnceCell<Kept>,
     undo: Vec<Applied>,
     redo: Vec<Edit>,
@@ -795,7 +804,11 @@ impl Editor {
         edit.apply_to(&mut next)?;
         let kept = check(&next)?;
         let before = std::mem::replace(&mut self.project, next);
-        self.kept = kept.map_or_else(OnceCell::new, OnceCell::from);
+        if let Some(kept) = kept {
+            self.kept = kept.into();
+        } else if edit.changes_render() {
+            self.kept = OnceCell::new();
+        }
         self.undo.push(Applied { edit, before });
         Ok(())
     }
@@ -806,7 +819,9 @@ impl Editor {
             return false;
         };
         self.project = applied.before;
-        self.kept = OnceCell::new();
+        if applied.edit.changes_render() {
+            self.kept = OnceCell::new();
+        }
         self.redo.push(applied.edit);
         true
     }
