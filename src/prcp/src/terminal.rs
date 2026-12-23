@@ -16,6 +16,29 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 const CONTROLLING_TERMINAL: &str = "/dev/tty";
 
+/// Change the terminal to raw mode, but only when [`is_usable`] says so. Return
+/// true when the terminal is in raw mode.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the one entrance, and it asks is_usable first"
+)]
+pub(crate) fn enter_raw_mode() -> bool {
+    is_usable() && crossterm::terminal::enable_raw_mode().is_ok()
+}
+
+/// Leave raw mode, but only when [`is_usable`] says so. A shell that moves a job
+/// to the background sets the mode of its terminal itself.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the one entrance, and it asks is_usable first"
+)]
+pub(crate) fn leave_raw_mode() {
+    if is_usable() {
+        // A terminal that refuses the change takes no other one either.
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
 /// Tell whether this process can use its terminal now.
 ///
 /// The answer is `false` in the background, with no terminal, and after the

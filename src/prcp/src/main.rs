@@ -62,7 +62,8 @@ fn create_uninit_buffer(size: usize) -> Vec<u8> {
 }
 
 /// RAII guard for terminal raw mode state management.
-/// Ensures raw mode is properly restored even if an error occurs.
+/// Ensures raw mode is properly restored even if an error occurs. A run in the
+/// background leaves the terminal as it is.
 struct RawModeGuard<'a> {
     was_enabled: bool,
     currently_raw: bool,
@@ -94,7 +95,7 @@ impl<'a> RawModeGuard<'a> {
     /// Temporarily disable raw mode for user input (returns true if was enabled)
     fn disable_temporarily(&mut self) -> bool {
         if self.currently_raw {
-            let _ = crossterm::terminal::disable_raw_mode();
+            terminal::leave_raw_mode();
             self.currently_raw = false;
             true
         } else {
@@ -114,7 +115,7 @@ impl<'a> RawModeGuard<'a> {
 impl Drop for RawModeGuard<'_> {
     fn drop(&mut self) {
         if self.currently_raw {
-            let _ = crossterm::terminal::disable_raw_mode();
+            terminal::leave_raw_mode();
         }
     }
 }
@@ -1784,7 +1785,7 @@ fn prompt_cancel_copy(destination: &Path, control: &RunControl) -> bool {
     control.input_active.store(true, Ordering::SeqCst);
 
     // Disable raw mode temporarily to print prompt with proper line handling
-    let _ = crossterm::terminal::disable_raw_mode();
+    terminal::leave_raw_mode();
     err_text!(
         "\nCancel copy? Partial file '{}' will be deleted. (y/N): ",
         destination.display()
@@ -1815,7 +1816,7 @@ fn prompt_cancel_verification(destination: &Path, control: &RunControl) -> bool 
     control.input_active.store(true, Ordering::SeqCst);
 
     // Disable raw mode temporarily to print prompt with proper line handling
-    let _ = crossterm::terminal::disable_raw_mode();
+    terminal::leave_raw_mode();
     err_text!(
         "\nCancel verification? File '{}' will be deleted. (y/N): ",
         destination.display()
@@ -1851,14 +1852,14 @@ fn read_yes_no_with_ctrlc(final_stop: &FinalStop) -> bool {
                     KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
                         // Ctrl+C means "yes, cancel"
                         // Print newline for clean output
-                        let _ = crossterm::terminal::disable_raw_mode();
+                        terminal::leave_raw_mode();
                         err_line!();
                         final_stop.enable_raw_mode();
                         return true;
                     }
                     KeyCode::Enter => {
                         // Print newline for clean output
-                        let _ = crossterm::terminal::disable_raw_mode();
+                        terminal::leave_raw_mode();
                         err_line!();
                         final_stop.enable_raw_mode();
                         // Check if input was "y" or "Y"
@@ -1867,14 +1868,14 @@ fn read_yes_no_with_ctrlc(final_stop: &FinalStop) -> bool {
                     KeyCode::Char(c) => {
                         input.push(c);
                         // Echo the character
-                        let _ = crossterm::terminal::disable_raw_mode();
+                        terminal::leave_raw_mode();
                         err_text!("{}", c);
                         let _ = io::stderr().flush();
                         final_stop.enable_raw_mode();
                     }
                     KeyCode::Backspace if input.pop().is_some() => {
                         // Erase character from display
-                        let _ = crossterm::terminal::disable_raw_mode();
+                        terminal::leave_raw_mode();
                         err_text!("\x08 \x08"); // backspace, space, backspace
                         let _ = io::stderr().flush();
                         final_stop.enable_raw_mode();

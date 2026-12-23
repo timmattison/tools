@@ -138,7 +138,7 @@ impl FinalStop {
     /// mode.
     pub(crate) fn enable_raw_mode(&self) -> bool {
         let _state = self.lock();
-        terminal::is_usable() && crossterm::terminal::enable_raw_mode().is_ok()
+        terminal::enter_raw_mode()
     }
 
     /// Start the watch of one destination file. Take it before the copy, and hold
@@ -244,7 +244,7 @@ fn signal_name(signal: c_int) -> String {
 /// Give the terminal back, show `message`, and end the process with the exit
 /// status of `signal`.
 fn end_process(signal: c_int, message: &str) -> ! {
-    let _ = crossterm::terminal::disable_raw_mode();
+    terminal::leave_raw_mode();
     tell(message);
     std::process::exit(stopsignals::exit_status(signal))
 }
