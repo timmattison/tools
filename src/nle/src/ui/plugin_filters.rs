@@ -12,12 +12,12 @@ use serde_json::Value;
 use super::history::keep_keys_in_field;
 use super::plugins::Plugins;
 use super::{
-    add_filter, chapters, region_from_fields, region_text, report, Document, END_LABEL,
-    REGION_HINT, REMOVE_LABEL, START_LABEL,
+    add_filter, chapters, edit_document, region_from_fields, region_text, report, Document,
+    END_LABEL, REGION_HINT, REMOVE_LABEL, START_LABEL,
 };
 use crate::editor::Edit;
 use crate::plugins::directory::{kind, plugin_of};
-use crate::types::{AppliedFilter, FilterOptions};
+use crate::types::{AppliedFilter, FilterOptions, FilterRegion};
 
 /// The heading of the panel.
 const PLUGIN_FILTERS_HEADING: &str = "Plugin Filters";
@@ -25,8 +25,16 @@ const PLUGIN_FILTERS_HEADING: &str = "Plugin Filters";
 const PLUGIN_LABEL: &str = "Plugin";
 /// The text of the button that adds a filter.
 const ADD_LABEL: &str = "Add Filter";
+/// The text of the button that saves the filter in edit.
+const SAVE_LABEL: &str = "Save Filter";
+/// The text of the button that ends an edit.
+const CANCEL_LABEL: &str = "Cancel";
+/// The text of the button that puts the filter of a row in the form.
+const EDIT_LABEL: &str = "Edit";
 /// The start of the message for a filter that the panel does not add.
 const ADD_FAILED_PREFIX: &str = "Failed to add the plugin filter";
+/// The start of the message for a filter that a Save Filter does not change.
+const SAVE_FAILED_PREFIX: &str = "Failed to change the plugin filter";
 /// The start of the message for a filter that a Remove does not remove.
 const REMOVE_FAILED_PREFIX: &str = "Failed to remove the plugin filter";
 /// The problem of a text that is no number.
@@ -82,6 +90,18 @@ struct Form {
     /// The text of each widget that a person changed, by the key of its option.
     /// It is the exact text, thus a "1.0" on the way to "1.05" stays.
     typed: BTreeMap<String, String>,
+    /// The filter that Edit put in the form. `None` when the form adds a
+    /// filter.
+    target: Option<Target>,
+}
+
+/// The filter that the form changes.
+#[derive(Clone, Debug, PartialEq)]
+struct Target {
+    /// The index of the filter in the project.
+    index: usize,
+    /// The filter as the project held it at the click on Edit.
+    filter: AppliedFilter,
 }
 
 /// One option in the form: the text that its widget shows, and the value of
@@ -93,6 +113,21 @@ struct Field {
 }
 
 impl Form {
+    /// The form that changes `filter`, a filter of the plugin `name` at `index`.
+    fn of_filter(name: &str, index: usize, filter: AppliedFilter) -> Self {
+        let (start, end) = match &filter.region {
+            FilterRegion::All => (String::new(), String::new()),
+            FilterRegion::Range { start, end } => (start.get().to_string(), end.get().to_string()),
+        };
+        Self {
+            plugin: Some(name.to_owned()),
+            start,
+            end,
+            typed: BTreeMap::new(),
+            target: Some(Target { index, filter }),
+        }
+    }
+
     /// The manifest of the plugin of the form.
     fn manifest<'m>(&self, manifests: &'m [Manifest]) -> Option<&'m Manifest> {
         match &self.plugin {
@@ -117,14 +152,20 @@ impl Form {
         self.typed.insert(key.to_owned(), text);
     }
 
-    /// The text and the value of `option`. The check is the one that the host
+    /// The text and the value of `option`: what a person typed, else the value of
+    /// the filter in edit, else the default. The check is the one that the host
     /// makes before each call, thus the panel refuses what the render refuses.
     fn field(&self, option: &DeclaredOption) -> Field {
         let option_type = option.option_type();
-        let (text, value) = match self.typed.get(option.key().as_str()) {
+        let key = option.key().as_str();
+        let (text, value) = match self.typed.get(key) {
             Some(text) => (text.clone(), value_of(option_type, text)),
             None => {
-                let value = Value::from(option.default_value().clone());
+                let set = self
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.filter.options.get(key));
+                let value = set.map_or_else(|| option.default_value().clone().into(), Value::clone);
                 (text_of(option_type, &value), Ok(value))
             }
         };
@@ -159,9 +200,12 @@ impl Form {
 struct Row {
     /// The index of the filter in the project.
     index: usize,
+    /// The name of the plugin.
+    name: String,
     /// The name of the plugin, the region, and each option that is not the
     /// default.
     text: String,
+    filter: AppliedFilter,
 }
 
 /// One row for each plugin filter of the project. Filters of other kinds have
@@ -186,7 +230,12 @@ fn rows_of(document: Option<&Document>, manifests: &[Manifest]) -> Vec<Row> {
                     text.push_str(&changed_text(option, value));
                 }
             }
-            Some(Row { index, text })
+            Some(Row {
+                index,
+                name: name.to_owned(),
+                text,
+                filter: filter.clone(),
+            })
         })
         .collect()
 }
@@ -206,31 +255,98 @@ fn changed_text(option: &DeclaredOption, value: &Value) -> String {
     }
 }
 
+/// The state of the panel. A copy is the same state.
+#[derive(Clone, Copy)]
+struct Panel {
+    /// The form as the last change left it. `current` gives the form that the
+    /// panel shows.
+    form: Signal<Form>,
+    loaded: Signal<Option<Document>>,
+    plugins: Plugins,
+}
+
+impl Panel {
+    /// The form as the panel shows it.
+    fn current(self) -> Form {
+        self.form.read().clone()
+    }
+
+    /// Makes `change` to the form that the panel shows.
+    fn change(mut self, change: impl FnOnce(&mut Form)) {
+        let mut form = self.current();
+        change(&mut form);
+        self.form.set(form);
+    }
+
+    /// Adds the filter of the form to the project, or puts it in the place of
+    /// the filter in edit. The edit ends when the project takes the filter. A
+    /// form with a problem changes nothing. `on_result` gets the outcome.
+    fn submit(self, on_result: EventHandler<Result<(), String>>) {
+        let form = self.current();
+        let manifests = self.plugins.manifests();
+        let Some(manifest) = form.manifest(&manifests) else {
+            return;
+        };
+        let change = form.filter(manifest);
+        let Some(Target { index, .. }) = form.target else {
+            add_filter(self.loaded, on_result, ADD_FAILED_PREFIX, change);
+            return;
+        };
+        let outcome = change.and_then(|filter| {
+            edit_document(self.loaded, |_| Ok(Edit::ReplaceFilter { index, filter }))
+        });
+        if outcome.is_ok() {
+            self.end_edit();
+        }
+        report(on_result, SAVE_FAILED_PREFIX, outcome);
+    }
+
+    /// Removes the filter at `index` from the project. `on_result` gets the
+    /// outcome.
+    fn remove(self, index: usize, on_result: EventHandler<Result<(), String>>) {
+        let outcome = chapters::edit_document(self.loaded, |_| Edit::RemoveFilter { index });
+        report(on_result, REMOVE_FAILED_PREFIX, outcome);
+    }
+
+    /// Empties the form. The next click on its button adds a filter.
+    fn end_edit(mut self) {
+        self.form.set(Form::default());
+    }
+}
+
 /// The Plugin Filters panel: the menu of the plugins, two fields for a region,
-/// one widget for each option of the plugin, the button that adds the filter,
-/// and one row for each plugin filter of the project. `on_result` gets the
-/// outcome of each Add Filter and each Remove. With no plugin, there is no
-/// panel.
+/// one widget for each option of the plugin, the button that adds or saves the
+/// filter, and one row for each plugin filter of the project. `on_result` gets
+/// the outcome of each Add Filter, Save Filter, and Remove. Edit and Cancel
+/// change no project, so they send nothing. With no plugin, there is no panel.
 #[component]
 pub(super) fn PluginFiltersPanel(
     loaded: Signal<Option<Document>>,
     plugins: Plugins,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let mut form = use_signal(Form::default);
+    let mut panel = Panel {
+        form: use_signal(Form::default),
+        loaded,
+        plugins,
+    };
     let manifests = plugins.manifests();
     let rows = rows_of(loaded.read().as_ref(), &manifests);
-    let shown = form();
+    let shown = panel.current();
     let Some(manifest) = shown.manifest(&manifests) else {
         return rsx! {};
     };
+    let in_edit = shown.target.is_some();
     rsx! {
         div { class: "edit-panel",
             h3 { {PLUGIN_FILTERS_HEADING} }
             p { class: "edit-hint", {REGION_HINT} }
             label { class: "edit-field",
                 {PLUGIN_LABEL}
-                select { oninput: move |event| form.write().choose_plugin(event.value()),
+                select {
+                    // A filter of a different plugin is a different filter.
+                    disabled: in_edit,
+                    oninput: move |event| panel.change(|form| form.choose_plugin(event.value())),
                     for name in manifests.iter().map(|manifest| manifest.name().as_str()) {
                         option {
                             key: "{name}",
@@ -248,7 +364,7 @@ pub(super) fn PluginFiltersPanel(
                     step: ANY_STEP,
                     min: "0",
                     value: "{shown.start}",
-                    oninput: move |event| form.write().start = event.value(),
+                    oninput: move |event| panel.change(|form| form.start = event.value()),
                     onkeydown: keep_keys_in_field,
                 }
             }
@@ -259,7 +375,7 @@ pub(super) fn PluginFiltersPanel(
                     step: ANY_STEP,
                     min: "0",
                     value: "{shown.end}",
-                    oninput: move |event| form.write().end = event.value(),
+                    oninput: move |event| panel.change(|form| form.end = event.value()),
                     onkeydown: keep_keys_in_field,
                 }
             }
@@ -271,33 +387,34 @@ pub(super) fn PluginFiltersPanel(
                         let name = manifest.name().clone();
                         let key = option.key().clone();
                         option_field(option, &shown.field(option), move |text| {
-                            form.write().type_option(name.as_str(), key.as_str(), text);
+                            panel.change(|form| form.type_option(name.as_str(), key.as_str(), text));
                         })
                     }
                 }
             }
-            button {
-                onclick: {
-                    let manifest = manifest.clone();
-                    move |_| {
-                        let change = form.read().filter(&manifest);
-                        add_filter(loaded, on_result, ADD_FAILED_PREFIX, change);
+            div { class: "edit-buttons",
+                button { onclick: move |_| panel.submit(on_result),
+                    if in_edit {
+                        {SAVE_LABEL}
+                    } else {
+                        {ADD_LABEL}
                     }
-                },
-                {ADD_LABEL}
+                }
+                if in_edit {
+                    button { onclick: move |_| panel.end_edit(), {CANCEL_LABEL} }
+                }
             }
-            for Row { index, text } in rows {
+            for Row { index, name, text, filter } in rows {
                 div { class: "edit-row", key: "{index}",
                     span { class: "plugin-text", "{text}" }
-                    button {
-                        onclick: move |_| {
-                            let outcome = chapters::edit_document(
-                                loaded,
-                                |_| Edit::RemoveFilter { index },
-                            );
-                            report(on_result, REMOVE_FAILED_PREFIX, outcome);
-                        },
-                        {REMOVE_LABEL}
+                    div { class: "edit-buttons",
+                        button {
+                            onclick: move |_| {
+                                panel.form.set(Form::of_filter(&name, index, filter.clone()));
+                            },
+                            {EDIT_LABEL}
+                        }
+                        button { onclick: move |_| panel.remove(index, on_result), {REMOVE_LABEL} }
                     }
                 }
             }
