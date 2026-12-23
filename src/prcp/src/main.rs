@@ -129,7 +129,7 @@ impl Drop for RawModeGuard<'_> {
 /// The [`FinalStop`] holds the path, so each removal takes the same file.
 struct PartialFileGuard<'a> {
     final_stop: &'a FinalStop,
-    file: Option<File>,
+    file: Option<Arc<File>>,
     defused: bool,
 }
 
@@ -157,7 +157,7 @@ impl<'a> PartialFileGuard<'a> {
         clippy::expect_used,
         reason = "invariant: file is always Some until defuse()"
     )]
-    fn file_mut(&mut self) -> &mut File {
+    fn file_mut(&mut self) -> &mut Arc<File> {
         self.file
             .as_mut()
             .expect("PartialFileGuard: file already consumed")
@@ -174,7 +174,7 @@ impl<'a> PartialFileGuard<'a> {
         clippy::expect_used,
         reason = "invariant: file is always Some until defuse()"
     )]
-    fn defuse(mut self) -> File {
+    fn defuse(mut self) -> Arc<File> {
         self.defused = true;
         self.file
             .take()
@@ -185,7 +185,7 @@ impl<'a> PartialFileGuard<'a> {
 impl Drop for PartialFileGuard<'_> {
     fn drop(&mut self) {
         if !self.defused {
-            // Close the file handle first (important for Windows compatibility)
+            // Let go of the file first. On Windows, this closes it before the removal.
             drop(self.file.take());
             if let Some(cleanup) = self.final_stop.remove_unfinished() {
                 err_line!("{cleanup}");
@@ -2253,7 +2253,7 @@ async fn copy_sequential(
     let metadata = fs::metadata(source)?;
     fs::set_permissions(destination, metadata.permissions())?;
 
-    // Explicitly close the destination file before verification can occur
+    // Let go of the file. On Unix, the watch of the destination can keep it open until its end.
     drop(dst_file);
 
     // Finalize the hash
@@ -2540,7 +2540,7 @@ async fn copy_parallel(
     let metadata = fs::metadata(source)?;
     fs::set_permissions(destination, metadata.permissions())?;
 
-    // Explicitly close the destination file
+    // Let go of the file. On Unix, the watch of the destination can keep it open until its end.
     drop(dst_file);
 
     // Finalize the hash

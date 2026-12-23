@@ -68,7 +68,7 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -127,10 +127,10 @@ struct State {
 struct Unfinished {
     /// The path of the file itself. A symlink that leads to it is not part of the path.
     path: PathBuf,
-    /// A second handle of the open file. It gives the identity at the time of the removal,
+    /// The open file, which the copy shares. It gives the identity at the time of the removal,
     /// because the FAT driver of macOS changes the inode number when a file gets its data.
     /// `None` when the file system gives no identity. The path alone then names the file.
-    file: Option<File>,
+    file: Option<Arc<File>>,
 }
 
 impl Unfinished {
@@ -142,7 +142,7 @@ impl Unfinished {
     /// # Errors
     ///
     /// Returns the error of the system when it cannot describe the open file.
-    fn of(path: &Path, file: &File) -> io::Result<Option<Self>> {
+    fn of(path: &Path, file: &Arc<File>) -> io::Result<Option<Self>> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Ok(None);
@@ -150,7 +150,7 @@ impl Unfinished {
         let has_identity = NodeIdentity::of(&metadata).is_some();
         Ok(Some(Self {
             path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-            file: has_identity.then(|| file.try_clone()).transpose()?,
+            file: has_identity.then(|| Arc::clone(file)),
         }))
     }
 
@@ -379,9 +379,9 @@ impl FinalStop {
     ///
     /// Returns the error of the system when it cannot make or describe the file.
     /// A final stop then removes nothing.
-    pub(crate) fn create_destination(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn create_destination(&self, path: &Path) -> io::Result<Arc<File>> {
         let mut state = self.lock();
-        let file = File::create(path)?;
+        let file = Arc::new(File::create(path)?);
         state.unfinished = Unfinished::of(path, &file)?;
         Ok(file)
     }
@@ -720,7 +720,7 @@ mod tests {
     fn a_file_whose_inode_number_changes_with_its_first_byte_is_removed() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("destination");
-        let mut file = File::create(&path).unwrap();
+        let mut file = Arc::new(File::create(&path).unwrap());
         let unfinished = Unfinished::of(&path, &file).unwrap().unwrap();
         file.write_all(b"data").unwrap();
         let with_data = NodeIdentity::of_node(temp.path()).unwrap();
@@ -782,7 +782,7 @@ mod tests {
     fn a_removal_that_does_not_block_gives_its_result() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("destination");
-        let file = File::create(&path).unwrap();
+        let file = Arc::new(File::create(&path).unwrap());
         let unfinished = Unfinished::of(&path, &file).unwrap().unwrap();
 
         let remover = StandbyThread::start().unwrap();
