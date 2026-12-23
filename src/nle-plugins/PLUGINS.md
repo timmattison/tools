@@ -248,7 +248,7 @@ cp -R dist/hide-input ~/.local/share/nle/plugins/
 A project names the filter by the kind `plugin:<name>`, for example
 `plugin:hide-input`.
 
-Then start the editor again, because it reads the directory only at its start.
+Then start the editor again, because it does not watch the directory.
 The **Plugins** section of the properties panel shows each plugin that loaded,
 and each folder that did not load with the reason. The editor ignores a folder
 whose name starts with `.`. Two folders with the same `name` in `plugin.json` do
