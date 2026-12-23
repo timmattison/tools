@@ -1176,7 +1176,11 @@ impl FilterRegistry {
                 }
                 TimeMap::of_step(start, view_length, answered_length, &step.knots())
             };
-            time_map = Arc::new(time_map.then(&step_map));
+            // A step map with no knot changes no time, so the stages before and
+            // after the filter share one map.
+            if !step_map.knots().is_empty() {
+                time_map = Arc::new(time_map.then(&step_map));
+            }
         }
 
         let mut result = before;
