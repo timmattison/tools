@@ -395,12 +395,12 @@ The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
 renderer. Its components call the Rust code directly, and the open project is
 Dioxus state, thus no IPC layer and no frontend package exist.
 
-The editing engine of the crate has seven parts:
+The editing engine of the crate has eight parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the transition of each clip, the filters that apply
-  to the result, the chapter markers, and the annotations. An edit
-  never changes a source recording. A project saves to JSON, plain or gzip, and
+  to the result, the analyzers that read the edited recording, the chapter
+  markers, and the annotations. An edit never changes a source recording. A project saves to JSON, plain or gzip, and
   loads back. A save writes each source recording once, also when several clips
   cut it.
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
@@ -525,6 +525,14 @@ The editing engine of the crate has seven parts:
   times. Each filter that ships and changes time gives an exact map:
   `time-dilation`, `typing-speed`, `idle-compression`, `fast-forward`,
   `pause-removal`, `pause-insertion`, `auto-trim`, and `backspace-removal`.
+- **Analyzers** (`AnalyzerRegistry`): an analyzer is a pure function, registered
+  by kind, `Fn(&[Event], &FilterOptions) -> Result<Analysis, String>`. It gets
+  the events of the edited recording and its options. It answers an `Analysis`,
+  which holds places on the timeline and metrics, or an error message. The
+  analyzers of a project run in order after the render, and each one has an
+  outcome of its own. Thus an analyzer that fails stops no other analyzer, and
+  it does not fail the render. [Analyzers](#analyzers) below tells what the
+  window shows.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step
