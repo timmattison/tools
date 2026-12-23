@@ -14,7 +14,7 @@ use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
 use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
-use dioxus_core::{ElementId, Mutation};
+use dioxus_core::{AttributeValue, ElementId, Mutation};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use tokio::sync::oneshot;
@@ -591,6 +591,8 @@ struct Window {
     pause_tool: Option<ElementId>,
     /// The Zoom in button of the timeline, when a test noted it.
     zoom_in: Option<ElementId>,
+    /// The changes that the newest render sent to the webview.
+    sent: Vec<Mutation>,
 }
 
 impl Window {
@@ -619,6 +621,7 @@ impl Window {
             stop: None,
             pause_tool: None,
             zoom_in: None,
+            sent: Vec::new(),
         };
         window.note_listeners(&edits);
         window.first_render = window.clicks.clone();
@@ -655,6 +658,7 @@ impl Window {
     fn render(&mut self) {
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note_listeners(&edits);
+        self.sent = edits;
     }
 
     /// The button of the menu bar at `position`. The first render creates the
@@ -6031,6 +6035,20 @@ async fn a_duration_of_a_pause_that_is_no_time_changes_nothing_and_shows_the_rea
     window.choose(field, "2");
     let page = window.html();
     assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_refused_text_gives_the_field_of_a_pause_its_duration_again() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+
+    window.choose(field, "-1");
+
+    // The webview keeps the text of the person until a render sends the value.
+    let sends_value = window.sent.iter().any(|edit| {
+        matches!(edit, Mutation::SetAttribute { name: "value", value, id, .. }
+            if *id == field && *value == AttributeValue::Text("1".to_owned()))
+    });
+    assert!(sends_value, "{:?}", window.sent);
 }
 
 #[tokio::test]
