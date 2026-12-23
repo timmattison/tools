@@ -6,13 +6,17 @@
 use std::collections::BTreeMap;
 
 use dioxus::prelude::*;
-use nle_plugins::{DeclaredOption, Manifest, OptionType};
+use nle_plugins::{DeclaredOption, Manifest, OptionType, OptionValue};
 use serde_json::Value;
 
 use super::history::keep_keys_in_field;
 use super::plugins::Plugins;
-use super::{add_filter, region_from_fields, Document, END_LABEL, REGION_HINT, START_LABEL};
-use crate::plugins::directory::kind;
+use super::{
+    add_filter, chapters, region_from_fields, region_text, report, Document, END_LABEL,
+    REGION_HINT, REMOVE_LABEL, START_LABEL,
+};
+use crate::editor::Edit;
+use crate::plugins::directory::{kind, plugin_of};
 use crate::types::{AppliedFilter, FilterOptions};
 
 /// The heading of the panel.
@@ -23,6 +27,8 @@ const PLUGIN_LABEL: &str = "Plugin";
 const ADD_LABEL: &str = "Add Filter";
 /// The start of the message for a filter that the panel does not add.
 const ADD_FAILED_PREFIX: &str = "Failed to add the plugin filter";
+/// The start of the message for a filter that a Remove does not remove.
+const REMOVE_FAILED_PREFIX: &str = "Failed to remove the plugin filter";
 /// The problem of a text that is no number.
 const NOT_A_NUMBER: &str = "is not a number. Write a number.";
 /// The step of a field that takes each number.
@@ -149,10 +155,62 @@ impl Form {
     }
 }
 
+/// One plugin filter of the project.
+struct Row {
+    /// The index of the filter in the project.
+    index: usize,
+    /// The name of the plugin, the region, and each option that is not the
+    /// default.
+    text: String,
+}
+
+/// One row for each plugin filter of the project. Filters of other kinds have
+/// no row, but they keep their place in the index.
+fn rows_of(document: Option<&Document>, manifests: &[Manifest]) -> Vec<Row> {
+    let Some(open) = document else {
+        return Vec::new();
+    };
+    open.editor
+        .project()
+        .filters
+        .iter()
+        .enumerate()
+        .filter_map(|(index, filter)| {
+            let name = plugin_of(&filter.kind)?;
+            let mut text = format!("{name}: {}", region_text(&filter.region));
+            let manifest = manifests
+                .iter()
+                .find(|manifest| manifest.name().as_str() == name);
+            for option in manifest.into_iter().flat_map(Manifest::options) {
+                if let Some(value) = filter.options.get(option.key().as_str()) {
+                    text.push_str(&changed_text(option, value));
+                }
+            }
+            Some(Row { index, text })
+        })
+        .collect()
+}
+
+/// The part of a row for `option` with `value`. It is empty for the default.
+fn changed_text(option: &DeclaredOption, value: &Value) -> String {
+    let typed = option.check(value);
+    if typed.as_ref() == Ok(option.default_value()) {
+        return String::new();
+    }
+    let text = text_of(option.option_type(), value);
+    let label = option.label();
+    match typed {
+        // The quotes show an empty text and the spaces at its ends.
+        Ok(OptionValue::Text(_)) => format!(", {label} \u{201c}{text}\u{201d}"),
+        _ => format!(", {label} {text}"),
+    }
+}
+
 /// The Plugin Filters panel: the menu of the plugins, two fields for a region,
-/// one widget for each option of the plugin, and the button that adds the
-/// filter. `on_result` gets the outcome of each Add Filter. With no plugin,
-/// there is no panel.
+/// one widget for each option of the plugin, the button that adds the filter,
+/// and one row for each plugin filter of the project. `on_result` gets the
+/// outcome of each Add Filter and each Remove. With no plugin, there is no
+/// panel.
 #[component]
 pub(super) fn PluginFiltersPanel(
     loaded: Signal<Option<Document>>,
@@ -161,6 +219,7 @@ pub(super) fn PluginFiltersPanel(
 ) -> Element {
     let mut form = use_signal(Form::default);
     let manifests = plugins.manifests();
+    let rows = rows_of(loaded.read().as_ref(), &manifests);
     let shown = form();
     let Some(manifest) = shown.manifest(&manifests) else {
         return rsx! {};
@@ -226,6 +285,21 @@ pub(super) fn PluginFiltersPanel(
                     }
                 },
                 {ADD_LABEL}
+            }
+            for Row { index, text } in rows {
+                div { class: "edit-row", key: "{index}",
+                    span { class: "plugin-text", "{text}" }
+                    button {
+                        onclick: move |_| {
+                            let outcome = chapters::edit_document(
+                                loaded,
+                                |_| Edit::RemoveFilter { index },
+                            );
+                            report(on_result, REMOVE_FAILED_PREFIX, outcome);
+                        },
+                        {REMOVE_LABEL}
+                    }
+                }
             }
         }
     }
