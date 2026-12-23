@@ -175,6 +175,33 @@ impl Panel {
         }
     }
 
+    /// The problem under the widget of the option `label`, or `None`.
+    fn problem(&self, label: &str) -> Option<String> {
+        let page = self.window.html();
+        let (_, after) = page
+            .split_once(&format!("<label class=\"edit-field\">{label}"))
+            .unwrap_or_else(|| panic!("no field {label} in {page}"));
+        // The help text and the problem come before the next field or button.
+        let end = after
+            .find("<label")
+            .into_iter()
+            .chain(after.find("<button"))
+            .min()
+            .expect("a button after the fields");
+        let (widget, below) = after[..end]
+            .split_once("</label>")
+            .expect("the end of the label");
+        let problem = below
+            .split_once("<p class=\"plugin-failure plugin-text\">")
+            .map(|(_, problem)| text_between(problem, "", "</p>"));
+        assert_eq!(
+            widget.contains(" aria-invalid=true"),
+            problem.is_some(),
+            "{widget}"
+        );
+        problem
+    }
+
     /// Types or chooses `text` in the field with the text `label`.
     fn set(&mut self, label: &str, text: &str) {
         let place = INPUTS.iter().position(|input| *input == label);
@@ -303,4 +330,86 @@ async fn a_widget_keeps_the_text_that_a_person_typed() {
         mode.contains("<option value=\"slow\" selected=true>"),
         "{mode}"
     );
+}
+
+#[tokio::test]
+async fn a_value_that_breaks_its_rule_shows_its_problem_and_adds_nothing() {
+    let mut panel = Panel::open(&home_with(&widgets_manifest())).await;
+    let labels = [
+        "Argument", "Count", "Level", "Loud", "Mode", "Probe", "Rate",
+    ];
+    for label in labels {
+        assert_eq!(panel.problem(label), None, "{label}");
+    }
+    for (label, bad, problem, good) in [
+        (
+            "Count",
+            "11",
+            "is 11, which is above the maximum 10. Write 10 or a smaller number.",
+            "10",
+        ),
+        (
+            "Count",
+            "0",
+            "is 0, which is below the minimum 1. Write 1 or a larger number.",
+            "1",
+        ),
+        (
+            "Count",
+            "2.5",
+            "is a number, but not a plain integer in the range.",
+            "2",
+        ),
+        ("Count", "", "is not a number. Write a number.", "3"),
+        (
+            "Level",
+            "100.5",
+            "is 100.5, which is above the maximum 100.",
+            "100",
+        ),
+        (
+            "Mode",
+            "turbo",
+            "is not a permitted value. Write one of",
+            "slow",
+        ),
+        (
+            "Probe",
+            "日本語 🎉🎉",
+            "has a length of 6. Write at most 5 characters.",
+            "echo",
+        ),
+        (
+            "Rate",
+            "0.4",
+            "is 0.4, which is below the minimum 0.5.",
+            "0.5",
+        ),
+        ("Rate", "fast", "is not a number. Write a number.", "1"),
+        ("Rate", "inf", "is not a number. Write a number.", "1"),
+        ("Rate", "1e999", "is not a number. Write a number.", "1"),
+    ] {
+        let case = format!("{label} {bad:?}");
+        panel.set(label, bad);
+        let shown = panel.problem(label).unwrap_or_else(|| panic!("{case}"));
+        assert!(
+            shown.starts_with(&format!("The value {problem}")),
+            "{case}: {shown}"
+        );
+        for other in labels.into_iter().filter(|other| *other != label) {
+            assert_eq!(panel.problem(other), None, "{case}: {other}");
+        }
+
+        panel.window.click(panel.add);
+        assert_eq!(panel.filters(), [], "{case}");
+        let banner = panel.banner();
+        let start = format!("Failed to add the plugin filter: the value of `{label}` {problem}");
+        assert!(banner.starts_with(&start), "{case}: {banner}");
+
+        panel.set(label, good);
+        assert_eq!(panel.problem(label), None, "{label} {good:?}");
+    }
+    panel.window.click(panel.add);
+    assert_eq!(panel.banner(), "");
+    assert_eq!(panel.filters().len(), 1);
 }
