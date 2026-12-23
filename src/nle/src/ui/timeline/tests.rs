@@ -401,28 +401,30 @@ impl Page {
             .expect("a scroll container of the tracks")
     }
 
-    /// The area of the tracks: the element with a pointer down listener that
-    /// Dioxus creates right after the view, with the template of the view. A
-    /// press on it that no clip takes starts a selection.
+    /// The area of the tracks: the element of the rows. It has the second
+    /// pointer down listener after the view, because Dioxus creates the
+    /// listeners of the template in document order: the view, the scroll
+    /// container, and the rows. A press on it that no clip takes starts a
+    /// selection.
     fn tracks_area(&self) -> ElementId {
         let view = self.view();
         self.with("pointerdown")
             .into_iter()
-            .find(|id| *id != view)
+            .filter(|id| *id != view)
+            .nth(1)
             .expect("an area of the tracks")
     }
 
-    /// The elements other than the view and the area of the tracks with a
-    /// pointer down listener, in creation order: the labels of the chapters,
-    /// then the blocks of the clips. Dioxus creates the dynamic nodes of the
-    /// view from the last to the first, and the chapters come after the
-    /// tracks in the view.
+    /// The elements other than the view, the scroll container, and the rows
+    /// with a pointer down listener, in creation order: the labels of the
+    /// chapters, then the blocks of the clips. Dioxus creates the dynamic
+    /// nodes of the view from the last to the first, and the chapters come
+    /// after the tracks in the view.
     fn pointer_targets(&self) -> Vec<ElementId> {
-        let view = self.view();
-        let tracks = self.tracks_area();
+        let taken = [self.view(), self.tracks_scroller(), self.tracks_area()];
         self.with("pointerdown")
             .into_iter()
-            .filter(|id| *id != view && *id != tracks)
+            .filter(|id| !taken.contains(id))
             .collect()
     }
 

@@ -219,6 +219,12 @@ body,
   overflow-y: auto;
 }
 
+/* The rows fill the area of the tracks. Thus a press below the last track
+   gets to them, and a press on the scrollbar gets to .timeline-tracks. */
+.timeline-rows {
+  min-height: 100%;
+}
+
 /* The view sets the height of each track (TRACK_HEIGHT in
    src/timeline/drag.rs), because a drag of a clip counts its vertical move
    in tracks. */

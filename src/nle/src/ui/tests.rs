@@ -850,15 +850,18 @@ impl Window {
         self.render();
     }
 
-    /// The area of the tracks of the timeline: the element with a pointer down
-    /// listener that Dioxus creates right after the view, with the template of
-    /// the view. A press on it that no clip takes starts a selection.
+    /// The area of the tracks of the timeline: the element of the rows. It has
+    /// the second pointer down listener after the view, because Dioxus creates
+    /// the listeners of the template in document order: the view, the scroll
+    /// container, and the rows. A press on it that no clip takes starts a
+    /// selection.
     fn timeline_tracks(&self) -> ElementId {
         let view = self.timeline_view();
         self.listeners["pointerdown"]
             .iter()
             .copied()
-            .find(|id| *id != view)
+            .filter(|id| *id != view)
+            .nth(1)
             .expect("an area of the tracks")
     }
 
