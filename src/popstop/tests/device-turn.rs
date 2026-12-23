@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use device_turn::DeviceTurn;
 
-/// The time for which the test looks for a second turn that must not begin.
+/// The quiet time in which a second turn must not begin.
 ///
 /// A turn that does not exclude a second one gives the second one at once,
 /// thus a short look finds it.
-const A_SECOND_TURN_WOULD_BEGIN_WITHIN: Duration = Duration::from_millis(500);
+const QUIET_WITHOUT_A_SECOND_TURN: Duration = Duration::from_millis(500);
 
 #[test]
 fn a_second_turn_waits_until_the_first_turn_ends() {
@@ -31,9 +31,7 @@ fn a_second_turn_waits_until_the_first_turn_ends() {
     });
 
     assert!(
-        receiver
-            .recv_timeout(A_SECOND_TURN_WOULD_BEGIN_WITHIN)
-            .is_err(),
+        receiver.recv_timeout(QUIET_WITHOUT_A_SECOND_TURN).is_err(),
         "a second test got the audio device while the first test still had it"
     );
 

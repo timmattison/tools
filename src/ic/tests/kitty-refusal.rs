@@ -152,7 +152,7 @@ const SIZE_ADVICE_FLAGS: [&str; 3] = ["--width", "--height", "--scale"];
 /// picture, and the picture of a one-pixel image is a few hundred bytes. The
 /// budget is here for a run that asks nothing at all, and it is generous
 /// because a loaded machine starts a process late.
-const QUESTION_BUDGET: Duration = Duration::from_secs(10);
+const QUESTION_BUDGET: Duration = testwait::EVENT_BOUND;
 
 /// What one run of `ic` under a terminal that answers came to.
 struct Run {

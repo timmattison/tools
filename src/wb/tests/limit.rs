@@ -54,11 +54,13 @@ const WARMUP: Duration = Duration::from_secs(1);
 /// The length of the window of a measured helper.
 const WINDOW: Duration = Duration::from_secs(5);
 
-/// The bound that each `wb` of these tests gets, in seconds.
-const EXIT_AFTER: &str = "60";
+/// The bound that each `wb` of these tests gets, in seconds. It is longer than
+/// the waits of one test together, so no `wb` ends by itself in a wait.
+const EXIT_AFTER: &str = "600";
 
-/// The deadline of a helper of these tests.
-const HELPER_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a helper of these tests. It is long for the same reason as
+/// [`EXIT_AFTER`].
+const HELPER_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The time that a test keeps `wb` stopped from outside while the group runs.
 /// It is shorter than [`STOP_GAP`], thus only the `SIGCONT` restarts the
@@ -68,7 +70,7 @@ const _: () = assert!(OUTSIDE_STOP.as_millis() < STOP_GAP.as_millis());
 
 /// The count of the times that a test stops `wb` from outside. A limit that
 /// does not restart at `SIGCONT` adds the CPU time of each run to one debt.
-/// At 0.01 cores, ten runs of [`OUTSIDE_STOP`] make a debt longer than
+/// At 0.005 cores, ten runs of [`OUTSIDE_STOP`] make a debt longer than
 /// [`EVENT_TIMEOUT`] when the busy member gets more than about 7% of a core.
 /// One run makes such a debt only above about 60% of a core.
 const OUTSIDE_STOPS: u32 = 10;
@@ -172,7 +174,7 @@ fn start_limit_ignoring(
 }
 
 /// The time that a test waits for a file to appear.
-const FILE_TIMEOUT: Duration = Duration::from_secs(10);
+const FILE_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The time between two reads while a test waits for a file.
 const FILE_POLL: Duration = Duration::from_millis(10);
@@ -204,7 +206,7 @@ fn a_run_under_a_private_umask_makes_a_readable_run_file_and_readable_directorie
         .arg(&state)
         .arg("--system-state-dir")
         .arg(root.join("system"))
-        .args(["--exit-after", "5"])
+        .args(["--exit-after", EXIT_AFTER])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let wb = Watched::start(command);
@@ -221,6 +223,7 @@ fn a_run_under_a_private_umask_makes_a_readable_run_file_and_readable_directorie
     for made in [root.join("a"), root.join("a").join("b"), state] {
         assert_eq!(mode_of(&made), 0o755, "{}", made.display());
     }
+    wb.signal(libc::SIGTERM);
     assert_eq!(wb.wait_for_end(), Some(0));
 }
 
@@ -441,7 +444,7 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let directory = test_directory();
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
-    let wb = start_limit(&directory.path().join("state"), &name, &["-p", "1"]);
+    let wb = start_limit(&directory.path().join("state"), &name, &["-p", "0.5"]);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
 
@@ -458,8 +461,8 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
         // Only a tick of wb after the SIGCONT stops the member again.
         busy.wait_for(Event::Stopped);
     }
-    // At 0.01 cores, a stop that holds the use of one scan period lasts about
-    // 1 s, thus a second stop comes soon. A debt of the runs while wb was
+    // At 0.005 cores, a stop that holds the use of one scan period lasts about
+    // 2 s, thus a second stop comes soon. A debt of the runs while wb was
     // stopped holds the member stopped past EVENT_TIMEOUT. The wait does not
     // see each `Continued` of the member (see `Event::Continued`), thus the
     // test waits for the second stop.
@@ -1082,18 +1085,45 @@ fn holds_skip(file: &Path, pid: u32, reason: &str) -> bool {
         .any(|line| line["kind"] == "skip" && line["pid"] == pid && line["reason"] == reason)
 }
 
-/// `/bin/sleep` is an Apple platform binary on each Mac. Other `sleep`
-/// processes can exist, thus the test reads only the lines of its own child.
-/// A limit of 1 core never stops an idle `sleep`.
-#[test]
-fn a_protection_skip_is_in_the_run_file_and_on_stderr_once() {
-    let mut sleeper_command = childenv::fixture_command("/bin/sleep");
-    sleeper_command
-        .arg("30")
+/// Starts `/bin/sleep`, which outlives each wait of the test of the skip.
+fn start_sleeper() -> Watched {
+    let mut command = childenv::fixture_command("/bin/sleep");
+    command
+        .arg(testwait::PARTNER_LIFE.as_secs().to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let sleeper = Watched::start(sleeper_command);
-    let pid = pid_of(&sleeper);
+    Watched::start(command)
+}
+
+/// Waits until a run file of `state` holds the protection skip of `pid`. It
+/// gives `false` when no such line comes within [`FILE_TIMEOUT`].
+fn wait_for_platform_skip(state: &Path, pid: u32) -> bool {
+    let deadline = Instant::now() + FILE_TIMEOUT;
+    loop {
+        if run_files(state)
+            .iter()
+            .any(|file| holds_skip(file, pid, REASON_PLATFORM))
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(FILE_POLL);
+    }
+}
+
+/// `/bin/sleep` is an Apple platform binary on each Mac. Other `sleep`
+/// processes can exist, thus the test reads only the lines of its own
+/// children. A limit of 1 core never stops an idle `sleep`.
+///
+/// The test starts the second sleeper after the run file holds the skip of the
+/// first one. Thus the skip line of the second sleeper proves that `wb`
+/// scanned again while the first one was alive, and the count of one line for
+/// the first one covers more than one scan.
+#[test]
+fn a_protection_skip_is_in_the_run_file_and_on_stderr_once() {
+    let first = start_sleeper();
 
     let directory = test_directory();
     let state = directory.path().join("state");
@@ -1104,33 +1134,42 @@ fn a_protection_skip_is_in_the_run_file_and_on_stderr_once() {
         .arg(&state)
         .arg("--system-state-dir")
         .arg(system_state_dir_of(&state))
-        .args(["--exit-after", "4"])
+        .args(["--exit-after", EXIT_AFTER])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let mut wb = command.spawn().expect("start wb");
 
-    let deadline = Instant::now() + FILE_TIMEOUT;
-    let mut in_file = false;
-    while !in_file && Instant::now() < deadline {
-        in_file = run_files(&state)
-            .iter()
-            .any(|file| holds_skip(file, pid, REASON_PLATFORM));
-        if !in_file {
-            thread::sleep(FILE_POLL);
+    let mut sleepers = vec![first];
+    let missing = loop {
+        let Some(pid) = sleepers.last().map(pid_of) else {
+            break None;
+        };
+        if !wait_for_platform_skip(&state, pid) {
+            break Some(pid);
         }
-    }
-    if !in_file {
+        if sleepers.len() == 2 {
+            break None;
+        }
+        sleepers.push(start_sleeper());
+    };
+    if let Some(pid) = missing {
         let _ = wb.kill();
         let output = wb.wait_with_output().expect("reap wb");
         panic!("the run file holds no skip line for pid {pid}: {output:?}");
     }
+    let wb_pid = libc::pid_t::try_from(wb.id()).expect("a process ID fits in pid_t");
+    // SAFETY: the test did not reap `wb`, so its process ID is still its own.
+    let sent = unsafe { libc::kill(wb_pid, libc::SIGTERM) };
+    assert_eq!(sent, 0, "send SIGTERM: {}", io::Error::last_os_error());
     let output = wb.wait_with_output().expect("wait for wb");
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let line = format!("wb: skipped pid {pid} (sleep): {REASON_PLATFORM}");
-    let count = stderr.lines().filter(|text| *text == line).count();
-    assert_eq!(count, 1, "{stderr}");
-    drop(sleeper);
+    for sleeper in &sleepers {
+        let pid = pid_of(sleeper);
+        let line = format!("wb: skipped pid {pid} (sleep): {REASON_PLATFORM}");
+        let count = stderr.lines().filter(|text| *text == line).count();
+        assert_eq!(count, 1, "pid {pid}: {stderr}");
+    }
 }

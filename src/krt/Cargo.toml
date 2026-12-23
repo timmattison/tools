@@ -30,6 +30,7 @@ unicode-width.workspace = true
 childenv.workspace = true
 mockito.workspace = true
 portable-pty.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

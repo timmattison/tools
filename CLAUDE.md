@@ -1049,6 +1049,108 @@ here when the tool moves.
 - `subito` - issue #664
 - `popstop` - issue #665
 
+## Time Limits of Waits in Tests
+
+Every wait of a test for an event **must** have a time limit of 60 s or more.
+Take it from the `testwait` library crate at `src/testwait/`. A shorter limit
+fails the guard.
+
+### Why
+
+A time limit of a wait only catches a hang. The wait ends when its event occurs,
+thus a long limit costs nothing in a run that passes. A short limit is a guess
+about the speed of the machine. A loaded machine makes the guess wrong, and the
+test then fails while the code under test is correct. Issue #964 found 49 such
+limits in the files of `src/*/tests/`, and two of them were 500 ms.
+
+### Usage
+
+Take the crate as a dev-dependency with `testwait.workspace = true`:
+
+```rust
+/// The longest wait for one line of the child.
+const LINE_TIMEOUT: Duration = testwait::EVENT_BOUND;
+```
+
+- **If one step holds a different wait, use a multiple**, for example
+  `testwait::EVENT_BOUND.saturating_mul(2)`.
+- **A limit has a partner.** Some tests prove that a tool does not wait for a
+  slow child, and some tests wait until a tool shows a child. Make that child
+  live longer than all of the waits of the test together.
+  `testwait::PARTNER_LIFE`, which is ten times the limit, is such a life. If the
+  child ends first, the test passes or fails for the wrong reason. Never make
+  the limit shorter.
+- **A test promises no speed.** If the product must act in 1 s, give the code a
+  clock or a time as a parameter, and do a test of that function. The unit test
+  of `ask` in `src/wn/src/build.rs` gives a grace of one hour, thus code that
+  pays the grace does not answer inside the limit.
+
+### The Names That Pass
+
+Three waits are short on purpose. The source of such a wait is the same as the
+source of a wait for an event, so the name of the constant tells them apart:
+
+| The wait | The word in the name | Example |
+| --- | --- | --- |
+| A quiet time: nothing must occur in it | `QUIET` | `QUIET_AFTER_STOP` |
+| A settle time: a moment that no event reports | `SETTLE` | `SETTLE_BEFORE_FIRST_SIGNAL` |
+| A poll interval: the pause between two looks | `POLL` | `POLL_INTERVAL` |
+
+A name that also says that it is a limit does not pass. `SETTLE_TIMEOUT` is
+refused. The words of a limit are `timeout`, `deadline`, `bound`, `limit`,
+`patience`, `budget` and `within`. The rule also reads the name of a local
+variable and of a parameter.
+
+The name of one part does not excuse a limit. `Duration::from_secs(5) + SETTLE`
+is refused, and so is `Duration::from_secs(2) * POLL_ATTEMPTS`, because the name
+of a count says nothing about the time. `QUIET * 2` passes.
+
+### The Guard
+
+`repo_guards::wait_bounds` parses each file below `src/<crate>/tests` that cargo
+compiles, and it reads the body of each macro call. It refuses a time below 60 s
+in three positions:
+
+- An argument of a call whose name has the word `wait`, `timeout` or `deadline`
+  between its underscores, or of a helper of the tests that waits for that
+  parameter. `recv_timeout` has such a word, and `await_line` does not.
+- A deadline: an instant plus a time.
+- A comparison with an elapsed time.
+
+Sample data, virtual time, an option of the product, and the argument of a
+`sleep` pass. An unused `Duration` constant has no position, thus the guard
+judges it by its name.
+
+A file that does not parse is a refusal, and so is a workspace with no test
+file.
+
+### What the Guard Does Not Prove
+
+- The `#[cfg(test)]` modules below `src/*/src/` are not in the read set. Issue
+  #965 adds them. Remove this line when it does.
+- The guard does not compute a time that comes out of a struct field, an `if`,
+  a `match`, the fallback of `unwrap_or`, an environment variable, or a constant
+  of the product.
+- A limit with no `Duration` is out of its view: the count of the turns of a
+  loop, the integer argument of `libc::poll`, and the loop of a shell script.
+- The guard does not know the partner of a limit. Prove the pair with a mutant
+  of the code under test.
+
+### Guards Enforcing This
+
+- `repo_guards::wait_bounds` (`src/repo-guards/src/wait_bounds.rs`) — no wait of
+  a test has a time limit below 60 s. `src/repo-guards/tests/wait_bounds.rs`
+  holds one fixture for each form, and one test that audits this workspace.
+
+### Crates Currently Using testwait
+
+`bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
+`httpfile`, `ic`, `krt`, `lg`, `msgs`, `op-cache`, `popstop`, `prgz`,
+`repo-guards`, `sirn`, `subito`, `swt`, `thermal-watch`, `wb`, `wdid`, `wn`.
+
+`repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
+crate takes `testwait` as a dev-dependency.
+
 ## Version Information
 
 All tools in this repository **must** display version information including git hash and dirty status when `--version` or `-V` is used.

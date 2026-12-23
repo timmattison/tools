@@ -6,11 +6,10 @@
 //! port, so a concurrent second copy (e.g. a `bacon` loop) can't collide.
 
 mod common;
-use common::{http_get, stop, JOIN_TIMEOUT};
+use common::{http_get, stop, within_timeout, JOIN_TIMEOUT};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
 
 #[test]
 fn file_created_then_deleted_is_reflected_in_fetches() {
@@ -49,19 +48,12 @@ fn file_created_then_deleted_is_reflected_in_fetches() {
 }
 
 #[test]
-fn monitor_joins_promptly_after_shutdown_signal() {
+fn monitor_joins_after_shutdown_signal() {
     // Even with no served files, stopping the monitor must end the poll loop so
-    // the stop returns rather than blocking for a poll interval.
+    // the stop returns.
     let routes = Arc::new(BTreeMap::new());
     let monitor = sirn::spawn_monitor(routes);
-    let (done_tx, done_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        drop(monitor);
-        let _ = done_tx.send(());
-    });
-    done_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("monitor did not stop within 5 seconds of the stop signal");
+    within_timeout(move || drop(monitor));
 }
 
 /// Workers for the pool in the failure test: at least two, so one release
