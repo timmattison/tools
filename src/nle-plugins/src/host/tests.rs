@@ -272,7 +272,9 @@ fn the_memory_limit_is_over_the_answer() {
         i32.const 0",
     ));
     let failure = call_failure(&fixture, LIMITS);
-    assert!(failure.to_string().contains("too much data"), "{failure}");
+    let error = failure.to_string();
+    assert!(error.contains("in one step"), "{error}");
+    assert!(error.contains(&LIMITS.memory_bytes.to_string()), "{error}");
 }
 
 /// The deadline of one call stops that call, and not a call of another plugin
