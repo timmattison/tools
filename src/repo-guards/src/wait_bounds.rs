@@ -20,9 +20,10 @@
 //!
 //! A time in any other position passes: sample data, virtual time, an option of
 //! the code under test, and the argument of a `sleep`. Two forms look like a
-//! limit and are not one. A deadline that goes directly into a call of the code
-//! under test is an option of that code. An `assert!` that an elapsed time is
-//! *longer* than a time gives the least time of a run.
+//! limit and are not one. A deadline that goes directly into a function of a type
+//! or a module of the code under test, such as `Load::start`, is an option of
+//! that code. An `assert!` that an elapsed time is *longer* than a time gives the
+//! least time of a run.
 //!
 //! One rule reads a name and not a position. A `Duration` constant with one of
 //! [`LIMIT_WORDS`] in its name, which no test file uses, is judged by its name,
@@ -93,6 +94,12 @@ pub const LIMIT_WORDS: [&str; 7] = [
 /// The words of a name that holds an elapsed time, when the guard cannot see
 /// where the value comes from.
 const ELAPSED_WORDS: [&str; 3] = ["elapsed", "waited", "took"];
+
+/// The types and the modules of the standard library whose functions only hold a
+/// deadline or compare it. A call of one is not a call of the code under test.
+const DEADLINE_HOLDERS: [&str; 11] = [
+    "Arc", "Box", "Cell", "Mutex", "Option", "Rc", "RefCell", "RwLock", "cmp", "iter", "mem",
+];
 
 /// The constant of the crate `testwait`, which no test file defines.
 const SHARED_LIMIT: &str = "EVENT_BOUND";
@@ -939,14 +946,22 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Walks the arguments of a call of `name`.
-    fn arguments(&mut self, name: &str, arguments: &Punctuated<Expr, Token![,]>) {
+    /// Walks the arguments of a call of `name`, a function of the type or the
+    /// module `owner`.
+    fn arguments(
+        &mut self,
+        owner: Option<&str>,
+        name: &str,
+        arguments: &Punctuated<Expr, Token![,]>,
+    ) {
         let waits = has_word(name, &WAIT_WORDS);
         let mut limits = BTreeMap::new();
         for found in self.limits.find(self.file, name) {
             limits.extend(found);
         }
-        let is_helper = self.definitions.functions.contains(name);
+        let is_product = owner.is_some_and(|owner| !DEADLINE_HOLDERS.contains(&owner))
+            && !waits
+            && !self.definitions.functions.contains(name);
         for (index, argument) in arguments.iter().enumerate() {
             let role = Role::Argument(name.to_string());
             if let Some(unit) = limits.get(&index) {
@@ -956,7 +971,7 @@ impl<'a> Walk<'a> {
                 self.limit(self.evaluate(argument), argument, role);
             }
             // The code under test takes this deadline as an option.
-            if waits || is_helper || self.deadline(argument).is_none() {
+            if !is_product || self.deadline(argument).is_none() {
                 self.visit_expr(argument);
             }
         }
@@ -965,7 +980,7 @@ impl<'a> Walk<'a> {
     /// The time that `expr` adds to an instant.
     fn deadline<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let (instant, time) = match expr {
-            Expr::Binary(binary) if matches!(binary.op, BinOp::Add(_)) => {
+            Expr::Binary(binary) if matches!(binary.op, BinOp::Add(_) | BinOp::AddAssign(_)) => {
                 (&*binary.left, &*binary.right)
             }
             Expr::MethodCall(call) if call.method == "checked_add" => {
@@ -1082,12 +1097,16 @@ impl<'ast> Visit<'ast> for Walk<'_> {
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         self.visit_expr(&node.func);
-        self.arguments(&callee(&node.func).unwrap_or_default(), &node.args);
+        self.arguments(
+            qualifier(&node.func).as_deref(),
+            &callee(&node.func).unwrap_or_default(),
+            &node.args,
+        );
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
         self.visit_expr(&node.receiver);
-        self.arguments(&node.method.to_string(), &node.args);
+        self.arguments(None, &node.method.to_string(), &node.args);
     }
 
     fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
