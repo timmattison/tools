@@ -155,6 +155,9 @@ impl Form {
     ///   target back gives the edit back too.
     /// - The plugin of the form is not there. New limits load the plugins again,
     ///   and the form comes back with its plugin.
+    ///
+    /// Nothing comes back after a person changes the empty form or clicks Add
+    /// Filter, because the panel then keeps the form that it shows.
     fn for_project(&self, filters: &[AppliedFilter], manifests: &[Manifest]) -> Self {
         if self.plugin.is_some() && self.manifest(manifests).is_none() {
             return Self::default();
@@ -337,7 +340,7 @@ impl Panel {
     /// Adds the filter of the form to the project, or puts it in the place of
     /// the filter in edit. The edit ends when the project takes the filter. A
     /// form with a problem changes nothing. `on_result` gets the outcome.
-    fn submit(self, on_result: EventHandler<Result<(), String>>) {
+    fn submit(mut self, on_result: EventHandler<Result<(), String>>) {
         let form = self.current();
         let manifests = self.plugins.manifests();
         let Some(manifest) = form.manifest(&manifests) else {
@@ -345,6 +348,7 @@ impl Panel {
         };
         let change = form.filter(manifest);
         let Some(Target { index, .. }) = form.target else {
+            self.form.set(form);
             add_filter(self.loaded, on_result, ADD_FAILED_PREFIX, change);
             return;
         };
