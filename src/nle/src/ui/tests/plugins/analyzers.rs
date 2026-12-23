@@ -381,9 +381,6 @@ async fn each_render_runs_the_analyzers_again() {
         index: 0,
         filter: idle_compression::applied(FilterRegion::All, idle),
     }]);
-    let page = document.page();
-    assert!(page.contains(ANALYZERS_RUN), "{page}");
-    assert_eq!(strip_of(&page), [], "an old marker has an old time");
     document.run_ends().await;
 
     let page = document.page();
@@ -543,7 +540,10 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
             running.fetch_sub(1, Ordering::SeqCst);
             let _ = report.send(RunEvent::Ended(last));
             Ok(Analysis {
-                marks: Vec::new(),
+                marks: vec![Mark {
+                    time: last,
+                    label: "the end".to_owned(),
+                }],
                 metrics: vec![Metric {
                     name: "Last event".to_owned(),
                     value: last,
@@ -584,7 +584,17 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
     release.send(()).expect("the second run waits");
     document.run_ends().await;
     let rows = document.rows();
-    assert_eq!(rows[0].1, metric("Last event", "5 s"));
+    let marker = "the end at 0m 5.0s";
+    assert_eq!(rows[0].1, metric("Last event", "5 s") + &markers(&[marker]));
+    assert_eq!(strip_of(&document.page()).len(), 1);
+
+    // The third run waits for the test, thus the page is that of a run.
+    document
+        .window
+        .make_step(document.loaded, HistoryStep::Undo);
+    let page = document.page();
+    assert!(page.contains(ANALYZERS_RUN), "{page}");
+    assert_eq!(strip_of(&page), [], "an old marker has an old time");
     assert_eq!(most_seen.load(Ordering::SeqCst), 1);
 }
 
