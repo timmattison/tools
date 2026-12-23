@@ -67,6 +67,9 @@ const MESSAGE_LIMIT: Duration = Duration::from_secs(1);
 /// system call while it holds the lock.
 const LOCK_LIMIT: Duration = Duration::from_secs(1);
 
+/// How long a final stop waits for the removal of the incomplete file.
+const REMOVAL_LIMIT: Duration = Duration::from_secs(1);
+
 /// The pause between two tries of a final stop to take the lock.
 const LOCK_PAUSE: Duration = Duration::from_millis(5);
 
@@ -135,6 +138,16 @@ impl Unfinished {
             path: self.path,
             outcome,
         }
+    }
+
+    /// Remove the file with `remove`, but wait for at most `limit`, because a
+    /// file system that does not answer blocks a removal without end.
+    fn remove_within(
+        self,
+        _limit: Duration,
+        remove: impl FnOnce(Self) -> Cleanup + Send + 'static,
+    ) -> Cleanup {
+        remove(self)
     }
 }
 
@@ -349,7 +362,10 @@ impl FinalStop {
             StopStart::RemovalRuns => return,
             StopStart::LockNotAvailable => end_process(signal, &blocked_message(signal)),
         };
-        let cleanup = state.unfinished.take().map(Unfinished::remove);
+        let cleanup = state
+            .unfinished
+            .take()
+            .map(|file| file.remove_within(REMOVAL_LIMIT, Unfinished::remove));
         let mut message = stop_message(signal, cleanup.as_ref());
         if self.action == Action::Move && matches!(state.removal, RemovalState::NotStarted) {
             message.push('\n');
@@ -423,6 +439,9 @@ mod tests {
     use crate::move_gate::RunLedger;
     use crate::plan::CopyPlan;
     use tempfile::TempDir;
+
+    /// How long a wait of a test lasts. It bounds a hang.
+    const HANG_LIMIT: Duration = Duration::from_secs(60);
 
     /// Start the removal of a run that has no sources.
     fn start_empty_removal(final_stop: &FinalStop) -> Removal<'_> {
@@ -551,6 +570,44 @@ mod tests {
                 path.display()
             )
         );
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_without_end_for_a_removal_that_blocks() {
+        let unfinished = Unfinished {
+            path: PathBuf::from("/dest/a"),
+            identity: None,
+        };
+        // The sender lives until the end of the test, so nothing ends the removal.
+        let (_sender, never) = mpsc::channel::<()>();
+
+        let cleanup = unfinished.remove_within(Duration::ZERO, move |file| {
+            let _ = never.recv_timeout(HANG_LIMIT);
+            Cleanup {
+                path: file.path,
+                outcome: Outcome::Removed,
+            }
+        });
+
+        assert_eq!(
+            stop_message(SIGTERM, Some(&cleanup)),
+            "prcp stopped because of SIGTERM.\n\
+             prcp could not remove the incomplete file '/dest/a' in time, so the file can still be there.\n\
+             Do a check of the destination before you use it."
+        );
+    }
+
+    #[test]
+    fn a_removal_that_does_not_block_gives_its_result() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("destination");
+        let file = File::create(&path).unwrap();
+        let unfinished = Unfinished::of(&path, &file).unwrap().unwrap();
+
+        let cleanup = unfinished.remove_within(HANG_LIMIT, Unfinished::remove);
+
+        assert!(matches!(cleanup.outcome, Outcome::Removed), "{cleanup}");
+        assert!(!path.exists());
     }
 
     // This test must never call a removal: the path is a device of the system.
