@@ -1325,6 +1325,44 @@ cargo build --config 'profile.dev.package.<name>.debug="full"'
   backtrace of a panic must give the file and the line in a dependency and in a
   workspace crate. Thus `debug = 0` fails.
 
+## Build Cache
+
+An input of a compilation **must not** name the commit, the branch, or the checkout.
+A package thus has no build script, unless `docs/build-cache.md` holds a
+recorded exception for it.
+
+### Why
+
+The output of a build script is an input of each target of its package, and of
+each crate above it. The build script of `buildinfo` wrote the commit into its
+output, and 91 packages depend on `buildinfo`. Each commit thus made cargo
+compile and link those packages again, and a build cache could not share them
+between worktrees (issue #968).
+
+### Usage
+
+- **Write no build script**, if the package can work without one.
+- **If a package cannot work without one, get a decision from Tim.** Then add the
+  package to `ALLOWED_BUILD_SCRIPTS`, and add its record to
+  [docs/build-cache.md](docs/build-cache.md), below `## Recorded exceptions`:
+  the reason, the measured cost, the limit, and the decision.
+- **When a build misses the cache, read that file first.** It names each known
+  miss and its cause, and it gives the steps of the measurement.
+
+`buildinfo` and `msgs` are the two exceptions. `buildinfo` stamps the commit of a
+release build only, as [Version Information](#version-information) says.
+
+### Guards Enforcing This
+
+- `repo_guards::build_scripts` (`src/repo-guards/src/build_scripts.rs`) — each
+  build script of a workspace member has an entry in `ALLOWED_BUILD_SCRIPTS`,
+  each entry has a build script, and each entry has its record in
+  `docs/build-cache.md`. The guard reads `cargo metadata`, so a script with a
+  different file name is found too. It does not read the output of a script.
+- `src/repo-guards/tests/build_scripts.rs` also builds `buildinfo` in a fixture
+  repository, at two commits and in two checkouts. The output of the build script
+  must be the same in a dev build, and a release build must name the commit.
+
 ## Tool Indexes
 
 Every binary this workspace builds **must** have exactly one line in the index
@@ -1852,6 +1890,7 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
      compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
      `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.cargo/audit.toml`,
+     `docs/build-cache.md`,
      `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
      `test.sh`, and each file in a `specs` or `plans` directory. Thus a change to
      Rust code also needs the tests of `repo-guards`.
