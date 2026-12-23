@@ -55,9 +55,17 @@ pub(super) struct Plugins {
     /// The open document, whose editor gets the filters of each load.
     document: Signal<Option<Document>>,
     /// The result of the last load, or `None` while a load runs.
-    installed: Signal<Option<InstalledPlugins>>,
+    installed: Signal<Option<Installed>>,
     /// The limits of one call.
     limits: Signal<PluginLimits>,
+}
+
+/// The result of one load.
+struct Installed {
+    plugins: InstalledPlugins,
+    /// The analyzers of `plugins`. Each load makes one new registry, thus the
+    /// analyzers run again after a load.
+    analyzers: Arc<AnalyzerRegistry>,
 }
 
 /// The plugins of `store`. The first render starts their load, and each call of
@@ -86,7 +94,9 @@ impl Plugins {
         Arc::new(
             installed
                 .as_ref()
-                .map_or_else(crate::filters::registry, InstalledPlugins::registry),
+                .map_or_else(crate::filters::registry, |installed| {
+                    installed.plugins.registry()
+                }),
         )
     }
 
@@ -97,7 +107,7 @@ impl Plugins {
         self.installed
             .read()
             .iter()
-            .flat_map(|installed| &installed.loaded)
+            .flat_map(|installed| &installed.plugins.loaded)
             .map(|plugin| &plugin.manifest)
             .filter(|manifest| list.takes(manifest.plugin_type()))
             .cloned()
@@ -107,7 +117,8 @@ impl Plugins {
     /// The analyzers of the last load. The answer is `None` while a load runs. A
     /// component that calls this function renders again at the end of a load.
     pub(super) fn analyzers(self) -> Option<Arc<AnalyzerRegistry>> {
-        None
+        let installed = self.installed.read();
+        Some(Arc::clone(&installed.as_ref()?.analyzers))
     }
 
     /// Whether a load runs. A component that calls this function renders again at
@@ -121,17 +132,20 @@ impl Plugins {
     async fn load(mut self) {
         let store = self.store.peek().clone();
         let limits = *self.limits.peek();
-        let installed = store.load(limits).await;
+        let plugins = store.load(limits).await;
         // A write starts a render of each reader, thus it needs a document.
         if self.document.peek().is_some() {
-            let filters = Arc::new(installed.registry());
+            let filters = Arc::new(plugins.registry());
             self.document.with_mut(|document| {
                 if let Some(open) = document {
                     open.editor.set_filters(filters);
                 }
             });
         }
-        self.installed.set(Some(installed));
+        self.installed.set(Some(Installed {
+            analyzers: Arc::new(plugins.analyzers()),
+            plugins,
+        }));
     }
 
     /// Saves `limits`, and loads the plugins again with them. When the save
@@ -171,7 +185,7 @@ pub(super) fn PluginsPanel(
                 None => rsx! {
                     p { class: "edit-hint", role: "status", {LOADING_PLUGINS} }
                 },
-                Some(installed) => installed_rows(installed),
+                Some(installed) => installed_rows(&installed.plugins),
             }
             LimitsForm { plugins, on_result }
         }
