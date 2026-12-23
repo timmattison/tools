@@ -325,6 +325,8 @@ fn make_fifo(path: &Path) {
 fn fill_pipe(end: &mut PipeWriter) {
     set_blocking(end, false);
     while end.write(&[b'.'; 512]).is_ok() {}
+    // A pipe that has no space for the large part can have space for a message.
+    while end.write(b".").is_ok() {}
     set_blocking(end, true);
 }
 
@@ -539,10 +541,12 @@ fn a_terminate_signal_removes_the_partial_file_and_asks_nothing() {
 }
 
 // A machine with one processor has one worker thread. The key listener must not
-// keep the task that reads the signals from it.
+// keep the task that reads the signals from it. The listener needs a terminal,
+// because it ends at once without one.
 #[test]
 fn a_terminate_signal_stops_a_run_that_has_one_worker_thread() {
     let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
         worker_threads: Some("1"),
         ..Setup::default()
     });
