@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::annotation::{Annotation, AnnotationMarker};
 use crate::error::NleError;
+use crate::splice::Spliced;
 use crate::types::{
     AppliedFilter, Chapter, EditProject, Event, FilterKind, FilterOptions, FilterRegion, Recording,
 };
@@ -523,6 +524,18 @@ struct Timeline {
 }
 
 impl Timeline {
+    /// The timeline before the first filter step.
+    fn new(events: Vec<Event>, end: f64, chapters: Vec<f64>, size: Option<TerminalSize>) -> Self {
+        Self {
+            events,
+            marks: Vec::new(),
+            chapters,
+            end,
+            size,
+            time_map: Arc::new(TimeMap::identity()),
+        }
+    }
+
     /// The times of this timeline.
     fn stage(&self) -> Stage {
         Stage {
@@ -530,6 +543,18 @@ impl Timeline {
             end: self.end,
         }
     }
+}
+
+/// The clips of `project`, spliced into one stream of events.
+///
+/// # Errors
+/// Returns `NleError::InvalidProject` when the project breaks a rule of
+/// `EditProject::validate`, `NleError::RenderError` when the project has no
+/// clip to render, and the errors of the splice.
+fn spliced_clips(project: &EditProject) -> Result<Spliced<'_>, NleError> {
+    project.validate()?;
+    crate::splice::splice(project)?
+        .ok_or_else(|| NleError::RenderError("the project has no clip to render".to_string()))
 }
 
 /// The largest time of `events`, or 0.0 when there is none.
@@ -1299,14 +1324,7 @@ impl FilterRegistry {
         chapters: Vec<f64>,
         size: Option<TerminalSize>,
     ) -> Result<(Timeline, Vec<Stage>), NleError> {
-        let mut timeline = Timeline {
-            events,
-            marks: Vec::new(),
-            chapters,
-            end,
-            size,
-            time_map: Arc::new(TimeMap::identity()),
-        };
+        let mut timeline = Timeline::new(events, end, chapters, size);
         let mut rewritten = RewrittenParts::default();
         let mut stages = vec![timeline.stage()];
         for applied in filters {
@@ -1329,6 +1347,37 @@ impl FilterRegistry {
             )));
         }
         Ok((timeline, stages))
+    }
+
+    /// Run the filters of `project` one time, in their order, and let `fit`
+    /// change each one before it runs. `fit` gets the index of the filter, the
+    /// filter, and the stage that the filter gets (see `Rendered::stages`).
+    /// The filter that `fit` answers runs in place of the filter. Thus a later
+    /// stage holds the effect of each answer. The answer of this function is
+    /// the filters that `fit` answered. The chapters and the annotations of
+    /// the project have no effect.
+    ///
+    /// # Errors
+    /// Returns `NleError::InvalidProject` when the project breaks a rule of
+    /// `EditProject::validate`, `NleError::RenderError` for a project with no
+    /// clip, and the errors of `FilterRegistry::run_on` for the answered
+    /// filters.
+    pub(crate) fn fit_filters(
+        &self,
+        project: &EditProject,
+        mut fit: impl FnMut(usize, &AppliedFilter, &Stage) -> AppliedFilter,
+    ) -> Result<Vec<AppliedFilter>, NleError> {
+        let spliced = spliced_clips(project)?;
+        let mut timeline =
+            Timeline::new(spliced.events, spliced.end, Vec::new(), Some(spliced.size));
+        let mut rewritten = RewrittenParts::default();
+        let mut fitted = Vec::with_capacity(project.filters.len());
+        for (index, applied) in project.filters.iter().enumerate() {
+            let answer = fit(index, applied, &timeline.stage());
+            timeline = self.apply(timeline, &answer, &mut rewritten)?;
+            fitted.push(answer);
+        }
+        Ok(fitted)
     }
 
     /// Flatten `project` into one recording.
@@ -1406,12 +1455,7 @@ impl FilterRegistry {
     /// # Errors
     /// Returns the errors of `render`.
     pub fn render_with_marks(&self, project: &EditProject) -> Result<Rendered, NleError> {
-        project.validate()?;
-        let Some(spliced) = crate::splice::splice(project)? else {
-            return Err(NleError::RenderError(
-                "the project has no clip to render".to_string(),
-            ));
-        };
+        let spliced = spliced_clips(project)?;
         let header = &spliced.header.source;
         let markers = project.chapters_in_order();
         let mut chapter_times: Vec<f64> = markers.iter().map(|marker| marker.time.get()).collect();

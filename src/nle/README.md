@@ -342,9 +342,10 @@ is not below zero. Under it, each pause gets a row, in the order of their times:
   duration in the field of the row, then press Enter or leave the field.
 - **Remove** removes the pause.
 - Each change and each **Remove** is one edit, thus one **Undo** takes it back.
-- When you add pauses one after the other, a new duration of one pause, or its
-  removal, moves no other pause. With a speed change, an idle compression, or a
-  fast-forward between them, a later pause can move on the timeline.
+- A new duration of one pause, or its removal, moves no other pause, also with
+  another filter between them. There is one exception. An idle compression or a
+  fast-forward between two pauses can then remove the time of the later pause.
+  That pause then shows at the start of the removed stretch.
 - A text that is not a duration shows the reason in the banner and changes
   nothing.
 - An edit that makes the recording end before a pause is refused, for example a

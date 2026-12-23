@@ -156,6 +156,12 @@ pub enum Edit {
         /// The new filter.
         filter: AppliedFilter,
     },
+    /// Replace the whole filter list, for an edit that changes more than one
+    /// filter.
+    SetFilters {
+        /// The new filters, in their order.
+        filters: Vec<AppliedFilter>,
+    },
     /// Append a chapter marker. It is refused when its id is in use.
     AddChapter {
         /// The new marker.
@@ -373,6 +379,10 @@ impl Edit {
                     .get_mut(*index)
                     .ok_or_else(|| missing_filter(*index))?;
                 *slot = filter.clone();
+                Ok(())
+            }
+            Self::SetFilters { filters } => {
+                project.filters.clone_from(filters);
                 Ok(())
             }
             Self::AddChapter { chapter } => {
@@ -929,6 +939,24 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_stages(&self) -> Result<&[Stage], NleError> {
         self.kept().map(|kept| kept.stages.as_slice())
+    }
+
+    /// Run `filters` in place of the filters of the project, and let `fit`
+    /// change each one before it runs (see `FilterRegistry::fit_filters`). The
+    /// project does not change.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::fit_filters`.
+    pub(crate) fn fit_filters(
+        &self,
+        filters: Vec<AppliedFilter>,
+        fit: impl FnMut(usize, &AppliedFilter, &Stage) -> AppliedFilter,
+    ) -> Result<Vec<AppliedFilter>, NleError> {
+        let project = EditProject {
+            filters,
+            ..self.project.clone()
+        };
+        self.filters.fit_filters(&project, fit)
     }
 
     /// Write the rendered recording of this state to `path`.

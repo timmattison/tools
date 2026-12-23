@@ -736,6 +736,21 @@ fn replace_filter_replaces_at_a_valid_index_and_fails_past_the_end() {
 }
 
 #[test]
+fn set_filters_replaces_the_whole_list_and_one_undo_puts_it_back() {
+    let mut editor = editor_with_one_filter();
+
+    editor
+        .apply(Edit::SetFilters {
+            filters: vec![filter("b"), filter("c")],
+        })
+        .unwrap();
+    assert_eq!(filter_names(editor.project()), vec!["b", "c"]);
+
+    assert!(editor.undo());
+    assert_eq!(filter_names(editor.project()), vec!["a"]);
+}
+
+#[test]
 fn add_filter_with_a_backwards_range_fails_as_an_invalid_project() {
     let mut editor = editor();
 

@@ -9,9 +9,10 @@ use dioxus::prelude::*;
 
 use super::history::keep_keys_in_field;
 use super::{edit_document, report, Document, REMOVE_LABEL};
-use crate::editor::Edit;
+use crate::editor::{Edit, Editor};
+use crate::error::NleError;
 use crate::format::format_clock;
-use crate::timeline::{insert_pause, pause_marks, resize_pause, PauseMark};
+use crate::timeline::{insert_pause, pause_marks, remove_pause, resize_pause, PauseMark};
 use crate::types::Seconds;
 
 /// The heading of the pause panel.
@@ -147,8 +148,9 @@ pub(super) fn PausesPanel(
                     }
                     button {
                         onclick: move |_| {
-                            let remove = Edit::RemoveFilter { index: mark.index };
-                            let outcome = edit_document(loaded, |_| Ok(remove));
+                            let outcome = apply_pause_edit(loaded, |editor| {
+                                remove_pause(editor, mark.index)
+                            });
                             report(on_result, REMOVE_PAUSE_FAILED_PREFIX, outcome);
                         },
                         {REMOVE_LABEL}
@@ -181,11 +183,25 @@ fn change_duration(
     text: &str,
 ) -> Result<(), String> {
     let duration = pause_duration(text)?;
+    apply_pause_edit(loaded, |editor| resize_pause(editor, index, duration))
+}
+
+/// Applies the edit that `edit_of` gives for the editor of the open document,
+/// as one edit. With no open document, or no edit, nothing changes and the
+/// answer is `Ok`.
+///
+/// # Errors
+/// Returns the reason when `edit_of` fails, and when the engine refuses the
+/// edit.
+fn apply_pause_edit(
+    loaded: Signal<Option<Document>>,
+    edit_of: impl FnOnce(&Editor) -> Result<Option<Edit>, NleError>,
+) -> Result<(), String> {
     let edit = loaded
         .peek()
         .as_ref()
-        .and_then(|open| resize_pause(open.editor.project(), index, duration));
-    edit.map_or(Ok(()), |edit| edit_document(loaded, |_| Ok(edit)))
+        .and_then(|open| edit_of(&open.editor).transpose());
+    edit.map_or(Ok(()), |edit| edit_document(loaded, |_| edit))
 }
 
 /// The duration of a pause that `text` gives, in seconds.

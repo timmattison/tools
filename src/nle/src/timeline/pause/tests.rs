@@ -13,7 +13,8 @@ use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{Knot, TimeMap};
 use crate::preview::PreviewTheme;
 use crate::types::{
-    AppliedFilter, Clip, ClipId, Event, EventType, Recording, TimelineTrack, TrackId, Transition,
+    AppliedFilter, Clip, ClipId, EditProject, Event, EventType, Recording, TimelineTrack, TrackId,
+    Transition,
 };
 
 /// The length of the fixture recording, in seconds.
@@ -138,16 +139,17 @@ fn index_at(editor: &Editor, time: f64) -> usize {
 /// panel does.
 fn resize(editor: &mut Editor, time: f64, duration: f64) {
     let index = index_at(editor, time);
-    let edit = resize_pause(editor.project(), index, seconds(duration)).unwrap();
+    let edit = resize_pause(editor, index, seconds(duration))
+        .unwrap()
+        .unwrap();
     editor.apply_renderable(edit).unwrap();
 }
 
 /// Removes the pause at `time` of `editor`, as the pause panel does.
 fn remove(editor: &mut Editor, time: f64) {
     let index = index_at(editor, time);
-    editor
-        .apply_renderable(Edit::RemoveFilter { index })
-        .unwrap();
+    let edit = remove_pause(editor, index).unwrap().unwrap();
+    editor.apply_renderable(edit).unwrap();
 }
 
 /// Each kind of filter that a panel of the window can add between two clicks,
@@ -428,18 +430,14 @@ fn a_change_of_one_pause_moves_no_other_pause() {
                 click(&mut editor, time, 1.0);
             }
 
-            let index = index_at(&editor, changed);
-            let edit = resize_pause(editor.project(), index, seconds(5.0)).unwrap();
-            editor.apply_renderable(edit).unwrap();
+            resize(&mut editor, changed, 5.0);
             let length = |time: f64| if time == changed { 5.0 } else { 1.0 };
             assert_places(
                 &editor,
                 &[10.0, 20.0, 30.0].map(|time| (time, length(time))),
             );
 
-            editor
-                .apply_renderable(Edit::RemoveFilter { index })
-                .unwrap();
+            remove(&mut editor, changed);
             let left: Vec<(f64, f64)> = [10.0, 20.0, 30.0]
                 .into_iter()
                 .filter(|time| *time != changed)
@@ -485,20 +483,20 @@ fn a_new_duration_keeps_the_point_and_the_region_of_the_pause() {
         .applied(range(12.0, 30.0))
     };
     let editor = editor_with(vec![first_ten_seconds_twice_as_fast(), in_range(2.0)]);
-    let project = editor.project();
+    let resized =
+        |index: usize, duration: f64| resize_pause(&editor, index, seconds(duration)).unwrap();
 
     assert_eq!(
-        resize_pause(project, 1, seconds(4.5)),
-        Some(Edit::ReplaceFilter {
-            index: 1,
-            filter: in_range(4.5),
+        resized(1, 4.5),
+        Some(Edit::SetFilters {
+            filters: vec![first_ten_seconds_twice_as_fast(), in_range(4.5)],
         })
     );
     // The same duration, a filter that is no pause, and an index with no
     // filter give no edit.
-    assert_eq!(resize_pause(project, 1, seconds(2.0)), None);
-    assert_eq!(resize_pause(project, 0, seconds(4.5)), None);
-    assert_eq!(resize_pause(project, 2, seconds(4.5)), None);
+    assert_eq!(resized(1, 2.0), None);
+    assert_eq!(resized(0, 4.5), None);
+    assert_eq!(resized(2, 4.5), None);
 }
 
 #[test]
@@ -547,4 +545,19 @@ fn one_undo_takes_back_a_new_duration_and_the_later_points() {
     );
     assert!(editor.undo());
     assert_eq!(editor.project().filters, before);
+}
+
+#[test]
+fn a_pause_that_stops_the_render_can_be_removed() {
+    let project = EditProject {
+        filters: vec![pause(LENGTH + 1.0, 1.0)],
+        ..EditProject::from_recording(recording()).unwrap()
+    };
+    let mut editor = Editor::new(project, Arc::new(crate::filters::registry())).unwrap();
+    assert!(editor.render().is_err());
+
+    let edit = remove_pause(&editor, 0).unwrap().unwrap();
+    editor.apply_renderable(edit).unwrap();
+
+    assert!(editor.project().filters.is_empty());
 }

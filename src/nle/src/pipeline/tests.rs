@@ -3929,3 +3929,26 @@ fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
         .time_map
         .assert_to_rendered(&[(10.0, rendered.recording.duration)]);
 }
+
+#[test]
+fn each_filter_is_fitted_on_the_stage_that_the_fitted_filters_before_it_give() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_span(kind("same"), knotted(&[], 0.0));
+    let project = one_clip_project(vec![all("same"), all("same")]);
+    let mut ends = Vec::new();
+
+    let fitted = registry
+        .fit_filters(&project, |index, applied, stage| {
+            ends.push(stage.end);
+            if index == 0 {
+                all("halve")
+            } else {
+                applied.clone()
+            }
+        })
+        .unwrap();
+
+    assert_eq!(fitted, vec![all("halve"), all("same")]);
+    assert_eq!(ends, vec![10.0, 8.0]);
+}

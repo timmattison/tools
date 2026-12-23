@@ -20,7 +20,7 @@ pub use drag::{
     has_handles, ClipDrag, DragKind, Grip, Insertion, Placement, Point, Trim, TrimmedBlock,
     DRAG_THRESHOLD, HANDLE_WIDTH, MIN_TRIM_WIDTH, SNAP_DISTANCE, TRACK_HEIGHT,
 };
-pub use pause::{insert_pause, pause_marks, resize_pause, PauseMark};
+pub use pause::{insert_pause, pause_marks, remove_pause, resize_pause, PauseMark};
 pub use selection::{RegionDrag, Selected, Selection};
 
 /// The largest zoom, in pixels per second: one pixel for each millisecond.

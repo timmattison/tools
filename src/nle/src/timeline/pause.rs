@@ -1,6 +1,6 @@
 //! The pauses of the timeline: the edit of a click with the pause tool, the
-//! edit of a new duration, and the place of each pause of a project. The
-//! functions are pure, so a test needs no webview.
+//! edits of a new duration and of a removal, and the place of each pause of a
+//! project. The functions are pure, so a test needs no webview.
 //!
 //! The timeline shows project time, before the filters. The point of a pause
 //! insertion (`crate::filters::PAUSE_INSERTION`) is on the timeline that its
@@ -13,7 +13,7 @@ use crate::error::NleError;
 use crate::filters::{PauseInsertion, END_TOLERANCE};
 use crate::format::format_clock;
 use crate::pipeline::Stage;
-use crate::types::{EditProject, FilterRegion, Seconds};
+use crate::types::{AppliedFilter, FilterRegion, Seconds};
 
 /// A pause of a project, as the timeline and the pause panel show it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,9 +59,9 @@ pub fn pause_marks(editor: &Editor) -> Vec<PauseMark> {
 /// The pause has the region `All`. Its filter goes to the end of the filter
 /// list, but before the pauses at the end of the list that are at or before
 /// `click`. The new filter moves only the times at or after `click`, so it
-/// moves none of those pauses, and they do not move it. Thus the pauses that a
-/// person adds one after the other are independent: a new duration of one
-/// pause, or its removal, moves no other pause.
+/// moves none of those pauses, and they do not move it. A new duration of a
+/// pause, or its removal, moves no other pause (see `resize_pause` and
+/// `remove_pause`).
 ///
 /// # Errors
 /// Returns the errors of the render of the project, and `NleError::EditError`
@@ -98,18 +98,98 @@ pub fn insert_pause(editor: &Editor, click: Seconds, duration: Seconds) -> Resul
     })
 }
 
-/// The edit that gives the pause at `index` in the filters of `project` the
-/// length `duration`. The point and the region of the pause stay. The answer
-/// is `None` when the pause has that length already, and when the project has
-/// no pause at `index`.
-#[must_use]
-pub fn resize_pause(project: &EditProject, index: usize, duration: Seconds) -> Option<Edit> {
-    let filter = project.filters.get(index)?;
+/// The edit that gives the pause at `index` in the filters of the project of
+/// `editor` the length `duration`. The point and the region of the pause stay.
+/// Each later pause of the filter list keeps its project time (see
+/// `change_pause`). The answer is `None` when the pause has that length
+/// already, and when the project has no pause at `index`.
+///
+/// # Errors
+/// Returns the errors of the render of the new filters.
+pub fn resize_pause(
+    editor: &Editor,
+    index: usize,
+    duration: Seconds,
+) -> Result<Option<Edit>, NleError> {
+    change_pause(editor, index, Some(duration))
+}
+
+/// The edit that removes the pause at `index` in the filters of the project of
+/// `editor`. Each later pause of the filter list keeps its project time (see
+/// `change_pause`). The answer is `None` when the project has no pause at
+/// `index`.
+///
+/// # Errors
+/// Returns the errors of the render of the new filters.
+pub fn remove_pause(editor: &Editor, index: usize) -> Result<Option<Edit>, NleError> {
+    change_pause(editor, index, None)
+}
+
+/// The edit that gives the pause at `index` the length `duration`, or removes
+/// it when `duration` is `None`.
+///
+/// A filter between two pauses can put the point of the later pause on a
+/// timeline that holds the earlier pause. Thus the edit also writes the option
+/// `at` of each later pause of the filter list again, so that each one keeps
+/// its project time. A later pause shows at the start of a removed stretch
+/// when a filter before it removes that time. A project that does not render
+/// gives no project time, so the edit then changes only the pause at `index`.
+fn change_pause(
+    editor: &Editor,
+    index: usize,
+    duration: Option<Seconds>,
+) -> Result<Option<Edit>, NleError> {
+    let old = &editor.project().filters;
+    let Some((filter, pause)) = old
+        .get(index)
+        .and_then(|filter| Some((filter, PauseInsertion::of(filter)?)))
+    else {
+        return Ok(None);
+    };
+    if duration == Some(pause.duration) {
+        return Ok(None);
+    }
+    let changed = duration
+        .map(|duration| PauseInsertion { duration, ..pause }.applied(filter.region.clone()));
+    // The index of the first later filter in the new list.
+    let first_later = index + usize::from(changed.is_some());
+    let stages = editor.rendered_stages().unwrap_or_default();
+    // The project time of each later filter that is a pause.
+    let times: Vec<Option<f64>> = old
+        .iter()
+        .enumerate()
+        .skip(index + 1)
+        .map(|(later, filter)| {
+            let pause = PauseInsertion::of(filter)?;
+            Some(pause_time(pause, &filter.region, stages.get(later)?))
+        })
+        .collect();
+    let mut filters: Vec<AppliedFilter> = old.iter().take(index).cloned().collect();
+    filters.extend(changed);
+    filters.extend(old.iter().skip(index + 1).cloned());
+    if times.iter().any(Option::is_some) {
+        filters = editor.fit_filters(filters, |new_index, filter, stage| {
+            new_index
+                .checked_sub(first_later)
+                .and_then(|later| times.get(later).copied().flatten())
+                .and_then(|time| pause_at_time(filter, time, stage))
+                .unwrap_or_else(|| filter.clone())
+        })?;
+    }
+    Ok(Some(Edit::SetFilters { filters }))
+}
+
+/// The pause filter `filter` with the option `at` that puts it at `time`, a
+/// project time, on `stage`. The answer is `None` when the filter stays as it
+/// is: it is at that time already, or its region does not take the time.
+fn pause_at_time(filter: &AppliedFilter, time: f64, stage: &Stage) -> Option<AppliedFilter> {
     let pause = PauseInsertion::of(filter)?;
-    (pause.duration != duration).then(|| Edit::ReplaceFilter {
-        index,
-        filter: PauseInsertion { duration, ..pause }.applied(filter.region.clone()),
-    })
+    // An exact comparison, so that the rounding of the time map moves no point.
+    if pause_time(pause, &filter.region, stage).to_bits() == time.to_bits() {
+        return None;
+    }
+    let at = pause_point(Seconds::new(time).ok()?, &filter.region, stage)?;
+    Some(PauseInsertion { at, ..pause }.applied(filter.region.clone()))
 }
 
 /// The option `at` of a pause in `region` for a click at `click`, a project
