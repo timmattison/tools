@@ -361,7 +361,9 @@ fn a_constant_that_is_an_option_of_the_product_passes() {
     let report = audit(&[(
         "tests/cli.rs",
         "const SHORT_TIMEOUT: Duration = Duration::from_secs(1);\n\
-         #[test]\nfn options() { read(\"command\", SHORT_TIMEOUT); }\n",
+         const SPIN_DEADLINE: Duration = Duration::from_secs(2);\n\
+         #[test]\nfn options() {\n    read(\"command\", SHORT_TIMEOUT);\n    \
+         Load::start(2, Instant::now() + SPIN_DEADLINE);\n}\n",
     )]);
     assert!(report.is_compliant(), "{report}");
 }
