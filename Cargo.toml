@@ -321,6 +321,7 @@ termsize = { path = "src/termsize" }
 termstate = { path = "src/termstate" }
 termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
+testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
 
 [workspace.lints.rust]
