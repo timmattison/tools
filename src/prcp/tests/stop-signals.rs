@@ -914,8 +914,16 @@ fn tell_the_test(line: &str) {
 
 /// Send `signal` in the middle of a copy, and assert the final stop.
 fn assert_that_a_signal_stops_the_copy(signal: c_int, name: &str, status: i32) {
-    let mut copy = HeldCopy::in_progress(&Setup::default());
+    assert_that_a_signal_stops(
+        HeldCopy::in_progress(&Setup::default()),
+        signal,
+        name,
+        status,
+    );
+}
 
+/// Send `signal` to the run of `copy`, and assert the final stop and its message.
+fn assert_that_a_signal_stops(mut copy: HeldCopy, signal: c_int, name: &str, status: i32) {
     copy.run.send(signal);
 
     copy.assert_final_stop(status);
@@ -939,6 +947,31 @@ fn a_hangup_removes_the_partial_file_and_asks_nothing() {
 #[test]
 fn a_terminate_signal_removes_the_partial_file_and_asks_nothing() {
     assert_that_a_signal_stops_the_copy(libc::SIGTERM, "SIGTERM", TERMINATE_STATUS);
+}
+
+// At the process limit of the user, the system makes no more threads. It does not
+// hold root to that limit, so a run of this test as root shows nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminate_signal_removes_the_partial_file_when_the_system_makes_no_thread() {
+    let copy = HeldCopy::in_progress(&Setup::default());
+    let limit = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    // SAFETY: `prlimit` reads one limit from a live variable. A null pointer asks
+    // for no copy of the old limit.
+    let changed = unsafe {
+        libc::prlimit(
+            copy.run.pid(),
+            libc::RLIMIT_NPROC,
+            &raw const limit,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(changed, 0, "prlimit: {}", io::Error::last_os_error());
+
+    assert_that_a_signal_stops(copy, libc::SIGTERM, "SIGTERM", TERMINATE_STATUS);
 }
 
 // The task that reads the signals gets SIGINT first, and SIGTERM is ready at the
