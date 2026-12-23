@@ -482,11 +482,23 @@ fn a_test_module_that_no_module_root_holds_is_read() {
     write(
         &member,
         "tests/cli.rs",
-        "mod support;\n#[path = \"shared/device-turn.rs\"]\nmod device_turn;\n",
+        "mod support;\n#[path = \"shared/device-turn.rs\"]\nmod device_turn;\n\
+         mod unix { mod pty; }\n\
+         #[cfg_attr(unix, path = \"shared/os.rs\")]\n\
+         #[cfg_attr(windows, path = \"shared/os-windows.rs\")]\n\
+         mod os;\n",
     );
     write(&member, "tests/shared/device-turn.rs", removal);
-    write(&member, "tests/support.rs", "pub mod pty;\n");
+    write(
+        &member,
+        "tests/support.rs",
+        "pub mod pty;\nmod unix { pub mod tty; }\n",
+    );
     write(&member, "tests/support/pty.rs", removal);
+    write(&member, "tests/support/unix/tty.rs", removal);
+    write(&member, "tests/unix/pty.rs", removal);
+    write(&member, "tests/shared/os.rs", removal);
+    write(&member, "tests/shared/os-windows.rs", removal);
 
     let report = git_env_sweep::audit(ws.path()).expect("the audit reaches a verdict");
     let offenders: Vec<&Path> = report.offenders().iter().map(|o| o.path()).collect();
@@ -494,9 +506,32 @@ fn a_test_module_that_no_module_root_holds_is_read() {
         offenders,
         [
             Path::new("src/one/tests/shared/device-turn.rs"),
+            Path::new("src/one/tests/shared/os-windows.rs"),
+            Path::new("src/one/tests/shared/os.rs"),
             Path::new("src/one/tests/support/pty.rs"),
+            Path::new("src/one/tests/support/unix/tty.rs"),
+            Path::new("src/one/tests/unix/pty.rs"),
         ],
         "{report}"
+    );
+}
+
+#[test]
+fn a_cfg_attr_of_a_module_that_does_not_parse_refuses() {
+    // The walk cannot know which file this declaration names, thus it must not
+    // give a verdict.
+    let ws = workspace("pub fn nothing() {}\n");
+    write(
+        &ws.path().join("src/one"),
+        "tests/cli.rs",
+        "#[cfg_attr(unix, path = )]\nmod os;\n",
+    );
+
+    let error = git_env_sweep::audit(ws.path()).expect_err("the audit refuses");
+
+    assert!(
+        matches!(error, GitEnvSweepError::ParseSource { .. }),
+        "{error}"
     );
 }
 
