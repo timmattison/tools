@@ -17,9 +17,10 @@ use crate::types::{
 /// One edit of a project.
 ///
 /// An edit that names a clip, a track, or an index of a filter or of an
-/// analyzer that does not exist is refused with `NleError::EditError`. So is an edit that adds an id that
-/// is already in use. An edit that leaves the project in a state that breaks
-/// a rule of `EditProject::validate` is refused with `NleError::InvalidProject`.
+/// analyzer that does not exist is refused with `NleError::EditError`. So is
+/// an edit that adds an id that is already in use. An edit that leaves the
+/// project in a state that breaks a rule of `EditProject::validate` is refused
+/// with `NleError::InvalidProject`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Append an empty track.
@@ -445,9 +446,25 @@ impl Edit {
                 *slot = annotation.clone();
                 Ok(())
             }
-            Self::AddAnalyzer { .. }
-            | Self::RemoveAnalyzer { .. }
-            | Self::ReplaceAnalyzer { .. } => Ok(()),
+            Self::AddAnalyzer { analyzer } => {
+                project.analyzers.push(analyzer.clone());
+                Ok(())
+            }
+            Self::RemoveAnalyzer { index } => {
+                if *index >= project.analyzers.len() {
+                    return Err(missing_analyzer(*index));
+                }
+                project.analyzers.remove(*index);
+                Ok(())
+            }
+            Self::ReplaceAnalyzer { index, analyzer } => {
+                let slot = project
+                    .analyzers
+                    .get_mut(*index)
+                    .ok_or_else(|| missing_analyzer(*index))?;
+                *slot = analyzer.clone();
+                Ok(())
+            }
         }
     }
 }
@@ -585,6 +602,11 @@ fn reorder_clip(project: &mut EditProject, id: ClipId, index: usize) -> Result<(
 /// The edit error for a filter index that is out of range.
 fn missing_filter(index: usize) -> NleError {
     NleError::EditError(format!("filter index {index} is out of range"))
+}
+
+/// The edit error for an analyzer index that is out of range.
+fn missing_analyzer(index: usize) -> NleError {
+    NleError::EditError(format!("analyzer index {index} is out of range"))
 }
 
 /// The edit error for a clip that does not exist.
