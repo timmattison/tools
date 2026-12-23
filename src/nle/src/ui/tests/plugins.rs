@@ -297,6 +297,20 @@ async fn the_log_of_a_plugin_shows_each_new_line_until_a_click_hides_it() {
     assert!(page.contains(">Show Log</button>"), "{page}");
 }
 
+/// The scroll of a box with `column-reverse` starts at the end of its text. It
+/// stays there when a line comes, until a person scrolls up.
+#[test]
+fn a_long_log_shows_its_newest_line() {
+    let log = rule_body(".plugin-log");
+    for declaration in [
+        "display: flex;",
+        "flex-direction: column-reverse;",
+        "overflow: auto;",
+    ] {
+        assert!(log.contains(declaration), "no {declaration} in {log}");
+    }
+}
+
 #[tokio::test]
 async fn new_limits_go_into_the_settings_file_and_load_the_plugins_again() {
     let home = Home::new(&[("dilation", SPAN_FORM)]);
