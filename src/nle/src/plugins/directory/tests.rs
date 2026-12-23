@@ -317,3 +317,13 @@ fn the_plugins_directory_is_below_the_data_directory_of_the_user() {
     let data = dirs::data_dir().expect("a data directory");
     assert_eq!(path(), Some(data.join("nle").join("plugins")));
 }
+
+#[test]
+fn the_kind_of_a_plugin_filter_gives_the_name_of_its_plugin() {
+    let plugins = load_all(&directory(&[("dilation", SPAN_FORM)]));
+    let name = plugins.loaded[0].manifest.name();
+    assert_eq!(plugin_of(&kind(name)), Some("time-dilation"));
+    for built_in in ["time-dilation", "my-plugin:time-dilation", "plugin"] {
+        assert_eq!(plugin_of(&FilterKind::new(built_in)), None, "{built_in}");
+    }
+}

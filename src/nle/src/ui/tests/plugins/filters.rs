@@ -367,6 +367,23 @@ async fn add_filter_adds_the_values_of_the_widgets_as_one_undo_step() {
     assert_eq!(panel.filters(), both);
 }
 
+/// The values obey their rules, but the plugin answers an error for them.
+#[tokio::test]
+async fn an_edit_that_the_plugin_refuses_changes_nothing_and_keeps_the_form() {
+    let mut panel = panel_in_edit().await;
+    panel.set("Probe", "error");
+    panel.set("Argument", "no 日本語 🎉");
+    panel.submit();
+    let banner = panel.banner();
+    let start = "Failed to change the plugin filter: ";
+    assert!(banner.starts_with(start), "{banner}");
+    assert!(banner.contains("no 日本語 🎉"), "{banner}");
+    assert_eq!(panel.filters(), [built_in_filter(), changed_filter()]);
+    assert!(panel.is_in_edit());
+    assert_eq!(panel.value("Probe"), "error");
+    assert_eq!(panel.value("Argument"), "no 日本語 🎉");
+}
+
 /// A number field sends each text that a person types. The field must keep
 /// that text, because a "1.0" that becomes "1" stops the input of "1.05".
 #[tokio::test]
