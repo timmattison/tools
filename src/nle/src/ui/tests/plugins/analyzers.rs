@@ -457,12 +457,22 @@ async fn a_failed_analyzer_shows_its_failure_and_the_render_completes() {
     assert_eq!(rows[1].1, pauses("1", "2.5 s", &[found]));
 }
 
+/// What a run of the gate analyzer reports. Each value is the time of the last
+/// event that the run got, thus it identifies the run.
+#[derive(Debug, PartialEq)]
+enum RunEvent {
+    Started(f64),
+    Ended(f64),
+}
+
 /// The first run gets the render of 20 s, and the edit replaces it before it
-/// ends. Each run waits for the test, thus the order of the ends is certain.
+/// ends. Each run reports its start and its end, and waits for the test before
+/// its end. The test waits for each report before it reads the page.
 #[tokio::test]
 async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
     let (release, gate) = mpsc::channel::<()>();
     let gate = Mutex::new(gate);
+    let (report, mut reports) = tokio::sync::mpsc::unbounded_channel();
     let running = AtomicUsize::new(0);
     let most = Arc::new(AtomicUsize::new(0));
     let most_seen = Arc::clone(&most);
@@ -472,14 +482,18 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
         Arc::new(move |events, _| {
             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
             most.fetch_max(now, Ordering::SeqCst);
+            let last = events.last().map_or(0.0, |event| event.time);
+            // A send fails only after the end of the test.
+            let _ = report.send(RunEvent::Started(last));
             // The channel closes when the test ends, thus no run waits forever.
             let _ = gate.lock().expect("the gate").recv();
             running.fetch_sub(1, Ordering::SeqCst);
+            let _ = report.send(RunEvent::Ended(last));
             Ok(Analysis {
                 markers: Vec::new(),
                 metrics: vec![Metric {
                     name: "Last event".to_owned(),
-                    value: events.last().map_or(0.0, |event| event.time),
+                    value: last,
                     unit: Some("s".to_owned()),
                 }],
             })
@@ -489,7 +503,8 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
     let mut document = Analyzers::open_with(no_plugins(), limits, Some(Arc::new(registry))).await;
     let gate = analyzer("gate", FilterOptions::new());
     document.apply([Edit::AddAnalyzer { analyzer: gate }]);
-    document.window.settle().await;
+    let started = document.window.until(reports.recv(), PLUGIN_WORK_LIMIT);
+    assert_eq!(started.await, Some(Some(RunEvent::Started(10.0))));
     let page = document.page();
     assert!(page.contains(ANALYZERS_RUN), "{page}");
 
@@ -498,9 +513,17 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
         index: 0,
         filter: time_dilation::applied(FilterRegion::All, speed),
     }]);
-    document.window.settle().await;
+    // The second run must not start during the first one.
+    let early = document.window.until(reports.recv(), SETTLE_ROUND_TIMEOUT);
+    assert_eq!(early.await, None);
     release.send(()).expect("the first run waits");
-    document.window.settle().await;
+    for report in [RunEvent::Ended(10.0), RunEvent::Started(5.0)] {
+        let next = document.window.until(reports.recv(), PLUGIN_WORK_LIMIT);
+        assert_eq!(next.await, Some(Some(report)));
+    }
+    // The app gets time to show a result of the first run, which is wrong.
+    let none = document.window.until(reports.recv(), SETTLE_ROUND_TIMEOUT);
+    assert_eq!(none.await, None);
     let page = document.page();
     assert!(page.contains(ANALYZERS_RUN), "{page}");
     assert!(!page.contains("Last event"), "{page}");

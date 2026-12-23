@@ -73,6 +73,22 @@ impl Window {
         self.gone(ANALYZERS_RUN).await;
     }
 
+    /// Runs the tasks of the app until `event` completes, and gives its output.
+    /// It gives `None` when `limit` passes first.
+    async fn until<T>(&mut self, event: impl Future<Output = T>, limit: Duration) -> Option<T> {
+        let mut event = std::pin::pin!(event);
+        tokio::time::timeout(limit, async {
+            loop {
+                tokio::select! {
+                    output = &mut event => return output,
+                    () = self.dom.wait_for_work() => self.render(),
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
     /// Runs the tasks of the app until the page does not hold `text`, which it
     /// shows during work of the plugins.
     async fn gone(&mut self, text: &str) {
