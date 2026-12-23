@@ -102,6 +102,11 @@ const OLD_MODE: u32 = 0o600;
 /// How long a wait lasts. It bounds a hang. No test asserts a duration.
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// How many single bytes the background test feeds after it types a line. A
+/// pause of one [`GLANCE`] comes after each byte, and the key listener of `prcp`
+/// pauses for 50 ms, so the copy stays open for several looks of the listener.
+const BYTES_FOR_THE_LISTENER: usize = 100;
+
 /// The pause between two looks at the run.
 const GLANCE: Duration = Duration::from_millis(5);
 
@@ -682,8 +687,9 @@ fn a_run_in_the_background_does_not_touch_the_terminal() {
 
     let keys = copy.keys.as_mut().unwrap();
     keys.write_all(b"a line for the shell\n").unwrap();
-    for _ in 0..5 {
-        copy.feed_and_wait(FIRST_PART);
+    for _ in 0..BYTES_FOR_THE_LISTENER {
+        copy.feed_and_wait(1);
+        thread::sleep(GLANCE);
     }
     copy.feed_the_rest();
 
