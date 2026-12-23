@@ -81,9 +81,21 @@ struct MemoryLimit {
 }
 
 impl MemoryLimit {
-    /// Takes the growth from `current` to `desired` bytes, or fails the call.
-    fn grow(&mut self, current: usize, desired: usize) -> wasmtime::Result<bool> {
-        let asked = self.used.saturating_add(desired.saturating_sub(current));
+    /// Takes the growth from `current` to `desired` units of `unit_bytes` bytes,
+    /// or fails the call. A growth past `maximum` takes nothing: the runtime
+    /// refuses it, and the plugin continues.
+    fn grow(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+        unit_bytes: usize,
+    ) -> wasmtime::Result<bool> {
+        if maximum.is_some_and(|maximum| desired > maximum) {
+            return Ok(false);
+        }
+        let growth = desired.saturating_sub(current).saturating_mul(unit_bytes);
+        let asked = self.used.saturating_add(growth);
         if asked > self.limit {
             return Err(MemoryRefused { asked }.into());
         }
@@ -97,21 +109,18 @@ impl ResourceLimiter for MemoryLimit {
         &mut self,
         current: usize,
         desired: usize,
-        _maximum: Option<usize>,
+        maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        self.grow(current, desired)
+        self.grow(current, desired, maximum, 1)
     }
 
     fn table_growing(
         &mut self,
         current: usize,
         desired: usize,
-        _maximum: Option<usize>,
+        maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        self.grow(
-            current.saturating_mul(TABLE_ELEMENT_BYTES),
-            desired.saturating_mul(TABLE_ELEMENT_BYTES),
-        )
+        self.grow(current, desired, maximum, TABLE_ELEMENT_BYTES)
     }
 }
 
