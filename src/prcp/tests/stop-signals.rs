@@ -104,6 +104,14 @@ const LEADER_PID_FILE: &str = "PRCP_TEST_LEADER_PID_FILE";
 /// What [`leader`] writes when it has its terminal again and `prcp` is stopped.
 const LEADER_HAS_THE_TERMINAL: &str = "leader: the terminal is mine again";
 
+/// What [`leader`] writes after the end of `prcp`, when the terminal is in raw
+/// mode.
+const LEFT_IN_RAW_MODE: &str = "leader: prcp left the terminal in raw mode";
+
+/// What [`leader`] writes after the end of `prcp`, when the terminal is in the
+/// mode that a shell needs.
+const LEFT_IN_LINE_MODE: &str = "leader: prcp left the terminal in line mode";
+
 /// The number that a shell adds to the number of a signal to report a process
 /// that the signal ended or stopped.
 const SIGNAL_EXIT_BASE: c_int = 128;
@@ -179,8 +187,9 @@ struct Run {
     input: Option<File>,
     /// A copy of the end that the run writes its messages to, when that is a pipe.
     pipe: Option<PipeWriter>,
-    /// The end of the terminal that a program has. It keeps the mode after the
-    /// end of the run.
+    /// The end of the terminal that a program has. It gives the mode of the
+    /// terminal while `child` runs. macOS revokes it at the end of `child`, which
+    /// is the session leader.
     terminal: Option<OwnedFd>,
     /// Each byte that the run wrote so far.
     seen: Vec<u8>,
@@ -315,20 +324,6 @@ impl Run {
         });
     }
 
-    /// Tell whether the terminal is in raw mode. A shell needs the other mode.
-    fn terminal_is_raw(&self) -> bool {
-        let terminal = self.terminal.as_ref().unwrap();
-        let mut mode = MaybeUninit::<libc::termios>::uninit();
-        // SAFETY: `tcgetattr` writes one `termios` to a live variable, and the
-        // result says if it did.
-        let mode = unsafe {
-            let read = libc::tcgetattr(terminal.as_raw_fd(), mode.as_mut_ptr());
-            assert_eq!(read, 0, "tcgetattr: {}", io::Error::last_os_error());
-            mode.assume_init()
-        };
-        mode.c_lflag & libc::ICANON == 0
-    }
-
     /// Give the process number of `prcp`.
     fn pid(&self) -> libc::pid_t {
         self.job
@@ -375,6 +370,19 @@ impl Run {
         self.look();
         self.child.wait().unwrap()
     }
+}
+
+/// Tell whether `terminal` is in raw mode. A shell needs the other mode.
+fn is_in_raw_mode(terminal: &impl AsRawFd) -> bool {
+    let mut mode = MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `tcgetattr` writes one `termios` to a live variable, and the
+    // result says if it did.
+    let mode = unsafe {
+        let read = libc::tcgetattr(terminal.as_raw_fd(), mode.as_mut_ptr());
+        assert_eq!(read, 0, "tcgetattr: {}", io::Error::last_os_error());
+        mode.assume_init()
+    };
+    mode.c_lflag & libc::ICANON == 0
 }
 
 /// Set whether a read or a write of `end` blocks.
@@ -821,8 +829,13 @@ impl HeldCopy {
 /// It does the job control of an interactive shell, because the `/bin/sh` of macOS
 /// did not take its terminal back in these tests. The leader starts `prcp` in the
 /// foreground. When `prcp` stops, the leader takes the terminal back and continues
-/// `prcp` in the background. It ends with the status of `prcp`. When the system
-/// suspends `prcp` again, the status is 128 + the number of that signal.
+/// `prcp` in the background. When the system suspends `prcp` again, the leader
+/// kills it.
+///
+/// After the end of `prcp`, the leader tells the mode of the terminal, because the
+/// terminal of macOS does not live longer than its session leader. The leader ends
+/// with the status of `prcp`, or with 128 + the number of the signal that ended or
+/// suspended it.
 #[test]
 fn leader() {
     let Ok(arguments) = std::env::var(LEADER_ARGUMENTS) else {
@@ -857,6 +870,11 @@ fn leader() {
     } else {
         SIGNAL_EXIT_BASE + libc::WTERMSIG(status)
     };
+    tell_the_test(if is_in_raw_mode(&io::stdin()) {
+        LEFT_IN_RAW_MODE
+    } else {
+        LEFT_IN_LINE_MODE
+    });
     std::process::exit(code);
 }
 
@@ -1015,18 +1033,20 @@ fn a_terminate_signal_stops_a_run_that_has_one_worker_thread() {
 #[test]
 fn a_terminate_signal_gives_the_terminal_back() {
     let mut copy = HeldCopy::in_progress(&Setup {
-        streams: Streams::Terminal,
+        streams: Streams::LeaderJob,
         ..Setup::default()
     });
-    copy.run
-        .wait_until("the copy must be in raw mode", |run| run.terminal_is_raw());
+    copy.run.wait_until("the copy must be in raw mode", |run| {
+        is_in_raw_mode(run.terminal.as_ref().unwrap())
+    });
 
     copy.run.send(libc::SIGTERM);
 
     copy.assert_final_stop(TERMINATE_STATUS);
+    let text = copy.run.text();
     assert!(
-        !copy.run.terminal_is_raw(),
-        "the shell of the user must get its terminal back"
+        text.contains(LEFT_IN_LINE_MODE) && !text.contains(LEFT_IN_RAW_MODE),
+        "the shell of the user must get its terminal back. prcp wrote: {text}"
     );
 }
 
