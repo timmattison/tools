@@ -33,6 +33,10 @@ const EPOCH_TICK: Duration = Duration::from_millis(100);
 /// The size of one element of a WASM table in the memory of the host.
 const TABLE_ELEMENT_BYTES: usize = size_of::<usize>();
 
+/// The text of the error of wasmtime when a plugin gives more data than
+/// `Store::set_hostcall_fuel` permits. The type of that error is private.
+const DATA_REFUSED: &str = "fuel allocated for hostcalls has been exhausted";
+
 /// The limits of one call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -339,7 +343,12 @@ impl Sandbox {
                 limit: self.limits.deadline,
             },
             Some(trap) => CallFailure::Trap(trap.to_string()),
-            None => CallFailure::Runtime(error.root_cause().to_string()),
+            None => match error.root_cause().to_string() {
+                cause if cause.contains(DATA_REFUSED) => CallFailure::Data {
+                    limit: self.limits.memory_bytes,
+                },
+                cause => CallFailure::Runtime(cause),
+            },
         }
     }
 }

@@ -103,6 +103,15 @@ pub enum CallFailure {
         /// The limit of one call.
         limit: usize,
     },
+    /// The plugin gave the editor more data than the memory limit.
+    #[error(
+        "gave the editor more than {limit} bytes in one step, for example in its answer. Apply \
+         it to a shorter range, or tell the author of the plugin."
+    )]
+    Data {
+        /// The limit of one step, which is the memory limit of one call.
+        limit: usize,
+    },
     /// The call did not end before the deadline.
     #[error(
         "did not end in {} s, the deadline of one call. Apply it to a shorter range, or tell the \
