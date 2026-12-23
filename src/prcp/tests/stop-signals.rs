@@ -93,16 +93,20 @@ const SHELL: &str = "/bin/sh";
 /// read the terminal. The shell ends with the status of the job.
 const IN_THE_BACKGROUND: &str = r#"set -m; "$0" "$@" < "$ANSWERS" & wait "$!""#;
 
-/// The script that starts `prcp` as a foreground job of a terminal, so that the
-/// test can move it to the background, as Ctrl-Z and `bg` do. The inner shell
-/// writes its process number to the file of `$PID_FILE`, and `exec` gives that
-/// number to `prcp`. After the job stops, `bg` continues it. The shell ends with
-/// the status of the job. A `dash` shell also ends when the system suspends the
-/// job again. The status is then 128 + the number of that signal.
-const IN_THE_FOREGROUND_THEN_BACKGROUND: &str = r#"set -m
-/bin/sh -c 'echo "$$" > "$PID_FILE"; exec "$0" "$@"' "$0" "$@"
-bg
-wait %1"#;
+/// The variable that makes [`leader`] do its work. It holds the arguments of
+/// `prcp`, one on each line.
+const LEADER_ARGUMENTS: &str = "PRCP_TEST_LEADER_ARGUMENTS";
+
+/// The variable that names the file where [`leader`] writes the process number
+/// of `prcp`.
+const LEADER_PID_FILE: &str = "PRCP_TEST_LEADER_PID_FILE";
+
+/// What [`leader`] writes when it has its terminal again and `prcp` is stopped.
+const LEADER_HAS_THE_TERMINAL: &str = "leader: the terminal is mine again";
+
+/// The number that a shell adds to the number of a signal to report a process
+/// that the signal ended or stopped.
+const SIGNAL_EXIT_BASE: c_int = 128;
 
 /// The pause before the signal of a run that goes into the open of a FIFO. No
 /// event shows that open. A signal that comes earlier makes the test weaker, and
@@ -161,9 +165,9 @@ enum Streams {
     Terminal,
     /// The same terminal, but a shell has it and the run is a job in the background.
     Background,
-    /// The same terminal, and the run is the foreground job of a shell that can
-    /// move it to the background.
-    ShellJob,
+    /// The same terminal, and the run is the foreground job of [`leader`], which
+    /// can move it to the background.
+    LeaderJob,
 }
 
 /// One run of `prcp`. The process is killed when the test lets it go.
@@ -180,14 +184,14 @@ struct Run {
     terminal: Option<OwnedFd>,
     /// Each byte that the run wrote so far.
     seen: Vec<u8>,
-    /// The process of `prcp`, when it is a job of the shell that `child` is.
+    /// The process of `prcp`, when it is a job of the [`leader`] that `child` is.
     job: Option<libc::pid_t>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        // The shell reaps its job only before its own end. So the number of the
-        // job is safe to use while the shell runs.
+        // The leader reaps its job only before its own end. So the number of the
+        // job is safe to use while the leader runs.
         if let (Some(job), Ok(None)) = (self.job, self.child.try_wait()) {
             // SAFETY: `kill` takes both arguments by value.
             unsafe { libc::kill(job, libc::SIGKILL) };
@@ -228,7 +232,7 @@ impl Run {
                     Some(writer),
                 )
             }
-            Streams::Terminal | Streams::Background | Streams::ShellJob => {
+            Streams::Terminal | Streams::Background | Streams::LeaderJob => {
                 let (master, slave) = open_terminal();
                 let terminal = slave.try_clone().unwrap();
                 // SAFETY: `login_tty` makes a session, claims the terminal, and
@@ -335,7 +339,7 @@ impl Run {
     fn send(&self, signal: c_int) {
         let pid = self.pid();
         // SAFETY: `kill` takes both arguments by value. The process is a child,
-        // or the job of a shell that waits for it. No wait reaped it, so the
+        // or the job of a leader that waits for it. No wait reaped it, so the
         // number still belongs to it.
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal must go");
     }
@@ -520,6 +524,8 @@ impl HeldCopy {
             std::os::unix::fs::symlink(&old_file, &destination).unwrap();
         }
 
+        let mut arguments = setup.flags.to_vec();
+        arguments.extend([&source, &destination].map(|path| path.to_str().unwrap()));
         let answers = root.join("answers");
         let pid_file = root.join("pid");
         let mut command = match setup.streams {
@@ -533,27 +539,26 @@ impl HeldCopy {
                 ]);
                 shell
             }
-            Streams::ShellJob => {
-                let mut shell = childenv::fixture_command(SHELL);
-                shell.env("PID_FILE", &pid_file).args([
-                    "-c",
-                    IN_THE_FOREGROUND_THEN_BACKGROUND,
-                    env!("CARGO_BIN_EXE_prcp"),
-                ]);
-                shell
+            Streams::LeaderJob => {
+                let mut leader = childenv::fixture_command(std::env::current_exe().unwrap());
+                leader
+                    .env(LEADER_ARGUMENTS, arguments.join("\n"))
+                    .env(LEADER_PID_FILE, &pid_file)
+                    .args(["--exact", "leader", "--test-threads=1", "--nocapture"]);
+                leader
             }
             Streams::Pipes | Streams::Terminal => {
                 childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"))
             }
         };
+        if setup.streams != Streams::LeaderJob {
+            command.args(&arguments);
+        }
         command
             .env("COLUMNS", TEST_COLUMNS)
             .env("TERM", "xterm-256color")
             .env_remove(WORKER_THREADS)
-            .stdout(Stdio::null())
-            .args(setup.flags)
-            .arg(&source)
-            .arg(&destination);
+            .stdout(Stdio::null());
         if let Some(count) = setup.worker_threads {
             command.env(WORKER_THREADS, count);
         }
@@ -574,13 +579,16 @@ impl HeldCopy {
                 is_open
             });
         }
-        if setup.streams == Streams::ShellJob {
-            run.wait_until("the job must write its process number", |run| {
-                run.job = fs::read_to_string(&pid_file)
-                    .ok()
-                    .and_then(|line| line.strip_suffix('\n')?.parse().ok());
-                run.job.is_some()
-            });
+        if setup.streams == Streams::LeaderJob {
+            run.wait_until(
+                "the leader must write the process number of its job",
+                |run| {
+                    run.job = fs::read_to_string(&pid_file)
+                        .ok()
+                        .and_then(|line| line.strip_suffix('\n')?.parse().ok());
+                    run.job.is_some()
+                },
+            );
         }
         run.wait_until("prcp must ask to overwrite", |run| {
             run.text().contains(OVERWRITE_QUESTION)
@@ -676,26 +684,20 @@ impl HeldCopy {
         assert!(text.contains(DIFFERENT_FILE), "prcp wrote: {text}");
     }
 
-    /// Move the job of a [`Streams::ShellJob`] run to the background, and give
+    /// Move the job of a [`Streams::LeaderJob`] run to the background, and give
     /// one byte to it, which shows that it runs again.
     fn move_to_background(&mut self) {
         self.send_to_background();
         self.feed_and_wait(1);
     }
 
-    /// Stop the job of a [`Streams::ShellJob`] run, and wait until the shell has
-    /// its terminal again. The shell then continues the job in the background.
+    /// Stop the job of a [`Streams::LeaderJob`] run, and wait until the leader has
+    /// its terminal again. The leader then continues the job in the background.
     fn send_to_background(&mut self) {
-        // SAFETY: `getpgid` takes the process number by value.
-        let group = unsafe { libc::getpgid(self.run.pid()) };
-        assert_ne!(group, -1, "getpgid: {}", io::Error::last_os_error());
         self.run.send(libc::SIGSTOP);
-        let terminal = self.keys.as_ref().unwrap().as_raw_fd();
         self.run
-            .wait_until("the shell must take its terminal back", |_| {
-                // SAFETY: `tcgetpgrp` takes the descriptor by value, and `keys`
-                // holds its owner.
-                unsafe { libc::tcgetpgrp(terminal) != group }
+            .wait_until("the leader must take its terminal back", |run| {
+                run.text().contains(LEADER_HAS_THE_TERMINAL)
             });
     }
 
@@ -811,6 +813,85 @@ impl HeldCopy {
             "the destination must be complete. prcp wrote: {text}"
         );
     }
+}
+
+/// The session leader of a [`Streams::LeaderJob`] run. In a usual run of the
+/// tests, it does nothing.
+///
+/// It does the job control of an interactive shell, because the `/bin/sh` of macOS
+/// did not take its terminal back in these tests. The leader starts `prcp` in the
+/// foreground. When `prcp` stops, the leader takes the terminal back and continues
+/// `prcp` in the background. It ends with the status of `prcp`. When the system
+/// suspends `prcp` again, the status is 128 + the number of that signal.
+#[test]
+fn leader() {
+    let Ok(arguments) = std::env::var(LEADER_ARGUMENTS) else {
+        return;
+    };
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"));
+    command.args(arguments.lines()).process_group(0);
+    // SAFETY: each call of the closure is async-signal-safe, and an error of the
+    // system holds only a number, thus the closure does not allocate.
+    unsafe { command.pre_exec(take_the_terminal) };
+    let mut prcp = command.spawn().expect("the prcp binary must start");
+    let job = libc::pid_t::try_from(prcp.id()).unwrap();
+    fs::write(
+        std::env::var_os(LEADER_PID_FILE).unwrap(),
+        format!("{job}\n"),
+    )
+    .unwrap();
+
+    let mut status = wait_for_a_change(job);
+    if libc::WIFSTOPPED(status) {
+        take_the_terminal().expect("the leader must get its terminal back");
+        tell_the_test(LEADER_HAS_THE_TERMINAL);
+        // SAFETY: `kill` takes both arguments by value, and no wait reaped the job.
+        assert_eq!(unsafe { libc::kill(job, libc::SIGCONT) }, 0);
+        status = wait_for_a_change(job);
+    }
+    let code = if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else if libc::WIFSTOPPED(status) {
+        prcp.kill().unwrap();
+        SIGNAL_EXIT_BASE + libc::WSTOPSIG(status)
+    } else {
+        SIGNAL_EXIT_BASE + libc::WTERMSIG(status)
+    };
+    std::process::exit(code);
+}
+
+/// Put the process group of this process in the foreground of its terminal, which
+/// is standard input. The system suspends a process in the background that does
+/// this, unless the process ignores SIGTTOU. Each call here is async-signal-safe.
+fn take_the_terminal() -> io::Result<()> {
+    // SAFETY: each call takes its arguments by value, and `SIG_IGN` and `SIG_DFL`
+    // name no function.
+    unsafe {
+        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+        let taken = libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
+        let error = io::Error::last_os_error();
+        libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+        if taken == -1 {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Wait until the child `job` ends or stops, and give its wait status.
+fn wait_for_a_change(job: libc::pid_t) -> c_int {
+    let mut status = 0;
+    // SAFETY: `waitpid` writes one number to a live variable.
+    let waited = unsafe { libc::waitpid(job, &raw mut status, libc::WUNTRACED) };
+    assert_eq!(waited, job, "waitpid: {}", io::Error::last_os_error());
+    status
+}
+
+/// Write `line` from the leader to its terminal, where the test reads it.
+fn tell_the_test(line: &str) {
+    let mut out = io::stdout().lock();
+    write!(out, "\n{line}\n").unwrap();
+    out.flush().unwrap();
 }
 
 /// Send `signal` in the middle of a copy, and assert the final stop.
@@ -1012,7 +1093,7 @@ fn a_run_in_the_background_does_not_touch_the_terminal() {
 #[test]
 fn a_terminate_signal_stops_a_run_that_went_to_the_background_in_raw_mode() {
     let mut copy = HeldCopy::in_progress(&Setup {
-        streams: Streams::ShellJob,
+        streams: Streams::LeaderJob,
         ..Setup::default()
     });
     copy.move_to_background();
@@ -1026,7 +1107,7 @@ fn a_terminate_signal_stops_a_run_that_went_to_the_background_in_raw_mode() {
 #[test]
 fn a_run_that_went_to_the_background_in_raw_mode_completes() {
     let mut copy = HeldCopy::in_progress(&Setup {
-        streams: Streams::ShellJob,
+        streams: Streams::LeaderJob,
         ..Setup::default()
     });
     copy.move_to_background();
@@ -1092,7 +1173,7 @@ fn an_interrupt_with_no_terminal_cancels_the_copy_and_asks_nothing() {
 #[test]
 fn an_interrupt_in_the_background_cancels_the_copy_and_asks_nothing() {
     let mut copy = HeldCopy::in_progress(&Setup {
-        streams: Streams::ShellJob,
+        streams: Streams::LeaderJob,
         ..Setup::default()
     });
     copy.move_to_background();
@@ -1103,7 +1184,7 @@ fn an_interrupt_in_the_background_cancels_the_copy_and_asks_nothing() {
 #[test]
 fn a_run_that_goes_to_the_background_at_the_cancel_question_cancels() {
     let mut copy = HeldCopy::in_progress(&Setup {
-        streams: Streams::ShellJob,
+        streams: Streams::LeaderJob,
         ..Setup::default()
     });
     copy.cancel();
