@@ -155,10 +155,10 @@ const GLANCE: Duration = Duration::from_millis(5);
 /// source then lasts longer than [`PATIENCE`], which must end the wait first.
 const CANCEL_PAUSE: Duration = Duration::from_millis(10);
 
-/// How long a typed key has before the test types it again. `prcp` changes the
-/// mode of the terminal right after a question appears, and a key that comes
-/// before that change can get lost.
-const TYPE_AGAIN: Duration = Duration::from_secs(1);
+/// The pause between two tries to type a key. `prcp` changes the mode of the
+/// terminal right after a question appears, and a key that comes before that
+/// change can get lost.
+const TYPE_AGAIN_POLL: Duration = Duration::from_secs(1);
 
 /// Held during each spawn, and while a new terminal or pipe can still leak into
 /// a child of a different test. A leaked copy keeps a closed terminal open.
@@ -308,7 +308,7 @@ impl Run {
         }
     }
 
-    /// Type `keys` until `is_done` says yes. See [`TYPE_AGAIN`].
+    /// Type `keys` until `is_done` says yes. See [`TYPE_AGAIN_POLL`].
     fn type_until(&mut self, keys: &[u8], what: &str, mut is_done: impl FnMut(&mut Self) -> bool) {
         let mut next = Instant::now();
         self.wait_until(what, |run| {
@@ -318,7 +318,7 @@ impl Run {
             if Instant::now() >= next {
                 // The run can end between the look and the write.
                 let _ = run.input.as_mut().unwrap().write_all(keys);
-                next = Instant::now() + TYPE_AGAIN;
+                next = Instant::now() + TYPE_AGAIN_POLL;
             }
             false
         });
