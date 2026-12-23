@@ -6038,7 +6038,7 @@ async fn a_duration_of_a_pause_that_is_no_time_changes_nothing_and_shows_the_rea
 }
 
 #[tokio::test]
-async fn the_field_of_a_pause_keeps_its_pause_after_a_click_adds_an_earlier_or_later_one() {
+async fn the_field_of_a_pause_keeps_its_pause_after_a_click_adds_a_later_one() {
     let mut window = open_recording().await;
     window.add_pause(10.0).await;
     let fields = window.newest_listeners_of("change");

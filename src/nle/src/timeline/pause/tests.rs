@@ -100,13 +100,7 @@ fn places(editor: &Editor) -> Vec<(f64, f64)> {
 
 /// Asserts that `places` of `editor` is `expected`, within `TOLERANCE`.
 fn assert_places(editor: &Editor, expected: &[(f64, f64)]) {
-    let got = places(editor);
-    let close = got.len() == expected.len()
-        && got
-            .iter()
-            .zip(expected)
-            .all(|(a, b)| (a.0 - b.0).abs() <= TOLERANCE && (a.1 - b.1).abs() <= TOLERANCE);
-    assert!(close, "expected the pauses {expected:?}, got {got:?}");
+    assert_places_with("the project", editor, expected);
 }
 
 /// The time on the edited recording of the event of the recording at the
@@ -486,6 +480,33 @@ fn two_clicks_at_one_time_give_two_pauses_at_that_time() {
     assert!(places(&editor).iter().all(|(time, _)| *time == 20.0));
     assert_eq!(plays_at(&editor, 19), 19.0);
     assert_eq!(plays_at(&editor, 20), 23.0);
+
+    // The second pause stays when the first one changes or goes away.
+    let edit = resize_pause(&editor, 0, seconds(5.0)).unwrap().unwrap();
+    editor.apply_renderable(edit).unwrap();
+    assert_places(&editor, &[(20.0, 5.0), (20.0, 2.0)]);
+    let edit = remove_pause(&editor, 0).unwrap().unwrap();
+    editor.apply_renderable(edit).unwrap();
+    assert_places(&editor, &[(20.0, 2.0)]);
+}
+
+#[test]
+fn a_change_of_a_pause_moves_no_later_pause_in_a_range() {
+    // The range starts at 12 s of the timeline after the first pause, and its
+    // pause is 10 s after that: 22 s, which is 20 s of the project.
+    let in_range = PauseInsertion {
+        at: seconds(10.0),
+        duration: seconds(1.0),
+    }
+    .applied(range(12.0, 40.0));
+    let mut editor = editor_with(vec![pause(10.0, 2.0), in_range]);
+    click(&mut editor, 30.0, 3.0);
+    assert_places(&editor, &[(10.0, 2.0), (20.0, 1.0), (30.0, 3.0)]);
+
+    resize(&mut editor, 10.0, 4.0);
+    assert_places(&editor, &[(10.0, 4.0), (20.0, 1.0), (30.0, 3.0)]);
+    remove(&mut editor, 10.0);
+    assert_places(&editor, &[(20.0, 1.0), (30.0, 3.0)]);
 }
 
 #[test]
