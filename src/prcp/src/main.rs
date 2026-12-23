@@ -29,15 +29,11 @@ use output::{err_line, err_text, out_line};
 use plan::{CopyPlan, EntryKind};
 use termbar::{ProgressStyleBuilder, TerminalWidthWatcher};
 // Blake3 imported via blake3 crate (no Digest trait needed)
-use std::ffi::c_int;
 use std::fs::{self, File};
-use std::future::Future;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task;
@@ -215,55 +211,24 @@ async fn wait_for_key_listener(ended: oneshot::Receiver<()>) {
     let _ = tokio::time::timeout(KEY_LISTENER_LIMIT, ended).await;
 }
 
-/// The wait for the first stop signal, with the signals registered.
-type StopSignal = Pin<Box<dyn Future<Output = io::Result<c_int>> + Send>>;
-
-/// Register the stop signals now, and give the wait for the first one.
-///
-/// `stopsignals::first_stop_signal` registers at its first poll. This function
-/// makes that poll, so no signal has its default action after the return.
-///
-/// # Errors
-///
-/// Returns the error of the system when a signal cannot be registered.
-async fn register_stop_signals() -> io::Result<StopSignal> {
-    let mut first: StopSignal = Box::pin(stopsignals::first_stop_signal());
-    match std::future::poll_fn(|context| Poll::Ready(first.as_mut().poll(context))).await {
-        Poll::Pending => Ok(first),
-        Poll::Ready(signal) => {
-            signal.map(|signal| -> StopSignal { Box::pin(std::future::ready(Ok(signal))) })
-        }
-    }
-}
-
 /// Obey each stop signal until the run ends.
 ///
 /// SIGINT sets `shutdown`, the cancel request that a question can confirm. Each
 /// other stop signal is a final stop, and this function does not return from it.
 ///
-/// One wait stays alive from one signal to the next. A new wait for each look
-/// at a timer loses a signal that arrives between two of them.
-///
-/// If a new registration fails, this function shows a warning and ends. `prcp`
-/// then reads no more stop signals.
+/// One registration serves the whole run, so no signal is lost between two
+/// waits, or when two signals arrive at the same time.
 async fn obey_stop_signals(
-    mut signals: StopSignal,
+    mut signals: stopsignals::StopSignals,
     shutdown: Arc<AtomicBool>,
     final_stop: Arc<FinalStop>,
 ) {
-    while let Ok(signal) = signals.await {
-        let next = register_stop_signals().await;
+    loop {
+        let signal = signals.recv().await;
         if signal == libc::SIGINT {
             shutdown.store(true, Ordering::SeqCst);
         } else {
             final_stop.stop(signal);
-        }
-        match next {
-            Ok(next) => signals = next,
-            Err(error) => {
-                err_line!("\nWarning: prcp cannot read the stop signals now: {error}");
-                return;
-            }
         }
     }
 }
@@ -773,8 +738,7 @@ async fn main() -> Result<()> {
     // raw mode does not capture Ctrl+C. The task runs until the process ends, because a
     // SIGHUP or a SIGTERM must also stop the final check.
     let final_stop = Arc::new(FinalStop::new(action));
-    let stop_signals = register_stop_signals()
-        .await
+    let stop_signals = stopsignals::StopSignals::register()
         .context("Cannot register the stop signals, so prcp cannot clean up after one")?;
     task::spawn(obey_stop_signals(
         stop_signals,
