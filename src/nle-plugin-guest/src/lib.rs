@@ -42,7 +42,6 @@ pub mod bindings {
             world: "filter-plugin",
             pub_export_macro: true,
             export_macro_name: "export",
-            default_bindings_module: "nle_plugin_guest::bindings::filter",
             additional_derives: [PartialEq],
         });
     }
@@ -53,7 +52,6 @@ pub mod bindings {
             world: "in-place-filter-plugin",
             pub_export_macro: true,
             export_macro_name: "export",
-            default_bindings_module: "nle_plugin_guest::bindings::in_place_filter",
             additional_derives: [PartialEq],
             with: {
                 "nle:plugin/types@0.1.0": crate::bindings::filter::nle::plugin::types,
@@ -68,7 +66,6 @@ pub mod bindings {
             world: "span-filter-plugin",
             pub_export_macro: true,
             export_macro_name: "export",
-            default_bindings_module: "nle_plugin_guest::bindings::span_filter",
             additional_derives: [PartialEq],
             with: {
                 "nle:plugin/types@0.1.0": crate::bindings::filter::nle::plugin::types,
@@ -98,7 +95,7 @@ pub use bindings::span_filter::exports::nle::plugin::span_filter::{
 macro_rules! __export {
     ($plugin:ident, $form:ident, $filter:ident) => {
         #[cfg(target_arch = "wasm32")]
-        $crate::bindings::$form::export!($plugin);
+        $crate::bindings::$form::export!($plugin with_types_in $crate::bindings::$form);
         #[cfg(not(target_arch = "wasm32"))]
         const _: () = {
             let _ = <$plugin as $crate::$filter>::apply;
