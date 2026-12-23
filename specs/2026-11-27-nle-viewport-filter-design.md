@@ -157,6 +157,10 @@ sets the state of the terminal back to the state of the emulator:
    Thus an event after the range that finishes the sequence finishes it in
    the real terminal too.
 
+The end of a range can split the ST of an OSC: the ESC is in the range, and
+the backslash is after it. The terminal runs the OSC at the ESC. Thus the
+filter first writes that OSC with a whole ST, before step 1.
+
 A sequence that the start of a range splits needs no such step. The first
 sequence that the filter writes in the range starts with ESC, and an ESC stops
 the open sequence in the real terminal. No character goes before it, because

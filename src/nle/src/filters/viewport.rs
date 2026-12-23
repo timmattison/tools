@@ -70,6 +70,11 @@
 //!   sequence finishes it in the real terminal too. A range that is open has
 //!   no restore.
 //!
+//! The end of a range can split the ST of an OSC: the ESC is in the range, and
+//! the backslash is after it. The terminal runs the OSC at the ESC. Thus the
+//! event at the end of the range first writes that OSC with a whole ST, and
+//! then the steps above.
+//!
 //! An escape sequence that the start of a range splits needs no such step.
 //! The first sequence that the filter writes in the range starts with ESC,
 //! and an ESC stops the open sequence in the real terminal. No character goes
@@ -92,7 +97,7 @@ use serde::Deserialize;
 
 use termstate::{Cell, CharacterSets, TerminalState, TerminalTheme};
 
-use crate::ansi::{Scanner, Sequence, Step};
+use crate::ansi::{Scanner, Sequence, Step, ST};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
 use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer, ASCII_SET};
@@ -536,9 +541,14 @@ impl Replay {
             }
         }
         if let Some(time) = restore_at {
-            // The event that ends a range: the full screen, then the state of
-            // the terminal, in the order that the module doc gives.
-            let data = restore(&self.terminal, &mut self.writer);
+            // The event that ends a range: the OSC whose ST the end splits,
+            // the full screen, then the state of the terminal, in the order
+            // that the module doc gives.
+            let mut data = String::new();
+            if let Some(text) = self.scanner.osc_before_backslash() {
+                data.push_str(&format!("\x1b]{text}{ST}"));
+            }
+            data.push_str(&restore(&self.terminal, &mut self.writer));
             answer.push(Event {
                 time,
                 event_type: EventType::Output,
