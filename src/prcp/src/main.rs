@@ -126,7 +126,7 @@ impl Drop for RawModeGuard<'_> {
 /// Ensures the destination file is properly closed and removed if the copy fails.
 /// This handles all error paths consistently, including Ctrl+C cancellation,
 /// I/O errors, and any other failures during the copy operation.
-/// The [`FinalStop`] holds the path, so SIGHUP and SIGTERM remove the same file.
+/// The [`FinalStop`] holds the path, so each removal takes the same file.
 struct PartialFileGuard<'a> {
     final_stop: &'a FinalStop,
     file: Option<File>,
@@ -187,8 +187,9 @@ impl Drop for PartialFileGuard<'_> {
         if !self.defused {
             // Close the file handle first (important for Windows compatibility)
             drop(self.file.take());
-            // Now remove the partial file - ignore errors since we're already in cleanup
-            self.final_stop.remove_unfinished();
+            if let Some(cleanup) = self.final_stop.remove_unfinished() {
+                err_line!("{cleanup}");
+            }
         }
     }
 }
@@ -513,6 +514,9 @@ const WALK_ERROR_HEADLINE: &str =
 
 /// The failure text for a destination that exists and that prcp did not overwrite.
 const SKIPPED_DESTINATION_EXISTS: &str = "Skipped (destination exists)";
+
+/// What a run says when a person cancels a copy.
+const COPY_CANCELLED: &str = "Copy cancelled by user";
 
 /// The start of the failure text for a symlink that prcp could not recreate.
 const SYMLINK_FAILURE: &str = "Failed to create symlink";
@@ -902,7 +906,7 @@ async fn main() -> Result<()> {
     for (index, entry) in plan.entries().iter().enumerate() {
         // Check for shutdown
         if shutdown.load(Ordering::SeqCst) {
-            err_line!("\nCopy cancelled by user");
+            err_line!("\n{COPY_CANCELLED}");
             stopped_early = true;
             break;
         }
@@ -1174,10 +1178,8 @@ async fn main() -> Result<()> {
                         }
                         Err(VerifyError::Cancelled) => {
                             // User already confirmed cancellation via prompt inside verify_destination
-                            if let Err(e) = fs::remove_file(&dest_path) {
-                                err_line!("Warning: Failed to remove destination file: {}", e);
-                            } else {
-                                err_line!("Destination file deleted.");
+                            if let Some(cleanup) = final_stop.remove_unfinished() {
+                                err_line!("{cleanup}");
                             }
                             // Reduce batch total since verify won't complete
                             if let Some(ref pb) = batch_pb {
@@ -2137,9 +2139,7 @@ async fn copy_sequential(
         // Check for shutdown - prompt user for confirmation (keep responsive)
         if shutdown.load(Ordering::SeqCst) {
             if prompt_cancel_copy(destination, control) {
-                return Err(anyhow::anyhow!(
-                    "Copy cancelled by user (partial destination file deleted)"
-                ));
+                return Err(anyhow::anyhow!(COPY_CANCELLED));
             }
             // User declined cancellation - reset flag and continue
             shutdown.store(false, Ordering::SeqCst);
@@ -2169,9 +2169,7 @@ async fn copy_sequential(
             // Check for shutdown while paused - prompt user for confirmation
             if shutdown.load(Ordering::SeqCst) {
                 if prompt_cancel_copy(destination, control) {
-                    return Err(anyhow::anyhow!(
-                        "Copy cancelled by user (partial destination file deleted)"
-                    ));
+                    return Err(anyhow::anyhow!(COPY_CANCELLED));
                 }
                 // User declined cancellation - reset flag and continue
                 shutdown.store(false, Ordering::SeqCst);
@@ -2409,9 +2407,7 @@ async fn copy_parallel(
                 paused.store(false, Ordering::SeqCst);
                 drop(data_rx);
                 // Don't block waiting for reader - it will exit on its own
-                return Err(anyhow::anyhow!(
-                    "Copy cancelled by user (partial destination file deleted)"
-                ));
+                return Err(anyhow::anyhow!(COPY_CANCELLED));
             }
             // User declined cancellation - reset flag and continue
             shutdown.store(false, Ordering::SeqCst);
@@ -2433,9 +2429,7 @@ async fn copy_parallel(
                 if prompt_cancel_copy(destination, control) {
                     paused.store(false, Ordering::SeqCst);
                     drop(data_rx);
-                    return Err(anyhow::anyhow!(
-                        "Copy cancelled by user (partial destination file deleted)"
-                    ));
+                    return Err(anyhow::anyhow!(COPY_CANCELLED));
                 }
                 shutdown.store(false, Ordering::SeqCst);
             }

@@ -7,6 +7,11 @@
 //! `prcp` removes the destination file that is not complete, and exits with 129
 //! or 143.
 //!
+//! # The file, not the path
+//!
+//! A removal takes only the file that `prcp` opened. A symlink that leads to it
+//! stays, and so does a different file that a program put at its path.
+//!
 //! # The signal task ends the process
 //!
 //! A flag that the main thread reads is not sufficient, because the main thread
@@ -32,8 +37,10 @@
 
 use crate::landing::Action;
 use crate::move_gate::CheckedRun;
+use crate::node_identity::NodeIdentity;
 use crate::terminal;
 use std::ffi::c_int;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -66,9 +73,92 @@ pub(crate) struct FinalStop {
 #[derive(Debug, Default)]
 struct State {
     /// The destination file that the run makes or checks now. It is not proven.
-    unfinished: Option<PathBuf>,
+    unfinished: Option<Unfinished>,
     /// How far the removal of the originals is.
     removal: RemovalState,
+}
+
+/// The destination file that the run makes or checks now, as the system knows it.
+#[derive(Debug)]
+struct Unfinished {
+    /// The path of the file itself. A symlink that leads to it is not part of the path.
+    path: PathBuf,
+    /// `None` when the file system gives no identity. The path alone then names the file.
+    identity: Option<NodeIdentity>,
+}
+
+impl Unfinished {
+    /// Describe the open `file` that `path` leads to.
+    ///
+    /// Return `None` for a special file, for example a FIFO or `/dev/null`,
+    /// because the run did not make it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when it cannot describe the open file.
+    fn of(path: &Path, file: &File) -> io::Result<Option<Self>> {
+        let metadata = file.metadata()?;
+        Ok(metadata.is_file().then(|| Self {
+            path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            identity: NodeIdentity::of(&metadata),
+        }))
+    }
+
+    /// Remove the file, but only when its path still holds it.
+    fn remove(self) -> Cleanup {
+        let outcome = match NodeIdentity::of_node(&self.path) {
+            Ok(identity) if identity != self.identity => Outcome::Replaced,
+            Ok(_) => match fs::remove_file(&self.path) {
+                Ok(()) => Outcome::Removed,
+                Err(error) => Outcome::Failed(error),
+            },
+            Err(error) => Outcome::Failed(error),
+        };
+        Cleanup {
+            path: self.path,
+            outcome,
+        }
+    }
+}
+
+/// What happened to the destination file that was not complete. The text of
+/// this value tells it to the person.
+#[derive(Debug)]
+#[must_use = "the person must learn what happened to the incomplete file"]
+pub(crate) struct Cleanup {
+    path: PathBuf,
+    outcome: Outcome,
+}
+
+/// The result of one removal.
+#[derive(Debug)]
+enum Outcome {
+    Removed,
+    /// The path holds a different file, which stays.
+    Replaced,
+    Failed(io::Error),
+}
+
+impl fmt::Display for Cleanup {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        match &self.outcome {
+            Outcome::Removed => write!(formatter, "It removed the incomplete file '{path}'."),
+            Outcome::Replaced => write!(
+                formatter,
+                "The path '{path}' now holds a different file, so prcp did not remove it.\n\
+                 Make sure that this file is complete before you use it."
+            ),
+            Outcome::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
+                write!(formatter, "The incomplete file '{path}' is already gone.")
+            }
+            Outcome::Failed(error) => write!(
+                formatter,
+                "The incomplete file '{path}' is still there: {error}.\n\
+                 Remove it before you use the destination."
+            ),
+        }
+    }
 }
 
 /// How far the removal of the originals is.
@@ -157,25 +247,23 @@ impl FinalStop {
     }
 
     /// Make the destination file, or empty an old one. From now on, a final stop
-    /// removes it, until the [`DestinationWatch`] of the caller ends.
+    /// removes it, until the [`DestinationWatch`] of the caller ends. It removes
+    /// no special file.
     ///
     /// # Errors
     ///
-    /// Returns the error of the system when it cannot make the file. A final
-    /// stop then removes nothing.
+    /// Returns the error of the system when it cannot make or describe the file.
+    /// A final stop then removes nothing.
     pub(crate) fn create_destination(&self, path: &Path) -> io::Result<File> {
         let mut state = self.lock();
         let file = File::create(path)?;
-        state.unfinished = Some(path.to_path_buf());
+        state.unfinished = Unfinished::of(path, &file)?;
         Ok(file)
     }
 
     /// Remove the destination file that is not complete, if there is one.
-    pub(crate) fn remove_unfinished(&self) {
-        if let Some(path) = self.lock().unfinished.take() {
-            // The caller already ends the copy for a different reason.
-            let _ = fs::remove_file(path);
-        }
+    pub(crate) fn remove_unfinished(&self) -> Option<Cleanup> {
+        self.lock().unfinished.take().map(Unfinished::remove)
     }
 
     /// Start the removal of the originals. When a final stop is in progress, this
@@ -211,11 +299,8 @@ impl FinalStop {
         let Some(mut state) = self.begin_stop(signal) else {
             return;
         };
-        let unfinished = state.unfinished.take().map(|path| {
-            let result = fs::remove_file(&path);
-            (path, result)
-        });
-        let mut message = stop_message(signal, unfinished);
+        let cleanup = state.unfinished.take().map(Unfinished::remove);
+        let mut message = stop_message(signal, cleanup.as_ref());
         if self.action == Action::Move && matches!(state.removal, RemovalState::NotStarted) {
             message.push('\n');
             message.push_str(NO_SOURCE_REMOVED_AFTER_STOP);
@@ -224,24 +309,17 @@ impl FinalStop {
     }
 }
 
-/// Write the message of a final stop. `unfinished` holds the destination file
-/// that was not complete, with the result of its removal.
-fn stop_message(signal: c_int, unfinished: Option<(PathBuf, io::Result<()>)>) -> String {
+/// Write the message of a final stop. `cleanup` tells what happened to the
+/// destination file that was not complete.
+fn stop_message(signal: c_int, cleanup: Option<&Cleanup>) -> String {
     let stopped = format!("prcp stopped because of {}.", signal_name(signal));
-    let Some((path, result)) = unfinished else {
+    let Some(cleanup) = cleanup else {
         return stopped;
     };
-    let path = path.display();
-    match result {
-        Ok(()) => format!("{stopped} It removed the incomplete file '{path}'."),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            format!("{stopped} The incomplete file '{path}' is already gone.")
-        }
-        Err(error) => format!(
-            "{stopped}\nThe incomplete file '{path}' is still there: {error}.\n\
-             Remove it before you use the destination."
-        ),
-    }
+    let cleanup = cleanup.to_string();
+    // A text of two lines starts on a line of its own.
+    let gap = if cleanup.contains('\n') { '\n' } else { ' ' };
+    format!("{stopped}{gap}{cleanup}")
 }
 
 /// Give the name of a signal that stops the run.
@@ -333,10 +411,13 @@ mod tests {
 
         let watch = final_stop.watch_destination();
         final_stop.create_destination(&path).unwrap();
-        assert_eq!(final_stop.lock().unfinished.as_ref(), Some(&path));
+        assert_eq!(
+            final_stop.lock().unfinished.as_ref().map(|file| &file.path),
+            Some(&path.canonicalize().unwrap())
+        );
 
         drop(watch);
-        assert_eq!(final_stop.lock().unfinished, None);
+        assert!(final_stop.lock().unfinished.is_none());
     }
 
     #[test]
@@ -347,7 +428,7 @@ mod tests {
 
         final_stop.create_destination(temp.path()).unwrap_err();
 
-        assert_eq!(final_stop.lock().unfinished, None);
+        assert!(final_stop.lock().unfinished.is_none());
     }
 
     #[test]
@@ -361,9 +442,18 @@ mod tests {
         let _file = final_stop.create_destination(&path).unwrap();
         fs::rename(&other, &path).unwrap();
 
-        final_stop.remove_unfinished();
+        let cleanup = final_stop.remove_unfinished().unwrap().to_string();
 
         assert_eq!(fs::read_to_string(&path).ok().as_deref(), Some("complete"));
+        let path = path.canonicalize().unwrap();
+        assert_eq!(
+            cleanup,
+            format!(
+                "The path '{}' now holds a different file, so prcp did not remove it.\n\
+                 Make sure that this file is complete before you use it.",
+                path.display()
+            )
+        );
     }
 
     // This test must never call a removal: the path is a device of the system.
@@ -384,7 +474,12 @@ mod tests {
     fn the_message_names_the_file_that_the_stop_could_not_remove() {
         let error = io::Error::from(io::ErrorKind::PermissionDenied);
 
-        let message = stop_message(SIGTERM, Some((PathBuf::from("/dest/a"), Err(error))));
+        let cleanup = Cleanup {
+            path: PathBuf::from("/dest/a"),
+            outcome: Outcome::Failed(error),
+        };
+
+        let message = stop_message(SIGTERM, Some(&cleanup));
 
         assert_eq!(
             message,
