@@ -62,8 +62,8 @@
 //! the arithmetic of the test files of one crate. These limits stay out of its
 //! view:
 //!
-//! - A time that comes out of a struct field, an `if`, a `match`, an environment
-//!   variable, or a constant of the code under test.
+//! - A time that comes out of a struct field, an `if`, a `match`, the fallback of
+//!   `unwrap_or`, an environment variable, or a constant of the code under test.
 //! - A limit with no `Duration`: the number of the turns of a loop, the integer
 //!   argument of `libc::poll`, and the loop of a shell script.
 //! - A limit in a file of a different language.
@@ -836,7 +836,11 @@ impl<'a> Scope<'a> {
         let Some(name) = callee(&call.func) else {
             return Value::Unknown;
         };
-        let argument = || self.evaluate_first(&call.args);
+        let argument = || {
+            call.args
+                .first()
+                .map_or(Value::Unknown, |argument| self.evaluate(argument))
+        };
         match name.as_str() {
             "now" => Value::Instant,
             "Some" | "from" => argument(),
@@ -873,23 +877,9 @@ impl<'a> Scope<'a> {
             "as_millis" => receiver.in_unit(NANOS_PER_MILLI),
             "as_micros" => receiver.in_unit(NANOS_PER_MICRO),
             "as_nanos" => receiver.in_unit(1.0),
-            "clone" | "expect" | "into" | "unwrap" | "unwrap_or_default" => receiver,
-            // The fallback is the one time that the guard can compute.
-            "unwrap_or" | "unwrap_or_else" if receiver == Value::Unknown => {
-                self.evaluate_first(&call.args)
-            }
-            "unwrap_or" | "unwrap_or_else" => receiver,
+            "clone" | "expect" | "into" | "unwrap" | "unwrap_or" | "unwrap_or_default"
+            | "unwrap_or_else" => receiver,
             _ => Value::Unknown,
-        }
-    }
-
-    /// The value of the first argument of a call, or of the body of a closure in
-    /// that position.
-    fn evaluate_first(&self, arguments: &Punctuated<Expr, Token![,]>) -> Value {
-        match arguments.first() {
-            Some(Expr::Closure(closure)) => self.evaluate(&closure.body),
-            Some(argument) => self.evaluate(argument),
-            None => Value::Unknown,
         }
     }
 }

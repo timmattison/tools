@@ -1129,7 +1129,8 @@ file.
 - The `#[cfg(test)]` modules below `src/*/src/` are not in the read set. Issue
   #965 adds them. Remove this line when it does.
 - The guard does not compute a time that comes out of a struct field, an `if`,
-  a `match`, an environment variable, or a constant of the product.
+  a `match`, the fallback of `unwrap_or`, an environment variable, or a constant
+  of the product.
 - A limit with no `Duration` is out of its view: the count of the turns of a
   loop, the integer argument of `libc::poll`, and the loop of a shell script.
 - The guard does not know the partner of a limit. Prove the pair with a mutant

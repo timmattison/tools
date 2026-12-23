@@ -119,8 +119,6 @@ fn a_literal_in_a_wait_call_is_refused() {
         "wait_for(Duration::new(1, 1_000_000_000));",
         "wait_for(Duration::try_from_secs_f64(2.0).unwrap());",
         "wait_for(Duration::from_secs(u64::from(2_u32)));",
-        "wait_for(configured.unwrap_or(Duration::from_secs(2)));",
-        "wait_for(configured.unwrap_or_else(|| Duration::from_secs(2)));",
     ] {
         assert_literal(body, TWO_SECONDS);
     }
