@@ -102,7 +102,8 @@ impl OptionError {
 #[derive(Debug, thiserror::Error)]
 pub enum CallFailure {
     /// The plugin answered an error. The field holds the full answer. The text
-    /// of the error shows its start, with no control character.
+    /// of the error shows its start, with no control character other than the
+    /// line feed.
     #[error("answered an error: {}", shown_text(.0, SHOWN_ANSWER_CHARS))]
     Answer(String),
     /// The code of the plugin trapped, for example on a Rust panic.
