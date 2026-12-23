@@ -323,6 +323,23 @@ termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
 textfit = { path = "src/textfit" }
 
+# The debug info of a dev build and of a test build
+#
+# Cargo gives full debug info to each crate by default, and each binary and each
+# test binary holds a copy of it. Line tables are sufficient for a backtrace
+# that gives the file and the line. `package."*"` is each crate that is not a
+# member of the workspace. `repo_guards::dev_profile` refuses a higher level.
+#
+# A debugger shows no variables with line tables. To debug one crate, change the
+# profile of one command:
+#
+#     cargo build --config 'profile.dev.package.<name>.debug="full"'
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 # Require explicit handling of must-use values
 unused_must_use = "warn"
