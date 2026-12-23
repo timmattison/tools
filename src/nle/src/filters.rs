@@ -53,6 +53,13 @@ pub const PAUSE_REMOVAL: &str = "pause-removal";
 /// bounds: 1.3 - 1.1 is 0.19999999999999996, not 0.2.
 pub const PAUSE_INSERTION: &str = "pause-insertion";
 
+/// The option of a pause insertion that holds its point. It is the name of the
+/// field `PauseInsertion::at`.
+const AT_OPTION: &str = "at";
+/// The option of a pause insertion that holds its length. It is the name of the
+/// field `PauseInsertion::duration`.
+const DURATION_OPTION: &str = "duration";
+
 /// How far past the end of its region, in seconds, the point of a pause
 /// insertion can be before the render refuses it.
 ///
@@ -276,15 +283,20 @@ impl PauseInsertion {
         AppliedFilter {
             kind: FilterKind::new(PAUSE_INSERTION),
             region,
-            options: FilterOptions::new(),
+            options: FilterOptions::new()
+                .with(AT_OPTION, self.at.get())
+                .with(DURATION_OPTION, self.duration.get()),
         }
     }
 
     /// The pause of `filter`. It is `None` when the filter is of another kind,
     /// or when its options are not the options of a pause insertion.
     #[must_use]
-    pub fn of(_filter: &AppliedFilter) -> Option<Self> {
-        None
+    pub fn of(filter: &AppliedFilter) -> Option<Self> {
+        if filter.kind.as_str() != PAUSE_INSERTION {
+            return None;
+        }
+        filter.options.parse().ok()
     }
 }
 
