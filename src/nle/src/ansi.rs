@@ -33,6 +33,38 @@ pub(crate) enum Sequence {
     },
     /// `ESC` and one final character, for example `ESC c`.
     Escape(char),
+    /// The screen alignment test (DECALN, `ESC # 8`).
+    AlignmentTest,
+}
+
+impl Sequence {
+    /// Whether the sequence is a soft reset (DECSTR or DECSCL). DECSTR is
+    /// `CSI ! p`, and a parameter number does not matter. DECSCL is
+    /// `CSI Ps ; Ps " p` with a first parameter in
+    /// `termstate::SOFT_RESET_LEVELS`, from `CSI 61 " p` to `CSI 64 " p`. Both
+    /// rules are those of `termstate` and of xterm. A form with a private
+    /// marker (`<` to `?`) is a different sequence.
+    pub(crate) fn is_soft_reset(&self) -> bool {
+        let Sequence::Csi {
+            params,
+            intermediates,
+            final_char: 'p',
+            ..
+        } = self
+        else {
+            return false;
+        };
+        match intermediates.as_str() {
+            "!" => !params.starts_with(|c| ('<'..='?').contains(&c)),
+            // A private marker is not a digit, thus it gives no level.
+            "\"" => params
+                .split([';', ':'])
+                .next()
+                .and_then(|first| first.parse::<u16>().ok())
+                .is_some_and(|level| termstate::SOFT_RESET_LEVELS.contains(&level)),
+            _ => false,
+        }
+    }
 }
 
 /// What one character does in the stream.
@@ -96,7 +128,7 @@ enum State {
     /// After an ESC.
     Escape,
     /// After an ESC and one or more intermediate characters.
-    EscapeIntermediate,
+    EscapeIntermediate { intermediates: String },
     /// Inside a control sequence.
     Csi {
         params: String,
@@ -159,13 +191,17 @@ impl Scanner {
                 _ => (State::Ground, Step::Text),
             },
             State::Escape => Self::after_escape(c),
-            State::EscapeIntermediate => match c {
+            State::EscapeIntermediate { mut intermediates } => match c {
                 ESC => (State::Escape, Step::Restarted),
                 CAN | SUB => (State::Ground, Step::Aborted),
-                ' '..='/' => (State::EscapeIntermediate, Step::Pending),
+                ' '..='/' => {
+                    intermediates.push(c);
+                    (State::EscapeIntermediate { intermediates }, Step::Pending)
+                }
+                '8' if intermediates == "#" => (State::Ground, Step::Done(Sequence::AlignmentTest)),
                 '0'..='~' => (State::Ground, Step::Ignored),
                 '\u{80}'..='\u{9f}' => Self::anywhere(c),
-                c if is_control(c) => (State::EscapeIntermediate, Step::Pending),
+                c if is_control(c) => (State::EscapeIntermediate { intermediates }, Step::Pending),
                 _ => (State::Ground, Step::Ignored),
             },
             State::Csi {
@@ -288,7 +324,12 @@ impl Scanner {
             'P' | 'X' | '^' | '_' => (State::String, Step::Pending),
             ESC => (State::Escape, Step::Restarted),
             CAN | SUB => (State::Ground, Step::Aborted),
-            ' '..='/' => (State::EscapeIntermediate, Step::Pending),
+            ' '..='/' => (
+                State::EscapeIntermediate {
+                    intermediates: c.to_string(),
+                },
+                Step::Pending,
+            ),
             '0'..='~' => (State::Ground, Step::Done(Sequence::Escape(c))),
             '\u{80}'..='\u{9f}' => Self::anywhere(c),
             c if is_control(c) => (State::Escape, Step::Pending),
@@ -331,4 +372,4 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -798,10 +798,11 @@ An option that the options do not name obeys the recording. An unknown key or
 value fails the render, and the message names it.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
-the state of the recording back at the end. The filter sees only its range,
-thus it takes the state before the range to be the default of a terminal: a
-visible cursor, DECSCUSR 0, and the default color. After a reset of the
-terminal (RIS or DECSTR) in the recording, the filter sets the cursor again.
+the state of the recording back at the end. The filter sees only its range, thus
+it takes the state before the range to be the default of a terminal: a visible
+cursor, DECSCUSR 0, and the default color. After a full reset (RIS) or a soft
+reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets the
+cursor again.
 
 ## The color scheme filter
 
@@ -841,15 +842,14 @@ again.
 
 At the end of a range that does not reach the end of the timeline, the filter
 writes OSC 110, then the default foreground that the recording set, then OSC
-111, then the default background that the recording set, and then the SGR
-colors that the recording set inside the range. A soft reset of the terminal
-(DECSTR) in the range clears those SGR colors, and it keeps the default colors.
+111, then the default background that the recording set, and then the SGR colors
+that the recording set inside the range. A soft reset of the terminal (DECSTR or
+DECSCL) in the range clears those SGR colors, and it keeps the default colors.
 Thus the text after the range has the colors of the recording. The filter sees
 only its range, thus a color that the recording set before the start of the
 range stays as the recording wrote it, until the next SGR in the range. The
 filter does not read OSC 4. A terminal that shows bold text in the bright colors
-does not do so for a converted base color, because that color is a 24-bit
-color.
+does not do so for a converted base color, because that color is a 24-bit color.
 
 ## The viewport filter
 
@@ -899,9 +899,11 @@ column is visible, the filter changes nothing.
 The output shows the screen as `termstate` models it, which is the model of the
 video export of `beta`. A sequence that `termstate` does not model, for example
 the insert mode or a second screen buffer for mode 1049, thus has no effect in
-the output. The filter keeps the OSC sequences (the title, the
-palette, the default colors, and the cursor color), DECSCUSR, mode 12, and BEL.
-The design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+the output. The filter keeps the OSC sequences (the title, the palette, the
+default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
+each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
+of the palette (OSC 104), because the terminal resets the palette there. The
+design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
 region over time cannot go into escape sequences, thus it waits for the export
 of edited recordings (issue #158).
 
