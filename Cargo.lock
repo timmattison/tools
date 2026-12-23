@@ -11275,11 +11275,13 @@ dependencies = [
  "chrono",
  "clap",
  "comfy-table",
+ "gitscratch",
  "human_bytes",
  "libc",
  "proctree",
  "regex",
  "sysinfo",
+ "tempfile",
  "unicode-width",
  "which",
 ]
