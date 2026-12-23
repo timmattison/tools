@@ -71,32 +71,24 @@ impl OptionError {
 }
 
 /// The reason why a call of a plugin failed. The text comes after the name of
-/// the plugin.
+/// the plugin, and it gives only the fact. [`CallError`] and
+/// [`LoadProblem::Start`] add the next step.
 #[derive(Debug, thiserror::Error)]
 pub enum CallFailure {
     /// The plugin answered an error.
     #[error("answered an error: {0}")]
     Answer(String),
     /// The code of the plugin trapped, for example on a Rust panic.
-    #[error(
-        "trapped: {0}. The cause is a defect in the plugin. Read the log of the plugin for the \
-         message of a panic, and tell the author of the plugin."
-    )]
+    #[error("trapped: {0}.")]
     Trap(String),
     /// The call used all of its fuel.
-    #[error(
-        "used all of the {limit} units of fuel of one call. It has a loop that does not end, or \
-         its region is too large. Apply it to a shorter range, or tell the author of the plugin."
-    )]
+    #[error("used all of the {limit} units of fuel of one call.")]
     Fuel {
         /// The limit of one call.
         limit: u64,
     },
     /// The call asked for more memory than its limit.
-    #[error(
-        "asked for {asked} bytes of memory, and the limit of one call is {limit} bytes. Apply it \
-         to a shorter range, or tell the author of the plugin."
-    )]
+    #[error("asked for {asked} bytes of memory, and the limit of one call is {limit} bytes.")]
     Memory {
         /// The memory that the instance has after the growth that it asked for.
         asked: usize,
@@ -104,44 +96,77 @@ pub enum CallFailure {
         limit: usize,
     },
     /// The plugin gave the editor more data than the memory limit.
-    #[error(
-        "gave the editor more than {limit} bytes in one step, for example in its answer. Apply \
-         it to a shorter range, or tell the author of the plugin."
-    )]
+    #[error("gave the editor more than {limit} bytes in one step, for example in its answer.")]
     Data {
         /// The limit of one step, which is the memory limit of one call.
         limit: usize,
     },
     /// The call did not end before the deadline.
-    #[error(
-        "did not end in {} s, the deadline of one call. Apply it to a shorter range, or tell the \
-         author of the plugin.",
-        limit.as_secs_f64()
-    )]
+    #[error("did not end in {} s, the deadline of one call.", limit.as_secs_f64())]
     Deadline {
         /// The limit of one call.
         limit: std::time::Duration,
     },
     /// The plugin called `exit`. WASI 0.2 does not give its exit status to the
     /// host, only if it is zero.
-    #[error(
-        "called `exit` and gave no answer. The cause is a defect in the plugin. Tell the author \
-         of the plugin."
-    )]
+    #[error("called `exit` and gave no answer.")]
     Exit,
     /// The WASM runtime refused the call, for example because the answer is not
     /// valid.
-    #[error("failed in the WASM runtime: {0}. Tell the author of the plugin.")]
+    #[error("failed in the WASM runtime: {0}.")]
     Runtime(String),
     /// The operating system gave no thread for the call.
-    #[error("did not start, because the system gave no thread for it: {0}. Try again.")]
+    #[error("did not start, because the system gave no thread for it: {0}.")]
     Thread(#[source] std::io::Error),
     /// The host panicked.
-    #[error(
-        "caused a panic in the editor. This is a bug in the editor, and its cause needs a debug \
-         session. No fix is known."
-    )]
+    #[error("caused a panic in the editor.")]
     HostPanic,
+}
+
+impl CallFailure {
+    /// The next step after a failed call. A text that is not empty starts with
+    /// one space. An answered error has none, because the plugin writes its own
+    /// step.
+    fn call_step(&self) -> &'static str {
+        match self {
+            Self::Answer(_) => "",
+            Self::Trap(_) => {
+                " The cause is a defect in the plugin. Read the log of the plugin for the message \
+                 of a panic, and tell the author of the plugin."
+            }
+            Self::Fuel { .. } => {
+                " It has a loop that does not end, or its region is too large. Apply it to a \
+                 shorter range, or tell the author of the plugin."
+            }
+            Self::Memory { .. } | Self::Data { .. } | Self::Deadline { .. } => {
+                " Apply it to a shorter range, or tell the author of the plugin."
+            }
+            Self::Exit => " The cause is a defect in the plugin. Tell the author of the plugin.",
+            Self::Runtime(_) => " Tell the author of the plugin.",
+            Self::Thread(_) => " Try again.",
+            Self::HostPanic => {
+                " This is a bug in the editor, and its cause needs a debug session. No fix is \
+                 known."
+            }
+        }
+    }
+
+    /// The next step after a failed load. It differs from the step of a call:
+    /// at the load no range exists, and the plugin has no log to read. A
+    /// failure of the editor or of the system keeps the step of a call.
+    fn load_step(&self) -> &'static str {
+        match self {
+            Self::Thread(_) | Self::HostPanic => self.call_step(),
+            Self::Answer(_)
+            | Self::Trap(_)
+            | Self::Fuel { .. }
+            | Self::Memory { .. }
+            | Self::Data { .. }
+            | Self::Deadline { .. }
+            | Self::Exit
+            | Self::Runtime(_) => " Tell the author of the plugin.",
+        }
+    }
 }
 
 /// The reason why a plugin gave no answer.
@@ -151,7 +176,7 @@ pub enum CallError {
     #[error(transparent)]
     Options(#[from] OptionError),
     /// The call failed.
-    #[error("the plugin `{plugin}` {version} {failure}")]
+    #[error("the plugin `{plugin}` {version} {failure}{}", failure.call_step())]
     Call {
         /// The name of the plugin.
         plugin: PluginName,
@@ -229,7 +254,7 @@ pub enum LoadProblem {
     )]
     Interface(String),
     /// The component does not start.
-    #[error("its component does not start: it {0}")]
+    #[error("its component does not start: it {0}{step}", step = .0.load_step())]
     Start(#[source] CallFailure),
 }
 
