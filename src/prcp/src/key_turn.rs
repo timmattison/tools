@@ -75,9 +75,16 @@ impl Drop for KeysTaken<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
 
     /// It only bounds a hang.
     const HANG_LIMIT: Duration = Duration::from_secs(60);
+
+    /// How long the listener stays in its wait after the question opens. A
+    /// question that does not wait then finds the listener still there.
+    const STILL_IN_THE_WAIT: Duration = Duration::from_millis(100);
 
     #[test]
     fn the_listener_does_not_wait_while_a_question_is_open() {
@@ -96,5 +103,66 @@ mod tests {
         drop(turn.take());
 
         assert_eq!(turn.listen(|| 1), Some(1));
+    }
+
+    #[test]
+    fn a_question_waits_until_the_listener_ends_its_wait() {
+        let turn = KeyTurn::new(HANG_LIMIT);
+        let left = AtomicBool::new(false);
+        let (inside, listener_is_inside) = mpsc::channel();
+
+        thread::scope(|scope| {
+            let listener = scope.spawn(|| {
+                turn.listen(|| {
+                    inside.send(()).expect("the test waits for the listener");
+                    while !turn.state().question_open {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    thread::sleep(STILL_IN_THE_WAIT);
+                    left.store(true, Ordering::SeqCst);
+                })
+            });
+            listener_is_inside
+                .recv()
+                .expect("the listener must start its wait");
+
+            let keys = turn.take();
+            let listener_had_left = left.load(Ordering::SeqCst);
+
+            // The listener looks for the open question, so the keys stay taken
+            // until it ends. Else a failure of this test is a hang.
+            listener.join().expect("the listener must end");
+            drop(keys);
+            assert!(
+                listener_had_left,
+                "the question got the keys while the listener was in its wait"
+            );
+        });
+    }
+
+    // A listener whose terminal closed never leaves `crossterm`.
+    #[test]
+    fn a_listener_that_never_leaves_does_not_hold_a_question() {
+        let turn = KeyTurn::new(Duration::ZERO);
+        let (inside, listener_is_inside) = mpsc::channel();
+        let (end, ended) = mpsc::channel::<()>();
+
+        let listener = &turn;
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                listener.listen(move || {
+                    inside.send(()).expect("the test waits for the listener");
+                    // Ends when the test drops the other end.
+                    let _ = ended.recv();
+                })
+            });
+            listener_is_inside
+                .recv()
+                .expect("the listener must start its wait");
+
+            drop(turn.take());
+
+            drop(end);
+        });
     }
 }
