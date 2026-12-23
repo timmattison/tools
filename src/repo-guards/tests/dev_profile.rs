@@ -12,10 +12,9 @@
 mod support;
 
 use std::fs;
-use std::path::Path;
 
 use repo_guards::dev_profile::{remediation, violations};
-use support::{isolated_cargo, write};
+use support::{isolated_cargo, repository_root, write};
 use tempfile::TempDir;
 use toml::Table;
 
@@ -163,7 +162,7 @@ fn the_message_names_each_setting_and_gives_the_correction() {
 
 /// The text of the root manifest of this workspace.
 fn workspace_manifest() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let path = repository_root().join("Cargo.toml");
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 

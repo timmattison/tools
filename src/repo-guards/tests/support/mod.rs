@@ -72,6 +72,18 @@ pub fn quiet_files(forms: &[Form]) -> BTreeSet<&'static str> {
         .collect()
 }
 
+/// The root directory of this repository. The function reads the variable at run
+/// time, because `env!` puts the path of the checkout into the test binary, and
+/// a build cache then cannot share that binary between worktrees.
+pub fn repository_root() -> PathBuf {
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    Path::new(&package)
+        .join("../..")
+        .canonicalize()
+        .expect("resolve the repository root")
+}
+
 /// Writes `text` to the file `relative` of the fixture.
 pub fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
@@ -165,10 +177,6 @@ fn is_build_setting(name: &str) -> bool {
 pub fn run_clippy(packages: &[Package], forms: &[Form]) -> BTreeSet<(String, String)> {
     let temp = TempDir::new().expect("create the temporary directory");
     let root = build_fixture(&temp, packages, forms);
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("resolve the repository root");
 
     let output = isolated_cargo(&root, &temp.path().join("target"))
         .args([
@@ -179,7 +187,7 @@ pub fn run_clippy(packages: &[Package], forms: &[Form]) -> BTreeSet<(String, Str
             "-p",
             "user",
         ])
-        .env("CLIPPY_CONF_DIR", &repository)
+        .env("CLIPPY_CONF_DIR", repository_root())
         .output()
         .expect("start cargo clippy");
 
