@@ -104,6 +104,18 @@ struct Target {
     filter: AppliedFilter,
 }
 
+impl Target {
+    /// The index of the filter in the `filters` of the project now, or `None`
+    /// when the project does not hold it. A different edit can move the filter,
+    /// thus an equal filter at a different index is the target too.
+    fn place(&self, filters: &[AppliedFilter]) -> Option<usize> {
+        if filters.get(self.index) == Some(&self.filter) {
+            return Some(self.index);
+        }
+        filters.iter().position(|filter| *filter == self.filter)
+    }
+}
+
 /// One option in the form: the text that its widget shows, and the value of
 /// that text, or the reason why the option refuses it. The reason comes after a
 /// subject, for example "the value".
@@ -126,6 +138,20 @@ impl Form {
             typed: BTreeMap::new(),
             target: Some(Target { index, filter }),
         }
+    }
+
+    /// The form as it is for a project with these `filters`. An undo, a redo, or
+    /// a Remove can take the target away, and then the form is the empty form.
+    /// A redo that gives the target back gives the edit back too.
+    fn for_filters(&self, filters: &[AppliedFilter]) -> Self {
+        let mut form = self.clone();
+        if let Some(target) = &mut form.target {
+            match target.place(filters) {
+                Some(index) => target.index = index,
+                None => return Self::default(),
+            }
+        }
+        form
     }
 
     /// The manifest of the plugin of the form.
@@ -266,9 +292,13 @@ struct Panel {
 }
 
 impl Panel {
-    /// The form as the panel shows it.
+    /// The form as the panel shows it for the project now.
     fn current(self) -> Form {
-        self.form.read().clone()
+        let document = self.loaded.read();
+        let filters = document
+            .as_ref()
+            .map_or(&[][..], |open| &open.editor.project().filters[..]);
+        self.form.read().for_filters(filters)
     }
 
     /// Makes `change` to the form that the panel shows.
@@ -304,7 +334,11 @@ impl Panel {
     /// Removes the filter at `index` from the project. `on_result` gets the
     /// outcome.
     fn remove(self, index: usize, on_result: EventHandler<Result<(), String>>) {
+        let in_edit = self.current().target.map(|target| target.index);
         let outcome = chapters::edit_document(self.loaded, |_| Edit::RemoveFilter { index });
+        if outcome.is_ok() && in_edit == Some(index) {
+            self.end_edit();
+        }
         report(on_result, REMOVE_FAILED_PREFIX, outcome);
     }
 
