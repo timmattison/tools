@@ -1,7 +1,8 @@
 //! Test-only support for the time limit of a wait for an event.
 //!
-//! The crate holds one constant, [`EVENT_BOUND`]. A test that waits for an
-//! event takes it as the time limit of the wait.
+//! The crate holds two constants. A test that waits for an event takes
+//! [`EVENT_BOUND`] as the time limit of the wait. A child that must still run
+//! at the end of that wait takes [`PARTNER_LIFE`] as its life.
 //!
 //! # Why the limit is long
 //!
@@ -30,8 +31,8 @@
 //!
 //! Some tests prove that a tool does not wait for a slow child. The child then
 //! sleeps for a time, and the limit of the test must be shorter than that time.
-//! Make the time of the child longer than [`EVENT_BOUND`]. Do not make the
-//! limit shorter.
+//! Other tests wait until a tool shows a child, and the child must run until
+//! then. Give the child [`PARTNER_LIFE`]. Do not make the limit shorter.
 
 use std::time::Duration;
 
@@ -41,3 +42,9 @@ use std::time::Duration;
 /// wait of a test for an event. If one step of a test contains a different
 /// wait, use a multiple of this value for the step.
 pub const EVENT_BOUND: Duration = Duration::from_secs(60);
+
+/// The life of a child that must outlive the waits of a test.
+///
+/// It is ten times [`EVENT_BOUND`], because one test can hold some waits. The
+/// test ends the child, thus a long life costs nothing in a run that passes.
+pub const PARTNER_LIFE: Duration = EVENT_BOUND.saturating_mul(10);

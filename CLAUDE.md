@@ -1075,9 +1075,10 @@ const LINE_TIMEOUT: Duration = testwait::EVENT_BOUND;
 - **If one step holds a different wait, use a multiple**, for example
   `testwait::EVENT_BOUND.saturating_mul(2)`.
 - **A limit has a partner.** Some tests prove that a tool does not wait for a
-  slow child. Make the child live longer than the limit, for example
-  `exec sleep 120`. If the child ends first, the test passes for the wrong
-  reason. Never make the limit shorter.
+  slow child, and some tests wait until a tool shows a child. Give that child
+  `testwait::PARTNER_LIFE`, which is ten times the limit. If the child ends
+  first, the test passes or fails for the wrong reason. Never make the limit
+  shorter.
 - **A test promises no speed.** If the product must act in 1 s, give the code a
   clock or a time as a parameter, and do a test of that function. The unit test
   of `ask` in `src/wn/src/build.rs` gives a grace of one hour, thus code that
