@@ -1,4 +1,5 @@
 use anyhow::Context;
+use listeners::SocketState;
 use std::fmt;
 
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
@@ -144,6 +145,11 @@ pub fn escape_controls(name: &str) -> String {
 /// listening sockets: libproc through FFI on macOS, and `/proc` on Linux. It
 /// starts no external program.
 ///
+/// The crate returns each TCP socket and each UDP socket. The list keeps only
+/// the sockets in the state `Listen`, which only a TCP socket has. A client that
+/// is connected from a port does not listen on it, and `portcul kill` must not
+/// stop that client.
+///
 /// # Errors
 ///
 /// Returns an error if the underlying system call to enumerate listeners fails.
@@ -153,6 +159,7 @@ pub fn collect_listeners() -> anyhow::Result<Vec<ListeningProcess>> {
 
     let flat: Vec<ListeningProcess> = raw_listeners
         .iter()
+        .filter(|listener| listener.state == SocketState::Listen)
         .map(|listener| {
             Ok(ListeningProcess {
                 pid: Pid::try_from(listener.process.pid)?,

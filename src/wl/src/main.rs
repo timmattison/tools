@@ -1,6 +1,7 @@
 use anyhow::Result;
 use buildinfo::version_string;
 use clap::Parser;
+use listeners::SocketState;
 use socket_table::PortStatus;
 use std::net::SocketAddr;
 
@@ -116,7 +117,12 @@ fn main() -> Result<()> {
         Ok(listeners) => {
             let mut found_matches = false;
 
-            for listener in &listeners {
+            // `listeners` returns each TCP socket and each UDP socket. Only a
+            // TCP socket has the state Listen.
+            for listener in listeners
+                .iter()
+                .filter(|listener| listener.state == SocketState::Listen)
+            {
                 // Parse the socket address to get the port
                 let socket_str = format!("{}", listener.socket);
                 if let Ok(socket_addr) = socket_str.parse::<SocketAddr>() {
