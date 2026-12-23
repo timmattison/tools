@@ -521,16 +521,21 @@ fn a_process_of_another_user_is_skipped() {
     assert_eq!(report.processes, 0, "{report:?}");
 }
 
+/// Starts `/bin/sleep`, which outlives each wait of a test for a report.
+fn start_sleeper() -> Running {
+    let mut command = childenv::fixture_command("/bin/sleep");
+    command
+        .arg(testwait::PARTNER_LIFE.as_secs().to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Running::start(command)
+}
+
 /// `/bin/sleep` is an Apple platform binary on each Mac. Other `sleep`
 /// processes can exist, thus the test reads only the pid of its own child.
 #[test]
 fn an_apple_platform_binary_is_skipped_without_allow_system() {
-    let mut command = childenv::fixture_command("/bin/sleep");
-    command
-        .arg("30")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let sleeper = Running::start(command);
+    let sleeper = start_sleeper();
 
     let (_wb, mut reports) = dry_run("sleep");
     let report = reports.second();
@@ -544,12 +549,7 @@ fn an_apple_platform_binary_is_skipped_without_allow_system() {
 
 #[test]
 fn allow_system_lifts_the_platform_rule() {
-    let mut command = childenv::fixture_command("/bin/sleep");
-    command
-        .arg("30")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let sleeper = Running::start(command);
+    let sleeper = start_sleeper();
 
     let (_wb, mut reports) = dry_run_allow_system("sleep");
     let report = reports.second();
