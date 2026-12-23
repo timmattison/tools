@@ -77,6 +77,13 @@ pub fn kind(name: &PluginName) -> FilterKind {
     FilterKind::new(format!("{KIND_PREFIX}{name}"))
 }
 
+/// The name of the plugin of a filter of the kind `kind`, or `None` for a
+/// built-in filter. No plugin with this name has to be there.
+#[must_use]
+pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
+    kind.as_str().strip_prefix(KIND_PREFIX)
+}
+
 /// Loads each plugin folder in `directory`. Each call of a plugin gets
 /// `limits`.
 ///

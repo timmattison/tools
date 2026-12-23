@@ -706,6 +706,25 @@ h3 {
   height: 28px;
 }
 
+/* A checkbox and a slider have no text, thus they need no box around them. */
+.edit-field input[type="checkbox"] {
+  width: auto;
+  align-self: flex-start;
+}
+
+.edit-field input[type="range"] {
+  padding: 0;
+}
+
+.edit-field [aria-invalid="true"] {
+  border-color: #f38ba8;
+}
+
+.plugin-option-value {
+  color: #cdd6f4;
+  font-family: monospace;
+}
+
 .size-warning {
   color: #f9e2af;
   font-size: 12px;
@@ -763,6 +782,11 @@ h3 {
   padding: 6px 0;
   border-bottom: 1px solid #313244;
   font-size: 13px;
+}
+
+.edit-row .edit-buttons {
+  flex-shrink: 0;
+  margin: 0 0 0 8px;
 }
 
 /* One plugin, or one folder that did not load, in the Plugins section. */

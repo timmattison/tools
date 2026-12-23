@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use nle_plugins::{LogSource, PluginLog};
+use nle_plugins::{LogSource, Manifest, PluginLog};
 
 use super::history::keep_keys_in_field;
 use super::{report, Document};
@@ -86,6 +86,24 @@ impl Plugins {
                 .as_ref()
                 .map_or_else(crate::filters::registry, InstalledPlugins::registry),
         )
+    }
+
+    /// The manifest of each plugin of the last load, in the order of the folder
+    /// names. There is none while a load runs. A component that calls this
+    /// function renders again at the end of a load.
+    pub(super) fn manifests(self) -> Vec<Manifest> {
+        self.installed
+            .read()
+            .iter()
+            .flat_map(|installed| &installed.loaded)
+            .map(|plugin| plugin.manifest.clone())
+            .collect()
+    }
+
+    /// Whether a load runs. A component that calls this function renders again at
+    /// the start and at the end of a load.
+    pub(super) fn is_loading(self) -> bool {
+        self.installed.read().is_none()
     }
 
     /// Loads the plugins, and gives their filters to the editor of the open
@@ -276,7 +294,7 @@ fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> 
         defaults.fuel_billions(),
         defaults.deadline_seconds(),
     );
-    let loading = plugins.installed.read().is_none();
+    let loading = plugins.is_loading();
     rsx! {
         p { class: "edit-hint", "{hint}" }
         for (label , range , mut text) in [

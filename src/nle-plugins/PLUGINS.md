@@ -170,9 +170,22 @@ and its label:
 }
 ```
 
-The types are `number`, `integer`, `boolean`, `string`, and `enum`. The editor
-gives the plugin each declared option in each call, with the default when the
-project sets no value. It refuses a value that breaks its rule before the call.
+The editor draws one widget for each option in its **Plugin Filters** panel, in
+the order of the manifest, with the `label` and the `help` text. The type and
+the extra fields select the widget:
+
+| Type | Extra fields | Widget |
+| --- | --- | --- |
+| `number` | `min`, `max`, `step` | A number field, or a slider when `min` and `max` are both set |
+| `integer` | `min`, `max` | A number field with step 1 |
+| `boolean` | none | A checkbox |
+| `string` | `max_length` | A text field |
+| `enum` | `values` | A select box |
+
+The editor gives the plugin each declared option in each call, with the default
+when the project sets no value. It refuses a value that breaks its rule before
+the call. The panel shows the problem under the widget. `step` is only a hint
+for the widget, thus the plugin can get a value between two steps.
 [`nle-example-filter`](../nle-example-filter/src/lib.rs) reads an option. The
 section "The manifest" of [the design][design] gives all of the rules.
 
@@ -254,9 +267,10 @@ and each folder that did not load with the reason. The editor ignores a folder
 whose name starts with `.`. Two folders with the same `name` in `plugin.json` do
 not load.
 
-**The window has no control that adds a plugin filter to a project yet.** Issue
-#810 adds it. Until then, a test or a program that uses `nle` or `nle-plugins`
-runs a plugin.
+To use the plugin, open a recording and select the plugin in the **Plugin
+Filters** panel. Then set its options and click **Add Filter**. The editor runs
+the plugin at once. When the plugin answers an error, the error banner shows it,
+and the project does not change.
 
 ## What a plugin can do
 

@@ -7,14 +7,15 @@
 //! module, and the export bar of the `export` module. The properties panel
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
-//! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. Below them, also with no recording, it holds the Plugins section of
-//! the `plugins` module. The speed panel and the fast-forward panel take their region from the
-//! selection of the timeline, through the `region_fields` module, which also
-//! renders the top of those two panels: the heading, the hints, and the Start
-//! and End fields. The open document lives in the state of
-//! `App`: the `Editor` of its project, and the metadata of the recording file
-//! that it came from.
+//! panel, the keystroke HUD panel, the Plugin Filters panel of the
+//! `plugin_filters` module, the chapter panel, and the annotation panel. Below
+//! them, also with no recording, it holds the Plugins section of the `plugins`
+//! module. The speed panel and the fast-forward panel take their region from
+//! the selection of the timeline, through the `region_fields` module, which
+//! also renders the top of those two panels: the heading, the hints, and the
+//! Start and End fields. The open document lives in the state of `App`: the
+//! `Editor` of its project, and the metadata of the recording file that it came
+//! from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -57,12 +58,14 @@ use history::{
 
 mod clips;
 use clips::ClipsPanel;
+mod plugin_filters;
 mod plugins;
 mod preview;
 use crate::plugins::store::PluginStore;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
+use plugin_filters::PluginFiltersPanel;
 use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod timeline;
@@ -94,7 +97,7 @@ const ADD_FAILED_PREFIX: &str = "Failed to add recording";
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
 /// The hint of a panel whose region can be the whole timeline: the color
-/// scheme panel and the keystroke HUD panel.
+/// scheme panel, the keystroke HUD panel, and the Plugin Filters panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
 /// The label of the field for the start of a region.
 const START_LABEL: &str = "Start (s)";
@@ -721,10 +724,11 @@ fn mark_text(mark: &Mark) -> String {
 
 /// The metadata of the open recording, the clip list, the speed panel, the
 /// fast-forward panel, the idle panel, the duration after all edits, the
-/// redaction panel, the color scheme panel, the keystroke HUD panel, the
-/// chapter panel, and the annotation panel. `selection` holds the region that
-/// a person selected on the timeline. The speed panel and the fast-forward
-/// panel take their region from it, through the time map of `rendered`. The
+/// redaction panel, the color scheme panel, the keystroke HUD panel, the Plugin
+/// Filters panel, the chapter panel, and the annotation panel. `selection`
+/// holds the region that a person selected on the timeline. The speed panel and
+/// the fast-forward panel take their region from it, through the time map of
+/// `rendered`. The Plugin Filters panel takes its plugins from `plugins`. The
 /// Plugins section of `plugins` comes last, and it needs no recording.
 /// `on_result` gets the outcome of each edit: `Ok`, or the message of the
 /// banner.
@@ -761,6 +765,7 @@ fn PropertiesPanel(
                 // A key counts only on the first node of a block. A keyed node
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
+                {rsx! { PluginFiltersPanel { key: "{serial}", loaded, plugins, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {
