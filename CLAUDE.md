@@ -521,8 +521,9 @@ other crates own, for example the build script of a dependency. So each runner
 starts each cargo command through `without_git_environment` in
 `scripts/without-git-environment.sh`, which removes the whole prefix:
 
-- `scripts/rust-checks.sh` runs the four gates. The pre-commit hook and CI both
-  start it, so a cargo command that you add to it gets the sweep.
+- `scripts/rust-checks.sh` runs the Rust gates. The pre-commit hook, the
+  pre-push hook and CI each start it, so a cargo command that you add to it gets
+  the sweep.
 - `scripts/plugin-checks.sh` runs the checks of the claude CLI on the plugins
   under `plugins/`. The pre-commit hook and CI both start it, and it starts
   each `claude` command through the same function.
@@ -589,7 +590,8 @@ constructor or states an exemption at its site. It does not prove three things:
 - `src/repo-guards/tests/pre_commit_hook.rs` — no cargo command of the hook, of
   the `scripts/rust-checks.sh` that the hook starts, or of `test.sh`, and no
   `claude` command of the `scripts/plugin-checks.sh` that the hook starts, sees
-  a `GIT_` variable, under a fake program that writes its environment to a file
+  a `GIT_` variable, under a fake program that writes its environment to a file.
+  A real `git push` proves the same for each cargo command of `.husky/pre-push`
 - `repo_guards::git_env_sweep` (`src/repo-guards/src/git_env_sweep.rs`) — no
   file cargo compiles removes a `GIT_`-prefixed variable by name. Its companion
   test asks `cargo metadata` whether the read set holds every target root cargo
@@ -1538,19 +1540,51 @@ Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
 
 ### Why
 
-The pre-commit hook and CI must run the same checks. When each caller holds
-its own list, the two lists drift apart, and a check that one list lost
-reports nothing. Thus one script holds each list. `scripts/rust-checks.sh`
-holds the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
+The git hooks and CI must take their checks from the same lists. When each
+caller holds its own list, the lists drift apart, and a check that one list lost
+reports nothing. Thus one script holds each list. `scripts/rust-checks.sh` holds
+the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
 checks of the Claude Code plugins under `plugins/`. `.husky/pre-commit` and
-`.github/workflows/ci.yml` each start both scripts. The hook starts a script
-only when a staged path is one that the script reads.
+`.github/workflows/ci.yml` each start both scripts. The pre-commit hook starts a
+script only when a staged path is one that the script reads.
 
-To run the full list by hand, run `./scripts/rust-checks.sh`, then
-`./scripts/plugin-checks.sh`, from the repository root. Do this at the end of a
-TDD run. A `git commit --allow-empty` stages no file, thus the hook runs no
-check in this repository. A step of issue-fleet does not run the full list. It
-obeys [Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
+`.husky/pre-push` runs `scripts/rust-checks.sh` for each push but one that only
+deletes refs, thus the push ends a TDD run. It does not run
+`scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
+that script by hand. To run the full list by hand, run
+`./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from the
+repository root. A `git commit --allow-empty` stages no file, thus the
+pre-commit hook runs no check for it. A step of issue-fleet does not run the
+full list. It obeys
+[Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
+
+### The dependency audit
+
+`scripts/rust-checks.sh` runs `cargo audit`, which fails when a crate of
+`Cargo.lock` has a known vulnerability. The pre-push hook and CI run it. The
+pre-commit hook gives `--skip-audit`, because the audit downloads the RustSec
+database, and a new advisory must not fail a commit that changed no dependency.
+
+- **If `cargo-audit` is not installed, the push stops.** Run
+  `cargo install cargo-audit --locked`. The script never skips the check,
+  because a skipped check reports the same result as a check that passed.
+- **When the audit refuses a push, update the crate** with
+  `cargo update -p <crate>`, or with a new version in the manifest. Obey the
+  7-day cooldown.
+- **If no applicable fix exists, add the advisory to `.cargo/audit.toml`.** Give
+  the entry its own comment, directly above it: the reason, and `Issue #N`, the
+  issue that removes the entry. `src/repo-guards/tests/audit_ignore_list.rs`
+  fails for an entry that names no issue.
+- **Never put `--ignore` on the command line.** The hook and CI then ignore
+  different advisories.
+- **Do not add `--deny warnings`.** `cargo audit` prints the unmaintained,
+  unsound and yanked crates, and it exits 0 for them. A crate becomes
+  unmaintained with no change in this repository, and each push then fails.
+
+The audit does not report a crate that only has a newer version.
+`.github/dependabot.yml` does: Dependabot opens one pull request each week that
+holds all of the crate updates. Its `cooldown` key leaves out each version that
+is less than 7 days old.
 
 ### What CI does
 
@@ -1572,7 +1606,7 @@ Each job of the Rust checks does these steps:
    The tests of `nle` run TypeScript under the real `node`, which needs
    Node.js 22.18 or later.
 3. Install the toolchain and the components that `rust-toolchain.toml` names.
-4. Install `cargo-machete`.
+4. Install `cargo-machete` and `cargo-audit`.
 5. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.
 6. Run `scripts/rust-checks.sh`.
@@ -1596,7 +1630,7 @@ Linux runner is small.
 ### To add a check
 
 - Add a check of the Rust workspace to `scripts/rust-checks.sh`, and a check of
-  a plugin to `scripts/plugin-checks.sh`. Do not add it to the hook or to the
+  a plugin to `scripts/plugin-checks.sh`. Do not add it to a hook or to the
   workflow.
 - If the check needs a tool that the runner does not have, add an install step
   to the workflow.
@@ -1633,12 +1667,15 @@ CI runs `scripts/rust-checks.sh` on each pull request, as
 issue, and it merges only after the CI run is green. Thus a full run in a step
 does the work of CI a second time, and it slows each other step on the machine.
 
+For the same reason, `.husky/pre-push` runs only `cargo audit` when
+`ISSUE_FLEET_RUN` is set. The audit compiles nothing, and it takes some seconds.
+
 ### The Rule
 
-1. Do not run `scripts/rust-checks.sh`, `test.sh`, `cargo test --workspace`,
-   `cargo clippy --workspace`, or a `cargo test` or a `cargo clippy` with no
-   `-p`.
-2. For each crate that the change touches, run the four checks of
+1. Do not run `scripts/rust-checks.sh` without `--only-audit`, `test.sh`,
+   `cargo test --workspace`, `cargo clippy --workspace`, or a `cargo test` or a
+   `cargo clippy` with no `-p`.
+2. For each crate that the change touches, run these four checks of
    `scripts/rust-checks.sh` for that crate, with the same flags and the same
    environment. Each member lives at `src/<crate>`:
 
@@ -1658,10 +1695,12 @@ does the work of CI a second time, and it slows each other step on the machine.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
      compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
-     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.husky/pre-commit`,
-     the scripts that the hook starts, `test.sh`, and each file in a `specs` or
-     `plans` directory. Thus a change to Rust code also needs the tests of
-     `repo-guards`.
+     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.cargo/audit.toml`,
+     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
+     `test.sh`, and each file in a `specs` or `plans` directory. Thus a change to
+     Rust code also needs the tests of `repo-guards`.
+   - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
+     `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
      on both directories, and `vitest run`. Only the msgs block of
@@ -1671,10 +1710,10 @@ does the work of CI a second time, and it slows each other step on the machine.
      pnpm --dir src/msgs/frontend install --frozen-lockfile --prefer-offline
      pnpm --dir src/msgs/frontend run check
      ```
-3. Commit with `--no-verify`. The pre-commit hook runs the full list for each
-   commit that stages a Rust file, a `Cargo.toml`, a `Cargo.lock`,
-   `scripts/rust-checks.sh`, or the `rustfmt.toml` or the `rust-toolchain.toml`
-   at the root.
+3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
+   audit, over the whole workspace, for each commit that stages a Rust file, a
+   `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`, or the `rustfmt.toml`
+   or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing
    `git commit --allow-empty`, and do not run the list by hand in its place.
    The CI run of the pull request ends the TDD run.
