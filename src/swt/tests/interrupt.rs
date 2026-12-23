@@ -37,7 +37,7 @@ use tempfile::TempDir;
 
 /// Ceiling on every wait for a child `swt`, so a wedged run fails the test
 /// instead of parking the suite.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = testwait::EVENT_BOUND;
 
 /// How often a wait re-checks. Short enough to keep the interval between "the
 /// check has started" and the signal small, long enough not to spin a core.
