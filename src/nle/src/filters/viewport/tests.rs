@@ -1055,7 +1055,9 @@ fn assert_screen(
 /// start and the end of the range, check the replay of the rendered recording
 /// against the replay of the original. Inside the range it must show the
 /// masked screen. At the start of the range and after it, it must show the
-/// screen of the original, the cursor included, with no mask.
+/// screen of the original, the cursor included, with no mask. Outside the
+/// range it must also have the default colors that OSC 10 and OSC 11 gave the
+/// original.
 ///
 /// Returns the rendered recording.
 fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &Shape) -> Recording {
@@ -1098,6 +1100,16 @@ fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &S
         let mask: Option<(&[usize], &[usize])> =
             inside.then_some((rows.as_slice(), columns.as_slice()));
         assert_screen(&reference, &output, mask, &label);
+        if !inside {
+            assert_eq!(
+                (output.foreground_override(), output.background_override()),
+                (
+                    reference.foreground_override(),
+                    reference.background_override()
+                ),
+                "{label}: the default colors of the text and the background"
+            );
+        }
     }
     feed_events_until(&rendered.events, &mut next_rendered, &mut output, f64::MAX);
     assert_eq!(next_rendered, rendered.events.len());
@@ -1503,6 +1515,39 @@ fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_afte
             (1.0, "before\r\n"),
             (4.0, "inside\x1b]2;ti\x1b"),
             (7.0, "\\after"),
+        ],
+    ] {
+        assert_range_property_each_shape(&stream, 3.0, 6.0);
+    }
+}
+
+#[test]
+fn a_default_color_that_the_end_of_a_range_splits_is_set_after_the_range() {
+    for stream in [
+        // The end of the range splits the ST of an OSC. The emulator runs the
+        // OSC at the ESC.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000\x1b"),
+            (7.0, "\\after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]10;#00ff00\x1b"),
+            (7.0, "\\after"),
+        ],
+        // The ESC starts a control sequence, and not an ST.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000\x1b"),
+            (7.0, "[31mred after"),
+        ],
+        // The end of the range splits the text of the OSC. The color must not
+        // change before the rest of the text comes.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000"),
+            (7.0, "\x1b\\after"),
         ],
     ] {
         assert_range_property_each_shape(&stream, 3.0, 6.0);
