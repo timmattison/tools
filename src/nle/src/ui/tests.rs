@@ -6038,6 +6038,26 @@ async fn a_duration_of_a_pause_that_is_no_time_changes_nothing_and_shows_the_rea
 }
 
 #[tokio::test]
+async fn the_field_of_a_pause_keeps_its_pause_after_a_click_adds_an_earlier_or_later_one() {
+    let mut window = open_recording().await;
+    window.add_pause(10.0).await;
+    let fields = window.newest_listeners_of("change");
+    let [field] = fields[..] else {
+        panic!("the new pause made the fields {fields:?}")
+    };
+
+    // The loss of focus sends the change event after the pointer down.
+    let layer = window.turn_pause_tool_on();
+    window.pointer_on(layer, "pointerdown", timeline_x(30.0), 1);
+    window.choose(field, "5");
+
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "5"), ("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
 async fn remove_takes_away_only_its_pause_and_undo_puts_it_back() {
     let (mut window, _, remove) = open_with_two_pauses().await;
     window.click(remove);

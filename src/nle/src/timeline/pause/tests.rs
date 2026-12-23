@@ -474,6 +474,21 @@ fn two_clicks_at_one_time_give_two_pauses_at_that_time() {
 }
 
 #[test]
+fn each_click_puts_its_filter_at_the_end_of_the_list() {
+    let mut editor = editor_with(Vec::new());
+    for time in [10.0, 30.0, 20.0] {
+        let length = editor.project().filters.len();
+        let edit = insert_pause(&editor, seconds(time), seconds(1.0)).unwrap();
+
+        assert!(
+            matches!(edit, Edit::AddFilter { index, .. } if index == length),
+            "the click at {time} s after {length} filters gave {edit:?}"
+        );
+        editor.apply_renderable(edit).unwrap();
+    }
+}
+
+#[test]
 fn a_new_duration_keeps_the_point_and_the_region_of_the_pause() {
     let in_range = |duration: f64| {
         PauseInsertion {
