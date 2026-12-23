@@ -154,7 +154,10 @@
 //! read and a subdirectory is read whole only when it holds a `mod.rs` or a
 //! `main.rs` — cargo's own convention for a directory that is a module or a
 //! target, rather than one that holds data. A file of a different subdirectory
-//! is read when a `mod` declaration of a file already read names it.
+//! is read when a `mod` declaration of a file already read names it. That
+//! declaration can be in an inline module, and a `#[path]` or a `cfg_attr` path
+//! can name the file. A declaration in a function body or in a macro body is not
+//! followed.
 //!
 //! That distinction is load-bearing rather than tidy. `src/cdva/tests/fixtures`
 //! holds Rust that `cdva` reads as *input*, two files of which are invalid on
@@ -171,6 +174,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::punctuated::Punctuated;
 use thiserror::Error;
 use walkdir::WalkDir;
 
@@ -616,9 +620,9 @@ fn read_target_tree(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), GitEnvSw
 /// the target trees did not reach.
 ///
 /// Cargo compiles a module file wherever its declaration points, so a file in a
-/// subdirectory with no [`MODULE_ROOTS`] entry is Rust when a `#[path]` names
-/// it, or when it sits in the directory that the 2018 edition names after its
-/// parent module.
+/// subdirectory with no [`MODULE_ROOTS`] entry is Rust when a `#[path]` or a
+/// `cfg_attr` path names it, or when it sits in the directory that the 2018
+/// edition names after its parent module.
 fn follow_modules(files: &mut Vec<PathBuf>) -> Result<(), GitEnvSweepError> {
     let mut seen: BTreeSet<PathBuf> = files.iter().cloned().collect();
     let mut next = 0;
@@ -633,54 +637,99 @@ fn follow_modules(files: &mut Vec<PathBuf>) -> Result<(), GitEnvSweepError> {
     Ok(())
 }
 
-/// The module files that the `mod name;` declarations of `file` name.
+/// The module files that the `mod name;` declarations of `file` name, also
+/// those in inline modules, to any depth.
 ///
-/// A `#[path]` names its file, so that file is returned even when it is absent,
-/// and the read of it then refuses. With no `#[path]`, one declaration has more
-/// than one possible file, so only the files that exist are returned.
+/// The walk does not read a function body or a macro body. rustc permits a file
+/// module there only with a `#[path]`.
 fn declared_modules(file: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> {
     let source = fs::read_to_string(file).map_err(|source| GitEnvSweepError::ReadSource {
         path: file.to_path_buf(),
         source,
     })?;
-    let parsed = syn::parse_file(&source).map_err(|source| GitEnvSweepError::ParseSource {
+    let parse_error = |source| GitEnvSweepError::ParseSource {
         path: file.to_path_buf(),
         source,
-    })?;
+    };
+    let parsed = syn::parse_file(&source).map_err(parse_error)?;
 
+    // One file does not tell if it is a target root, whose modules are beside
+    // it, or a module, whose modules are in the directory of its name.
     let beside = file.with_file_name("");
     let below = file.with_extension("");
     let mut modules = Vec::new();
-    for item in parsed.items {
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        if module.content.is_some() {
-            continue;
-        }
-        if let Some(path) = module.attrs.iter().find_map(path_attribute) {
-            modules.push(beside.join(path));
-            continue;
-        }
-        let name = module.ident.to_string();
-        modules.extend(
-            [&beside, &below]
-                .into_iter()
-                .flat_map(|dir| {
-                    [
-                        dir.join(&name).with_extension(RS),
-                        dir.join(&name).join(MODULE_ROOTS[0]),
-                    ]
-                })
-                .filter(|path| path.is_file()),
-        );
-    }
+    module_files(
+        &parsed.items,
+        std::slice::from_ref(&beside),
+        &[beside.clone(), below],
+        &mut modules,
+    )
+    .map_err(parse_error)?;
     Ok(modules)
 }
 
-/// The file that a `#[path = "…"]` attribute names.
-fn path_attribute(attribute: &syn::Attribute) -> Option<String> {
-    let syn::Meta::NameValue(pair) = &attribute.meta else {
+/// Append the files that the `mod` declarations of `items` name to `modules`.
+///
+/// `path_dirs` holds the directories that a `path` attribute starts from, and
+/// `dirs` holds the directories of a module with no such attribute.
+///
+/// A plain `#[path]` replaces the default file of a module. A `cfg_attr` path
+/// does not, because a different platform can use the default file. A path
+/// names its file, so the first candidate is returned even when no candidate
+/// exists, and the read of it then refuses. A default file is returned only
+/// when it exists.
+fn module_files(
+    items: &[syn::Item],
+    path_dirs: &[PathBuf],
+    dirs: &[PathBuf],
+    modules: &mut Vec<PathBuf>,
+) -> syn::Result<()> {
+    for item in items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        let plain = module
+            .attrs
+            .iter()
+            .find_map(|attribute| path_attribute(&attribute.meta));
+        let mut named: Vec<String> = plain.iter().cloned().collect();
+        for attribute in &module.attrs {
+            conditional_paths(&attribute.meta, &mut named)?;
+        }
+        let candidates = |path: &String| -> Vec<PathBuf> {
+            path_dirs.iter().map(|dir| dir.join(path)).collect()
+        };
+        let name = module.ident.to_string();
+        let defaults = dirs
+            .iter()
+            .filter(|_| plain.is_none())
+            .map(|dir| dir.join(&name));
+
+        if let Some((_, content)) = &module.content {
+            // The path of an inline module is the directory of its modules.
+            let inner: Vec<PathBuf> = named.iter().flat_map(candidates).chain(defaults).collect();
+            module_files(content, &inner, &inner, modules)?;
+            continue;
+        }
+        for path in &named {
+            let found = modules.len();
+            modules.extend(candidates(path).into_iter().filter(|file| file.is_file()));
+            if modules.len() == found {
+                modules.extend(candidates(path).into_iter().next());
+            }
+        }
+        modules.extend(
+            defaults
+                .flat_map(|dir| [dir.with_extension(RS), dir.join(MODULE_ROOTS[0])])
+                .filter(|file| file.is_file()),
+        );
+    }
+    Ok(())
+}
+
+/// The file that a `path = "…"` attribute names.
+fn path_attribute(meta: &syn::Meta) -> Option<String> {
+    let syn::Meta::NameValue(pair) = meta else {
         return None;
     };
     match &pair.value {
@@ -690,6 +739,26 @@ fn path_attribute(attribute: &syn::Attribute) -> Option<String> {
         }) if pair.path.is_ident("path") => Some(path.value()),
         _ => None,
     }
+}
+
+/// Append each path that a `cfg_attr` can give, also through a nested
+/// `cfg_attr`. The guard does not read the predicate, thus it takes the path of
+/// each platform.
+fn conditional_paths(meta: &syn::Meta, paths: &mut Vec<String>) -> syn::Result<()> {
+    let syn::Meta::List(list) = meta else {
+        return Ok(());
+    };
+    if !list.path.is_ident("cfg_attr") {
+        return Ok(());
+    }
+    let arguments =
+        list.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)?;
+    // The first argument is the predicate.
+    for argument in arguments.iter().skip(1) {
+        paths.extend(path_attribute(argument));
+        conditional_paths(argument, paths)?;
+    }
+    Ok(())
 }
 
 /// True for a Rust source file.
