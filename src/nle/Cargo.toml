@@ -33,6 +33,9 @@ tokio = { workspace = true }
 # bans std::process::Command::new.
 childenv = { workspace = true }
 chrono = { workspace = true }
+# The data directory of the user holds the plugins directory, and the
+# configuration directory holds the settings.
+dirs = { workspace = true }
 # The redaction filter finds text with a regular expression.
 regex = { workspace = true }
 # The file dialog of the Open Recording button. These are the same features that

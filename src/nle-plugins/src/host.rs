@@ -101,9 +101,20 @@ impl Host {
     /// not a filter, or when its component does not agree with the API of this
     /// host.
     pub fn load(&self, folder: &Path, limits: Limits) -> Result<Plugin, LoadError> {
-        let folder = PluginFolder::open(folder)?;
-        let manifest = folder.manifest().clone();
-        self.load_component(&folder, limits)
+        self.load_folder(&PluginFolder::open(folder)?, limits)
+    }
+
+    /// Loads the filter plugin in `folder` as [`Host::load`] does, and does not
+    /// read the manifest again. An editor that compares the names of its plugins
+    /// first loads the same name that it compared.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`LoadError`] when the plugin is not a filter, or when its
+    /// component does not agree with the API of this host.
+    pub fn load_folder(&self, folder: &PluginFolder, limits: Limits) -> Result<Plugin, LoadError> {
+        let manifest = folder.manifest();
+        self.load_component(folder, limits)
             .map_err(|problem| LoadError::Plugin {
                 plugin: manifest.name().clone(),
                 version: manifest.version().clone(),

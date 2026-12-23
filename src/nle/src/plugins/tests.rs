@@ -3,14 +3,15 @@
 
 use std::fs;
 use std::net::TcpListener;
-use std::path::PathBuf;
-use std::sync::{mpsc, LazyLock};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use nle_plugins::{LogSource, CALL_LOG_BYTES, FIXED_TIME};
-use tempfile::TempDir;
 
+use super::fixtures::{
+    build, components, host, install, CONFORMANCE, EVENT_FORM, IN_PLACE_FORM, SPAN_FORM,
+};
 use super::*;
 use crate::filters::time_dilation;
 use crate::pipeline::{FilterRegistry, TerminalSize};
@@ -19,85 +20,11 @@ use crate::types::{
     Recording, Seconds,
 };
 
-/// The plugin of each form, and the plugin of the sandbox tests.
-const EVENT_FORM: &str = "nle-example-filter";
-const IN_PLACE_FORM: &str = "nle-example-in-place-filter";
-const SPAN_FORM: &str = "nle-example-span-filter";
-const CONFORMANCE: &str = "nle-conformance-guest";
-
-/// The target that an author builds a plugin for.
-const TARGET: &str = "wasm32-wasip2";
-
 /// The kind of the plugin under test in a registry.
 const PLUGIN_KIND: &str = "plugin:under-test";
 
 /// The time that a call with a wait of one hour can take.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
-
-/// The root of the workspace. Cargo sets the variable for the test process.
-fn workspace_root() -> PathBuf {
-    let package = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo runs the tests");
-    Path::new(&package).join("../..")
-}
-
-/// The directory of the builds of the plugins. It is fixed, thus a second run
-/// builds nothing, and the lock of cargo keeps two runs apart.
-fn build_directory() -> PathBuf {
-    workspace_root().join("target/nle-example-plugins")
-}
-
-/// Builds the plugins in the release profile, with `target` as more arguments
-/// of cargo.
-fn build(target: &[&str]) {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = childenv::fixture_command(cargo)
-        .args(["build", "--locked", "--release"])
-        .args(["-p", EVENT_FORM, "-p", IN_PLACE_FORM])
-        .args(["-p", SPAN_FORM, "-p", CONFORMANCE])
-        .args(target)
-        .arg("--target-dir")
-        .arg(build_directory())
-        .current_dir(workspace_root())
-        .output()
-        .expect("cargo starts");
-    assert!(
-        output.status.success(),
-        "the plugins do not build: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// Builds each plugin one time for this process, and gives the directory of the
-/// components.
-fn components() -> &'static Path {
-    static COMPONENTS: LazyLock<PathBuf> = LazyLock::new(|| {
-        build(&["--target", TARGET]);
-        build_directory().join(TARGET).join("release")
-    });
-    &COMPONENTS
-}
-
-/// The host of the tests. Its cache is beside the builds, and not in the cache
-/// directory of the user.
-fn host() -> &'static Host {
-    static HOST: LazyLock<Host> = LazyLock::new(|| {
-        Host::new(Some(&build_directory().join("compiled"))).expect("the host starts")
-    });
-    &HOST
-}
-
-/// A plugin folder, as the author guide tells an author to install it.
-fn install(package: &str) -> TempDir {
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    let manifest = workspace_root()
-        .join("src")
-        .join(package)
-        .join("plugin.json");
-    fs::copy(manifest, folder.path().join("plugin.json")).expect("the manifest");
-    let component = components().join(format!("{}.wasm", package.replace('-', "_")));
-    fs::copy(component, folder.path().join("plugin.wasm")).expect("the component");
-    folder
-}
 
 fn load_with(package: &str, limits: Limits) -> LoadedPlugin {
     let folder = install(package);
@@ -107,22 +34,10 @@ fn load_with(package: &str, limits: Limits) -> LoadedPlugin {
 /// The filter of an example, in a registry.
 fn registry(package: &str) -> FilterRegistry {
     let mut registry = FilterRegistry::new();
-    let kind = FilterKind::new(PLUGIN_KIND);
-    match load_with(package, Limits::default()).filter {
-        PluginFilter::Events(filter) => {
-            registry.register(kind, move |events, options| filter(events, options));
-        }
-        PluginFilter::InPlace(filter) => {
-            registry.register_in_place(kind, move |events, region, options| {
-                filter(events, region, options)
-            });
-        }
-        PluginFilter::Span(filter) => {
-            registry.register_span(kind, move |span, context, options| {
-                filter(span, context, options)
-            });
-        }
-    }
+    let plugin = load_with(package, Limits::default());
+    plugin
+        .filter
+        .register(&mut registry, FilterKind::new(PLUGIN_KIND));
     registry
 }
 
@@ -449,14 +364,10 @@ fn a_nan_has_the_same_bits_on_each_machine() {
 fn an_error_of_the_plugin_fails_the_render() {
     let folder = install(CONFORMANCE);
     let plugin = load(host(), folder.path(), Limits::default()).expect("the plugin loads");
-    let PluginFilter::Span(filter) = plugin.filter else {
-        panic!("the conformance plugin has the span form");
-    };
     let mut registry = FilterRegistry::new();
-    registry.register_span(
-        FilterKind::new(PLUGIN_KIND),
-        move |span, context, options| filter(span, context, options),
-    );
+    plugin
+        .filter
+        .register(&mut registry, FilterKind::new(PLUGIN_KIND));
     let run = |options| {
         let filter = applied(PLUGIN_KIND, FilterRegion::All, options);
         registry
