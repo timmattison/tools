@@ -29,7 +29,8 @@ its label. A clip that plays nothing gets no line: for example a clip with no
 length, or a clip that a clip on a later track cuts at its start. A blue line
 marks the time of each chapter, with its label on the ruler. A yellow bar at
 the bottom of the tracks marks the time of each annotation, with the first line
-of its text that is not blank. The list shows the same label.
+of its text that is not blank. The list shows the same label. A green line marks
+each pause that you added, with the duration of the pause as its label.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
@@ -168,6 +169,26 @@ clips at the playhead, on each track:
   playhead. Then **Cut** does nothing and shows no error.
 - The cut is one edit, thus one **Undo** puts back each clip that it cut.
 
+**Pause Tool**, beside **Cut**, adds pauses to the edited recording. A pause
+shows the screen of its time for the duration of the pause, and then the
+recording continues:
+
+- Click **Pause Tool** to turn the tool on. The button is green while the tool
+  is on. Click the button again, or press Escape, to turn it off. A new
+  recording also turns it off.
+- Click the ruler or the tracks to add a pause at that time. The tool stays on,
+  so each more click adds one more pause. While the tool is on, a click moves no
+  playhead, selects nothing, and drags nothing.
+- **Pause duration (s)** of the pause panel gives the duration of the next
+  pause. It is 1 s at first.
+- A pause makes the edited recording longer. The timeline shows the times
+  before the filters, so it does not become longer, and the green line of the
+  pause stays at the time of the click.
+- The clips can play for less time than the timeline is long, for example when a
+  short clip ends a long clip. A click after the end of the edited recording
+  adds no pause, and the banner gives the reason.
+- Each click is one edit, thus one **Undo** removes the pause.
+
 **Add Recording** in the menu bar puts one more recording into the open
 project, for example a second take, a step of a tutorial that you recorded
 alone, or an intro. The whole recording becomes one clip, after the end of the
@@ -232,8 +253,8 @@ event, for example a silent build step. Each region gets a row with a **Remove**
 button, and different regions can have different speeds.
 
 **Start (s)** and **End (s)** hold the times of the region in seconds, on the
-timeline after the speed changes, idle compressions, and fast-forwards that you
-applied before it:
+timeline after the speed changes, idle compressions, fast-forwards, and pauses
+that you applied before it:
 
 - Each new selection fills the two fields. The timeline shows the times before
   the filters, so the panel converts the selection. After a speed of 2 on the
@@ -313,7 +334,24 @@ gets a tick at the start of each compressed stretch. The text of the tick gives
 the length of the stretch before and after the compression. When **Compress
 to** is 0, the text gives only the length of the removed stretch.
 
-Under the three panels, the properties panel shows the duration of the edited
+The pause panel under the idle panel holds **Pause duration (s)**, the duration
+of the next pause of the **Pause Tool**. The duration is a number of seconds that
+is not below zero. Under it, each pause gets a row, in the order of their times:
+
+- The label of the row gives the time of the pause on the timeline. Type a new
+  duration in the field of the row, then press Enter or leave the field.
+- **Remove** removes the pause.
+- Each change and each **Remove** is one edit, thus one **Undo** takes it back.
+- When you add pauses one after the other, a new duration of one pause, or its
+  removal, moves no other pause. With a speed change, an idle compression, or a
+  fast-forward between them, a later pause can move on the timeline.
+- A text that is not a duration shows the reason in the banner and changes
+  nothing.
+- An edit that makes the recording end before a pause is refused, for example a
+  trim of the last clip, or the **Remove** of a slow speed. Remove the pause
+  first.
+
+Under the four panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not
 render, and it shows the reason in the banner.
 
@@ -466,7 +504,8 @@ The editing engine of the crate has seven parts:
   - `pause-insertion` (`at`, `duration`, issue #154): each event and each mark
     at or after `at` moves later by `duration`, and so do the events after a
     range and the end of the timeline. An `at` past the end of the region by more than a
-    microsecond is an error.
+    microsecond is an error. The **Pause Tool** and the pause panel above add
+    it and change it.
   - `auto-trim` (`leading`, `trailing`, both on when not set, issue #154):
     removes the time before the first input event and the time after the last
     output event. A mark moves as an event at its time does.
@@ -487,8 +526,8 @@ The editing engine of the crate has seven parts:
 
   The filters of issue #154 parse their options as a Rust type, so the render
   refuses a missing option, a value of the wrong type, and a key that the
-  filter does not know. The window cannot add them yet. Issue #804 adds the
-  click on the timeline that places a pause. Issue #846 adds more filters.
+  filter does not know. The window adds a pause insertion with a click on the
+  timeline, but it cannot add the other two yet. Issue #846 adds more filters.
 
   The two in-place filters read the escape sequences with one reader, and one
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
@@ -499,7 +538,11 @@ The editing engine of the crate has seven parts:
   padded size. The chapter markers go into the
   `chapters` list of the recording, and the annotations go into its
   `annotations` list. `render_with_marks` also gives the marks of the
-  filters and the time map (`TimeMap`, issue #819).
+  filters, the time map (`TimeMap`, issue #819), and the stages. A stage
+  (`Stage`) holds the time map and the end of the timeline that one filter
+  gets, after the filters before it. The pause tool converts a click with the
+  stage of the new filter, because the option `at` of a pause is on that
+  timeline.
 - **Time map** (`TimeMap`): it turns a time of the project timeline, before
   the filters, into a time of the rendered recording, after them
   (`project_to_rendered`), and back (`rendered_to_project`). Thus the

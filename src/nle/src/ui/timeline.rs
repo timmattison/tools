@@ -1,8 +1,8 @@
-//! The view of the timeline: the Add Track button, the Cut button, and the
-//! zoom buttons, the ruler, the tracks with a block for each clip, the event
-//! density of each clip, the marks where the terminal size changes, the
-//! chapter markers, a bar for each annotation, the band of the selection, and
-//! the playhead.
+//! The view of the timeline: the Add Track button, the Cut button, the Pause
+//! Tool button, and the zoom buttons, the ruler, the tracks with a block for
+//! each clip, the event density of each clip, the marks where the terminal size
+//! changes, the chapter markers, a bar for each annotation, a mark for each
+//! pause, the band of the selection, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom, the
 //! scroll, and the selection, so a new recording opens with the whole project
@@ -14,7 +14,8 @@
 //! held (Option on macOS) reorders the clips of the track instead: an
 //! insertion mark shows the new place, and the release gives one edit. A drag
 //! of a trim handle at an edge of the block trims the clip, also with one edit
-//! at the release. Cut cuts each clip under the playhead, with one edit. The
+//! at the release. Cut cuts each clip under the playhead, with one edit. While
+//! the pause tool is on, a click adds a pause at its time, with one edit. The
 //! layout math and the rules of the drag are in
 //! `crate::timeline`, and this module only draws them and turns the events of
 //! the webview into changes of the view, of the transport, and of the project.
@@ -163,6 +164,15 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// puts them back. With no clip under the playhead
 /// (`EditProject::clips_under`), Cut changes nothing and the banner does not
 /// change. A refusal of the engine shows `CUT_FAILED_PREFIX` in the banner.
+///
+/// Pause Tool turns `pause_tool` on and off. While the tool is on, a layer over
+/// the ruler and the tracks takes each press. A press of the primary button
+/// adds a pause at the time under the pointer, with one edit (see
+/// `PauseTool::place`), and the tool stays on. The press moves no playhead,
+/// selects nothing, and starts no drag. The wheel and the keys work as before,
+/// because their events go on to the view. A pause that does not apply shows
+/// `ADD_PAUSE_FAILED_PREFIX` in the banner. `App` turns the tool off at Escape
+/// and at a new recording.
 ///
 /// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has

@@ -6,14 +6,14 @@
 //! Add Recording button, the Undo button and the Redo button of the `history`
 //! module, and the export bar of the `export` module. The properties panel
 //! holds the metadata of the recording, the clip list, the speed panel, the
-//! fast-forward panel, the idle panel, the redaction panel, the color scheme
-//! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. The speed panel and the fast-forward panel take their region from the
-//! selection of the timeline, through the `region_fields` module, which also
-//! renders the top of those two panels: the heading, the hints, and the Start
-//! and End fields. The open document lives in the state of
-//! `App`: the `Editor` of its project, and the metadata of the recording file
-//! that it came from.
+//! fast-forward panel, the idle panel, the pause panel, the redaction panel,
+//! the color scheme panel, the keystroke HUD panel, the chapter panel, and the
+//! annotation panel. The speed panel and the fast-forward panel take their
+//! region from the selection of the timeline, through the `region_fields`
+//! module, which also renders the top of those two panels: the heading, the
+//! hints, and the Start and End fields. The open document lives in the state
+//! of `App`: the `Editor` of its project, and the metadata of the recording
+//! file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -446,6 +446,7 @@ pub(crate) fn App() -> Element {
     let mut view = use_signal(View::default);
     // The region that a person selected on the timeline, or `None`.
     let mut selection = use_signal(|| None::<Selected>);
+    // The timeline and the pause panel share the tool.
     let pause_tool = use_pause_tool();
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
@@ -462,7 +463,8 @@ pub(crate) fn App() -> Element {
             id: APP_ROOT_ID,
             class: "app-layout",
             // Each key press of the window comes here, except the keys of a
-            // text field, which stay in the field.
+            // text field, which stay in the field. Escape turns the pause tool
+            // off.
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
                     pause_tool.turn_off();
@@ -610,10 +612,11 @@ fn pick_and_load(
 /// the playhead, and the strip of the marks of the filters. `view` holds the
 /// zoom and the scroll of the view, and `transport` holds the playhead and the
 /// rate of playback. `selection` holds the region that a person selected on
-/// the tracks, and `banner` holds the message of the error banner: an edit
-/// of the view that applies clears it, and a refused edit writes its reason.
-/// It is a signal and not an `EventHandler`, so a render of `App` does not
-/// render the timeline again.
+/// the tracks, `pause_tool` holds the state of the pause tool, and `banner`
+/// holds the message of the error banner: an edit of the view that applies
+/// clears it, and a refused edit writes its reason. `banner` is a signal and
+/// not an `EventHandler`, so a render of `App` does not render the timeline
+/// again.
 ///
 /// The view of the tracks shows project time, before the filters. The strip
 /// of the marks is in the time of the render, after the filters. The playhead
@@ -717,11 +720,12 @@ fn mark_text(mark: &Mark) -> String {
 }
 
 /// The metadata of the open recording, the clip list, the speed panel, the
-/// fast-forward panel, the idle panel, the duration after all edits, the
-/// redaction panel, the color scheme panel, the keystroke HUD panel, the
-/// chapter panel, and the annotation panel. `selection` holds the region that
-/// a person selected on the timeline. The speed panel and the fast-forward
-/// panel take their region from it, through the time map of `rendered`.
+/// fast-forward panel, the idle panel, the pause panel, the duration after all
+/// edits, the redaction panel, the color scheme panel, the keystroke HUD panel,
+/// the chapter panel, and the annotation panel. `selection` holds the region
+/// that a person selected on the timeline. The speed panel and the fast-forward
+/// panel take their region from it, through the time map of `rendered`. The
+/// pause panel sets the duration of the next pause of `pause_tool`.
 /// `on_result` gets the outcome of each edit: `Ok`, or the message of the
 /// banner.
 #[component]
