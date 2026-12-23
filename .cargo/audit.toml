@@ -95,9 +95,9 @@ ignore = [
 
     # wasmtime 48.0.11, the runtime of nle-plugins. The fix is 48.0.12, which was
     # published on 2026-12-17, thus the 7-day cooldown ends on 2026-12-24. Until
-    # then, none of the three defects is in code that nle-plugins builds or runs.
+    # then, nle-plugins runs no code that has one of the three defects.
 
-    # An async fiber. nle-plugins makes only synchronous calls. Issue #739.
+    # An async fiber. The build has it, but each call is synchronous. Issue #739.
     "RUSTSEC-2026-0691",
     # Winch. nle-plugins builds only Cranelift. Issue #739.
     "RUSTSEC-2026-0692",
