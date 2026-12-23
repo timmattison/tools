@@ -1172,17 +1172,17 @@ An outer allowance is written `#[expect(lint, reason = "...")]`. `clippy::allow_
 
 ## Build Profile
 
-A dev build and a test build **must** give each crate line tables, and no more
-debug info than that. The `[profile.dev]` and `[profile.dev.package."*"]`
-sections of the root `Cargo.toml` set `debug = "line-tables-only"`.
+A dev build and a test build **must** give line tables, and no more debug info
+than that. The `[profile.dev]` section of the root `Cargo.toml` sets
+`debug = "line-tables-only"`, and that setting also applies to the dependencies.
 
 ### Why
 
-Cargo gives full debug info to each crate by default, and each binary and each
-test binary holds a copy of it. On 2026-12-23, this repository wrote 110 GB to
-the disk of one build host in 142 minutes. For a build of the tests of six
-crates, line tables decreased the target directory from 8.39 GB to 5.34 GB, and
-the executables above 5 MB from 5.67 GB to 2.99 GB.
+Cargo gives full debug info to each crate but a proc macro or a build script by
+default, and each binary and each test binary holds a copy of it. On 2026-12-23,
+this repository wrote 110 GB to the disk of one build host in 142 minutes. For a
+build of the tests of six crates, line tables decreased the target directory
+from 8.39 GB to 5.10 GB, and the executables above 5 MB from 5.67 GB to 2.80 GB.
 
 A panic backtrace still gives the file and the line of each frame. The one cost
 is that a debugger shows no variables. To debug one crate, change the profile
@@ -1642,11 +1642,10 @@ Each job of the Rust checks does these steps:
    Node.js 22.18 or later.
 3. Install the toolchain, the components, and the target `wasm32-wasip2` that
    `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
-4. Write a cargo config that gives the dependencies no debug information.
-5. Install `cargo-machete` and `cargo-audit`.
-6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
+4. Install `cargo-machete` and `cargo-audit`.
+5. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.
-7. Run `scripts/rust-checks.sh`.
+6. Run `scripts/rust-checks.sh`.
 
 The job of the plugin checks does these steps:
 
@@ -1662,8 +1661,7 @@ platform is sufficient.
 
 The workflow sets `CARGO_PROFILE_DEV_DEBUG=0` for each job, because debug
 information is most of the size of the target directory, and the disk of a
-Linux runner is small. That variable does not change the `package."*"` section
-of the [Build Profile](#build-profile), thus step 4 writes a config for it.
+Linux runner is small.
 
 ### To add a check
 

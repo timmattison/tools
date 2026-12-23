@@ -209,7 +209,7 @@ fn positions_in_backtrace(manifest: &str) -> Vec<String> {
 
     let output = isolated_cargo(&root, &temp.path().join("target"))
         .args(["run", "--offline", "--quiet", "--color", "never"])
-        // The config of the cargo home of a person or of CI can set a profile.
+        // The config of the cargo home of a person can set a profile.
         .env("CARGO_HOME", temp.path().join("cargo-home"))
         .env("RUST_BACKTRACE", "1")
         .output()

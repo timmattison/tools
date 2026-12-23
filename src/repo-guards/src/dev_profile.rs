@@ -1,9 +1,10 @@
 //! Guard: a dev build holds line tables, and no more debug info than that.
 //!
-//! Cargo gives full debug info to each crate of a dev build by default. Each
-//! binary and each test binary holds a copy of it, thus it is most of the bytes
-//! that a build of this workspace writes to the disk. Line tables are
-//! sufficient for a backtrace that gives the file and the line.
+//! Cargo gives full debug info to each crate of a dev build but a proc macro or
+//! a build script by default. Each binary and each test binary holds a copy of
+//! it, thus it is most of the bytes that a build of this workspace writes to the
+//! disk. Line tables are sufficient for a backtrace that gives the file and the
+//! line.
 //!
 //! [`violations`] reads the root manifest with a TOML parser, because one
 //! setting has many spellings: a table header, a dotted key, an inline table,

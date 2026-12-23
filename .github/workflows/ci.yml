@@ -93,16 +93,6 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      - name: Give the dependencies no debug information
-        # CARGO_PROFILE_DEV_DEBUG does not change the `package."*"` section of
-        # the root Cargo.toml, which gives the dependencies line tables. No
-        # environment variable names that section, but a cargo config does. The
-        # file is in the cargo home, thus the checkout stays clean.
-        run: |
-          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-          mkdir -p "$cargo_home"
-          printf '\n[profile.dev.package."*"]\ndebug = 0\n' >> "$cargo_home/config.toml"
-
       - name: Install cargo-machete
         uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2.87.30
         with:
