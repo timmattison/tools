@@ -1,6 +1,7 @@
 //! The manifest of a plugin, `plugin.json`.
 
 use std::fmt;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -337,6 +338,32 @@ impl Manifest {
     }
 }
 
+/// Reads the text of the manifest in `file`: a regular file of at most
+/// [`MAX_MANIFEST_BYTES`].
+fn read_manifest(file: &Path) -> Result<String, ManifestError> {
+    let read_error = |source| ManifestError::Read {
+        path: file.to_path_buf(),
+        source,
+    };
+    // The open of a FIFO waits for a writer, thus this check comes before it.
+    if !std::fs::metadata(file).map_err(read_error)?.is_file() {
+        return Err(read_error(io::Error::other("it is not a regular file")));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|open| open.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(read_error)?;
+    if u64::try_from(bytes.len()).is_ok_and(|length| length <= MAX_MANIFEST_BYTES) {
+        String::from_utf8(bytes)
+            .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))
+    } else {
+        Err(ManifestError::Size {
+            path: file.to_path_buf(),
+            limit: MAX_MANIFEST_BYTES,
+        })
+    }
+}
+
 /// A plugin folder whose manifest and component path obey the rules.
 #[derive(Debug, Clone)]
 pub struct PluginFolder {
@@ -359,9 +386,7 @@ impl PluginFolder {
             let path = path.to_path_buf();
             move |source| ManifestError::Read { path, source }
         };
-        let file = folder.join(Manifest::FILE_NAME);
-        let text = std::fs::read_to_string(&file).map_err(read_error(&file))?;
-        let manifest = Manifest::parse(&text)?;
+        let manifest = Manifest::parse(&read_manifest(&folder.join(Manifest::FILE_NAME))?)?;
 
         let root = folder.canonicalize().map_err(read_error(folder))?;
         let entry = &manifest.entry;
