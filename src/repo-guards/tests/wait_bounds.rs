@@ -370,6 +370,11 @@ fn a_limit_of_60_seconds_or_more_passes() {
         "receiver.recv_timeout(Duration::from_mins(1));",
         "let deadline = Instant::now() + Duration::from_secs(600);",
         "assert!(start.elapsed().as_secs() < 60);",
+        // The fallback applies only after the deadline.
+        "let deadline = Instant::now() + Duration::from_secs(90);\n\
+         let left = deadline.checked_duration_since(Instant::now());\n\
+         receiver.recv_timeout(left.unwrap_or(Duration::from_millis(1)));\n\
+         receiver.recv_timeout(left.unwrap_or_else(|| Duration::from_millis(1)));",
     ] {
         assert_clean(body);
     }
