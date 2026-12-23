@@ -5854,6 +5854,98 @@ fn the_tooltip_of_each_button_names_its_keys() {
     }
 }
 
+/// The class of the layer that shows while the pause tool is on.
+const PAUSE_LAYER: &str = "class=\"timeline-pause-layer\"";
+
+impl Window {
+    /// Whether the pause tool is on, read from the page.
+    fn pause_tool_is_on(&self) -> bool {
+        self.html().contains(PAUSE_LAYER)
+    }
+
+    /// Clicks the Pause Tool button, and gives back the layer of the tool: the
+    /// newest element with a pointer down listener.
+    fn turn_pause_tool_on(&mut self) -> ElementId {
+        self.click(self.pause_tool_button());
+        assert!(self.pause_tool_is_on(), "{}", self.html());
+        let layers = self.newest_listeners_of("pointerdown");
+        let [layer] = layers[..] else {
+            panic!("the pause tool made the layers {layers:?}")
+        };
+        layer
+    }
+
+    /// Adds a pause at `seconds` of a project of `FIXTURE_DURATION` seconds,
+    /// with a click of the pause tool, and turns the tool off. The view must
+    /// show the whole project.
+    async fn add_pause(&mut self, seconds: f64) {
+        let layer = self.turn_pause_tool_on();
+        self.pointer_on(layer, "pointerdown", timeline_x(seconds), 1);
+        self.click(self.pause_tool_button());
+        self.settle().await;
+    }
+}
+
+#[tokio::test]
+async fn escape_turns_the_pause_tool_off() {
+    let mut window = open_recording().await;
+    for control in [window.timeline_view(), window.pause_tool_button()] {
+        window.turn_pause_tool_on();
+        window.press_named(control, Key::Escape);
+        assert!(!window.pause_tool_is_on(), "{control:?}");
+        // With the tool off, Escape does not turn it on.
+        window.press_named(control, Key::Escape);
+        assert!(!window.pause_tool_is_on(), "{control:?}");
+    }
+}
+
+#[tokio::test]
+async fn escape_in_a_text_field_keeps_the_pause_tool_on() {
+    let mut window = open_recording().await;
+    window.turn_pause_tool_on();
+    for field in window.text_fields() {
+        window.press_named(field, Key::Escape);
+        assert!(window.pause_tool_is_on(), "{field:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_recording_turns_the_pause_tool_off() {
+    let fakes = Fakes::new()
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())))
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())));
+    let mut window = Window::open(&fakes);
+    window.click(window.open_button());
+    window.settle().await;
+    window.note_open_buttons();
+    window.turn_pause_tool_on();
+
+    window.click(window.open_button());
+    window.settle().await;
+
+    assert!(!window.pause_tool_is_on(), "{}", window.html());
+}
+
+#[tokio::test]
+async fn undo_and_redo_remove_and_restore_a_pause_of_the_pause_tool() {
+    let mut window = open_recording().await;
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+    window.add_pause(20.0).await;
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 6.3s")), "{page}");
+
+    window.click(window.undo_button());
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+
+    window.click(window.redo_button());
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 6.3s")), "{page}");
+}
+
 /// The data of a pointer event of a mouse at `client_x`, at the top of the
 /// window, with `buttons` held and `button` as the button that changed.
 pub(super) fn pointer_data(
