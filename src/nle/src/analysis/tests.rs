@@ -116,6 +116,26 @@ fn an_analyzer_whose_plugin_is_not_loaded_gives_the_name_and_the_next_step() {
 }
 
 #[test]
+fn an_analyzer_of_a_kind_with_no_prefix_gives_the_kind_and_the_next_step() {
+    let mut registry = AnalyzerRegistry::new();
+    registry.register(
+        FilterKind::new("plugin:find-pauses"),
+        Arc::new(|_: &[Event], _: &FilterOptions| Ok(Analysis::default())),
+    );
+
+    let outcomes = registry.run(&[], &[applied("find-pauses")]);
+
+    assert_eq!(
+        outcomes,
+        [Err(
+            "the kind `find-pauses` names no plugin, because it has no prefix `plugin:`. Remove \
+             the analyzer. If its plugin is loaded, add it again."
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
 fn an_answer_with_a_time_or_a_value_that_is_out_of_range_is_a_failure() {
     for time in [-0.5, f64::NAN, f64::INFINITY] {
         let reason = outcome(Analysis {

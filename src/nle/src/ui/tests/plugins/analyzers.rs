@@ -728,7 +728,7 @@ async fn an_analyzer_of_a_kind_with_no_prefix_has_a_row_with_its_reason_and_remo
     assert_eq!(text, PAUSES);
     assert!(below.contains("class=\"plugin-failure"), "{below}");
     assert!(
-        below.contains("no analyzer plugin `find-pauses` is loaded"),
+        below.contains("the kind `find-pauses` names no plugin"),
         "{below}"
     );
 
