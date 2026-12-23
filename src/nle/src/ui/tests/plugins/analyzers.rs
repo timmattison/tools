@@ -400,6 +400,52 @@ async fn each_render_runs_the_analyzers_again() {
     assert_eq!(strip_of(&document.page()).len(), 2);
 }
 
+/// New limits load the plugins again, and the analyzers then run again. Thus an
+/// analyzer that failed at the old limits gives its analysis.
+#[tokio::test]
+async fn new_limits_run_the_analyzers_again() {
+    let home = Home::new(&[("pauses", ANALYZER)]);
+    // One call gets all the events, thus this data passes the memory limit. The
+    // preview does not replay an input event.
+    let mut loaded = recording_with_pauses();
+    loaded.recording.events[0].event_type = EventType::Input;
+    loaded.recording.events[0].data = "x".repeat(4 << 20);
+    let fakes = Fakes::new()
+        .pick(picked())
+        .load(Answer::Ready(Ok(loaded)))
+        .plugins(home.store());
+    let mut window = window_with_recording(&fakes).await;
+    window.plugins_loaded().await;
+    // The first load can end before or after the open of the recording. This
+    // load ends after it, thus it makes the Show Log button of the plugin, then
+    // the button of the form.
+    window.apply_limits(["4", "10", "300"]);
+    window.plugins_loaded().await;
+    let [_, add] = window.newest[..] else {
+        panic!("the load made {:?}", window.newest);
+    };
+    window.click(add);
+    window.analyzers_done().await;
+
+    let page = window.html();
+    let rows = rows_of(&page);
+    let (_, below) = &rows[0];
+    assert!(below.contains("class=\"plugin-failure"), "{below}");
+    let limit = "the limit of one call is 4194304 bytes";
+    assert!(below.contains(limit), "{below}");
+    assert_eq!(strip_of(&page), []);
+
+    window.apply_limits(["1024", "10", "300"]);
+    window.plugins_loaded().await;
+    window.analyzers_done().await;
+
+    let found = ["pause of 3.0 s at 0m 1.0s", "pause of 5.0 s at 0m 5.0s"];
+    assert_eq!(
+        rows_of(&window.html()),
+        [(PAUSES.to_owned(), pauses("2", "5 s", &found))]
+    );
+}
+
 /// A trap, an `err` answer, a limit, and an absent plugin. Each failure shows in
 /// the row of its analyzer. The render, the preview, and the other analyzers are
 /// as with no failed analyzer, and there is no banner.
