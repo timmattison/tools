@@ -271,6 +271,33 @@ fn a_quiet_name_that_also_names_a_limit_is_refused() {
 }
 
 #[test]
+fn a_short_name_in_a_part_of_a_limit_does_not_excuse_the_limit() {
+    for (limit, millis) in [
+        ("Duration::from_secs(2) * POLL_ATTEMPTS", 6_000),
+        ("POLL_ATTEMPTS * Duration::from_secs(2)", 6_000),
+        ("Duration::from_secs(POLL_ATTEMPTS * 2)", 6_000),
+        ("Duration::from_secs(6) / POLL_ATTEMPTS", 2_000),
+        ("Duration::from_secs(5) + SETTLE", 5_300),
+        ("SETTLE + Duration::from_secs(5)", 5_300),
+        ("Duration::from_secs(5) - SETTLE", 4_700),
+    ] {
+        let report = audit(&[(
+            "tests/cli.rs",
+            &format!(
+                "const POLL_ATTEMPTS: u32 = 3;\n\
+                 const SETTLE: Duration = Duration::from_millis(300);\n\
+                 #[test]\nfn waits() {{ receiver.recv_timeout({limit}); }}\n"
+            ),
+        )]);
+        assert_eq!(
+            found(&report),
+            [(None, Duration::from_millis(millis))],
+            "{limit}\n{report}"
+        );
+    }
+}
+
+#[test]
 fn the_report_tells_what_to_do() {
     let report = audit_body("receiver.recv_timeout(Duration::from_secs(2));").to_string();
     for part in [
@@ -301,12 +328,16 @@ fn a_quiet_time_a_settle_time_and_a_poll_interval_pass() {
          const SETTLE_BEFORE_SIGNAL: Duration = Duration::from_millis(300);\n\
          const POLL_INTERVAL: Duration = Duration::from_millis(20);\n\
          const QUIET_MS: u64 = 500;\n\
+         const QUIET_SECS: u64 = 1;\n\
          fn stays_silent(quiet: Duration) { receiver.recv_timeout(quiet); }\n\
          #[test]\nfn waits() {\n    \
          assert!(receiver.recv_timeout(QUIET).is_err());\n    \
          assert!(receiver.recv_timeout(Duration::from_millis(QUIET_MS)).is_err());\n    \
          let settled = Instant::now() + SETTLE_BEFORE_SIGNAL;\n    \
          while start.elapsed() < QUIET * 2 {}\n    \
+         receiver.recv_timeout(2 * QUIET / 3);\n    \
+         receiver.recv_timeout(QUIET + SETTLE_BEFORE_SIGNAL);\n    \
+         receiver.recv_timeout(Duration::new(QUIET_SECS, 0) - POLL_INTERVAL);\n    \
          lines.wait_timeout(guard, remaining.min(POLL_INTERVAL));\n    \
          stays_silent(QUIET);\n}\n",
     )]);
