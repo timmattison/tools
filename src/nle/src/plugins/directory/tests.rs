@@ -149,7 +149,7 @@ fn an_analyzer_registers_under_its_kind_and_is_no_filter() {
         panic!("each analyzer has one outcome");
     };
     let pauses = pauses.as_ref().expect("the example answers");
-    assert_eq!(pauses.markers.len(), 1, "{pauses:?}");
+    assert_eq!(pauses.marks.len(), 1, "{pauses:?}");
     let reason = grid.as_ref().expect_err("a filter is no analyzer");
     assert!(
         reason.contains("no analyzer plugin `snap-to-grid`"),
@@ -158,7 +158,7 @@ fn an_analyzer_registers_under_its_kind_and_is_no_filter() {
     let echo = conformance
         .as_ref()
         .expect("the conformance plugin answers");
-    assert_eq!(echo.markers.len(), 2, "{echo:?}");
+    assert_eq!(echo.marks.len(), 2, "{echo:?}");
 }
 
 #[test]

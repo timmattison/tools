@@ -543,7 +543,7 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
             running.fetch_sub(1, Ordering::SeqCst);
             let _ = report.send(RunEvent::Ended(last));
             Ok(Analysis {
-                markers: Vec::new(),
+                marks: Vec::new(),
                 metrics: vec![Metric {
                     name: "Last event".to_owned(),
                     value: last,

@@ -55,7 +55,7 @@ fn an_analyzer_gets_the_events_and_its_options_and_its_answer_comes_back() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&calls);
     let analysis = Analysis {
-        markers: vec![marker(4.0), marker(0.0)],
+        marks: vec![marker(4.0), marker(0.0)],
         metrics: vec![metric(-2.5)],
     };
     let answer = analysis.clone();
@@ -119,7 +119,7 @@ fn an_analyzer_whose_plugin_is_not_loaded_gives_the_name_and_the_next_step() {
 fn an_answer_with_a_time_or_a_value_that_is_out_of_range_is_a_failure() {
     for time in [-0.5, f64::NAN, f64::INFINITY] {
         let reason = outcome(Analysis {
-            markers: vec![marker(0.0), marker(time)],
+            marks: vec![marker(0.0), marker(time)],
             ..Analysis::default()
         })
         .unwrap_err();
@@ -152,15 +152,15 @@ fn an_answer_with_a_time_or_a_value_that_is_out_of_range_is_a_failure() {
 #[test]
 fn an_answer_with_too_many_items_is_a_failure() {
     let most = Analysis {
-        markers: vec![marker(1.0); MAX_ANSWER_ITEMS],
+        marks: vec![marker(1.0); MAX_ANSWER_ITEMS],
         metrics: vec![metric(1.0); MAX_ANSWER_ITEMS],
     };
     assert_eq!(outcome(most.clone()), Ok(most.clone()));
 
-    let mut markers = most.clone();
-    markers.markers.push(marker(1.0));
+    let mut marks = most.clone();
+    marks.marks.push(marker(1.0));
     assert_eq!(
-        outcome(markers).unwrap_err(),
+        outcome(marks).unwrap_err(),
         "the analyzer gave 10001 markers, and the most is 10000. Change its options to get \
          fewer, or tell the author of the plugin."
     );

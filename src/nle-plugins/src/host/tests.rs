@@ -336,7 +336,7 @@ fn loaded_analyzer(fixture: &Fixture) -> AnalyzerPlugin {
     }
 }
 
-/// The module keeps its answer in its memory: the result at 64, one marker at
+/// The module keeps its answer in its memory: the result at 64, one mark at
 /// 128, two metrics at 256, and the texts at 512. The value of the first metric
 /// is the count of the events that the call got.
 #[test]
@@ -366,7 +366,7 @@ fn an_analyzer_plugin_loads_and_answers() {
     assert_eq!(
         analysis,
         Analysis {
-            markers: vec![Mark {
+            marks: vec![Mark {
                 time: 1.5,
                 label: "日本語".to_owned(),
             }],

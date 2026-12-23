@@ -168,7 +168,7 @@ impl Analyses {
                 .flat_map(|(analyzer, analysis)| {
                     let kind = &analyzer.kind;
                     let name = plugin_of(kind).unwrap_or(kind.as_str());
-                    let markers = analysis.markers.iter().cloned();
+                    let markers = analysis.marks.iter().cloned();
                     markers.map(|marker| (name.to_owned(), marker))
                 })
                 .collect()
@@ -201,7 +201,7 @@ fn hint(text: &str) -> Element {
 
 /// One row for each metric of `analysis`, then one line for each marker.
 fn analysis_rows(analysis: &Analysis) -> Element {
-    if analysis.metrics.is_empty() && analysis.markers.is_empty() {
+    if analysis.metrics.is_empty() && analysis.marks.is_empty() {
         return hint(FOUND_NOTHING);
     }
     rsx! {
@@ -211,9 +211,9 @@ fn analysis_rows(analysis: &Analysis) -> Element {
                 span { class: "metadata-value plugin-text", {metric_text(metric)} }
             }
         }
-        if !analysis.markers.is_empty() {
+        if !analysis.marks.is_empty() {
             ul { class: "analyzer-markers",
-                for (index, marker) in analysis.markers.iter().enumerate() {
+                for (index, marker) in analysis.marks.iter().enumerate() {
                     li { class: "plugin-text", key: "{index}", {mark_text(marker)} }
                 }
             }

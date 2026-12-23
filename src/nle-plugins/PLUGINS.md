@@ -6,7 +6,7 @@ or an analyzer plugin in Rust.
 
 - A **filter** changes the recording.
 - An **analyzer** reads the edited recording and changes nothing. It gives
-  markers, which show on the timeline, and metrics, which show in a panel.
+  marks, which show on the timeline, and metrics, which show in a panel.
 
 **The plugin API has the version 0.1.1.** A plugin for the version 0.1.0 still
 loads. Below 1.0.0, a new minor version of the API can break your plugin. The
@@ -145,7 +145,7 @@ each form.
    ```
 
    An analyzer gets the events of the whole edited recording, after each filter
-   of the project. It answers markers and metrics. The markers use the times of
+   of the project. It answers marks and metrics. The marks use the times of
    the events. The unit of a metric is text that the editor shows after the
    value.
 
@@ -157,25 +157,25 @@ each form.
 
    impl Analyzer for FindEnter {
        fn analyze(events: Vec<Event>, _options: Vec<OptionEntry>) -> Result<Analysis, String> {
-           let markers: Vec<Mark> = events
+           let marks: Vec<Mark> = events
                .iter()
                .filter(|event| event.kind == EventKind::Input && event.data.contains('\r'))
                .map(|event| Mark { time: event.time, label: "Enter".to_owned() })
                .collect();
            let metrics = vec![Metric {
                name: "Presses of Enter".to_owned(),
-               value: markers.len() as f64,
+               value: marks.len() as f64,
                unit: None,
            }];
-           Ok(Analysis { markers, metrics })
+           Ok(Analysis { marks, metrics })
        }
    }
 
    nle_plugin_guest::export_analyzer!(FindEnter);
    ```
 
-   The time of a marker must be finite and not below zero, and the value of a
-   metric must be finite. An analysis has at most 10,000 markers and at most
+   The time of a mark must be finite and not below zero, and the value of a
+   metric must be finite. An analysis has at most 10,000 marks and at most
    10,000 metrics.
 
 4. Build the component:
@@ -317,8 +317,8 @@ and the project does not change.
 
 To use an analyzer, select it in the **Analyzers** panel, set its options, and
 click **Add Analyzer**. The editor runs the analyzer after each render. The panel
-shows the metrics and the markers, and the strip under the tracks shows the
-markers.
+shows the metrics and the marks, and the strip under the tracks shows the
+marks.
 
 ## What a plugin can do
 

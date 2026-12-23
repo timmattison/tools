@@ -450,10 +450,10 @@ interface analyzer {
     }
 
     /// What an analyzer found. The editor refuses an analysis with more than
-    /// 10,000 markers or more than 10,000 metrics.
+    /// 10,000 marks or more than 10,000 metrics.
     record analysis {
         /// Places on the timeline. Each time is finite and not below zero.
-        markers: list<mark>,
+        marks: list<mark>,
         /// Numbers about the whole timeline, in the order that the editor
         /// shows them.
         metrics: list<metric>,
@@ -461,7 +461,7 @@ interface analyzer {
 
     /// The analyzer. It gets the events of the edited recording, after each
     /// filter of the project, in the order that they play. The times start at
-    /// the start of the edited recording, and the markers use the same times.
+    /// the start of the edited recording, and the marks use the same times.
     ///
     /// The editor calls it after each render. An `err` answer does not fail the
     /// render: the editor shows the message in the place of the analysis.
@@ -479,9 +479,10 @@ The issue gives an analyzer no options. This design gives it options, because
 the manifest of every plugin type declares options, and the settings panel
 works the same for each type.
 
-The editor shows the markers on the timeline (issue #150) and in the panel of
-the analyzers, and it shows the metrics in that panel. The chapter panel does
-not show the markers (issue #811, decision D-811-2).
+The window calls a mark of an analyzer a marker, because the strip also shows
+the marks of the filters. The editor shows the markers on the timeline (issue
+#150) and in the panel of the analyzers, and it shows the metrics in that panel.
+The chapter panel does not show the markers (issue #811, decision D-811-2).
 
 ### The renderer world
 

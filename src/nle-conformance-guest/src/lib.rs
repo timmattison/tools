@@ -97,7 +97,7 @@ impl SpanFilter for Conformance {
 guest::export_span_filter!(Conformance);
 
 impl Analyzer for Conformance {
-    /// The probe `echo` gives one marker for each event, with its time and its
+    /// The probe `echo` gives one mark for each event, with its time and its
     /// text, and one metric with the argument as its unit.
     fn analyze(events: Vec<Event>, options: Vec<OptionEntry>) -> Result<Analysis, String> {
         let argument = text(&options, "argument")?;
@@ -106,13 +106,13 @@ impl Analyzer for Conformance {
         if probe != "echo" {
             return Err(format!("no probe of an analyzer has the name `{probe}`"));
         }
-        let markers: Vec<Mark> = events
+        let marks: Vec<Mark> = events
             .into_iter()
             .map(|Event { time, data, .. }| Mark { time, label: data })
             .collect();
-        let count = u32::try_from(markers.len()).map_err(|error| error.to_string())?;
+        let count = u32::try_from(marks.len()).map_err(|error| error.to_string())?;
         Ok(Analysis {
-            markers,
+            marks,
             metrics: vec![Metric {
                 name: "events".to_owned(),
                 value: f64::from(count),

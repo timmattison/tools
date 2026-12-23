@@ -232,7 +232,7 @@ impl From<abi::Span> for Span {
 impl From<abi::Analysis> for Analysis {
     fn from(analysis: abi::Analysis) -> Self {
         Self {
-            markers: analysis.markers.into_iter().map(Into::into).collect(),
+            marks: analysis.marks.into_iter().map(Into::into).collect(),
             metrics: analysis
                 .metrics
                 .into_iter()

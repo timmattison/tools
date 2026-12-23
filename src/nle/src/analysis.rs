@@ -1,6 +1,6 @@
 //! The analyzers: the registry that runs them, and what they give. Issue #811.
 //!
-//! An analyzer reads the edited recording after a render, and it gives markers
+//! An analyzer reads the edited recording after a render, and it gives marks
 //! and metrics. It changes no event, thus it is no part of the pipeline, and a
 //! failure of it changes nothing in the render, the preview, or the export.
 
@@ -15,7 +15,7 @@ use crate::types::{AppliedAnalyzer, Event, FilterKind, FilterOptions};
 #[cfg(test)]
 mod tests;
 
-/// The most markers, and the most metrics, that one analyzer gives. The window
+/// The most marks, and the most metrics, that one analyzer gives. The window
 /// draws an element for each one, thus an answer with no limit stops it.
 pub const MAX_ANSWER_ITEMS: usize = 10_000;
 
@@ -35,7 +35,7 @@ pub struct Metric {
 pub struct Analysis {
     /// The places that the analyzer marks, in its own order. The times are those
     /// of the edited recording.
-    pub markers: Vec<Mark>,
+    pub marks: Vec<Mark>,
     /// The numbers that the analyzer measured, in its own order.
     pub metrics: Vec<Metric>,
 }
@@ -78,9 +78,9 @@ impl AnalyzerRegistry {
     /// reason, with the next step. These are failures too:
     ///
     /// - No analyzer has the kind, because its plugin is not loaded.
-    /// - The time of a marker is not finite or is below zero.
+    /// - The time of a mark is not finite or is below zero.
     /// - The value of a metric is not finite.
-    /// - There are more than [`MAX_ANSWER_ITEMS`] markers or metrics.
+    /// - There are more than [`MAX_ANSWER_ITEMS`] marks or metrics.
     #[must_use]
     pub fn run(
         &self,
@@ -112,7 +112,7 @@ fn not_loaded(kind: &FilterKind) -> String {
 /// The `analysis` as it is, or the reason why the window cannot show it.
 fn checked(analysis: Analysis) -> Result<Analysis, String> {
     for (count, items) in [
-        (analysis.markers.len(), "markers"),
+        (analysis.marks.len(), "markers"),
         (analysis.metrics.len(), "metrics"),
     ] {
         if count > MAX_ANSWER_ITEMS {
@@ -123,9 +123,9 @@ fn checked(analysis: Analysis) -> Result<Analysis, String> {
         }
     }
     if let Some(Mark { time, .. }) = analysis
-        .markers
+        .marks
         .iter()
-        .find(|marker| !(marker.time.is_finite() && marker.time >= 0.0))
+        .find(|mark| !(mark.time.is_finite() && mark.time >= 0.0))
     {
         return Err(format!(
             "the analyzer gave a marker at {time} s. A time must be finite and not below zero. \

@@ -299,8 +299,8 @@ fn the_example_analyzer_marks_each_pause() {
         time,
         label: label.to_owned(),
     };
-    let expected = |markers, count, longest| Analysis {
-        markers,
+    let expected = |marks, count, longest| Analysis {
+        marks,
         metrics: vec![
             Metric {
                 name: "Pauses".to_owned(),
@@ -342,7 +342,7 @@ fn analyzer_probe(name: &str, argument: &str, limits: Limits) -> Result<Analysis
 /// The analyzer gets each event, and the editor gets each marker and each metric.
 #[test]
 fn the_events_and_the_analysis_cross_the_boundary() {
-    let markers = events()
+    let marks = events()
         .into_iter()
         .map(|event| Mark {
             time: event.time,
@@ -356,7 +356,7 @@ fn the_events_and_the_analysis_cross_the_boundary() {
     }];
     assert_eq!(
         analyzer_probe("echo", "日本語 🎉", Limits::default()),
-        Ok(Analysis { markers, metrics })
+        Ok(Analysis { marks, metrics })
     );
 }
 
