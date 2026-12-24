@@ -4,7 +4,10 @@
 //!
 //! The start of an annotation is a time on the timeline before the filters,
 //! from a text field, like the time of a chapter. The panel does not read the
-//! playhead, because the playhead is a time of the edited recording.
+//! playhead, because the playhead is a time of the edited recording. A drag of
+//! the bar of an annotation on the timeline also changes its start or its
+//! duration, and an open edit of that annotation takes the new times (see
+//! `Form::for_annotations`).
 
 use dioxus::prelude::*;
 
@@ -121,8 +124,9 @@ struct Form {
     corner_radius: String,
     transition: TransitionChoice,
     fade: String,
-    /// The marker that Edit put in the form, as the project held it then.
-    /// `None` when the form adds a marker.
+    /// The marker that the form edits, as the project held it when Edit put it
+    /// in the form or when the form took its new times. `None` when the form
+    /// adds a marker.
     target: Option<AnnotationMarker>,
 }
 
@@ -199,15 +203,21 @@ impl Form {
         self.fill_look(&preset.content(String::new()));
     }
 
+    /// Puts the start and the duration of `marker` in the form, and makes
+    /// `marker` the target. The other fields stay.
+    fn take_times(&mut self, marker: &AnnotationMarker) {
+        self.start = format!("{}", marker.start.get());
+        self.duration = format!("{}", marker.duration.get());
+        self.target = Some(marker.clone());
+    }
+
     /// The form of `marker`, with `marker` as its target.
     fn from_marker(marker: &AnnotationMarker) -> Self {
         let mut form = Self {
-            start: format!("{}", marker.start.get()),
-            duration: format!("{}", marker.duration.get()),
             text: marker.content.text.clone(),
-            target: Some(marker.clone()),
             ..Self::default()
         };
+        form.take_times(marker);
         form.fill_look(&marker.content);
         form
     }
@@ -258,15 +268,31 @@ impl Form {
         Ok((start, duration, content))
     }
 
-    /// The form as it is for a project with these `annotations`. An undo or a
-    /// redo can remove the marker, change it, or give its id to a different
-    /// marker. Thus a form whose marker the project does not hold exactly is
-    /// the default form. A redo that gives back the exact marker gives back
-    /// the edit too.
+    /// The form as it is for a project with these `annotations`.
+    ///
+    /// A drag of the bar on the timeline changes the start or the duration of
+    /// the marker, and not its content. Then the edit stays open: the form
+    /// takes the start and the duration of the marker, and it keeps the other
+    /// fields that the person typed. An undo or a redo of a drag does the same.
+    ///
+    /// An undo or a redo can also remove the marker, change its content, or
+    /// give its id to a different marker. Thus a form whose marker the project
+    /// holds with a different content, or does not hold, is the default form. A
+    /// change that gives back the exact marker gives back this form too.
     fn for_annotations(&self, annotations: &[AnnotationMarker]) -> Self {
-        match &self.target {
-            Some(marker) if !annotations.contains(marker) => Self::default(),
-            _ => self.clone(),
+        let Some(target) = &self.target else {
+            return self.clone();
+        };
+        let same =
+            |known: &&AnnotationMarker| known.id == target.id && known.content == target.content;
+        match annotations.iter().find(same) {
+            None => Self::default(),
+            Some(marker) if marker == target => self.clone(),
+            Some(marker) => {
+                let mut form = self.clone();
+                form.take_times(marker);
+                form
+            }
         }
     }
 }
