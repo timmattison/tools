@@ -309,6 +309,7 @@ altscreen = { path = "src/altscreen" }
 ghrest = { path = "src/ghrest" }
 gitscratch = { path = "src/gitscratch" }
 httpfile = { path = "src/httpfile" }
+modtree = { path = "src/modtree" }
 occ = { path = "src/occ" }
 portplz-core = { path = "src/portplz-core" }
 proctree = { path = "src/proctree" }
