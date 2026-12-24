@@ -276,6 +276,16 @@ fn a_text_that_leaves_the_frame_shows_only_its_part_in_the_frame() {
     }
 }
 
+/// Each glyph here adds to the row of the text in the direction of the end of the
+/// range of an `i32`, thus a draw of the glyph overflows.
+#[test]
+fn a_text_far_above_or_below_the_frame_draws_nothing() {
+    for (y, text, size) in [(i32::MIN, "█", 48.0), (i32::MAX, "g", MAX_TEXT_SIZE)] {
+        let canvas = canvas_with_text(0, y, text, style(size));
+        assert_eq!(changed(&canvas), [], "{y}");
+    }
+}
+
 /// The pixel at the middle of a thick line has the full color, and a character
 /// that covers a pixel two times does not blend it two times.
 #[test]
