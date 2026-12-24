@@ -165,6 +165,7 @@ Benefits of the channel-based shutdown:
 - `prhash` - Progress Hash (custom template with dynamic width)
 - `grind` - the progress bar of the replay, through `gitscratch`'s `Console` (feature `progress`)
 - `grime` - the spinner of the merge phases, through the same `Console`
+- `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
 
@@ -240,6 +241,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 
 ### Crates Currently Using testcolor
 
+- `ccviz` - the end-to-end tests that read standard error, and the progress bar
+  on a terminal
 - `cdknuke` - the help test of the options that it shares with `rr` and
   `nodenuke`, and the end-to-end tests of a dry run and a real run
 - `cdva` - the help tests: the long help of `--strict`, and the long name of
