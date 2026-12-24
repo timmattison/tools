@@ -1730,12 +1730,12 @@ fn each_spelling_of_the_arguments_is_read() {
         let files = [("package.json", SLOW_PACKAGE)];
         assert_hook(&hook, &files, &[("package.json", SLOW, 1)]);
     }
-    // The subcommand comes from a variable. The body refuses it as a program
-    // name, and the call refuses it as a subcommand.
+    // The subcommand comes from a variable. Only the call reads the command,
+    // and it refuses the subcommand.
     assert_hook(
         "run() { \"$@\" \"$SUBCOMMAND\"; }\nrun cargo\n",
         &[],
-        &[(HOOK, NOT_READ, 2)],
+        &[(HOOK, NOT_READ, 1)],
     );
     // These words after the arguments are data.
     for (body, call) in [
@@ -1744,6 +1744,40 @@ fn each_spelling_of_the_arguments_is_read() {
         ("\"$@\" -- \"$@\"", "run cargo fmt"),
     ] {
         assert_hook(&format!("run() {{ {body}; }}\n{call}\n"), &[], &[]);
+    }
+}
+
+#[test]
+fn a_command_with_the_arguments_counts_one_time() {
+    let script = [("scripts/run.sh", "\"$@\" cargo test\n")];
+    for hook in [
+        "run() { \"$@\" cargo test; }\nrun nice\n",
+        "run() { setsid \"$@\" cargo test; }\nrun nice\n",
+        // A source with no call has no arguments.
+        "run() { \"$@\" cargo test; }\n",
+        "\"$@\" cargo test\n",
+        "run() { . ./scripts/run.sh; }\nrun nice\n",
+    ] {
+        assert_hook(hook, &script, &[(HOOK, SLOW, 1)]);
+    }
+    // Only the call knows the program.
+    for (body, call) in [
+        ("for f in $FILES; do \"$@\" \"$f\"; done", "each shellcheck"),
+        (
+            "for f in $FILES; do \"$@\" \"$f\"; done",
+            "each rustfmt --check",
+        ),
+    ] {
+        assert_hook(&format!("each() {{ {body}; }}\n{call}\n"), &[], &[]);
+    }
+    // A wrapper before the arguments cannot run the function `lint`.
+    assert_hook("lint() { nice \"$@\" lint; }\nlint -n 5\n", &[], &[]);
+    for hook in [
+        // The wrapper before the arguments says that the code is not shell.
+        "run() { uv run \"$@\" -m scripts.checks; }\nrun --quiet\n",
+        "run() { nohup --x ./scripts/gone \"$@\"; }\nrun cargo fmt\n",
+    ] {
+        assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
 }
 
