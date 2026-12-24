@@ -776,8 +776,9 @@ preview pane of `nle` does not draw annotations yet.
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` and the web export of `beta` show the result as a terminal shows
-it. The video export of `beta` draws only a block cursor, shown or hidden, thus
-it shows the visibility but not the shape, the blink, or the color.
+it. The video export of `beta` also draws the visibility, the shape, the blink,
+and the color. The [README of beta](../beta/README.md#the-cursor-in-a-video)
+gives the rules of that draw.
 
 The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:

@@ -3,8 +3,8 @@
 //!
 //! The `Writer` of `termstate::paint` is the model of the output terminal. It
 //! paints a target screen with the fewest bytes. The function `restore` brings
-//! the output terminal to the full screen and to each state of the emulator
-//! that the screen does not show. The viewport filter uses this module, and the
+//! the output terminal to the full screen and to the modes of the emulator that
+//! the screen does not show. The viewport filter uses this module, and the
 //! splice of the clips uses it too.
 
 use termstate::paint::{cup, sgr, HIDE_CURSOR};
@@ -32,6 +32,9 @@ const AUTOWRAP_OFF: &str = "\x1b[?7l";
 /// CUP, then mode 25), and last the unfinished sequence of `terminal`. The
 /// cursor gets a CUP only when no wrap is pending, because a CUP ends a pending
 /// wrap.
+///
+/// The bytes do not set the colors of OSC 4, OSC 10, and OSC 11, or the shape,
+/// the blink, and the color of the cursor (`TerminalState::cursor_look`).
 ///
 /// The output terminal reads the unfinished sequence last, so the events after
 /// it finish the sequence. The output terminal must have the default character
