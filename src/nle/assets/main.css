@@ -711,11 +711,13 @@ h3 {
 }
 
 .annotation-mark-dragged {
+  z-index: 4;
   box-shadow: inset 0 0 0 1px #f9e2af;
   cursor: grabbing;
 }
 
 .annotation-mark-resized {
+  z-index: 4;
   box-shadow: inset 0 0 0 1px #f9e2af;
   cursor: ew-resize;
 }
