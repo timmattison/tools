@@ -86,7 +86,11 @@ const OTHER_EXTENSIONS: [&str; 10] = [
 /// hook has none.
 pub fn findings(top: &Path) -> Vec<Finding> {
     let hook = top.join(HOOK);
-    if !hook.exists() {
+    // A link to no file is a hook, and so is one in a directory that the audit
+    // cannot read.
+    let is_absent =
+        fs::symlink_metadata(&hook).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    if is_absent {
         return Vec::new();
     }
     let mut reader = Reader {
