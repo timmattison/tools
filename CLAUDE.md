@@ -1038,6 +1038,7 @@ A site that registers a different signal states its exemption with
 
 ### Tools Currently Using stopsignals
 
+- `beta` - the end of `beta record`, through `iterator`, and the exit status
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
@@ -1052,7 +1053,6 @@ A site that registers a different signal states its exemption with
 Each of these sites carries an `#[expect]` that names its issue. Remove the line
 here when the tool moves.
 
-- `beta` - issue #659
 - `prcp` - issue #662
 - `bibibi` - issue #663
 - `subito` - issue #664
