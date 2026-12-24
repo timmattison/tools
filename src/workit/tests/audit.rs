@@ -649,6 +649,7 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "echo text | bash <<EOF\ncargo test\nEOF\n",
         "sh <<< \"cargo test\"\n",
         "sh -c \"echo $(cargo test)\"\n",
+        "echo in any case in CI\ncargo test\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
     }
@@ -695,6 +696,10 @@ fn a_hook_with_fast_checks_is_clean() {
         "uv run ruff check .\n",
         "uv sync\n",
         "bash -o pipefail scripts/clean.sh\n",
+        "cd \"$d\" && cargo fmt --check\n",
+        "cd \"$d\" && pnpm install\n",
+        "cd \"$d\" && pnpm exec eslint .\n",
+        "case \"$1\" in\n  \"$X\"|scripts/gone) ;;\nesac\n",
     ] {
         let files = [
             ("scripts/fast.sh", "cargo test\n"),
@@ -720,6 +725,8 @@ fn a_shell_script_that_the_hook_starts_is_read() {
         "root=\"$(pwd)\"\n\"$root/scripts/checks.sh\"\n",
         "cd scripts && ./checks.sh\n",
         "run() { \"$@\"; }\nrun ./scripts/checks.sh\n",
+        "cd \"$(dirname \"$0\")/..\" && ./scripts/checks.sh\n",
+        "(cd web && true)\n./scripts/checks.sh\n",
     ] {
         assert_hook(hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
     }
@@ -874,6 +881,73 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         &[("package.json", "{")],
         &[("package.json", NOT_READ, 1)],
     );
+}
+
+/// A `package.json` with the fast script `check`.
+const FAST_PACKAGE: &str = r#"{"scripts": {"check": "tsc"}}"#;
+
+/// A `package.json` with the slow script `check`.
+const SLOW_PACKAGE: &str = r#"{"scripts": {"check": "cargo test"}}"#;
+
+/// A fast package at the top and a slow one in `web`, thus the wrong file shows
+/// as a wrong result. The two shell scripts differ in the same way.
+const TWO_DIRECTORIES: [(&str, &str); 4] = [
+    ("package.json", FAST_PACKAGE),
+    ("web/package.json", SLOW_PACKAGE),
+    ("checks.sh", "cargo fmt --check\n"),
+    ("web/checks.sh", "cargo test\n"),
+];
+
+#[test]
+fn a_package_script_is_read_in_the_directory_of_the_command() {
+    for hook in [
+        "(cd web && tsc)\npnpm check\n",
+        "(cd web && case $1 in (a) ;; esac)\npnpm check\n",
+        "cd \"$(git rev-parse --show-toplevel)\" && pnpm check\n",
+        "cd web && cd \"$(git rev-parse --show-toplevel)\" && pnpm check\n",
+        "cd web && cd \"$(dirname \"$0\")\" && pnpm check\n",
+    ] {
+        assert_hook(hook, &TWO_DIRECTORIES, &[]);
+    }
+    assert_hook(
+        "(cd web && tsc)\npnpm check\n",
+        &[
+            ("package.json", SLOW_PACKAGE),
+            ("web/package.json", FAST_PACKAGE),
+        ],
+        &[("package.json", SLOW, 1)],
+    );
+    for hook in [
+        "(cd web && pnpm check)\n",
+        "cd web\ncase \"$1\" in\n  a|b) ;;\nesac\npnpm check\n",
+        "cd web && cd \"$PWD\" && pnpm check\n",
+        "cd web && cd \"$(pwd)\" && pnpm check\n",
+        "cd -P web && pnpm check\n",
+        "pushd web && pnpm check\n",
+    ] {
+        assert_hook(hook, &TWO_DIRECTORIES, &[("web/package.json", SLOW, 1)]);
+    }
+    assert_hook(
+        "pnpm --dir web exec ./checks.sh\n",
+        &TWO_DIRECTORIES,
+        &[("web/checks.sh", SLOW, 1)],
+    );
+}
+
+#[test]
+fn a_command_in_an_unknown_directory_is_not_read_and_never_clean() {
+    for hook in [
+        "d=web\ncd \"$d\" && pnpm check\n",
+        "pnpm --dir \"$d\" run check\n",
+        "pnpm --dir \"$d\" exec ./checks.sh\n",
+        "cd web && cd - && pnpm check\n",
+        "cd && pnpm check\n",
+        "pushd web && popd && pnpm check\n",
+        "cd gone && pnpm check\n",
+        "cd \"$d\" && ./checks.sh\n",
+    ] {
+        assert_hook(hook, &TWO_DIRECTORIES, &[(HOOK, NOT_READ, 1)]);
+    }
 }
 
 #[test]
