@@ -14,7 +14,7 @@
 //!   `DEFAULT_BURST_GAP`.
 //! - `shape`: `block`, `underline`, or `bar`, through DECSCUSR
 //!   (`CSI Ps SP q`). The blink of the recording stays, from DECSCUSR or from
-//!   mode 12.
+//!   mode 12. A recording that sets no blink has a steady cursor.
 //! - `blink`: `true` or `false`, through DECSCUSR. The shape of the recording
 //!   stays. The filter also drops mode 12, which starts and stops the blink.
 //! - `color`: `#rrggbb`, through OSC 12. The filter drops OSC 12, OSC 112,
@@ -71,13 +71,14 @@ const DYNAMIC_COLORS: std::ops::RangeInclusive<usize> = 10..=19;
 /// is rewritten in the event where it completes. Each other byte stays in
 /// its event. At the end of a region that is not open, it sets the state of
 /// the recording back: the state that the last sequence of the region gave,
-/// or else the default of a terminal. The restore writes the DECSCUSR of the
-/// recording, then the mode 12 that came after it. It writes OSC 112 before
-/// the OSC 12 of the recording.
+/// or else the default state (`CursorState::default`). The restore writes the
+/// DECSCUSR of the recording, then its mode 12. For a recording that sets no
+/// blink, that is `CSI 0 SP q` and then `CSI ? 12 l`. The restore writes OSC
+/// 112 before the OSC 12 of the recording.
 ///
 /// The filter sees only its region. A sequence that the start of the region
 /// splits is not seen, and the state of the recording before the region is
-/// taken to be the default of a terminal.
+/// taken to be the default state.
 fn filter(
     events: &[Event],
     region: RegionView,
@@ -304,7 +305,8 @@ struct CursorState {
     style: u16,
     /// The last set (`true`) or reset (`false`) of mode 12 that came after the
     /// last DECSCUSR, when one came. In most terminals the last of the two
-    /// sets the blink, thus a DECSCUSR clears it.
+    /// sets the blink, thus a DECSCUSR clears it. The default state holds
+    /// `false`, because its cursor is steady.
     blink_mode: Option<bool>,
     color: CursorColor,
     /// The visibility that the last XTSAVE of mode 25 saved, when one came.
@@ -322,12 +324,15 @@ impl CursorState {
 }
 
 impl Default for CursorState {
-    /// The state of a terminal after a reset.
+    /// The state before the first sequence and after a reset, as the emulator
+    /// of the video has it: a visible, steady cursor with the default shape
+    /// and color. A DECSCUSR 0 of the recording is different, because it
+    /// blinks.
     fn default() -> Self {
         Self {
             visible: true,
             style: 0,
-            blink_mode: None,
+            blink_mode: Some(false),
             color: CursorColor::Default,
             saved_visible: None,
             saved_blink: None,
@@ -579,9 +584,10 @@ impl SequenceEditor for CursorEditor<'_> {
             // A soft reset (DECSTR or DECSCL) shows the cursor, and it sets
             // the shape and the blink back. It keeps the color.
             soft_reset if soft_reset.is_soft_reset() => {
-                self.recording.visible = true;
-                self.recording.style = 0;
-                self.recording.blink_mode = None;
+                let reset = CursorState::default();
+                self.recording.visible = reset.visible;
+                self.recording.style = reset.style;
+                self.recording.blink_mode = reset.blink_mode;
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
                 None

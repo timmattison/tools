@@ -795,7 +795,7 @@ its `filters` list:
 |---|---|---|
 | `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
-| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. |
+| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. |
 | `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
 | `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
 
@@ -804,10 +804,11 @@ value fails the render, and the message names it.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
 the state of the recording back at the end. The filter sees only its range, thus
-it takes the state before the range to be the default of a terminal: a visible
-cursor, DECSCUSR 0, and the default color. After a full reset (RIS) or a soft
-reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets the
-cursor again.
+it takes the state before the range to be a visible, steady cursor with the
+default shape and the default color. For a recording that sets no blink, the end
+of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. After a full reset (RIS)
+or a soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter
+sets the cursor again.
 
 ## The color scheme filter
 
