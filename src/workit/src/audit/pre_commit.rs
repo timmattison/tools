@@ -666,24 +666,16 @@ impl Reader<'_> {
         } in outcome.arguments
         {
             let mut context = context.in_directory(current.clone());
-            let words = match after_shift(words, first) {
-                Some((words, left)) => {
-                    context.shifted = sum(context.shifted, left);
-                    words
-                }
-                None if is_run => {
-                    let command = spelled(words);
-                    let reason = format!(
-                        "the audit does not know which words of `{command}` a `shift` removes"
-                    );
-                    self.refuse(&context.source.file, reason);
-                    continue;
-                }
-                // A use that only passes them can get each word.
-                None => words,
+            let Some((words, left)) = after_shift(words, first) else {
+                let command = spelled(words);
+                let reason =
+                    format!("the audit does not know which words of `{command}` a `shift` removes");
+                self.refuse(&context.source.file, reason);
+                continue;
             };
+            context.shifted = sum(context.shifted, left);
             context.is_split |= is_split;
-            if is_split && is_run && words.iter().any(Word::holds_syntax) {
+            if is_split && words.iter().any(Word::holds_syntax) {
                 let command = spelled(words);
                 let reason = format!("the shell reads the words of `{command}` again");
                 self.refuse(&context.source.file, reason);
