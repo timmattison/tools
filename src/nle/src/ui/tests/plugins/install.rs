@@ -1,0 +1,300 @@
+//! Tests of the install of a plugin from a URL, from the field to the plugins
+//! directory. Each test has a local `https` server of its own.
+
+use super::*;
+use crate::plugins::fixtures::https::{HttpsServer, Reply};
+use crate::plugins::fixtures::{component_of, manifest_of, EVENT_FORM};
+
+/// The path of the manifest on the server.
+const MANIFEST: &str = "/grid/plugin.json";
+/// The path of the component on the server.
+const COMPONENT: &str = "/grid/plugin.wasm";
+/// The name of the plugin of the server.
+const GRID: &str = "snap-to-grid";
+/// The text during the download.
+const DOWNLOAD_RUNS: &str = "The editor downloads the plugin now.";
+/// The text during the trial load and the renames.
+const INSTALL_RUNS: &str = "The editor installs the plugin now.";
+/// The text of the button that starts the download.
+const DOWNLOAD_PLUGIN: &str = "Download Plugin";
+/// The text of the button that accepts the plugin.
+const INSTALL_PLUGIN: &str = "Install Plugin";
+/// The start of the banner for a plugin that does not install.
+const INSTALL_FAILED: &str = "Failed to install the plugin: ";
+
+/// A server with the example plugin of the event form at `version`.
+async fn grid_server(version: &str) -> HttpsServer {
+    let server = HttpsServer::start().await;
+    serve_grid(&server, version);
+    server
+}
+
+fn serve_grid(server: &HttpsServer, version: &str) {
+    let mut manifest = manifest_of(EVENT_FORM);
+    manifest["version"] = version.into();
+    server.serve(MANIFEST, Reply::File(manifest.to_string().into_bytes()));
+    server.serve(COMPONENT, Reply::File(component_of(EVENT_FORM)));
+}
+
+impl Home {
+    /// The window of the app, which trusts the certificate of `server`.
+    fn open_with(&self, server: &HttpsServer) -> Window {
+        let store = self.store().with_downloader(server.downloader());
+        Window::open(&Fakes::new().plugins(store))
+    }
+
+    /// The name of each file and folder in the plugins directory.
+    fn plugin_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.plugins())
+            .expect("the plugins directory")
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Window {
+    /// Writes `url` into the field, and clicks Download Plugin.
+    fn start_download(&mut self, url: &str) {
+        let field = self.listeners["input"][LIMIT_INPUTS];
+        self.type_into(field, url);
+        self.click(self.download_plugin_button());
+        let page = self.html();
+        assert!(page.contains(DOWNLOAD_RUNS), "{page}");
+        assert!(self.button_is_disabled(DOWNLOAD_PLUGIN), "{page}");
+    }
+
+    /// Downloads the plugin at `url`, and waits for the end of the download.
+    async fn download_plugin(&mut self, url: &str) {
+        self.start_download(url);
+        self.gone(DOWNLOAD_RUNS).await;
+    }
+
+    /// Makes sure that the form waits for the next URL.
+    fn assert_no_offer(&self) {
+        let page = self.html();
+        for text in [DOWNLOAD_RUNS, INSTALL_PLUGIN, INSTALL_RUNS] {
+            assert!(!page.contains(text), "{text}: {page}");
+        }
+        assert!(!self.button_is_disabled(DOWNLOAD_PLUGIN), "{page}");
+    }
+
+    /// The Install Plugin button and the Cancel button of the newest render.
+    fn offer_buttons(&self) -> [ElementId; 2] {
+        let page = self.html();
+        assert!(page.contains(INSTALL_PLUGIN), "{page}");
+        self.newest[..].try_into().expect("two buttons")
+    }
+
+    /// Accepts the plugin, and waits for the end of the install and of the load
+    /// after it.
+    async fn accept_plugin(&mut self) {
+        let [install, _] = self.offer_buttons();
+        self.click(install);
+        let page = self.html();
+        assert!(page.contains(INSTALL_RUNS), "{page}");
+        assert!(self.button_is_disabled(APPLY_LIMITS), "{page}");
+        self.gone(INSTALL_RUNS).await;
+        self.plugins_loaded().await;
+    }
+}
+
+#[tokio::test]
+async fn a_person_sees_the_facts_of_a_plugin_and_installs_it() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[("dilation", SPAN_FORM)]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+
+    let component = component_of(EVENT_FORM);
+    let page = window.html();
+    for text in [
+        name(GRID),
+        facts("1.0.0, filter"),
+        "Moves each event to the nearest step of a time grid".to_owned(),
+        "Grid step (seconds): 0.1".to_owned(),
+        format!("{} bytes", component.len()),
+        sha256_of(&component),
+        server.url(MANIFEST),
+    ] {
+        assert!(page.contains(&text), "no {text} in {page}");
+    }
+    assert_eq!(home.plugin_names(), ["dilation"], "no consent, no file");
+
+    window.accept_plugin().await;
+    assert_eq!(home.plugin_names(), [".nle-lock", "dilation", GRID]);
+    window.assert_no_offer();
+    let page = window.html();
+    assert!(page.contains(&name(GRID)), "{page}");
+    assert!(page.contains(&name("time-dilation")), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+/// The SHA-256 of `bytes`, as a person compares it with the one of the author.
+fn sha256_of(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+#[tokio::test]
+async fn an_update_shows_the_same_facts_and_replaces_the_plugin() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    window.accept_plugin().await;
+
+    serve_grid(&server, "2.0.0");
+    window.download_plugin(&server.url(MANIFEST)).await;
+    let page = window.html();
+    assert!(page.contains(&facts("1.0.0, filter")), "{page}");
+    assert!(page.contains(&facts("2.0.0, filter")), "{page}");
+    window.accept_plugin().await;
+    let page = window.html();
+    assert!(!page.contains(&facts("1.0.0, filter")), "{page}");
+    assert!(page.contains(&facts("2.0.0, filter")), "{page}");
+    assert_eq!(home.plugin_names(), [".nle-lock", GRID]);
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_person_writes_nothing() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[]);
+    fs::remove_dir(home.plugins()).expect("an empty directory");
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    let [_, cancel] = window.offer_buttons();
+    window.click(cancel);
+    window.settle().await;
+
+    window.assert_no_offer();
+    let page = window.html();
+    assert!(!page.contains(&name(GRID)), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+    assert!(!home.plugins().exists(), "the refusal makes no directory");
+}
+
+#[tokio::test]
+async fn a_failed_download_shows_the_reason_and_writes_nothing() {
+    let server = grid_server("1.0.0").await;
+    let limit = 64 * 1024 * 1024;
+    let cases = [
+        ("/absent/plugin.json", Reply::Silence, "404 Not Found"),
+        (MANIFEST, Reply::NoEnd, "has more than 67108864 bytes"),
+        (
+            MANIFEST,
+            Reply::File(vec![0; limit + 1]),
+            "has more than 67108864 bytes",
+        ),
+    ];
+    for (path, component, reason) in cases {
+        server.serve(COMPONENT, component);
+        let home = Home::new(&[]);
+        let mut window = home.open_with(&server);
+        window.plugins_loaded().await;
+        window.download_plugin(&server.url(path)).await;
+        let banner = window.banner();
+        assert!(banner.starts_with(INSTALL_FAILED), "{banner}");
+        assert!(banner.contains(reason), "{banner}");
+        window.assert_no_offer();
+        assert_eq!(home.plugin_names(), [""; 0]);
+
+        // The next download that ends well removes the banner.
+        serve_grid(&server, "1.0.0");
+        window.download_plugin(&server.url(MANIFEST)).await;
+        let page = window.html();
+        assert!(!page.contains("role=\"alert\""), "{page}");
+        assert!(page.contains(INSTALL_PLUGIN), "{page}");
+    }
+}
+
+/// The server never answers, thus only the button ends the download.
+#[tokio::test]
+async fn a_person_can_cancel_a_download() {
+    let server = HttpsServer::start().await;
+    server.serve(MANIFEST, Reply::Silence);
+    let home = Home::new(&[]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.start_download(&server.url(MANIFEST));
+    let [cancel] = window.newest[..] else {
+        panic!("the download made the buttons {:?}", window.newest)
+    };
+    window.click(cancel);
+    window.settle().await;
+    window.assert_no_offer();
+    assert!(!window.html().contains("role=\"alert\""));
+    assert_eq!(home.plugin_names(), [""; 0]);
+}
+
+/// Decision D-813-1. The editor asks for no component, because the manifest is
+/// sufficient for the refusal.
+#[tokio::test]
+async fn a_plugin_of_a_different_source_is_refused_before_its_download() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[("by-hand", EVENT_FORM)]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    let banner = window.banner();
+    assert!(banner.starts_with(INSTALL_FAILED), "{banner}");
+    let folder = home.plugins().join("by-hand").display().to_string();
+    assert!(banner.contains(&folder), "{banner}");
+    assert!(banner.contains("a person put it there"), "{banner}");
+    assert_eq!(server.requests(), [MANIFEST]);
+    assert_eq!(home.plugin_names(), ["by-hand"]);
+}
+
+/// Decision D-813-2.
+#[tokio::test]
+async fn a_plugin_that_does_not_load_keeps_the_old_copy() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    window.accept_plugin().await;
+
+    serve_grid(&server, "2.0.0");
+    server.serve(COMPONENT, Reply::File(b"not a component".to_vec()));
+    window.download_plugin(&server.url(MANIFEST)).await;
+    window.accept_plugin().await;
+    let banner = window.banner();
+    assert!(banner.starts_with(INSTALL_FAILED), "{banner}");
+    assert!(
+        banner.contains("is not a usable WASM component"),
+        "{banner}"
+    );
+    let page = window.html();
+    assert!(page.contains(&facts("1.0.0, filter")), "{page}");
+    assert!(!page.contains(&facts("2.0.0, filter")), "{page}");
+    assert_eq!(home.plugin_names(), [".nle-lock", GRID]);
+}
+
+/// A load and an install must not run together, because the load reads the
+/// folders that the install renames.
+#[tokio::test]
+async fn an_install_waits_for_the_end_of_a_load() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[("dilation", SPAN_FORM)]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    let [install, _] = window.offer_buttons();
+    window.apply_limits(["1024", "20", "300"]);
+    assert!(window.html().contains(LOADING), "{}", window.html());
+    assert!(window.button_is_disabled(INSTALL_PLUGIN));
+    window.click(install);
+    assert!(!window.html().contains(INSTALL_RUNS), "during a load");
+    window.plugins_loaded().await;
+    assert!(!window.button_is_disabled(INSTALL_PLUGIN));
+    window.click(install);
+    window.gone(INSTALL_RUNS).await;
+    window.plugins_loaded().await;
+    assert!(window.html().contains(&name(GRID)), "{}", window.html());
+}

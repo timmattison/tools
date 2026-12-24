@@ -574,9 +574,15 @@ fn text_between(page: &str, start: &str, end: &str) -> String {
     text.to_owned()
 }
 
-/// The number of the fields of the Plugins section. The first render creates
-/// them, before each other field.
+/// The number of the fields for the limits of the plugins. The first render
+/// creates them, before each other field.
 const LIMIT_INPUTS: usize = 3;
+/// The number of the fields of the Plugins section: the fields for the limits,
+/// then the field for the URL of a plugin.
+const PLUGIN_INPUTS: usize = LIMIT_INPUTS + 1;
+/// The number of the buttons of the Plugins section in the first render: Apply
+/// Limits, then Download Plugin.
+const PLUGIN_BUTTONS: usize = 2;
 /// The place of the first field of the speed panel in `Window::open_inputs`.
 const SPEED_INPUTS: usize = 0;
 /// The place of the first field of the fast-forward panel.
@@ -712,12 +718,18 @@ impl Window {
         self.first_render[0]
     }
 
+    /// The Download Plugin button of the first render. It comes after the Apply
+    /// Limits button.
+    fn download_plugin_button(&self) -> ElementId {
+        self.first_render[1]
+    }
+
     /// The button of the menu bar at `position`. The first render creates the
-    /// click listeners of the menu bar after the Apply Limits button, in this
-    /// order: Open Recording, Add Recording, Undo, Redo.
+    /// click listeners of the menu bar after the buttons of the Plugins section,
+    /// in this order: Open Recording, Add Recording, Undo, Redo.
     fn menu_button(&self, position: usize, name: &str) -> ElementId {
         self.first_render
-            .get(position + 1)
+            .get(position + PLUGIN_BUTTONS)
             .copied()
             .unwrap_or_else(|| panic!("no {name} button in {:?}", self.first_render))
     }
@@ -1021,12 +1033,12 @@ impl Window {
     /// panel, and its Fade time, Row, and Column fields. An export bar that
     /// shows no video settings has no `input` listener.
     ///
-    /// The three fields of the Plugins section come from the first render, thus
-    /// they are not in this list.
+    /// The fields of the Plugins section come from the first render, thus they
+    /// are not in this list.
     fn open_inputs(&self) -> [ElementId; 45] {
         self.listeners
             .get("input")
-            .map(|inputs| inputs[LIMIT_INPUTS..].to_vec())
+            .map(|inputs| inputs[PLUGIN_INPUTS..].to_vec())
             .unwrap_or_default()
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the inputs {ids:?}"))
@@ -1570,8 +1582,9 @@ async fn app_with_no_recording_has_an_enabled_open_button_and_no_dialog() {
     let fakes = Fakes::new();
     let window = Window::open(&fakes);
     assert!(!window.open_is_disabled(), "{}", window.html());
-    // Apply Limits, Open Recording, Add Recording, Undo, and Redo.
-    assert_eq!(window.first_render.len(), 5);
+    // Apply Limits, Download Plugin, Open Recording, Add Recording, Undo, and
+    // Redo.
+    assert_eq!(window.first_render.len(), PLUGIN_BUTTONS + 4);
     assert_eq!((fakes.picks(), fakes.loads().len()), (0, 0));
 }
 

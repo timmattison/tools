@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use nle_plugins::{Host, HostError};
 
 use super::directory::{self, InstalledPlugins};
+use super::install::Downloader;
 use crate::error::NleError;
 use crate::settings::{PluginLimits, Settings};
 
@@ -32,6 +33,7 @@ pub struct PluginStore {
     directory: Option<PathBuf>,
     settings: Option<PathBuf>,
     host: HostFn,
+    downloader: Downloader,
 }
 
 impl PluginStore {
@@ -43,7 +45,15 @@ impl PluginStore {
             directory,
             settings,
             host,
+            downloader: Downloader::default(),
         }
+    }
+
+    /// This store with the client of a test server.
+    #[cfg(test)]
+    pub(crate) fn with_downloader(mut self, downloader: Downloader) -> Self {
+        self.downloader = downloader;
+        self
     }
 
     /// The store of the user who runs the editor.

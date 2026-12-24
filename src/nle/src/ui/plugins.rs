@@ -27,6 +27,9 @@ use crate::renderers::RendererRegistry;
 use crate::settings::{PluginLimits, Settings};
 use crate::types::{AppliedRenderer, LoadedRecording};
 
+mod install;
+use install::InstallForm;
+
 /// The heading of the section.
 const PLUGINS_HEADING: &str = "Plugins";
 /// The text of the section while the plugins load.
@@ -220,6 +223,7 @@ pub(super) fn PluginsPanel(
                 },
                 Some(installed) => installed_rows(&installed.plugins),
             }
+            InstallForm { plugins, on_result }
             LimitsForm { plugins, on_result }
         }
     }
