@@ -348,6 +348,12 @@ impl Panel {
         self.note_listeners(&edits);
     }
 
+    /// Runs the effects of the newest render. The event loop of the app runs
+    /// the effects of a render before the next event.
+    fn run_effects(&mut self) {
+        self.render();
+    }
+
     fn click(&mut self, id: ElementId) {
         let data = Rc::new(PlatformEventData::new(Box::<SerializedMouseData>::default()));
         let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
@@ -669,4 +675,39 @@ fn an_undo_of_a_drag_of_the_annotation_in_edit_gives_back_its_times_and_keeps_th
     assert!(page.contains("value=\"10\""), "{page}");
     assert!(!page.contains("value=\"17.5\""), "{page}");
     assert!(page.contains("value=\"Typed\""), "{page}");
+}
+
+#[test]
+fn an_undo_of_a_drag_does_not_give_back_a_time_that_a_person_typed_before_the_drag() {
+    let mut panel = Panel::open();
+    panel.add("10", "5", "Hello");
+    let edit = panel.newest_clicks[0];
+    panel.click(edit);
+    panel.type_into(panel.field(START), "33");
+    panel.type_into(panel.field(DURATION), "44");
+    panel.type_into(panel.field(TEXT), "Typed");
+    let marker = panel.annotations.borrow()[0].clone();
+    let annotation = AnnotationMarker {
+        start: seconds(17.5),
+        ..marker
+    };
+    panel.apply(Edit::UpdateAnnotation { annotation });
+    panel.run_effects();
+    let page = panel.html();
+    assert!(page.contains("value=\"17.5\""), "{page}");
+
+    panel.undo();
+
+    let page = panel.html();
+    assert!(page.contains("Save Annotation"), "{page}");
+    assert!(page.contains("value=\"10\""), "{page}");
+    assert!(page.contains("value=\"5\""), "{page}");
+    assert!(page.contains("value=\"Typed\""), "{page}");
+    assert!(!page.contains("value=\"33\""), "{page}");
+    assert!(!page.contains("value=\"44\""), "{page}");
+    panel.click(panel.add_button());
+    let saved = panel.annotations.borrow()[0].clone();
+    assert_eq!(saved.start.get(), 10.0);
+    assert_eq!(saved.duration.get(), 5.0);
+    assert_eq!(saved.content.text, "Typed");
 }
