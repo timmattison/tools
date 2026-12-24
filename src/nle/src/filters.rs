@@ -173,6 +173,25 @@ impl TryFrom<PauseRemovalFile> for PauseRemoval {
     }
 }
 
+/// A gap between two events that pause removal shortens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ShortenedGap {
+    /// The time of the event before the gap, before the filter.
+    start: f64,
+    /// The time of the event after the gap, before the filter.
+    end: f64,
+    /// The time of the start of the gap after the filter.
+    position: f64,
+    /// The time that the gap loses.
+    lost: f64,
+}
+
+/// The gaps that pause removal with `options` shortens in `events`, in time
+/// order. `events` are in time order.
+fn shortened_gaps(_events: &[Event], _options: &PauseRemoval) -> Vec<ShortenedGap> {
+    Vec::new()
+}
+
 /// Shorten each gap between two events of `span` that is longer than the
 /// threshold to the max pause.
 ///

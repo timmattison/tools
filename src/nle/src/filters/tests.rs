@@ -208,6 +208,76 @@ fn pause_removal_on_a_range_changes_only_the_gaps_inside_the_range() {
     assert_eq!(times(&out), vec![0.0, 4.0, 5.0, 6.0, 14.0]);
 }
 
+// Tests of the function that finds the shortened gaps.
+
+/// The gaps that pause removal with `threshold` and `max_pause` shortens
+/// between outputs at `times`.
+fn gaps_between(times: &[f64], threshold: f64, max_pause: f64) -> Vec<ShortenedGap> {
+    let options = PauseRemoval {
+        threshold,
+        max_pause,
+    };
+    shortened_gaps(&outputs(times), &options)
+}
+
+#[test]
+fn only_a_gap_above_the_threshold_is_a_shortened_gap() {
+    // The gaps are 1 (below the threshold), 2 (at the threshold), 4 (above
+    // it), 0, and 5.5 (above it).
+    let gaps = gaps_between(&[0.0, 1.0, 3.0, 7.0, 7.0, 12.5], 2.0, 1.0);
+
+    assert_eq!(
+        gaps,
+        vec![
+            ShortenedGap {
+                start: 3.0,
+                end: 7.0,
+                position: 3.0,
+                lost: 3.0,
+            },
+            // The gap before it lost 3 s, so this gap starts 3 s earlier.
+            ShortenedGap {
+                start: 7.0,
+                end: 12.5,
+                position: 4.0,
+                lost: 4.5,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_max_pause_of_zero_takes_the_whole_gap() {
+    let gaps = gaps_between(&[1.0, 5.0], 2.0, 0.0);
+
+    assert_eq!(
+        gaps,
+        vec![ShortenedGap {
+            start: 1.0,
+            end: 5.0,
+            position: 1.0,
+            lost: 4.0,
+        }]
+    );
+}
+
+#[test]
+fn a_rounding_error_puts_no_shortened_gap_before_the_gap_before_it() {
+    // 2.3 + (10.4 - 2.3) is a little above 10.4, so the third gap would start
+    // a little below 0.
+    let gaps = gaps_between(&[0.0, 2.3, 10.4, 15.0], 2.0, 0.0);
+
+    let positions: Vec<f64> = gaps.iter().map(|gap| gap.position).collect();
+    assert_eq!(positions, vec![0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn fewer_than_two_events_have_no_shortened_gap() {
+    for times in [&[][..], &[9.0]] {
+        assert_eq!(gaps_between(times, 2.0, 1.0), vec![], "{times:?}");
+    }
+}
+
 #[test]
 fn pause_removal_refuses_invalid_options() {
     let cases = [
