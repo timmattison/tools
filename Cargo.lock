@@ -15531,6 +15531,7 @@ dependencies = [
  "childenv",
  "clap",
  "regex",
+ "serde_json",
  "tempfile",
  "toml_edit 0.22.27",
  "walkdir",

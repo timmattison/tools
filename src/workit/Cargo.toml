@@ -17,6 +17,7 @@ walkdir.workspace = true
 # pre-commit hook outranks both the working directory and `git -C`.
 childenv.workspace = true
 regex.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]
