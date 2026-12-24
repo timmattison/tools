@@ -242,6 +242,9 @@ fn a_value_that_an_option_does_not_take_is_a_usage_error() {
         ["--top", "0"],
         ["--since", "24.12.2026"],
         ["--until", "2026-02-30"],
+        // chrono reads this date as a day of the year 26.
+        ["--since", "26-12-01"],
+        ["--until", "26-12-24"],
         ["--by", "session"],
     ] {
         let output = run(&mut fixture.stream(&arguments));
