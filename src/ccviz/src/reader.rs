@@ -87,12 +87,46 @@ pub struct ToolCall {
     pub name: Arc<str>,
 }
 
+/// One call of a tool that reads or changes a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEvent {
+    /// The time of the entry.
+    pub time: DateTime<Utc>,
+    /// `sessionId` of the entry.
+    pub session: Arc<str>,
+    /// `agentId` of the entry. Only an entry of a subagent has one.
+    pub agent: Option<Arc<str>>,
+    /// `isSidechain` of the entry is `true`. A missing value or a wrong type is
+    /// `false`.
+    pub is_sidechain: bool,
+    /// The working directory of the entry.
+    pub cwd: Arc<str>,
+    /// The path as the call holds it, with no change.
+    pub path: Box<str>,
+    /// What the call does with the file.
+    pub kind: FileEventKind,
+    /// `id` of the `tool_use` item. A copy of a session repeats it.
+    pub call_id: Option<Box<str>>,
+}
+
+/// What a call does with a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileEventKind {
+    /// The call reads the file.
+    Read,
+    /// The call changes the file.
+    Change,
+}
+
 /// What [`Transcripts::read`] learned.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reading {
     /// The entries, in the order of the paths of their files and then in file
     /// order.
     pub entries: Vec<Entry>,
+    /// The calls on files, in the order of the paths of their files and then in
+    /// file order.
+    pub file_events: Vec<FileEvent>,
     /// The count of the files that the reader read to their end.
     pub files: usize,
     /// The count of the files and the directories that the reader could not
@@ -698,6 +732,219 @@ mod tests {
         ] {
             assert_eq!(project_name(cwd), project, "{cwd}");
         }
+    }
+
+    /// An entry of the type `assistant` with one `tool_use` item for each of
+    /// `calls`, which holds the name of the tool and the JSON of its input.
+    fn calls_line(head: &str, calls: &[(&str, &str)]) -> String {
+        let content: Vec<String> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, (name, input))| {
+                format!(
+                    r#"{{"type":"tool_use","id":"toolu_{index}","name":"{name}","input":{input}}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-24T03:28:46Z",{head},"message":{{"content":[{}]}}}}"#,
+            content.join(",")
+        )
+    }
+
+    /// The fields of a main entry that a file event needs.
+    const HEAD: &str = r#""sessionId":"s1","cwd":"/code/tools""#;
+
+    /// Reads one transcript with one line.
+    fn read_line_of(head: &str, calls: &[(&str, &str)]) -> Reading {
+        Store::new()
+            .with("p/a.jsonl", &[&calls_line(head, calls)])
+            .read()
+    }
+
+    /// The event of the call `index` of a main entry with [`HEAD`].
+    fn event(index: usize, path: &str, kind: FileEventKind) -> FileEvent {
+        FileEvent {
+            time: time("2026-12-24T03:28:46Z"),
+            session: "s1".into(),
+            agent: None,
+            is_sidechain: false,
+            cwd: "/code/tools".into(),
+            path: path.into(),
+            kind,
+            call_id: Some(format!("toolu_{index}").into()),
+        }
+    }
+
+    #[test]
+    fn each_of_the_five_file_tools_gives_one_event_with_its_kind() {
+        for (tool, kind) in [
+            ("Read", FileEventKind::Read),
+            ("Edit", FileEventKind::Change),
+            ("Write", FileEventKind::Change),
+            ("MultiEdit", FileEventKind::Change),
+            ("NotebookEdit", FileEventKind::Change),
+        ] {
+            let reading = read_line_of(HEAD, &[(tool, r#"{"file_path":"/code/tools/a.rs"}"#)]);
+
+            assert_eq!(
+                reading.file_events,
+                [event(0, "/code/tools/a.rs", kind)],
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_tool_with_a_file_path_gives_no_event() {
+        let input = r#"{"file_path":"/code/tools/a.rs"}"#;
+
+        let reading = read_line_of(HEAD, &[("Bash", input), ("read", input), ("Read", input)]);
+
+        assert_eq!(
+            reading.file_events,
+            [event(2, "/code/tools/a.rs", FileEventKind::Read)]
+        );
+    }
+
+    #[test]
+    fn a_call_with_no_usable_path_gives_no_event_and_stays_a_tool_call() {
+        for input in [
+            "{}",
+            r#"{"file_path":7}"#,
+            r#"{"file_path":""}"#,
+            r#"{"file_path":null,"notebook_path":[]}"#,
+            r#""/code/tools/a.rs""#,
+            r#"["/code/tools/a.rs"]"#,
+            "null",
+        ] {
+            let reading = read_line_of(HEAD, &[("Read", input), ("Edit", r#"{"file_path":"b"}"#)]);
+
+            assert_eq!(
+                reading.file_events,
+                [event(1, "b", FileEventKind::Change)],
+                "{input}"
+            );
+            let tools = match &reading.entries.first().expect("an entry").role {
+                Role::Assistant(answer) => answer.tools.len(),
+                Role::User => 0,
+            };
+            assert_eq!(tools, 2, "{input}");
+        }
+    }
+
+    #[test]
+    fn the_notebook_path_is_the_path_when_the_file_path_is_not_a_string() {
+        let reading = read_line_of(
+            HEAD,
+            &[
+                ("NotebookEdit", r#"{"notebook_path":"a.ipynb"}"#),
+                (
+                    "NotebookEdit",
+                    r#"{"file_path":7,"notebook_path":"b.ipynb"}"#,
+                ),
+                (
+                    "NotebookEdit",
+                    r#"{"file_path":"c.ipynb","notebook_path":"d.ipynb"}"#,
+                ),
+            ],
+        );
+
+        assert_eq!(
+            reading.file_events,
+            [
+                event(0, "a.ipynb", FileEventKind::Change),
+                event(1, "b.ipynb", FileEventKind::Change),
+                event(2, "c.ipynb", FileEventKind::Change),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_calls_of_one_entry_give_two_events_in_their_order() {
+        let reading = read_line_of(
+            HEAD,
+            &[
+                ("Write", r#"{"file_path":"z"}"#),
+                ("Read", r#"{"file_path":"a"}"#),
+            ],
+        );
+
+        assert_eq!(
+            reading.file_events,
+            [
+                event(0, "z", FileEventKind::Change),
+                event(1, "a", FileEventKind::Read),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_events_are_in_the_order_of_the_paths_of_the_files_and_then_in_file_order() {
+        let line =
+            |path: &str| calls_line(HEAD, &[("Read", &format!(r#"{{"file_path":"{path}"}}"#))]);
+
+        let reading = Store::new()
+            .with("p/b.jsonl", &[&line("third")])
+            .with("p/a.jsonl", &[&line("first"), &line("second")])
+            .read();
+
+        let paths: Vec<_> = reading
+            .file_events
+            .iter()
+            .map(|event| &*event.path)
+            .collect();
+        assert_eq!(paths, ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn the_entry_of_a_subagent_gives_the_sidechain_flag_and_the_agent() {
+        for (fields, is_sidechain, agent) in [
+            (r#""isSidechain":true,"agentId":"a1""#, true, Some("a1")),
+            (r#""isSidechain":true"#, true, None),
+            (r#""isSidechain":false"#, false, None),
+            (r#""isSidechain":"true","agentId":7"#, false, None),
+        ] {
+            let reading = read_line_of(
+                &format!("{HEAD},{fields}"),
+                &[("Read", r#"{"file_path":"a"}"#)],
+            );
+
+            let facts: Vec<_> = reading
+                .file_events
+                .iter()
+                .map(|event| (event.is_sidechain, event.agent.as_deref()))
+                .collect();
+            assert_eq!(facts, [(is_sidechain, agent)], "{fields}");
+        }
+    }
+
+    #[test]
+    fn an_entry_with_no_working_directory_or_no_session_gives_no_event() {
+        for head in [
+            r#""sessionId":"s1""#,
+            r#""sessionId":"s1","cwd":7"#,
+            r#""sessionId":"s1","cwd":"""#,
+            r#""cwd":"/code/tools""#,
+            r#""sessionId":7,"cwd":"/code/tools""#,
+        ] {
+            let reading = read_line_of(head, &[("Read", r#"{"file_path":"a"}"#)]);
+
+            assert_eq!(
+                (reading.entries.len(), reading.file_events.len()),
+                (1, 0),
+                "{head}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_with_multi_byte_characters_passes_with_no_change() {
+        let path = "/code/tools/日本語/café.rs";
+
+        let reading = read_line_of(HEAD, &[("Read", &format!(r#"{{"file_path":"{path}"}}"#))]);
+
+        assert_eq!(reading.file_events, [event(0, path, FileEventKind::Read)]);
     }
 
     #[test]
