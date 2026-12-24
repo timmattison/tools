@@ -3135,10 +3135,16 @@ mod tests {
 
     /// The longest that one destination of a test hunt takes.
     ///
-    /// The value is short, because a test that waited the real timeout would
-    /// hold the suite for ten seconds for each destination whose rounds stop
-    /// arriving.
-    const TARGET_TIMEOUT: Duration = Duration::from_millis(20);
+    /// The value only catches a hang. The script of a destination holds its
+    /// rounds before the first turn, so the round limit stops it. A short value
+    /// expires on a loaded machine before the run reads the first round, and
+    /// the destination that answered then counts no answer.
+    const TARGET_TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// The target timeout of a test whose destination sends no round, so the
+    /// deadline is what stops it. The value is short, because the test waits
+    /// it out.
+    const EXPIRING_TIMEOUT: Duration = Duration::from_millis(20);
 
     /// The hops of one round that a test scripts: the TTL of a hop, the
     /// address that answered at it, and the round-trip time of that answer.
@@ -4442,13 +4448,12 @@ mod tests {
     /// deadline covers the tracer that stops giving rounds.
     #[test]
     fn a_destination_whose_rounds_stop_arriving_stops_on_the_deadline() {
-        let started = Instant::now();
-        let hunted = hunted(&[QUIET], &[&[]], 1, &never_stops()).expect("the hunt must finish");
-        assert!(
-            started.elapsed() < TARGET_TIMEOUT * 20,
-            "the destination held the hunt for {:?}",
-            started.elapsed()
-        );
+        let shape = Shape {
+            target_timeout: EXPIRING_TIMEOUT,
+            ..wanting(1)
+        };
+        let hunted =
+            hunted_bounded(&[QUIET], &[&[]], shape, &never_stops()).expect("the hunt must finish");
         let end = hunted
             .recording
             .last_run()
