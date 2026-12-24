@@ -55,6 +55,10 @@ const REPORT_PREFIX: &str = "subito:";
 /// The words that start every line of a cause under the first one.
 const CAUSE_PREFIX: &str = "  caused by:";
 
+/// What the tool says when it cannot start the Tokio runtime.
+const RUNTIME_MESSAGE: &str =
+    "could not start the Tokio runtime. The cause below names what the system refused";
+
 /// What the tool says when the configuration names no region.
 const NO_REGION_MESSAGE: &str = "no AWS region is set. Set AWS_REGION, or set region in the profile that AWS_PROFILE names, or give --endpoint and set the region of that endpoint";
 
@@ -82,7 +86,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match subscribe(&cli) {
+    match run_in_runtime(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report(&error);
@@ -104,11 +108,30 @@ fn report(error: &anyhow::Error) {
     }
 }
 
-/// Runs the tool, from the AWS configuration to the end of the session.
+/// Runs [`subscribe`] on a Tokio runtime, and ends that runtime without a wait.
 ///
-/// The function makes the Tokio runtime itself, and [`main`] stays a plain
-/// function, so the path that refuses a command line with no topic starts no
-/// runtime and reads no configuration.
+/// The function makes the runtime itself, and [`main`] stays a plain function,
+/// so the path that refuses a command line with no topic starts no runtime and
+/// reads no configuration.
+///
+/// A write that nobody reads holds a thread of the runtime, and so does a lookup
+/// of a host name. A drop of the runtime waits for those threads without a
+/// limit, thus a stop signal then does not end the process.
+/// `shutdown_background` does not wait.
+///
+/// # Errors
+///
+/// Gives a failure when the system cannot start the runtime, and the failures of
+/// [`subscribe`].
+fn run_in_runtime(cli: &Cli) -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new().context(RUNTIME_MESSAGE)?;
+    let result = runtime.block_on(subscribe(cli));
+    runtime.shutdown_background();
+
+    result
+}
+
+/// Runs the tool, from the AWS configuration to the end of the session.
 ///
 /// # Errors
 ///
@@ -116,7 +139,6 @@ fn report(error: &anyhow::Error) {
 /// configuration holds no credentials provider, when the lookup of the data
 /// endpoint fails, or when the session stops with a failure that no new
 /// connection repairs.
-#[tokio::main]
 async fn subscribe(cli: &Cli) -> Result<()> {
     select_crypto_provider();
 
@@ -168,8 +190,8 @@ async fn subscribe(cli: &Cli) -> Result<()> {
         &cli.topics,
         cli.mqtt_qos(),
         cli.json,
-        &mut std::io::stdout(),
-        &mut std::io::stderr(),
+        &mut tokio::io::stdout(),
+        &mut tokio::io::stderr(),
         stop_signal(),
     )
     .await

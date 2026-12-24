@@ -5,8 +5,11 @@
 
 use crate::broker::{listening, Broker, STEP_TIMEOUT};
 use rumqttc::{MqttOptions, QoS, Transport};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 use subito::session::{run_forever_with, run_until, Backoff, SessionError};
+use tokio::io::AsyncWrite;
 use tokio::net::TcpListener;
 
 /// The longest time a whole test waits for the session and the broker.
@@ -57,20 +60,31 @@ struct Recorder {
     sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
 }
 
-impl std::io::Write for Recorder {
-    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        self.sender.send(buffer.to_vec()).map_err(|_| {
+impl AsyncWrite for Recorder {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let sent = self.sender.send(buffer.to_vec()).map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "the test dropped the reader of this sink",
             )
-        })?;
+        });
 
-        Ok(buffer.len())
+        Poll::Ready(sent.map(|()| buffer.len()))
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
