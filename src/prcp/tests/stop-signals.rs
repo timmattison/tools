@@ -1423,6 +1423,27 @@ fn an_interrupt_that_the_person_confirms_removes_the_partial_file() {
     copy.assert_final_stop(1);
 }
 
+// In raw mode, the terminal does not add a carriage return to a line feed. The
+// next line then starts in the middle of the screen.
+#[test]
+fn a_confirmed_cancel_reports_in_line_mode() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::Terminal,
+        ..Setup::default()
+    });
+    copy.cancel();
+
+    copy.run.type_until(CTRL_C, "the run must end", Run::ended);
+
+    copy.assert_final_stop(CANCEL_STATUS);
+    let text = copy.run.text();
+    let report = format!(
+        "prcp removed the incomplete file '{}'.\r\n",
+        copy.destination.display()
+    );
+    assert!(text.contains(&report), "prcp wrote: {text:?}");
+}
+
 // The open of a FIFO for a write blocks until a reader comes. The run holds the
 // lock of the final stop during that open.
 #[test]
