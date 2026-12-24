@@ -396,15 +396,19 @@ impl Word {
             return Some(0);
         }
         let part = raw.strip_prefix("${")?.strip_suffix('}')?;
-        let part = part.strip_prefix(['@', '*'])?.strip_prefix(':')?;
-        let (first, length) = part.split_once(':').unwrap_or((part, ""));
-        let first = first.trim();
-        // A `}` can end the expansion before the end of the word. `+1` is the
-        // word of the operator `:+`.
-        if length.contains('}') || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        let first = part.strip_prefix(['@', '*'])?.strip_prefix(':')?.trim();
+        // `parse` accepts `+1`, but `:+` is a different operator.
+        if first.starts_with('+') {
             return None;
         }
         first.parse::<usize>().ok()?.checked_sub(1)
+    }
+
+    /// Whether a shell that reads the word again can find more than one word, or
+    /// an operator.
+    fn holds_syntax(&self) -> bool {
+        self.code
+            .contains(|c: char| c.is_whitespace() || ";&|()<>`".contains(c))
     }
 
     /// Whether the word can be a number of arguments other than one, for example
@@ -675,10 +679,9 @@ impl Reader<'_> {
                 None => words,
             };
             context.is_split |= is_split;
-            let holds_space = |word: &Word| word.text.contains(char::is_whitespace);
-            if is_split && is_run && words.iter().any(holds_space) {
+            if is_split && is_run && words.iter().any(Word::holds_syntax) {
                 let command = spelled(words);
-                let reason = format!("the shell splits a word of `{command}` at its spaces");
+                let reason = format!("the shell reads the words of `{command}` again");
                 self.refuse(&context.source.file, reason);
                 continue;
             }
@@ -879,7 +882,13 @@ impl Reader<'_> {
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
             let is_command = interpreter.is_none() && !is_after_option;
-            if is_unknown && is_command && word.arguments_from().is_none() {
+            // In `"$@" test`, the call gives cargo and the source its subcommand.
+            let is_slow_part = rest
+                .iter()
+                .find(|word| !word.is_option())
+                .is_some_and(|word| word.is_one_of(&SLOW_SUBCOMMANDS));
+            let is_known = word.arguments_from().is_some() && !is_slow_part;
+            if is_unknown && is_command && !is_known {
                 let command = spelled(words);
                 self.refuse(
                     &context.source.file,

@@ -111,15 +111,17 @@ comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 
 The words after a shell function, a script, or the text of `sh -c` can be a command, for example in
 `./scripts/with-env.sh pnpm check`. The audit reads these words only when the function, the script or the text
-gives `"$@"`, `"$*"`, or a part of them to a program that can run them. A program that only reads them, for
-example `echo`, `grep` or `git`, cannot. A package manager puts such words at the end of the script.
+gives `"$@"`, `"$*"`, or the words from one of them on, for example `"${@:2}"`, to a program that can run them. A
+program that only reads them, for example `echo`, `grep` or `git`, cannot. A different part of the words as the
+name of a program, for example `"${@:1:1}"`, gives `pre-commit-not-read`. A package manager puts such words at
+the end of the script.
 The audit follows `shift` and `shift 2`, and it does not read the words that they remove. When it does not know
 if a `shift` runs, for example in a branch of `if` or after `&&`, the words after the function give
 `pre-commit-not-read`. They do so also when `shift` can remove a word such as `$CMD` or `"${CMD[@]}"`, which is
 not always one argument.
 
-With no quotes around `$@` or `$*`, also in the text of `eval`, the shell splits each word at its spaces. The
-audit does not split them, thus `run "cargo test"` then gives `pre-commit-not-read`.
+With no quotes around `$@` or `$*`, also in the text of `eval`, the shell reads the words again. A word that
+holds a space or an operator, for example in `run "cargo test"`, then gives `pre-commit-not-read`.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
 the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The short
