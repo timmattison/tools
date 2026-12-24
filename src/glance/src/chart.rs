@@ -144,6 +144,17 @@ impl fmt::Display for GeometryError {
 
 impl std::error::Error for GeometryError {}
 
+/// How the two charts of one host lie in the image. In each layout, the two
+/// charts share one border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// The CPU chart is on the left, and the memory chart is on the right.
+    SideBySide,
+    /// The CPU chart is at the top, and the memory chart is below it. Each chart
+    /// is as wide as the image.
+    Wide,
+}
+
 /// The height of the charts in points, the columns of each chart, the pixels
 /// per point, and the label.
 ///
@@ -151,6 +162,7 @@ impl std::error::Error for GeometryError {}
 /// comes from the columns, and it does not depend on the height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
+    layout: Layout,
     height_points: u32,
     columns: NonZeroU16,
     scale: u32,
@@ -181,11 +193,18 @@ impl Geometry {
             return Err(GeometryError::ZeroScale);
         }
         Ok(Geometry {
+            layout: Layout::SideBySide,
             height_points,
             columns,
             scale,
             label_points: None,
         })
+    }
+
+    /// Gives the same charts in the layout `layout`.
+    #[must_use]
+    pub const fn with_layout(self, layout: Layout) -> Geometry {
+        Geometry { layout, ..self }
     }
 
     /// Makes the geometry of the status bar of the screen, with the 32 columns
@@ -216,6 +235,7 @@ impl Geometry {
             .map(|line_height| whole_number(line_height.ceil()))
             .filter(|label| *label <= interior);
         Geometry {
+            layout: Layout::SideBySide,
             height_points,
             columns: STATUS_ITEM_COLUMNS,
             scale,
@@ -1286,6 +1306,122 @@ mod tests {
                         before
                     };
                     assert_eq!(colored.pixel(x, y), expected, "({x}, {y})");
+                }
+            }
+        }
+    }
+
+    /// The geometry of the wide picture of the matrix: two charts of 32 rows and
+    /// 64 columns with their frames, one above the other.
+    fn wide_geometry(scale: u32) -> Geometry {
+        let columns = NonZeroU16::new(62).unwrap();
+        let side_by_side = Geometry::new(32, columns, scale).unwrap();
+        side_by_side.with_layout(Layout::Wide)
+    }
+
+    #[test]
+    fn a_wide_image_is_as_wide_as_one_chart_and_two_charts_high() {
+        for scale in SCALES {
+            let geometry = wide_geometry(scale);
+            assert_eq!(geometry.columns().get(), 62);
+            assert_eq!(geometry.height_points(), 32);
+            assert_eq!(geometry.image_width_points(), 64);
+            assert_eq!(geometry.image_height_points(), 63);
+            let pixmap = render(&history_of(62, &[]), geometry, Appearance::Dark);
+            assert_eq!((pixmap.width_points(), pixmap.height_points()), (64, 63));
+            assert_eq!((pixmap.width(), pixmap.height()), (64 * scale, 63 * scale));
+        }
+    }
+
+    /// The percentages of one sample, and the color of its pressure level.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Shares {
+        system: u32,
+        user: u32,
+        in_use: u32,
+        level: (i32, Rgba),
+    }
+
+    /// Shares that are all different. Each share of the CPU is an even number, so
+    /// no height of a CPU column is halfway between two rows.
+    fn different_shares(count: u32) -> Vec<Shares> {
+        const LEVELS: [(i32, Rgba); 3] = [
+            (LEVEL_NORMAL, NORMAL),
+            (LEVEL_WARN, WARN),
+            (LEVEL_CRITICAL, CRITICAL),
+        ];
+        let shares: Vec<_> = (0..count)
+            .zip(LEVELS.into_iter().cycle())
+            .map(|(step, level)| Shares {
+                system: 2 * (step * 3 % 20),
+                user: 2 * (step * 7 % 30),
+                in_use: 100 - step * 11 % 100,
+                level,
+            })
+            .collect();
+        for (index, one) in shares.iter().enumerate() {
+            assert!(!shares[..index].contains(one), "{one:?} occurs two times");
+        }
+        shares
+    }
+
+    fn history_of_shares(shares: &[Shares]) -> History<Sample> {
+        let samples = shares.iter().map(|one| {
+            let idle = 100 - one.system - one.user;
+            let free = i32::try_from(100 - one.in_use).unwrap();
+            sample(one.system, one.user, idle, one.level.0, free)
+        });
+        history_of(shares.len().max(1), &samples.collect::<Vec<_>>())
+    }
+
+    /// The color of the pixel `(x, y)` of the wide picture of `shares`, from the
+    /// rules of the layout: the borders are the rows 0, 31, and 62 and the columns
+    /// 0 and 63, and the newest sample is in the column 62 of each chart.
+    fn wide_pixel(shares: &[Shares], frame: Rgba, (x, y): (u32, u32), scale: u32) -> Rgba {
+        let (column, row) = (x / scale, y / scale);
+        if [0, 63].contains(&column) || [0, 31, 62].contains(&row) {
+            return frame;
+        }
+        let age = usize::try_from(62 - column).unwrap();
+        let Some(one) = shares.iter().rev().nth(age) else {
+            return TRANSPARENT;
+        };
+        let filled = |percent: u32| (percent * 30 * scale + 50) / 100;
+        let rows_below = |border: u32| border * scale - 1 - y;
+        if row < 31 {
+            match rows_below(31) {
+                below if below < filled(one.system) => SYSTEM,
+                below if below < filled(one.system + one.user) => USER,
+                _ => TRANSPARENT,
+            }
+        } else if rows_below(62) < filled(one.in_use) {
+            one.level.1
+        } else {
+            TRANSPARENT
+        }
+    }
+
+    /// With 0 samples, the charts are empty. With 1 sample, only the column 62 has
+    /// ink. Of 70 samples, the charts show the newest 62. The color of the frame
+    /// changes no column.
+    #[test]
+    fn a_wide_image_has_the_cpu_chart_above_the_memory_chart() {
+        for scale in SCALES {
+            for count in [0, 1, 2, 62, 70] {
+                let shares = different_shares(count);
+                let history = history_of_shares(&shares);
+                for frame in [Appearance::Dark.frame(), CRITICAL] {
+                    let pixmap = render_with_frame(&history, wide_geometry(scale), frame);
+                    assert_eq!((pixmap.width(), pixmap.height()), (64 * scale, 63 * scale));
+                    for y in 0..pixmap.height() {
+                        for x in 0..pixmap.width() {
+                            assert_eq!(
+                                pixmap.pixel(x, y),
+                                wide_pixel(&shares, frame, (x, y), scale),
+                                "{count} samples, scale {scale}, ({x}, {y})"
+                            );
+                        }
+                    }
                 }
             }
         }
