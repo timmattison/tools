@@ -855,7 +855,7 @@ expectation stops being fulfilled.
 
 ### The Guard
 
-`repo_guards::arboard_wall` reads `cargo metadata`. It fails when a workspace
+`repo_guards::dependency_wall` reads `cargo metadata`. It fails when a workspace
 member other than `sysclip` has a direct dependency on the package `arboard`,
 of any kind: normal, dev or build, for every target. It matches the name of the
 package, so a renamed dependency (`clip = { package = "arboard", … }`) is
@@ -876,9 +876,10 @@ that finds no owner proves nothing.
   `arboard::Clipboard` outside `sysclip` fails the build.
   `src/repo-guards/tests/arboard_ban.rs` runs clippy on a fixture of each form
   and reads the real `clippy.toml`.
-- `repo_guards::arboard_wall` (`src/repo-guards/src/arboard_wall.rs`) — no
-  workspace member other than `sysclip` depends on `arboard`.
-  `src/repo-guards/tests/arboard_wall.rs` holds one fixture for each kind of
+- `repo_guards::dependency_wall::CLIPBOARD`
+  (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
+  `sysclip` depends on `arboard`.
+  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
   dependency and one for the rename, and one test that audits this workspace.
 
 ### Crates Currently Using sysclip
