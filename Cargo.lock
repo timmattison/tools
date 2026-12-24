@@ -12753,6 +12753,7 @@ dependencies = [
  "ab_glyph",
  "anyhow",
  "childenv",
+ "gitscratch",
  "image",
  "imageproc",
  "serde",

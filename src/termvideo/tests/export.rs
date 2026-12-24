@@ -1,0 +1,152 @@
+//! The tests of [`termvideo::export_video`] with a fake `ffmpeg`.
+//!
+//! The tests of `beta export video` in `src/beta/tests/cli` hold the look of a
+//! frame. These tests hold what only a caller of the library can see.
+
+#![deny(clippy::print_stdout)]
+
+use std::path::{Path, PathBuf};
+
+use gitscratch::testing::executable::write_executable;
+use image::{Rgb, RgbImage};
+use tempfile::TempDir;
+use termstate::TerminalTheme;
+use termvideo::annotation::{
+    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
+};
+use termvideo::{export_video, Event, EventType, FrameHook, Settings, Source};
+
+/// The size of the terminal of each test.
+const COLUMNS: u16 = 2;
+const ROWS: u16 = 1;
+
+/// The size of a frame of that terminal: 23 px for each column, 53 px for each
+/// row, and a margin of 320 px in each direction.
+const FRAME_WIDTH: u32 = 366;
+const FRAME_HEIGHT: u32 = 373;
+
+/// The number of frames for each second. The recording of [`export`] is 1 s
+/// long, thus it is also the number of frames.
+const FPS: u32 = 4;
+
+/// A pixel in the first cell of the terminal. The box of the annotation of
+/// [`export`] covers it, but the text does not.
+const MARKED_PIXEL: (u32, u32) = (90, 90);
+
+/// The color of [`MARKED_PIXEL`]. No theme and no annotation of the tests has
+/// it.
+const MARK: Rgb<u8> = Rgb([1, 2, 3]);
+
+/// A fake `ffmpeg` that writes the raw frames to the file that its last argument
+/// names.
+const KEEP_FRAMES: &str = "#!/bin/sh
+for last in \"$@\"; do :; done
+exec cat > \"$last\"
+";
+
+/// The font of each frame, so that no frame depends on the fonts of the machine.
+fn font_path() -> PathBuf {
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo runs the tests");
+    PathBuf::from(package).join("tests/fixtures/fonts/SourceCodePro-Regular.ttf")
+}
+
+fn output(time: f64, data: &str) -> Event {
+    Event {
+        time,
+        event_type: EventType::Output,
+        data: data.to_string(),
+    }
+}
+
+/// Exports a recording of 1 s into `dir` with a fake `ffmpeg` that runs
+/// `script`, and gives each frame to `hook`. The video is the file `out.mp4`.
+///
+/// The terminal shows `a` from 0 s and `ab` from 0.5 s. An annotation covers its
+/// first cell for the full time.
+fn export(dir: &Path, script: &str, hook: Option<&mut FrameHook<'_>>) -> anyhow::Result<usize> {
+    let ffmpeg = dir.join("ffmpeg");
+    write_executable(&ffmpeg, script).expect("write the fake ffmpeg");
+    let source = Source {
+        columns: COLUMNS,
+        rows: ROWS,
+        duration: 1.0,
+        events: &[output(0.0, "a"), output(0.5, "b")],
+        chapters: &[],
+        annotations: &[Annotation {
+            start: 0.0,
+            duration: 1.0,
+            text: "note".to_string(),
+            position: AnnotationPosition::Overlay { row: 0, column: 0 },
+            style: AnnotationStyle {
+                background: "#ffff00".to_string(),
+                foreground: "#000000".to_string(),
+                font_scale: 1.0,
+                corner_radius: 0.0,
+            },
+            transition: AnnotationTransition::Instant,
+        }],
+    };
+    let settings = Settings {
+        output: &dir.join("out.mp4"),
+        fps: FPS,
+        resolution: None,
+        theme: TerminalTheme::dracula(),
+        optimize_web: false,
+        font: Some(&font_path()),
+        ffmpeg: &ffmpeg,
+    };
+    export_video(&source, &settings, &mut |_| {}, hook)
+}
+
+/// The frames that the fake `ffmpeg` gets when each frame goes through `hook`.
+fn frames_with(hook: Option<&mut FrameHook<'_>>) -> Vec<RgbImage> {
+    let dir = TempDir::new().expect("temp dir");
+    let total = export(dir.path(), KEEP_FRAMES, hook).expect("the export succeeds");
+    let raw = std::fs::read(dir.path().join("out.mp4")).expect("the fake ffmpeg wrote the frames");
+    let frame_bytes = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 3;
+    assert_eq!(
+        raw.len(),
+        total * frame_bytes,
+        "the video holds {total} frames"
+    );
+    raw.chunks_exact(frame_bytes)
+        .map(|bytes| {
+            RgbImage::from_raw(FRAME_WIDTH, FRAME_HEIGHT, bytes.to_vec())
+                .expect("the frame has the size of its buffer")
+        })
+        .collect()
+}
+
+#[test]
+fn ffmpeg_gets_the_pixel_that_a_hook_changes_in_each_frame() {
+    let (x, y) = MARKED_PIXEL;
+    let mut expected = frames_with(None);
+    assert_eq!(expected.len(), FPS as usize);
+    for frame in &mut expected {
+        assert_eq!(*frame.get_pixel(x, y), Rgb([255, 255, 0]), "the annotation");
+        frame.put_pixel(x, y, MARK);
+    }
+
+    let frames = frames_with(Some(&mut |mut frame| {
+        frame.pixels.put_pixel(x, y, MARK);
+        Ok(())
+    }));
+
+    for (index, (frame, expected)) in frames.iter().zip(&expected).enumerate() {
+        assert_eq!(*frame.get_pixel(x, y), MARK, "frame {index}");
+        assert!(frame == expected, "frame {index}: another pixel changed");
+    }
+    assert_eq!(frames.len(), expected.len());
+}
+
+#[test]
+fn a_hook_gets_the_time_and_the_terminal_of_each_frame() {
+    let mut seen = Vec::new();
+    frames_with(Some(&mut |frame| {
+        let row = frame.terminal.get_grid()[0].iter().map(|cell| cell.ch);
+        seen.push((frame.time, row.collect::<String>()));
+        Ok(())
+    }));
+    let expected = [(0.0, "a "), (0.25, "a "), (0.5, "ab"), (0.75, "ab")];
+    assert_eq!(seen, expected.map(|(time, row)| (time, row.to_string())));
+}

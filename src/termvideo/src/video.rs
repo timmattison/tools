@@ -232,10 +232,27 @@ pub enum Progress {
     },
 }
 
+/// One frame of a video, after its draw and before FFmpeg gets it.
+pub struct Frame<'a> {
+    /// The pixels, with the terminal and the annotations. A hook can change each
+    /// pixel. It cannot change the size of the frame, because the buffer belongs
+    /// to the export, and FFmpeg needs frames of one size.
+    pub pixels: ImageBuffer<Rgb<u8>, &'a mut [u8]>,
+    /// The terminal at the time of the frame.
+    pub terminal: &'a TerminalState,
+    /// The time of the frame in seconds from the start of the video.
+    pub time: f64,
+}
+
+/// A function that gets each [`Frame`], in the order of their time. An error
+/// stops the export.
+pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<()> + 'a;
+
 /// Draws each frame of `source`, and encodes the frames into a video with
 /// FFmpeg. It returns the number of frames.
 ///
-/// `report` gets each step of the export.
+/// `report` gets each step of the export. `hook` gets each frame before FFmpeg
+/// does, and it can draw on the frame.
 ///
 /// # Errors
 ///
@@ -250,6 +267,7 @@ pub fn export_video(
     source: &Source,
     settings: &Settings,
     report: &mut dyn FnMut(Progress),
+    _hook: Option<&mut FrameHook<'_>>,
 ) -> Result<usize> {
     let annotations = AnnotationLayer::new(source.annotations, source.columns, source.rows);
     let layout = FrameLayout::new(

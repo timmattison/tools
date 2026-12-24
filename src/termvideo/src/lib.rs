@@ -25,4 +25,4 @@ mod tmux;
 mod video;
 
 pub use source::{Chapter, Event, EventType, Source};
-pub use video::{export_video, Progress, Resolution, Settings};
+pub use video::{export_video, Frame, FrameHook, Progress, Resolution, Settings};

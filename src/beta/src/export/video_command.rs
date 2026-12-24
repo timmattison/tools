@@ -53,7 +53,7 @@ pub async fn export_video(
         ffmpeg: Path::new(FFMPEG),
     };
 
-    let total_frames = termvideo::export_video(&source, &settings, &mut |step| match step {
+    let mut report = |step| match step {
         Progress::Started {
             resolution,
             chapters,
@@ -81,7 +81,8 @@ pub async fn export_video(
             progress.message(&format!("Loaded {count} fonts for better Unicode coverage"));
         }
         Progress::Frame { done, total } => progress.frame(done, total),
-    })?;
+    };
+    let total_frames = termvideo::export_video(&source, &settings, &mut report, None)?;
 
     progress.message(&format!("Video export saved to: {}", output_path.display()));
     progress.message(&format!("Duration: {:.1}s", recording.duration));
