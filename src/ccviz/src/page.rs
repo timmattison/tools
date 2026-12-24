@@ -139,7 +139,7 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
         buckets => spaced(table.buckets()),
         bucket_prefix,
         unit,
-        ticks => month_ticks(*first, *last),
+        ticks => month_ticks(*table.days().start(), *first, *last),
         bands,
         legend,
     })?)
@@ -171,10 +171,13 @@ fn count(value: usize) -> f64 {
     u32::try_from(value).map_or(f64::INFINITY, f64::from)
 }
 
-/// The labels of the time axis: one for the start of the range, and one for the
-/// start of each month. A long range has a label only for each second month,
-/// each third month, and so on.
-fn month_ticks(first: NaiveDate, last: NaiveDate) -> Vec<Value> {
+/// The labels of the time axis: one for the month of `start`, the first day of
+/// the range, and one for the start of each month after it. A long range has a
+/// label only for each second month, each third month, and so on.
+///
+/// `first` and `last` are the first and the last bucket. The label of `start` is
+/// at `first`, which can be in the month before.
+fn month_ticks(start: NaiveDate, first: NaiveDate, last: NaiveDate) -> Vec<Value> {
     let days = |date: NaiveDate| {
         let days = date.signed_duration_since(first).num_days();
         count(usize::try_from(days).unwrap_or(0))
@@ -182,7 +185,7 @@ fn month_ticks(first: NaiveDate, last: NaiveDate) -> Vec<Value> {
     // A range of one bucket has a width of 0 days.
     let x = |date| PLOT_LEFT + days(date) / days(last).max(1.0) * PLOT_WIDTH;
 
-    let months: Vec<NaiveDate> = first
+    let months: Vec<NaiveDate> = start
         .with_day(1)
         .into_iter()
         .flat_map(|month| (1..).map_while(move |step| month.checked_add_months(Months::new(step))))
@@ -192,32 +195,33 @@ fn month_ticks(first: NaiveDate, last: NaiveDate) -> Vec<Value> {
         .into_iter()
         .find(|step| months.len() / step <= MAX_MONTH_LABELS)
         .unwrap_or(usize::MAX);
-    let mut dates: Vec<NaiveDate> = months
+    let mut ticks: Vec<(f64, NaiveDate)> = months
         .into_iter()
         .filter(|month| {
             let years = usize::try_from(month.year()).unwrap_or(0);
             let month = usize::try_from(month.month0()).unwrap_or(0);
             (years * 12 + month) % step == 0
         })
+        .map(|month| (x(month), month))
         .collect();
-    let has_space = dates
+    let has_space = ticks
         .first()
-        .is_none_or(|next| x(*next) - x(first) >= MIN_LABEL_SPACE);
+        .is_none_or(|(next, _)| next - x(first) >= MIN_LABEL_SPACE);
     if has_space {
-        dates.insert(0, first);
+        ticks.insert(0, (x(first), start));
     }
 
-    dates
+    ticks
         .into_iter()
         .enumerate()
-        .map(|(index, date)| {
+        .map(|(index, (x, date))| {
             let format = if index == 0 || date.month() == 1 {
                 "%b %Y"
             } else {
                 "%b"
             };
             context! {
-                x => number(x(date)),
+                x => number(x),
                 label => date.format(format).to_string(),
             }
         })
