@@ -19,8 +19,7 @@ const TEMPLATE: &str = include_str!("stream.html");
 /// markup to the page.
 const TEMPLATE_NAME: &str = "stream.html";
 
-/// The size of the graph, in the units of its `viewBox`. The browser puts it on
-/// the width of its window.
+/// The size of the graph, in the units of its `viewBox`.
 const WIDTH: f64 = 1600.0;
 const HEIGHT: f64 = 640.0;
 /// The space on the left and on the right. Half of a label of the time axis
