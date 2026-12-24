@@ -774,9 +774,7 @@ async fn main() -> Result<()> {
     // fire; watch channels handle duplicate updates gracefully.
     //
     // Uses channel-based shutdown for clean termination without polling overhead.
-    // Wrapped in Option because we may consume it in an early exit path.
     let (resize_shutdown_tx, resize_shutdown_rx) = oneshot::channel();
-    let mut resize_shutdown_tx = Some(resize_shutdown_tx);
     let resize_task = term_width_watcher.spawn_sigwinch_handler_with_shutdown(resize_shutdown_rx);
 
     // Clone sender for key_task to handle crossterm Event::Resize
@@ -1309,20 +1307,20 @@ async fn main() -> Result<()> {
                         pb.set_length(current_total_batch_bytes);
                     }
                 } else {
-                    // Clean up and bail (raw mode cleaned up by RawModeGuard on drop)
-                    key_listener_done.store(true, Ordering::SeqCst);
-                    drop(resize_shutdown_tx.take()); // Signal resize task to exit
-                    drop(raw_mode_guard); // Explicitly drop to restore terminal before cleanup
-                    if let Some(ref pb) = batch_pb {
-                        pb.finish_and_clear();
-                    }
-                    wait_for_key_listener(key_listener_ended).await;
-                    let _ = resize_task.await;
-                    anyhow::bail!("Failed to copy '{}': {}", source.display(), e);
+                    early_exit_error = Some(format!(
+                        "Failed to copy '{}': {}",
+                        source.display(),
+                        error_msg
+                    ));
+                    stopped_early = true;
+                    break;
                 }
             }
         }
     }
+
+    // No entry comes after the last one, so the loop does not see a cancel of its copy.
+    stopped_early |= final_stop.cancels_the_move();
 
     // Set the directory permissions last, so a read-only source directory does not
     // stop the copy of its contents. A run that stopped early leaves them as they are.
@@ -1338,7 +1336,7 @@ async fn main() -> Result<()> {
 
     // Signal key listener to exit (operation complete)
     key_listener_done.store(true, Ordering::SeqCst);
-    drop(resize_shutdown_tx.take()); // Signal resize task to exit
+    drop(resize_shutdown_tx); // Signal resize task to exit
 
     // Restore terminal state (drop the guard to disable raw mode)
     drop(raw_mode_guard);
@@ -1356,32 +1354,35 @@ async fn main() -> Result<()> {
     // that prcp did not make. With --rm, the gate then removes the originals of each
     // source that passed. A run that stopped early checks nothing and removes nothing.
     // A SIGHUP or a SIGTERM during the check ends the process with no source removed. One
-    // during the removal waits for its end, so no source is left in two parts.
+    // during the removal waits for its end, so no source is left in two parts. A cancel
+    // during the check of a move also removes no source.
     let mut run_report = None;
-    if stopped_early {
-        if args.rm {
-            err_line!("{NO_SOURCE_REMOVED_AFTER_STOP}");
+    let checked = (!stopped_early).then(|| ledger.check());
+    let removal = checked
+        .as_ref()
+        .and_then(|checked| final_stop.start_removal(checked));
+    if let (Some(checked), Some(removal)) = (checked, removal) {
+        let report = checked.finish(&removal);
+        let errors = report.error_lines();
+        let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
+            format!(
+                "Moved {} source(s): removed the originals after verification.",
+                report.removed.len()
+            )
+        });
+        removal.end(&[errors.as_slice(), moved.as_slice()].concat());
+        for line in &errors {
+            err_line!("{line}");
         }
-    } else {
-        let checked = ledger.check();
-        if let Some(removal) = final_stop.start_removal(&checked) {
-            let report = checked.finish(&removal);
-            let errors = report.error_lines();
-            let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
-                format!(
-                    "Moved {} source(s): removed the originals after verification.",
-                    report.removed.len()
-                )
-            });
-            removal.end(&[errors.as_slice(), moved.as_slice()].concat());
-            for line in &errors {
-                err_line!("{line}");
-            }
-            if let Some(line) = moved {
-                out_line!("{line}");
-            }
-            run_report = Some(report);
+        if let Some(line) = moved {
+            out_line!("{line}");
         }
+        run_report = Some(report);
+    } else if args.rm {
+        if final_stop.cancels_the_move() {
+            early_exit_error.get_or_insert_with(|| COPY_CANCELLED.to_string());
+        }
+        err_line!("{NO_SOURCE_REMOVED_AFTER_STOP}");
     }
 
     // An early exit error is a cancel or a fatal error that stopped the run. The

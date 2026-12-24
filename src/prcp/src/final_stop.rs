@@ -56,6 +56,9 @@
 //! start of the removal waits for its end. The exit status is the same.
 //! [`FinalStop::start_removal`] is the border between the two. It takes the result
 //! of the final check, so no removal can start before the check.
+//!
+//! The same border holds for a cancel request. A move that a person canceled before
+//! the removal removes no original. A request after the start has no effect.
 
 use crate::landing::Action;
 use crate::move_gate::CheckedRun;
@@ -68,7 +71,7 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -341,6 +344,12 @@ impl FinalStop {
         Arc::clone(&self.cancel)
     }
 
+    /// Tell whether a cancel request keeps each original of a move. A copy removes
+    /// nothing, so the answer for a copy is always no.
+    pub(crate) fn cancels_the_move(&self) -> bool {
+        self.action == Action::Move && self.cancel.load(Ordering::SeqCst)
+    }
+
     /// Take the lock. When a final stop has it, this call never returns, because
     /// the process ends.
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -401,13 +410,18 @@ impl FinalStop {
         self.lock().unfinished.take().map(Unfinished::remove)
     }
 
-    /// Start the removal of the originals. When a final stop is in progress, this
-    /// call never returns, because the process ends.
+    /// Start the removal of the originals. Return `None` when a person canceled the
+    /// move, and then remove nothing. When a final stop is in progress, this call
+    /// never returns, because the process ends.
     ///
     /// The caller must have the result of the final check, thus no removal can
     /// start before the check.
     pub(crate) fn start_removal(&self, _checked: &CheckedRun<'_>) -> Option<Removal<'_>> {
-        self.lock().removal = RemovalState::Running(None);
+        let mut state = self.lock();
+        if self.cancels_the_move() {
+            return None;
+        }
+        state.removal = RemovalState::Running(None);
         Some(Removal(self))
     }
 
@@ -589,7 +603,6 @@ mod tests {
     use super::*;
     use crate::move_gate::RunLedger;
     use crate::plan::CopyPlan;
-    use std::sync::atomic::Ordering;
     use tempfile::TempDir;
 
     /// How long a wait of a test lasts. It bounds a hang.
