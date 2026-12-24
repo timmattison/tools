@@ -69,7 +69,11 @@ const CARGO_OPTIONS_WITH_VALUE: [&str; 4] = ["--color", "--config", "-C", "-Z"];
 const TEXT_PROGRAMS: [&str; 3] = ["echo", "printf", "grep"];
 
 /// The options with which an interpreter of a different language gets code.
-const CODE_OPTIONS: [&str; 5] = ["-e", "-p", "-c", "--eval", "--print"];
+const CODE_OPTIONS: [&str; 3] = ["-p", "--eval", "--print"];
+
+/// The last letter of a group of short options that gets code, for example the
+/// `-c` of `python3` and the `-pe` of `perl`.
+const CODE_LETTERS: [char; 2] = ['c', 'e'];
 
 /// The builtin that runs its arguments as shell text.
 const EVAL: &str = "eval";
@@ -621,7 +625,9 @@ impl Reader<'_> {
                     .text
                     .split_once('=')
                     .map_or(&*word.text, |(name, _)| name);
-                if interpreter == Some(Interpreter::Other) && CODE_OPTIONS.contains(&option) {
+                let is_code = CODE_OPTIONS.contains(&option)
+                    || (!option.starts_with("--") && option.ends_with(CODE_LETTERS));
+                if interpreter == Some(Interpreter::Other) && is_code {
                     let reason = format!("the code of `{name} {option}` is not shell");
                     return self.refuse(&context.file, reason);
                 }

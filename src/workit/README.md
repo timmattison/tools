@@ -110,7 +110,7 @@ The audit then reads only its command substitutions, and none if the tag has a q
 These also get `pre-commit-not-read`:
 
 - A shell that reads its commands from a pipe or a file, for example `curl ... | sh` or `sh < checks`.
-- Code of a different language in an argument (`-e`, `-p`, `-c`, `--eval`, `--print`), for example `node -e`.
+- Code of a different language in an argument (`-e`, `-p`, `-c`, `--eval`, `--print`, or a group such as `-pe`).
 - An interpreter of a different language that reads a pipe, a file or a here-document, and names no script.
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
