@@ -44,6 +44,7 @@ pub enum Layers {
     /// One layer for each project.
     Projects(Measure),
     /// One layer for each tool. The thickness is the count of the tool calls.
+    /// Each ID of a call counts one time.
     Tools,
     /// One layer for each model. Only an answer has a model.
     Models(Measure),
@@ -305,12 +306,41 @@ fn values(entries: &[Entry], layers: Layers) -> Vec<(&Entry, &str, u64)> {
                 Some((entry, model, value))
             })
             .collect(),
-        Layers::Tools => entries
-            .iter()
-            .filter_map(|entry| Some((entry, answer_of(entry)?)))
-            .flat_map(|(entry, answer)| answer.tools.iter().map(move |tool| (entry, &**tool, 1)))
-            .collect(),
+        Layers::Tools => tool_calls(entries),
     }
+}
+
+/// The value of each tool call, with the entry and the name of its tool.
+///
+/// A copy of a session repeats the ID of a call, and a copy is not a second
+/// call. Thus only the earliest entry of an ID counts it.
+fn tool_calls(entries: &[Entry]) -> Vec<(&Entry, &str, u64)> {
+    let mut values = Vec::new();
+    // The earliest entry of each ID, and the name of the tool.
+    let mut calls: HashMap<&str, (&Entry, &str)> = HashMap::new();
+    for entry in entries {
+        let Some(answer) = answer_of(entry) else {
+            continue;
+        };
+        for call in &answer.tools {
+            let Some(id) = call.id.as_deref() else {
+                values.push((entry, &*call.name, 1));
+                continue;
+            };
+            match calls.entry(id) {
+                Slot::Vacant(slot) => {
+                    slot.insert((entry, &call.name));
+                }
+                Slot::Occupied(mut slot) => {
+                    if entry.time < slot.get().0.time {
+                        slot.insert((entry, &call.name));
+                    }
+                }
+            }
+        }
+    }
+    values.extend(calls.into_values().map(|(entry, name)| (entry, name, 1)));
+    values
 }
 
 /// The answer of an entry of the model.
@@ -391,7 +421,7 @@ fn largest(mut layers: Vec<Layer>, top: NonZeroUsize) -> Vec<Layer> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reader::{Answer, Role};
+    use crate::reader::{Answer, Role, ToolCall};
     use chrono::{FixedOffset, Utc};
 
     const BY_PROJECT: Query = Query {
@@ -717,7 +747,12 @@ mod tests {
     #[test]
     fn a_tool_layer_counts_each_tool_call() {
         let answer = Answer {
-            tools: vec!["Read".into(), "Bash".into(), "Read".into()],
+            tools: ["Read", "Bash", "Read"]
+                .map(|name| ToolCall {
+                    id: None,
+                    name: name.into(),
+                })
+                .into(),
             ..answer("msg_1", 3, 40)
         };
         let entries = [

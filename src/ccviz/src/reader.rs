@@ -72,8 +72,17 @@ pub struct Answer {
     pub input_tokens: u64,
     /// `message.usage.output_tokens`, or 0.
     pub output_tokens: u64,
-    /// The `name` of each `tool_use` item, in file order.
-    pub tools: Vec<Arc<str>>,
+    /// Each `tool_use` item with a `name`, in file order.
+    pub tools: Vec<ToolCall>,
+}
+
+/// One `tool_use` item of an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    /// The `id` of the item. A copy of a session repeats it.
+    pub id: Option<Box<str>>,
+    /// The `name` of the tool.
+    pub name: Arc<str>,
 }
 
 /// What [`Transcripts::read`] learned.
@@ -332,8 +341,13 @@ fn read_answer(entry: &Record<'_>, names: &mut Names) -> Answer {
             .into_iter()
             .filter_map(|item| Record::parse(item.get().as_bytes()))
             .filter(|item| item.get::<String>(KEY_TYPE).as_deref() == Some(TYPE_TOOL_USE))
-            .filter_map(|item| item.get::<String>(KEY_NAME))
-            .map(|name| names.shared(&name))
+            .filter_map(|item| {
+                let name = item.get::<String>(KEY_NAME)?;
+                Some(ToolCall {
+                    id: item.get::<String>(KEY_ID).map(String::into_boxed_str),
+                    name: names.shared(&name),
+                })
+            })
             .collect(),
     }
 }
@@ -406,7 +420,7 @@ mod tests {
     }
 
     const USER: &str = r#"{"type":"user","timestamp":"2026-12-24T03:28:45.543Z","cwd":"/code/tools","message":{"role":"user","content":"a prompt"}}"#;
-    const ASSISTANT: &str = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":"/code/tools","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":40,"cache_read_input_tokens":500},"content":[{"type":"text","text":"an answer"},{"type":"tool_use","name":"Read","input":{}},{"type":"tool_use","name":"Bash","input":{}}]}}"#;
+    const ASSISTANT: &str = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":"/code/tools","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":40,"cache_read_input_tokens":500},"content":[{"type":"text","text":"an answer"},{"type":"tool_use","id":"toolu_1","name":"Read","input":{}},{"type":"tool_use","name":"Bash","input":{}}]}}"#;
 
     fn time(text: &str) -> DateTime<Utc> {
         text.parse().expect("a time")
@@ -432,7 +446,16 @@ mod tests {
                         model: Some("claude-opus-5-5".into()),
                         input_tokens: 3,
                         output_tokens: 40,
-                        tools: vec!["Read".into(), "Bash".into()],
+                        tools: vec![
+                            ToolCall {
+                                id: Some("toolu_1".into()),
+                                name: "Read".into(),
+                            },
+                            ToolCall {
+                                id: None,
+                                name: "Bash".into(),
+                            },
+                        ],
                     }),
                 },
             ]
@@ -481,7 +504,7 @@ mod tests {
 
     #[test]
     fn a_wrong_type_inside_a_message_costs_only_that_field() {
-        let line = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":7,"message":{"id":"msg_1","model":null,"usage":{"input_tokens":-3,"output_tokens":18446744073709551615},"content":[{"type":"tool_use","name":5},{"type":"tool_use","name":"Bash"},"text"]}}"#;
+        let line = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":7,"message":{"id":"msg_1","model":null,"usage":{"input_tokens":-3,"output_tokens":18446744073709551615},"content":[{"type":"tool_use","name":5},{"type":"tool_use","id":7,"name":"Bash"},"text"]}}"#;
         let reading = Store::new().with("p/a.jsonl", &[line]).read();
 
         assert_eq!(
@@ -494,7 +517,10 @@ mod tests {
                     model: None,
                     input_tokens: 0,
                     output_tokens: u64::MAX,
-                    tools: vec!["Bash".into()],
+                    tools: vec![ToolCall {
+                        id: None,
+                        name: "Bash".into(),
+                    }],
                 }),
             }]
         );
