@@ -576,10 +576,14 @@ impl SequenceEditor for CursorEditor<'_> {
                 let modes = params.strip_prefix('?')?;
                 self.dec_modes(modes, *final_char, controls)
             }
-            // A soft reset (DECSTR or DECSCL) shows the cursor.
+            // A soft reset (DECSTR or DECSCL) shows the cursor, and it sets
+            // the shape and the blink back. It keeps the color.
             soft_reset if soft_reset.is_soft_reset() => {
                 self.recording.visible = true;
+                self.recording.style = 0;
+                self.recording.blink_mode = None;
                 self.shown_visible = Some(true);
+                self.shown_style = Some(0);
                 None
             }
             // DECSCUSR.
