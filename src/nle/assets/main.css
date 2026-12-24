@@ -459,20 +459,26 @@ body,
    tracks. It scrolls with them, thus its label stays over the first track. Its
    label is under the label of a size change, which is 14 px high. Two marks can
    be 8 px apart (MERGE_DISTANCE in src/timeline/redaction.rs), thus the label
-   starts at the line, and the label of the next mark covers only the count. */
+   starts at the line, and the label of the next mark covers only the count.
+   The mark goes to the right edge of the rows. A label that does not fit there
+   moves to the left of its line and ends at that edge. */
 .redaction-mark {
   position: absolute;
   top: 0;
+  right: 0;
   bottom: 0;
   z-index: 3;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
   border-left: 1px solid #cba6f7;
   pointer-events: none;
 }
 
 .redaction-mark-label {
-  position: absolute;
-  top: 15px;
-  left: 0;
+  flex: none;
+  margin-top: 15px;
+  margin-right: auto;
   padding: 0 1px;
   border-radius: 0 2px 2px 0;
   background: #1e1e2e;

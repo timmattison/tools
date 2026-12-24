@@ -3204,7 +3204,7 @@ fn redaction_edit(index: usize, from: &str, to: &str, start: f64, end: f64) -> E
 
 /// The start tag of the mark of a redaction at `x` in the window, in pixels.
 fn redaction_mark_at(x: f64) -> String {
-    format!("class=\"redaction-mark\" style=\"left: {x}px;\"")
+    format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
 }
 
 /// The count of the marks of redactions in `html`.
@@ -3342,10 +3342,7 @@ fn a_redaction_of_the_last_event_shows_its_line_in_the_rows() {
     ];
     let mut page = Page::open(edits);
     let extent = Extent::new(end, START_WIDTH);
-    let line = |view: View| {
-        let x = view.frame(extent).x_of(end);
-        format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
-    };
+    let line = |view: View| redaction_mark_at(view.frame(extent).x_of(end));
 
     let html = page.html();
     assert_eq!(redaction_mark_count(&html), 1, "{html}");

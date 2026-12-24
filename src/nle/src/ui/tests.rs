@@ -3952,7 +3952,7 @@ async fn removing_a_redaction_row_removes_it() {
 /// view of the whole project.
 fn redaction_mark_at(time: f64) -> String {
     let x = timeline_x(time);
-    format!("class=\"redaction-mark\" style=\"left: {x}px;\"")
+    format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
 }
 
 /// The count of the marks of redactions in `page`. The page also holds the
@@ -4681,6 +4681,11 @@ fn the_label_of_a_mark_of_a_redaction_moves_left_at_the_right_edge() {
         assert!(label.contains(declaration), "{declaration} in {label}");
     }
     assert!(!label.contains("position: absolute;"), "{label}");
+    let line = format!(
+        "border-left: {}px solid",
+        crate::ui::timeline::REDACTION_LINE_WIDTH
+    );
+    assert!(mark.contains(&line), "{line} in {mark}");
 }
 
 /// The selectors of the rules of the style sheet, in source order.

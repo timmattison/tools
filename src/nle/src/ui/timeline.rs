@@ -99,6 +99,9 @@ const SELECTION_CLASS: &str = "timeline-selection";
 /// The label of the mark of a redaction. It is U+2588 FULL BLOCK, a piece of
 /// text that nobody can read.
 const REDACTION_ICON: &str = "\u{2588}";
+/// The width of the line of the mark of a redaction in pixels, the
+/// `border-left` of `.redaction-mark` in the style sheet.
+pub(super) const REDACTION_LINE_WIDTH: u32 = 1;
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
 /// The start of the message for a trim of a clip edge that does not apply.
@@ -790,7 +793,7 @@ pub(super) fn TimelineView(
                         div {
                             key: "{index}",
                             class: "redaction-mark",
-                            style: "left: {row.x}px;",
+                            style: "left: min({row.x}px, 100% - {REDACTION_LINE_WIDTH}px);",
                             span {
                                 class: "redaction-mark-label",
                                 title: "{row.description}",
@@ -1299,7 +1302,9 @@ impl PauseRow {
 
 /// A mark of redactions as the view draws it.
 struct RedactionRow {
-    /// The place of the mark in the window, in pixels.
+    /// The place of the mark in the window, in pixels. The view holds the line
+    /// at the right edge of the rows, because the last event of a recording is
+    /// at the end of the project.
     x: f64,
     /// The label of the mark: `REDACTION_ICON`, and the count of the redactions
     /// when there is more than one.
@@ -1312,7 +1317,9 @@ struct RedactionRow {
 impl RedactionRow {
     /// The row of `mark`, a mark that `redaction_marks` gives for `frame`. A
     /// mark that starts before the window shows at the left edge, because its
-    /// last event is in the window.
+    /// last event is in the window. The view holds the line at the right edge of
+    /// the rows, because the last event of a recording is at the end of the
+    /// project.
     fn of(mark: &RedactionMark, frame: Frame) -> Self {
         let (start, end) = (format_clock(mark.start, true), format_clock(mark.end, true));
         let place = if start == end {

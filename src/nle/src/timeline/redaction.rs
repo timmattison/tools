@@ -9,6 +9,11 @@ use super::Frame;
 /// that mark.
 pub const MERGE_DISTANCE: f64 = 8.0;
 
+/// How far past the right edge of the window a mark can start and still show,
+/// in pixels. The last event of a recording is at the end of the project, and
+/// the rounding can put it a little past the edge of a window that ends there.
+const EDGE_TOLERANCE: f64 = 0.5;
+
 /// A place on the timeline where redactions changed events.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RedactionMark {
@@ -51,7 +56,9 @@ pub fn redaction_marks(times: &[f64], frame: Frame) -> Vec<RedactionMark> {
             }),
         }
     }
-    marks.retain(|mark| frame.x_of(mark.end) >= 0.0 && frame.x_of(mark.start) <= frame.width());
+    marks.retain(|mark| {
+        frame.x_of(mark.end) >= 0.0 && frame.x_of(mark.start) <= frame.width() + EDGE_TOLERANCE
+    });
     marks
 }
 
