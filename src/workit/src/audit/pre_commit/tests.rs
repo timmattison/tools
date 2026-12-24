@@ -63,10 +63,6 @@ const GAP_STARTS: &[&str] = &[
     "setsid {}",
     "stdbuf -oL {}",
     "function run { \"$@\"; }\nrun {}",
-    "sh -c \"cd $DIR && {}\"",
-    "eval \"{}\"",
-    "trap '{}' EXIT",
-    "bash <<EOF\n{}\nEOF",
 ];
 
 /// The commands that the reader does not follow today. A later change removes

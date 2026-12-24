@@ -633,6 +633,22 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "bash -c 'cargo test'\n",
         "cat <<EOF\n$(cargo test)\nEOF\n",
         "cat <<'EOF'\ntext\nEOF\ncargo test\n",
+        "sh -c \"cd $DIR && cargo test\"\n",
+        "sh -c \"echo é 日本 $X; cargo test\"\n",
+        "bash -euc \"cargo test $X\"\n",
+        "eval \"cargo test\"\n",
+        "eval cargo test\n",
+        "builtin eval \"cargo test\"\n",
+        "trap 'cargo test' EXIT\n",
+        "trap -- 'cargo test' EXIT\n",
+        "bash <<EOF\ncargo test\nEOF\n",
+        "bash <<'EOF'\ncargo test\nEOF\n",
+        "bash -s <<EOF\ncargo test\nEOF\n",
+        "bash -s one two <<EOF\ncargo test\nEOF\n",
+        "pnpm exec bash <<EOF\ncargo test\nEOF\n",
+        "echo text | bash <<EOF\ncargo test\nEOF\n",
+        "sh <<< \"cargo test\"\n",
+        "sh -c \"echo $(cargo test)\"\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
     }
@@ -662,6 +678,15 @@ fn a_hook_with_fast_checks_is_clean() {
         "\"$HOME/.cargo/bin/cargo\" fmt\n",
         "command -v cargo\n",
         "cargo 2 >/dev/null test\n",
+        "trap 'rm -f \"$tmp\"' EXIT\n",
+        "trap - EXIT\n",
+        "sh -c \"cargo fmt $FLAGS\"\n",
+        "command -v bash\n",
+        "git diff --name-only | grep -q x\n",
+        "cat <<EOF\ncargo test\nEOF\n",
+        "grep -q x <<< \"$staged\"\n",
+        "case \"$x\" in\n  bash|zsh) cargo fmt ;;\n  fish|sh) ;;\nesac\n",
+        "git diff | grep -q x\nbash\n",
     ] {
         assert_hook(hook, &[("scripts/fast.sh", "cargo test\n")], &[]);
     }
@@ -788,6 +813,18 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "${PREFIX}cargo test\n",
         "cargo \"$SUBCOMMAND\" 2>/dev/null\n",
         "cargo() { command cargo \"$@\"; }\n",
+        "sh -c \"$1\"\n",
+        "eval \"$(fnm env)\"\n",
+        "trap \"$HANDLER\" EXIT\n",
+        "echo 'cargo test' | sh\n",
+        "echo 'cargo test' |\n  sh\n",
+        "echo 'cargo test' | (sh)\n",
+        "case $x in a) echo 'cargo test' | sh ;; esac\n",
+        "sh < checks\n",
+        "node -e 'run()'\n",
+        "node --eval='run()'\n",
+        "python3 -c 'run()'\n",
+        "python3 <<EOF\nrun()\nEOF\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
