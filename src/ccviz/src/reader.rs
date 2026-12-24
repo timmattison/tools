@@ -127,8 +127,9 @@ impl Transcripts {
     /// Finds each `.jsonl` file below `projects_dir`, at each depth. The
     /// transcripts of the subagents are below the directory of their session.
     ///
-    /// The walk goes through a symbolic link. A directory below `projects_dir`
-    /// that it cannot list adds 1 to [`Reading::unreadable`].
+    /// The walk goes through a symbolic link. A transcript with two routes is in
+    /// the result one time. A directory below `projects_dir` that it cannot list
+    /// adds 1 to [`Reading::unreadable`].
     ///
     /// # Errors
     ///
@@ -146,14 +147,16 @@ impl Transcripts {
         let walk = WalkDir::new(projects_dir)
             .follow_links(true)
             .sort_by_file_name();
+        // The canonical path of each transcript that the result holds.
+        let mut seen = HashSet::new();
         for item in walk {
-            let file = item.and_then(|item| {
+            let file = item.map_err(io::Error::from).and_then(|item| {
                 let is_transcript = item.file_type().is_file()
                     && item
                         .path()
                         .extension()
                         .is_some_and(|extension| extension == TRANSCRIPT_EXTENSION);
-                if !is_transcript {
+                if !is_transcript || !seen.insert(std::fs::canonicalize(item.path())?) {
                     return Ok(None);
                 }
                 let bytes = item.metadata()?.len();
