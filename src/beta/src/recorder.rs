@@ -185,6 +185,9 @@ struct Ending {
     status: Option<ExitStatus>,
 }
 
+/// The name of the thread that reads the stop signals.
+const SIGNAL_THREAD_NAME: &str = "beta-signals";
+
 /// Starts a thread that sends each stop signal of `beta` to `stop`.
 ///
 /// # Errors
@@ -192,18 +195,11 @@ struct Ending {
 /// Returns an error when the system does not register a signal. That signal
 /// can then end `beta` with no recording.
 fn report_stop_signals(stop: Sender<c_int>) -> Result<()> {
-    let signals =
-        stopsignals::iterator().context("Failed to read the signals that stop a recording")?;
-    if let Some(mut signals) = signals {
-        thread::spawn(move || {
-            for signal in signals.forever() {
-                if stop.send(signal).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    Ok(())
+    stopsignals::read_in_thread(SIGNAL_THREAD_NAME, move |signal| {
+        // No receiver means that the recording is over, thus nothing to stop.
+        let _ = stop.send(signal);
+    })
+    .context("Failed to read the signals that stop a recording")
 }
 
 /// Starts a thread that copies the output of the recorded program from `reader`

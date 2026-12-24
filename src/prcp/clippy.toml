@@ -28,13 +28,14 @@ disallowed-methods = [
     { path = "ratatui::run", reason = "enter the alternate screen through altscreen::Session::enter or altscreen::RatatuiSession::enter; they erase the screen in the same write, and mosh ignores mode 1049" },
     { path = "termion::screen::IntoAlternateScreen::into_alternate_screen", reason = "enter the alternate screen through altscreen::Session::enter; it erases the screen in the same write, and mosh ignores mode 1049" },
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
-    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::iterator instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "signal_hook::iterator::SignalsInfo::new", reason = "call stopsignals::read_in_thread instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_usize", reason = "call stopsignals::register_flag instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_conditional_shutdown", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "signal_hook::flag::register_conditional_default", reason = "call stopsignals::register_flag_then_exit instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "tokio::signal::ctrl_c", reason = "wait for stopsignals::first_stop_signal instead; this call reads SIGINT only, and it replaces a SIGINT that the parent set to ignore" },
     { path = "tokio::signal::unix::signal", reason = "wait for stopsignals::first_stop_signal instead; a direct registration replaces a signal that the parent set to ignore" },
+    { path = "stopsignals::iterator", reason = "call stopsignals::read_in_thread instead; it starts the thread before the registration, thus a thread that cannot start leaves each signal its default action. A tool that must end its thread before the process ends says so at its call site with an #[expect]" },
 ]
 
 disallowed-types = [

@@ -931,7 +931,8 @@ fits the tool:
 
 | The tool | Function |
 | --- | --- |
-| reads the signals in a thread of its own | `iterator()` |
+| reads the signals in a thread of its own | `read_in_thread(name, on_signal)` |
+| does the same, and must end that thread before the process ends | `iterator()` |
 | reads a flag in its loop | `register_flag(&flag)` |
 | reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
 | does the same, and makes an output file | `register_flag_then_exit_with_partial_file(&flag, &partial)` |
@@ -947,6 +948,11 @@ while !stop.load(Ordering::SeqCst) {
 ```
 
 - `iterator()` gives `None` when the parent set each stop signal to ignore.
+  Clippy refuses the call, and a tool that must end its thread states that
+  reason with an `#[expect]`.
+- `read_in_thread` starts no thread when the parent set each stop signal to
+  ignore. Else it returns after the thread registered the signals. If the thread
+  cannot start, each signal keeps its default action.
 - `register_flag_then_exit` ends the process at the second signal, with no
   cleanup. A run that blocks never comes back to read the flag.
 - `register_flag_then_exit_with_partial_file` does the same, but a second SIGHUP
@@ -1009,6 +1015,8 @@ the workspace lint set:
 - `signal_hook::flag::register_conditional_shutdown` and
   `signal_hook::flag::register_conditional_default`
 - `tokio::signal::ctrl_c` and `tokio::signal::unix::signal`
+- `stopsignals::iterator`, because a thread that starts after the registration
+  has the wrong start order, and `read_in_thread` holds the correct one
 
 A site that registers a different signal states its exemption with
 `#[expect(clippy::disallowed_methods, reason = "...")]`:
@@ -1018,11 +1026,16 @@ A site that registers a different signal states its exemption with
   `wb` registers SIGQUIT also when its parent set it to ignore, because
   `stopsignals` does not hold that signal
 
+A site that must end its signal thread calls `stopsignals::iterator`, and it
+states its exemption in the same way.
+
 ### What the Ban Does Not Prove
 
 - The ban does not name each entrance of `signal-hook`.
   `SignalsInfo::with_exfiltrator`, `add_signal`, and the functions of
   `signal_hook::low_level` stay open.
+- An exempt call of `stopsignals::iterator` can still have the wrong start
+  order, because clippy does not read what the site does with the iterator.
 - A raw `libc::signal` or `libc::sigaction` stays open. `glance` sets its
   SIGTERM handler with `libc::signal`, because launchd must see the exit status
   0 when a person stops the status item.
@@ -1034,21 +1047,25 @@ A site that registers a different signal states its exemption with
 ### Guards Enforcing This
 
 - `clippy.toml` `disallowed-methods` — a direct registration outside
-  `stopsignals` fails the build. `src/repo-guards/tests/stop_signal_ban.rs` runs
-  clippy on a fixture of each banned function and of each syntactic form, and it
-  reads the real `clippy.toml`.
+  `stopsignals` fails the build, and a raw call of `stopsignals::iterator` fails
+  too. `src/repo-guards/tests/stop_signal_ban.rs` runs clippy on a fixture of
+  each banned function and of each syntactic form, and it reads the real
+  `clippy.toml`.
 - `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
   as `ufa`, repeats each entry of the ban. Clippy reads only the nearest file.
 
 ### Tools Currently Using stopsignals
 
-- `beta` - the end of `beta record`, through `iterator`, and the exit status
-- `swt` - the teardown of a run, through `iterator`, and the exit status
+- `beta` - the end of `beta record`, through `read_in_thread`, and the exit
+  status
+- `swt` - the teardown of a run, through `read_in_thread`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
 - `popstop` - the end of a copy, through `iterator`. A copy whose parent set
   SIGTERM to ignore refuses to start, because `popstop --stop` sends SIGTERM
 - `krt` - the end of a trace and of a hunt, through `register_flag`
+- `bibibi` - the stop of the build or the test and the cleanup of a run,
+  through `read_in_thread`, and the exit status
 - `prgz` - the stop of a compression, through
   `register_flag_then_exit_with_partial_file`
 - `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
@@ -1059,7 +1076,6 @@ A site that registers a different signal states its exemption with
 Each of these sites carries an `#[expect]` that names its issue. Remove the line
 here when the tool moves.
 
-- `bibibi` - issue #663
 - `subito` - issue #664
 
 ## Time Limits of Waits in Tests
@@ -1159,7 +1175,7 @@ file.
 
 `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
 `httpfile`, `ic`, `krt`, `lg`, `msgs`, `op-cache`, `popstop`, `prgz`,
-`repo-guards`, `sirn`, `subito`, `swt`, `thermal-watch`, `wb`, `wdid`, `wn`.
+`repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `thermal-watch`, `wb`, `wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
@@ -1361,6 +1377,11 @@ between worktrees (issue #968).
   the reason, the measured cost, the limit, and the decision.
 - **When a build misses the cache, read that file first.** It names each known
   miss and its cause, and it gives the steps of the measurement.
+- **When you add a crate that compiles C code, or change the version of one, do
+  [the proof with two worktrees](docs/build-cache.md#c-objects-of-the-bundled-crates).**
+  If its C objects miss, do the steps of [the rule](docs/build-cache.md#the-rule).
+  `BUNDLED_C_CRATES` is empty now, because each C object of this workspace is a
+  hit.
 
 `buildinfo` and `msgs` are the two exceptions for a build script. `buildinfo`
 stamps the commit of a release build only, as
@@ -1381,6 +1402,10 @@ It does not include `CARGO_MANIFEST_DIR`.
 - `src/repo-guards/tests/build_scripts.rs` also builds `buildinfo` in a fixture
   repository, at two commits and in two checkouts. The output of the build script
   must be the same in a dev build, and a release build must name the commit.
+- `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) — each crate of
+  `BUNDLED_C_CRATES` has `debug = false` of its own in the root `Cargo.toml`, and
+  each entry is in `Cargo.lock`. The guard cannot find a crate that belongs in
+  the list, and it does not see a path that `__FILE__` writes into an object.
 
 ## Tool Indexes
 
