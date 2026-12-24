@@ -1657,6 +1657,27 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
             &[(checks.0, SLOW, 1)],
         );
     }
+    // The words that a script puts after its arguments name its own directory.
+    assert_hook(
+        "./tools/with.sh pnpm\n",
+        &[
+            (
+                "tools/with.sh",
+                "\"$@\" --dir \"$(dirname \"$0\")\" check\n",
+            ),
+            ("tools/package.json", SLOW_PACKAGE),
+            ("package.json", FAST_PACKAGE),
+        ],
+        &[("tools/package.json", SLOW, 1)],
+    );
+    assert_hook(
+        "./scripts/run.sh bash\n",
+        &[
+            ("scripts/run.sh", "\"$@\" \"$(dirname \"$0\")/fast.sh\"\n"),
+            ("scripts/fast.sh", "cargo fmt --check\n"),
+        ],
+        &[],
+    );
     // The words run where the script runs them.
     assert_hook(
         "in_web() { (cd web && \"$@\"); }\nin_web pnpm check\n",
