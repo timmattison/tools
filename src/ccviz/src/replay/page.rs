@@ -634,6 +634,40 @@ mod tests {
     }
 
     #[test]
+    fn the_replay_waits_while_a_person_holds_the_scrub_bar() {
+        let output = run_page(
+            &page(&activities()),
+            r#"
+            const point = (button) => ids.scrub.handlers.pointerdown?.({ button });
+            // The first frame only starts the clock of the replay.
+            play(1);
+            for (const release of ["pointerup", "pointercancel"]) {
+                point(0);
+                scrub(5000);
+                play(20);
+                console.log(seconds());
+                // A person can go to the end and come back.
+                scrub(23000);
+                play(20);
+                scrub(5000);
+                handlers[release]?.();
+                play(20);
+                console.log(seconds(), ids.play.textContent);
+            }
+            // The menu of the right button can take the release.
+            point(2);
+            play(20);
+            console.log(seconds());
+            "#,
+        );
+
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            ["5", "6 Pause", "5", "6 Pause", "7"]
+        );
+    }
+
+    #[test]
     fn an_arrow_key_moves_the_scrub_bar_by_one_second() {
         let output = run_page(
             &page(&activities()),
