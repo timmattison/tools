@@ -71,15 +71,19 @@ impl Bar {
     /// pixels. The caption starts below the first column of the terminal, and it
     /// is in the middle of the height of the bar.
     fn new(width: u32, height: u32, grid: &Grid) -> Self {
-        let _ = (height, grid, BAR_CELLS);
+        let bar_height = (grid.cell_height * BAR_CELLS).round();
+        let top = f64::from(height) - bar_height;
         Self {
             area: Rect {
                 x: 0,
-                y: 0,
+                y: pixel(top),
                 width,
-                height: 0,
+                height: pixel(bar_height).unsigned_abs(),
             },
-            text: (0, 0),
+            text: (
+                pixel(grid.left),
+                pixel(top + (bar_height - grid.text_size) / 2.0),
+            ),
         }
     }
 }
