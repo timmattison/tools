@@ -178,6 +178,43 @@ pub struct Insertion {
     pub time: f64,
 }
 
+/// The press of the pointer that a drag starts from. The drag of a clip and the
+/// drag of an annotation both use it, so both have one threshold and one way to
+/// keep the gripped point under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Press {
+    /// The place of the pointer at the press.
+    at: Point,
+    /// The time from the gripped point to the pointer at the press, in
+    /// seconds. The gripped point keeps this time from the pointer.
+    grab: f64,
+}
+
+impl Press {
+    /// The press at `pointer`, in the window of `frame`, on a point at
+    /// `gripped` seconds on the timeline.
+    fn new(pointer: Point, frame: Frame, gripped: f64) -> Self {
+        Self {
+            at: pointer,
+            grab: frame.time_at(pointer.x) - gripped,
+        }
+    }
+
+    /// Whether a move of the pointer to `pointer` starts the drag: the pointer
+    /// is `DRAG_THRESHOLD` pixels or more from the press. A distance that is
+    /// not a number is no move.
+    fn starts(self, pointer: Point) -> bool {
+        (pointer.x - self.at.x).hypot(pointer.y - self.at.y) >= DRAG_THRESHOLD
+    }
+
+    /// The time that the pointer at `pointer` gives the gripped point, in the
+    /// window of `frame`, or `None` for a place that is not finite.
+    fn gripped_at(self, pointer: Point, frame: Frame) -> Option<f64> {
+        let time = frame.time_at(pointer.x) - self.grab;
+        time.is_finite().then_some(time)
+    }
+}
+
 /// A press of the pointer on a clip, and the drag that it starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipDrag {
@@ -195,12 +232,9 @@ pub struct ClipDrag {
     out_point: f64,
     /// The duration of the source, in seconds.
     source_duration: f64,
-    /// The place of the pointer at the press.
-    press: Point,
-    /// The time from the gripped point to the pointer at the press, in
-    /// seconds: the start of the clip for the body and the start handle, and
-    /// its end for the end handle. The clip keeps this time under the pointer.
-    grab: f64,
+    /// The press. Its gripped point is the start of the clip for the body and
+    /// the start handle, and its end for the end handle.
+    press: Press,
     /// What the drag does to the clip, or `None` while the press is a click.
     change: Option<Change>,
     /// What a drag of the body does with the clip.
@@ -257,8 +291,7 @@ impl ClipDrag {
             in_point: found.in_point.get(),
             out_point: found.out_point.get(),
             source_duration: found.source.duration,
-            press: pointer,
-            grab: frame.time_at(pointer.x) - gripped,
+            press: Press::new(pointer, frame, gripped),
             change: None,
             kind,
             insertion: None,
@@ -382,16 +415,13 @@ impl ClipDrag {
         project: &EditProject,
         playhead: f64,
     ) -> Self {
-        let distance = (pointer.x - self.press.x).hypot(pointer.y - self.press.y);
-        // A distance that is not a number is no move.
-        let started = self.change.is_some() || distance >= DRAG_THRESHOLD;
+        let started = self.change.is_some() || self.press.starts(pointer);
         if !started {
             return self;
         }
-        let start = frame.time_at(pointer.x) - self.grab;
-        if !start.is_finite() {
+        let Some(start) = self.press.gripped_at(pointer, frame) else {
             return self;
-        }
+        };
         if self.grip != Grip::Body {
             let targets = snap_targets(project, self.clip, playhead);
             let pixels_per_second = frame.pixels_per_second();
@@ -520,7 +550,8 @@ impl ClipDrag {
     /// are.
     fn track_at(&self, pointer: Point, tracks: usize) -> usize {
         let last = tracks.saturating_sub(1);
-        let rows = whole_number(((pointer.y - self.press.y) / TRACK_HEIGHT).round()).unwrap_or(0);
+        let rows =
+            whole_number(((pointer.y - self.press.at.y) / TRACK_HEIGHT).round()).unwrap_or(0);
         let origin = i64::try_from(self.origin.track).unwrap_or(i64::MAX);
         let track = origin.saturating_add(rows).max(0);
         usize::try_from(track).map_or(last, |track| track.min(last))

@@ -1207,7 +1207,7 @@ fn a_drop_of_a_trim_at_the_origin_gives_no_edit() {
         let drag = press_at_edge(&project, grip, frame());
         let away = moved(drag, &project, 700.0, PRESS_Y);
         assert!(away.trim().is_some(), "the trim started");
-        let back = moved(away, &project, drag.press.x, PRESS_Y);
+        let back = moved(away, &project, drag.press.at.x, PRESS_Y);
         assert_eq!(back.drop_edit(&project).expect("an edit"), None, "{grip:?}");
     }
 }
@@ -1237,7 +1237,7 @@ fn a_drop_of_a_trim_at_the_origin_gives_no_edit_for_an_edge_off_the_millisecond(
             let drag = press_at_edge(&project, grip, frame());
             let away = moved(drag, &project, 700.0, PRESS_Y);
             assert!(away.trim().is_some(), "the trim started");
-            let back = moved(away, &project, drag.press.x, PRESS_Y);
+            let back = moved(away, &project, drag.press.at.x, PRESS_Y);
             assert_eq!(
                 back.drop_edit(&project).expect("an edit"),
                 None,
@@ -1257,7 +1257,7 @@ fn a_drop_one_millisecond_from_the_press_gives_an_edit() {
     assert!(matches!(edit, Ok(Some(Edit::MoveClip { .. }))), "{edit:?}");
     let drag = press_at_edge(&project, Grip::End, frame());
     let away = moved(drag, &project, 700.0, PRESS_Y);
-    let back = moved(away, &project, drag.press.x + 0.02, PRESS_Y);
+    let back = moved(away, &project, drag.press.at.x + 0.02, PRESS_Y);
     let edit = back.drop_edit(&project);
     assert!(matches!(edit, Ok(Some(Edit::TrimClip { .. }))), "{edit:?}");
 }
@@ -1295,7 +1295,7 @@ fn a_drop_that_snaps_to_a_target_near_the_press_gives_an_edit() {
 
     let drag = press_at_edge(&project, Grip::End, frame());
     let away = moved(drag, &project, 700.0, PRESS_Y);
-    let back = moved(away, &project, drag.press.x, PRESS_Y);
+    let back = moved(away, &project, drag.press.at.x, PRESS_Y);
     let edit = back.drop_edit(&project);
     assert!(
         matches!(
@@ -1308,7 +1308,7 @@ fn a_drop_that_snaps_to_a_target_near_the_press_gives_an_edit() {
 
     let drag = press_at_edge(&project, Grip::Start, frame());
     let away = moved(drag, &project, 500.0, PRESS_Y);
-    let back = moved(away, &project, drag.press.x, PRESS_Y);
+    let back = moved(away, &project, drag.press.at.x, PRESS_Y);
     let edit = back.drop_edit(&project);
     assert!(
         matches!(
