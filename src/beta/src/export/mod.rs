@@ -3,6 +3,7 @@ use anyhow::Result;
 
 mod annotations;
 mod layout;
+pub mod progress;
 pub mod tmux;
 pub mod video;
 pub mod web;
@@ -23,6 +24,19 @@ pub async fn handle_export(format: ExportFormat) -> Result<()> {
             theme,
             optimize_web,
             font,
-        } => video::export_video(input, output, fps, resolution, theme, optimize_web, font).await,
+            progress,
+        } => {
+            video::export_video(
+                input,
+                output,
+                fps,
+                resolution,
+                theme,
+                optimize_web,
+                font,
+                progress,
+            )
+            .await
+        }
     }
 }

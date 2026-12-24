@@ -14,6 +14,7 @@
 mod annotations;
 mod golden;
 mod play;
+mod progress;
 mod record;
 mod support;
 mod terminal;

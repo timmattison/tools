@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use export::progress::ProgressFormat;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -87,6 +88,14 @@ pub enum ExportFormat {
             help = "Font file (TTF or OTF) to render with, in place of the system fonts"
         )]
         font: Option<PathBuf>,
+
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = ProgressFormat::Text,
+            help = "Form of the report on stdout"
+        )]
+        progress: ProgressFormat,
     },
 }
 

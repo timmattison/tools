@@ -15,7 +15,7 @@ Parent issue: [#148](https://github.com/timmattison/tools/issues/148)
 
 #170 + #761 (Dioxus scaffold) + #149 (Core engine) + #150 (Timeline UI) + #151 (Preview pane) = Minimum viable editor
 
-#160 (Rendering pipeline) ─── Already exists. Needs only progress reporting.
+#160 (Rendering pipeline) ─── Done. No other issue waits for it.
 ```
 
 ## Phases
@@ -43,7 +43,7 @@ All of these can be built **simultaneously** after Phase 0 types exist.
 | #167 | Idle time compression | Done | A span filter (`src/nle/src/filters/idle_compression.rs`): it replays the output through `termstate`, on the size of the screen at its step, from the screen at the start of its region. A screen filter before it, for example the viewport filter, can change that size. A key, or an output event that changes a cell outside the ignored rows, is activity. Each idle stretch of at least the threshold becomes the compressed length. The idle panel applies it to the whole timeline, and the marks of the filter show on a strip under the tracks of the timeline. |
 | #156 | Text replacement/redaction | Done | A span filter (`src/nle/src/filters/redaction.rs`) that replaces text in `event.data` and keeps each time. It joins the events of a stream, so a match can cross events and escape sequences, and it never searches or changes an escape sequence. Presets find emails, IP addresses, AWS keys, tokens, and hostnames. The redaction panel of the properties panel applies it. The timeline marks of the redactions wait for issue #818. |
 | #168 | Cursor customization | 1 day | Done. The `cursor` filter (`src/nle/src/filters/cursor.rs`) rewrites DECTCEM, DECSCUSR, mode 12, and OSC 12 in the output events: honor, always visible, always hidden, or smart (hidden during a burst of output), and a shape, a blink, and a color. The video export draws the shape, the blink, and the color since #794. The render-only items are open: custom shapes, size, opacity, glow, an outline, the blink rate, a smooth blink, animation, CSS in the web export, and the editor preview. A private OSC sequence, which the filter writes and each exporter reads, will take them to the exporters (decision D-794-3 on #794). |
-| #160 | Rendering pipeline progress | Half day | Add structured progress reporting to existing `beta export video`. |
+| #160 | Rendering pipeline progress | Done | `beta export video --progress json` writes one JSON object on each line of stdout (`src/beta/src/export/progress.rs`). The [README of beta](README.md#the-report-for-a-program) gives the form. The editor reads the frame count and the percentage from it (`src/nle/src/export.rs`). |
 
 ### Phase 2: Viewer and Export (1 week)
 
@@ -52,7 +52,7 @@ At the end of this phase: load a recording, apply filters, preview the result, e
 | Issue | Description | Notes |
 |-------|-------------|-------|
 | #151 | Terminal preview pane | Done. The preview replays the rendered recording through the emulator of `src/termstate` (issue #768), the emulator of the video export, and draws the cell grid as RSX (`src/nle/src/preview.rs`, `src/nle/src/ui/preview.rs`). Snapshots of the terminal let a seek replay only from the nearest snapshot. The pane has Play/Pause, Stop, a time readout, and the five themes of `beta export --theme`. The playhead is a line on the timeline of #150 (#820). It shows at its project time, before the filters, through the map between the two times that the render gives (#819), and the preview seeks the time of the render. #820 removed the range input of the playhead. |
-| #158 | Export edited recordings | Done. `Editor::export` takes the render of the present state of the project, then writes it as a `beta` recording file, or runs `beta export web` or `beta export video` on it. The export bar in the menu bar picks the format and its settings, and shows the `Processed frame N / M` lines of `beta` as a progress bar. Issue #160 can replace that text with structured progress. |
+| #158 | Export edited recordings | Done. `Editor::export` takes the render of the present state of the project, then writes it as a `beta` recording file, or runs `beta export web` or `beta export video` on it. The export bar in the menu bar picks the format and its settings, and shows the frames that `beta` reports as a progress bar (#160). |
 | #164 | Chapter index | Manual markers are done. The project holds them, the properties panel adds, edits, removes, and searches them, and the render moves them through the filters. `beta export web` shows them on the progress bar, and `beta export video` writes them into an MP4. The timeline shows a marker for each chapter, and a click on the label of a marker moves the playhead to the chapter (#820). The chapter panel does not read or move the playhead of #151, because the playhead is a time of the edited recording and a chapter time is before the filters. Auto-detect commands is a future enhancement. |
 
 ### Phase 3: Timeline UI (2-3 weeks)
@@ -118,7 +118,7 @@ These filters need deeper terminal state analysis or more complex heuristics.
 3. **Existing code to reuse**:
    - `src/main.rs` lines 85-113: `Recording`, `Event`, `EventType` structs (the types in `src/nle/src/types.rs` must mirror these exactly)
    - `src/export/web.rs`: `TerminalPlayer` JavaScript class. #151 did not use it: the preview uses the Rust emulator of `src/termstate`, so the preview and the video export draw from one emulator.
-   - `src/export/video.rs`: Frame-to-FFmpeg pipeline (#160 already exists)
+   - `src/export/video.rs`: Frame-to-FFmpeg pipeline (#160)
    - `src/termstate/src/lib.rs` (the `termstate` crate): VT100 emulator. Idle time compression (#167) replays the output through it, and backspace removal (#152) compares its screens with it.
 
 4. **Plugins**: Third-party filters, analyzers, and renderers are WASM components that run on wasmtime, in a sandbox with no file, no network, and no real clock. One WIT package, `nle:plugin`, is the contract. A plugin filter has the event form, the in-place form, or the span form, like a built-in filter. The other forms of a built-in filter have no plugin world yet (decision 2 of the spec). An analyzer plugin (#811) reads the edited recording after each render, and its failure does not fail the render. The built-in filters stay native closures. Slice 0 of the spec (#806) gave the event form of decision 2 the return type `Result<Vec<Event>, String>`, with the error type of the in-place form and the span form, because a plugin filter can fail. See [the plugin spec](../../specs/2026-11-26-nle-plugin-architecture-design.md) (issue #169).
