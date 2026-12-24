@@ -15,6 +15,7 @@
 
 mod debug_info;
 mod discover;
+mod pre_commit;
 mod records;
 mod report;
 mod repository;
@@ -57,6 +58,8 @@ enum Rule {
     UnusedCrateType,
     ManyBins,
     BuildScript,
+    SlowPreCommit,
+    PreCommitNotRead,
 }
 
 impl Rule {
@@ -70,6 +73,8 @@ impl Rule {
             Self::UnusedCrateType => "unused-crate-type",
             Self::ManyBins => "many-bins",
             Self::BuildScript => "build-script",
+            Self::SlowPreCommit => "slow-pre-commit",
+            Self::PreCommitNotRead => "pre-commit-not-read",
         }
     }
 
@@ -99,6 +104,12 @@ impl Rule {
             Self::BuildScript => {
                 "Remove the build script. If the package cannot work without it, get a decision, \
                  and record the exception in docs/build-cache.md (RUST-BUILD-CACHE.md, pattern 1)."
+            }
+            Self::SlowPreCommit => {
+                "Move the command to the pre-push hook and to CI (CHECK-STAGES.md)."
+            }
+            Self::PreCommitNotRead => {
+                "Read the script. If it starts no slow command, accept the finding with a reason."
             }
         }
     }
@@ -170,7 +181,7 @@ fn audit(options: &Options) -> Report {
 
 /// Each finding of one repository, in the order of the output.
 fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding> {
-    let mut findings = Vec::new();
+    let mut findings = pre_commit::findings(&repository.path);
     let recorded = records::packages(&repository.path).unwrap_or_else(|error| {
         let path = repository.path.join(records::RECORD_FILE);
         problems.push(Problem {

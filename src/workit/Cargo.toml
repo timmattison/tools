@@ -6,6 +6,7 @@ description = "Write a workspace manifest for the packages of a directory tree, 
 
 [dependencies]
 anyhow.workspace = true
+brush-parser.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true

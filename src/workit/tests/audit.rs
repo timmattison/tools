@@ -526,6 +526,10 @@ fn records(entry: &str) -> String {
 fn a_build_script_with_no_recorded_exception_is_a_finding() {
     let script = Fixture::clean().write("repo/a/build.rs", "fn main() {}\n");
     script.assert_finding("no record file", ("a", "build-script", 1));
+    assert_eq!(
+        script.audit().json()["repositories"][0]["findings"][0]["detail"],
+        "build.rs"
+    );
 
     let mut fixture = script;
     for (case, text) in [

@@ -43,7 +43,14 @@ pub fn findings(
     found.push((Rule::BinHarness, names(&without_a_test(&bins, problems))));
     found.push((Rule::UnusedCrateType, archive_types(package)));
     if !recorded.contains(&package.name) {
-        found.push((Rule::BuildScript, names(&of_kind(BUILD_SCRIPT))));
+        // Cargo gives each build script the same name, thus the finding names
+        // the file.
+        let files = of_kind(BUILD_SCRIPT)
+            .iter()
+            .filter_map(|script| script.src_path.file_name())
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        found.push((Rule::BuildScript, files));
     }
 
     found
