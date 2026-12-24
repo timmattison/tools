@@ -7,8 +7,8 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
-/// The percentage of the cores that is the number of the cores.
-const PERCENT_OF_CORES: u32 = 100;
+/// 100%: a load that is equal to the number of cores.
+const ALL_CORES_PERCENT: u32 = 100;
 /// The part of the cores, on each side of their number, in which the load is near
 /// that number, as a percentage.
 const BAND_PERCENT: u32 = 5;
@@ -68,11 +68,11 @@ impl Load {
         // f64 that is nearest to its decimal value. The parse of a decimal text
         // gives that same f64.
         let limit = |percent: u32| {
-            f64::from(self.cores.get()) * f64::from(percent) / f64::from(PERCENT_OF_CORES)
+            f64::from(self.cores.get()) * f64::from(percent) / f64::from(ALL_CORES_PERCENT)
         };
-        if self.average < limit(PERCENT_OF_CORES - BAND_PERCENT) {
+        if self.average < limit(ALL_CORES_PERCENT - BAND_PERCENT) {
             LoadLevel::Below
-        } else if self.average <= limit(PERCENT_OF_CORES + BAND_PERCENT) {
+        } else if self.average <= limit(ALL_CORES_PERCENT + BAND_PERCENT) {
             LoadLevel::Near
         } else {
             LoadLevel::Above

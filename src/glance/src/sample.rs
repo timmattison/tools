@@ -1,6 +1,7 @@
-//! One sample of the host: the CPU share and the memory pressure.
+//! One sample of the host: the CPU share, the memory pressure, and the load.
 
 use crate::cpu::{CpuShare, Ticks};
+use crate::load::Load;
 use crate::pressure::Pressure;
 
 /// One reading of the kernel. Raw values, as the reader gets them.
@@ -26,6 +27,9 @@ pub struct Sample {
     pub cpu: CpuShare,
     /// The memory pressure of the later reading.
     pub pressure: Pressure,
+    /// The load of the later reading. It is `None` for a sample of a second host
+    /// whose `glance` is too old to send its load.
+    pub load: Option<Load>,
 }
 
 impl Sample {
@@ -35,6 +39,7 @@ impl Sample {
         Sample {
             cpu: CpuShare::between(earlier.ticks, later.ticks),
             pressure: Pressure::from_raw(later.pressure_level, later.free_percent),
+            load: None,
         }
     }
 }

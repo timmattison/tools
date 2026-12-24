@@ -738,6 +738,7 @@ mod tests {
                     },
                 ),
                 pressure: Pressure::from_raw(1, 0),
+                load: None,
             });
         }
         let columns = u32::try_from(geometry.columns().get()).unwrap();

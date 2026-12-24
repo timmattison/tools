@@ -880,6 +880,7 @@ mod tests {
         Sample {
             cpu: CpuShare::between(Ticks::default(), ticks),
             pressure: Pressure::from_raw(level, free),
+            load: None,
         }
     }
 

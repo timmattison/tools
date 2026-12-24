@@ -339,6 +339,7 @@ mod tests {
                 },
             ),
             pressure: Pressure::from_raw(1, 100),
+            load: None,
         };
         let plain = charts(HEIGHT, &[full_cpu_and_no_memory; 30]);
         let painted = paint(LONGEST, &plain);

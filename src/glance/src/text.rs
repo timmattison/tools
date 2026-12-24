@@ -5,6 +5,7 @@
 
 use crate::cpu::CpuShare;
 use crate::host::HostName;
+use crate::load::Load;
 use crate::pressure::{Level, Pressure};
 use crate::sample::Sample;
 use serde_json::{json, Map, Value};
@@ -34,6 +35,10 @@ const KEY_LEVEL: &str = "pressure_level";
 const KEY_LEVEL_RAW: &str = "pressure_level_raw";
 /// The key of the percentage in use in the JSON line.
 const KEY_PERCENT: &str = "pressure_percent";
+/// The key of the 1-minute load average in the JSON line.
+const KEY_LOAD: &str = "load_1m";
+/// The key of the number of cores in the JSON line.
+const KEY_CORES: &str = "cores";
 
 /// The largest percentage.
 const PERCENT_MAX: f64 = 100.0;
@@ -204,6 +209,17 @@ pub enum LineError {
         /// The value that the line gave.
         value: u64,
     },
+    /// The load is negative.
+    NegativeLoad {
+        /// The value that the line gave.
+        value: f64,
+    },
+    /// The number of cores is 0, or it is above the largest number that `glance`
+    /// can hold.
+    CoresOutOfRange {
+        /// The value that the line gave.
+        value: u64,
+    },
 }
 
 impl fmt::Display for LineError {
@@ -226,6 +242,16 @@ impl fmt::Display for LineError {
             }
             LineError::PercentAboveMaximum { value } => {
                 write!(f, "the percentage {value} is above 100")
+            }
+            LineError::NegativeLoad { value } => {
+                write!(f, "the key \"{KEY_LOAD}\" holds {value}, which is negative")
+            }
+            LineError::CoresOutOfRange { value } => {
+                write!(
+                    f,
+                    "the key \"{KEY_CORES}\" holds {value}, outside 1 to {}",
+                    u32::MAX
+                )
             }
         }
     }
@@ -311,7 +337,11 @@ fn sample_of(object: &Map<String, Value>) -> Result<Sample, LineError> {
         key: KEY_USER,
         value: user,
     })?;
-    Ok(Sample { cpu, pressure })
+    Ok(Sample {
+        cpu,
+        pressure,
+        load: None,
+    })
 }
 
 /// Where the values of the menu come from.
@@ -361,11 +391,13 @@ pub fn read_error_line(origin: &Origin<'_>, reason: &str) -> String {
 mod tests {
     use super::*;
     use crate::cpu::{CpuShare, Ticks};
+    use crate::load::LoadLevel;
     use crate::pressure::Pressure;
+    use std::num::NonZeroU32;
 
     const TOLERANCE: f64 = 1e-12;
     /// The key order of the JSON line, as the design file states it.
-    const KEY_ORDER: [&str; 7] = [
+    const KEY_ORDER: [&str; 9] = [
         "\"host\"",
         "\"user\"",
         "\"system\"",
@@ -373,7 +405,11 @@ mod tests {
         "\"pressure_level\"",
         "\"pressure_level_raw\"",
         "\"pressure_percent\"",
+        "\"load_1m\"",
+        "\"cores\"",
     ];
+    /// The two keys that an older `glance` does not send.
+    const LOAD_KEYS: [&str; 2] = ["load_1m", "cores"];
 
     /// The host name that the tests print.
     const HOST: &str = "m1-ts";
@@ -398,7 +434,13 @@ mod tests {
                 },
             ),
             pressure: Pressure::from_raw(level, free),
+            load: Some(load(3.42, 8)),
         }
+    }
+
+    fn load(average: f64, cores: u32) -> Load {
+        let cores = NonZeroU32::new(cores).expect("at least one core");
+        Load::new(average, cores).expect("a load average")
     }
 
     fn warn_sample() -> Sample {
@@ -513,6 +555,8 @@ mod tests {
         assert_eq!(value["pressure_level"], "warn");
         assert_eq!(value["pressure_level_raw"], 2);
         assert_eq!(value["pressure_percent"], 53);
+        assert!((value["load_1m"].as_f64().unwrap() - 3.42).abs() < TOLERANCE);
+        assert_eq!(value["cores"], 8);
         assert_eq!(value.as_object().unwrap().len(), KEY_ORDER.len());
         let positions: Vec<usize> = KEY_ORDER
             .iter()
@@ -546,13 +590,16 @@ mod tests {
         assert_eq!(value.as_object().unwrap().len(), 2);
     }
 
-    /// The sample lines that the round trip uses: shares of thirds, each level.
+    /// The sample lines that the round trip uses: shares of thirds, each level, and
+    /// loads that are not a short decimal number, as macOS gives them.
     fn round_trip_samples() -> Vec<Sample> {
+        let with_load = |sample: Sample, load: Option<Load>| Sample { load, ..sample };
         vec![
             sample(1, 1, 1, 1, 50),
-            sample(2, 0, 1, 2, 47),
-            sample(1, 1, 1, 4, 0),
-            sample(2, 0, 1, 7, 100),
+            with_load(sample(2, 0, 1, 2, 47), Some(load(0.0, 1))),
+            with_load(sample(1, 1, 1, 4, 0), Some(load(1.0 / 3.0, u32::MAX))),
+            with_load(sample(2, 0, 1, 7, 100), Some(load(3.417_968_75, 14))),
+            with_load(sample(2, 0, 1, 1, 100), None),
         ]
     }
 
@@ -596,6 +643,73 @@ mod tests {
         );
     }
 
+    /// The printed sample line without the keys `absent`.
+    fn line_without(absent: &[&str]) -> String {
+        let mut value = value_of(&sample_json(&host(), &warn_sample()));
+        let object = value.as_object_mut().unwrap();
+        object.retain(|key, _| !absent.contains(&key.as_str()));
+        value.to_string()
+    }
+
+    /// A `glance` that is older than the two keys sends neither of them. Its line
+    /// stays a good sample.
+    #[test]
+    fn a_line_with_neither_load_key_gives_a_sample_with_no_load() {
+        let older = r#"{"host":"m1-ts","user":0.5,"system":0.25,"idle":0.25,"pressure_level":"warn","pressure_level_raw":2,"pressure_percent":53}"#;
+        assert_eq!(value_of(older), value_of(&line_without(&LOAD_KEYS)));
+        assert_eq!(
+            parse_line(older),
+            Ok(StreamLine::Sample {
+                host: host(),
+                sample: Sample {
+                    load: None,
+                    ..warn_sample()
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn the_parse_refuses_a_negative_load_and_a_number_of_cores_that_no_host_has() {
+        let error = parse_line(&line_with("load_1m", json!(-0.25))).unwrap_err();
+        assert_eq!(error, LineError::NegativeLoad { value: -0.25 });
+        assert_eq!(
+            error.to_string(),
+            "the key \"load_1m\" holds -0.25, which is negative"
+        );
+
+        for value in [0, u64::from(u32::MAX) + 1] {
+            let error = parse_line(&line_with("cores", json!(value))).unwrap_err();
+            assert_eq!(error, LineError::CoresOutOfRange { value });
+        }
+        assert_eq!(
+            LineError::CoresOutOfRange { value: 0 }.to_string(),
+            "the key \"cores\" holds 0, outside 1 to 4294967295"
+        );
+    }
+
+    /// The level comes from the two values of the line. The number of cores of the
+    /// host that parses the line has no effect.
+    #[test]
+    fn the_load_of_a_line_has_the_level_of_the_cores_of_that_line() {
+        for (cores, level) in [
+            (4, LoadLevel::Above),
+            (8, LoadLevel::Near),
+            (64, LoadLevel::Below),
+        ] {
+            let sent = Sample {
+                load: Some(load(8.0, cores)),
+                ..warn_sample()
+            };
+            match parse_line(&sample_json(&host(), &sent)) {
+                Ok(StreamLine::Sample { sample, .. }) => {
+                    assert_eq!(sample.load.map(Load::level), Some(level), "{cores} cores");
+                }
+                other => panic!("not a sample: {other:?}"),
+            }
+        }
+    }
+
     /// The printed sample line with the value of `key` replaced.
     fn line_with(key: &str, replacement: Value) -> String {
         let mut value = value_of(&sample_json(&host(), &warn_sample()));
@@ -624,9 +738,7 @@ mod tests {
         let keys: Vec<String> = printed.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys.len(), KEY_ORDER.len());
         for key in keys {
-            let mut cut = printed.clone();
-            cut.as_object_mut().unwrap().remove(&key);
-            let error = parse_line(&cut.to_string()).unwrap_err();
+            let error = parse_line(&line_without(&[&key])).unwrap_err();
             assert!(
                 matches!(&error, LineError::MissingKey { key: absent } if *absent == key),
                 "{key}: {error:?}"
@@ -687,6 +799,16 @@ mod tests {
                 key: "pressure_percent"
             })
         );
+        assert_eq!(
+            parse_line(&line_with("load_1m", json!("3.42"))),
+            Err(LineError::WrongType { key: "load_1m" })
+        );
+        for cores in [json!(-8), json!(1.5), json!("8")] {
+            assert_eq!(
+                parse_line(&line_with("cores", cores)),
+                Err(LineError::WrongType { key: "cores" })
+            );
+        }
     }
 
     #[test]
