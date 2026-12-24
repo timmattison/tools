@@ -11,8 +11,9 @@
 //! A file or a directory that the audit cannot read, or a file that it cannot
 //! parse, is a [`Problem`]. A run with a problem exits with [`EXIT_ERROR`]. The
 //! repository of a problem is never "clean", and a repository below the path of
-//! a problem is not "clean" too. A directory with no workspace is a problem,
-//! because an audit that read nothing proves nothing.
+//! a problem is not "clean" too. The same is true for the repository of a
+//! workspace with a member that has a problem. A directory with no workspace is
+//! a problem, because an audit that read nothing proves nothing.
 
 mod allow;
 mod debug_info;
@@ -203,10 +204,14 @@ fn audit(named: &[PathBuf], entries: &[allow::Entry]) -> Report {
     let mut repositories = repository::group(workspaces, &mut problems);
 
     for repository in &mut repositories {
+        let known = problems.len();
         repository.findings = findings(repository, &mut problems);
+        // A member can be in a different repository, for example a submodule.
+        // Its problem then has a path that this repository does not hold.
+        repository.complete = problems.len() == known;
     }
     for repository in &mut repositories {
-        repository.complete = !problems
+        repository.complete &= !problems
             .iter()
             .any(|problem| repository.is_touched_by(&problem.path));
         repository.whole = directories
