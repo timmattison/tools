@@ -178,6 +178,14 @@ const realTimeAt = (events, time) => {
     context.fillText(text, at.x, at.y);
   };
 
+  // The start of a text beside a dot. The text is on the right, when the caller
+  // does not ask for the left and the window has the space.
+  const beside = (context, text, { x, y }, gap, rise, isLeft = false) => {
+    const size = context.measureText(text).width;
+    const start = isLeft || x + gap + size > width ? Math.max(0, x - gap - size) : x + gap;
+    return { x: start, y: y + rise };
+  };
+
   const boxOf = (context, text, at) => ({ left: at.x, right: at.x + context.measureText(text).width, y: at.y });
 
   // Adds the box of a text to `boxes`, when the text covers no text of `boxes`.
@@ -215,7 +223,7 @@ const realTimeAt = (events, time) => {
       ground.lineTo(to.x, to.y);
       // Each directory in the root shows its name.
       if (node.parent === 0 && parents.has(index)) {
-        names.push([node.name, { x: to.x + 6, y: to.y - 6 }]);
+        names.push([node.name, beside(ground, node.name, to, 6, -6)]);
       }
     }
     ground.globalAlpha = 1;
@@ -268,13 +276,12 @@ const realTimeAt = (events, time) => {
         screen.moveTo(at.x, at.y);
         screen.lineTo(end.x, end.y);
         screen.stroke();
-        names.push([file.name, { x: end.x + 8, y: end.y + 4 }, colors.muted, Math.min(alpha, glow.strength)]);
+        names.push([file.name, beside(screen, file.name, end, 8, 4), colors.muted, Math.min(alpha, glow.strength)]);
       }
       dot(screen, at, subagent ? 3 : 6, colors.text, alpha);
       if (!subagent) {
         // The label is on the side of the dot that is away from the file.
-        const offset = at.x < center.x ? -9 - screen.measureText(label).width : 9;
-        const start = { x: at.x + offset, y: at.y + 4 };
+        const start = beside(screen, label, at, 9, 4, at.x < center.x);
         boxes.push(boxOf(screen, label, start));
         write(screen, label, start, colors.text, alpha);
       }
