@@ -25,3 +25,9 @@ proctree.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# `testing::executable::write_executable`, because a fake program that a test
+# writes and then runs races a concurrent fork on Linux.
+gitscratch = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

@@ -12,6 +12,7 @@
 // crate stays portable and this test target stands on Unix only.
 #![cfg(unix)]
 
+use gitscratch::testing::executable::write_executable;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -675,6 +676,43 @@ fn a_section_the_kernel_can_refuse_says_so_on_standard_output() {
         assert!(
             !section.contains("none found"),
             "{flag} never reads as a process that holds nothing; stdout: {stdout}"
+        );
+    }
+}
+
+/// A fake `lsof` that matches nothing on a machine with a file system that it
+/// cannot read, for example an overlay of Docker. The real program then writes
+/// a warning about that file system, unless `-w` turns the warnings off, and it
+/// exits 1.
+const WARNING_LSOF: &str = r#"#!/bin/sh
+case " $* " in
+  *" -w "*) ;;
+  *) echo "lsof: WARNING: can't stat() overlay file system /var/lib/fake" >&2 ;;
+esac
+exit 1
+"#;
+
+#[test]
+fn a_warning_of_lsof_does_not_make_an_empty_section_a_failure() {
+    let tools = tempfile::tempdir().expect("make a directory for the fake lsof");
+    write_executable(tools.path().join("lsof"), WARNING_LSOF).expect("write the fake lsof");
+    let child = Sleeper::spawn("warned", &[]);
+
+    for (flag, heading) in [
+        ("--lsof", "Open files for"),
+        ("--net", "Network connections for"),
+    ] {
+        let (ok, stdout, stderr) = run(spv()
+            .args([flag, &child.pid().to_string()])
+            .env("PATH", tools.path())
+            .output()
+            .expect("spv runs"));
+
+        assert!(ok, "{flag} should succeed; stderr: {stderr}");
+        let section = after_heading(&stdout, heading);
+        assert!(
+            section.contains("none found"),
+            "{flag} reports an empty section, not a failure; stdout: {stdout}"
         );
     }
 }
