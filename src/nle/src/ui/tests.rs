@@ -4688,6 +4688,28 @@ fn the_label_of_a_mark_of_a_redaction_moves_left_at_the_right_edge() {
     assert!(mark.contains(&line), "{line} in {mark}");
 }
 
+/// The `z-index` of the rule that starts with `selector`, or `None` when the
+/// rule sets none.
+fn z_index(selector: &str) -> Option<i32> {
+    rule_body(selector)
+        .split(';')
+        .find_map(|declaration| declaration.trim().strip_prefix("z-index:"))
+        .map(|value| value.trim().parse().expect("a whole z-index"))
+}
+
+/// The label of a redaction scrolls with the tracks, and the label of a size
+/// change does not. When the two meet, the label of the redaction is on top, so
+/// its count shows and its press gets to the clip.
+#[test]
+fn the_label_of_a_redaction_is_above_the_label_of_a_size_change() {
+    let size = z_index(".size-mark").expect("a z-index of the size mark");
+    let label = z_index(".redaction-mark-label");
+    assert!(label > Some(size), "{label:?} is not above {size}");
+    // A z-index of the mark makes a stacking context, and the z-index of the
+    // label then counts only in that mark.
+    assert_eq!(z_index(".redaction-mark"), None);
+}
+
 /// The selectors of the rules of the style sheet, in source order.
 fn style_selectors() -> Vec<&'static str> {
     STYLE
