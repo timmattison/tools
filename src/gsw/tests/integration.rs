@@ -1261,7 +1261,7 @@ mod hostile_environment {
     /// The child builds one small repository, so a healthy child takes well
     /// under a second. The bound is here for the child that hangs: a test that
     /// waits for such a child holds the run for the life of the session.
-    const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+    const CHILD_DEADLINE: Duration = testwait::EVENT_BOUND;
 
     /// How often the parent asks whether the child is done.
     const CHILD_POLL: Duration = Duration::from_millis(25);

@@ -1,0 +1,114 @@
+# The advisories that `cargo audit` ignores in this workspace.
+#
+# scripts/rust-checks.sh runs `cargo audit` with no option, thus this file is
+# the only ignore list. The pre-push hook and CI both read it. Do not put
+# --ignore on a command line, because the two then ignore different advisories.
+#
+# Give each entry its own comment, directly above it: why the advisory does no
+# harm here or what the fix waits for, and the issue that removes the entry. The
+# test audit_ignore_list of repo-guards fails for an entry that names no issue.
+#
+# `cargo audit` prints the other unmaintained and unsound crates, and it exits 0
+# for them. They get no entry.
+[advisories]
+ignore = [
+    # hickory-proto and hickory-resolver 0.24.4. krt gets them through
+    # trippy-dns 0.13.0. The fixes are in 0.26.2, and they wait for a trippy-dns
+    # release that asks for it. krt builds hickory-proto with only the features
+    # `tokio` and `tokio-runtime`, thus no DNSSEC validation runs. An advisory
+    # that no version fixes stays after the move to 0.26.2.
+
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0505",
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0511",
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0512",
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0530",
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0531",
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0550",
+    # DNSSEC validation. krt builds without it. No version has a fix. Issue #739.
+    "RUSTSEC-2026-0551",
+    # DNSSEC validation. krt builds without it. Issue #739.
+    "RUSTSEC-2026-0514",
+    # Record text with a bad `alpn`. krt parses no record text. Issue #739.
+    "RUSTSEC-2026-0487",
+    # Record text with a lone quote. krt parses no record text. Issue #739.
+    "RUSTSEC-2026-0489",
+    # Long token in a zone file. krt reads no zone file. Issue #739.
+    "RUSTSEC-2026-0490",
+    # A false reply can reserve 18 MB for a short time. Issue #739.
+    "RUSTSEC-2026-0491",
+    # Slow encoding of many records. krt encodes only queries. Issue #739.
+    "RUSTSEC-2026-0119",
+
+    # rustls-webpki 0.102.8 and rustls-pemfile 2.2.0. subito gets them through
+    # rumqttc 0.25.1, and the fix waits for a rumqttc release. rumqttc uses this
+    # rustls-webpki only for the type of an error. rustls does the validation of
+    # each certificate, and it uses rustls-webpki 0.103.17, which has the fixes.
+
+    # The code does not run, see above. Issue #739.
+    "RUSTSEC-2026-0049",
+    # The code does not run, see above. Issue #739.
+    "RUSTSEC-2026-0098",
+    # The code does not run, see above. Issue #739.
+    "RUSTSEC-2026-0099",
+    # The code does not run, see above. Issue #739.
+    "RUSTSEC-2026-0104",
+    # The code does not run, see above. Issue #739.
+    "RUSTSEC-2026-0382",
+    # rustls-pemfile is unmaintained. subito gives it no PEM text. Issue #739.
+    "RUSTSEC-2025-0134",
+
+    # ws_stream_tungstenite 0.15.0. subito gets it through rumqttc 0.25.1.
+
+    # A bad server can stop subito, which connects only to the AWS IoT endpoint
+    # of its user. The fix, 0.15.1, was published on 2026-12-18, thus the 7-day
+    # cooldown ends on 2026-12-25. Issue #739.
+    "RUSTSEC-2026-0694",
+
+    # heapless 0.8.0, unsound code. gsw and portplz-core get it through gix 0.83
+    # and faster-hex 0.10.1, which uses only `String` and `Vec`. The fix is in
+    # the version that gix 0.91 uses.
+
+    # `FindMutView`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0574",
+    # `Spsc`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0575",
+    # `IndexMap`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0576",
+    # A `Drop` that panics. faster-hex keeps only bytes. Issue #739.
+    "RUSTSEC-2026-0577",
+    # `SortedLinkedList`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0578",
+    # `Deque`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0579",
+    # The treiber stack, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0580",
+    # `Deque`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0581",
+    # `IndexMap`, which faster-hex does not use. Issue #739.
+    "RUSTSEC-2026-0582",
+
+    # wasmtime 48.0.11, the runtime of nle-plugins. The fix is 48.0.12, which was
+    # published on 2026-12-17, thus the 7-day cooldown ends on 2026-12-24. Until
+    # then, nle-plugins runs no code that has one of the three defects.
+
+    # An async fiber. The build has it, but each call is synchronous. Issue #739.
+    "RUSTSEC-2026-0691",
+    # Winch. nle-plugins builds only Cranelift. Issue #739.
+    "RUSTSEC-2026-0692",
+    # The GC heap. nle-plugins builds without the `gc` feature. Issue #739.
+    "RUSTSEC-2026-0693",
+
+    # The GTK 0.18 crates. Only a Linux build compiles them, through tauri (msgs)
+    # and dioxus (nle). The fix waits for a release that leaves GTK 0.18.
+
+    # glib: unsound `VariantStrIter`, which none of our crates uses. Issue #739.
+    "RUSTSEC-2024-0429",
+    # proc-macro-error is unmaintained. It runs only in a build. Issue #739.
+    "RUSTSEC-2024-0370",
+]

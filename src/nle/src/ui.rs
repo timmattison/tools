@@ -7,11 +7,15 @@
 //! module, and the export bar of the `export` module. The properties panel
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
-//! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. The speed panel takes its region from the selection of the timeline,
-//! through the `region_fields` module. The open document lives in the state of
-//! `App`: the `Editor` of its project, and the metadata of the recording file
-//! that it came from.
+//! panel, the keystroke HUD panel, the Plugin Filters panel of the
+//! `plugin_filters` module, the chapter panel, and the annotation panel. Below
+//! them, also with no recording, it holds the Plugins section of the `plugins`
+//! module. The speed panel and the fast-forward panel take their region from
+//! the selection of the timeline, through the `region_fields` module, which
+//! also renders the top of those two panels: the heading, the hints, and the
+//! Start and End fields. The open document lives in the state of `App`: the
+//! `Editor` of its project, and the metadata of the recording file that it came
+//! from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -54,10 +58,15 @@ use history::{
 
 mod clips;
 use clips::ClipsPanel;
+mod plugin_filters;
+mod plugins;
 mod preview;
+use crate::plugins::store::PluginStore;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
+use plugin_filters::PluginFiltersPanel;
+use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod timeline;
 use timeline::TimelineView;
@@ -87,17 +96,8 @@ const ADD_FAILED_PREFIX: &str = "Failed to add recording";
 
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
-/// The hint under the heading of the speed panel and the fast-forward panel.
-/// A new speed change, idle compression, or fast-forward goes to the end of the
-/// list of the project (`new_filter_index`), and the pipeline runs the list in
-/// order, so this rule holds for both panels.
-const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
-/// The hint of the speed panel, whose region comes from the selection of the
-/// timeline (`RegionFields`).
-const SELECTION_HINT: &str =
-    "A region that you select on the timeline fills the start and the end.";
 /// The hint of a panel whose region can be the whole timeline: the color
-/// scheme panel and the keystroke HUD panel.
+/// scheme panel, the keystroke HUD panel, and the Plugin Filters panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
 /// The label of the field for the start of a region.
 const START_LABEL: &str = "Start (s)";
@@ -292,7 +292,7 @@ type ExportResult = Result<PathBuf, NleError>;
 
 /// The things that the interface asks of the outside world: the dialog that
 /// picks a recording, the load of a recording, the dialog that picks an export
-/// file, and the export itself.
+/// file, the export itself, and the plugins of the user.
 ///
 /// The application gets the real dialogs and the real commands from
 /// `Services::desktop`. A test gives fakes to `Services::new`, so it needs
@@ -305,11 +305,12 @@ pub(crate) struct Services {
         Arc<dyn Fn(PathBuf) -> LocalFuture<Result<LoadedRecording, NleError>> + Send + Sync>,
     pick_export_path: Arc<dyn Fn(SaveDialog) -> LocalFuture<Option<PathBuf>> + Send + Sync>,
     export: Arc<ExportFn>,
+    plugins: PluginStore,
 }
 
 impl Services {
-    /// Builds the services from the two dialogs, the load function, and the
-    /// export function.
+    /// Builds the services from the two dialogs, the load function, the export
+    /// function, and the store of the plugins.
     pub(crate) fn new(
         pick_recording: impl Fn() -> LocalFuture<Option<PathBuf>> + Send + Sync + 'static,
         load_recording: impl Fn(PathBuf) -> LocalFuture<Result<LoadedRecording, NleError>>
@@ -321,17 +322,20 @@ impl Services {
             + Send
             + Sync
             + 'static,
+        plugins: PluginStore,
     ) -> Self {
         Self {
             pick_recording: Arc::new(pick_recording),
             load_recording: Arc::new(load_recording),
             pick_export_path: Arc::new(pick_export_path),
             export: Arc::new(export),
+            plugins,
         }
     }
 
     /// Builds the services of the application: the native file dialogs, the
-    /// `load_recording` command, and the export of the editor.
+    /// `load_recording` command, the export of the editor, and the plugins of
+    /// the user.
     ///
     /// The command takes a `String`, so a path that is not valid UTF-8 loses
     /// its invalid bytes.
@@ -373,6 +377,7 @@ impl Services {
                     sender.send(progress).ok();
                 }))
             },
+            PluginStore::desktop(),
         )
     }
 
@@ -440,9 +445,12 @@ impl Document {
 /// The root component of the application.
 #[component]
 pub(crate) fn App() -> Element {
-    let filters = use_hook(|| Arc::new(crate::filters::registry()));
+    let store = use_context::<Services>().plugins;
+    // Settings that do not load show in the banner, and the defaults apply.
+    let settings = use_hook(|| store.settings().map_err(|failure| failure.to_string()));
     let mut loaded = use_signal(|| None::<Document>);
-    let mut error = use_signal(|| None::<String>);
+    let mut error = use_signal(|| settings.as_ref().err().cloned());
+    let plugins = use_plugins(store, settings.unwrap_or_default().plugin_limits, loaded);
     // True from a click on Open Recording, Add Recording or Export until its
     // dialog and its work end.
     let busy = use_signal(|| false);
@@ -475,7 +483,7 @@ pub(crate) fn App() -> Element {
                 busy,
                 loaded,
                 on_step: take_step,
-                on_loaded: move |recording| match Document::open(recording, filters.clone()) {
+                on_loaded: move |recording| match Document::open(recording, plugins.registry()) {
                     Ok(document) => {
                         loaded.set(Some(document));
                         // A new recording starts at time zero, with the
@@ -514,6 +522,7 @@ pub(crate) fn App() -> Element {
                 loaded,
                 selection,
                 rendered,
+                plugins,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -715,16 +724,20 @@ fn mark_text(mark: &Mark) -> String {
 
 /// The metadata of the open recording, the clip list, the speed panel, the
 /// fast-forward panel, the idle panel, the duration after all edits, the
-/// redaction panel, the color scheme panel, the keystroke HUD panel, the
-/// chapter panel, and the annotation panel. `selection` holds the region that
-/// a person selected on the timeline, and the speed panel takes its region from
-/// it, through the time map of `rendered`. `on_result` gets the outcome of each
-/// edit: `Ok`, or the message of the banner.
+/// redaction panel, the color scheme panel, the keystroke HUD panel, the Plugin
+/// Filters panel, the chapter panel, and the annotation panel. `selection`
+/// holds the region that a person selected on the timeline. The speed panel and
+/// the fast-forward panel take their region from it, through the time map of
+/// `rendered`. The Plugin Filters panel takes its plugins from `plugins`. The
+/// Plugins section of `plugins` comes last, and it needs no recording.
+/// `on_result` gets the outcome of each edit: `Ok`, or the message of the
+/// banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
+    plugins: Plugins,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -740,7 +753,7 @@ fn PropertiesPanel(
                 {metadata_rows(&metadata)}
                 ClipsPanel { loaded, on_result }
                 SpeedPanel { loaded, selection, rendered, on_result }
-                FastForwardPanel { loaded, on_result }
+                FastForwardPanel { loaded, selection, rendered, on_result }
                 IdlePanel { loaded, on_result }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
@@ -752,20 +765,22 @@ fn PropertiesPanel(
                 // A key counts only on the first node of a block. A keyed node
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
+                {rsx! { PluginFiltersPanel { key: "{serial}", loaded, plugins, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
+            PluginsPanel { plugins, on_result }
         }
     }
 }
 
 /// The speed panel: three fields for a region and a speed, the button that
-/// applies them, and the time dilation filters of the project. A region that a
-/// person selects on the timeline (`selection`) fills the Start and End fields
-/// with its times on `rendered` (see `RegionFields`). `on_result` gets the outcome of each Apply Speed and
-/// each Remove.
+/// applies them, and the time dilation filters of the project. `RegionFields`
+/// renders the Start and End fields. A region that a person selects on the
+/// timeline (`selection`) fills them with its times on `rendered`. `on_result`
+/// gets the outcome of each Apply Speed and each Remove.
 #[component]
 fn SpeedPanel(
     loaded: Signal<Option<Document>>,
@@ -777,33 +792,9 @@ fn SpeedPanel(
     let [start, end] = region.texts();
     let mut speed = use_signal(String::new);
     let rows = speed_rows(&loaded.read());
-    rsx! {
-        div { class: "edit-panel",
-            h3 { {SPEED_HEADING} }
-            p { class: "edit-hint", {SELECTION_HINT} }
-            p { class: "edit-hint", {EDIT_TIMES_HINT} }
-            label { class: "edit-field",
-                {START_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{start}",
-                    oninput: move |event| region.type_start(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
-            label { class: "edit-field",
-                {END_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{end}",
-                    oninput: move |event| region.type_end(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
+    region.panel(
+        SPEED_HEADING,
+        rsx! {
             label { class: "edit-field",
                 {SPEED_LABEL}
                 input {
@@ -823,32 +814,36 @@ fn SpeedPanel(
                 {APPLY_SPEED_LABEL}
             }
             {filter_rows(loaded, on_result, SPEED_FAILED_PREFIX, rows)}
-        }
-    }
+        },
+    )
 }
 
 /// The fast-forward panel: five fields for a region and the settings of the
 /// three modes, one button for each mode, and the fast-forward filters of the
-/// project. A button reads only the fields that its mode uses. `on_result`
+/// project. A button reads only the fields that its mode uses. `RegionFields`
+/// renders the Start and End fields. A region that a person selects on the
+/// timeline (`selection`) fills them with its times on `rendered`. `on_result`
 /// gets the outcome of each button and each Remove.
 #[component]
 fn FastForwardPanel(
     loaded: Signal<Option<Document>>,
+    selection: Signal<Option<Selected>>,
+    rendered: ReadSignal<RenderedState>,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
-    let mut start = use_signal(String::new);
-    let mut end = use_signal(String::new);
+    let region = use_region_fields(selection, rendered);
     let mut acceleration = use_signal(|| DEFAULT_ACCELERATION.to_owned());
     let mut first = use_signal(|| DEFAULT_SUMMARY_LINES.to_owned());
     let mut last = use_signal(|| DEFAULT_SUMMARY_LINES.to_owned());
     let rows = fast_forward_rows(&loaded.read());
     // Reads the fields and adds the filter of `button` at the end of the list.
     let add = move |button: FastForwardButton| {
+        let [start, end] = region.texts();
         let change = fast_forward_change(
             button,
             &FastForwardFields {
-                start: &start.read(),
-                end: &end.read(),
+                start: &start,
+                end: &end,
                 speed: &acceleration.read(),
                 first: &first.read(),
                 last: &last.read(),
@@ -856,32 +851,9 @@ fn FastForwardPanel(
         );
         add_filter(loaded, on_result, FAST_FORWARD_FAILED_PREFIX, change);
     };
-    rsx! {
-        div { class: "edit-panel",
-            h3 { {FAST_FORWARD_HEADING} }
-            p { class: "edit-hint", {EDIT_TIMES_HINT} }
-            label { class: "edit-field",
-                {START_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{start}",
-                    oninput: move |event| start.set(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
-            label { class: "edit-field",
-                {END_LABEL}
-                input {
-                    r#type: "number",
-                    step: "any",
-                    min: "0",
-                    value: "{end}",
-                    oninput: move |event| end.set(event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
+    region.panel(
+        FAST_FORWARD_HEADING,
+        rsx! {
             label { class: "edit-field",
                 {ACCELERATION_LABEL}
                 input {
@@ -921,8 +893,8 @@ fn FastForwardPanel(
                 button { onclick: move |_| add(FastForwardButton::Summarize), {SUMMARIZE_LABEL} }
             }
             {filter_rows(loaded, on_result, FAST_FORWARD_FAILED_PREFIX, rows)}
-        }
-    }
+        },
+    )
 }
 
 /// The idle panel: four fields for the settings of an idle compression of the

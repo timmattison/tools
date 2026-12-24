@@ -1,0 +1,9 @@
+[package]
+name = "testwait"
+version = "0.1.0"
+edition.workspace = true
+description = "Test-only support for the time limit of a wait for an event"
+license = "MIT"
+
+[lints]
+workspace = true

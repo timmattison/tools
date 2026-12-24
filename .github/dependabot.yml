@@ -1,0 +1,31 @@
+# One pull request each week holds all of the crate updates.
+#
+# `cargo audit` reports only a crate with a known vulnerability. These updates
+# show each crate that has a newer version.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Leave out a version that is less than 7 days old. Without this key, the
+    # limit is 3 days. A security update does not wait.
+    cooldown:
+      default-days: 7
+    # nle-plugins stays on an LTS line of wasmtime, which gets security fixes
+    # for 24 months. A person moves it to the next LTS line. The other crates
+    # move with it, thus the build holds one copy of each.
+    ignore:
+      - dependency-name: "wasmtime*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "wit-bindgen"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "wit-component"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "wit-parser"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "wat"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+    groups:
+      cargo:
+        patterns: ["*"]

@@ -32,9 +32,11 @@ gitscratch = { workspace = true, features = ["testing"] }
 # terminal, which is right for a redirected run and which leaves a test with
 # nothing to read. `openpty` makes a terminal of a size the test chose.
 libc.workspace = true
+shellquote.workspace = true
 sysclip = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

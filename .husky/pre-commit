@@ -8,8 +8,9 @@
 # and the test that holds the plugin to the output of ic, live in the Rust
 # suite.
 #
-# The four Rust gates live in scripts/rust-checks.sh, and the checks of the
-# Claude Code plugins live in scripts/plugin-checks.sh. CI runs both scripts.
+# The Rust gates live in scripts/rust-checks.sh, and the checks of the Claude
+# Code plugins live in scripts/plugin-checks.sh. CI runs both scripts. This hook
+# skips one Rust gate, cargo audit, which .husky/pre-push and CI run.
 # Each script is the one list of its checks: add a new check there, not here.
 # The header of each script gives its checks and the reason for each one.
 # CLAUDE.md, "Checks in an issue-fleet Step", says why a step skips this hook.
@@ -20,7 +21,7 @@
 # It also matches scripts/rust-checks.sh, because a change to the list of
 # checks must run the changed list.
 #
-# All four checks read the WORKING TREE, not the staged index, so a partially
+# Each check reads the WORKING TREE, not the staged index, so a partially
 # staged file (or one staged then edited) is checked in its on-disk state, not
 # the version being committed. This is a deliberate trade-off: index-only
 # checking (stash --keep-index dances) is fragile, and the workspace-wide cargo
@@ -75,8 +76,8 @@ EOF
 # `mod` item that names the file without its file, and the build of the tree
 # then fails.
 if staged_path_matches '\.rs$|(^|/)Cargo\.(toml|lock)$|^(rustfmt|rust-toolchain)\.toml$|^scripts/rust-checks\.sh$'; then
-    echo "pre-commit: running scripts/rust-checks.sh"
-    ./scripts/rust-checks.sh
+    echo "pre-commit: running scripts/rust-checks.sh --skip-audit"
+    ./scripts/rust-checks.sh --skip-audit
     rust_gate_ran=yes
 fi
 

@@ -97,8 +97,8 @@ fn version_gives_the_name_the_release_and_the_build() {
         .and_then(|inner| inner.split_once(", "))
         .unwrap_or_else(|| panic!("the version line has a hash and a state: {stdout:?}"));
     assert!(
-        hash.len() == 7 || hash == "unknown",
-        "a short hash: {hash:?}"
+        hash.len() == 7 || ["dev", "unknown"].contains(&hash),
+        "a short hash, or dev in a build that is not a release build: {hash:?}"
     );
     assert!(
         ["clean", "dirty", "unknown"].contains(&state),

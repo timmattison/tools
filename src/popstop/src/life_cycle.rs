@@ -4,6 +4,15 @@
 //! it plays, and then waits for a signal. On a signal it ramps the signal
 //! down, stops the output unit, and releases the lock.
 //!
+//! The crate `stopsignals` gives the signals that stop a copy. `SIGINT` is
+//! Ctrl-C at a terminal. `SIGHUP` arrives when the terminal of a foreground
+//! copy closes, and it stops that copy in the same quiet way. `SIGTERM` is what
+//! `popstop --stop` sends, and what a system that shuts down sends.
+//!
+//! A `SIGHUP` or a `SIGINT` that the parent set to ignore stays ignored, thus a
+//! copy under `nohup` plays on when its terminal closes. A copy whose parent set
+//! `SIGTERM` to ignore does not start, because `popstop --stop` cannot stop it.
+//!
 //! [`run`] holds that life cycle for every mode. The mode and the way to
 //! report a ready copy are its parameters, because a background copy tells
 //! its parent through a pipe and a foreground copy writes to its terminal. A
@@ -17,8 +26,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use signal_hook::iterator::{Handle, Signals};
+use signal_hook::iterator::Handle;
 
 use crate::background::HandshakeBound;
 use crate::exit_status;
@@ -30,14 +38,6 @@ use crate::process;
 /// The priority inside the quality of service class. Zero is the priority of
 /// the class itself, which is what popstop wants.
 const RELATIVE_QOS: libc::c_int = 0;
-
-/// The signals that stop a copy of popstop.
-///
-/// `SIGINT` is Ctrl-C at a terminal. `SIGHUP` arrives when the terminal of a
-/// foreground copy closes, and it must stop that copy in the same quiet way.
-/// `SIGTERM` is what `popstop --stop` sends, and what a system that shuts
-/// down sends.
-const STOP_SIGNALS: [libc::c_int; 3] = [SIGINT, SIGHUP, SIGTERM];
 
 /// The name of the thread that waits for a signal.
 const SIGNAL_THREAD_NAME: &str = "popstop-signals";
@@ -210,7 +210,8 @@ pub enum StopReason {
 /// Runs a copy of popstop in the foreground, until a signal stops it.
 ///
 /// It writes the status lines to stdout, and it stops on the signals of
-/// [`STOP_SIGNALS`].
+/// [`stopsignals::signals_to_read`]. When `SIGINT` is not one of them, the
+/// status lines name the command that stops the copy, and not Ctrl-C.
 ///
 /// # Errors
 ///
@@ -218,6 +219,14 @@ pub enum StopReason {
 /// when another copy holds the lock, and a failure with the status
 /// [`exit_status::ERROR`] for every other problem.
 pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
+    // The read comes before `run` registers the handlers.
+    let ctrl_c_stops = stopsignals::signals_to_read().contains(&libc::SIGINT);
+    let stop_command = message::stop_command(settings.state_dir_argument());
+    let way_to_stop = if ctrl_c_stops {
+        message::WayToStop::CtrlC
+    } else {
+        message::WayToStop::Command(&stop_command)
+    };
     // A foreground copy writes to its terminal and has no log, thus it has
     // nothing to do once it holds the lock.
     run(
@@ -229,7 +238,7 @@ pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
             writeln!(
                 stdout,
                 "{}",
-                message::ready_lines(ready.device_name, ready.pid)
+                message::ready_lines(ready.device_name, ready.pid, way_to_stop)
             )?;
             stdout.flush()
         },
@@ -336,6 +345,29 @@ fn acquire(
     })
 }
 
+/// Refuses to continue when the parent of this process set `SIGTERM` to ignore.
+///
+/// `popstop --stop` sends that signal, thus it cannot stop such a copy. A
+/// background start calls this too, before it makes its copy, because the copy
+/// inherits the dispositions of the start.
+///
+/// # Errors
+///
+/// Returns a [`Failure`] with the status [`exit_status::ERROR`] when
+/// `SIGTERM` is ignored.
+pub(crate) fn refuse_when_sigterm_is_ignored() -> Result<(), Failure> {
+    if stopsignals::signals_to_read().contains(&libc::SIGTERM) {
+        Ok(())
+    } else {
+        Err(sigterm_refusal())
+    }
+}
+
+/// Gives the refusal of a copy whose parent set `SIGTERM` to ignore.
+fn sigterm_refusal() -> Failure {
+    Failure::new(exit_status::ERROR, message::sigterm_ignored())
+}
+
 /// The registration of the signals that stop popstop.
 ///
 /// A thread of signal-hook sends each signal into a channel, and the main
@@ -353,16 +385,24 @@ struct SignalWatch {
 impl SignalWatch {
     /// Registers the signals that stop popstop, and starts the thread that
     /// reads them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure`] when the parent of this process set `SIGTERM` to
+    /// ignore. `popstop --stop` sends that signal, thus it cannot stop such a
+    /// copy. Returns a failure too when the system refuses a handler or the
+    /// thread.
     fn start() -> Result<Self, Failure> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #665"
-        )]
-        let mut signals = Signals::new(STOP_SIGNALS).map_err(|problem| {
-            Failure::error(&format!(
-                "the handlers of the signals cannot be registered: {problem}"
-            ))
-        })?;
+        refuse_when_sigterm_is_ignored()?;
+        // No iterator means that the parent set each stop signal to ignore,
+        // SIGTERM included. That is the same refusal.
+        let mut signals = stopsignals::iterator()
+            .map_err(|problem| {
+                Failure::error(&format!(
+                    "the handlers of the signals cannot be registered: {problem}"
+                ))
+            })?
+            .ok_or_else(sigterm_refusal)?;
         let handle = signals.handle();
         let (sender, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
@@ -411,7 +451,8 @@ impl SignalWatch {
 }
 
 impl Drop for SignalWatch {
-    /// Ends the thread and removes the handlers of the signals.
+    /// Ends the thread. A signal that arrives after it has no effect, because
+    /// signal-hook keeps its handlers until the process ends.
     fn drop(&mut self) {
         self.handle.close();
         if let Some(thread) = self.thread.take() {

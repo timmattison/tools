@@ -576,13 +576,8 @@ impl SequenceEditor for CursorEditor<'_> {
                 let modes = params.strip_prefix('?')?;
                 self.dec_modes(modes, *final_char, controls)
             }
-            // DECSTR, the soft reset, shows the cursor.
-            Sequence::Csi {
-                params,
-                intermediates,
-                final_char: 'p',
-                ..
-            } if params.is_empty() && intermediates == "!" => {
+            // A soft reset (DECSTR or DECSCL) shows the cursor.
+            soft_reset if soft_reset.is_soft_reset() => {
                 self.recording.visible = true;
                 self.shown_visible = Some(true);
                 None

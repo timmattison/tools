@@ -21,6 +21,26 @@ serde_json = "1.0"
 toml = "0.8"
 toml_edit = "0.22"
 yaml-rust2 = "0.12"
+# The version of an NLE plugin (nle-plugins).
+semver = "1"
+
+# The runtime of the NLE plugins (nle-plugins). The host stays on an LTS line,
+# which gets security fixes for 24 months: 48 until 2028-08-20, then 60. Each
+# default feature that the host does not use is off. Without `threads`, the
+# threads proposal of WASM is off too.
+wasmtime = { version = "48.0.11", default-features = false, features = ["cache", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"] }
+# The guest side of a plugin (nle-plugin-guest). 0.60 uses the versions of
+# wit-parser and wit-component that wasmtime 48 uses, thus the build holds one
+# copy of each.
+wit-bindgen = { version = "0.60", default-features = false, features = ["macros", "realloc", "std"] }
+# WASI 0.2 for nle-conformance-guest, which tests the sandbox of the plugins.
+wasip2 = "1"
+# The tests of nle-plugins build components with these crates. The version is the
+# one that wasmtime 48 uses, thus the build holds one copy.
+wat = "~1.254"
+wit-component = "0.254"
+wit-parser = "0.254"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -121,8 +141,10 @@ uuid = { version = "1", features = ["v4", "v5"] }
 sysinfo = "0.36"
 libc = "0.2"
 signal-hook = "0.3"
+# Safe calls of the system for a crate that permits no unsafe code.
+rustix = "1.1"
 which = "8.0"
-listeners = "0.2"
+listeners = "0.6"
 get_if_addrs = "0.5"
 
 # Memory mapping
@@ -277,6 +299,8 @@ buildinfo = { path = "src/buildinfo" }
 childenv = { path = "src/childenv" }
 sysclip = { path = "src/sysclip" }
 claude-transcript = { path = "src/claude-transcript" }
+nle-plugin-guest = { path = "src/nle-plugin-guest" }
+nle-plugins = { path = "src/nle-plugins" }
 op-cache = { path = "src/op-cache" }
 clipboardmon = { path = "src/clipboardmon" }
 faulte = { path = "src/faulte" }
@@ -299,7 +323,23 @@ termsize = { path = "src/termsize" }
 termstate = { path = "src/termstate" }
 termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
+testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
+
+# The debug info of a dev build and of a test build
+#
+# Cargo gives full debug info to each crate but a proc macro or a build script by
+# default, and each binary and each test binary holds a copy of it. Line tables
+# are sufficient for a backtrace that gives the file and the line. The setting
+# also applies to the dependencies. `repo_guards::dev_profile` refuses a higher
+# level.
+#
+# A debugger shows no variables with line tables. To debug one crate, change the
+# profile of one command:
+#
+#     cargo build --config 'profile.dev.package.<name>.debug="full"'
+[profile.dev]
+debug = "line-tables-only"
 
 [workspace.lints.rust]
 # Require explicit handling of must-use values

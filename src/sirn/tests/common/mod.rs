@@ -25,7 +25,7 @@ use std::time::Duration;
 /// Bounds each wait for a consuming `sirn::Pool` method. A pool that does not
 /// release all of its workers is a defect, and the test must fail on it, not
 /// hang the suite.
-pub const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+pub const JOIN_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// Runs `run` on its own thread, and returns its result if it ends within
 /// [`JOIN_TIMEOUT`].

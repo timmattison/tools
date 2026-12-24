@@ -51,6 +51,9 @@ pub enum NleError {
 
     #[error("Render failed: {0}")]
     RenderError(String),
+
+    #[error("The settings of the editor: {0}")]
+    SettingsError(String),
 }
 
 // An error serializes as its message, so JSON output shows the same text as the Display form.

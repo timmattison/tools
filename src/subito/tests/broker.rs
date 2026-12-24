@@ -41,14 +41,14 @@ const MAX_PACKET_SIZE: usize = 10 * 1024;
 /// Every wait of this file carries this limit, so a test that waits for
 /// something that never arrives fails with a message that names it. A test
 /// that hangs blocks every commit of this repository.
-const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+const STEP_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The longest time a whole test waits for the session and the broker.
 ///
-/// This limit is longer than [`STEP_TIMEOUT`], so a step that waits for
+/// This limit is much longer than [`STEP_TIMEOUT`], so a step that waits for
 /// something that never arrives fails with its own message and this one stays
 /// as the last guard against a test that never ends.
-const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+const RUN_TIMEOUT: Duration = testwait::EVENT_BOUND.saturating_mul(5);
 
 /// The header that names the subprotocol of a WebSocket.
 const SUBPROTOCOL_HEADER: &str = "Sec-WebSocket-Protocol";
@@ -869,11 +869,11 @@ async fn every_topic_of_a_list_longer_than_the_inflight_limit_keeps_its_own_line
 /// reason.
 const TEST_WAIT: Duration = Duration::from_millis(50);
 
-/// The time a test watches a port for a connection that must not arrive.
+/// The quiet time in which no second connection must arrive at a port.
 ///
-/// The wait is far above [`TEST_WAIT`], so a supervisor that tries again
+/// The time is far above [`TEST_WAIT`], so a supervisor that tries again
 /// arrives inside it.
-const NO_RETRY_WAIT: Duration = Duration::from_millis(500);
+const QUIET_WITHOUT_RETRY: Duration = Duration::from_millis(500);
 
 /// Gives a backoff that always waits [`TEST_WAIT`].
 fn quick_backoff() -> Backoff {
@@ -881,14 +881,10 @@ fn quick_backoff() -> Backoff {
 }
 
 /// A wait so long that only a supervisor that watches the interrupt ends.
-const SLOW_WAIT: Duration = Duration::from_secs(30);
-
-/// The time a test gives a supervisor to answer an interrupt.
 ///
-/// The time is far under [`SLOW_WAIT`], so a supervisor that answers the
-/// interrupt only when its wait ends fails this test instead of passing it
-/// thirty seconds later.
-const PROMPT: Duration = Duration::from_secs(2);
+/// It is longer than [`RUN_TIMEOUT`], so a supervisor that answers the interrupt
+/// only when its wait ends fails its test.
+const SLOW_WAIT: Duration = testwait::EVENT_BOUND.saturating_mul(10);
 
 /// Accepts one connection and closes it at once.
 ///
@@ -903,10 +899,10 @@ async fn drop_one_connection(listener: &TcpListener) {
     drop(stream);
 }
 
-/// Fails when a second connection arrives within [`NO_RETRY_WAIT`].
+/// Fails when a second connection arrives within [`QUIET_WITHOUT_RETRY`].
 async fn no_second_connection(listener: &TcpListener) {
     assert!(
-        tokio::time::timeout(NO_RETRY_WAIT, listener.accept())
+        tokio::time::timeout(QUIET_WITHOUT_RETRY, listener.accept())
             .await
             .is_err(),
         "the supervisor opened a second connection, and this failure must never be tried again"
@@ -1127,7 +1123,7 @@ async fn an_interrupt_ends_the_wait_between_two_attempts() {
         stop.send(())
             .expect("the supervisor stopped before the interrupt arrived");
 
-        tokio::time::timeout(PROMPT, ended)
+        tokio::time::timeout(STEP_TIMEOUT, ended)
             .await
             .expect("the supervisor held its wait and did not answer the interrupt")
             .expect("the supervisor ended without telling the test");

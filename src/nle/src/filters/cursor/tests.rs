@@ -336,6 +336,27 @@ fn a_reset_of_the_terminal_gets_the_forced_cursor_again() {
 }
 
 #[test]
+fn a_decscl_gets_the_forced_cursor_again() {
+    let events = vec![out(0.0, "a"), out(1.0, "\x1b[62\"pb")];
+
+    let got = run(
+        events,
+        json!({ "visibility": "always-hidden" }),
+        FilterRegion::All,
+    )
+    .unwrap();
+
+    assert_eq!(
+        got,
+        vec![
+            out(0.0, HIDE),
+            out(0.0, "a"),
+            out(1.0, &format!("\x1b[62\"p{HIDE}b")),
+        ]
+    );
+}
+
+#[test]
 fn a_sequence_that_an_osc_break_starts_is_rewritten_whole() {
     // The ESC that breaks the OSC starts the DECTCEM sequence. The filter
     // drops that sequence, and an ST where its ESC was keeps the end of the

@@ -17,14 +17,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 /// The time that a wait gives to a condition before the test fails.
-pub const WAIT_BOUND: Duration = Duration::from_secs(10);
+pub const WAIT_BOUND: Duration = testwait::EVENT_BOUND;
 
 /// The pause between two looks at a condition.
 const POLL_PAUSE: Duration = Duration::from_millis(50);
 
 /// The life limit that each `lg` call of a test carries, in seconds. A daemon
-/// that a test leaves behind ends by itself after this time.
-const LIFE_LIMIT: &str = "60";
+/// that a test leaves behind ends by itself after this time. The limit is longer
+/// than [`WAIT_BOUND`], so no daemon ends by itself while a test waits for it.
+pub const LIFE_LIMIT: &str = "300";
+
+/// The `--timeout` of a request that must last for the whole of its test, in
+/// seconds. It is longer than [`WAIT_BOUND`] for the same reason.
+pub const REQUEST_TIMEOUT: &str = "300";
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

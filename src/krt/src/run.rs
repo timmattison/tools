@@ -278,7 +278,9 @@ impl Run {
     ///
     /// A run that waits for its names reads neither the screen nor the stop
     /// flag. A limit already stopped it, and it records no further round, so
-    /// there is nothing left for either answer to change.
+    /// there is nothing left for either answer to change. The turn that stops
+    /// the run therefore releases the keys of `screen`, so what the user types
+    /// in that wait stays in the terminal.
     ///
     /// Each round that the run records also reaches `screen`, and the recording
     /// comes first: a round reaches the file before it reaches the screen, so a
@@ -318,6 +320,7 @@ impl Run {
                     .unwrap_or_else(Instant::now),
             };
             self.stopping = Some(stopping);
+            screen.release();
             return self.drain(stopping, writer);
         }
         match self.rounds.recv_timeout(wait) {

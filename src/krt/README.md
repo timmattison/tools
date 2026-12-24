@@ -211,11 +211,12 @@
 - The default name therefore carries the public address of the machine, and a file you share
   carries it too. `--source` avoids the lookup, and `--output` avoids the name.
 - `--rounds` stops the run after that many rounds, and `--duration` stops it after that much
-  time. Each of the two writes the record that closes the run, whatever screen that run shows. On
-  macOS and Linux, Ctrl-C also stops the run at once and writes that record. A run that draws the
-  live table takes Ctrl-C as a key, and a run that draws no table takes it as a signal. On
-  Windows, the live table is what reads that key, and a Windows run that draws no table stops at
-  a limit of the command line alone.
+  time. Each of the two writes the record that closes the run, whatever screen that run shows.
+  On macOS and Linux, Ctrl-C also stops the run and writes that record, and so do `SIGTERM` and
+  `SIGHUP`. All three give the exit code 0. A run that draws the live table takes Ctrl-C as a
+  key, and a run that draws no table takes it as a signal. On Windows, the live table is what
+  reads that key, and a Windows run that draws no table stops at a limit of the command line
+  alone.
 - A run resolves the name of each address it sees through the system resolver of the platform.
   The file takes one `name` record for each name, and one record for each address at most,
   however many rounds that address answers in. An address that resolves to no name keeps its raw
@@ -266,15 +267,22 @@
   the keys under the table, and a second press hides it.
 - Ctrl-C reaches the live table as a key and not as a signal. The table holds the terminal in raw
   mode, which clears `ISIG`, so the terminal sends the byte to `krt` and the process takes no
-  `SIGINT`. A run that draws no table keeps the signal handler of the platform.
-- The terminal always comes back. The live table draws on the alternate screen, and a guard gives
-  the terminal back on every way out of the run: the key that stopped it, a write that failed
-  (exit code 3), a tracer that died (exit code 4), and a panic that nobody asked for. A panic
-  hook gives the terminal back ahead of the message of the panic, so that message lands on the
-  screen the reader keeps. The line that closes the run prints there too, under the lines that
-  stood in the terminal before the run. A destination that resolves to no address (exit code 1)
-  and a platform that withholds the privilege of a raw socket (exit code 2) both print before the
-  run takes the terminal at all.
+  `SIGINT`. A run that draws no table takes the `SIGINT`.
+- A closed terminal window and a dropped SSH session send `SIGHUP`, so each of them stops a run
+  and closes its record. A write to a terminal that is gone fails, and that failure stops nothing
+  and changes no exit code.
+- A signal that the parent set to ignore stays ignored. `nohup krt example.com &` therefore keeps
+  its run when the terminal closes. A run that ignores the hangup and draws the live table keeps
+  the recording and loses the display. Stop such a run with `kill <pid>`, or give it a limit with
+  `--rounds` or `--duration`.
+- The terminal always comes back. The live table draws on the alternate screen, and a guard
+  gives the terminal back on every way out of the run: the key or the signal that stopped it, a
+  write to the recorded file that failed (exit code 3), a tracer that died (exit code 4), and a
+  panic that nobody asked for. A panic hook gives the terminal back ahead of the message of the
+  panic, so that message lands on the screen the reader keeps. The line that closes the run
+  prints there too, under the lines that stood in the terminal before the run. A destination
+  that resolves to no address (exit code 1) and a platform that withholds the privilege of a raw
+  socket (exit code 2) both print before the run takes the terminal at all.
 - `krt replay` prints one table of the path. The head names the destination, the address it
   resolved to, the source, the count of the rounds, the period of one round, and the recorded
   file with its size. Under it stands one row for each TTL, with the columns `TTL`, `Host`,
