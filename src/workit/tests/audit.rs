@@ -2027,6 +2027,14 @@ fn the_arguments_name_the_script_of_a_package_manager() {
         ),
         ("run() { pnpm \"$@\"; }", "run check", None),
         ("run() { pnpm eslint \"$@\"; }", "run web", None),
+        // The function names the program, thus the arguments are data.
+        (
+            "run() { test \"$1\" = -q && shift; pnpm eslint \"$@\"; }",
+            "run src",
+            None,
+        ),
+        // The package manager cannot run the function.
+        ("run() { pnpm exec \"$@\" run; }", "run -s", None),
     ] {
         let hook = format!("{function}\n{call}\n");
         let expected: Vec<_> = expected.into_iter().collect();

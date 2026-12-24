@@ -129,7 +129,8 @@ With no quotes around `$@` or `$*`, also in the text of `eval`, the shell reads 
 holds a space or an operator, for example in `run "cargo test"`, then gives `pre-commit-not-read`.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
-the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The short
+the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The words of
+a call can name the script, for example in `run() { pnpm --dir "$@"; }` with `run web check`. The short
 names of `npm test`, for example `npm t` and `npm it`, mean the script `test`. An option
 that selects a different package gives `pre-commit-not-read`, also after the name of the script.
 

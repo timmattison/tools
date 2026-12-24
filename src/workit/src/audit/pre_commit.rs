@@ -45,7 +45,8 @@
 //! # The script of a package manager
 //!
 //! It is the first word that the nearest `package.json` has as a script. With no
-//! such word, the words are a program of a dependency with its arguments.
+//! such word, the words are a program of a dependency with its arguments. When the
+//! arguments of the source can name the script, only a call reads the command.
 //!
 //! # The syntax tree
 //!
@@ -62,8 +63,9 @@
 //! the full command, in the directory of that command. It is the wrappers before
 //! the arguments, the words of the call, and the words after the arguments, for
 //! example the `test` of `"$@" test`, with the input that the source gives it. The
-//! words that `shift` removed are not a part of it. The source itself does not read this command, thus it counts one
-//! time. A source with no call has no arguments.
+//! words that `shift` removed are not a part of it. The source itself does not
+//! read this command, thus it counts one time. A source with no call has no
+//! arguments.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
@@ -569,7 +571,9 @@ struct Reading {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Way {
     /// It runs them, for example `exec "$@"`. The words are the wrappers before
-    /// them, for example `nice`, with no options and no values.
+    /// them, for example `nice`, with no options and no values. For a package
+    /// manager whose script the arguments name, they are all of the words before
+    /// the arguments.
     Run(Vec<Word>),
     /// It gives them to a program that the audit does not know, for example
     /// `mytool "$@"`.
@@ -586,6 +590,8 @@ struct Use {
     /// True when no quotes are around the arguments, thus the shell splits each
     /// one at its spaces.
     is_split: bool,
+    /// `Context::is_wrapped` of the command.
+    is_wrapped: bool,
     /// The current directory of the command.
     current: Option<PathBuf>,
     /// The input that the source gives to the command.
@@ -714,6 +720,7 @@ impl Reader<'_> {
                 way: Way::Behind,
                 first: Some(0),
                 is_split: false,
+                is_wrapped: false,
                 current: context.current.clone(),
                 input: Input::Inherited,
                 after: Vec::new(),
@@ -760,6 +767,7 @@ impl Reader<'_> {
             way,
             first,
             is_split,
+            is_wrapped,
             current,
             input: own_input,
             after,
@@ -776,6 +784,7 @@ impl Reader<'_> {
             };
             context.shifted = sum(context.shifted, left);
             context.is_split |= is_split;
+            context.is_wrapped |= is_wrapped;
             if is_split && words.iter().any(Word::holds_syntax) {
                 let command = spelled(words);
                 let reason = format!("the shell reads the words of `{command}` again");
@@ -883,6 +892,7 @@ impl Reader<'_> {
             way,
             first: sum(context.shifted, first),
             is_split: context.is_split || !word.is_quoted(),
+            is_wrapped: context.is_wrapped,
             current: context.current.clone(),
             input: input.clone(),
             after: after.iter().map(Word::outside).collect(),
@@ -1084,7 +1094,8 @@ impl Reader<'_> {
                 continue;
             }
             if word.is_one_of(&PACKAGE_MANAGERS) {
-                return self.package_manager(word, rest, input, context);
+                wrappers.push(word.clone());
+                return self.package_manager(wrappers, word, rest, input, context);
             }
 
             let from_word = words.get(index..).unwrap_or_default();
@@ -1255,9 +1266,10 @@ impl Reader<'_> {
 
     /// Reads the script of a `package.json` that a package manager runs, or the
     /// program of a dependency when no word names a script. `words` are the
-    /// words after the name of the manager.
+    /// words after the name of the manager, and `before` are the others.
     fn package_manager(
         &mut self,
+        before: Vec<Word>,
         manager: &Word,
         words: &[Word],
         input: &Input,
@@ -1267,10 +1279,14 @@ impl Reader<'_> {
         let mut selects_packages = false;
         // Only npm and pnpm have `TEST_COMMANDS`, and only without `run`.
         let mut has_test_commands = manager.is_one_of(&[NPM, PNPM]);
+        let all = words;
         let mut words = words;
         let (from_script, script) = loop {
             let from_script = words;
-            let [word, rest @ ..] = words else { return };
+            let [word, rest @ ..] = words else {
+                self.script_in_arguments(before, all, input, context);
+                return;
+            };
             words = rest;
             let (option, value) = match word.text.split_once('=') {
                 Some((option, value)) if word.is_option() => (option, Some(value)),
@@ -1315,6 +1331,9 @@ impl Reader<'_> {
 
         let command = format!("{} {}", manager.raw, script.raw);
         let Some(name) = script.literal() else {
+            if self.script_in_arguments(before, all, input, context) {
+                return;
+            }
             let reason = format!("`{command}` has no fixed script name");
             return self.refuse(&context.source.file, reason);
         };
@@ -1358,13 +1377,39 @@ impl Reader<'_> {
             Some((manifest, name, words)) => {
                 self.package_script(manifest, name, words, input, context);
             }
-            // The words are a program of a dependency, with its arguments.
             None => {
+                // The first word can be the value of the option before it.
+                let previous = all.iter().rev().nth(from_script.len());
+                if previous.is_some_and(Word::is_option)
+                    && self.script_in_arguments(before, all, input, context)
+                {
+                    return;
+                }
+                // The words are a program of a dependency, with its arguments.
                 let mut context = context.in_directory(Some(directory));
                 context.is_wrapped = true;
                 self.start(from_script, None, input, &mut context);
             }
         }
+    }
+
+    /// Keeps the use of the arguments in `words`, when they hold the arguments.
+    /// Only a call then knows the script. `before` and `words` are the command.
+    fn script_in_arguments(
+        &mut self,
+        mut before: Vec<Word>,
+        words: &[Word],
+        input: &Input,
+        context: &Context,
+    ) -> bool {
+        let is_known = |word: &Word| word.arguments_from().is_some();
+        let place = words.iter().position(is_known);
+        let Some((others, [word, rest @ ..])) = place.map(|place| words.split_at(place)) else {
+            return false;
+        };
+        before.extend(others.iter().map(Word::outside));
+        self.use_arguments(word, rest, Way::Run(before), input, context);
+        true
     }
 
     /// The nearest `package.json` at or above `directory`. `Err` holds its path
