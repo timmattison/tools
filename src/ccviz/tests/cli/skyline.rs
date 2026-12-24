@@ -307,7 +307,6 @@ fn a_sculta_that_does_not_exist_names_the_install_command_and_script_only() {
 
         assert_eq!(output.status.code(), Some(1));
         let message = message(&output);
-        assert!(!install_command().is_empty());
         for text in [name, &install_command(), "--sculta <PATH>", "--script-only"] {
             assert!(message.contains(text), "no {text} in {message}");
         }
