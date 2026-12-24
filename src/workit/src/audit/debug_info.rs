@@ -19,7 +19,7 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
-use super::discover::Workspace;
+use super::discover::{Package, Workspace};
 use super::{Finding, Rule};
 
 /// The profiles of `cargo build` and of `cargo test`.
@@ -112,17 +112,11 @@ pub fn findings(workspace: &Workspace, path: &str) -> Result<Vec<Finding>, Strin
     let manifest = read_manifest(&workspace.manifest())?;
     let dev = Profile::read(&manifest, DEV);
     let test = Profile::read(&manifest, TEST).inherit(&dev);
-    let members: BTreeSet<&str> = workspace
-        .packages
-        .iter()
-        .map(|package| package.name.as_str())
-        .collect();
-
     // The settings that cause each finding. The two profiles share most of
     // their settings, and a set holds each one one time.
     let mut causes: BTreeMap<(String, Rule), BTreeSet<String>> = BTreeMap::new();
     for profile in [&dev, &test] {
-        for (package, rule, setting) in effective(profile, &members, path) {
+        for (package, rule, setting) in effective(profile, &workspace.packages, path) {
             if setting.is_high {
                 causes
                     .entry((package, rule))
@@ -147,7 +141,7 @@ pub fn findings(workspace: &Workspace, path: &str) -> Result<Vec<Finding>, Strin
 /// the package or the manifest that a finding about it names.
 fn effective(
     profile: &Profile,
-    members: &BTreeSet<&str>,
+    members: &[Package],
     manifest: &str,
 ) -> Vec<(String, Rule, Setting)> {
     let base = profile.base.clone().unwrap_or_else(|| Setting {
@@ -163,17 +157,22 @@ fn effective(
     settings.push(of_dependencies(base.clone()));
     settings.extend(profile.build_override.clone().map(of_dependencies));
 
-    // A member with a section of its own does not get the setting of the
-    // profile.
-    if members
+    // A member with a section of its own gets no other setting. The setting of
+    // `*` is not for a member.
+    let of_members = |setting: Setting| (manifest.to_owned(), Rule::DebugInfoWorkspace, setting);
+    let mut inheriting = members
         .iter()
-        .any(|member| !profile.named.contains_key(*member))
-    {
-        settings.push((manifest.to_owned(), Rule::DebugInfoWorkspace, base));
+        .filter(|member| !profile.named.contains_key(&member.name))
+        .peekable();
+    if inheriting.peek().is_some() {
+        settings.push(of_members(base));
+    }
+    if inheriting.any(Package::has_host_target) {
+        settings.extend(profile.build_override.clone().map(of_members));
     }
 
     settings.extend(profile.named.iter().map(|(name, setting)| {
-        let rule = if members.contains(name.as_str()) {
+        let rule = if members.iter().any(|member| member.name == *name) {
             Rule::DebugInfoWorkspace
         } else {
             Rule::DebugInfoDependencies

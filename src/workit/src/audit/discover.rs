@@ -67,6 +67,23 @@ pub struct Package {
     pub targets: Vec<Target>,
 }
 
+/// The kind of a build script.
+pub const BUILD_SCRIPT: &str = "custom-build";
+
+/// The kind of a library that the compiler loads.
+const PROC_MACRO: &str = "proc-macro";
+
+impl Package {
+    /// Whether cargo builds a target of the package for the host, and thus with
+    /// the `build-override` of the profile.
+    pub fn has_host_target(&self) -> bool {
+        self.targets
+            .iter()
+            .flat_map(|target| &target.kind)
+            .any(|kind| kind == BUILD_SCRIPT || kind == PROC_MACRO)
+    }
+}
+
 /// One target of a package, as cargo names it.
 #[derive(Deserialize)]
 pub struct Target {

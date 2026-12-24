@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::discover::{Package, Target};
+use super::discover::{Package, Target, BUILD_SCRIPT};
 use super::{Finding, Problem, Rule};
 
 /// The crate types that make cargo write a file with each dependency in it.
@@ -12,7 +12,6 @@ const ARCHIVE_TYPES: [&str; 2] = ["staticlib", "cdylib"];
 const EXAMPLE: &str = "example";
 const TEST: &str = "test";
 const BIN: &str = "bin";
-const BUILD_SCRIPT: &str = "custom-build";
 
 /// Each finding about the targets of `package`. `manifest` is the path of the
 /// root manifest of its workspace, relative to the repository. `recorded` holds

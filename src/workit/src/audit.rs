@@ -109,8 +109,9 @@ impl Rule {
                  manifest (RUST-BUILD-WRITES.md, rule 1)."
             }
             Self::DebugInfoWorkspace => {
-                "Set `debug = \"line-tables-only\"` in `[profile.dev]` of the root manifest. A \
-                 debugger then shows no variables of the workspace crates."
+                "Set `debug = \"line-tables-only\"` in `[profile.dev]` of the root manifest, and \
+                 in each other section that the detail names. A debugger then shows no variables \
+                 of the workspace crates."
             }
             Self::TestTargets => {
                 "Move the test files into one directory with a `main.rs`, for example \
