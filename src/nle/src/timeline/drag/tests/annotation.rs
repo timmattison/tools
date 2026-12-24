@@ -434,6 +434,18 @@ fn a_bar_with_less_than_the_minimum_width_in_the_timeline_has_no_handle() {
 }
 
 #[test]
+fn a_bar_with_less_than_the_minimum_width_before_the_end_of_the_clips_that_play_has_no_handle() {
+    // The clips play for 12 s, and 24 px is 1.2 s.
+    assert!(has_handle(&cut_short(10.7, 5.0), frame()));
+    for start in [10.9, 11.9] {
+        let project = cut_short(start, 5.0);
+        assert!(!has_handle(&project, frame()), "a start at {start}");
+        let press = press_bar(&project, start + 4.9);
+        assert_eq!(press.grip(), Grip::Body, "a start at {start}");
+    }
+}
+
+#[test]
 fn a_bar_that_starts_after_the_clips_that_play_has_no_handle() {
     // No duration puts such a bar into the timeline. A move does.
     for start in [12.0, 30.0] {
