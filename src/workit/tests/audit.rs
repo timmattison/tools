@@ -762,3 +762,154 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         &[("package.json", NOT_READ, 1)],
     );
 }
+
+/// One entry of the file of accepted findings.
+fn entry(repository: &str, package: &str, finding: &str) -> String {
+    format!(
+        "[[allow]]\nrepository = \"{repository}\"\npackage = \"{package}\"\n\
+         finding = \"{finding}\"\nreason = \"a fixture\"\n\n"
+    )
+}
+
+/// The baseline with two test targets in the package `a`.
+fn two_test_targets() -> Fixture {
+    Fixture::clean()
+        .write("repo/a/tests/one.rs", "")
+        .write("repo/a/tests/two.rs", "")
+}
+
+/// Runs the audit of `repo` with the accepted findings `allow`.
+fn audit_with(fixture: Fixture, allow: &str) -> Run {
+    fixture.write("allow.toml", allow).run(&[
+        "audit",
+        "--json",
+        "--allow",
+        "allow.toml",
+        REPOSITORY,
+    ])
+}
+
+#[test]
+fn an_entry_hides_its_finding_and_no_other_one() {
+    let run = audit_with(two_test_targets(), &entry("repo", "a", "test-targets"));
+    assert_eq!(run.findings(), [], "{}", run.stdout);
+    assert_eq!(run.json()["repositories"][0]["accepted"], 1);
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
+
+    let more = two_test_targets().write("repo/a/build.rs", "fn main() {}\n");
+    let run = audit_with(more, &entry("repo", "a", "test-targets"));
+    assert_eq!(run.findings(), [("a".into(), "build-script".into(), 1)]);
+    assert_eq!(run.code, Some(1), "{}", run.stdout);
+}
+
+#[test]
+fn an_entry_names_its_repository_by_the_origin() {
+    let fixture = two_test_targets()
+        .git(REPOSITORY, &["init", "--quiet"])
+        .git(
+            REPOSITORY,
+            &["remote", "add", "origin", "https://github.com/octo/crab"],
+        );
+    let run = audit_with(fixture, &entry("octo/crab", "a", "test-targets"));
+    assert_eq!(run.findings(), [], "{}", run.stdout);
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
+}
+
+#[test]
+fn an_entry_that_matches_no_finding_is_a_finding() {
+    for (package, finding) in [("a", "many-bins"), ("gone", "test-targets")] {
+        let run = audit_with(Fixture::clean(), &entry("repo", package, finding));
+        assert_eq!(
+            run.findings(),
+            [(package.into(), "stale-allow".into(), 1)],
+            "{}",
+            run.stdout
+        );
+        assert_eq!(run.code, Some(1), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn an_entry_of_a_repository_that_the_run_did_not_audit_is_a_note() {
+    let allow = entry("octo/other", "x", "many-bins");
+    let run = audit_with(Fixture::clean(), &allow);
+    assert_eq!(run.findings(), [], "{}", run.stdout);
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
+    let notes = run.lines_of("notes");
+    for part in ["octo/other", "x", "many-bins"] {
+        assert!(notes.contains(part), "{part}: {notes}");
+    }
+
+    let run = Fixture::clean().write("allow.toml", &allow).run(&[
+        "audit",
+        "--allow",
+        "allow.toml",
+        REPOSITORY,
+    ]);
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
+    assert!(run.stderr.contains("octo/other"), "{}", run.stderr);
+}
+
+#[test]
+fn an_entry_of_a_repository_that_the_run_read_in_part_is_a_note() {
+    // The entry can be correct for the part that the run did not read.
+    let fixture = Fixture::clean()
+        .git(REPOSITORY, &["init", "--quiet"])
+        .write("repo/tools/Cargo.toml", ROOT_MANIFEST)
+        .write("repo/tools/a/Cargo.toml", PACKAGE)
+        .write("repo/tools/a/src/lib.rs", "")
+        .write("allow.toml", &entry("repo", "b", "many-bins"));
+    let run = fixture.run(&["audit", "--json", "--allow", "allow.toml", "repo/tools"]);
+    assert_eq!(run.findings(), [], "{}", run.stdout);
+    assert!(
+        run.lines_of("notes").contains("many-bins"),
+        "{}",
+        run.stdout
+    );
+
+    let run = fixture.write("repo/Cargo.toml", "[").run(&[
+        "audit",
+        "--json",
+        "--allow",
+        "allow.toml",
+        REPOSITORY,
+    ]);
+    assert_eq!(run.findings(), [], "{}", run.stdout);
+    assert!(
+        run.lines_of("notes").contains("many-bins"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.code, Some(2), "{}", run.stdout);
+}
+
+#[test]
+fn a_file_of_accepted_findings_that_is_not_correct_is_a_usage_error() {
+    let correct = entry("repo", "a", "test-targets");
+    for (case, allow) in [
+        ("not TOML", "[[allow]".to_owned()),
+        ("an unknown finding", entry("repo", "a", "test-target")),
+        (
+            "a stale entry cannot be accepted",
+            entry("repo", "a", "stale-allow"),
+        ),
+        ("no reason", correct.replace("reason = \"a fixture\"\n", "")),
+        ("an empty reason", correct.replace("a fixture", " ")),
+        (
+            "an unknown key",
+            correct.replace("reason", "note = \"\"\nreason"),
+        ),
+        (
+            "an unknown table",
+            correct.replace("[[allow]]", "[[allowed]]"),
+        ),
+    ] {
+        let run = audit_with(two_test_targets(), &allow);
+        assert_eq!(run.code, Some(2), "{case}: {}", run.stdout);
+        assert_eq!(run.stdout, "", "{case}");
+        assert!(run.stderr.contains("allow.toml"), "{case}: {}", run.stderr);
+    }
+    let run = Fixture::clean().run(&["audit", "--allow", "gone.toml", REPOSITORY]);
+    assert_eq!(run.code, Some(2), "{}", run.stdout);
+    assert!(run.stderr.contains("gone.toml"), "{}", run.stderr);
+}
