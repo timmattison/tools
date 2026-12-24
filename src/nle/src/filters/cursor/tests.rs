@@ -709,14 +709,19 @@ fn an_option_alone_keeps_the_other_part_of_the_look_of_the_recording() {
 
 #[test]
 fn the_look_of_the_recording_comes_back_after_a_range() {
+    const GREEN: &str = "\x1b]12;#00ff00\x07";
+    let recordings = cursor_recordings()
+        .into_iter()
+        .flat_map(|recording| ["", GREEN].map(|color| format!("{color}{recording}")));
     let mut failures = Vec::new();
-    for recording in cursor_recordings() {
+    for recording in recordings {
         let events = vec![out(1.0, &recording), out(3.0, "d")];
         let expected = look_after(&events);
         for options in [
             json!({ "shape": "bar" }),
             json!({ "blink": true }),
             json!({ "shape": "underline", "blink": false }),
+            json!({ "color": "#ff0000" }),
         ] {
             let got = run(events.clone(), options.clone(), range(0.5, 2.0)).unwrap();
 
