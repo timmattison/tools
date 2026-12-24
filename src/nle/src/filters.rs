@@ -202,17 +202,27 @@ impl ShortenedGap {
     }
 }
 
+/// The time after pause removal of an event at `time`. `last` is the last
+/// shortened gap that ends at or before the event, or `None` when there is
+/// no such gap.
+///
+/// `shortened_gaps` places each gap with this function, and `remove_pauses`
+/// moves each event with it, so the marks and the events agree.
+fn time_after(last: Option<&ShortenedGap>, time: f64) -> f64 {
+    // A rounding error must not put an event before the start of the gap
+    // that was ahead of it.
+    last.map_or(time, |gap| (time - gap.removed).max(gap.position))
+}
+
 /// The gaps that pause removal with `options` shortens in `events`, in time
 /// order: each gap between two events that is longer than the threshold. Such
 /// a gap becomes `max_pause` long. `events` are in time order.
 ///
-/// This function is the one place that holds the rule. `remove_pauses` moves
-/// the events and makes its marks from its answer, so the marks and the render
-/// agree.
+/// This function is the one place that holds the rule that selects a gap.
+/// `remove_pauses` moves the events and makes its marks from its answer, so
+/// the marks and the render agree.
 fn shortened_gaps(events: &[Event], options: &PauseRemoval) -> Vec<ShortenedGap> {
-    // The time that the gaps so far lost, and the position of the last one.
-    let mut removed = 0.0;
-    let mut earliest = f64::NEG_INFINITY;
+    let mut last: Option<ShortenedGap> = None;
     events
         .windows(2)
         .filter_map(|pair| {
@@ -221,19 +231,16 @@ fn shortened_gaps(events: &[Event], options: &PauseRemoval) -> Vec<ShortenedGap>
             };
             let gap = after.time - before.time;
             (gap > options.threshold).then(|| {
-                // A rounding error must not put a gap before the gap that was
-                // ahead of it.
-                let position = (before.time - removed).max(earliest);
                 let lost = gap - options.max_pause;
-                removed += lost;
-                earliest = position;
-                ShortenedGap {
+                let shortened = ShortenedGap {
                     start: before.time,
                     end: after.time,
-                    position,
+                    position: time_after(last.as_ref(), before.time),
                     lost,
-                    removed: 0.0,
-                }
+                    removed: last.map_or(0.0, |ahead| ahead.removed) + lost,
+                };
+                last = Some(shortened);
+                shortened
             })
         })
         .collect()
@@ -262,23 +269,16 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
     // The old and the new time of each event, in time order.
     let mut moves = Vec::with_capacity(events.len());
     let mut knots = Vec::with_capacity(gaps.len() * 2);
-    // The time that the gaps before the event lost, and the position of the
-    // last one.
-    let mut removed = 0.0;
-    let mut earliest = f64::NEG_INFINITY;
+    // The last gap that the events so far passed.
+    let mut last: Option<&ShortenedGap> = None;
     let mut ahead = gaps.iter().peekable();
     for event in &mut events {
         let old = event.time;
         // The first event at the end of a gap passes that gap. Two gaps never
         // end at one time, because each one is longer than zero.
         let passed = ahead.next_if(|gap| gap.end <= old);
-        if let Some(gap) = passed {
-            removed += gap.lost;
-            earliest = gap.position;
-        }
-        // A rounding error must not put an event before the start of the gap
-        // that was ahead of it.
-        let new = (old - removed).max(earliest);
+        last = passed.or(last);
+        let new = time_after(last, old);
         if let Some(gap) = passed {
             knots.push(Knot::new(gap.start, gap.position));
             knots.push(Knot::new(old, new));
