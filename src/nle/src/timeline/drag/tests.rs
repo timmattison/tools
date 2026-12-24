@@ -1282,7 +1282,7 @@ fn drop_after_undo(case: &UndoCase) -> Option<Edit> {
 
 #[test]
 fn a_drop_at_the_times_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
-    let cases: [UndoCase; 5] = [
+    let cases: [UndoCase; 7] = [
         // An undo of a move.
         (
             Grip::Body,
@@ -1317,14 +1317,32 @@ fn a_drop_at_the_times_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
             placed(5.0, 15.0, 20.0),
             20.0,
         ),
-        // Two undos, which also put back the start. The edit does not write
-        // it.
+        // Two undos, which also put back the start. The drop is at the end
+        // that the project holds.
         (
             Grip::End,
             23.0,
             placed(0.0, 13.0, 10.0),
             placed(0.0, 10.0, 20.0),
+            30.0,
+        ),
+        // Two undos, which also put back an earlier in point. The drop is at
+        // the start that the project holds.
+        (
+            Grip::Start,
+            22.0,
+            placed(7.0, 15.0, 22.0),
+            placed(3.0, 15.0, 20.0),
             20.0,
+        ),
+        // Two undos, which also put back an earlier in point. The drop is at
+        // the end that the project holds.
+        (
+            Grip::End,
+            35.0,
+            placed(7.0, 20.0, 22.0),
+            placed(5.0, 17.0, 20.0),
+            32.0,
         ),
     ];
     let edits: Vec<_> = cases
@@ -1342,39 +1360,6 @@ fn a_drop_on_the_track_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
     let drag = press(&pressed, 1, 450.0, PRESS_Y);
     let up = moved(drag, &pressed, 450.0, PRESS_Y - TRACK_HEIGHT);
     assert_eq!(up.drop_edit(&undone).expect("no error"), None);
-}
-
-#[test]
-fn a_drop_that_changes_one_of_the_times_that_the_project_holds_gives_an_edit() {
-    let cases: [UndoCase; 3] = [
-        // The project holds the start of the edit, but not its in point.
-        (
-            Grip::Start,
-            22.0,
-            placed(7.0, 15.0, 22.0),
-            placed(3.0, 15.0, 20.0),
-            20.0,
-        ),
-        // The project holds the in point of the edit, but not its start.
-        (
-            Grip::Start,
-            22.0,
-            placed(7.0, 15.0, 22.0),
-            placed(5.0, 15.0, 0.0),
-            20.0,
-        ),
-        // The project holds the out point of the edit, but not its in point.
-        (
-            Grip::End,
-            35.0,
-            placed(7.0, 20.0, 22.0),
-            placed(5.0, 17.0, 20.0),
-            32.0,
-        ),
-    ];
-    for case in &cases {
-        assert!(drop_after_undo(case).is_some(), "a trim of {:?}", case.0);
-    }
 }
 
 /// The index of the track of the first clip of `project`, its start, and its
@@ -1717,4 +1702,194 @@ fn a_press_at_the_pointer_takes_its_grip_from_the_place_on_the_block() {
         ),
         None
     );
+}
+
+/// A case of a trim after an undo: the in point, the out point and the start
+/// of the clip before the edit, the edit, the gripped edge, the time of the
+/// press, the time of the drop, and the in point, the out point and the start
+/// that the drop gives the clip.
+type TrimAfterUndo = ([f64; 3], Edit, Grip, f64, f64, [f64; 3]);
+
+#[test]
+fn a_trim_after_an_undo_changes_only_the_gripped_edge_of_the_clip() {
+    let move_to_10 = Edit::MoveClip {
+        id: ClipId(1),
+        track: TrackId(1),
+        timeline_offset: seconds(10.0),
+    };
+    let cases: [TrimAfterUndo; 3] = [
+        (
+            [5.0, 15.0, 20.0],
+            Edit::TrimClipStart {
+                id: ClipId(1),
+                in_point: seconds(7.0),
+                timeline_offset: seconds(22.0),
+            },
+            Grip::End,
+            30.0,
+            32.0,
+            [5.0, 17.0, 20.0],
+        ),
+        // The trim stops at 24 px, which is 1.2 s, and the end stays at 10 s.
+        (
+            [5.0, 15.0, 0.0],
+            move_to_10.clone(),
+            Grip::Start,
+            10.0,
+            12.0,
+            [13.8, 15.0, 8.8],
+        ),
+        (
+            [5.0, 15.0, 0.0],
+            move_to_10,
+            Grip::Start,
+            10.0,
+            4.0,
+            [9.0, 15.0, 4.0],
+        ),
+    ];
+    for ([in_point, out_point, start], edit, grip, time, back, expected) in cases {
+        let mut editor = crate::editor::Editor::new(
+            placed(in_point, out_point, start),
+            Arc::new(crate::filters::registry()),
+        )
+        .expect("an editor");
+        editor.apply(edit).expect("the edit applies");
+        let pressed = editor.project().clone();
+        let drag = press_grip(&pressed, 1, grip, frame().x_of(time), PRESS_Y);
+        let away = moved_to(drag, &pressed, 40.0);
+        assert!(editor.undo(), "one undo");
+        let undone = editor.project().clone();
+        let drop = moved_to(away, &undone, back)
+            .drop_edit(&undone)
+            .expect("no error")
+            .expect("an edit");
+        let [expected_in, expected_out, expected_start] = expected;
+        match (grip, &drop) {
+            (
+                Grip::End,
+                Edit::TrimClip {
+                    in_point,
+                    out_point,
+                    ..
+                },
+            ) => {
+                assert_close(in_point.get(), expected_in);
+                assert_close(out_point.get(), expected_out);
+            }
+            (
+                Grip::Start,
+                Edit::TrimClipStart {
+                    in_point,
+                    timeline_offset,
+                    ..
+                },
+            ) => {
+                assert_close(in_point.get(), expected_in);
+                assert_close(timeline_offset.get(), expected_start);
+            }
+            other => panic!("not the trim of the grip: {other:?}"),
+        }
+        editor.apply(drop).expect("the drop applies");
+        let held = editor.project().clips.first().expect("a clip");
+        assert_close(held.in_point.get(), expected_in);
+        assert_close(held.out_point.get(), expected_out);
+        assert_close(held.timeline_offset.get(), expected_start);
+    }
+}
+
+/// A started drag of each part of clip 1 of `one_clip`.
+fn started_drags(project: &EditProject) -> [ClipDrag; 3] {
+    [Grip::Body, Grip::Start, Grip::End].map(|grip| {
+        moved(
+            press_at_edge(project, grip, frame()),
+            project,
+            700.0,
+            PRESS_Y,
+        )
+    })
+}
+
+/// The tracks of `one_clip` with no clip.
+fn no_clip() -> EditProject {
+    arranged(vec![Vec::new(), Vec::new(), Vec::new()])
+}
+
+#[test]
+fn a_drop_of_a_clip_that_the_project_lost_is_refused() {
+    for drag in started_drags(&one_clip()) {
+        let refused = drag.drop_edit(&no_clip());
+        assert!(
+            matches!(
+                &refused,
+                Err(NleError::EditError(message)) if message.contains("clip 1 does not exist")
+            ),
+            "{:?}: {refused:?}",
+            drag.grip()
+        );
+    }
+}
+
+#[test]
+fn a_move_of_the_pointer_after_the_project_lost_the_clip_changes_nothing() {
+    for drag in started_drags(&one_clip()) {
+        assert_eq!(
+            moved(drag, &no_clip(), 800.0, PRESS_Y),
+            drag,
+            "{:?}",
+            drag.grip()
+        );
+    }
+}
+
+#[test]
+fn a_move_after_an_undo_of_a_trim_snaps_the_end_that_the_project_holds() {
+    let pressed = four_clips();
+    // After the undo, clip 3 is 3 s long and not 5 s.
+    let undone = arranged(vec![
+        vec![clip(1, 0.0, 10.0), clip(2, 30.0, 10.0)],
+        vec![clip(3, 15.0, 3.0), clip(4, 54.0, 4.0)],
+    ]);
+    let drag = press(&pressed, 3, frame().x_of(15.0), PRESS_Y);
+    // The end is at 29.8 s, 4 px from clip 2 at 30 s.
+    let drag = moved_to(drag, &undone, 26.8);
+    assert_eq!(
+        drag.drop_edit(&undone).expect("no error"),
+        Some(Edit::MoveClip {
+            id: ClipId(3),
+            track: TrackId(2),
+            timeline_offset: seconds(27.0),
+        })
+    );
+}
+
+#[test]
+fn a_reorder_after_an_undo_goes_from_the_place_that_the_project_holds() {
+    let undone = three_in_a_row();
+    let expected = Some(Edit::ReorderClip {
+        id: ClipId(1),
+        index: 1,
+    });
+
+    // The undo changes the start of the clip. The start is at 3.5 s, right of
+    // 0 s, and the end at 13.5 s is past the middle of clip 2.
+    let pressed = arranged(vec![
+        vec![clip(2, 0.0, 4.0), clip(1, 4.0, 10.0), clip(3, 14.0, 16.0)],
+        Vec::new(),
+    ]);
+    let drag = moved_to(reorder_press(&pressed, 1, 9.0), &undone, 8.5);
+    assert_eq!(drag.drop_edit(&undone).expect("no error"), expected);
+
+    // The undo changes the track of the clip. The end is at 13 s.
+    let pressed = arranged(vec![
+        vec![clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+        vec![clip(1, 0.0, 10.0)],
+    ]);
+    let drag = moved(
+        reorder_press(&pressed, 1, 5.0),
+        &undone,
+        frame().x_of(8.0),
+        PRESS_Y - TRACK_HEIGHT,
+    );
+    assert_eq!(drag.drop_edit(&undone).expect("no error"), expected);
 }

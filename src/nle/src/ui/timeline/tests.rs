@@ -2543,6 +2543,112 @@ fn the_start_stops_at_the_start_of_the_source() {
     assert_time(offset, 10.0);
 }
 
+/// A page with clip 1 of the fixture and clip 2 on a second track, then
+/// `edits`. Clip 2 lasts 60 s, thus the scale stays 20 px each second.
+fn page_with_changes_of_clip_1(edits: Vec<Edit>) -> Page {
+    Page::open(
+        clip_on_new_track(2, 80, 24, 0.0)
+            .into_iter()
+            .chain(edits)
+            .collect(),
+    )
+}
+
+/// The edit that trims clip 1 to the source from `in_point` to `out_point`
+/// seconds.
+fn trim_of_clip_1(in_point: f64, out_point: f64) -> Edit {
+    Edit::TrimClip {
+        id: ClipId(1),
+        in_point: seconds(in_point),
+        out_point: seconds(out_point),
+    }
+}
+
+/// The edit that moves clip 1 to the track `track` at `start` seconds.
+fn move_of_clip_1(track: u64, start: f64) -> Edit {
+    Edit::MoveClip {
+        id: ClipId(1),
+        track: TrackId(track),
+        timeline_offset: seconds(start),
+    }
+}
+
+#[test]
+fn an_undo_of_the_start_during_a_trim_of_the_end_stays() {
+    let mut page = page_with_changes_of_clip_1(vec![
+        trim_of_clip_1(5.0, 15.0),
+        move_of_clip_1(1, 20.0),
+        Edit::TrimClipStart {
+            id: ClipId(1),
+            in_point: seconds(7.0),
+            timeline_offset: seconds(22.0),
+        },
+    ]);
+    let [clip, _] = page.pointer_targets()[..] else {
+        panic!("two clips expected: {:?}", page.pointer_targets());
+    };
+    page.press_clip(clip, 596.0, 20.0);
+    page.drag_clip_to(636.0, 20.0);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    assert!(
+        html.contains("left: 400px; width: 240px; --trim-shift: 0px;"),
+        "{html}"
+    );
+    page.drop_at(636.0, 20.0);
+    assert_eq!(first_clip_range(&page.project()), (5.0, 17.0, 20.0));
+}
+
+#[test]
+fn an_undo_of_a_move_during_a_trim_of_the_start_stays() {
+    let mut page =
+        page_with_changes_of_clip_1(vec![trim_of_clip_1(5.0, 15.0), move_of_clip_1(1, 10.0)]);
+    let [clip, _] = page.pointer_targets()[..] else {
+        panic!("two clips expected: {:?}", page.pointer_targets());
+    };
+    page.press_clip(clip, 204.0, 20.0);
+    page.drag_clip_to(84.0, 20.0);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    assert!(
+        html.contains("left: 80px; width: 120px; --trim-shift: -80px;"),
+        "{html}"
+    );
+    page.drop_at(84.0, 20.0);
+    assert_eq!(first_clip_range(&page.project()), (9.0, 15.0, 4.0));
+}
+
+#[test]
+fn the_block_of_a_move_stays_under_the_pointer_after_an_undo() {
+    let mut page = page_with_changes_of_clip_1(vec![
+        Edit::AddTrack { id: TrackId(3) },
+        trim_of_clip_1(0.0, 10.0),
+        move_of_clip_1(3, 10.0),
+    ]);
+    let [_, clip] = page.pointer_targets()[..] else {
+        panic!("two clips expected: {:?}", page.pointer_targets());
+    };
+    page.press_clip(clip, 300.0, 100.0);
+    page.drag_clip_to(400.0, 100.0);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    assert!(
+        html.contains("left: 0px; width: 200px; transform: translate(300px, 80px);"),
+        "{html}"
+    );
+    page.drop_at(400.0, 100.0);
+    let project = page.project();
+    assert_eq!(first_clip_start(&project), 15.0);
+    let track = project.timeline.get(2).expect("a third track");
+    assert!(track.clips.contains(&ClipId(1)), "{project:?}");
+}
+
 #[test]
 fn escape_during_a_trim_cancels_it_and_the_project_does_not_change() {
     let mut page = Page::open(Vec::new());
