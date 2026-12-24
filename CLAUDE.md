@@ -1356,6 +1356,11 @@ between worktrees (issue #968).
   the reason, the measured cost, the limit, and the decision.
 - **When a build misses the cache, read that file first.** It names each known
   miss and its cause, and it gives the steps of the measurement.
+- **When you add a crate that compiles C code, or change the version of one, do
+  [the proof with two worktrees](docs/build-cache.md#c-objects-of-the-bundled-crates).**
+  If its C objects miss, add the crate to `BUNDLED_C_CRATES`, and give it
+  `debug = false` below `[profile.dev.package.<name>]`. The list is empty now,
+  because each C object of this workspace is a hit.
 
 `buildinfo` and `msgs` are the two exceptions for a build script. `buildinfo`
 stamps the commit of a release build only, as
@@ -1376,6 +1381,10 @@ It does not include `CARGO_MANIFEST_DIR`.
 - `src/repo-guards/tests/build_scripts.rs` also builds `buildinfo` in a fixture
   repository, at two commits and in two checkouts. The output of the build script
   must be the same in a dev build, and a release build must name the commit.
+- `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) — each crate of
+  `BUNDLED_C_CRATES` has `debug = false` of its own in the root `Cargo.toml`, and
+  each entry is in `Cargo.lock`. The guard cannot find a crate that belongs in
+  the list, and it does not see a path that `__FILE__` writes into an object.
 
 ## Tool Indexes
 
