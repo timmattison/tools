@@ -1,5 +1,5 @@
 #![deny(unsafe_code)]
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 //! Tests of the connection to a second host. A fake script stands in for `ssh`
 //! and runs the built `glance --stream`, so no test changes `PATH`.
 
