@@ -1498,6 +1498,10 @@ fn a_file_of_accepted_findings_that_is_not_correct_is_a_usage_error() {
             "an unknown table",
             correct.replace("[[allow]]", "[[allowed]]"),
         ),
+        (
+            "two entries for one finding",
+            format!("{correct}{}", correct.replace("a fixture", "a copy")),
+        ),
     ] {
         let run = audit_with(two_test_targets(), &allow);
         assert_eq!(run.code, Some(2), "{case}: {}", run.stdout);
