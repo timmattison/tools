@@ -357,7 +357,12 @@ fn receive_frame(socket: &UdpSocket) -> io::Result<Vec<u8>> {
     let mut frame = Vec::new();
     let mut buffer = [0; 2048];
     loop {
-        let length = socket.recv(&mut buffer)?;
+        let length = match socket.recv(&mut buffer) {
+            // On Linux, a stop and a continue of this process interrupt a read that
+            // has a time limit. No packet is lost.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            received => received?,
+        };
         let (header, data) = buffer[..length]
             .split_first_chunk::<{ glance::ddp::HEADER_BYTES }>()
             .expect("a packet has a header");
