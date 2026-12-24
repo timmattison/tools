@@ -43,11 +43,13 @@ const TINY_LIMIT: [&str; 2] = ["-p", "0.01"];
 /// How `wb` shows [`TINY_LIMIT`].
 const TINY_LIMIT_TEXT: &str = "0.0001 cores (0.01%)";
 
-/// The bound that each `wb` of these tests gets, in seconds.
-const EXIT_AFTER: &str = "60";
+/// The bound that each `wb` of these tests gets, in seconds. It is longer than
+/// the waits of one test together, so no `wb` ends by itself in a wait.
+const EXIT_AFTER: &str = "600";
 
-/// The deadline of a helper of these tests.
-const HELPER_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a helper of these tests. It is long for the same reason as
+/// [`EXIT_AFTER`].
+const HELPER_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The width of the narrow terminal. The status line is longer, thus `wb`
 /// must cut it.

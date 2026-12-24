@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Bounds every read below, so a pool that stops answering fails the test.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The workers of a pool that must show "one released, the others still
 /// blocked". At least two, so one release leaves a worker in `recv()`.

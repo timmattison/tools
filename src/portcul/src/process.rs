@@ -1,4 +1,5 @@
 use anyhow::Context;
+use listeners::SocketState;
 use std::fmt;
 
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
@@ -144,6 +145,11 @@ pub fn escape_controls(name: &str) -> String {
 /// listening sockets: libproc through FFI on macOS, and `/proc` on Linux. It
 /// starts no external program.
 ///
+/// The crate returns each TCP socket and each UDP socket. The list keeps only
+/// the sockets in the state `Listen`, which only a TCP socket has. A client that
+/// is connected from a port does not listen on it, and `portcul kill` must not
+/// stop that client.
+///
 /// # Errors
 ///
 /// Returns an error if the underlying system call to enumerate listeners fails.
@@ -153,6 +159,7 @@ pub fn collect_listeners() -> anyhow::Result<Vec<ListeningProcess>> {
 
     let flat: Vec<ListeningProcess> = raw_listeners
         .iter()
+        .filter(|listener| listener.state == SocketState::Listen)
         .map(|listener| {
             Ok(ListeningProcess {
                 pid: Pid::try_from(listener.process.pid)?,
@@ -400,6 +407,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `portcul kill <port>` stops each process of the list. A client that is
+    /// connected from a port, the accepted side of a connection, and a UDP
+    /// socket do not listen, so none of them can be in the list.
+    #[test]
+    fn collect_listeners_holds_only_sockets_that_listen() {
+        use std::net::{TcpListener, TcpStream, UdpSocket};
+
+        let own_ports = || -> Vec<u16> {
+            collect_listeners()
+                .expect("the list of the listeners can be read")
+                .iter()
+                .filter(|listener| listener.pid.as_u32() == std::process::id())
+                .map(|listener| listener.port)
+                .collect()
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a TCP port");
+        let address = listener.local_addr().expect("the listener has an address");
+        let client = TcpStream::connect(address).expect("connect to the listener");
+        let (server, _) = listener.accept().expect("accept the connection");
+        let datagram = UdpSocket::bind("127.0.0.1:0").expect("bind a UDP port");
+
+        assert_eq!(own_ports(), [address.port()], "only the listener listens");
+
+        // No other test of this crate opens a socket, so this process listens
+        // on no port after the listener is closed.
+        drop(listener);
+        assert_eq!(own_ports(), [0_u16; 0], "no open socket listens");
+        drop((client, server, datagram));
     }
 
     /// A PID that no process can have, so a real kill(2) of it gives ESRCH.

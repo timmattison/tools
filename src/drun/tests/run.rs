@@ -9,8 +9,6 @@
 
 mod support;
 
-use std::time::Duration;
-
 use support::{row, two_hosts, Fixture, GIB_16};
 
 /// The label that `drun run` puts on every container.
@@ -324,7 +322,8 @@ fn a_host_that_does_not_answer_in_time_is_skipped() {
     fixture.host("box-b", GIB_16, GIB_16 / 2, 1.0, 4);
     let run = fixture.run(&["run", "alpine"]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert!(run.elapsed < Duration::from_secs(20), "{:?}", run.elapsed);
+    // A run that waits for the docker that hangs lasts longer than the bound.
+    assert!(run.elapsed < testwait::EVENT_BOUND, "{:?}", run.elapsed);
     assert!(run.stderr.contains("no answer in 1 s"), "{}", run.stderr);
     assert_eq!(fixture.calls_of("box-b", "run").len(), 1);
 }

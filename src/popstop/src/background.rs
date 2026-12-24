@@ -119,7 +119,11 @@ const READ_THREAD_NAME: &str = "popstop-handshake";
 /// [`exit_status::ANOTHER_COPY_RUNS`] with the text of a foreground refusal.
 /// Returns a failure with the status [`exit_status::ERROR`] when the copy
 /// cannot start, and when it reports nothing.
+/// Returns a failure with the status [`exit_status::ERROR`], and makes no copy,
+/// when the parent of this process set `SIGTERM` to ignore.
 pub fn start(settings: &Settings) -> Result<Report, Failure> {
+    // This comes before the log, because the log can belong to a copy that runs.
+    life_cycle::refuse_when_sigterm_is_ignored()?;
     let dir = settings.state_dir()?;
     let log_path = dir.log_path();
     let log = open_the_log(&dir).map_err(|problem| {

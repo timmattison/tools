@@ -18,7 +18,7 @@ use chf::session::{MessageSpan, Role, Session};
 use claude_transcript::SessionId;
 
 const UUID: &str = "4733ee2a-1ad6-4619-a01a-11840b8e1901";
-const BOUND: Duration = Duration::from_secs(60);
+const BOUND: Duration = testwait::EVENT_BOUND;
 
 fn session(message: &str) -> Arc<Session> {
     let mut base = extract(

@@ -45,10 +45,12 @@ const ABORT_MESSAGE: &str = "a renderer panicked on the audio thread";
 
 /// The longest time the helper lives. The abort ends it long before, and the
 /// bound makes sure that a helper that survives the panic ends.
-const HELPER_LIFETIME: Duration = Duration::from_secs(5);
+const HELPER_LIFETIME: Duration = testwait::EVENT_BOUND;
 
-/// The longest time the test waits for the helper to end.
-const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest time the test waits for the helper to end. It is longer than
+/// [`HELPER_LIFETIME`], thus a helper that survives the panic ends by itself,
+/// and the test shows its exit status.
+const HELPER_TIMEOUT: Duration = testwait::EVENT_BOUND.saturating_mul(2);
 
 /// The time between two looks at the helper.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);

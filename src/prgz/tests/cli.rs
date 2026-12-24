@@ -744,27 +744,32 @@ const STALLED_OUTPUT_NAME: &str = "stalled.fifo.gz";
 /// interval keeps a passing test quick.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The time that the test gives a run to stay alive after one signal that a
-/// blocked read keeps the run from answering a second time. This machine
-/// runs many cargo jobs at once, thus the window is generous.
-const STAYS_ALIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+/// The time between two lines of [`StalledRun::feed_until_exit`]. The lines of
+/// a whole [`ENDS_DEADLINE`] have 12,000 bytes together, and the buffer of a
+/// pipe holds 16,384 bytes or more.
+#[cfg(unix)]
+const FEED_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The time in which a run must stay alive after one signal that a blocked read
+/// keeps the run from answering. Nothing must occur in this time.
+const QUIET_AFTER_SIGNAL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The time that the test gives a run to end after the signal that must end
-/// it. The deadline is generous for the same reason as [`STAYS_ALIVE_WINDOW`].
-const ENDS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// it.
+const ENDS_DEADLINE: std::time::Duration = testwait::EVENT_BOUND;
 
 /// The time that the test gives the write end of the FIFO to open. The open
 /// call blocks until the run opens the read end of the same path, thus a run
 /// that never reaches that open call would else block the open call, and the
 /// test, forever.
-const WRITER_OPEN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const WRITER_OPEN_DEADLINE: std::time::Duration = testwait::EVENT_BOUND;
 
 /// The time that the test gives the run to make its output file. The run
 /// makes that file right before it starts the read loop, thus the file
 /// answers whether the run passed every step before that loop: the open of
 /// the stalled input, the check that the output does not name the input, and
 /// the make of the output file itself.
-const OUTPUT_APPEARS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+const OUTPUT_APPEARS_DEADLINE: std::time::Duration = testwait::EVENT_BOUND;
 
 /// The time that the test waits, once the output file answers that the run
 /// passed every step before the read loop, before it sends the first signal.
@@ -842,11 +847,11 @@ fn wait_for_empty_file(path: &Path) -> bool {
     false
 }
 
-/// Poll `child` for [`STAYS_ALIVE_WINDOW`] and answer whether it was still
-/// running at the end of the window.
+/// Poll `child` for [`QUIET_AFTER_SIGNAL`] and answer whether it was still
+/// running at the end of that time.
 #[cfg(unix)]
 fn stays_alive(child: &mut std::process::Child) -> bool {
-    let deadline = std::time::Instant::now() + STAYS_ALIVE_WINDOW;
+    let deadline = std::time::Instant::now() + QUIET_AFTER_SIGNAL;
     while std::time::Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return false;
@@ -996,7 +1001,7 @@ impl StalledRun {
             if let Ok(Some(status)) = self.process.0.try_wait() {
                 return Some(status);
             }
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(FEED_POLL);
         }
         None
     }

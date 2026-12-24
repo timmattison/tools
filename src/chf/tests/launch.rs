@@ -15,7 +15,7 @@ use claude_transcript::SessionId;
 use wait_timeout::ChildExt;
 
 const ID: &str = "4733ee2a-1ad6-4619-a01a-11840b8e1901";
-const BOUND: Duration = Duration::from_secs(60);
+const BOUND: Duration = testwait::EVENT_BOUND;
 const FAKE_CRAP: &str = "crap() { printf '%s\\n' \"$@\" > \"$HOME/crap-args\"; printf '%s\\n' \"${CRAP_LAUNCHER-unset}\" > \"$HOME/crap-launcher\"; return 7; }\n";
 
 fn id() -> SessionId {
