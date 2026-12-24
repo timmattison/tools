@@ -650,6 +650,8 @@ pub fn run(interval: Interval, remote: Option<Remote>, on_ready: impl FnOnce()) 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::num::NonZeroU32;
+    use std::ops::Range;
     use std::time::Duration;
 
     use objc2::runtime::AnyObject;
@@ -659,15 +661,21 @@ mod tests {
     use objc2_foundation::{NSDate, NSDictionary, NSObject, NSRunLoop, NSString, NSTimer};
 
     use super::{
-        draw_label, label_line_height, start_repeating_timer, LABEL_FONT_POINTS, TIMER_TOLERANCE,
+        draw_label, host_image, label_line_height, start_repeating_timer, LABEL_FONT_POINTS,
+        TIMER_TOLERANCE,
     };
     use crate::chart::{
-        render, Appearance, Geometry, Pixmap, Rgba, TextArea, FRAME_POINTS, SYSTEM,
+        render, Appearance, Geometry, Pixmap, Rgba, TextArea, CRITICAL, FRAME_POINTS, LOAD_NEAR,
+        NORMAL, SYSTEM, USER,
     };
+    use crate::connection::{Event, HostNaming};
     use crate::cpu::{CpuShare, Ticks};
     use crate::history::History;
+    use crate::host::HostName;
+    use crate::load::Load;
     use crate::pressure::Pressure;
     use crate::sample::Sample;
+    use crate::view::{RemoteInput, View};
 
     /// The thickness of the status bar in the label test, in points.
     const THICKNESS: f64 = 22.0;
@@ -686,7 +694,7 @@ mod tests {
     }
 
     /// The rows of the label, in points from the top of the image.
-    fn name_rows(geometry: Geometry) -> std::ops::Range<u32> {
+    fn name_rows(geometry: Geometry) -> Range<u32> {
         let area = name_area(geometry);
         area.top..area.top + area.height
     }
@@ -819,6 +827,239 @@ mod tests {
             "{LABEL} is {} points wide, and the label is {label_width} points wide",
             size.width
         );
+    }
+
+    /// The thickness of a status bar with room for one row of text, in points.
+    const THIN: f64 = 14.0;
+
+    /// The cores of the host in the tests of the load.
+    const CORES: NonZeroU32 = NonZeroU32::new(4).unwrap();
+
+    /// A load near [`CORES`].
+    const NEAR: f64 = 3.9;
+
+    /// A load whose text is wider than its place.
+    const LONG: f64 = 12_345.67;
+
+    /// The appearances of the menu bar.
+    const APPEARANCES: [Appearance; 2] = [Appearance::Light, Appearance::Dark];
+
+    /// The geometry of a status bar that is `thickness` points high.
+    fn bar(thickness: f64) -> Geometry {
+        Geometry::from_status_bar(thickness, f64::from(LABEL_SCALE), Some(label_line_height()))
+    }
+
+    /// What is behind the load text.
+    #[derive(Debug, Clone, Copy)]
+    enum Behind {
+        /// No CPU column.
+        Nothing,
+        /// A full CPU column in each column of the chart, in the color [`USER`].
+        Columns,
+    }
+
+    /// The input and the view of a host that sent a full history of samples. Each
+    /// sample has the 1-minute load `average`, or no load.
+    fn host(behind: Behind, average: Option<f64>) -> (RemoteInput, View) {
+        let (user, idle) = match behind {
+            Behind::Nothing => (0, 100),
+            Behind::Columns => (100, 0),
+        };
+        let later = Ticks {
+            user,
+            idle,
+            ..Ticks::default()
+        };
+        let sample = Sample {
+            cpu: CpuShare::between(Ticks::default(), later),
+            pressure: Pressure::from_raw(1, 0),
+            load: average.map(|average| Load::new(average, CORES).expect("the load is good")),
+        };
+        let columns = bar(THICKNESS).columns();
+        let mut input = RemoteInput::new(LABEL.to_owned(), HostNaming::Destination);
+        let mut view = View::new(columns);
+        for _ in 0..columns.get() {
+            let host = HostName::from_raw(LABEL.as_bytes());
+            input.apply(Event::Sample { host, sample }, &mut view);
+        }
+        (input, view)
+    }
+
+    /// The image of a host that sent the load `average`, or no load.
+    fn image(
+        behind: Behind,
+        average: Option<f64>,
+        geometry: Geometry,
+        appearance: Appearance,
+    ) -> Pixmap {
+        let (_, view) = host(behind, average);
+        host_image(&view, LABEL, geometry, appearance)
+    }
+
+    /// The pixels of `after` that are different in `before`, each with its place.
+    fn changes(before: &Pixmap, after: &Pixmap) -> Vec<(u32, u32)> {
+        (0..after.height())
+            .flat_map(|y| (0..after.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| before.pixel(x, y) != after.pixel(x, y))
+            .collect()
+    }
+
+    /// The pixels from the point `start` to the point `start + length`.
+    fn pixels(start: u32, length: u32) -> Range<u32> {
+        start * LABEL_SCALE..(start + length) * LABEL_SCALE
+    }
+
+    /// The image with a load and the image with no load are equal outside of the row
+    /// of the load. Thus the load covers no frame and no pixel of the name, and the
+    /// name is on the same row with and without a load.
+    #[test]
+    fn the_load_paints_only_the_top_row_of_the_cpu_chart() {
+        let geometry = bar(THICKNESS);
+        let areas = geometry.text_areas().expect("the bar holds the texts");
+        let load = areas.load.expect("the bar holds the load");
+        assert_eq!(load.top, FRAME_POINTS);
+        assert_eq!(areas.name.top, load.top + load.height);
+        let rows = pixels(load.top, load.height);
+        let columns = u32::try_from(geometry.columns().get()).unwrap();
+        let interior = pixels(FRAME_POINTS, columns);
+
+        for appearance in APPEARANCES {
+            for behind in [Behind::Nothing, Behind::Columns] {
+                let without = image(behind, None, geometry, appearance);
+                for average in [NEAR, LONG] {
+                    let with = image(behind, Some(average), geometry, appearance);
+                    let changes = changes(&without, &with);
+                    let case = format!("{average} over {behind:?}, {appearance:?}");
+                    assert!(!changes.is_empty(), "{case}: no load text");
+                    for (x, y) in changes {
+                        assert!(
+                            interior.contains(&x) && rows.contains(&y),
+                            "{case}: the load changed ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A text in the center of the CPU chart starts more than one point to the right
+    /// of the left edge of its place.
+    #[test]
+    fn the_load_starts_at_the_left_edge_with_one_empty_point() {
+        let geometry = bar(THICKNESS);
+        for appearance in APPEARANCES {
+            let without = image(Behind::Nothing, None, geometry, appearance);
+            let with = image(Behind::Nothing, Some(NEAR), geometry, appearance);
+            let first = changes(&without, &with).into_iter().map(|(x, _)| x).min();
+            let expected = pixels(FRAME_POINTS + 1, 1);
+            assert!(
+                first.is_some_and(|first| expected.contains(&first)),
+                "{appearance:?}: the first column of the load is {first:?}, not in {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_load_over_cpu_columns_has_a_box_in_the_color_of_its_level() {
+        let geometry = bar(THICKNESS);
+        for appearance in APPEARANCES {
+            for (average, color) in [(1.0, NORMAL), (NEAR, LOAD_NEAR), (9.0, CRITICAL)] {
+                let without = image(Behind::Columns, None, geometry, appearance);
+                let with = image(Behind::Columns, Some(average), geometry, appearance);
+                let changes = changes(&without, &with);
+                let case = format!("{average} on {CORES} cores, {appearance:?}");
+                assert!(
+                    changes.iter().any(|&(x, y)| with.pixel(x, y) == color),
+                    "{case}: no box in the color {color:?}"
+                );
+                // The glyphs are black on the box. The blue channel of yellow is 0
+                // already.
+                let [red, green, blue, _] = color;
+                assert!(
+                    changes.iter().any(|&(x, y)| {
+                        let [r, g, b, _] = with.pixel(x, y);
+                        r < red && g < green && b <= blue
+                    }),
+                    "{case}: no black text on the box"
+                );
+                for (x, y) in changes {
+                    assert_eq!(without.pixel(x, y), USER, "{case}: ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_with_room_for_one_row_shows_only_the_name() {
+        let geometry = bar(THIN);
+        assert_eq!(name_area(geometry).top, FRAME_POINTS);
+        let rows = pixels(FRAME_POINTS, name_area(geometry).height);
+        for appearance in APPEARANCES {
+            let (_, view) = host(Behind::Nothing, Some(NEAR));
+            let charts = render(view.history(), geometry, appearance);
+            let with = host_image(&view, LABEL, geometry, appearance);
+            let name = changes(&charts, &with);
+            assert!(!name.is_empty(), "{appearance:?}: no name");
+            assert!(
+                name.iter().all(|(_, y)| rows.contains(y)),
+                "{appearance:?}: the name is not in the top row"
+            );
+            let without = image(Behind::Nothing, None, geometry, appearance);
+            assert!(
+                changes(&without, &with).is_empty(),
+                "{appearance:?}: the thin bar shows a load"
+            );
+        }
+    }
+
+    /// The load of the last good sample is an old value after the connection ends.
+    #[test]
+    fn a_host_that_failed_shows_its_name_and_no_load() {
+        let geometry = bar(THICKNESS);
+        for appearance in APPEARANCES {
+            let (mut input, mut view) = host(Behind::Columns, Some(NEAR));
+            let without = image(Behind::Columns, None, geometry, appearance);
+            let before = host_image(&view, LABEL, geometry, appearance);
+            assert!(
+                !changes(&without, &before).is_empty(),
+                "{appearance:?}: no load before the end"
+            );
+            let reason = "ssh exited with status 255".to_owned();
+            input.apply(Event::Ended { reason }, &mut view);
+            let after = host_image(&view, LABEL, geometry, appearance);
+            assert!(
+                changes(&without, &after).is_empty(),
+                "{appearance:?}: the failed host shows a load"
+            );
+        }
+    }
+
+    /// The paint of the label has no clip, so this test sees what AppKit draws. The
+    /// paint of the load has a clip, which hides a text that has no ellipsis.
+    #[test]
+    fn a_text_that_is_too_long_ends_inside_its_place() {
+        let geometry = bar(THICKNESS);
+        let areas = geometry.text_areas().expect("the bar holds the texts");
+        let load = areas.load.expect("the bar holds the load");
+        let columns = pixels(load.left, load.width);
+        let rows = pixels(load.top, load.height);
+        let view = View::new(geometry.columns());
+        let before = render(view.history(), geometry, Appearance::Light);
+        let mut after = before.clone();
+        assert!(draw_label(
+            &mut after,
+            "1234567890123.45",
+            load,
+            Appearance::Light
+        ));
+        let changes = changes(&before, &after);
+        assert!(!changes.is_empty(), "no text");
+        for (x, y) in changes {
+            assert!(
+                columns.contains(&x) && rows.contains(&y),
+                "the text changed ({x}, {y})"
+            );
+        }
     }
 
     /// The interval of the probe timer, in seconds.
