@@ -267,7 +267,7 @@ pub fn export_video(
     source: &Source,
     settings: &Settings,
     report: &mut dyn FnMut(Progress),
-    _hook: Option<&mut FrameHook<'_>>,
+    hook: Option<&mut FrameHook<'_>>,
 ) -> Result<usize> {
     let annotations = AnnotationLayer::new(source.annotations, source.columns, source.rows);
     let layout = FrameLayout::new(
@@ -316,6 +316,7 @@ pub fn export_video(
         annotations,
         chapters_file.as_ref().map(|file| file.path()),
         report,
+        hook,
     )
 }
 
@@ -327,6 +328,7 @@ fn generate_and_encode_video(
     mut annotations: AnnotationLayer,
     chapters_file: Option<&Path>,
     report: &mut dyn FnMut(Progress),
+    mut hook: Option<&mut FrameHook<'_>>,
 ) -> Result<usize> {
     let frame_duration = 1.0 / f64::from(settings.fps);
     #[expect(
@@ -392,6 +394,16 @@ fn generate_and_encode_video(
             &mut font_manager,
             text_color,
         );
+
+        if let Some(hook) = &mut hook {
+            let (width, height) = frame.dimensions();
+            hook(Frame {
+                pixels: ImageBuffer::from_raw(width, height, &mut *frame)
+                    .context("The frame does not have the size of its buffer")?,
+                terminal: &terminal_state,
+                time: current_time,
+            })?;
+        }
 
         // Write frame data directly to FFmpeg
         stdin
