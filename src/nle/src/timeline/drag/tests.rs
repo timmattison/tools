@@ -1284,7 +1284,7 @@ fn drop_after_undo(case: &UndoCase) -> Option<Edit> {
 
 #[test]
 fn a_drop_at_the_times_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
-    let cases: [UndoCase; 7] = [
+    let cases: [UndoCase; 9] = [
         // An undo of a move.
         (
             Grip::Body,
@@ -1293,8 +1293,7 @@ fn a_drop_at_the_times_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
             placed(0.0, 10.0, 0.0),
             2.0,
         ),
-        // An undo of a trim of the start. The arithmetic of this trim has a
-        // rounding error.
+        // An undo of a trim of the start.
         (
             Grip::Start,
             2.2,
@@ -1345,6 +1344,25 @@ fn a_drop_at_the_times_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
             placed(7.0, 20.0, 22.0),
             placed(5.0, 17.0, 20.0),
             32.0,
+        ),
+        // An undo of a trim of the end, with a rounding error: in doubles,
+        // 0.7 + (4.4 - 2.2) is 2.9000000000000004.
+        (
+            Grip::End,
+            6.5,
+            placed(0.7, 5.0, 2.2),
+            placed(0.7, 2.9, 2.2),
+            4.4,
+        ),
+        // An undo of a move, with a rounding error: the end of clip 1 snaps to
+        // the start of clip 2, and in doubles, 30.1 - 5.2 is
+        // 24.900000000000002.
+        (
+            Grip::Body,
+            10.0,
+            arranged(vec![vec![clip(1, 10.0, 5.2), clip(2, 30.1, 5.0)]]),
+            arranged(vec![vec![clip(1, 24.9, 5.2), clip(2, 30.1, 5.0)]]),
+            24.9,
         ),
     ];
     let edits: Vec<_> = cases
