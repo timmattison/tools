@@ -15,8 +15,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::export::source::{Event, EventType};
 use crate::screen::Screen;
-use crate::{get_timestamp, Event, EventType, Recording};
+use crate::{get_timestamp, Recording};
 
 /// The byte of Ctrl-C, which makes a line editor drop its line, in each of its
 /// modes.

@@ -1,11 +1,10 @@
 use super::annotations::AnnotationLayer;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
-use super::progress::ProgressFormat;
+use super::source::{Chapter, EventType, Source};
 use super::tmux::{
     adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
     is_valid_cursor_position, protect_status_bar_area,
 };
-use crate::{Chapter, EventType, Recording};
 use ab_glyph::{Font, FontVec};
 use anyhow::{Context, Result};
 use image::{ImageBuffer, Rgb, RgbImage};
@@ -14,8 +13,9 @@ use imageproc::rect::Rect;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
+use std::str::FromStr;
 use termstate::{CursorShape, TerminalState, TerminalTheme};
 
 /// How long a blinking cursor is on, and then how long it is off, in seconds.
@@ -158,54 +158,116 @@ fn load_font_from_path(font_path: &str) -> Result<FontVec> {
     FontVec::try_from_vec(font_data).map_err(|_| anyhow::anyhow!("Failed to parse font"))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one option of the command line, and a settings struct would only move the list"
-)]
-pub async fn export_video(
-    input: PathBuf,
-    output: Option<PathBuf>,
-    fps: u32,
-    resolution: Option<String>,
-    theme: String,
-    optimize_web: bool,
-    font: Option<PathBuf>,
-    progress: ProgressFormat,
-) -> Result<()> {
-    let recording = Recording::load(&input)?;
+/// The size of a frame, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolution {
+    /// The number of pixels in one row of the frame.
+    pub width: u32,
+    /// The number of pixel rows of the frame.
+    pub height: u32,
+}
 
-    let output_path = output.unwrap_or_else(|| {
-        let mut path = input.clone();
-        path.set_extension("mp4");
-        path
-    });
+impl FromStr for Resolution {
+    type Err = anyhow::Error;
 
-    let resolution = resolution.as_deref().map(parse_resolution).transpose()?;
-    let annotations =
-        AnnotationLayer::new(&recording.annotations, recording.width, recording.height);
+    /// Reads a resolution in the form `WIDTHxHEIGHT`.
+    fn from_str(resolution: &str) -> Result<Self> {
+        let parts: Vec<&str> = resolution.split('x').collect();
+        let &[width, height] = parts.as_slice() else {
+            anyhow::bail!("Invalid resolution format. Use WIDTHxHEIGHT (e.g., 1920x1080)");
+        };
+        Ok(Self {
+            width: width
+                .parse::<u32>()
+                .context("Invalid width in resolution")?,
+            height: height
+                .parse::<u32>()
+                .context("Invalid height in resolution")?,
+        })
+    }
+}
+
+/// How a video looks, and where it goes.
+#[derive(Debug, Clone)]
+pub struct Settings<'a> {
+    /// The path of the video. The ending `.gif` gives a GIF, and each other
+    /// name gives an MP4 with H.265.
+    pub output: &'a Path,
+    /// The number of frames for each second.
+    pub fps: u32,
+    /// The size of a frame. `None` gives the natural size of the terminal and
+    /// its annotations.
+    pub resolution: Option<Resolution>,
+    /// The colors of the terminal.
+    pub theme: TerminalTheme,
+    /// Encodes an MP4 for a small file, with a loss of quality. Else the MP4 has
+    /// no loss. A GIF ignores it.
+    pub optimize_web: bool,
+    /// The font file (TTF or OTF) of each text. `None` takes the fonts of the
+    /// system.
+    pub font: Option<&'a Path>,
+    /// The FFmpeg program: a path, or a name that `PATH` finds.
+    pub ffmpeg: &'a Path,
+}
+
+/// What an export reports while it runs, in the order of the variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// The export knows its frames. FFmpeg did not start.
+    Started {
+        /// The size of each frame.
+        resolution: Resolution,
+        /// The number of chapters that the video holds, or `None` for a GIF,
+        /// which cannot hold a chapter.
+        chapters: Option<usize>,
+    },
+    /// The export loaded this number of fonts. FFmpeg did not start.
+    FontsLoaded(usize),
+    /// FFmpeg got `done` of `total` frames. Each frame gives one report.
+    Frame {
+        /// The number of frames that FFmpeg got.
+        done: usize,
+        /// The number of frames of the video.
+        total: usize,
+    },
+}
+
+/// Draws each frame of `source`, and encodes the frames into a video with
+/// FFmpeg. It returns the number of frames.
+///
+/// `report` gets each step of the export.
+///
+/// # Errors
+///
+/// Returns an error in these cases:
+///
+/// - Without a resolution, the annotations make the frame higher than an MP4 or
+///   a GIF can have.
+/// - The font file is not a font, or the system has no font.
+/// - FFmpeg does not start, or it fails.
+/// - The terminal emulator refuses the output of the recording.
+pub fn export_video(
+    source: &Source,
+    settings: &Settings,
+    report: &mut dyn FnMut(Progress),
+) -> Result<usize> {
+    let annotations = AnnotationLayer::new(source.annotations, source.columns, source.rows);
     let layout = FrameLayout::new(
-        recording.width,
-        recording.height,
+        source.columns,
+        source.rows,
         annotations.bands(),
-        resolution,
+        settings.resolution.map(|size| (size.width, size.height)),
     );
     // With a resolution, the user sets the size of the frame.
-    if resolution.is_none() {
+    if settings.resolution.is_none() {
         annotations.check_frame_height(&layout)?;
     }
-    let (width, height) = layout.size();
-    let terminal_theme = TerminalTheme::from_name(&theme);
 
-    let chapters = if is_gif(&output_path) {
-        if !recording.chapters.is_empty() {
-            progress.message(&format!(
-                "GIF has no chapters: the {} chapter(s) are not in the GIF.",
-                recording.chapters.len()
-            ));
-        }
-        None
+    let holds_chapters = !is_gif(settings.output);
+    let chapters = if holds_chapters {
+        chapter_metadata(source.chapters, source.duration)
     } else {
-        chapter_metadata(&recording.chapters, recording.duration)
+        None
     };
     // The file must stay alive until FFmpeg exits.
     let chapters_file = match &chapters {
@@ -223,96 +285,56 @@ pub async fn export_video(
         None => None,
     };
 
-    progress.message("Generating and encoding video...");
-    progress.message(&format!("Resolution: {width}x{height}"));
-    progress.message(&format!("FPS: {fps}"));
-    progress.message(&format!("Theme: {theme}"));
-    if !is_gif(&output_path) {
-        let kept = chapters.as_ref().map_or(0, |metadata| metadata.count);
-        for line in chapter_report(recording.chapters.len(), kept) {
-            progress.message(&line);
-        }
-    }
+    let (width, height) = layout.size();
+    report(Progress::Started {
+        resolution: Resolution { width, height },
+        chapters: holds_chapters.then(|| chapters.as_ref().map_or(0, |metadata| metadata.count)),
+    });
 
-    let total_frames = generate_and_encode_video(
-        &recording,
-        &output_path,
+    generate_and_encode_video(
+        source,
+        settings,
         &layout,
         annotations,
-        fps,
-        terminal_theme,
-        optimize_web,
-        font.as_deref(),
         chapters_file.as_ref().map(|file| file.path()),
-        progress,
-    )?;
-
-    progress.message(&format!("Video export saved to: {}", output_path.display()));
-    progress.message(&format!("Duration: {:.1}s", recording.duration));
-    progress.message(&format!("Frames: {total_frames}"));
-
-    Ok(())
+        report,
+    )
 }
 
-/// Reads the value of `--resolution`, in the form `WIDTHxHEIGHT`.
-fn parse_resolution(resolution: &str) -> Result<(u32, u32)> {
-    let parts: Vec<&str> = resolution.split('x').collect();
-    let &[width, height] = parts.as_slice() else {
-        anyhow::bail!("Invalid resolution format. Use WIDTHxHEIGHT (e.g., 1920x1080)");
-    };
-    Ok((
-        width
-            .parse::<u32>()
-            .context("Invalid width in resolution")?,
-        height
-            .parse::<u32>()
-            .context("Invalid height in resolution")?,
-    ))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate export setting, and a settings struct would only move the list"
-)]
+/// Draws the frames one at a time, and gives each one to FFmpeg.
 fn generate_and_encode_video(
-    recording: &Recording,
-    output_path: &Path,
+    source: &Source,
+    settings: &Settings,
     layout: &FrameLayout,
     mut annotations: AnnotationLayer,
-    fps: u32,
-    theme: TerminalTheme,
-    optimize_web: bool,
-    font: Option<&Path>,
     chapters_file: Option<&Path>,
-    progress: ProgressFormat,
+    report: &mut dyn FnMut(Progress),
 ) -> Result<usize> {
-    let (width, height) = layout.size();
-    let frame_duration = 1.0 / f64::from(fps);
+    let frame_duration = 1.0 / f64::from(settings.fps);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "the saturating float cast is the clamp we want: a negative or NaN duration yields no frames, and a recording long enough to exceed usize would exhaust the disk long before the cast mattered"
     )]
-    let total_frames = (recording.duration * f64::from(fps)).ceil() as usize;
+    let total_frames = (source.duration * f64::from(settings.fps)).ceil() as usize;
 
     // Load the fonts before FFmpeg starts: a font error then leaves no FFmpeg
     // child, and `-y` does not truncate the file at the output path.
-    let mut font_manager = FontManager::new(font)?;
-    progress.message(&format!(
-        "Loaded {} fonts for better Unicode coverage",
-        font_manager.fonts.len()
-    ));
+    let mut font_manager = FontManager::new(settings.font)?;
+    report(Progress::FontsLoaded(font_manager.fonts.len()));
 
-    let mut ffmpeg_process =
-        spawn_ffmpeg(output_path, width, height, fps, optimize_web, chapters_file)?;
+    let mut ffmpeg_process = spawn_ffmpeg(settings, layout, chapters_file)?;
     let mut stdin = ffmpeg_process
         .stdin
         .take()
         .context("Failed to get FFmpeg stdin")?;
 
-    let text_color = theme.foreground;
-    let mut terminal_state =
-        TerminalState::new(recording.width as usize, recording.height as usize, theme);
+    let text_color = settings.theme.foreground;
+    let mut terminal_state = TerminalState::new(
+        usize::from(source.columns),
+        usize::from(source.rows),
+        settings.theme.clone(),
+    );
 
     let mut event_index = 0;
     let mut last_output = 0.0;
@@ -322,10 +344,8 @@ fn generate_and_encode_video(
         let current_time = frame_num as f64 * frame_duration;
 
         // Process events up to current time
-        while event_index < recording.events.len()
-            && recording.events[event_index].time <= current_time
-        {
-            let event = &recording.events[event_index];
+        while event_index < source.events.len() && source.events[event_index].time <= current_time {
+            let event = &source.events[event_index];
             if matches!(event.event_type, EventType::Output) {
                 terminal_state
                     .process_output(&event.data)
@@ -360,7 +380,10 @@ fn generate_and_encode_video(
             .write_all(frame.as_raw())
             .context("Failed to write frame data to FFmpeg")?;
 
-        progress.frame(frame_num + 1, total_frames);
+        report(Progress::Frame {
+            done: frame_num + 1,
+            total: total_frames,
+        });
 
         // Frame is dropped here, freeing memory immediately
     }
@@ -586,29 +609,6 @@ fn chapter_metadata(chapters: &[Chapter], duration: f64) -> Option<ChapterMetada
     (count > 0).then_some(ChapterMetadata { text, count })
 }
 
-/// Why an MP4 export drops a chapter: the rules of `chapter_metadata`.
-const DROPPED_CHAPTER_RULE: &str = "a chapter must start at 0 s or later, and at least 1 ms before the next chapter and before the end";
-
-/// The lines that an MP4 export prints about the chapters of a recording that
-/// has `total` chapters, of which the MP4 holds `kept`.
-///
-/// A recording with no chapter gives no line. Else the first line gives the
-/// count in the MP4, and a second line says how many chapters the export
-/// dropped, when it dropped any.
-fn chapter_report(total: usize, kept: usize) -> Vec<String> {
-    if total == 0 {
-        return Vec::new();
-    }
-    let mut lines = vec![format!("Chapters: {kept}")];
-    let dropped = total.saturating_sub(kept);
-    if dropped > 0 {
-        lines.push(format!(
-            "{dropped} of {total} chapter(s) are not in the MP4: {DROPPED_CHAPTER_RULE}."
-        ));
-    }
-    lines
-}
-
 /// Converts a finite, non-negative number of seconds to whole milliseconds.
 #[expect(
     clippy::cast_possible_truncation,
@@ -712,23 +712,21 @@ fn ffmpeg_args(
 }
 
 fn spawn_ffmpeg(
-    output_path: &Path,
-    width: u32,
-    height: u32,
-    fps: u32,
-    optimize_web: bool,
+    settings: &Settings,
+    layout: &FrameLayout,
     chapters_file: Option<&Path>,
 ) -> Result<std::process::Child> {
-    let mut cmd = childenv::command("ffmpeg");
+    let (width, height) = layout.size();
+    let mut cmd = childenv::command(settings.ffmpeg);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .args(ffmpeg_args(
-            output_path,
+            settings.output,
             width,
             height,
-            fps,
-            optimize_web,
+            settings.fps,
+            settings.optimize_web,
             chapters_file,
         ));
 
@@ -862,38 +860,6 @@ mod tests {
         assert_eq!(
             text.as_ref().map(|metadata| metadata.text.as_str()),
             Some(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=10000\ntitle=A\n")
-        );
-    }
-
-    #[test]
-    fn the_report_of_a_recording_with_no_chapter_is_empty() {
-        assert!(chapter_report(0, 0).is_empty());
-    }
-
-    #[test]
-    fn the_report_gives_the_count_when_the_export_keeps_each_chapter() {
-        assert_eq!(chapter_report(2, 2), list(&["Chapters: 2"]));
-    }
-
-    #[test]
-    fn the_report_says_how_many_chapters_the_export_drops() {
-        assert_eq!(
-            chapter_report(3, 1),
-            list(&[
-                "Chapters: 1",
-                "2 of 3 chapter(s) are not in the MP4: a chapter must start at 0 s or later, and at least 1 ms before the next chapter and before the end.",
-            ])
-        );
-    }
-
-    #[test]
-    fn the_report_says_so_when_the_export_drops_each_chapter() {
-        assert_eq!(
-            chapter_report(2, 0),
-            list(&[
-                "Chapters: 0",
-                "2 of 2 chapter(s) are not in the MP4: a chapter must start at 0 s or later, and at least 1 ms before the next chapter and before the end.",
-            ])
         );
     }
 

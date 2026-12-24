@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
-    use crate::{Event, EventType, Recording};
+    use crate::export::source::{Event, EventType};
+    use crate::Recording;
     use termstate::{TerminalState, TerminalTheme};
 
     #[test]

@@ -11,9 +11,10 @@ use termstate::{Cell, ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATI
 use unicode_width::UnicodeWidthChar;
 
 use crate::annotation::{
-    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines,
+    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
+    AnnotationPosition,
 };
-use crate::{Annotation, AnnotationPosition, Recording};
+use crate::Recording;
 
 /// The sequences that give an empty screen with the default colors and a hidden
 /// cursor.

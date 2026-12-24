@@ -726,7 +726,9 @@ fn css_hex((red, green, blue): (u8, u8, u8)) -> String {
 #[cfg(test)]
 mod tests {
     use super::render_page;
-    use crate::{AnnotationTransition, Chapter, Event, EventType, Recording};
+    use crate::annotation::AnnotationTransition;
+    use crate::export::source::{Chapter, Event, EventType};
+    use crate::Recording;
     use base64::{engine::general_purpose, Engine as _};
     use std::io::Read;
     use std::path::PathBuf;

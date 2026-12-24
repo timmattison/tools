@@ -11,9 +11,9 @@ use super::layout::{
 };
 use super::video::FontManager;
 use crate::annotation::{
-    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines,
+    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
+    AnnotationPosition, AnnotationStyle,
 };
-use crate::{Annotation, AnnotationPosition, AnnotationStyle};
 
 /// The space to the left and to the right of the text, in units of the
 /// annotation text size, as in the CSS of the web export.
@@ -340,9 +340,11 @@ mod tests {
     use image::{RgbImage, RgbaImage};
 
     use super::AnnotationLayer;
+    use crate::annotation::{
+        Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
+    };
     use crate::export::layout::FrameLayout;
     use crate::export::video::FontManager;
-    use crate::{Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition};
 
     /// The size of the terminal of each test.
     const COLUMNS: u16 = 20;
