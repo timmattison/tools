@@ -326,10 +326,10 @@ impl CursorState {
 }
 
 impl Default for CursorState {
-    /// The state before the first sequence and after a reset, as the emulator
-    /// of the video has it: a visible, steady cursor with the default shape
-    /// and color. A DECSCUSR 0 of the recording is different, because it
-    /// blinks.
+    /// The state before the first sequence, as the emulator of the video has
+    /// it: a visible, steady cursor with the default shape and color. A reset
+    /// gives the same state, but it keeps the color. A DECSCUSR 0 of the
+    /// recording is different, because it blinks.
     fn default() -> Self {
         Self {
             visible: true,
@@ -621,12 +621,17 @@ impl SequenceEditor for CursorEditor<'_> {
             Sequence::Osc { text, terminator } if self.cursor.color.is_some() => {
                 self.osc_colors(text, terminator)
             }
-            // RIS, the full reset.
+            // RIS, the full reset. The emulator keeps the color, as xterm
+            // does, but a different terminal can reset it. Thus the color
+            // that the answer shows is not known.
             Sequence::Escape('c') => {
-                self.recording = CursorState::default();
+                self.recording = CursorState {
+                    color: self.recording.color.clone(),
+                    ..CursorState::default()
+                };
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
-                self.shown_color = Some(CursorColor::Default);
+                self.shown_color = None;
                 None
             }
             _ => None,
