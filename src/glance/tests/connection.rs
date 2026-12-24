@@ -467,7 +467,7 @@ fn a_program_that_does_not_start_ends_at_once_and_waits_the_backoff() {
 }
 
 #[test]
-fn a_stop_of_the_feed_kills_and_reaps_the_child() {
+fn a_stop_of_a_second_host_kills_and_reaps_the_child() {
     let scratch = Scratch::new();
     let pid_file = scratch.path("pid.txt");
     let fake = scratch.script(
@@ -479,15 +479,10 @@ fn a_stop_of_the_feed_kills_and_reaps_the_child() {
         ),
     );
     warm();
-    let mut feed = Feed::new(&fake, remote(), interval());
-    let now = Instant::now();
-    let deadline = now + EVENT_WAIT;
-    while sample_count(&feed.poll(now)) == 0 {
-        assert!(Instant::now() < deadline, "no sample within {EVENT_WAIT:?}");
-        std::thread::sleep(POLL_PAUSE);
-    }
+    let mut hosts = Bands::one(live_host(&fake, DESTINATION, HostNaming::Destination));
+    update_until(&mut hosts, |hosts| !hosts[0].view().history().is_empty());
     let pid = fs::read_to_string(&pid_file).expect("the pid file");
-    feed.stop();
+    hosts.iter_mut().for_each(LiveHost::stop);
     let output = childenv::fixture_command("ps")
         .args(["-p", pid.trim(), "-o", "pid="])
         .output()
