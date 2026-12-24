@@ -1367,10 +1367,7 @@ fn a_package_script_is_read_in_the_directory_of_the_command() {
     }
     assert_hook(
         "(cd web && tsc)\npnpm check\n",
-        &[
-            ("package.json", SLOW_PACKAGE),
-            ("web/package.json", FAST_PACKAGE),
-        ],
+        &SLOW_AT_THE_TOP,
         &[("package.json", SLOW, 1)],
     );
     for hook in [
@@ -1421,6 +1418,86 @@ fn a_script_is_read_in_each_directory_that_it_starts_in() {
     );
 }
 
+/// A slow package at the top and a fast one in `web`.
+const SLOW_AT_THE_TOP: [(&str, &str); 2] = [
+    ("package.json", SLOW_PACKAGE),
+    ("web/package.json", FAST_PACKAGE),
+];
+
+#[test]
+fn a_function_is_read_in_the_directory_of_its_call() {
+    // No command calls the function, thus its `cd` does not run.
+    assert_hook(
+        "in_web() { cd web; }\npnpm check\n",
+        &SLOW_AT_THE_TOP,
+        &[("package.json", SLOW, 1)],
+    );
+    for hook in [
+        "in_web() { cd web; }\nin_web\npnpm check\n",
+        "check() { pnpm check; }\ncd web\ncheck\n",
+    ] {
+        assert_hook(hook, &TWO_DIRECTORIES, &[("web/package.json", SLOW, 1)]);
+    }
+    assert_hook(
+        "check() { cargo test; }\ncheck\ncd web\ncheck\n",
+        &TWO_DIRECTORIES,
+        &[(HOOK, SLOW, 1)],
+    );
+    // The body of a function can call one that has its definition below.
+    assert_hook(
+        "main() { run ./scripts/gone; }\nrun() { \"$@\"; }\nmain\n",
+        &[],
+        &[(HOOK, NOT_READ, 1)],
+    );
+    // The audit does not ask which definition the shell reads.
+    assert_hook(
+        "if true; then\n  run() { cargo test; }\nelse\n  run() { cargo build; }\nfi\nrun\n",
+        &[],
+        &[(HOOK, SLOW, 2)],
+    );
+    // A function that calls itself ends the walk.
+    for hook in ["f() { f() { f; }; f; }\nf\n", "f() { cd ..; f; }\nf\n"] {
+        assert_hook(hook, &[], &[]);
+    }
+}
+
+#[test]
+fn a_cd_that_runs_in_the_shell_of_the_hook_changes_its_directory() {
+    let script = ("env.sh", "cd web\n");
+    let [top, web, ..] = TWO_DIRECTORIES;
+    for hook in [
+        "eval \"cd web\"\npnpm check\n",
+        "command cd web\npnpm check\n",
+        ". ./env.sh\npnpm check\n",
+    ] {
+        assert_hook(hook, &[top, web, script], &[("web/package.json", SLOW, 1)]);
+    }
+    // A child process does not change the directory of the hook.
+    assert_hook("./env.sh\npnpm check\n", &[top, web, script], &[]);
+}
+
+#[test]
+fn a_cd_in_a_branch_makes_the_directory_after_it_unknown() {
+    for hook in [
+        "if true; then cd web; fi\npnpm check\n",
+        "case $x in a) cd web ;; esac\npnpm check\n",
+        "for x in a; do cd web; done\npnpm check\n",
+    ] {
+        assert_hook(hook, &TWO_DIRECTORIES, &[(HOOK, NOT_READ, 1)]);
+    }
+    // Each branch starts in the directory before the `if`.
+    assert_hook(
+        "if true; then cd web; pnpm check; else pnpm check; fi\n",
+        &SLOW_AT_THE_TOP,
+        &[("package.json", SLOW, 1)],
+    );
+    assert_hook(
+        "if true; then (cd web && tsc); fi\npnpm check\n",
+        &TWO_DIRECTORIES,
+        &[],
+    );
+}
+
 #[test]
 fn a_command_that_selects_a_different_package_is_not_read_and_never_clean() {
     for hook in [
@@ -1447,10 +1524,7 @@ fn a_package_manager_names_its_script_after_its_options() {
     );
     assert_hook(
         "cd web && pnpm -w check\n",
-        &[
-            ("package.json", SLOW_PACKAGE),
-            ("web/package.json", FAST_PACKAGE),
-        ],
+        &SLOW_AT_THE_TOP,
         &[("package.json", SLOW, 1)],
     );
     assert_hook(
