@@ -936,10 +936,12 @@ h3 {
   white-space: pre-wrap;
 }
 
-/* The text of an author that the user does not trust yet. A run of spaces shows
-   as one space, thus spaces do not push a text to the next line. */
+/* The text of an author that the user does not trust yet. A long text wraps,
+   and the border shows whose text each line is: no fact of the editor has it. */
 .plugin-author-text {
   overflow-wrap: anywhere;
+  padding-left: 8px;
+  border-left: 2px solid #6c7086;
 }
 
 .plugin-failure {

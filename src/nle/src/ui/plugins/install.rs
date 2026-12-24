@@ -196,10 +196,10 @@ fn offer(download: &Download) -> Element {
     }
 }
 
-/// The `text` of an author on one line and in the order of its characters. Each
-/// control character, each line or paragraph separator (U+2028, U+2029), and
-/// each bidirectional control (U+202A thru U+202E, U+2066 thru U+2069) shows as
-/// its escape, for example `\n` or `\u{202e}`. Each other character stays.
+/// The `text` of an author with no line break, in the order of its characters.
+/// Each control character, each line or paragraph separator (U+2028, U+2029),
+/// and each bidirectional control (U+202A thru U+202E, U+2066 thru U+2069) shows
+/// as its escape, for example `\n` or `\u{202e}`. Each other character stays.
 fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     for character in text.chars() {

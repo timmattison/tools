@@ -1055,7 +1055,9 @@ obeys three rules:
    before each text of the author: the description, and the label and the
    default of each option. The name, the version and the type stay at the top,
    because the parser limits their characters.
-2. Each text of the author shows on one line and in the order of its characters.
+2. Each text of the author shows with no line break of its own and in the order
+   of its characters. A long text wraps, and a border at the left of each of its
+   lines shows whose text it is. No fact of the editor has this border.
    Each control character, U+2028, U+2029, and each bidirectional control
    U+202A thru U+202E and U+2066 thru U+2069 shows as its escape, for example
    `\n` or `\u{202e}`. Each other character stays, also the zero-width joiner of
@@ -1113,7 +1115,7 @@ editor writes there, and that flow loads the plugin that it installs.
 | A renderer writes outside its frame | The frame resource is the only target, and each function clips to the frame. The conformance plugin tries each function with areas outside the frame, and a test compares each pixel. |
 | A plugin puts HTML or JavaScript into the webview | A plugin gets no access to the webview. The settings panel comes from the options schema. |
 | A URL serves a changed component | The install shows the SHA-256, the editor never downloads an update by itself, and the sandbox applies to the changed component too. |
-| A text of the manifest looks like a fact of the editor | The confirmation shows the facts of the editor first. Then it shows each text of the author on one line, with an escape for each control character and bidirectional control. |
+| A text of the manifest looks like a fact of the editor | The confirmation shows the facts of the editor first. Then it shows each text of the author with no line break of its own, with an escape for each control character and bidirectional control, and with a border at the left of each of its lines. |
 
 ## The open questions
 
@@ -1400,8 +1402,8 @@ The slice settled these points:
   program. Thus it reads a certificate in the same way on each platform, and it
   refuses a certificate from a private authority.
 - The confirmation shows the facts of the editor before the texts of the author,
-  and each of those texts on one line with escapes, by the rules of
-  [load from a URL](#load-from-a-url).
+  and each of those texts with escapes and with a border at the left, by the
+  rules of [load from a URL](#load-from-a-url).
 
 ### Slice 8: Hot reload of development plugins
 

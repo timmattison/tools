@@ -412,8 +412,10 @@ These rules apply:
 - The editor loads the plugin with the limits of the user before it installs it.
   When the load fails, it installs nothing.
 - Before the install, the editor shows the description, each label and each
-  default on one line. A line break, a different control character and a
-  bidirectional control show as an escape, for example `\n`.
+  default with no line break of its own. A line break, a different control
+  character and a bidirectional control show as an escape, for example `\n`. A
+  long text wraps, and a border at the left of each of its lines shows whose
+  text it is.
 
 To publish a new version, change the files at the same URL. The user then
 installs the plugin again from that URL, and the new copy replaces the old one.
