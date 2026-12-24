@@ -213,6 +213,8 @@ mod tests {
 
         assert!(script.lines().any(|line| line == "units(\"mm\")"));
         assert!(script.contains("text3d(\"Claude Code 2028\", "), "{script}");
+        let union = "skyline = _base | add(_text) | add(_days)";
+        assert!(script.lines().any(|line| line == union), "{script}");
         assert!(script.contains(SCULTA_VERSION), "{script}");
     }
 
