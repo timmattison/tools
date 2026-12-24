@@ -19,6 +19,10 @@
 //! emulator has no origin mode (mode 6) and no side margins (mode 69 and
 //! DECSLRM).
 //!
+//! The emulator keeps the shape, the blink, and the color of the cursor
+//! ([`CursorLook`]). It draws nothing, thus the caller draws the cursor and
+//! sets the rate of its blink.
+//!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
 //! before a typed key with the screen after the key that erased it.
@@ -675,7 +679,7 @@ impl Clone for TerminalState {
             autowrap: self.autowrap,
             wrap_pending: self.wrap_pending,
             cursor_visible: self.cursor_visible,
-            cursor_look: CursorLook::default(),
+            cursor_look: self.cursor_look,
             dynamic_palette: self.dynamic_palette.clone(),
             selection_fg: self.selection_fg,
             selection_bg: self.selection_bg,
@@ -697,7 +701,7 @@ impl Cell {
 ///
 /// Thus they hold the same screen, cursor, pen, saved cursor of each screen,
 /// alternate screen state, scroll region, character sets, autowrap mode,
-/// pending wrap, cursor visibility, palette, selection and override colors,
+/// pending wrap, cursor visibility, cursor look, palette, selection and override colors,
 /// theme, and size, and the same unfinished escape sequence. The pen is the
 /// colors, the source of each color, and each attribute that the next printed
 /// character gets.
@@ -747,7 +751,7 @@ impl PartialEq for TerminalState {
             autowrap,
             wrap_pending,
             cursor_visible,
-            cursor_look: _,
+            cursor_look,
             dynamic_palette,
             selection_fg,
             selection_bg,
@@ -780,6 +784,7 @@ impl PartialEq for TerminalState {
             && *autowrap == other.autowrap
             && *wrap_pending == other.wrap_pending
             && *cursor_visible == other.cursor_visible
+            && *cursor_look == other.cursor_look
             && *selection_fg == other.selection_fg
             && *selection_bg == other.selection_bg
             && *override_fg == other.override_fg
@@ -1509,9 +1514,10 @@ impl TerminalState {
     /// Resets the state that a soft reset (DECSTR or DECSCL) and a full reset
     /// (RIS) both reset, as the common part of ReallyReset in xterm's
     /// charproc.c: the scrolling region, the pen, the character set, autowrap,
-    /// the visibility of the cursor, and the palette of OSC 4. The cursor, a
-    /// pending wrap, the cells, the alternate screen, and the default colors of
-    /// OSC 10 and OSC 11 do not change.
+    /// the visibility, the shape, and the blink of the cursor, and the palette of
+    /// OSC 4. The position of the cursor, a pending wrap, the cells, the
+    /// alternate screen, and the colors of OSC 10, OSC 11, and OSC 12 do not
+    /// change.
     ///
     /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
     /// and strikethrough at a soft reset.
@@ -1521,7 +1527,29 @@ impl TerminalState {
         self.character_sets = CharacterSets::default();
         self.autowrap = true;
         self.cursor_visible = true;
+        self.cursor_look = CursorLook {
+            color: self.cursor_look.color,
+            ..CursorLook::default()
+        };
         self.dynamic_palette.fill(None);
+    }
+
+    /// Runs DECSCUSR (`CSI Ps SP q`), as CASE_DECSCUSR in xterm's charproc.c:
+    /// 0 and a missing value are a blinking block, and an unknown value changes
+    /// nothing.
+    fn set_cursor_style(&mut self, params: &vte::Params) {
+        let style = params.iter().flatten().next().copied().unwrap_or(0);
+        let (shape, blink) = match style {
+            0 | 1 => (CursorShape::Block, true),
+            2 => (CursorShape::Block, false),
+            3 => (CursorShape::Underline, true),
+            4 => (CursorShape::Underline, false),
+            5 => (CursorShape::Bar, true),
+            6 => (CursorShape::Bar, false),
+            _ => return,
+        };
+        self.cursor_look.shape = shape;
+        self.cursor_look.blink = blink;
     }
 
     /// Runs a soft reset (DECSTR or DECSCL), as ReallyReset in xterm's
@@ -2038,6 +2066,14 @@ impl TerminalState {
                         self.override_bg = Some(color);
                     }
                 }
+            "12"
+                // OSC 12 ; color_spec ST - Set cursor color
+                if params.len() >= 2 => {
+                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
+                    if let Some(color) = self.parse_color_spec(color_spec) {
+                        self.cursor_look.color = Some(color);
+                    }
+                }
             "17"
                 // OSC 17 ; color_spec ST - Set selection background color
                 if params.len() >= 2 => {
@@ -2080,6 +2116,10 @@ impl TerminalState {
                 // OSC 111 ST - Reset text background color
                 self.override_bg = None;
             }
+            "112" => {
+                // OSC 112 ST - Reset cursor color
+                self.cursor_look.color = None;
+            }
             "117" => {
                 // OSC 117 ST - Reset selection background color
                 self.selection_bg = Some((255, 255, 0)); // Reset to default yellow
@@ -2114,6 +2154,7 @@ impl TerminalState {
                                 self.autowrap = true;
                                 self.wrap_pending = false;
                             }
+                            12 => self.cursor_look.blink = true,
                             25 => self.cursor_visible = true,
                             1049 => {
                                 // Save into the slot of the current screen, then switch
@@ -2136,6 +2177,7 @@ impl TerminalState {
                                 self.autowrap = false;
                                 self.wrap_pending = false;
                             }
+                            12 => self.cursor_look.blink = false,
                             25 => self.cursor_visible = false,
                             1049 => {
                                 // Switch to the normal screen, then restore its slot
@@ -2161,6 +2203,11 @@ impl TerminalState {
                 .is_some_and(|level| SOFT_RESET_LEVELS.contains(level));
         if action == 'p' && (intermediates == b"!" || decscl) {
             self.soft_reset();
+            return;
+        }
+
+        if action == 'q' && intermediates == b" " {
+            self.set_cursor_style(params);
             return;
         }
 
