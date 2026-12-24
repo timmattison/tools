@@ -209,6 +209,45 @@ fn the_options_select_the_layers_the_measure_and_the_buckets() {
     assert!(range.contains("2026-12-24 to 2026-12-24"));
 }
 
+/// One answer with 2 tool calls. The call `Bash` has an ID, and the call
+/// `Grep` has none.
+fn answer_with_two_calls(timestamp: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","timestamp":"{timestamp}","cwd":"/code/tools","message":{{"content":[{{"type":"tool_use","id":"toolu_1","name":"Bash","input":{{}}}},{{"type":"tool_use","name":"Grep","input":{{}}}}]}}}}"#
+    )
+}
+
+#[test]
+fn a_copy_of_a_session_does_not_count_its_tool_calls_again() {
+    let fixture = Fixture::new();
+    // The copy is before the original in the order of the paths.
+    for (folder, timestamp) in [
+        ("-code-a-copy", "2026-12-24T12:00:00Z"),
+        ("-code-b-original", "2026-12-23T12:00:00Z"),
+    ] {
+        let folder = fixture.store().join(folder);
+        fs::create_dir(&folder).expect("the folder");
+        fs::write(
+            folder.join("session.jsonl"),
+            answer_with_two_calls(timestamp),
+        )
+        .expect("the transcript");
+    }
+
+    let page = fixture.page(&["--by", "tool", "--since", "2026-12-23"]);
+
+    // A call with an ID counts one time, on the earliest day.
+    assert!(
+        page.contains("data-name=\"Bash\" data-values=\"1 0\""),
+        "{page}"
+    );
+    // A call with no ID always counts.
+    assert!(
+        page.contains("data-name=\"Grep\" data-values=\"1 1\""),
+        "{page}"
+    );
+}
+
 #[test]
 fn a_bucket_is_a_day_of_the_local_time_zone() {
     let fixture = Fixture::new();
