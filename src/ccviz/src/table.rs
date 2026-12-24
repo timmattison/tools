@@ -356,8 +356,8 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
 /// The tokens of each entry, in the order of `entries`.
 ///
 /// A transcript holds one answer on more than one line, and a copy of a session
-/// holds it in more than one file. Each line repeats the ID and the usage. Thus
-/// only the earliest line of an ID gets the tokens, and each other line gets 0.
+/// holds it in more than one file. Each line repeats the ID. Thus only the
+/// earliest line of an ID gets the tokens, and each other line gets 0.
 /// Some lines hold the usage of an answer that was not complete, thus the
 /// largest usage counts.
 fn token_values(entries: &[Entry]) -> Vec<u64> {
