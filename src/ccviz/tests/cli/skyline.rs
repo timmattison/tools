@@ -333,7 +333,9 @@ fn a_sculta_that_fails_gives_its_first_lines_and_the_script() {
         message.contains("complaint 1; complaint 2; complaint 3;"),
         "{message}"
     );
-    assert!(!message.contains("complaint 30;"), "{message}");
+    // The README gives the limit of 10 lines.
+    assert!(message.contains("complaint 10;"), "{message}");
+    assert!(!message.contains("complaint 11;"), "{message}");
     let files = fixture.scratch_files();
     let [script] = &files[..] else {
         panic!("one script: {files:?}");
