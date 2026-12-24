@@ -76,7 +76,7 @@ Fixes:
 | `many-bins` | A package has more than one binary | The binaries |
 | `build-script` | A package has a build script, and no heading below `## Recorded exceptions` of `docs/build-cache.md` names the package | The build scripts |
 | `slow-pre-commit` | `.husky/pre-commit`, or a script that it starts, runs `cargo test`, `cargo nextest` or `cargo build` | The commands |
-| `pre-commit-not-read` | The hook starts a script that the audit cannot read | The reasons |
+| `pre-commit-not-read` | The hook holds a script or a command that the audit cannot read | The reasons |
 | `stale-allow` | An entry of `--allow` matches no finding | 1 |
 
 The column `PACKAGE` holds the name of the package. For a finding about a file, it holds the path of the file
@@ -98,6 +98,9 @@ directory that a `.gitignore` excludes. A linked worktree is a correct argument.
 The audit follows each shell script and each script of a `package.json` that the hook starts. It does not ask
 if a branch of the script runs. A script in a different language, for example TypeScript, gets the finding
 `pre-commit-not-read`, and so does a script that the audit cannot find.
+
+The path, the options and the toolchain of a `cargo` command can come from a variable. If no literal
+subcommand follows, for example in `cargo "$@"`, the audit gives `pre-commit-not-read`.
 
 The body of a here-document is text. The audit reads only its command substitutions, and it reads
 nothing of a body whose tag has a quote or a backslash.

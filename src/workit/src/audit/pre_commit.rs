@@ -21,6 +21,9 @@
 //! The body of a here-document is text. The audit reads only its command
 //! substitutions, and only when the tag holds no quote and no backslash.
 //!
+//! A `cargo` command can hold expansions. The first literal word that is not an
+//! option is its subcommand. With no such word, the subcommand is not known.
+//!
 //! # What the audit does not see
 //!
 //! - A slow command that a program starts from its own config, for example
@@ -152,9 +155,13 @@ impl Word {
         (!self.has_expansion).then_some(self.text.as_str())
     }
 
-    /// The name of the program that the word starts in command position.
+    /// The name of the program that the word starts in command position. After
+    /// an expansion, only a `/` shows where the name starts.
     fn program(&self) -> Option<&str> {
-        self.literal().and_then(|text| text.rsplit('/').next())
+        match self.text.rsplit_once('/') {
+            Some((_, name)) => Some(name),
+            None => self.literal(),
+        }
     }
 
     /// Whether the program of the word is one of `names`.
@@ -420,11 +427,17 @@ impl Reader<'_> {
             return;
         }
         if !first.is_one_of(&TEXT_PROGRAMS) {
-            if let Some(command) = slow_command(words) {
-                self.slow
+            match slow_command(words) {
+                Ok(Some(command)) => self
+                    .slow
                     .entry(context.file.clone())
                     .or_default()
-                    .push(command);
+                    .push(command),
+                Ok(None) => {}
+                Err(command) => self.refuse(
+                    &context.file,
+                    format!("the subcommand of `{command}` comes from a variable"),
+                ),
             }
             self.start(words, None, context);
         }
@@ -672,7 +685,10 @@ impl Reader<'_> {
 
 /// The `cargo test` or the `cargo build` in the words of one command. The word
 /// `cargo` can be in each position, because an unknown program can run it.
-fn slow_command(words: &[Word]) -> Option<String> {
+///
+/// `Err` holds a `cargo` command whose subcommand is not known: no literal
+/// subcommand follows, and one of its words holds an expansion.
+fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
     let mut words = words;
     while let [word, rest @ ..] = words {
         words = rest;
@@ -680,18 +696,32 @@ fn slow_command(words: &[Word]) -> Option<String> {
             continue;
         }
         let mut arguments = rest.iter();
+        let mut subcommand = None;
         while let Some(argument) = arguments.next() {
+            // The value of the expansion can be an option, thus read on.
+            if argument.has_expansion {
+                continue;
+            }
             if CARGO_OPTIONS_WITH_VALUE.contains(&argument.text.as_str()) {
                 arguments.next();
             } else if !argument.is_option() && !argument.text.starts_with('+') {
-                if argument.is_one_of(&SLOW_SUBCOMMANDS) {
-                    return Some(format!("cargo {}", argument.text));
-                }
+                subcommand = Some(argument);
                 break;
             }
         }
+        match subcommand {
+            Some(subcommand) if subcommand.is_one_of(&SLOW_SUBCOMMANDS) => {
+                return Ok(Some(format!("cargo {}", subcommand.text)));
+            }
+            None if rest.iter().any(|argument| argument.has_expansion) => {
+                let command = std::iter::once(word).chain(rest);
+                let command: Vec<_> = command.map(|word| word.raw.as_str()).collect();
+                return Err(command.join(" "));
+            }
+            _ => {}
+        }
     }
-    None
+    Ok(None)
 }
 
 /// Whether the file at `path` is a shell script, from its extension and its
