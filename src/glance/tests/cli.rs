@@ -321,14 +321,19 @@ fn more_than_three_hosts_on_a_matrix_are_a_usage_error() {
     assert_usage_error(&args, "from 1 to 3 hosts, and 4 is not in that range");
 }
 
+/// If glance accepts one of these command lines, the run ends by itself, so the
+/// test fails and does not wait.
 #[test]
 fn wide_shows_only_one_host_on_a_matrix() {
-    let wide = ["--matrix", "127.0.0.1:1", "--wide", "--host", "a"];
-    for second in [["--host", "b"].as_slice(), &["--local"]] {
-        let args = [&wide[..], second].concat();
+    let wide = ["--matrix", "127.0.0.1:1", "--count", "1", "--wide"];
+    for hosts in [
+        ["--host", "a", "--host", "b"].as_slice(),
+        &["--host", "a", "--local"],
+    ] {
+        let args = [&wide[..], hosts].concat();
         assert_usage_error(&args, "--wide shows one host, and the flags select 2");
     }
-    assert_usage_error(&["--wide"], "--wide needs --matrix");
+    assert_usage_error(&["--wide", "--sample"], "--wide needs --matrix");
 }
 
 /// The flags of the first byte of a DDP packet.
