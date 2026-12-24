@@ -230,6 +230,9 @@ fn an_impossible_combination_is_a_usage_error() {
         for text in texts {
             assert!(message(&output).contains(text), "{}", message(&output));
         }
+        // The options belong to the subcommand, thus its usage is the correct one.
+        let usage = "Usage: ccviz stream [OPTIONS]";
+        assert!(message(&output).contains(usage), "{}", message(&output));
         assert_no_file(&fixture.output());
     }
 }
