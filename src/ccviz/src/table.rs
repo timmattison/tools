@@ -12,6 +12,7 @@ use chrono::{Datelike, Days, NaiveDate, TimeZone};
 use clap::ValueEnum;
 
 use crate::reader::{Answer, Entry, Role};
+use crate::source::DateRange;
 
 /// The name of the layer that holds each layer after the largest ones.
 pub const REST_NAME: &str = "other";
@@ -225,14 +226,14 @@ pub fn aggregate<Tz: TimeZone>(
     query: &Query,
     zone: &Tz,
 ) -> Result<Table, AggregateError> {
-    let in_range = |date: &NaiveDate| {
-        query.since.is_none_or(|since| *date >= since)
-            && query.until.is_none_or(|until| *date <= until)
+    let range = DateRange {
+        since: query.since,
+        until: query.until,
     };
     let mut sums: HashMap<&str, HashMap<NaiveDate, u64>> = HashMap::new();
     for (entry, name, value) in values(entries, query.layers) {
         let date = entry.time.with_timezone(zone).date_naive();
-        if value > 0 && in_range(&date) {
+        if value > 0 && range.contains(date) {
             let sum = sums.entry(name).or_default().entry(date).or_default();
             *sum = sum.saturating_add(value);
         }
