@@ -29,7 +29,7 @@ use crate::error::NleError;
 use crate::types::{Clip, ClipId, EditProject, Seconds};
 
 mod annotation;
-pub use annotation::{AnnotationDrag, Span};
+pub use annotation::{AnnotationDrag, BarEnds, Span};
 
 /// The distance in pixels that the pointer moves from the press before a
 /// press on a clip starts a drag. A shorter move is a click, and it moves

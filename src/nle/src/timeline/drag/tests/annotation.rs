@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::annotation::{AnnotationId, AnnotationMarker, AnnotationPreset};
-use crate::timeline::{AnnotationDrag, Span};
+use crate::timeline::{AnnotationDrag, BarEnds, Span};
 
 /// The place of each press, from the top. An annotation is on no track, thus
 /// the place changes nothing.
@@ -117,8 +117,7 @@ fn a_move_stops_when_the_end_of_the_bar_is_at_the_end_of_the_timeline() {
 
 #[test]
 fn a_move_stops_at_the_end_of_the_clips_that_play() {
-    // Clip 2 cuts clip 1 at 2 s and ends at 12 s. Thus the render ends at
-    // 12 s, and it drops an annotation that starts later.
+    // The render ends at 12 s, and it drops an annotation that starts later.
     let project = with_annotation(
         arranged(vec![vec![clip(1, 0.0, 60.0)], vec![clip(2, 2.0, 10.0)]]),
         5.0,
@@ -247,4 +246,200 @@ fn a_drop_of_an_annotation_is_one_undo() {
     assert!(editor.undo(), "one undo");
     assert_eq!(editor.project(), &before);
     assert!(!editor.can_undo(), "the drop is one edit");
+}
+
+/// A timeline of 60 s whose clips play for 12 s: clip 2 cuts clip 1 at 2 s and
+/// ends at 12 s. It holds annotation 1 from `start` for `duration` seconds.
+fn cut_short(start: f64, duration: f64) -> EditProject {
+    let tracks = vec![vec![clip(1, 0.0, 60.0)], vec![clip(2, 2.0, 10.0)]];
+    with_annotation(arranged(tracks), start, duration)
+}
+
+/// Whether the bar of annotation 1 of `project` has a handle in the window of
+/// `frame`.
+fn has_handle(project: &EditProject, frame: Frame) -> bool {
+    let marker = project.annotations.first().expect("an annotation");
+    BarEnds::of(project).has_handle(Span::of(marker), frame)
+}
+
+#[test]
+fn a_drag_of_the_right_edge_changes_the_duration_and_keeps_the_start() {
+    let project = full_timeline(10.0, 5.0);
+    for (to, duration) in [(22.0, 12.0), (13.0, 3.0)] {
+        let drag = to_time(press_bar(&project, 15.0), &project, to);
+        assert_eq!(drag.grip(), Grip::End);
+        assert_eq!(dropped(drag, &project), (10.0, duration));
+    }
+}
+
+#[test]
+fn a_press_on_the_last_8_px_of_a_bar_grips_its_right_edge_and_the_rest_moves_it() {
+    // The bar is from 200 px to 300 px.
+    let project = full_timeline(10.0, 5.0);
+    let grip_at = |x: f64| {
+        let pointer = Point { x, y: BAR_Y };
+        AnnotationDrag::press_at(&project, AnnotationId(1), pointer, frame())
+            .expect("an annotation of the project")
+            .grip()
+    };
+    assert_eq!(grip_at(300.0 - HANDLE_WIDTH), Grip::End);
+    assert_eq!(grip_at(300.0 - HANDLE_WIDTH - 0.1), Grip::Body);
+    // The left edge has no handle of its own.
+    assert_eq!(grip_at(200.0), Grip::Body);
+}
+
+#[test]
+fn a_drag_of_the_right_edge_stops_at_the_end_of_the_timeline() {
+    let project = full_timeline(50.0, 5.0);
+    let drag = to_time(press_bar(&project, 55.0), &project, 500.0);
+    assert_eq!(dropped(drag, &project), (50.0, 10.0));
+}
+
+#[test]
+fn a_drag_of_the_right_edge_leaves_the_bar_at_least_the_minimum_width() {
+    let project = full_timeline(10.0, 5.0);
+    let drag = to_time(press_bar(&project, 15.0), &project, -30.0);
+    let (start, duration) = dropped(drag, &project);
+    assert_eq!(start, 10.0);
+    // 24 px at 20 px each second.
+    assert_close(duration, MIN_TRIM_WIDTH / 20.0);
+}
+
+#[test]
+fn a_zoom_out_during_the_drag_of_the_right_edge_does_not_make_a_short_bar_longer() {
+    // The bar is 50 px wide at 100 px each second, and 10 px at 20 px.
+    let project = full_timeline(10.0, 0.5);
+    let pointer = Point {
+        x: zoomed_frame().x_of(10.5),
+        y: BAR_Y,
+    };
+    let press = AnnotationDrag::press_at(&project, AnnotationId(1), pointer, zoomed_frame())
+        .expect("an annotation of the project");
+    assert_eq!(press.grip(), Grip::End);
+    let drag = to_time(press, &project, 0.0);
+    assert_eq!(
+        span(drag),
+        Span {
+            start: 10.0,
+            duration: 0.5
+        }
+    );
+}
+
+#[test]
+fn the_right_edge_snaps_to_the_targets_of_a_clip_drag() {
+    // 10 px, the snap distance, is 0.5 s.
+    let project = with_annotation(
+        arranged(vec![vec![clip(1, 0.0, 20.0), clip(2, 30.0, 30.0)]]),
+        10.0,
+        5.0,
+    );
+    let moved_end = |end: f64, playhead: f64| {
+        let pointer = Point {
+            x: frame().x_of(end),
+            y: BAR_Y,
+        };
+        let drag = press_bar(&project, 15.0).follow(pointer, frame(), &project, playhead);
+        assert_eq!(span(drag).start, 10.0);
+        span(drag).end()
+    };
+    assert_close(moved_end(20.4, 0.0), 20.0);
+    assert_close(moved_end(29.7, 0.0), 30.0);
+    assert_close(moved_end(40.4, 40.0), 40.0);
+    assert_close(moved_end(40.4, 0.0), 40.4);
+}
+
+#[test]
+fn the_duration_of_a_resized_bar_has_no_rounding_error() {
+    // In doubles, 12.5 - 10.2 is 2.3000000000000007. The form of the panel
+    // shows the duration as text.
+    let project = full_timeline(10.2, 5.0);
+    let drag = to_time(press_bar(&project, 15.2), &project, 12.5);
+    assert_eq!(dropped(drag, &project), (10.2, 2.3));
+}
+
+#[test]
+fn the_start_of_a_bar_whose_end_snaps_has_no_rounding_error() {
+    // In doubles, 30.1 - 5.2 is 24.900000000000002. Clip 2 has no length, and
+    // its start is the target of the end of the bar.
+    let project = with_annotation(
+        arranged(vec![vec![clip(1, 0.0, 60.0)], vec![clip(2, 30.1, 0.0)]]),
+        10.0,
+        5.2,
+    );
+    let drag = to_time(press_bar(&project, 10.0), &project, 24.7);
+    assert_eq!(dropped(drag, &project), (24.9, 5.2));
+}
+
+#[test]
+fn a_return_of_the_right_edge_to_the_press_gives_no_edit() {
+    // An end off the millisecond comes back too.
+    for duration in [5.0, 5.0004] {
+        let project = full_timeline(10.0, duration);
+        let press = press_bar(&project, 15.0);
+        assert_eq!(press.grip(), Grip::End);
+        let back = to_time(to_time(press, &project, 22.0), &project, 15.0);
+        assert!(back.span().is_some(), "the drag started");
+        assert_eq!(
+            back.drop_edit(&project).expect("no error"),
+            None,
+            "a duration of {duration}"
+        );
+    }
+}
+
+#[test]
+fn the_right_edge_of_a_bar_that_passes_the_timeline_is_at_the_end_of_the_timeline() {
+    // The bar ends at 63 s, but the window cannot scroll past 60 s.
+    let project = full_timeline(50.0, 13.0);
+    assert!(has_handle(&project, frame()));
+    let press = press_bar(&project, 60.0);
+    assert_eq!(press.grip(), Grip::End);
+    let shorter = to_time(press, &project, 57.0);
+    assert_eq!(dropped(shorter, &project), (50.0, 7.0));
+    // The edge back at the end of the timeline shows no change, thus the drop
+    // gives no edit.
+    let back = to_time(shorter, &project, 60.0);
+    assert_eq!(back.drop_edit(&project).expect("no error"), None);
+}
+
+#[test]
+fn the_right_edge_of_a_bar_past_the_clips_that_play_goes_to_the_end_of_those_clips() {
+    // The bar shows from 5 s to 30 s, and the clips play until 12 s.
+    let project = cut_short(5.0, 25.0);
+    let press = press_bar(&project, 30.0);
+    assert_eq!(press.grip(), Grip::End);
+    let drag = to_time(press, &project, 28.0);
+    assert_eq!(dropped(drag, &project), (5.0, 7.0));
+}
+
+#[test]
+fn a_bar_has_a_handle_from_the_minimum_trim_width() {
+    let minimum = MIN_TRIM_WIDTH / 20.0;
+    assert!(has_handle(&full_timeline(10.0, minimum), frame()));
+    let narrow = full_timeline(10.0, minimum - 0.01);
+    assert!(!has_handle(&narrow, frame()));
+    assert!(has_handle(&narrow, zoomed_frame()));
+    // A press on the last pixels of a bar with no handle moves the bar.
+    let press = press_bar(&narrow, 10.0 + minimum - 0.02);
+    assert_eq!(press.grip(), Grip::Body);
+}
+
+#[test]
+fn a_bar_with_less_than_the_minimum_width_in_the_timeline_has_no_handle() {
+    // The bar is 5 s long, but only 1 s of it is in the timeline.
+    assert!(!has_handle(&full_timeline(59.0, 5.0), frame()));
+}
+
+#[test]
+fn a_bar_that_starts_after_the_clips_that_play_has_no_handle() {
+    // No duration puts such a bar into the timeline. A move does.
+    for start in [12.0, 30.0] {
+        let project = cut_short(start, 5.0);
+        assert!(!has_handle(&project, frame()), "a start at {start}");
+        let press = press_bar(&project, start + 5.0);
+        assert_eq!(press.grip(), Grip::Body);
+        let drag = to_time(press, &project, start + 6.0);
+        assert_eq!(dropped(drag, &project), (7.0, 5.0));
+    }
 }

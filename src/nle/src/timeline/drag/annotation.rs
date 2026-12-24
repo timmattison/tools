@@ -38,6 +38,39 @@ impl Span {
     }
 }
 
+/// The two ends of a timeline that the bar of an annotation can meet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarEnds {
+    /// The end of the clips that play (`splice::timeline_end`), in seconds.
+    played: f64,
+    /// The end of the last clip (`EditProject::duration`), in seconds.
+    shown: f64,
+}
+
+impl BarEnds {
+    /// The ends of the timeline of `project`.
+    #[must_use]
+    pub fn of(project: &EditProject) -> Self {
+        Self {
+            played: timeline_end(project),
+            shown: project.duration(),
+        }
+    }
+
+    /// The time of the right edge of the bar of an annotation with `span`.
+    #[must_use]
+    pub fn right_edge(self, span: Span) -> f64 {
+        span.end()
+    }
+
+    /// Whether the bar of an annotation with `span` has a handle at its right
+    /// edge in the window of `frame`.
+    #[must_use]
+    pub fn has_handle(self, _span: Span, _frame: Frame) -> bool {
+        false
+    }
+}
+
 /// A press of the pointer on the bar of an annotation, and the drag that it
 /// starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
