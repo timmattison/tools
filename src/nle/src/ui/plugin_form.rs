@@ -571,8 +571,12 @@ impl Panel {
     fn remove(self, index: usize, on_result: EventHandler<Result<(), String>>) {
         let in_edit = self.current().target.map(|target| target.index);
         let outcome = chapters::edit_document(self.loaded, |_| self.list.remove(index));
-        if outcome.is_ok() && in_edit == Some(index) {
-            self.end_edit();
+        if let (Ok(()), Some(target)) = (&outcome, in_edit) {
+            if target == index {
+                self.end_edit();
+            } else if index < target {
+                self.set_target_index(target.saturating_sub(1));
+            }
         }
         report(on_result, self.list.texts().remove_failed, outcome);
     }
