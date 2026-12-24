@@ -595,9 +595,9 @@ mod tests {
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             [
-                "src main.rs 0a1b2c3d 日本語のセッショ",
+                "src 0a1b2c3d 日本語のセッショ main.rs",
                 // The map holds `src` already, thus only `docs` is new.
-                "docs a.md 0a1b2c3d",
+                "docs 0a1b2c3d a.md",
                 "0a1b2c3d",
                 "true",
                 "true",

@@ -115,14 +115,23 @@ const realTimeAt = (events, time) => {
   // The longest step of one frame, in milliseconds. A page in the background
   // gets no frame, and the replay does not jump when the page comes back.
   const MAX_STEP = 100;
-  // The angle between the places of two actors at one file, in radians.
+  // The angle between the places of two actors at one file, in radians. No actor
+  // is on the right of its file, because the name of the file is there.
   const GOLDEN_ANGLE = 2.4;
-  const MARGIN = 72;
+  // The space around the tree, in pixels.
+  const MARGIN = 80;
   const FONT = "12px system-ui, sans-serif";
+  const LINE_HEIGHT = 12;
 
   const byBirth = nodes.map((_, index) => index).sort((a, b) => nodes[a].born - nodes[b].born);
   const parents = new Set(nodes.map((node) => node.parent));
-  const extent = nodes.reduce((most, node) => Math.max(most, Math.hypot(node.x, node.y)), 1);
+  // The middle and the size of the tree in one direction.
+  const extent = (axis) => {
+    const [low, high] = nodes.reduce(
+      ([low, high], node) => [Math.min(low, node[axis]), Math.max(high, node[axis])], [0, 0]);
+    return { middle: (low + high) / 2, size: Math.max(1, high - low) };
+  };
+  const [across, down] = [extent("x"), extent("y")];
 
   let time = 0;
   let frame = null;
@@ -134,7 +143,13 @@ const realTimeAt = (events, time) => {
   let edgeCount = 0;
   let dotCount = 0;
 
-  const place = ({ x, y }) => ({ x: width / 2 + x * scale, y: height / 2 + y * scale });
+  // The boxes of the names on the map.
+  let mapBoxes = [];
+
+  const place = ({ x, y }) => ({
+    x: width / 2 + (x - across.middle) * scale,
+    y: height / 2 + (y - down.middle) * scale,
+  });
 
   const dot = (context, at, radius, style, alpha) => {
     context.globalAlpha = alpha;
@@ -150,9 +165,22 @@ const realTimeAt = (events, time) => {
     context.fillText(text, at.x, at.y);
   };
 
+  const boxOf = (context, text, at) => ({ left: at.x, right: at.x + context.measureText(text).width, y: at.y });
+
+  // Adds the box of a text to `boxes`, when the text covers no text of `boxes`.
+  const claim = (boxes, context, text, at) => {
+    const box = boxOf(context, text, at);
+    const isClear = boxes.every((other) =>
+      box.right < other.left || box.left > other.right || Math.abs(box.y - other.y) >= LINE_HEIGHT);
+    if (isClear) {
+      boxes.push(box);
+    }
+    return isClear;
+  };
+
   const clearMap = () => {
     ground.clearRect(0, 0, width, height);
-    [mapTime, edgeCount, dotCount] = [0, 0, 0];
+    [mapTime, edgeCount, dotCount, mapBoxes] = [0, 0, 0, []];
   };
 
   const drawMap = () => {
@@ -174,7 +202,7 @@ const realTimeAt = (events, time) => {
       ground.lineTo(to.x, to.y);
       // Each directory in the root shows its name.
       if (node.parent === 0 && parents.has(index)) {
-        names.push([node.name, to]);
+        names.push([node.name, { x: to.x + 6, y: to.y - 6 }]);
       }
     }
     ground.globalAlpha = 1;
@@ -184,7 +212,9 @@ const realTimeAt = (events, time) => {
       dot(ground, place(nodes[events[dotCount].node]), 1.75, color("file"), 1);
     }
     for (const [name, at] of names) {
-      write(ground, name, { x: at.x + 6, y: at.y - 6 }, color("muted"), 1);
+      if (claim(mapBoxes, ground, name, at)) {
+        write(ground, name, at, color("muted"), 1);
+      }
     }
   };
 
@@ -203,14 +233,16 @@ const realTimeAt = (events, time) => {
       current.set(event.actor, { event, strength });
     }
 
-    const labels = [];
+    // Each session shows its label. A file shows its name where there is space.
+    const boxes = [];
+    const names = [];
     actors.forEach(({ keyframes, label, subagent }, index) => {
       const position = positionOf(nodes, keyframes, time);
       if (!position) {
         return;
       }
       const alpha = Math.min(1, (time - keyframes[0].time) / FADE, (keyframes.at(-1).time - time) / FADE);
-      const angle = index * GOLDEN_ANGLE;
+      const angle = Math.PI / 4 + ((index * GOLDEN_ANGLE) % (1.5 * Math.PI));
       const distance = subagent ? 12 : 18;
       const center = place(position);
       const at = { x: center.x + distance * Math.cos(angle), y: center.y + distance * Math.sin(angle) };
@@ -224,15 +256,21 @@ const realTimeAt = (events, time) => {
         screen.moveTo(at.x, at.y);
         screen.lineTo(end.x, end.y);
         screen.stroke();
-        labels.push([file.name, { x: end.x + 8, y: end.y + 4 }, color("muted"), Math.min(alpha, glow.strength)]);
+        names.push([file.name, { x: end.x + 8, y: end.y + 4 }, color("muted"), Math.min(alpha, glow.strength)]);
       }
       dot(screen, at, subagent ? 3 : 6, color("text"), alpha);
       if (!subagent) {
-        labels.push([label, { x: at.x + 9, y: at.y + 4 }, color("text"), alpha]);
+        // The label is on the side of the dot that is away from the file.
+        const offset = at.x < center.x ? -9 - screen.measureText(label).width : 9;
+        const start = { x: at.x + offset, y: at.y + 4 };
+        boxes.push(boxOf(screen, label, start));
+        write(screen, label, start, color("text"), alpha);
       }
     });
-    for (const label of labels) {
-      write(screen, ...label);
+    for (const [name, at, style, alpha] of names) {
+      if (claim(boxes, screen, name, at)) {
+        write(screen, name, at, style, alpha);
+      }
     }
 
     clock.textContent = new Date(realTimeAt(events, time)).toLocaleString();
@@ -271,13 +309,16 @@ const realTimeAt = (events, time) => {
   const fit = () => {
     const ratio = devicePixelRatio;
     [width, height] = [innerWidth, innerHeight];
-    scale = Math.max(1, Math.min(width, height) / 2 - MARGIN) / extent;
+    scale = Math.min(
+      Math.max(1, width - 2 * MARGIN) / across.size,
+      Math.max(1, height - 2 * MARGIN) / down.size);
     for (const [canvas, context] of [[stage, screen], [map, ground]]) {
       canvas.width = width * ratio;
       canvas.height = height * ratio;
       // A new size resets the context.
       context.scale(ratio, ratio);
       context.font = FONT;
+      context.lineWidth = 0.75;
     }
     clearMap();
     draw();

@@ -10,7 +10,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::TAU;
 
-/// The distance between a node and its parent, from the center.
+/// The radius of the first ring. The ring of the depth `d` has the radius
+/// `RING * sqrt(d)`, thus a few deep files do not make the other rings small.
 pub const RING: f64 = 100.0;
 
 /// The part of the circle that belongs to a node, in radians. `start < end`.
@@ -145,7 +146,7 @@ impl<'a> Tree<'a> {
             };
             *before += weight;
             let middle = f64::midpoint(node.sector.start, node.sector.end);
-            let radius = RING * count(depth + 1);
+            let radius = RING * count(depth + 1).sqrt();
             node.x = radius * middle.cos();
             node.y = radius * middle.sin();
             if let Some(own) = depths.get_mut(index) {
@@ -308,7 +309,7 @@ mod tests {
         assert_eq!(file.name, "a.rs");
         assert_eq!(file.parent, tree.node_of("src"));
         assert!(close(width(file), TAU));
-        assert!(close(radius(file), 2.0 * RING));
+        assert!(close(radius(file), RING * f64::sqrt(2.0)));
     }
 
     #[test]
