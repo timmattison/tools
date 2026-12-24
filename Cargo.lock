@@ -8078,10 +8078,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termstate",
+ "termvideo",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
  "unicode-width",
+ "which",
 ]
 
 [[package]]

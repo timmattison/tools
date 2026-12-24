@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::annotation::{AnnotationId, AnnotationMarker};
+use crate::commands::Machine;
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
@@ -1029,16 +1030,16 @@ impl Editor {
         request: ExportRequest,
         progress: impl FnMut(ExportProgress) + Send + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
-        self.export_with(request, progress, std::env::var_os)
+        self.export_with(request, progress, Machine::of_the_user())
     }
 
-    /// `export` with the variables of the environment from `var`, so that a
-    /// test finds a `beta` of its own.
+    /// `export` on `machine`, so that a test finds a `beta` and an FFmpeg of its
+    /// own.
     pub(crate) fn export_with(
         &self,
         request: ExportRequest,
         mut progress: impl FnMut(ExportProgress) + Send + 'static,
-        var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+        machine: Machine,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
         let (kept, project) = match self.project_in(request.target.theme()) {
             Some(themed) => (None, themed),
@@ -1060,7 +1061,7 @@ impl Editor {
                         .await?
                 }
             };
-            crate::export::export_recording_with(recording, request, progress, var).await
+            crate::export::export_recording_with(recording, request, progress, machine).await
         }
     }
 

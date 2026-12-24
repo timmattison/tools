@@ -341,6 +341,34 @@ pub(crate) fn web_export_args(options: &ExportOptions) -> Result<Vec<String>, Nl
     Ok(args)
 }
 
+/// What an export takes from the machine that it runs on. A test gives a value of
+/// its own, thus it does not depend on the programs and the fonts of the machine.
+pub(crate) struct Machine {
+    /// The variables of the environment.
+    pub(crate) var: Box<dyn Fn(&'static str) -> Option<OsString> + Send + Sync>,
+    /// The font file of the text of a video. `None` takes the fonts of the system.
+    pub(crate) font: Option<PathBuf>,
+}
+
+impl Machine {
+    /// The machine of the user: the environment of this process, and the fonts
+    /// of the system.
+    pub(crate) fn of_the_user() -> Self {
+        Self::with_vars(std::env::var_os)
+    }
+
+    /// A machine with the variables of the environment from `var`, and the fonts
+    /// of the system.
+    pub(crate) fn with_vars(
+        var: impl Fn(&'static str) -> Option<OsString> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            var: Box::new(var),
+            font: None,
+        }
+    }
+}
+
 /// Directories where Homebrew puts binaries such as `ffmpeg`, which `beta`
 /// runs. A macOS app that starts from Finder or the Dock does not have them
 /// on its PATH.

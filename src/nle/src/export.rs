@@ -1,7 +1,6 @@
 //! The export of an edited project: the stages of an export, the settings of
 //! a `beta export` run, and the read of the progress that `beta` reports.
 
-use std::ffi::OsString;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::commands::{
-    run_beta, run_blocking, save_recording_to, video_export_args, web_export_args,
+    run_beta, run_blocking, save_recording_to, video_export_args, web_export_args, Machine,
 };
 use crate::error::NleError;
 use crate::types::{ExportFormat, ExportOptions, Recording};
@@ -212,19 +211,19 @@ pub async fn export_recording(
     request: ExportRequest,
     progress: impl FnMut(ExportProgress) + Send + 'static,
 ) -> Result<PathBuf, NleError> {
-    export_recording_with(recording, request, progress, std::env::var_os).await
+    export_recording_with(recording, request, progress, Machine::of_the_user()).await
 }
 
 /// The name of the work file that holds the rendered recording for `beta`.
 const WORK_FILE_NAME: &str = "render.json";
 
-/// `export_recording` with the variables of the environment from `var`, so
-/// that a test finds a `beta` of its own.
+/// `export_recording` on `machine`, so that a test finds a `beta` and an FFmpeg of
+/// its own.
 pub(crate) async fn export_recording_with(
     recording: Arc<Recording>,
     request: ExportRequest,
     mut progress: impl FnMut(ExportProgress) + Send + 'static,
-    var: impl Fn(&'static str) -> Option<OsString>,
+    machine: Machine,
 ) -> Result<PathBuf, NleError> {
     let output = output_path_text(&request.output_path)?.to_owned();
     let mut options = match &request.target {
@@ -268,7 +267,7 @@ pub(crate) async fn export_recording_with(
     };
 
     progress(ExportProgress::Writing);
-    run_beta(&args, &options.output_path, var, &mut progress).await?;
+    run_beta(&args, &options.output_path, machine.var, &mut progress).await?;
     // The work directory goes away here, and also when `?` returns early.
     drop(work_dir);
     Ok(request.output_path)
@@ -347,6 +346,8 @@ pub(crate) fn parse_progress_line(line: &str) -> Option<ExportProgress> {
         ReportLine::Frame { .. } | ReportLine::Other => None,
     }
 }
+
+pub(crate) mod video;
 
 #[cfg(test)]
 pub(crate) mod tests;

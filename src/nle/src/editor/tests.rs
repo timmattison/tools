@@ -1440,80 +1440,91 @@ fn render_in_fades_the_hud_from_the_background_of_its_theme() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_web_page_or_a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+async fn a_web_page_fades_the_hud_from_the_background_of_the_export_theme() {
     use crate::commands::tests::{finder_vars, home_with_beta_script};
     use crate::export::Theme;
 
-    let web = ExportTarget::Web {
-        theme: Theme::Dracula,
-        compress: false,
-    };
-    let video = |theme| ExportTarget::Video {
-        theme,
-        fps: None,
-        resolution: None,
-        optimize_web: false,
-    };
-    let cases = [
-        (
-            "a missing option, a web page",
-            None,
-            web.clone(),
-            "page.html",
-            "dracula",
-        ),
-        (
-            "a missing option, a video",
-            None,
-            video(Theme::Dracula),
-            "out.mp4",
-            "dracula",
-        ),
-        (
-            "a named option, a web page",
-            Some("monokai"),
-            web,
-            "page.html",
-            "dracula",
-        ),
-        (
-            "a named option, an auto video",
-            Some("dracula"),
-            video(Theme::Auto),
-            "out.mp4",
-            "auto",
-        ),
-    ];
     assert_ne!(
         hud_editor(None).render().unwrap(),
         hud_editor(Some("dracula")).render().unwrap(),
         "the theme must change the render, or the test proves nothing"
     );
     let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
-    for (name, option, target, file_name, expected) in cases {
+    for option in [None, Some("monokai")] {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(file_name);
+        let file = dir.path().join("page.html");
         let request = ExportRequest {
             output_path: file.clone(),
-            target,
+            target: ExportTarget::Web {
+                theme: Theme::Dracula,
+                compress: false,
+            },
         };
 
         hud_editor(option)
-            .export_with(request, |_| {}, finder_vars(&home))
+            .export_with(request, |_| {}, Machine::with_vars(finder_vars(&home)))
             .await
             .unwrap();
 
         // The expected render takes the same round trip through a file, which
         // rounds the event times.
         let expected_file = dir.path().join("expected.json");
-        hud_editor(Some(expected))
+        hud_editor(Some("dracula"))
             .export(recording_request(&expected_file), |_| {})
             .await
             .unwrap();
         assert_eq!(
             Recording::load(&file).unwrap(),
             Recording::load(&expected_file).unwrap(),
-            "{name}"
+            "{option:?}"
+        );
+    }
+}
+
+/// The frames of a video of `editor` in `theme`, with 2 frames for each second.
+#[cfg(unix)]
+async fn frames(editor: &Editor, theme: crate::export::Theme) -> Vec<u8> {
+    let machine = crate::export::video::tests::FakeMachine::that_keeps_frames();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("out.mp4");
+    let request = ExportRequest {
+        output_path: file.clone(),
+        target: ExportTarget::Video {
+            theme,
+            fps: std::num::NonZeroU32::new(2),
+            resolution: Some("160x120".parse().unwrap()),
+            optimize_web: false,
+        },
+    };
+    editor
+        .export_with(request, |_| {}, machine.machine())
+        .await
+        .unwrap();
+    std::fs::read(&file).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+    use crate::export::Theme;
+
+    // Each editor gives its own render, because its option names the theme.
+    let expected = |theme: Theme| {
+        let editor = hud_editor(Some(theme.as_str()));
+        async move { frames(&editor, theme).await }
+    };
+    let dracula = expected(Theme::Dracula).await;
+    let auto = expected(Theme::Auto).await;
+    assert!(dracula != auto, "the theme must change the frames");
+
+    for (option, theme, expected) in [
+        (None, Theme::Dracula, &dracula),
+        (Some("monokai"), Theme::Dracula, &dracula),
+        (Some("dracula"), Theme::Auto, &auto),
+    ] {
+        assert!(
+            frames(&hud_editor(option), theme).await == *expected,
+            "{option:?} in {theme:?}"
         );
     }
 }
@@ -1937,7 +1948,7 @@ async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the
     };
 
     editor
-        .export_with(request, |_| {}, finder_vars(&home))
+        .export_with(request, |_| {}, Machine::with_vars(finder_vars(&home)))
         .await
         .unwrap();
 

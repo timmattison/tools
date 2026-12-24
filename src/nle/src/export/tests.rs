@@ -151,7 +151,7 @@ fn a_video_export_runs_beta_on_the_rendered_recording() {
         Arc::new(recording()),
         request,
         collector(&reported),
-        finder_vars(&home),
+        Machine::with_vars(finder_vars(&home)),
     ));
 
     assert_eq!(
@@ -209,7 +209,7 @@ fn a_web_export_runs_beta_with_the_theme_and_compress() {
         Arc::new(recording()),
         request,
         |_| {},
-        finder_vars(&home),
+        Machine::with_vars(finder_vars(&home)),
     ));
 
     result.unwrap();
@@ -245,7 +245,7 @@ fn a_recording_export_writes_the_file_and_reports_writing() {
         Arc::new(recording()),
         request,
         collector(&reported),
-        |_| None,
+        Machine::with_vars(|_| None),
     ));
 
     assert_eq!(*reported.lock().unwrap(), [ExportProgress::Writing]);
@@ -266,7 +266,7 @@ fn a_recording_export_keeps_the_save_error_of_a_refused_name() {
         Arc::new(recording()),
         request,
         |_| {},
-        |_| None,
+        Machine::with_vars(|_| None),
     ));
 
     assert!(matches!(result, Err(NleError::SaveError(_))), "{result:?}");
@@ -312,7 +312,7 @@ fn an_output_path_that_is_not_utf8_is_refused_before_the_export() {
             Arc::new(recording()),
             request,
             collector(&reported),
-            finder_vars(&home),
+            Machine::with_vars(finder_vars(&home)),
         ));
 
         let Err(NleError::ExportError(text)) = result else {
@@ -347,7 +347,7 @@ fn a_failed_beta_gives_an_export_error_and_removes_the_work_file() {
         Arc::new(recording()),
         request,
         |_| {},
-        finder_vars(&home),
+        Machine::with_vars(finder_vars(&home)),
     ));
 
     let Err(NleError::ExportError(text)) = result else {
