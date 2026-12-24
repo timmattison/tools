@@ -1056,9 +1056,10 @@ mod tests {
     }
 
     /// The paint of the label has no clip, so this test sees what AppKit draws. The
-    /// paint of the load has a clip, which hides a text that has no ellipsis.
+    /// paint of the load has a clip, which hides a text that goes past its place.
     #[test]
-    fn a_text_that_is_too_long_ends_inside_its_place() {
+    fn a_text_that_is_too_long_ends_in_an_ellipsis_inside_its_place() {
+        let text = "1234567890123.45";
         let geometry = bar(THICKNESS);
         let areas = geometry.text_areas().expect("the bar holds the texts");
         let load = areas.load.expect("the bar holds the load");
@@ -1067,14 +1068,17 @@ mod tests {
         let view = View::new(geometry.columns());
         let before = render(view.history(), geometry, Appearance::Light);
         let mut after = before.clone();
-        assert!(draw_label(
-            &mut after,
-            "1234567890123.45",
-            load,
-            Appearance::Light
-        ));
+        assert!(draw_label(&mut after, text, load, Appearance::Light));
         let changes = changes(&before, &after);
         assert!(!changes.is_empty(), "no text");
+        // A wider place moves the ellipsis to the right. A text that wraps, or that has
+        // a cut end, is only the start of the text in the wider place.
+        let width = areas.name.width;
+        let mut wider = before;
+        let place = TextArea { width, ..load };
+        assert!(draw_label(&mut wider, text, place, Appearance::Light));
+        let is_different = |&(x, y): &(u32, u32)| after.pixel(x, y) != wider.pixel(x, y);
+        assert!(changes.iter().any(is_different), "no ellipsis");
         for (x, y) in changes {
             assert!(
                 columns.contains(&x) && rows.contains(&y),
