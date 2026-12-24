@@ -69,6 +69,7 @@
 //!   a script only when it is there, because the word can be an output file.
 //! - A command behind an unknown program whose name comes from a variable, for
 //!   example `setsid $RUNNER test`.
+//! - The same two behind a call of a function or a script from its own text.
 //! - A `cd` that does not run, because the command before its `&&` failed. The
 //!   audit takes each command before `&&` and `||` as successful.
 //! - The second turn of a loop. The audit reads the body one time, from the
@@ -533,10 +534,11 @@ impl Reader<'_> {
             current: start.clone(),
             start,
         };
-        // A source that starts itself gets this outcome.
+        // A source that starts itself gets this outcome. Nobody knows yet if the
+        // source runs its arguments.
         self.reading(&context).outcome = Outcome {
             end: context.current.clone(),
-            arguments: Uses::from([(Use::Run, context.current.clone())]),
+            arguments: Uses::from([(Use::Passed, context.current.clone())]),
         };
         let outcome = self.outcome(context.clone(), read);
         self.reading(&context).outcome = outcome.clone();
