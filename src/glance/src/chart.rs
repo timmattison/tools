@@ -1,16 +1,21 @@
-//! The two charts of the status item, drawn into a pixel buffer.
+//! The two charts of one host, drawn into a pixel buffer.
 //!
-//! Each chart has a frame and is as high as the status bar, in whole points.
-//! The two charts sit side by side and share one border, with no gap. The left
-//! chart shows the CPU share. The right chart shows the memory in use, in the
-//! color of the pressure level.
+//! The status item shows them in the menu bar, and [`crate::matrix`] shows them
+//! on an LED matrix. In the menu bar, each chart is as high as the status bar,
+//! in whole points.
 //!
-//! Each sample is one point wide. Each chart has 32 columns inside its frame,
-//! and it shows that number of the newest samples, with the newest at the right
-//! edge. The label rows lie at the top of the interior. The shell gets the
-//! glyphs of the name of the host from AppKit, and [`Pixmap::paint_label`]
-//! paints them. Where the name crosses a column or a frame, its ink is black
-//! or white, whichever contrasts more with the pixel behind it.
+//! Each chart has a frame. The two charts sit side by side and share one
+//! border, with no gap. The left chart shows the CPU share. The right chart
+//! shows the memory in use, in the color of the pressure level.
+//!
+//! Each sample is one point wide. The [`Geometry`] holds the number of columns
+//! inside the frame of each chart: 32 in the status item. A chart shows that
+//! number of the newest samples, with the newest at the right edge. The label
+//! rows lie at the top of the interior. The shell gets the glyphs of the name of
+//! the host from AppKit, the matrix gets them from [`crate::font`], and
+//! [`Pixmap::paint_label`] paints them. Where the name crosses a column or a
+//! frame, its ink is black or white, whichever contrasts more with the pixel
+//! behind it.
 //!
 //! The drawing is pure arithmetic on a plain buffer, so a test reads each
 //! pixel and AppKit only has to show the bytes.
@@ -19,7 +24,7 @@
 //! and high.
 
 use std::fmt;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 
 use crate::history::History;
 use crate::pressure::Level;
@@ -56,12 +61,11 @@ const BAR_DARK: Rgba = [0, 0, 0, 255];
 
 /// The width of the frame of each chart, in points.
 pub const FRAME_POINTS: u32 = 1;
-/// The number of columns inside the frame of each chart, thus the number of
-/// samples that each chart shows. With one shared border, the image is
-/// 67 points wide, and the label gets 65 points between the two outer frames.
-/// That holds a host name such as `M4-Pro-Mac-Mini` (62.7 points in the label
-/// font) with no ellipsis.
-const CHART_COLUMNS: u32 = 32;
+/// The number of columns of each chart of the status item. With one shared
+/// border, the image is 67 points wide, and the label gets 65 points between
+/// the two outer frames. That holds a host name such as `M4-Pro-Mac-Mini`
+/// (62.7 points in the label font) with no ellipsis.
+const STATUS_ITEM_COLUMNS: NonZeroU16 = NonZeroU16::new(32).unwrap();
 
 /// The number of bytes of one pixel.
 const BYTES_PER_PIXEL: usize = 4;
@@ -140,13 +144,15 @@ impl fmt::Display for GeometryError {
 
 impl std::error::Error for GeometryError {}
 
-/// The height of the charts in points, the pixels per point, and the label.
+/// The height of the charts in points, the columns of each chart, the pixels
+/// per point, and the label.
 ///
 /// The height of the image is the height of each chart. The width of the image
-/// does not depend on the height.
+/// comes from the columns, and it does not depend on the height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
     height_points: u32,
+    columns: NonZeroU16,
     scale: u32,
     label_points: Option<u32>,
 }
@@ -163,9 +169,9 @@ impl Geometry {
     /// # Errors
     ///
     /// Returns an error if the height is below `MIN_HEIGHT_POINTS` or the scale is 0.
-    pub fn new(
+    pub const fn new(
         height_points: u32,
-        _columns: NonZeroU16,
+        columns: NonZeroU16,
         scale: u32,
     ) -> Result<Geometry, GeometryError> {
         if height_points < Self::MIN_HEIGHT_POINTS {
@@ -176,12 +182,14 @@ impl Geometry {
         }
         Ok(Geometry {
             height_points,
+            columns,
             scale,
             label_points: None,
         })
     }
 
-    /// Makes the geometry of the status bar of the screen.
+    /// Makes the geometry of the status bar of the screen, with the 32 columns
+    /// of the status item in each chart.
     ///
     /// The inputs are `NSStatusBar.thickness`, `NSScreen.backingScaleFactor`,
     /// and the line height of the label text. The line height is `None` when
@@ -209,6 +217,7 @@ impl Geometry {
             .filter(|label| *label <= interior);
         Geometry {
             height_points,
+            columns: STATUS_ITEM_COLUMNS,
             scale,
             label_points,
         }
@@ -218,7 +227,7 @@ impl Geometry {
     /// share the border between them.
     #[must_use]
     pub fn image_width_points(self) -> u32 {
-        CHART_COUNT * chart_width_points() - FRAME_POINTS
+        CHART_COUNT * self.chart_width_points() - FRAME_POINTS
     }
 
     /// The height of the whole image in points. It is the height of each chart.
@@ -230,9 +239,13 @@ impl Geometry {
     /// The number of columns inside each frame, thus the number of samples
     /// that each chart shows. It does not depend on the height.
     #[must_use]
-    pub fn columns(self) -> std::num::NonZeroUsize {
-        let columns = usize::try_from(CHART_COLUMNS).unwrap_or(usize::MAX);
-        std::num::NonZeroUsize::new(columns).unwrap_or(std::num::NonZeroUsize::MIN)
+    pub fn columns(self) -> NonZeroUsize {
+        self.columns.into()
+    }
+
+    /// The width of one chart in points: its columns and the frame on each side.
+    fn chart_width_points(self) -> u32 {
+        u32::from(self.columns.get()) + 2 * FRAME_POINTS
     }
 
     /// The rows of the label, in points from the top of the image.
@@ -254,11 +267,6 @@ impl Geometry {
     pub fn scale(self) -> u32 {
         self.scale
     }
-}
-
-/// The width of one chart in points: its columns and the frame on each side.
-fn chart_width_points() -> u32 {
-    CHART_COLUMNS + 2 * FRAME_POINTS
 }
 
 /// Converts a number that is already whole into a `u32`.
@@ -504,11 +512,15 @@ impl Glyphs {
     /// has the same shape in black and in white, so both inks get the same
     /// coverage.
     #[must_use]
-    pub fn bitmap(width: u32, height: u32, _covers: impl Fn(u32, u32) -> bool) -> Glyphs {
+    pub fn bitmap(width: u32, height: u32, covers: impl Fn(u32, u32) -> bool) -> Glyphs {
+        let covers = &covers;
+        let values = (0..height)
+            .flat_map(|y| (0..width).map(move |x| if covers(x, y) { u8::MAX } else { 0 }))
+            .collect();
         let coverage = Coverage {
             width,
             height,
-            values: Vec::new(),
+            values,
         };
         Glyphs {
             light: coverage.clone(),
@@ -670,10 +682,17 @@ fn memory_rows(percent_in_use: u8, rows: u32) -> u32 {
 /// The function draws no text. The label rows stay empty for the shell.
 #[must_use]
 pub fn render(history: &History<Sample>, geometry: Geometry, appearance: Appearance) -> Pixmap {
+    render_with_frame(history, geometry, appearance.frame())
+}
+
+/// Draws the two charts of the history as [`render`] does, with each frame in
+/// the color `frame`.
+#[must_use]
+pub fn render_with_frame(history: &History<Sample>, geometry: Geometry, frame: Rgba) -> Pixmap {
     let scale = geometry.scale;
     let height = geometry.height_points;
-    let width = chart_width_points();
-    let columns = CHART_COLUMNS;
+    let width = geometry.chart_width_points();
+    let columns = u32::from(geometry.columns.get());
     let mut pixmap = Pixmap::empty(
         geometry.image_width_points(),
         geometry.image_height_points(),
@@ -687,13 +706,7 @@ pub fn render(history: &History<Sample>, geometry: Geometry, appearance: Appeara
     let chart_origins = [0, width - FRAME_POINTS];
 
     for origin in chart_origins {
-        pixmap.fill(
-            origin * scale,
-            0,
-            width * scale,
-            height * scale,
-            appearance.frame(),
-        );
+        pixmap.fill(origin * scale, 0, width * scale, height * scale, frame);
         pixmap.fill(
             (origin + FRAME_POINTS) * scale,
             interior_top,
@@ -741,19 +754,11 @@ pub fn render(history: &History<Sample>, geometry: Geometry, appearance: Appeara
     pixmap
 }
 
-/// Draws the two charts of the history as [`render`] does, with a frame in the
-/// color `frame`.
-#[must_use]
-pub fn render_with_frame(history: &History<Sample>, geometry: Geometry, _frame: Rgba) -> Pixmap {
-    render(history, geometry, Appearance::Dark)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cpu::{CpuShare, Ticks};
     use crate::pressure::Pressure;
-    use std::num::NonZeroUsize;
 
     /// The scales that each pixel test runs at.
     const SCALES: [u32; 2] = [1, 2];
