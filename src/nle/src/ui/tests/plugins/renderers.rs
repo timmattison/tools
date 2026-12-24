@@ -426,3 +426,26 @@ async fn a_renderer_in_edit_keeps_the_edit_when_a_different_one_moves_over_it() 
     list.save("new");
     list.assert_captions(&["x", "new", "a"]).await;
 }
+
+/// The undo puts an equal renderer at a lower index than the renderer in edit,
+/// and a different renderer at the index of the edit. The panel cannot tell which
+/// equal renderer is in edit, thus the edit ends until the redo.
+#[tokio::test]
+async fn an_edit_ends_when_more_than_one_equal_renderer_can_be_its_target() {
+    let mut list = List::of(&["a", "x", "b", "x"]).await;
+    list.click(3, EDIT);
+    list.click(3, UP);
+    let undo = list.app.window.undo_button();
+    list.app.window.click(undo);
+    list.assert_captions(&["a", "x", "b", "x"]).await;
+    let panel = list.app.panel();
+    assert!(panel.contains(">Add Renderer</button>"), "{panel}");
+    assert!(!panel.contains(">Save Renderer</button>"), "{panel}");
+
+    let redo = list.app.window.redo_button();
+    list.app.window.click(redo);
+    let panel = list.app.panel();
+    assert!(panel.contains(">Save Renderer</button>"), "{panel}");
+    list.save("new");
+    list.assert_captions(&["a", "x", "new", "b"]).await;
+}
