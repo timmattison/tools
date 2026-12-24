@@ -1930,7 +1930,8 @@ fn the_version_names_the_build_that_runs() {
         .split_once(", ")
         .unwrap_or_else(|| panic!("the version shows no state of the tree: {version:?}"));
     assert!(
-        hash == "unknown" || hash.chars().all(|letter| letter.is_ascii_hexdigit()),
+        // Only a release build names its commit. Each other build gives `dev`.
+        matches!(hash, "dev" | "unknown") || hash.chars().all(|letter| letter.is_ascii_hexdigit()),
         "the version shows the commit {hash:?}, which is no commit hash"
     );
     assert!(
