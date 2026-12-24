@@ -824,6 +824,7 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "node -e 'run()'\n",
         "node --eval='run()'\n",
         "python3 -c 'run()'\n",
+        "perl -pe 's/a/b/' x\n",
         "python3 <<EOF\nrun()\nEOF\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
