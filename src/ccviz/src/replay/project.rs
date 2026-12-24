@@ -1,15 +1,23 @@
 //! The project of a replay: the directory that it shows, and the file events
 //! that belong to it.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use crate::reader::{FileEvent, FileEventKind};
+use crate::reader::{repository_of_worktrees_dir, FileEvent, FileEventKind};
 
 /// The name of the node that holds each file outside the project.
 pub const OUTSIDE: &str = "(outside)";
+
+/// The directory of Claude Code in a repository.
+const CLAUDE_DIR: &str = ".claude";
+/// The directory in [`CLAUDE_DIR`] that holds worktrees.
+const CLAUDE_WORKTREES_DIR: &str = "worktrees";
+/// The first component of a path in a home directory.
+const HOME_DIR: &str = "~";
 
 /// The directory that a replay shows.
 #[derive(Debug, Clone)]
@@ -49,31 +57,179 @@ impl Project {
     /// that the user gave and the path with no symbolic link in it.
     #[must_use]
     pub fn new(names: impl IntoIterator<Item = PathBuf>) -> Self {
-        Self { roots: Vec::new() }
+        let mut roots = Vec::new();
+        for name in names {
+            let mut root = normalize(&name);
+            while let Some(repository) = without_outer_worktree(&root) {
+                root = repository;
+            }
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        Self { roots }
     }
 
     /// The path of `path` below the project, with `/` between the components.
     /// `None` when it is outside. `""` for the project itself.
+    ///
+    /// A path in a worktree of the project is the same path in the project.
+    /// The function reads no file system, thus this is also true for a worktree
+    /// that is gone.
     #[must_use]
     pub fn relative(&self, path: &Path) -> Option<String> {
-        None
+        let mut path = normalize(path);
+        loop {
+            let below = self
+                .roots
+                .iter()
+                .filter_map(|root| path.strip_prefix(root).ok())
+                .find(|rest| !starts_with_claude_worktree(rest));
+            if let Some(rest) = below {
+                return Some(with_slashes(rest));
+            }
+            // A directory with the name of a worktrees directory can be in the
+            // project. Thus this step comes after the compare with the roots.
+            path = without_outer_worktree(&path)?;
+        }
     }
 
     /// The activities of the project, in the order of time.
+    ///
+    /// An event belongs to the project when its `cwd` is in the project. A copy
+    /// of a session repeats the ID of a call, thus each ID counts one time, and
+    /// the earliest event counts. `resolve` follows the symbolic links of a
+    /// path that is not in the project by its name, for example
+    /// [`resolve_links`].
     #[must_use]
     pub fn activities(
         &self,
         events: &[FileEvent],
         resolve: impl Fn(&Path) -> PathBuf,
     ) -> Vec<Activity> {
-        Vec::new()
+        let mut events: Vec<&FileEvent> = events
+            .iter()
+            .filter(|event| self.relative(Path::new(&*event.cwd)).is_some())
+            .collect();
+        // The sort is stable, thus events of one time keep their order.
+        events.sort_by_key(|event| event.time);
+        let mut calls = HashSet::new();
+        events
+            .into_iter()
+            .filter(|event| event.call_id.as_deref().is_none_or(|id| calls.insert(id)))
+            .map(|event| Activity {
+                time: event.time,
+                actor: Actor {
+                    session: Arc::clone(&event.session),
+                    subagent: event.is_sidechain.then(|| Subagent(event.agent.clone())),
+                },
+                path: self.path_of(event, &resolve),
+                kind: event.kind,
+            })
+            .collect()
+    }
+
+    /// The path that the replay shows for the file of `event`. A file outside
+    /// the project shows only its name.
+    fn path_of(&self, event: &FileEvent, resolve: impl Fn(&Path) -> PathBuf) -> String {
+        let named = Path::new(&*event.path);
+        // Claude Code changes `~` into a home directory, thus such a path does
+        // not start at the working directory.
+        let in_home = named.starts_with(HOME_DIR);
+        let path = if in_home {
+            normalize(named)
+        } else {
+            normalize(&Path::new(&*event.cwd).join(named))
+        };
+        let inside = if in_home {
+            None
+        } else {
+            self.relative(&path)
+                .or_else(|| self.relative(&resolve(&path)))
+        };
+        inside.unwrap_or_else(|| match path.file_name() {
+            Some(name) => format!("{OUTSIDE}/{}", name.to_string_lossy()),
+            None => OUTSIDE.to_owned(),
+        })
     }
 }
 
 /// Follows the symbolic links of the longest part of `path` that exists.
 #[must_use]
 pub fn resolve_links(path: &Path) -> PathBuf {
-    PathBuf::new()
+    for ancestor in path.ancestors() {
+        if let (Ok(real), Ok(rest)) = (ancestor.canonicalize(), path.strip_prefix(ancestor)) {
+            // A join with an empty path adds a separator at the end.
+            return if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Removes each `.` of `path`, and each `..` with the component before it. A
+/// `..` at the root does nothing. The function reads no file system.
+fn normalize(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
+/// `path` with its outermost worktree replaced by the repository of that
+/// worktree. `None` when `path` is in no worktree.
+///
+/// A worktree is `X-worktrees/<name>`, or `.claude/worktrees/<name>`.
+fn without_outer_worktree(path: &Path) -> Option<PathBuf> {
+    let components: Vec<Component<'_>> = path.components().collect();
+    let mut before = PathBuf::new();
+    for (index, component) in components.iter().enumerate() {
+        let rest = components.get(index..)?;
+        if starts_with_claude_worktree(&rest.iter().collect::<PathBuf>()) {
+            before.extend(rest.iter().skip(3));
+            return Some(before);
+        }
+        let repository = component
+            .as_os_str()
+            .to_str()
+            .and_then(repository_of_worktrees_dir);
+        if let Some(repository) = repository.filter(|_| rest.len() > 1) {
+            before.push(repository);
+            before.extend(rest.iter().skip(2));
+            return Some(before);
+        }
+        before.push(component);
+    }
+    None
+}
+
+/// Whether `path` starts with `.claude/worktrees/<name>`.
+fn starts_with_claude_worktree(path: &Path) -> bool {
+    let mut components = path.components().map(Component::as_os_str);
+    components.next().is_some_and(|name| name == CLAUDE_DIR)
+        && components
+            .next()
+            .is_some_and(|name| name == CLAUDE_WORKTREES_DIR)
+        && components.next().is_some()
+}
+
+/// `path` with `/` between its components.
+fn with_slashes(path: &Path) -> String {
+    let names: Vec<_> = path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect();
+    names.join("/")
 }
 
 #[cfg(test)]
