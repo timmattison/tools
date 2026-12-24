@@ -1035,6 +1035,8 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "x=${X:-${Y:-`cargo test`}}\n",
         "echo $(( $(cargo test 2>&1 | wc -l) + 0 ))\n",
         "sh -c \"echo ${X:-$(cargo test)}\"\n",
+        "[[ -n \"$(cargo test)\" ]]\n",
+        "[[ $a == x && ! ( $b == y || `cargo test` =~ ok ) ]]\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
     }
@@ -1105,6 +1107,9 @@ fn a_hook_with_fast_checks_is_clean() {
         "msg+=\"$x\"\n",
         "base=\"${BASE:-$(git merge-base origin/main HEAD)}\"\n",
         "sh -c \"echo ${x//\\\"/_}\"\n",
+        "[[ \"$msg\" == *'`cargo test`'* ]] && echo x\n",
+        "[[ \"$diff\" == *'```'* ]] && echo x\n",
+        "[[ $a =~ ^(feat|fix)(\\(.+\\))?!?:\\ .+$ && ! $b =~ [\\'\\\"] ]] || exit 1\n",
     ] {
         let files = [
             ("scripts/fast.sh", "cargo test\n"),
