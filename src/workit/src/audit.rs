@@ -127,8 +127,10 @@ impl Rule {
             }
             Self::ManyBins => "Make one binary with subcommands (RUST-BUILD-WRITES.md, rule 5).",
             Self::BuildScript => {
-                "Remove the build script. If the package cannot work without it, get a decision, \
-                 and record the exception in docs/build-cache.md (RUST-BUILD-CACHE.md, pattern 1)."
+                "Remove the build script. If the package cannot work without it, get a decision. \
+                 Then add the heading \"### `<package>`: <reason>\" below \
+                 \"## Recorded exceptions\" in docs/build-cache.md (RUST-BUILD-CACHE.md, \
+                 pattern 1)."
             }
             Self::SlowPreCommit => {
                 "Move the command to the pre-push hook and to CI (CHECK-STAGES.md)."

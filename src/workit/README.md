@@ -82,6 +82,14 @@ Fixes:
 The column `PACKAGE` holds the name of the package. For a finding about a file, it holds the path of the file
 relative to the repository: the root manifest, a hook, a script, or a `package.json`.
 
+A record in `docs/build-cache.md` is a level-3 heading below the level-2 heading `## Recorded exceptions`:
+
+```markdown
+### `<package>`: <reason>
+```
+
+The names before the colon are the packages of the record. The reason after the colon can hold code.
+
 Not each finding is a fault. A plugin needs `cdylib`, and two programs with different privileges need two
 binaries. Accept such a finding with `--allow`.
 
