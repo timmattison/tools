@@ -36,15 +36,23 @@ pub struct RedactionMark {
 /// in the window.
 #[must_use]
 pub fn redaction_marks(times: &[f64], frame: Frame) -> Vec<RedactionMark> {
-    let _ = frame;
-    times
-        .iter()
-        .map(|&time| RedactionMark {
-            start: time,
-            end: time,
-            count: 1,
-        })
-        .collect()
+    let pixels_per_second = frame.pixels_per_second();
+    let mut marks: Vec<RedactionMark> = Vec::new();
+    for &time in times {
+        match marks.last_mut() {
+            Some(mark) if (time - mark.start) * pixels_per_second < MERGE_DISTANCE => {
+                mark.end = time;
+                mark.count += 1;
+            }
+            _ => marks.push(RedactionMark {
+                start: time,
+                end: time,
+                count: 1,
+            }),
+        }
+    }
+    marks.retain(|mark| frame.x_of(mark.end) >= 0.0 && frame.x_of(mark.start) <= frame.width());
+    marks
 }
 
 #[cfg(test)]
