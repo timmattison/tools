@@ -331,7 +331,12 @@ impl Manifest {
     /// separator. An install makes the URL and the new file of the component from
     /// them. [`PluginFolder::component`] finds the component of a folder.
     pub fn entry_parts(&self) -> impl Iterator<Item = &str> {
-        std::iter::empty()
+        // `parse_entry` made the path from text, and it refused each part that is
+        // not a name or `.`.
+        self.entry.components().filter_map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
     }
 
     /// The typed value of each declared option for a project, in the declared
