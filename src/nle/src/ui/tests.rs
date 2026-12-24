@@ -4770,6 +4770,18 @@ fn the_bar_of_an_annotation_takes_the_pointer_and_its_text_is_not_selectable() {
     }
 }
 
+/// A drag can put a bar over a bar that the view draws later. The bar of the drag
+/// stays above it, and under the playhead.
+#[test]
+fn the_bar_of_a_drag_is_above_the_other_bars_and_under_the_playhead() {
+    let bar = z_index(".annotation-mark");
+    let playhead = z_index(".timeline-playhead");
+    for class in [".annotation-mark-dragged", ".annotation-mark-resized"] {
+        let dragged = z_index(class);
+        assert!(dragged > bar && dragged < playhead, "{class}: {dragged:?}");
+    }
+}
+
 /// The selectors of the rules of the style sheet, in source order.
 fn style_selectors() -> Vec<&'static str> {
     STYLE
