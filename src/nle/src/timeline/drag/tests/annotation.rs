@@ -30,25 +30,39 @@ fn full_timeline(start: f64, duration: f64) -> EditProject {
     with_annotation(arranged(vec![vec![clip(1, 0.0, 60.0)]]), start, duration)
 }
 
+/// The press on annotation 1 of `project` at `x` pixels in the window of
+/// `frame`, at the height `BAR_Y`.
+fn press_at_x(project: &EditProject, x: f64, frame: Frame) -> AnnotationDrag {
+    let pointer = Point { x, y: BAR_Y };
+    AnnotationDrag::press_at(project, AnnotationId(1), pointer, frame)
+        .expect("an annotation of the project")
+}
+
 /// The press on annotation 1 of `project` at `time` seconds, in the window of
 /// `frame()`: 20 pixels for each second.
 fn press_bar(project: &EditProject, time: f64) -> AnnotationDrag {
-    let pointer = Point {
-        x: frame().x_of(time),
-        y: BAR_Y,
-    };
-    AnnotationDrag::press_at(project, AnnotationId(1), pointer, frame())
-        .expect("an annotation of the project")
+    press_at_x(project, frame().x_of(time), frame())
 }
 
 /// `drag` after a move of the pointer to `time` seconds, with the playhead at
 /// zero.
 fn to_time(drag: AnnotationDrag, project: &EditProject, time: f64) -> AnnotationDrag {
+    to_time_with_playhead(drag, project, time, 0.0)
+}
+
+/// `drag` after a move of the pointer to `time` seconds, with the playhead at
+/// `playhead` seconds.
+fn to_time_with_playhead(
+    drag: AnnotationDrag,
+    project: &EditProject,
+    time: f64,
+    playhead: f64,
+) -> AnnotationDrag {
     let pointer = Point {
         x: frame().x_of(time),
         y: BAR_Y,
     };
-    drag.follow(pointer, frame(), project, 0.0)
+    drag.follow(pointer, frame(), project, playhead)
 }
 
 /// The time span that `drag` gives its annotation.
@@ -150,11 +164,13 @@ fn a_moved_bar_snaps_to_the_targets_of_a_clip_drag() {
         5.0,
     );
     let moved_start = |start: f64, playhead: f64| {
-        let pointer = Point {
-            x: frame().x_of(start),
-            y: BAR_Y,
-        };
-        span(press_bar(&project, 10.0).follow(pointer, frame(), &project, playhead)).start
+        span(to_time_with_playhead(
+            press_bar(&project, 10.0),
+            &project,
+            start,
+            playhead,
+        ))
+        .start
     };
     assert_close(moved_start(20.4, 0.0), 20.0);
     assert_close(moved_start(25.3, 0.0), 25.0);
@@ -276,12 +292,7 @@ fn a_drag_of_the_right_edge_changes_the_duration_and_keeps_the_start() {
 fn a_press_on_the_last_8_px_of_a_bar_grips_its_right_edge_and_the_rest_moves_it() {
     // The bar is from 200 px to 300 px.
     let project = full_timeline(10.0, 5.0);
-    let grip_at = |x: f64| {
-        let pointer = Point { x, y: BAR_Y };
-        AnnotationDrag::press_at(&project, AnnotationId(1), pointer, frame())
-            .expect("an annotation of the project")
-            .grip()
-    };
+    let grip_at = |x: f64| press_at_x(&project, x, frame()).grip();
     assert_eq!(grip_at(300.0 - HANDLE_WIDTH), Grip::End);
     assert_eq!(grip_at(300.0 - HANDLE_WIDTH - 0.1), Grip::Body);
     // The left edge has no handle of its own.
@@ -309,12 +320,7 @@ fn a_drag_of_the_right_edge_leaves_the_bar_at_least_the_minimum_width() {
 fn a_zoom_out_during_the_drag_of_the_right_edge_does_not_make_a_short_bar_longer() {
     // The bar is 50 px wide at 100 px each second, and 10 px at 20 px.
     let project = full_timeline(10.0, 0.5);
-    let pointer = Point {
-        x: zoomed_frame().x_of(10.5),
-        y: BAR_Y,
-    };
-    let press = AnnotationDrag::press_at(&project, AnnotationId(1), pointer, zoomed_frame())
-        .expect("an annotation of the project");
+    let press = press_at_x(&project, zoomed_frame().x_of(10.5), zoomed_frame());
     assert_eq!(press.grip(), Grip::End);
     let drag = to_time(press, &project, 0.0);
     assert_eq!(
@@ -335,11 +341,7 @@ fn the_right_edge_snaps_to_the_targets_of_a_clip_drag() {
         5.0,
     );
     let moved_end = |end: f64, playhead: f64| {
-        let pointer = Point {
-            x: frame().x_of(end),
-            y: BAR_Y,
-        };
-        let drag = press_bar(&project, 15.0).follow(pointer, frame(), &project, playhead);
+        let drag = to_time_with_playhead(press_bar(&project, 15.0), &project, end, playhead);
         assert_eq!(span(drag).start, 10.0);
         span(drag).end()
     };
