@@ -163,7 +163,7 @@ fn number(value: f64) -> String {
     format!("{value:.2}")
 }
 
-/// A count as a float. Each count of a page is at most a few thousand.
+/// A count as a float.
 fn count(value: usize) -> f64 {
     u32::try_from(value).map_or(f64::INFINITY, f64::from)
 }
