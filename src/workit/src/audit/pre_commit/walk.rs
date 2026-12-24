@@ -84,9 +84,23 @@ impl Reader<'_> {
             }
             ast::Command::Function(function) => self.define(function, context),
             ast::Command::ExtendedTest(test, redirects) => {
-                self.substitutions(&test.to_string(), context);
+                self.test(&test.expr, context);
                 self.redirects(redirects.as_ref(), context);
             }
+        }
+    }
+
+    /// Reads each operand of the `[[ ]]` test `test`.
+    fn test(&mut self, test: &ast::ExtendedTestExpr, context: &Context) {
+        use ast::ExtendedTestExpr as Test;
+        match test {
+            Test::And(left, right) | Test::Or(left, right) => {
+                self.test(left, context);
+                self.test(right, context);
+            }
+            Test::Not(inner) | Test::Parenthesized(inner) => self.test(inner, context),
+            Test::UnaryTest(_, operand) => self.words([operand], context),
+            Test::BinaryTest(_, left, right) => self.words([left, right], context),
         }
     }
 
