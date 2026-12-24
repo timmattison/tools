@@ -45,3 +45,119 @@
   `workit --exclude vendor`, `workit --include-worktrees`,
   `workit --no-default-excludes`.
 - To install: `cargo install --git https://github.com/timmattison/tools workit`
+
+## workit audit
+
+`workit audit <directory>...` reports each Cargo workspace below a directory that breaks a rule for small and
+cacheable Rust builds. It reads `cargo metadata`, the root manifest, the source of each binary, and the
+pre-commit hook. It builds nothing, and it changes nothing.
+
+```console
+$ workit audit ~/code/crab
+octo/crab (/home/me/code/crab)
+ PACKAGE            FINDING               COUNT  DETAIL
+ .husky/pre-commit  slow-pre-commit           1  cargo test
+ Cargo.toml         debug-info-workspace      1  profile.dev.debug is not set
+ claw               test-targets              2  cli, grip
+
+Fixes:
+ ...
+```
+
+### The findings
+
+| Finding | What breaks the rule | What the count counts |
+| --- | --- | --- |
+| `debug-info-dependencies` | A dev build or a test build gives a dependency more than `line-tables-only` | The settings that cause it |
+| `debug-info-workspace` | The same, for a crate of the workspace | The settings that cause it |
+| `test-targets` | A package has more than one target of kind `test` | The targets |
+| `bin-harness` | A binary has `test = true`, and no file of its module tree holds a test | The binaries |
+| `unused-crate-type` | A library declares `staticlib` or `cdylib` | The crate types |
+| `many-bins` | A package has more than one binary | The binaries |
+| `build-script` | A package has a build script, and no heading below `## Recorded exceptions` of `docs/build-cache.md` names the package | The build scripts |
+| `slow-pre-commit` | `.husky/pre-commit`, or a script that it starts, runs `cargo test`, `cargo nextest` or `cargo build` | The commands |
+| `pre-commit-not-read` | The hook starts a script that the audit cannot read | The reasons |
+| `stale-allow` | An entry of `--allow` matches no finding | 1 |
+
+The column `PACKAGE` holds the name of the package. For a finding about a file, it holds the path of the file
+relative to the repository: the root manifest, a hook, a script, or a `package.json`.
+
+Not each finding is a fault. A plugin needs `cdylib`, and two programs with different privileges need two
+binaries. Accept such a finding with `--allow`.
+
+### The directories
+
+The audit reports one table for each repository. The name of the repository is `owner/repo` of its remote
+`origin`. If there is no such remote, the name is the name of the directory.
+
+The walk does not read a linked worktree, a `target` or `node_modules` directory, a hidden directory, or a
+directory that a `.gitignore` excludes. A linked worktree is a correct argument.
+
+### The pre-commit hook
+
+The audit follows each shell script and each script of a `package.json` that the hook starts. It does not ask
+if a branch of the script runs. A script in a different language, for example TypeScript, gets the finding
+`pre-commit-not-read`, and so does a script that the audit cannot find.
+
+The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
+`lint-staged`.
+
+### Accepted findings
+
+`--allow <file>` reads a TOML list of accepted findings:
+
+```toml
+[[allow]]
+repository = "octo/crab"
+package = "claw-plugin"
+finding = "unused-crate-type"
+reason = "The host loads the plugin as a cdylib."
+```
+
+Each key is necessary. An entry hides one finding of one package. An entry that matches no finding is the
+finding `stale-allow`. If the run did not audit all of the repository of an entry, the run gives a note, and
+the entry is not stale.
+
+### The exit code
+
+| Code | Meaning |
+| --- | --- |
+| 0 | No finding |
+| 1 | A finding |
+| 2 | A usage error, a directory with no Cargo workspace, or a file that the audit cannot read or parse |
+
+A repository with a file that the audit cannot read is never "clean". The error says what to do.
+
+### JSON
+
+`--json` prints one JSON document and nothing else:
+
+```json
+{
+  "version": 1,
+  "repositories": [
+    {
+      "repository": "octo/crab",
+      "path": "/home/me/code/crab",
+      "workspaces": ["Cargo.toml"],
+      "complete": true,
+      "accepted": 0,
+      "findings": [
+        {
+          "manifest": "Cargo.toml",
+          "package": "claw",
+          "finding": "test-targets",
+          "count": 2,
+          "detail": "cli, grip"
+        }
+      ]
+    }
+  ],
+  "notes": [],
+  "errors": []
+}
+```
+
+`complete` is `false` when the audit could not read a part of the repository. `accepted` is the number of the
+findings that `--allow` removed. `manifest` is the root manifest of the workspace, and it is `null` for a
+finding about the hook or about an entry of `--allow`.

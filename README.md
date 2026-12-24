@@ -70,6 +70,13 @@ A shared Rust library that runs a child program with a time limit. It drains std
 so a chatty child cannot fill a pipe. It kills and reaps a child that does not finish in time, so a hung child
 cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 
+### modtree
+A shared Rust library that reads the module tree of a Rust target, and says whether it holds a test. It follows each
+`mod` item to the file that rustc reads for it, with `#[path]`. Used by `workit audit` to find a test harness that no
+test needs.
+
+See [src/modtree/README.md](src/modtree/README.md) for the rules.
+
 ### nle-plugins and nle-plugin-guest
 The two sides of a filter plugin of `nle`. `nle-plugins` loads a plugin folder and runs its WASM component in a
 sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate that the author of a
@@ -168,6 +175,6 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [wl](src/wl/README.md) — Shows which process is listening on a given port, and says so when it cannot see the owner.
 - [wn](src/wn/README.md) — What's next — walks a chain of GitHub issues, or each stream of a parallel-work plan, in order and names the first one still open.
 - [wolly](src/wolly/README.md) — Wake-on-LAN tool that sends magic packets with auto subnet broadcast detection.
-- [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree — finds every `Cargo.toml` that is a package, and writes those directories into the members list.
+- [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree, and audits each workspace of a tree against the build rules.
 - [wu](src/wu/README.md) — Cross-platform "who's using" a file/directory/device (process name, PID, user, mode).
 - [zth](src/zth/README.md) — Zero the Hero — recursively finds non-empty files that contain nothing but zero bytes.

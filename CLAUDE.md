@@ -333,6 +333,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
+- `workit` - the path in the `workit audit` command that an error prints, when
+  the directory of the run does not hold the root manifest
 
 ## GitHub REST Through `gh`
 
@@ -354,6 +356,8 @@ Take the crate with `ghrest.workspace = true`.
 - `GithubRepo::from_remote_url(url, extra_host)` - the host, the owner, and the
   name of a GitHub remote, or `None`. The caller passes `GH_HOST` as
   `extra_host`.
+- `owner_and_name(url)` - `owner/name` of a remote on any host, or `None`. Use
+  it only to name a repository in text.
 - `PullNumber` - the number of a pull request. It displays as `#547`.
 - `parse_response(text)` - the status, the headers, and the body of a
   `gh api -i` reply. Read the status line, not the exit status: `gh` exits 1
@@ -369,6 +373,7 @@ Take the crate with `ghrest.workspace = true`.
 - `cwt` - the repository of `origin`, and the numbers of its pull requests
 - `gsw` - the pull-request indicator of the watch header
 - `ha` - every `gh api -i` reply, and its `ETag` cache
+- `workit` - the name of each repository in the report of `workit audit`
 
 ### Known Exception
 
