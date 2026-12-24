@@ -33,35 +33,58 @@ pub fn packages(top: &Path) -> io::Result<BTreeSet<String>> {
     }
 }
 
-/// Each package that the heading of a record names: each code span of the
-/// heading, and the text before its first colon.
+/// One open heading.
+#[derive(Default)]
+struct Heading {
+    text: String,
+    /// Each code span, with its position in the text.
+    spans: Vec<(usize, String)>,
+    /// The position of the first colon that is not in a code span.
+    colon: Option<usize>,
+}
+
+impl Heading {
+    /// Each package that the heading names: the text and the code spans before
+    /// the colon. The reason after it can hold code. With no colon, only a code
+    /// span that starts the heading is a name.
+    fn names(self) -> Vec<String> {
+        let end = self.colon.unwrap_or(1);
+        let before = self.colon.and_then(|colon| self.text.get(..colon));
+        let mut names: Vec<String> = before.map(str::to_owned).into_iter().collect();
+        let spans = self.spans.into_iter().filter(|(start, _)| *start < end);
+        names.extend(spans.map(|(_, name)| name));
+        names
+    }
+}
+
+/// Each package that the heading of a record names.
 fn named_in(markdown: &str) -> BTreeSet<String> {
     let mut packages = BTreeSet::new();
     let mut in_section = false;
-    // The text of the open heading, and its code spans.
-    let mut heading: Option<(String, Vec<String>)> = None;
+    let mut open: Option<Heading> = None;
     for event in Parser::new(markdown) {
         match event {
-            Event::Start(Tag::Heading { .. }) => heading = Some((String::new(), Vec::new())),
+            Event::Start(Tag::Heading { .. }) => open = Some(Heading::default()),
             Event::Text(text) => {
-                if let Some((all, _)) = &mut heading {
-                    all.push_str(&text);
+                if let Some(heading) = &mut open {
+                    let start = heading.text.len();
+                    let colon = text.find(':').map(|position| start + position);
+                    heading.colon = heading.colon.or(colon);
+                    heading.text.push_str(&text);
                 }
             }
             Event::Code(code) => {
-                if let Some((all, spans)) = &mut heading {
-                    all.push_str(&code);
-                    spans.push(code.into_string());
+                if let Some(heading) = &mut open {
+                    heading.spans.push((heading.text.len(), code.to_string()));
+                    heading.text.push_str(&code);
                 }
             }
             Event::End(TagEnd::Heading(level)) => {
-                let (text, spans) = heading.take().unwrap_or_default();
+                let heading = open.take().unwrap_or_default();
                 match level {
-                    HeadingLevel::H1 | HeadingLevel::H2 => in_section = text.trim() == SECTION,
-                    HeadingLevel::H3 if in_section => {
-                        packages.extend(spans);
-                        packages.extend(text.split_once(':').map(|(name, _)| name.to_owned()));
-                    }
+                    HeadingLevel::H1 => in_section = false,
+                    HeadingLevel::H2 => in_section = heading.text.trim() == SECTION,
+                    HeadingLevel::H3 if in_section => packages.extend(heading.names()),
                     _ => {}
                 }
             }
