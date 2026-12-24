@@ -10,6 +10,7 @@ use crate::pressure::{Level, Pressure};
 use crate::sample::Sample;
 use serde_json::{json, Map, Value};
 use std::fmt;
+use std::num::NonZeroU32;
 
 /// The start of the first menu line after a failed read in local mode.
 const READ_ERROR_LOCAL_PREFIX: &str = "Cannot read the kernel: ";
@@ -114,14 +115,15 @@ fn percent(share: f64) -> u8 {
 /// The sample as one JSON object on one line, with no trailing newline.
 ///
 /// The keys are `host`, `user`, `system`, `idle`, `pressure_level`,
-/// `pressure_level_raw`, and `pressure_percent`, in this order.
+/// `pressure_level_raw`, `pressure_percent`, `load_1m`, and `cores`, in this
+/// order. A sample with no load has no `load_1m` and no `cores`.
 #[must_use]
 pub fn sample_json(host: &HostName, sample: &Sample) -> String {
     let cpu: &CpuShare = &sample.cpu;
     let level = sample.pressure.level();
     // The `json!` macro sorts the keys, so each value goes through serde_json
     // alone and the line keeps the order of the design.
-    let fields = [
+    let mut fields = vec![
         (KEY_HOST, json!(host.as_str())),
         (KEY_USER, json!(cpu.user())),
         (KEY_SYSTEM, json!(cpu.system())),
@@ -130,6 +132,10 @@ pub fn sample_json(host: &HostName, sample: &Sample) -> String {
         (KEY_LEVEL_RAW, json!(level.raw())),
         (KEY_PERCENT, json!(sample.pressure.percent_in_use())),
     ];
+    if let Some(load) = sample.load {
+        fields.push((KEY_LOAD, json!(load.average())));
+        fields.push((KEY_CORES, json!(load.cores())));
+    }
     object_line(&fields)
 }
 
@@ -268,7 +274,9 @@ impl std::error::Error for LineError {}
 ///
 /// Gives a [`LineError`] if the line is not a JSON object, if a key is absent
 /// or has the wrong type, if a share is outside 0 to 1, if the level name does
-/// not fit the raw level, or if the percentage is above 100.
+/// not fit the raw level, if the percentage is above 100, if the load is
+/// negative, or if the number of cores is 0. A line with neither `load_1m` nor
+/// `cores` comes from an older `glance`, and gives a sample with no load.
 pub fn parse_line(line: &str) -> Result<StreamLine, LineError> {
     let value: Value =
         serde_json::from_str(line.trim_end()).map_err(|error| LineError::NotJson {
@@ -310,7 +318,28 @@ fn share_of(object: &Map<String, Value>, key: &'static str) -> Result<f64, LineE
     }
 }
 
-/// The sample that the six sample keys of the object hold.
+/// The load that the keys `load_1m` and `cores` of the object hold. It is `None`
+/// when the object has neither key, as in a line of an older `glance`.
+fn load_of(object: &Map<String, Value>) -> Result<Option<Load>, LineError> {
+    if !object.contains_key(KEY_LOAD) && !object.contains_key(KEY_CORES) {
+        return Ok(None);
+    }
+    let average = required(object, KEY_LOAD)?
+        .as_f64()
+        .ok_or(LineError::WrongType { key: KEY_LOAD })?;
+    let value = required(object, KEY_CORES)?
+        .as_u64()
+        .ok_or(LineError::WrongType { key: KEY_CORES })?;
+    let cores = u32::try_from(value)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or(LineError::CoresOutOfRange { value })?;
+    // JSON has no infinity and no NaN, so only a negative number is refused here.
+    let load = Load::new(average, cores).ok_or(LineError::NegativeLoad { value: average })?;
+    Ok(Some(load))
+}
+
+/// The sample that the sample keys of the object hold.
 fn sample_of(object: &Map<String, Value>) -> Result<Sample, LineError> {
     let user = share_of(object, KEY_USER)?;
     let system = share_of(object, KEY_SYSTEM)?;
@@ -340,7 +369,7 @@ fn sample_of(object: &Map<String, Value>) -> Result<Sample, LineError> {
     Ok(Sample {
         cpu,
         pressure,
-        load: None,
+        load: load_of(object)?,
     })
 }
 
@@ -393,7 +422,6 @@ mod tests {
     use crate::cpu::{CpuShare, Ticks};
     use crate::load::LoadLevel;
     use crate::pressure::Pressure;
-    use std::num::NonZeroU32;
 
     const TOLERANCE: f64 = 1e-12;
     /// The key order of the JSON line, as the design file states it.
