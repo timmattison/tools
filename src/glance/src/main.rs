@@ -14,7 +14,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use buildinfo::version_string;
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 use glance::connection::{Destination, HostNaming, Remote, RemoteBinary, DEFAULT_REMOTE_BINARY};
 use glance::flags;
 use glance::interval::Interval;
@@ -87,7 +88,7 @@ const COUNTED: &str = "counted";
 
 /// The modes that show no second host. Each flag that needs `--host` names them
 /// as conflicts, because clap drops `requires = "host"` when one is present.
-const NO_HOST_MODES: [&str; 3] = ["sample", "stream", "matrix"];
+const NO_HOST_MODES: [&str; 2] = ["sample", "stream"];
 
 /// The command line of `glance`.
 #[derive(Parser)]
@@ -109,32 +110,40 @@ struct Cli {
     #[arg(long, value_name = "N", requires = COUNTED)]
     count: Option<u64>,
 
-    /// Show the charts of this host on a WLED LED matrix of 64x64 pixels, on
-    /// macOS or on Linux. glance sends the frames through DDP until you stop it.
-    /// ADDRESS is a host or host:port, and the default port is 4048.
+    /// Show the charts of this host, or of the hosts of --host, on a WLED LED
+    /// matrix of 64x64 pixels, on macOS or on Linux. The matrix shows from 1 to 3
+    /// hosts, with one band for each host. The band of a host that glance cannot
+    /// read has a red frame, and the other bands continue. glance sends the frames
+    /// through DDP until you stop it. ADDRESS is a host or host:port, and the
+    /// default port is 4048.
     #[arg(
         long,
         value_name = "ADDRESS",
         group = COUNTED,
-        conflicts_with_all = ["sample", "stream", "host", "foreground", "spawned_copy"]
+        conflicts_with_all = ["sample", "stream", "foreground", "spawned_copy"]
     )]
     matrix: Option<Address>,
 
     /// Show the charts of a second host: a Mac or a Linux host. glance opens
     /// one ssh connection to DESTINATION and runs `glance --stream` there.
-    /// The status item names the host DESTINATION, as you typed it.
+    /// The charts name the host DESTINATION, as you typed it. With --matrix,
+    /// --host can occur more than one time, and the matrix shows only those
+    /// hosts. The bands are in the order of the command line, from the top.
     #[arg(
         long = flags::HOST,
         value_name = "DESTINATION",
-        conflicts_with_all = ["stream", "sample"]
+        conflicts_with_all = NO_HOST_MODES
     )]
     host: Vec<Destination>,
 
-    /// (not described)
+    /// Show this host too, in the top band, above the hosts of --host. Needs
+    /// --matrix and --host.
+    // `Selection` holds that rule, because its message tells the limit of the
+    // matrix, and clap has no message of our own for `requires`.
     #[arg(long)]
     local: bool,
 
-    /// The path of glance on the second host. A leading ~/ names the home
+    /// The path of glance on each host of --host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
     #[arg(
         long = flags::REMOTE_BINARY,
@@ -145,9 +154,9 @@ struct Cli {
     )]
     remote_binary: RemoteBinary,
 
-    /// Show the name that the second host reports, as `hostname -s` gives it
+    /// Show the name that each host of --host reports, as `hostname -s` gives it
     /// there, in place of DESTINATION. Before the first line arrives, the
-    /// status item shows DESTINATION. Needs --host.
+    /// charts show DESTINATION. Needs --host.
     #[arg(long = flags::RESOLVE, requires = "host", conflicts_with_all = NO_HOST_MODES)]
     resolve: bool,
 
@@ -205,8 +214,15 @@ where
     A: Into<OsString> + Clone,
 {
     let cli = Cli::try_parse_from(arguments)?;
-    let hosts = Bands::one(cli.remotes().into_iter().next());
-    Ok((cli, hosts))
+    let selection = Selection {
+        matrix: cli.matrix.is_some(),
+        local: cli.local,
+        remotes: cli.remotes(),
+    };
+    match selection.hosts() {
+        Ok(hosts) => Ok((cli, hosts)),
+        Err(error) => Err(Cli::command().error(ErrorKind::ArgumentConflict, error)),
+    }
 }
 
 fn main() -> ExitCode {
