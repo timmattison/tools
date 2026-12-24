@@ -914,7 +914,7 @@ async fn main() -> Result<()> {
     for (index, entry) in plan.entries().iter().enumerate() {
         // Check for shutdown
         if shutdown.load(Ordering::SeqCst) {
-            err_line!("\n{COPY_CANCELLED}");
+            early_exit_error = Some(COPY_CANCELLED.to_string());
             stopped_early = true;
             break;
         }
@@ -1384,8 +1384,10 @@ async fn main() -> Result<()> {
         run_report = Some(report);
     }
 
-    // Check for early exit error (set during verification cancellation)
+    // An early exit error is a cancel or a fatal error that stopped the run. The
+    // failures that came before it still go to the person.
     if let Some(error_msg) = early_exit_error {
+        report_failures(&failures);
         anyhow::bail!("{}", error_msg);
     }
 
@@ -1446,12 +1448,8 @@ async fn main() -> Result<()> {
         }
     }
 
-    // Report failures
+    report_failures(&failures);
     if !failures.is_empty() {
-        err_line!("\nFailures ({}):", failures.len());
-        for (path, error) in &failures {
-            err_line!("  {}: {}", path.display(), error);
-        }
         anyhow::bail!("{} file(s) failed to copy", failures.len());
     }
 
@@ -1461,6 +1459,18 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Print the list of the sources that failed, each with its error. Print nothing
+/// when the list is empty.
+fn report_failures(failures: &[(PathBuf, String)]) {
+    if failures.is_empty() {
+        return;
+    }
+    err_line!("\nFailures ({}):", failures.len());
+    for (path, error) in failures {
+        err_line!("  {}: {}", path.display(), error);
+    }
 }
 
 /// A Blake3 hash value.

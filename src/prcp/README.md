@@ -149,7 +149,8 @@ not refuse them.
 
 - **Ctrl+C (SIGINT)** is a cancel request. While `prcp` copies or verifies a file, it asks you to confirm the
   cancel, and it continues when you say no. A run that cannot use a terminal (no terminal, or in the background)
-  cannot ask, so it cancels at once.
+  cannot ask, so it cancels at once. When the request comes between two entries, for example during a copy of many
+  symlinks or directories, `prcp` asks nothing and cancels. A canceled run exits with 1.
 - **SIGHUP and SIGTERM** are a final stop. A closed terminal and a dropped SSH session send SIGHUP, and `kill` sends
   SIGTERM. `prcp` asks nothing. It removes the destination file that it copies or verifies at that moment, and it
   exits with 129 (SIGHUP) or 143 (SIGTERM). The files that it completed before stay.
