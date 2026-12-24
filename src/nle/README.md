@@ -1158,9 +1158,15 @@ an export, and an export cannot start during an open or an add.
 For a web page or a video, the editor writes the rendered recording to a
 temporary file and runs `beta export` on it. The editor deletes the temporary
 file when `beta` stops. During a video export, the bar shows the frame count
-that `beta` reports (`Processed frame N / M`). When the export ends, the bar
+and the percentage that `beta` reports, for example `frame 31 of 300 (10%)`.
+FFmpeg can need more time after the last frame. When the export ends, the bar
 shows the path of the file. If the export fails, the error banner shows the
 reason.
+
+A video export needs a `beta` that knows the option
+[`--progress json`](../beta/README.md#the-report-for-a-program). If the
+installed `beta` is older, the error banner gives the command that installs the
+newest one.
 
 In code, `Editor::export` writes the render of the present state of the
 project, and reports each stage through an `ExportProgress` callback. Its doc
