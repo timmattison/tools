@@ -101,14 +101,44 @@ fn width_until(end: f64, span: Span, frame: Frame) -> f64 {
     span.duration.min(end - span.start) * frame.pixels_per_second()
 }
 
+/// The one time of an annotation that a drag changes. A drag holds no other
+/// time, thus the other time is always the one that the project holds now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Change {
+    /// No time: the gripped point is at its time at the press.
+    Nothing,
+    /// The start, for a drag of the body.
+    Start(f64),
+    /// The duration, for a drag of the handle at the right edge.
+    Duration(f64),
+}
+
+impl Change {
+    /// The time span `held` with this change.
+    fn of(self, held: Span) -> Span {
+        match self {
+            Self::Nothing => held,
+            Self::Start(start) => Span { start, ..held },
+            Self::Duration(duration) => Span { duration, ..held },
+        }
+    }
+}
+
+/// The annotation `annotation` of `project`, or `None` when the project does
+/// not have it.
+fn marker_of(project: &EditProject, annotation: AnnotationId) -> Option<&AnnotationMarker> {
+    project
+        .annotations
+        .iter()
+        .find(|known| known.id == annotation)
+}
+
 /// A press of the pointer on the bar of an annotation, and the drag that it
 /// starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnnotationDrag {
     /// The annotation that the press is on.
     annotation: AnnotationId,
-    /// The time span of the annotation at the press.
-    origin: Span,
     /// The part of the bar that the press is on: `Grip::Body`, or `Grip::End`
     /// for the handle at the right edge.
     grip: Grip,
@@ -118,9 +148,8 @@ pub struct AnnotationDrag {
     gripped: f64,
     /// The press on the gripped point.
     press: Press,
-    /// The time span that the drag gives the annotation, or `None` while the
-    /// press is a click.
-    span: Option<Span>,
+    /// The time that the drag changes, or `None` while the press is a click.
+    change: Option<Change>,
 }
 
 impl AnnotationDrag {
@@ -136,10 +165,7 @@ impl AnnotationDrag {
         pointer: Point,
         frame: Frame,
     ) -> Option<Self> {
-        let marker = project
-            .annotations
-            .iter()
-            .find(|known| known.id == annotation)?;
+        let marker = marker_of(project, annotation)?;
         let origin = Span::of(marker);
         let ends = BarEnds::of(project);
         let x = pointer.x - frame.x_of(origin.start);
@@ -152,11 +178,10 @@ impl AnnotationDrag {
         };
         Some(Self {
             annotation,
-            origin,
             grip,
             gripped,
             press: Press::new(pointer, frame, gripped),
-            span: None,
+            change: None,
         })
     }
 
@@ -172,11 +197,11 @@ impl AnnotationDrag {
         self.grip
     }
 
-    /// The time span that the drag gives the annotation, or `None` while the
-    /// press is a click.
+    /// The time span that the drag gives the annotation that the project holds
+    /// with the time span `held`, or `None` while the press is a click.
     #[must_use]
-    pub fn span(&self) -> Option<Span> {
-        self.span
+    pub fn span(&self, held: Span) -> Option<Span> {
+        self.change.map(|change| change.of(held))
     }
 
     /// The drag after a move of the pointer to `pointer`, in the window of
@@ -184,12 +209,14 @@ impl AnnotationDrag {
     ///
     /// The drag starts at the threshold of the drag of a clip, and then it
     /// stays a drag. The gripped point keeps the time of the press under the
-    /// pointer. A pointer that leaves that point at its time at the press gives
-    /// the time span at the press. Else a drag of the body moves the start, and
-    /// a drag of the handle moves the end (see `moved_to` and `resized_to`).
-    /// Each snaps to the targets of the drag of a clip, and a time that snaps to
-    /// no target goes to the same grid. A place that is not finite changes
-    /// nothing.
+    /// pointer. A pointer that leaves that point at its time at the press
+    /// changes no time. Else a drag of the body moves the start, and a drag of
+    /// the handle moves the end (see `moved_to` and `resized_to`). Each snaps
+    /// to the targets of the drag of a clip, and a time that snaps to no target
+    /// goes to the same grid. A drag of the handle of an annotation that now
+    /// starts at the end of the clips that play or later changes no time. A
+    /// place that is not finite changes nothing, and so does a `project` that
+    /// does not have the annotation.
     #[must_use]
     pub fn follow(
         self,
@@ -198,106 +225,130 @@ impl AnnotationDrag {
         project: &EditProject,
         playhead: f64,
     ) -> Self {
-        let started = self.span.is_some() || self.press.starts(pointer);
+        let started = self.change.is_some() || self.press.starts(pointer);
         if !started {
             return self;
         }
         let Some(time) = self.press.gripped_at(pointer, frame) else {
             return self;
         };
+        let Some(marker) = marker_of(project, self.annotation) else {
+            return self;
+        };
+        let held = Span::of(marker);
         let targets = snap_targets(project, None, playhead);
-        let end = timeline_end(project);
+        let ends = BarEnds::of(project);
         let pixels_per_second = frame.pixels_per_second();
-        // A clamp changes a bar that passes `end`, also when the pointer
-        // changes no time.
-        let span = if same_time(time, self.gripped) {
-            self.origin
+        // A clamp changes a bar that passes the end of the clips that play,
+        // also when the pointer changes no time.
+        let change = if same_time(time, self.gripped) {
+            Change::Nothing
         } else {
             match self.grip {
-                Grip::End => self.resized_to(time, end, &targets, pixels_per_second),
-                Grip::Body | Grip::Start => self.moved_to(time, end, &targets, pixels_per_second),
+                // No duration puts this annotation into the timeline.
+                Grip::End if held.start >= ends.played => Change::Nothing,
+                Grip::End => {
+                    Change::Duration(self.resized_to(time, held, ends, &targets, pixels_per_second))
+                }
+                Grip::Body | Grip::Start => Change::Start(self.moved_to(
+                    time,
+                    held,
+                    ends.played,
+                    &targets,
+                    pixels_per_second,
+                )),
             }
         };
+        // A gripped point that snaps back to its time at the press changes no
+        // time too. The end of a bar that passes the window is not the time of
+        // its gripped edge, thus the check above answers for that bar.
+        let gripped = match change {
+            Change::Nothing => None,
+            Change::Start(start) => Some(start),
+            Change::Duration(duration) => Some(held.start + duration),
+        };
+        let change = if gripped.is_some_and(|time| same_time(time, self.gripped)) {
+            Change::Nothing
+        } else {
+            change
+        };
         Self {
-            span: Some(span),
+            change: Some(change),
             ..self
         }
     }
 
-    /// The time span of a move that the pointer puts at `start`, with the
-    /// duration at the press.
+    /// The start of a move that the pointer puts at `start`, with the duration
+    /// of `held`.
     ///
     /// The whole bar stays in the timeline: the start stops at zero, and the
     /// end stops at `end`, the end of the clips that play. A bar that passed
     /// `end` before the drag goes wholly into the timeline too. A bar that is
     /// longer than the timeline goes to zero.
-    fn moved_to(self, start: f64, end: f64, targets: &[f64], pixels_per_second: f64) -> Span {
-        let duration = self.origin.duration;
-        let last_start = (end - duration).max(0.0);
+    fn moved_to(
+        self,
+        start: f64,
+        held: Span,
+        end: f64,
+        targets: &[f64],
+        pixels_per_second: f64,
+    ) -> f64 {
+        let last_start = (end - held.duration).max(0.0);
         let snapped = snap(
             start.clamp(0.0, last_start),
-            duration,
+            held.duration,
             targets,
             self.gripped,
             pixels_per_second,
         );
-        Span {
-            start: without_rounding(snapped.clamp(0.0, last_start)),
-            duration,
-        }
+        without_rounding(snapped.clamp(0.0, last_start))
     }
 
-    /// The time span of a drag of the right edge that the pointer puts at
-    /// `edge`, with the start at the press.
+    /// The duration of a drag of the right edge that the pointer puts at
+    /// `edge`, with the start of `held`.
     ///
     /// The bar keeps the smallest width of a trimmed clip (`MIN_TRIM_WIDTH`),
     /// or its own width when that is smaller, thus its duration stays above
-    /// zero. The edge stops at `end`, the end of the clips that play. A bar
-    /// with a handle has a part before `end` (`BarEnds::has_handle`), thus that
-    /// stop leaves a duration too.
-    fn resized_to(self, edge: f64, end: f64, targets: &[f64], pixels_per_second: f64) -> Span {
-        let start = self.origin.start;
-        let first_end = (start + MIN_TRIM_WIDTH / pixels_per_second).min(self.gripped);
+    /// zero. The edge stops at the end of the clips that play. The start of
+    /// `held` is before that end, thus that stop leaves a duration too.
+    fn resized_to(
+        self,
+        edge: f64,
+        held: Span,
+        ends: BarEnds,
+        targets: &[f64],
+        pixels_per_second: f64,
+    ) -> f64 {
+        let first_end =
+            (held.start + MIN_TRIM_WIDTH / pixels_per_second).min(ends.right_edge(held));
         let snapped = nearest(
             targets.iter().copied(),
             edge,
             self.gripped,
             pixels_per_second,
         );
-        Span {
-            start,
-            duration: without_rounding(snapped.max(first_end).min(end) - start),
-        }
+        without_rounding(snapped.max(first_end).min(ends.played) - held.start)
     }
 
     /// The edit of a drop of the annotation on `project`: one
-    /// `Edit::UpdateAnnotation` with the time span of the drag, so one undo
-    /// puts the annotation back. The content is the content that `project`
-    /// holds now. The answer is `None` while the press is a click, and for a
-    /// drag that leaves the gripped point at its time at the press.
+    /// `Edit::UpdateAnnotation` with the time that the drag changes, so one
+    /// undo puts the annotation back. The content and the other time are those
+    /// that `project` holds now. The answer is `None` while the press is a
+    /// click, and for a drag that leaves the gripped point at its time at the
+    /// press.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project does not have the
     /// annotation, and `NleError::InvalidTime` when the start or the duration
     /// is not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
-        let Some(span) = self.span else {
-            return Ok(None);
+        let change = match self.change {
+            None | Some(Change::Nothing) => return Ok(None),
+            Some(change) => change,
         };
-        let gripped = match self.grip {
-            Grip::End => span.end(),
-            Grip::Body | Grip::Start => span.start,
-        };
-        // The end of a bar that passes the window is not the time of its gripped
-        // edge, thus the span answers for that bar.
-        if span == self.origin || same_time(gripped, self.gripped) {
-            return Ok(None);
-        }
-        let marker = project
-            .annotations
-            .iter()
-            .find(|known| known.id == self.annotation)
+        let marker = marker_of(project, self.annotation)
             .ok_or_else(|| missing_annotation(self.annotation))?;
+        let span = change.of(Span::of(marker));
         Ok(Some(Edit::UpdateAnnotation {
             annotation: AnnotationMarker {
                 start: Seconds::new(span.start)?,

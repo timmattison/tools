@@ -1328,19 +1328,19 @@ impl AnnotationRow {
         frame: Frame,
         drag: Option<AnnotationDrag>,
     ) -> Option<Self> {
-        let origin = Span::of(marker);
+        let held = Span::of(marker);
         let dragged = drag
             .filter(|drag| drag.annotation() == marker.id)
-            .and_then(|drag| Some((drag.span()?, drag.grip())));
+            .and_then(|drag| Some((drag.span(held)?, drag.grip())));
         let (span, class) = match dragged {
-            None => (origin, BAR_CLASS),
+            None => (held, BAR_CLASS),
             Some((span, Grip::End)) => (span, RESIZED_BAR_CLASS),
             Some((span, Grip::Body | Grip::Start)) => (span, DRAGGED_BAR_CLASS),
         };
         let (start, end) = (span.start, span.end());
         let (x, width) = span_in_window(start, end, frame)?;
         let handle = ends
-            .has_handle(origin, frame)
+            .has_handle(held, frame)
             .then(|| x + width - frame.x_of(ends.right_edge(span)))
             .filter(|right| *right > -HANDLE_WIDTH);
         let label = label_of(&marker.content.text);

@@ -65,9 +65,14 @@ fn to_time_with_playhead(
     drag.follow(pointer, frame(), project, playhead)
 }
 
-/// The time span that `drag` gives its annotation.
-fn span(drag: AnnotationDrag) -> Span {
-    drag.span().expect("a drag that started")
+/// The time span of the first annotation of `project`.
+fn held(project: &EditProject) -> Span {
+    Span::of(project.annotations.first().expect("an annotation"))
+}
+
+/// The time span that `drag` gives the annotation of `project`.
+fn span(drag: AnnotationDrag, project: &EditProject) -> Span {
+    drag.span(held(project)).expect("a drag that started")
 }
 
 /// The start and the duration of the annotation after the drop of `drag` on
@@ -89,8 +94,8 @@ fn a_drag_of_the_body_moves_the_start_by_the_time_of_the_distance_and_keeps_the_
     let project = full_timeline(10.0, 5.0);
     // 140 px at 20 px each second.
     let drag = to_time(press_bar(&project, 12.0), &project, 19.0);
-    assert_close(span(drag).start, 17.0);
-    assert_eq!(span(drag).duration, 5.0);
+    assert_close(span(drag, &project).start, 17.0);
+    assert_eq!(span(drag, &project).duration, 5.0);
     let (start, duration) = dropped(drag, &project);
     assert_close(start, 17.0);
     assert_eq!(duration, 5.0);
@@ -105,14 +110,15 @@ fn a_move_of_an_annotation_shorter_than_the_threshold_is_a_click() {
         y: BAR_Y,
     };
     let click = press.follow(near, frame(), &project, 0.0);
-    assert_eq!(click.span(), None);
+    assert_eq!(click.span(held(&project)), None);
     assert_eq!(click.drop_edit(&project).expect("no error"), None);
 
     let far = Point {
         x: frame().x_of(12.0) + DRAG_THRESHOLD,
         y: BAR_Y,
     };
-    assert!(press.follow(far, frame(), &project, 0.0).span().is_some());
+    let drag = press.follow(far, frame(), &project, 0.0);
+    assert!(drag.span(held(&project)).is_some());
 }
 
 #[test]
@@ -164,13 +170,9 @@ fn a_moved_bar_snaps_to_the_targets_of_a_clip_drag() {
         5.0,
     );
     let moved_start = |start: f64, playhead: f64| {
-        span(to_time_with_playhead(
-            press_bar(&project, 10.0),
-            &project,
-            start,
-            playhead,
-        ))
-        .start
+        let press = press_bar(&project, 10.0);
+        let drag = to_time_with_playhead(press, &project, start, playhead);
+        span(drag, &project).start
     };
     assert_close(moved_start(20.4, 0.0), 20.0);
     assert_close(moved_start(25.3, 0.0), 25.0);
@@ -183,7 +185,7 @@ fn a_moved_bar_snaps_to_the_targets_of_a_clip_drag() {
 fn a_moved_bar_that_snaps_to_no_target_starts_on_a_whole_millisecond() {
     let project = full_timeline(10.0, 5.0);
     let drag = to_time(press_bar(&project, 12.0), &project, 19.123_456);
-    assert_eq!(span(drag).start, 17.123);
+    assert_eq!(span(drag, &project).start, 17.123);
 }
 
 #[test]
@@ -193,7 +195,7 @@ fn a_return_to_the_press_puts_the_annotation_back_and_gives_no_edit() {
         let project = full_timeline(start, 5.0);
         let press = press_bar(&project, 12.0);
         let back = to_time(to_time(press, &project, 19.0), &project, 12.0);
-        assert_close(span(back).start, start);
+        assert_close(span(back, &project).start, start);
         assert_eq!(
             back.drop_edit(&project).expect("no error"),
             None,
@@ -206,7 +208,7 @@ fn a_return_to_the_press_puts_the_annotation_back_and_gives_no_edit() {
 fn a_move_to_a_place_that_is_not_finite_changes_nothing() {
     let project = full_timeline(10.0, 5.0);
     let drag = to_time(press_bar(&project, 12.0), &project, 19.0);
-    assert!(drag.span().is_some(), "the drag started");
+    assert!(drag.span(held(&project)).is_some(), "the drag started");
     assert_eq!(to_time(drag, &project, f64::NAN), drag);
     assert_eq!(to_time(drag, &project, f64::INFINITY), drag);
 }
@@ -369,7 +371,7 @@ fn a_zoom_out_during_the_drag_of_the_right_edge_does_not_make_a_short_bar_longer
     assert_eq!(press.grip(), Grip::End);
     let drag = to_time(press, &project, 0.0);
     assert_eq!(
-        span(drag),
+        span(drag, &project),
         Span {
             start: 10.0,
             duration: 0.5
@@ -387,8 +389,8 @@ fn the_right_edge_snaps_to_the_targets_of_a_clip_drag() {
     );
     let moved_end = |end: f64, playhead: f64| {
         let drag = to_time_with_playhead(press_bar(&project, 15.0), &project, end, playhead);
-        assert_eq!(span(drag).start, 10.0);
-        span(drag).end()
+        assert_eq!(span(drag, &project).start, 10.0);
+        span(drag, &project).end()
     };
     assert_close(moved_end(20.4, 0.0), 20.0);
     assert_close(moved_end(29.7, 0.0), 30.0);
@@ -426,7 +428,7 @@ fn a_return_of_the_right_edge_to_the_press_gives_no_edit() {
         let press = press_bar(&project, 15.0);
         assert_eq!(press.grip(), Grip::End);
         let back = to_time(to_time(press, &project, 22.0), &project, 15.0);
-        assert!(back.span().is_some(), "the drag started");
+        assert!(back.span(held(&project)).is_some(), "the drag started");
         assert_eq!(
             back.drop_edit(&project).expect("no error"),
             None,
@@ -528,9 +530,9 @@ fn passing_bars() -> [(EditProject, f64, Grip, f64); 2] {
 /// Asserts that `drag`, a drag on `project`, started, that it shows the time
 /// span of the annotation of `project`, and that its drop gives no edit.
 fn assert_unchanged(drag: AnnotationDrag, project: &EditProject) {
-    let marker = project.annotations.first().expect("an annotation");
     let grip = drag.grip();
-    assert_eq!(drag.span(), Some(Span::of(marker)), "the span, {grip:?}");
+    let held = held(project);
+    assert_eq!(drag.span(held), Some(held), "the span, {grip:?}");
     assert_eq!(
         drag.drop_edit(project).expect("no error"),
         None,
