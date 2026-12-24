@@ -17,6 +17,7 @@ hex.workspace = true
 rumqttc.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+stopsignals = { workspace = true, features = ["tokio"] }
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true

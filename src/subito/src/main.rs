@@ -31,7 +31,7 @@ use std::time::SystemTime;
 use subito::cli::Cli;
 use subito::endpoint::describe_data_endpoint;
 use subito::presign::presign_websocket_url;
-use subito::session::{run_forever, SessionError};
+use subito::session::{run_forever, stop_signal, SessionError};
 
 /// The message the tool prints when the command line names no topic.
 ///
@@ -163,11 +163,6 @@ async fn subscribe(cli: &Cli) -> Result<()> {
         Ok(options)
     };
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "moves to stopsignals in issue #664"
-    )]
-    let interrupt = tokio::signal::ctrl_c();
     run_forever(
         connect,
         &cli.topics,
@@ -175,7 +170,7 @@ async fn subscribe(cli: &Cli) -> Result<()> {
         cli.json,
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-        interrupt,
+        stop_signal(),
     )
     .await
     .map_err(anyhow::Error::new)

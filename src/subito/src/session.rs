@@ -94,8 +94,8 @@ pub enum SessionError {
     #[error("the session could not print to its output")]
     Output(#[source] std::io::Error),
 
-    /// The process could not wait for the interrupt signal.
-    #[error("the process could not wait for the interrupt signal")]
+    /// The process could not wait for the signal that stops the run.
+    #[error("the process could not wait for the signal that stops the run")]
     Signal(#[source] std::io::Error),
 
     /// The tool could not build the connection of an attempt.
@@ -176,7 +176,7 @@ impl Default for Backoff {
 ///
 /// Gives [`SessionError::AllSubscriptionsRefused`] when the broker refuses
 /// every topic, because a policy that denies every topic denies it again, and
-/// [`SessionError::Signal`] when the process cannot wait for the interrupt.
+/// [`SessionError::Signal`] when the process cannot wait for the stop signal.
 /// Every other failure starts another attempt.
 pub async fn run_forever<F, Fut>(
     connect: F,
@@ -235,7 +235,7 @@ where
     let mut waits = Waits::new(backoff);
 
     loop {
-        // The interrupt ends the work that builds a connection. That work
+        // The shutdown ends the work that builds a connection. That work
         // reads credentials, and a chain that reads them over the network
         // holds the tool for seconds, so a user who presses Ctrl-C in that
         // time waits for nothing more. No session is open at this point, so
@@ -282,7 +282,7 @@ where
         let wait = waits.take();
         report_retry(&failure, wait, reports)?;
 
-        // The interrupt ends the wait between two attempts. A user who
+        // The shutdown ends the wait between two attempts. A user who
         // presses Ctrl-C while the tool waits waits for nothing more.
         tokio::select! {
             signal = shutdown.as_mut() => {
@@ -300,7 +300,7 @@ where
 /// only reads the same answer, and a tool that keeps trying prints the same
 /// two lines for as long as it runs.
 ///
-/// A failure of the interrupt ends the run for a different reason: the
+/// A failure of the stop signal ends the run for a different reason: the
 /// shutdown gave its one answer already, and a supervisor that waited on it
 /// again would wait on a future that has no second answer.
 fn is_terminal(failure: &SessionError) -> bool {
@@ -378,11 +378,32 @@ fn describe(failure: &SessionError) -> String {
     text
 }
 
-/// Connects, subscribes, and prints every message until an interrupt arrives.
+/// Waits for a signal that stops a run: SIGHUP, SIGINT or SIGTERM.
 ///
-/// This is the entrance the binary takes. The interrupt is
-/// [`tokio::signal::ctrl_c`], and it ends the run with a DISCONNECT, so the
-/// broker sees the session close instead of a connection that stops answering.
+/// A closed terminal window and a dropped SSH session send SIGHUP, and `kill`
+/// sends SIGTERM. The default action of each one ends the process with the
+/// session open. A signal that the parent set to ignore stays ignored, so
+/// `nohup subito` keeps its session when the terminal closes.
+///
+/// The answer does not name the signal, because each one ends the run in the
+/// same way: a DISCONNECT for an open session, and success.
+///
+/// The future reads the signals from its first poll. [`run_forever`] and
+/// [`run_until`] poll it before a connection is open, so no signal finds an open
+/// session and takes its default action.
+///
+/// # Errors
+///
+/// Gives the error of the system when the process cannot read a signal.
+pub async fn stop_signal() -> std::io::Result<()> {
+    stopsignals::first_stop_signal().await.map(|_signal| ())
+}
+
+/// Connects, subscribes, and prints every message until a stop signal arrives.
+///
+/// The run waits for [`stop_signal`]. That signal ends the run with a
+/// DISCONNECT, so the broker sees the session close instead of a connection that
+/// stops answering.
 ///
 /// `messages` and `reports` are the two sinks of [`run_until`].
 ///
@@ -397,11 +418,6 @@ pub async fn run(
     messages: &mut impl Write,
     reports: &mut impl Write,
 ) -> Result<(), SessionError> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "moves to stopsignals in issue #664"
-    )]
-    let interrupt = tokio::signal::ctrl_c();
     run_until(
         options,
         topics,
@@ -409,14 +425,14 @@ pub async fn run(
         pretty_json,
         messages,
         reports,
-        interrupt,
+        stop_signal(),
     )
     .await
 }
 
 /// Connects, subscribes, and prints every message until `shutdown` answers.
 ///
-/// `shutdown` is a parameter, and not a call to [`tokio::signal::ctrl_c`], so a
+/// `shutdown` is a parameter, and not a call to [`stop_signal`], so a
 /// test ends the run through a channel. A signal sent to the test process would
 /// end the whole test run.
 ///
@@ -433,7 +449,7 @@ pub async fn run(
 /// request, [`SessionError::Connection`] when the connection to the broker
 /// fails, [`SessionError::AllSubscriptionsRefused`] when the broker refuses
 /// every topic, [`SessionError::Output`] when a sink refuses a line, and
-/// [`SessionError::Signal`] when the process cannot wait for the interrupt.
+/// [`SessionError::Signal`] when the process cannot wait for the stop signal.
 pub async fn run_until(
     options: MqttOptions,
     topics: &[String],
@@ -536,8 +552,8 @@ fn raise_inflight_limit(options: &mut MqttOptions, topics: usize) {
 
 /// Drives the event loop until the run stops.
 ///
-/// The shutdown and the event loop wait together, so an interrupt that arrives
-/// while nothing is on the wire still ends the run. An interrupt then goes
+/// The shutdown and the event loop wait together, so a stop signal that arrives
+/// while nothing is on the wire still ends the run. A stop signal then goes
 /// through [`say_goodbye`], and every other end of the run gives its own
 /// failure.
 async fn drive(
