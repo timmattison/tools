@@ -148,6 +148,12 @@ body,
   font-size: 12px;
 }
 
+/* The Pause Tool button while the tool is on. */
+.timeline-tools button[aria-pressed="true"] {
+  background: #a6e3a1;
+  color: #1e1e2e;
+}
+
 /* A border would move the padding edge, where the ticks start, 1 px right
    of the box that a wheel event measures from. The ring draws outside the
    box and takes no space. */
@@ -163,6 +169,12 @@ body,
 
 .timeline-view:focus-visible {
   outline: 1px solid #89b4fa;
+}
+
+/* While the pause tool is on, each part of the view has the same cursor. */
+.timeline-view.timeline-view-pausing,
+.timeline-view.timeline-view-pausing * {
+  cursor: crosshair;
 }
 
 .timeline-ruler {
@@ -204,6 +216,12 @@ body,
   left: 0;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+/* The rows fill the area of the tracks. Thus a press below the last track
+   gets to them, and a press on the scrollbar gets to .timeline-tracks. */
+.timeline-rows {
+  min-height: 100%;
 }
 
 /* The view sets the height of each track (TRACK_HEIGHT in
@@ -394,6 +412,30 @@ body,
   height: 10px;
   background: #f38ba8;
   clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* A pause: a line at its time. Its label is over the bars of the annotations,
+   which are 14 px high at the bottom of the view. */
+.pause-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  border-left: 1px solid #a6e3a1;
+  pointer-events: none;
+}
+
+.pause-mark-label {
+  position: absolute;
+  bottom: 16px;
+  left: 2px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: #a6e3a1;
+  color: #1e1e2e;
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: auto;
 }
 
 /* The selection: a translucent box from the top of the tracks to the bottom
@@ -839,6 +881,13 @@ h3 {
   overflow: auto;
   background: #1e1e2e;
   font-size: 12px;
+}
+
+/* A row with a field, for example a pause: the field takes the space that the
+   button leaves. */
+.edit-row .edit-field {
+  flex: 1;
+  margin: 0 8px 0 0;
 }
 
 /* The strip of the marks under the timeline: one bar for the edited

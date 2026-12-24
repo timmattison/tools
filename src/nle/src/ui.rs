@@ -6,16 +6,16 @@
 //! Add Recording button, the Undo button and the Redo button of the `history`
 //! module, and the export bar of the `export` module. The properties panel
 //! holds the metadata of the recording, the clip list, the speed panel, the
-//! fast-forward panel, the idle panel, the redaction panel, the color scheme
-//! panel, the keystroke HUD panel, the Plugin Filters panel of the
-//! `plugin_form` module, the Analyzers panel of the `analyzers` module, the
+//! fast-forward panel, the idle panel, the pause panel, the redaction panel,
+//! the color scheme panel, the keystroke HUD panel, the Plugin Filters panel of
+//! the `plugin_form` module, the Analyzers panel of the `analyzers` module, the
 //! chapter panel, and the annotation panel. Below them, also with no recording,
-//! it holds the Plugins section of the `plugins` module. The speed panel and the
-//! fast-forward panel take their region from the selection of the timeline,
+//! it holds the Plugins section of the `plugins` module. The speed panel and
+//! the fast-forward panel take their region from the selection of the timeline,
 //! through the `region_fields` module, which also renders the top of those two
-//! panels: the heading, the hints, and the Start and End fields. The open document lives in the state of `App`: the
-//! `Editor` of its project, and the metadata of the recording file that it came
-//! from.
+//! panels: the heading, the hints, and the Start and End fields. The open
+//! document lives in the state of `App`: the `Editor` of its project, and the
+//! metadata of the recording file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+use dioxus::html::Key;
 use dioxus::prelude::*;
 
 use crate::editor::{Edit, Editor};
@@ -70,6 +71,8 @@ use keystroke_hud::KeystrokeHudPanel;
 use plugin_form::PluginFiltersPanel;
 use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
+mod pauses;
+use pauses::{use_pause_tool, PauseTool, PausesPanel};
 mod timeline;
 use timeline::TimelineView;
 
@@ -469,6 +472,8 @@ pub(crate) fn App() -> Element {
     let mut view = use_signal(View::default);
     // The region that a person selected on the timeline, or `None`.
     let mut selection = use_signal(|| None::<Selected>);
+    // The timeline and the pause panel share the tool.
+    let pause_tool = use_pause_tool();
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
     let analyses = use_analyses(loaded, move || plugins.analyzers());
@@ -485,8 +490,12 @@ pub(crate) fn App() -> Element {
             id: APP_ROOT_ID,
             class: "app-layout",
             // Each key press of the window comes here, except the keys of a
-            // text field, which stay in the field.
+            // text field, which stay in the field. Escape turns the pause tool
+            // off.
             onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    pause_tool.turn_off();
+                }
                 if let Some(step) = window_shortcut(&event) {
                     take_step.call(step);
                 }
@@ -503,6 +512,7 @@ pub(crate) fn App() -> Element {
                         transport.reset();
                         view.set(View::default());
                         selection.set(None);
+                        pause_tool.turn_off();
                         error.set(None);
                     }
                     Err(failure) => error.set(Some(format!("{OPEN_FAILED_PREFIX}: {failure}"))),
@@ -529,11 +539,12 @@ pub(crate) fn App() -> Element {
                 }
             }
             PreviewPane { rendered, transport, theme }
-            Timeline { loaded, rendered, analyses, transport, view, selection, banner: error }
+            Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner: error }
             PropertiesPanel {
                 loaded,
                 selection,
                 rendered,
+                pause_tool,
                 plugins,
                 analyses,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
@@ -629,11 +640,12 @@ fn pick_and_load(
 /// when the clips have different terminal sizes, the view of the tracks with
 /// the playhead, and the strip of the marks of the filters and of the markers of
 /// the `analyses`. `view` holds the zoom and the scroll of the view, and
-/// `transport` holds the playhead and the rate of playback. `selection` holds the region that a person selected on
-/// the tracks, and `banner` holds the message of the error banner: an edit
-/// of the view that applies clears it, and a refused edit writes its reason.
-/// It is a signal and not an `EventHandler`, so a render of `App` does not
-/// render the timeline again.
+/// `transport` holds the playhead and the rate of playback. `selection` holds
+/// the region that a person selected on the tracks, `pause_tool` holds the
+/// state of the pause tool, and `banner` holds the message of the error banner:
+/// an edit of the view that applies clears it, and a refused edit writes its
+/// reason. `banner` is a signal and not an `EventHandler`, so a render of `App`
+/// does not render the timeline again.
 ///
 /// The view of the tracks shows project time, before the filters. The strip
 /// of the marks is in the time of the render, after the filters. The playhead
@@ -647,6 +659,7 @@ fn Timeline(
     transport: Transport,
     view: Signal<View>,
     selection: Signal<Option<Selected>>,
+    pause_tool: PauseTool,
     banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
@@ -662,7 +675,7 @@ fn Timeline(
                         "{SIZE_WARNING_PREFIX} {size.width}x{size.height}, {SIZE_WARNING_SUFFIX}"
                     }
                 }
-                TimelineView { loaded, view, selection, rendered, transport, banner }
+                TimelineView { loaded, view, selection, rendered, transport, pause_tool, banner }
                 {mark_strip(open, analyses)}
             } else {
                 div { class: "placeholder", "No recording loaded" }
@@ -755,20 +768,23 @@ fn mark_text(mark: &Mark) -> String {
 }
 
 /// The metadata of the open recording, the clip list, the speed panel, the
-/// fast-forward panel, the idle panel, the duration after all edits, the
-/// redaction panel, the color scheme panel, the keystroke HUD panel, the Plugin
-/// Filters panel, the Analyzers panel, the chapter panel, and the annotation
-/// panel. `selection` holds the region that a person selected on the timeline.
-/// The speed panel and the fast-forward panel take their region from it, through
-/// the time map of `rendered`. The Plugin Filters panel and the Analyzers panel take their plugins
-/// from `plugins`, and the Analyzers panel shows the `analyses`. The Plugins
-/// section of `plugins` comes last, and it needs no recording. `on_result` gets
-/// the outcome of each edit: `Ok`, or the message of the banner.
+/// fast-forward panel, the idle panel, the pause panel, the duration after all
+/// edits, the redaction panel, the color scheme panel, the keystroke HUD panel,
+/// the Plugin Filters panel, the Analyzers panel, the chapter panel, and the
+/// annotation panel. `selection` holds the region that a person selected on the
+/// timeline. The speed panel and the fast-forward panel take their region from
+/// it, through the time map of `rendered`. The pause panel sets the duration of
+/// the next pause of `pause_tool`. The Plugin Filters panel and the Analyzers
+/// panel take their plugins from `plugins`, and the Analyzers panel shows the
+/// `analyses`. The Plugins section of `plugins` comes last, and it needs no
+/// recording. `on_result` gets the outcome of each edit: `Ok`, or the message
+/// of the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
+    pause_tool: PauseTool,
     plugins: Plugins,
     analyses: Analyses,
     on_result: EventHandler<Result<(), String>>,
@@ -788,6 +804,7 @@ fn PropertiesPanel(
                 SpeedPanel { loaded, selection, rendered, on_result }
                 FastForwardPanel { loaded, selection, rendered, on_result }
                 IdlePanel { loaded, on_result }
+                PausesPanel { loaded, pause_tool, on_result }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
                     span { class: "metadata-value", "{edited}" }

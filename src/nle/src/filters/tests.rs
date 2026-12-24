@@ -238,6 +238,44 @@ fn insertion(at: f64, duration: f64) -> FilterOptions {
         .with("duration", duration)
 }
 
+/// The typed form of `insertion`.
+fn typed_insertion(at: f64, duration: f64) -> PauseInsertion {
+    PauseInsertion {
+        at: Seconds::new(at).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+    }
+}
+
+#[test]
+fn a_typed_pause_insertion_writes_the_options_of_the_project_file() {
+    assert_eq!(
+        typed_insertion(2.0, 1.5).applied(FilterRegion::All),
+        all(PAUSE_INSERTION, insertion(2.0, 1.5))
+    );
+    let on_a_range = range(PAUSE_INSERTION, 3.0, 8.0, insertion(2.0, 1.5));
+    assert_eq!(
+        typed_insertion(2.0, 1.5).applied(on_a_range.region.clone()),
+        on_a_range
+    );
+}
+
+#[test]
+fn a_typed_pause_insertion_reads_only_the_filters_that_the_render_accepts() {
+    let filter = all(PAUSE_INSERTION, insertion(2.0, 1.5));
+    assert_eq!(PauseInsertion::of(&filter), Some(typed_insertion(2.0, 1.5)));
+
+    // A filter of another kind, a missing key, a time below zero, and an
+    // unknown key each give no pause.
+    for other in [
+        all(PAUSE_REMOVAL, insertion(2.0, 1.5)),
+        all(PAUSE_INSERTION, FilterOptions::new().with("at", 2.0)),
+        all(PAUSE_INSERTION, insertion(2.0, -1.0)),
+        all(PAUSE_INSERTION, insertion(2.0, 1.5).with("speed", 2.0)),
+    ] {
+        assert_eq!(PauseInsertion::of(&other), None, "{other:?}");
+    }
+}
+
 #[test]
 fn pause_insertion_moves_each_event_at_or_after_the_point_later_by_the_duration() {
     let events = vec![output(0.0), input(1.0), input(2.0), output(3.0)];

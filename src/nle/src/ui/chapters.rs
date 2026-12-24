@@ -8,6 +8,7 @@
 
 use dioxus::prelude::*;
 
+use super::history::keep_keys_in_field;
 use super::Document;
 use crate::editor::Edit;
 use crate::format::{format_clock, parse_clock};
@@ -198,6 +199,7 @@ pub(super) fn ChaptersPanel(
                     r#type: "text",
                     placeholder: TIME_PLACEHOLDER,
                     value: "{shown.time}",
+                    onkeydown: keep_keys_in_field,
                     oninput: move |event| {
                         let mut next = current_form(form, loaded);
                         next.time = event.value();
@@ -210,6 +212,7 @@ pub(super) fn ChaptersPanel(
                 input {
                     r#type: "text",
                     value: "{shown.label}",
+                    onkeydown: keep_keys_in_field,
                     oninput: move |event| {
                         let mut next = current_form(form, loaded);
                         next.label = event.value();
@@ -251,6 +254,7 @@ pub(super) fn ChaptersPanel(
                 r#type: "search",
                 placeholder: SEARCH_PLACEHOLDER,
                 aria_label: SEARCH_ARIA_LABEL,
+                onkeydown: keep_keys_in_field,
                 oninput: move |event| search.set(event.value()),
             }
             if total == 0 {

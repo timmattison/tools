@@ -19,13 +19,15 @@ use dioxus_core::{ElementId, Mutation};
 use super::*;
 use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
+use crate::filters::PauseInsertion;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
 use crate::timeline::{Extent, HANDLE_WIDTH, MIN_TRIM_WIDTH, TRACK_HEIGHT, ZOOM_STEP};
 use crate::types::{
-    ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
-    TrackId, Transition,
+    AppliedFilter, ChapterId, ChapterMarker, ClipId, Event, EventType, FilterRegion,
+    LoadedRecording, Recording, Seconds, TrackId, Transition,
 };
+use crate::ui::pauses::use_pause_tool;
 use crate::ui::preview::{use_rendered, use_transport};
 
 /// The length of the fixture recording, in seconds.
@@ -91,6 +93,10 @@ struct BannerProbe(Rc<Cell<Option<Signal<Option<String>>>>>);
 #[derive(Clone, Default)]
 struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selected>>>>>);
 
+/// What the test root gives back to the test: its pause tool.
+#[derive(Clone, Default)]
+struct PauseToolProbe(Rc<Cell<Option<PauseTool>>>);
+
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
 fn root() -> Element {
@@ -99,6 +105,7 @@ fn root() -> Element {
     let DocumentProbe(document_probe) = use_context::<DocumentProbe>();
     let BannerProbe(banner_probe) = use_context::<BannerProbe>();
     let SelectionProbe(selection_probe) = use_context::<SelectionProbe>();
+    let PauseToolProbe(pause_tool_probe) = use_context::<PauseToolProbe>();
     let loaded = use_signal(|| {
         let mut document =
             Document::open(loaded(), Arc::new(crate::filters::registry())).expect("a document");
@@ -117,8 +124,10 @@ fn root() -> Element {
     banner_probe.set(Some(banner));
     let selection = use_signal(|| None::<Selected>);
     selection_probe.set(Some(selection));
+    let pause_tool = use_pause_tool();
+    pause_tool_probe.set(Some(pause_tool));
     rsx! {
-        TimelineView { loaded, view, selection, rendered, transport, banner }
+        TimelineView { loaded, view, selection, rendered, transport, pause_tool, banner }
     }
 }
 
@@ -135,6 +144,8 @@ struct Page {
     banner: BannerProbe,
     /// The signal of the selection of the root.
     selection: SelectionProbe,
+    /// The pause tool of the root.
+    pause_tool: PauseToolProbe,
     /// The mutations of the render after the last event.
     last: Vec<Mutation>,
 }
@@ -150,12 +161,14 @@ impl Page {
         let document = DocumentProbe::default();
         let banner = BannerProbe::default();
         let selection = SelectionProbe::default();
+        let pause_tool = PauseToolProbe::default();
         let mut dom = VirtualDom::new(root)
             .with_root_context(Edits(edits))
             .with_root_context(probe.clone())
             .with_root_context(document.clone())
             .with_root_context(banner.clone())
-            .with_root_context(selection.clone());
+            .with_root_context(selection.clone())
+            .with_root_context(pause_tool.clone());
         let edits = dom.rebuild_to_vec().edits;
         let mut page = Self {
             dom,
@@ -164,6 +177,7 @@ impl Page {
             document,
             banner,
             selection,
+            pause_tool,
             last: Vec::new(),
         };
         page.note(&edits);
@@ -197,8 +211,9 @@ impl Page {
         id
     }
 
-    /// The Add Track, Cut, Zoom out, Zoom in, and Fit buttons, in this order.
-    fn tools(&self) -> [ElementId; 5] {
+    /// The Add Track, Cut, Pause Tool, Zoom out, Zoom in, and Fit buttons, in
+    /// this order.
+    fn tools(&self) -> [ElementId; 6] {
         self.with("click")
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the buttons {ids:?}"))
@@ -206,7 +221,7 @@ impl Page {
 
     /// The Zoom out, Zoom in, and Fit buttons, in this order.
     fn buttons(&self) -> [ElementId; 3] {
-        let [_, _, zoom_out, zoom_in, fit] = self.tools();
+        let [_, _, _, zoom_out, zoom_in, fit] = self.tools();
         [zoom_out, zoom_in, fit]
     }
 
@@ -214,6 +229,29 @@ impl Page {
     fn cut_button(&self) -> ElementId {
         let [_, cut, ..] = self.tools();
         cut
+    }
+
+    /// Clicks the Pause Tool button.
+    fn click_pause_tool(&mut self) {
+        let [_, _, pause_tool, ..] = self.tools();
+        self.click(pause_tool);
+    }
+
+    /// Turns the pause tool on, and gives back the view.
+    fn turn_pause_tool_on(&mut self) -> ElementId {
+        self.click_pause_tool();
+        let html = self.html();
+        assert!(html.contains(PAUSING_VIEW), "{html}");
+        self.view()
+    }
+
+    /// Gives the next pause the duration `text`, as the pause panel does.
+    fn set_pause_duration(&mut self, text: &str) {
+        let pause_tool = self.pause_tool.0.get().expect("a root that ran");
+        self.dom
+            .in_runtime(|| pause_tool.set_duration(text.to_owned()));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
     }
 
     /// The Add Track button.
@@ -352,28 +390,40 @@ impl Page {
         self.one("keydown")
     }
 
-    /// The area of the tracks: the element with a pointer down listener that
-    /// Dioxus creates right after the view, with the template of the view. A
-    /// press on it that no clip takes starts a selection.
-    fn tracks_area(&self) -> ElementId {
+    /// The scroll container of the tracks, whose scrollbar sends its presses to
+    /// it: the first element with a pointer down listener after the view.
+    fn tracks_scroller(&self) -> ElementId {
         let view = self.view();
         self.with("pointerdown")
             .into_iter()
             .find(|id| *id != view)
+            .expect("a scroll container of the tracks")
+    }
+
+    /// The area of the tracks: the element of the rows. It has the second
+    /// pointer down listener after the view, because Dioxus creates the
+    /// listeners of the template in document order: the view, the scroll
+    /// container, and the rows. A press on it that no clip takes starts a
+    /// selection.
+    fn tracks_area(&self) -> ElementId {
+        let view = self.view();
+        self.with("pointerdown")
+            .into_iter()
+            .filter(|id| *id != view)
+            .nth(1)
             .expect("an area of the tracks")
     }
 
-    /// The elements other than the view and the area of the tracks with a
-    /// pointer down listener, in creation order: the labels of the chapters,
-    /// then the blocks of the clips. Dioxus creates the dynamic nodes of the
-    /// view from the last to the first, and the chapters come after the
-    /// tracks in the view.
+    /// The elements other than the view, the scroll container, and the rows
+    /// with a pointer down listener, in creation order: the labels of the
+    /// chapters, then the blocks of the clips. Dioxus creates the dynamic
+    /// nodes of the view from the last to the first, and the chapters come
+    /// after the tracks in the view.
     fn pointer_targets(&self) -> Vec<ElementId> {
-        let view = self.view();
-        let tracks = self.tracks_area();
+        let taken = [self.view(), self.tracks_scroller(), self.tracks_area()];
         self.with("pointerdown")
             .into_iter()
-            .filter(|id| *id != view && *id != tracks)
+            .filter(|id| !taken.contains(id))
             .collect()
     }
 
@@ -1113,7 +1163,6 @@ fn twice_as_fast() -> Edit {
 /// The edit that plays the first ten seconds at `speed`.
 fn first_ten_seconds_at(speed: f64) -> Edit {
     use crate::filters::time_dilation::{applied, Speed};
-    use crate::types::FilterRegion;
     Edit::AddFilter {
         index: 0,
         filter: applied(
@@ -2775,4 +2824,330 @@ fn a_selection_drag_and_the_keys_of_the_selection_render_no_tile_again() {
     page.key("x", Modifiers::empty());
 
     assert_eq!(TILE_RENDERS.with(std::cell::Cell::get), before);
+}
+
+/// The class of the view while the pause tool is on.
+const PAUSING_VIEW: &str = "class=\"timeline-view timeline-view-pausing\"";
+
+/// The place of `time` of the fixture in the first view, in pixels.
+fn x_at(time: f64) -> f64 {
+    time * START_WIDTH / LENGTH
+}
+
+/// The filter of a pause of `duration` at the point `at` of the timeline.
+fn pause_filter(at: f64, duration: f64) -> AppliedFilter {
+    PauseInsertion {
+        at: seconds(at),
+        duration: seconds(duration),
+    }
+    .applied(FilterRegion::All)
+}
+
+#[test]
+fn a_click_with_the_pause_tool_adds_a_pause_at_the_time_of_the_click() {
+    let mut page = Page::open(Vec::new());
+    page.set_pause_duration("3");
+    let view = page.turn_pause_tool_on();
+
+    page.press_at(view, x_at(20.0));
+
+    assert_eq!(page.project().filters, vec![pause_filter(20.0, 3.0)]);
+    assert_eq!(page.banner(), None);
+    // The preview plays the pause at the time of the click: the part before
+    // 20 s keeps its time, and the part from 20 s on waits 3 s.
+    assert_eq!(page.rendered_end(), Some(LENGTH + 3.0));
+    let (_, rendered) = page.transport();
+    let times: Vec<f64> = page.dom.in_runtime(|| match &*rendered.peek() {
+        Some(Ok(current)) => current.recording.events.iter().map(|e| e.time).collect(),
+        other => panic!("a render expected: {:?}", other.is_some()),
+    });
+    assert_eq!(times.get(39..41), Some(&[19.5, 23.0][..]));
+    // One undo removes the pause.
+    assert_eq!(page.undo_all(), 1);
+    assert_eq!(page.project().filters, Vec::new());
+}
+
+#[test]
+fn a_click_with_the_pause_tool_after_a_speed_change_uses_the_time_after_it() {
+    let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
+    let view = page.turn_pause_tool_on();
+
+    page.press_at(view, x_at(20.0));
+
+    // The first 10 s play in 5 s, so 20 s of the timeline is 15 s after the
+    // speed change. The first duration of the tool is 1 s.
+    assert_eq!(
+        page.project().filters.get(1),
+        Some(&pause_filter(15.0, 1.0))
+    );
+}
+
+#[test]
+fn a_click_with_the_pause_tool_uses_the_zoom_and_the_scroll_of_the_view() {
+    let mut page = zoomed_page();
+    page.wheel(300.0, 0.0, 0.0, Modifiers::empty());
+    let target = page.turn_pause_tool_on();
+    page.press_at(target, 200.0);
+
+    let extent = start_extent();
+    let mut view = View::default();
+    for _ in 0..ZOOMS {
+        view = view.zoom(extent, ZOOM_STEP, START_WIDTH / 2.0);
+    }
+    let time = view
+        .pan(extent, 300.0)
+        .frame(extent)
+        .seek_time(200.0, LENGTH);
+    assert_eq!(page.project().filters, vec![pause_filter(time, 1.0)]);
+}
+
+#[test]
+fn a_press_on_the_ruler_or_the_tracks_with_the_pause_tool_only_adds_a_pause() {
+    // The part, and how to find its element.
+    type Part = (&'static str, fn(&Page) -> ElementId);
+    let parts: [Part; 4] = [
+        ("the area of the ruler", Page::view),
+        ("the area of the tracks", Page::tracks_area),
+        ("the block of a clip", |page| page.pointer_targets()[1]),
+        ("the label of a chapter", |page| page.pointer_targets()[0]),
+    ];
+    for (name, part) in parts {
+        let mut page = Page::open(vec![chapter(1, 12.0, "Setup")]);
+        page.set_rate(Rate::FORWARD);
+        let target = part(&page);
+        page.click_pause_tool();
+
+        page.press_at(target, x_at(20.0));
+        page.drag_to(x_at(30.0));
+        page.release_at(x_at(30.0));
+
+        assert_eq!(
+            page.project().filters,
+            vec![pause_filter(20.0, 1.0)],
+            "{name}"
+        );
+        assert_eq!(page.project_time(), 0.0, "{name}");
+        assert_eq!(page.rate(), Rate::FORWARD, "{name}");
+        assert_eq!(page.selection(), None, "{name}");
+        assert_eq!(first_clip_start(&page.project()), 0.0, "{name}");
+        // The tool stays on.
+        let html = page.html();
+        assert!(
+            html.contains("aria-pressed=true>Pause Tool</button>"),
+            "{name}: {html}"
+        );
+    }
+}
+
+/// Presses on the scrollbar of the tracks, at the right edge, drags, and
+/// releases. Then it asserts that the press did nothing.
+fn a_press_on_the_scrollbar_changes_nothing(page: &mut Page) {
+    page.set_rate(Rate::FORWARD);
+    let scroller = page.tracks_scroller();
+
+    page.press_at(scroller, x_at(59.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    assert_eq!(page.project().filters, Vec::new());
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert_eq!(page.selection(), None);
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_of_the_tracks_with_the_pause_tool_adds_no_pause() {
+    let mut page = Page::open(Vec::new());
+    page.click_pause_tool();
+
+    a_press_on_the_scrollbar_changes_nothing(&mut page);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_of_the_tracks_seeks_and_selects_nothing() {
+    let mut page = Page::open(Vec::new());
+
+    a_press_on_the_scrollbar_changes_nothing(&mut page);
+}
+
+#[test]
+fn the_pause_tool_puts_no_element_over_the_tracks_for_the_presses() {
+    let mut page = Page::open(Vec::new());
+
+    page.click_pause_tool();
+
+    // An element over the tracks takes the wheel, so the tracks do not
+    // scroll. Such an element needs a listener for its presses.
+    let made: Vec<&Mutation> = page
+        .last
+        .iter()
+        .filter(
+            |edit| matches!(edit, Mutation::NewEventListener { name, .. } if name == "pointerdown"),
+        )
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+}
+
+#[test]
+fn the_pause_tool_button_turns_the_tool_on_and_off() {
+    let mut page = Page::open(Vec::new());
+    let button = |pressed: bool| format!("aria-pressed={pressed}>Pause Tool</button>");
+    assert!(page.html().contains(&button(false)), "{}", page.html());
+    assert!(!page.html().contains(PAUSING_VIEW));
+
+    page.turn_pause_tool_on();
+    assert!(page.html().contains(&button(true)), "{}", page.html());
+    assert!(page.html().contains(PAUSING_VIEW));
+
+    page.click_pause_tool();
+    assert!(page.html().contains(&button(false)), "{}", page.html());
+    assert!(!page.html().contains(PAUSING_VIEW));
+    // With the tool off, a press seeks and adds no pause.
+    let tracks = page.tracks_area();
+    page.press_at(tracks, x_at(20.0));
+    assert_eq!(page.project_time(), 20.0);
+    assert_eq!(page.project().filters, Vec::new());
+}
+
+#[test]
+fn a_press_of_another_button_with_the_pause_tool_adds_no_pause() {
+    let mut page = Page::open(Vec::new());
+    let view = page.turn_pause_tool_on();
+
+    page.pointer_with("pointerdown", view, x_at(20.0), 2, 2);
+
+    assert_eq!(page.project().filters, Vec::new());
+}
+
+#[test]
+fn a_duration_that_is_no_time_adds_no_pause_and_shows_the_reason() {
+    let mut page = Page::open(Vec::new());
+    let view = page.turn_pause_tool_on();
+    for (text, reason) in [
+        ("", "the duration is not a number"),
+        ("soon", "the duration is not a number"),
+        (
+            "-1",
+            "Invalid time: -1 (a time must be finite and not below zero)",
+        ),
+        (
+            "inf",
+            "Invalid time: inf (a time must be finite and not below zero)",
+        ),
+        (
+            "NaN",
+            "Invalid time: NaN (a time must be finite and not below zero)",
+        ),
+    ] {
+        page.set_pause_duration(text);
+        page.press_at(view, x_at(20.0));
+
+        assert_eq!(page.project().filters, Vec::new(), "{text}");
+        assert_eq!(
+            page.banner(),
+            Some(format!("Failed to add a pause: {reason}")),
+            "{text}"
+        );
+    }
+
+    // A duration that is a time adds the pause and clears the banner. Zero is
+    // a time.
+    page.set_pause_duration(" 0 ");
+    page.press_at(view, x_at(20.0));
+    assert_eq!(page.project().filters, vec![pause_filter(20.0, 0.0)]);
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_click_with_the_pause_tool_after_the_end_of_the_edited_recording_shows_the_reason() {
+    // The short clip ends the first clip, so the edited recording ends before
+    // the end of the timeline.
+    let mut page = Page::open(a_short_clip_at_10_s().to_vec());
+    assert_eq!(page.rendered_end(), Some(30.0));
+    let view = page.turn_pause_tool_on();
+
+    page.press_at(view, x_at(40.0));
+
+    assert_eq!(page.project().filters, Vec::new());
+    let banner = page.banner().expect("a banner");
+    assert!(
+        banner.starts_with("Failed to add a pause: Edit refused: the edited recording ends at "),
+        "{banner}"
+    );
+}
+
+/// The edit that adds a pause of `duration` at the point `at` of the timeline,
+/// as the first filter of the project.
+fn pause_edit(at: f64, duration: f64) -> Edit {
+    Edit::AddFilter {
+        index: 0,
+        filter: pause_filter(at, duration),
+    }
+}
+
+/// The start tag of the mark of a pause at `x` in the window, in pixels.
+fn pause_mark_at(x: f64) -> String {
+    format!("class=\"pause-mark\" style=\"left: {x}px;\"")
+}
+
+#[test]
+fn a_pause_shows_a_mark_with_its_duration_at_its_time() {
+    let mut page = Page::open(vec![pause_edit(20.0, 2.5)]);
+    let html = page.html();
+    // 20 pixels each second put 20 seconds at 400 pixels.
+    assert!(html.contains(&pause_mark_at(400.0)), "{html}");
+    assert!(html.contains(">2.5 s</span>"), "{html}");
+    assert!(html.contains("Pause of 2.5 s at 0:20.0"), "{html}");
+
+    page.undo_all();
+    let html = page.html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+#[test]
+fn the_mark_of_a_pause_shows_at_the_place_of_the_click_that_added_it() {
+    // The speed change and the earlier pause each move the time of the render,
+    // but the timeline shows project time.
+    let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
+    let view = page.turn_pause_tool_on();
+    for time in [20.0, 30.0] {
+        page.press_at(view, x_at(time));
+    }
+
+    let html = page.html();
+    for time in [20.0, 30.0] {
+        assert!(
+            html.contains(&pause_mark_at(x_at(time))),
+            "{time} in {html}"
+        );
+    }
+    assert_eq!(html.matches("class=\"pause-mark\"").count(), 2, "{html}");
+}
+
+#[test]
+fn a_zoom_moves_the_mark_of_a_pause_and_hides_a_mark_outside_the_window() {
+    let mut page = Page::open(vec![pause_edit(20.0, 1.0)]);
+    page.key("+", Modifiers::empty());
+    let x = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent())
+        .x_of(20.0);
+    let html = page.html();
+    assert!(html.contains(&pause_mark_at(x)), "{html}");
+
+    // Each more zoom at the center, 30 s, moves the mark to the left.
+    for _ in 0..10 {
+        page.key("+", Modifiers::empty());
+    }
+    let html = page.html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+#[test]
+fn a_pause_of_a_project_that_does_not_render_shows_no_mark() {
+    // The pause starts after the end of the recording, so the render fails and
+    // the pause has no place on the timeline.
+    let html = Page::open(vec![pause_edit(LENGTH + 10.0, 1.0)]).html();
+    assert!(!html.contains("pause-mark"), "{html}");
 }

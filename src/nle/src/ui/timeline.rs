@@ -1,8 +1,8 @@
-//! The view of the timeline: the Add Track button, the Cut button, and the
-//! zoom buttons, the ruler, the tracks with a block for each clip, the event
-//! density of each clip, the marks where the terminal size changes, the
-//! chapter markers, a bar for each annotation, the band of the selection, and
-//! the playhead.
+//! The view of the timeline: the Add Track button, the Cut button, the Pause
+//! Tool button, and the zoom buttons, the ruler, the tracks with a block for
+//! each clip, the event density of each clip, the marks where the terminal size
+//! changes, the chapter markers, a bar for each annotation, a mark for each
+//! pause, the band of the selection, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom, the
 //! scroll, and the selection, so a new recording opens with the whole project
@@ -14,7 +14,8 @@
 //! held (Option on macOS) reorders the clips of the track instead: an
 //! insertion mark shows the new place, and the release gives one edit. A drag
 //! of a trim handle at an edge of the block trims the clip, also with one edit
-//! at the release. Cut cuts each clip under the playhead, with one edit. The
+//! at the release. Cut cuts each clip under the playhead, with one edit. While
+//! the pause tool is on, a click adds a pause at its time, with one edit. The
 //! layout math and the rules of the drag are in
 //! `crate::timeline`, and this module only draws them and turns the events of
 //! the webview into changes of the view, of the transport, and of the project.
@@ -30,16 +31,17 @@ use dioxus::prelude::*;
 
 use super::annotations::label_of;
 use super::clips::MOVE_FAILED_PREFIX;
+use super::pauses::{PauseTool, ADD_PAUSE_FAILED_PREFIX};
 use super::preview::{RenderedState, Transport};
 use super::{edit_document, Document, UNTITLED};
 use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, has_handles, key_action, ruler_ticks, size_marks, tile_width, visible_tiles,
-    wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip, KeyAction,
-    Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction,
-    WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    density_path, has_handles, key_action, pause_marks, ruler_ticks, size_marks, tile_width,
+    visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip,
+    KeyAction, PauseMark, Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View,
+    Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -59,6 +61,11 @@ const CUT_LABEL: &str = "Cut";
 const CUT_TITLE: &str = "Cut each clip under the playhead into two clips at the playhead";
 /// The start of the message for a cut that the engine does not apply.
 pub(super) const CUT_FAILED_PREFIX: &str = "Failed to cut the clip";
+/// The text of the button that turns the pause tool on and off.
+const PAUSE_TOOL_LABEL: &str = "Pause Tool";
+/// The text that shows when the pointer is on the Pause Tool button.
+const PAUSE_TOOL_TITLE: &str =
+    "While the tool is on, a click on the timeline adds a pause. Escape turns the tool off";
 /// The accessible label of the button that zooms out.
 const ZOOM_OUT_LABEL: &str = "Zoom out";
 /// The accessible label of the button that zooms in.
@@ -75,6 +82,11 @@ const MAJOR_TICK_CLASS: &str = "timeline-tick timeline-tick-major";
 pub(super) const TRACK_PREFIX: &str = "Track";
 /// The accessible label of the playhead.
 const PLAYHEAD_LABEL: &str = "Playhead";
+/// The class of the area of the ruler and the tracks.
+const VIEW_CLASS: &str = "timeline-view";
+/// The class of the area of the ruler and the tracks while the pause tool is
+/// on. The style sheet gives each part of the area a crosshair.
+const PAUSING_VIEW_CLASS: &str = "timeline-view timeline-view-pausing";
 /// The id of the area of the ruler and the tracks. A scrub, a drag of a clip,
 /// and a region drag capture the pointer on it.
 const VIEW_ID: &str = "nle-timeline-view";
@@ -132,7 +144,8 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// press. A move with no held button ends the drag and keeps the selection
 /// that shows. `selection` holds the region (see `crate::timeline::Selection`),
 /// and `SelectionBand` draws it. The key `i` sets its start at the playhead,
-/// `o` sets its end, and `x` removes it.
+/// `o` sets its end, and `x` removes it. A press on the scrollbar of the
+/// tracks only scrolls them.
 ///
 /// A press of the primary button on the body of the block of a clip
 /// (`crate::timeline::Grip::Body`) starts a drag after
@@ -156,6 +169,19 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// (`EditProject::clips_under`), Cut changes nothing and the banner does not
 /// change. A refusal of the engine shows `CUT_FAILED_PREFIX` in the banner.
 ///
+/// Pause Tool turns `pause_tool` on and off. While the tool is on, a press of
+/// the primary button on the area of the ruler and the tracks adds a pause at
+/// the time under the pointer, with one edit (see `PauseTool::place`), and the
+/// tool stays on. The press moves no playhead, selects nothing, and starts no
+/// drag. The press handlers of the block of a clip and of the label of a
+/// chapter do no work, so their press goes on. The rows of the tracks take a
+/// press on an empty area of a track and on a clip. The view takes a press on
+/// the ruler and on a chapter label. A press on the scrollbar of the tracks
+/// adds no pause. No element covers the tracks, so the wheel scrolls them. The
+/// keys work as before. A pause that does not apply shows
+/// `ADD_PAUSE_FAILED_PREFIX` in the banner. `App` turns the tool off at Escape
+/// and at a new recording.
+///
 /// A block that is `crate::timeline::MIN_TRIM_WIDTH` wide or wider has a trim
 /// handle of `crate::timeline::HANDLE_WIDTH` pixels at each edge. A handle has
 /// no listener of its own: the press bubbles to the block, and
@@ -173,6 +199,7 @@ pub(super) fn TimelineView(
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
+    pause_tool: PauseTool,
     banner: Signal<Option<String>>,
 ) -> Element {
     let mut width = use_signal(|| START_WIDTH);
@@ -245,15 +272,25 @@ pub(super) fn TimelineView(
         .iter()
         .filter_map(|marker| AnnotationRow::of(marker, frame))
         .collect();
+    let pauses: Vec<PauseRow> = pause_marks(&open.editor)
+        .iter()
+        .filter_map(|mark| PauseRow::of(mark, frame))
+        .collect();
 
     // Each handler reads the width when the event comes, so a resize that
     // has not rendered yet still counts.
     let current_frame = move || view.peek().frame(Extent::new(duration, *width.peek()));
-    let seek_at = move |client_x: f64| {
+    // The project time under the pointer at `client_x`.
+    let time_at = move |client_x: f64| {
         let frame = current_frame();
         let x = (client_x - *left.peek()).clamp(0.0, frame.width());
-        let time = Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO);
-        transport.seek_project(time, &rendered.peek());
+        Seconds::new(frame.seek_time(x, duration)).unwrap_or(Seconds::ZERO)
+    };
+    let seek_at = move |client_x: f64| transport.seek_project(time_at(client_x), &rendered.peek());
+    // Adds the pause of the pause tool at the time under `client_x`.
+    let place_pause = move |client_x: f64| {
+        let outcome = pause_tool.place(loaded, time_at(client_x));
+        show_outcome(banner, ADD_PAUSE_FAILED_PREFIX, outcome);
     };
     // The place of the pointer at `client` for a drag: from the left edge of
     // the area, and from the top of the window.
@@ -356,6 +393,12 @@ pub(super) fn TimelineView(
                 {CUT_LABEL}
             }
             button {
+                title: PAUSE_TOOL_TITLE,
+                aria_pressed: pause_tool.is_on(),
+                onclick: move |_| pause_tool.toggle(),
+                {PAUSE_TOOL_LABEL}
+            }
+            button {
                 aria_label: ZOOM_OUT_LABEL,
                 title: "{ZOOM_OUT_LABEL} (-)",
                 onclick: move |_| zoom_at_center(1.0 / ZOOM_STEP),
@@ -379,12 +422,18 @@ pub(super) fn TimelineView(
         }
         div {
             id: VIEW_ID,
-            class: "timeline-view",
+            class: if pause_tool.is_on() { PAUSING_VIEW_CLASS } else { VIEW_CLASS },
             tabindex: "0",
             role: "group",
             aria_label: VIEW_LABEL,
             onpointerdown: move |event| {
                 if event.trigger_button() != Some(MouseButton::Primary) {
+                    return;
+                }
+                // With the pause tool on, a press adds a pause and does no
+                // other work.
+                if pause_tool.is_on() {
+                    place_pause(event.client_coordinates().x);
                     return;
                 }
                 transport.pause();
@@ -601,99 +650,114 @@ pub(super) fn TimelineView(
             }
             div {
                 class: "timeline-tracks",
-                // A press on an empty area of a track starts a region. A
-                // press on a clip stops before it gets here.
-                onpointerdown: move |event| {
-                    event.stop_propagation();
-                    if event.trigger_button() != Some(MouseButton::Primary) {
-                        return;
-                    }
-                    transport.pause();
-                    seek_at(event.client_coordinates().x);
-                    let x = pointer_at(event.client_coordinates()).x;
-                    region.set(Some(RegionDrag::press(
-                        x,
-                        current_frame(),
-                        duration,
-                        *selection.peek(),
-                    )));
-                    capture_pointer(event.pointer_id());
-                },
-                for row in rows {
-                    div {
-                        key: "{row.key}",
-                        class: "timeline-track",
-                        style: "height: {TRACK_HEIGHT}px;",
-                        span { class: "timeline-track-label", "{row.label}" }
+                // The rows stop each of their presses, so only a press on the
+                // scrollbar starts here. It only scrolls.
+                onpointerdown: move |event| event.stop_propagation(),
+                div {
+                    class: "timeline-rows",
+                    // A press on an empty area of a track starts a region. A
+                    // press on a clip stops before it gets here.
+                    onpointerdown: move |event| {
+                        event.stop_propagation();
+                        if event.trigger_button() != Some(MouseButton::Primary) {
+                            return;
+                        }
+                        // A clip does no work with the pause tool on, so its
+                        // press also gets here.
+                        if pause_tool.is_on() {
+                            place_pause(event.client_coordinates().x);
+                            return;
+                        }
+                        transport.pause();
+                        seek_at(event.client_coordinates().x);
+                        let x = pointer_at(event.client_coordinates()).x;
+                        region.set(Some(RegionDrag::press(
+                            x,
+                            current_frame(),
+                            duration,
+                            *selection.peek(),
+                        )));
+                        capture_pointer(event.pointer_id());
+                    },
+                    for row in rows {
                         div {
-                            class: "timeline-content",
-                            style: "transform: translateX({shift}px);",
-                            for block in row.clips {
-                                div {
-                                    key: "{block.key}",
-                                    class: block.class,
-                                    style: "{block.style}",
-                                    title: "{block.title}",
-                                    // A press on a clip is for the clip, not
-                                    // for the playhead. A press of the
-                                    // primary button can start a drag.
-                                    onpointerdown: move |event| {
-                                        event.stop_propagation();
-                                        if event.trigger_button() != Some(MouseButton::Primary) {
-                                            return;
+                            key: "{row.key}",
+                            class: "timeline-track",
+                            style: "height: {TRACK_HEIGHT}px;",
+                            span { class: "timeline-track-label", "{row.label}" }
+                            div {
+                                class: "timeline-content",
+                                style: "transform: translateX({shift}px);",
+                                for block in row.clips {
+                                    div {
+                                        key: "{block.key}",
+                                        class: block.class,
+                                        style: "{block.style}",
+                                        title: "{block.title}",
+                                        // A press on a clip is for the clip, not
+                                        // for the playhead. A press of the
+                                        // primary button can start a drag.
+                                        onpointerdown: move |event| {
+                                            if pause_tool.is_on() {
+                                                return;
+                                            }
+                                            event.stop_propagation();
+                                            if event.trigger_button() != Some(MouseButton::Primary) {
+                                                return;
+                                            }
+                                            let pointer = pointer_at(event.client_coordinates());
+                                            // Alt, or Option on macOS, picks the
+                                            // kind of the drag for its whole
+                                            // length.
+                                            let kind = if event.modifiers().contains(Modifiers::ALT) {
+                                                DragKind::Reorder
+                                            } else {
+                                                DragKind::Move
+                                            };
+                                            let press = loaded.peek().as_ref().and_then(|open| {
+                                                ClipDrag::press_at(
+                                                    open.editor.project(),
+                                                    block.id,
+                                                    pointer,
+                                                    current_frame(),
+                                                    kind,
+                                                )
+                                            });
+                                            if press.is_some() {
+                                                drag.set(press);
+                                                capture_pointer(event.pointer_id());
+                                            }
+                                        },
+                                        if block.handles {
+                                            div {
+                                                class: START_HANDLE_CLASS,
+                                                style: "width: {HANDLE_WIDTH}px;",
+                                                title: START_HANDLE_TITLE,
+                                            }
+                                            div {
+                                                class: END_HANDLE_CLASS,
+                                                style: "width: {HANDLE_WIDTH}px;",
+                                                title: END_HANDLE_TITLE,
+                                            }
                                         }
-                                        let pointer = pointer_at(event.client_coordinates());
-                                        // Alt, or Option on macOS, picks the
-                                        // kind of the drag for its whole
-                                        // length.
-                                        let kind = if event.modifiers().contains(Modifiers::ALT) {
-                                            DragKind::Reorder
-                                        } else {
-                                            DragKind::Move
-                                        };
-                                        let press = loaded.peek().as_ref().and_then(|open| {
-                                            ClipDrag::press_at(
-                                                open.editor.project(),
-                                                block.id,
-                                                pointer,
-                                                current_frame(),
-                                                kind,
-                                            )
-                                        });
-                                        if press.is_some() {
-                                            drag.set(press);
-                                            capture_pointer(event.pointer_id());
+                                        span {
+                                            class: "timeline-clip-label",
+                                            style: "left: {block.label_left}px;",
+                                            "{block.label}"
                                         }
-                                    },
-                                    if block.handles {
-                                        div {
-                                            class: START_HANDLE_CLASS,
-                                            style: "width: {HANDLE_WIDTH}px;",
-                                            title: START_HANDLE_TITLE,
-                                        }
-                                        div {
-                                            class: END_HANDLE_CLASS,
-                                            style: "width: {HANDLE_WIDTH}px;",
-                                            title: END_HANDLE_TITLE,
-                                        }
-                                    }
-                                    span {
-                                        class: "timeline-clip-label",
-                                        style: "left: {block.label_left}px;",
-                                        "{block.label}"
-                                    }
-                                    for index in block.tiles {
-                                        Tile {
-                                            key: "{index}",
-                                            events: block.events.clone(),
-                                            index,
-                                            pixels_per_second,
+                                        for index in block.tiles {
+                                            Tile {
+                                                key: "{index}",
+                                                events: block.events.clone(),
+                                                index,
+                                                pixels_per_second,
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            if let Some(left) = row.insertion {
-                                div { class: INSERTION_CLASS, style: "left: {left}px;" }
+                                if let Some(left) = row.insertion {
+                                    div { class: INSERTION_CLASS, style: "left: {left}px;" }
+                                }
                             }
                         }
                     }
@@ -725,6 +789,9 @@ pub(super) fn TimelineView(
                         title: "{chapter.description}",
                         aria_label: "{chapter.description}",
                         onpointerdown: move |event| {
+                            if pause_tool.is_on() {
+                                return;
+                            }
                             event.stop_propagation();
                             if event.trigger_button() == Some(MouseButton::Primary) {
                                 transport.seek_chapter(chapter.time, &rendered.peek());
@@ -742,6 +809,19 @@ pub(super) fn TimelineView(
                     style: "left: {row.x}px; width: {row.width}px;",
                     span {
                         class: "annotation-mark-label",
+                        title: "{row.description}",
+                        aria_label: "{row.description}",
+                        "{row.label}"
+                    }
+                }
+            }
+            for row in pauses {
+                div {
+                    key: "{row.key}",
+                    class: "pause-mark",
+                    style: "left: {row.x}px;",
+                    span {
+                        class: "pause-mark-label",
                         title: "{row.description}",
                         aria_label: "{row.description}",
                         "{row.label}"
@@ -1121,6 +1201,37 @@ impl AnnotationRow {
                 format_clock(start, true),
                 format_clock(end, true)
             ),
+        })
+    }
+}
+
+/// A pause as the view draws it.
+struct PauseRow {
+    /// The index of the filter of the pause, as the key of the element.
+    key: usize,
+    /// The place of the mark in the window, in pixels.
+    x: f64,
+    /// The length of the pause, as the label of the mark.
+    label: String,
+    /// The pause in one sentence, for the pointer and for a screen reader.
+    description: String,
+}
+
+impl PauseRow {
+    /// The row of `mark` in `frame`, or `None` for a pause outside the window
+    /// and for a pause with no place on the timeline.
+    fn of(mark: &PauseMark, frame: Frame) -> Option<Self> {
+        let time = mark.time?;
+        let x = frame.x_of(time);
+        if !(0.0..=frame.width()).contains(&x) {
+            return None;
+        }
+        let label = format!("{} s", mark.duration.get());
+        Some(Self {
+            key: mark.index,
+            x,
+            description: format!("Pause of {label} at {}", format_clock(time, true)),
+            label,
         })
     }
 }

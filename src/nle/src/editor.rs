@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
-use crate::pipeline::{FilterRegistry, Mark, Rendered, TimeMap};
+use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
 use crate::types::{
     AppliedAnalyzer, AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording,
     Seconds, TimelineTrack, TrackId, Transition,
@@ -156,6 +156,12 @@ pub enum Edit {
         index: usize,
         /// The new filter.
         filter: AppliedFilter,
+    },
+    /// Replace the whole filter list, for an edit that changes more than one
+    /// filter.
+    SetFilters {
+        /// The new filters, in their order.
+        filters: Vec<AppliedFilter>,
     },
     /// Append a chapter marker. It is refused when its id is in use.
     AddChapter {
@@ -400,6 +406,10 @@ impl Edit {
                     .get_mut(*index)
                     .ok_or_else(|| missing_filter(*index))?;
                 *slot = filter.clone();
+                Ok(())
+            }
+            Self::SetFilters { filters } => {
+                project.filters.clone_from(filters);
                 Ok(())
             }
             Self::AddChapter { chapter } => {
@@ -676,13 +686,14 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
 }
 
 /// What the editor keeps of the render of its project: the recording, the
-/// marks, and the time map. The recording and the time map are shared, so the
-/// preview holds them with no copy.
+/// marks, the time map, and the stages. The recording and the time map are
+/// shared, so the preview holds them with no copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
     time_map: Arc<TimeMap>,
+    stages: Vec<Stage>,
 }
 
 impl From<Rendered> for Kept {
@@ -691,6 +702,7 @@ impl From<Rendered> for Kept {
             recording: Arc::new(rendered.recording),
             marks: rendered.marks,
             time_map: Arc::new(rendered.time_map),
+            stages: rendered.stages,
         }
     }
 }
@@ -1017,6 +1029,35 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_time_map(&self) -> Result<Arc<TimeMap>, NleError> {
         self.kept().map(|kept| Arc::clone(&kept.time_map))
+    }
+
+    /// The stages of the render of the project in its present state: entry `i`
+    /// is the timeline that filter `i` of the project gets, and the last entry
+    /// is the timeline of the rendered recording (see
+    /// `crate::pipeline::Rendered::stages`).
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_stages(&self) -> Result<&[Stage], NleError> {
+        self.kept().map(|kept| kept.stages.as_slice())
+    }
+
+    /// Run `filters` in place of the filters of the project, and let `fit`
+    /// change each one before it runs (see `FilterRegistry::fit_filters`). The
+    /// project does not change.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::fit_filters`.
+    pub(crate) fn fit_filters(
+        &self,
+        filters: Vec<AppliedFilter>,
+        fit: impl FnMut(usize, &AppliedFilter, &Stage) -> AppliedFilter,
+    ) -> Result<Vec<AppliedFilter>, NleError> {
+        let project = EditProject {
+            filters,
+            ..self.project.clone()
+        };
+        self.filters.fit_filters(&project, fit)
     }
 
     /// Write the rendered recording of this state to `path`.

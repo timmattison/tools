@@ -19,11 +19,12 @@ use crate::timeline::{whole_millisecond, Selected, Selection};
 /// (`RegionFields`).
 const SELECTION_HINT: &str =
     "A region that you select on the timeline fills the start and the end.";
-/// The hint about the times of a region panel. A new speed change, idle
-/// compression, or fast-forward goes to the end of the list of the project
-/// (`new_filter_index`), and the pipeline runs the list in order, so this rule
-/// holds for each panel that `RegionFields` renders.
-const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
+/// The hint about the times of a region panel. A new speed change or
+/// fast-forward goes to the end of the list of the project
+/// (`new_filter_index`), after each filter that changes time, and the pipeline
+/// runs the list in order, so this rule holds for each panel that
+/// `RegionFields` renders.
+const EDIT_TIMES_HINT: &str = "Times are in seconds, on the timeline after the speed changes, idle compressions, fast-forwards, and pauses that you applied before.";
 
 /// The Start and End fields of one panel, in seconds. `panel` renders them in
 /// two inputs that show `texts`, and takes the text that a person types there.
