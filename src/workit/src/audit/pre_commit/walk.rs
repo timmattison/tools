@@ -338,10 +338,25 @@ impl Reader<'_> {
                 | WordPiece::ArithmeticExpression(_) => {
                     word.text.clear();
                     word.has_expansion = true;
-                    match raw.get(*start_index..*end_index) {
-                        Some(source) => word.code.push_str(source),
-                        None => self.refuse(&context.file, "shell syntax: a lost expansion"),
-                    }
+                    let Some(source) = raw.get(*start_index..*end_index) else {
+                        self.refuse(&context.file, "shell syntax: a lost expansion");
+                        continue;
+                    };
+                    let inner = match piece {
+                        WordPiece::ArithmeticExpression(expression) => &expression.value,
+                        _ => source.strip_prefix("${").unwrap_or_default(),
+                    };
+                    // This reads each command in the expansion, thus a shell that
+                    // reads `code` must not get it again.
+                    let is_command = self
+                        .substitutions(inner, context)
+                        .contains(SUBSTITUTION_CODE);
+                    let code = if is_command {
+                        SUBSTITUTION_CODE
+                    } else {
+                        source
+                    };
+                    word.code.push_str(code);
                 }
             }
         }
