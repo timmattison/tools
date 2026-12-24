@@ -122,6 +122,10 @@ const realTimeAt = (events, time) => {
   // The way from one place to the next one, as a part of the arc. With the golden
   // ratio, a new place is always in the largest free part.
   const GOLDEN_PART = 0.618034;
+  // The step of an arrow key on the scrub bar, in milliseconds. The step of the
+  // bar itself is 1 ms, thus the browser moves it too little.
+  const KEY_STEP = 1000;
+  const KEY_WAYS = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 };
   // The space around the tree, in pixels.
   const MARGIN = 80;
   const FONT = "12px system-ui, sans-serif";
@@ -294,6 +298,7 @@ const realTimeAt = (events, time) => {
 
     clock.textContent = new Date(realTimeAt(events, time)).toLocaleString();
     scrub.value = String(Math.round(time));
+    scrub.setAttribute("aria-valuetext", clock.textContent);
   };
 
   const isPlaying = () => frame !== null;
@@ -346,6 +351,15 @@ const realTimeAt = (events, time) => {
   play.addEventListener("click", () => (isPlaying() ? pause() : start()));
   scrub.addEventListener("input", () => {
     time = Number(scrub.value);
+    draw();
+  });
+  scrub.addEventListener("keydown", (event) => {
+    const way = KEY_WAYS[event.key];
+    if (!way || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    event.preventDefault();
+    time = Math.min(length, Math.max(0, time + way * KEY_STEP));
     draw();
   });
   addEventListener("resize", fit);

@@ -131,7 +131,8 @@ command says how many events it left out.
 ### The page of the replay
 
 The page is one file, and it asks the network for nothing. It has a play and pause button, a speed
-control, and a scrub bar. It also shows the local date and time of what is on the screen.
+control, and a scrub bar. When the scrub bar has the focus, an arrow key moves the replay by 1 second.
+The page also shows the local date and time of what is on the screen.
 
 - **The tree.** The root of the project is in the center. Each directory is inside the angle of its
   parent, and the angle is in proportion to the count of the files.
