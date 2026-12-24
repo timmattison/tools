@@ -107,9 +107,11 @@ pub struct Query {
     pub layers: Layers,
     /// The width of a bucket.
     pub bucket: Bucket,
-    /// The first day of the range. `None` is the day of the first entry.
+    /// The first day of the range. `None` is the day of the first entry with a
+    /// value above 0.
     pub since: Option<NaiveDate>,
-    /// The last day of the range. `None` is the day of the last entry.
+    /// The last day of the range. `None` is the day of the last entry with a
+    /// value above 0.
     pub until: Option<NaiveDate>,
     /// The count of the layers that keep their own name.
     pub top: NonZeroUsize,

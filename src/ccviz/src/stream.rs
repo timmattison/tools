@@ -40,11 +40,11 @@ pub struct StreamArgs {
     #[arg(long, value_enum, default_value_t = Bucket::Day)]
     bucket: Bucket,
 
-    /// The first day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the first entry]
+    /// The first day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the first entry that counts]
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
     since: Option<NaiveDate>,
 
-    /// The last day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the last entry]
+    /// The last day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the last entry that counts]
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
     until: Option<NaiveDate>,
 
