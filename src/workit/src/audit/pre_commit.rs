@@ -91,10 +91,15 @@
 //!   a script only when it is there, because the word can be an output file.
 //! - A command behind an unknown program whose name comes from a variable, for
 //!   example `setsid $RUNNER test`.
-//! - The same two behind a call of a function or a script from its own text.
+//! - The same two behind a call of a function or a script from its own text, or
+//!   from a source that it starts. The audit reads the words of such a call in the
+//!   directory of the call, also when the function runs them in a different one.
 //! - A command that only such a call runs, because a `shift` comes before the call,
 //!   for example `run test pnpm check` when `run` removes the `test`, calls itself,
 //!   and then runs `"$@"`.
+//! - Some commands that a function runs only through two others, when the three call
+//!   each other. An example is `c cargo test` with `a() { "$@"; b "$@"; c "$@"; }`,
+//!   `b() { a "$@"; }` and `c() { a echo; b "$@"; }`.
 //! - A command or a script in the words of `cargo` before `--`, for example
 //!   `cargo run ./checks.sh`.
 //! - A `cd` that does not run, because the command before its `&&` failed. The

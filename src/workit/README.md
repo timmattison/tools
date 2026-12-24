@@ -179,6 +179,9 @@ behind such a program whose name comes from a variable, for example `setsid $RUN
 of a loop one time, from the directory before the loop, thus it does not see a `cd` of the turn before.
 When a function calls itself after a `shift`, the audit does not see a command that only this call runs. An
 example is `run test pnpm check`, when `run` removes the `test`, calls itself, and then runs `"$@"`.
+It reads the words of a function that calls itself in the directory of that call, also when the function runs
+them in a different one, for example in `(cd web && "$@")`. When three functions or scripts call each other, the
+audit can miss a command that the first one runs only through the other two.
 
 ### Accepted findings
 
