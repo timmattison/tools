@@ -310,7 +310,7 @@ struct Live<'a> {
     /// The socket is not connected to the matrix. A connected socket gives the
     /// ICMP answer to one packet as the error of a later send, and that send
     /// sends nothing. When the answer comes after the end of the frame, each
-    /// second frame fails, and the run says a start and an end for each one.
+    /// second frame is lost.
     socket: UdpSocket,
     matrix: SocketAddr,
 }

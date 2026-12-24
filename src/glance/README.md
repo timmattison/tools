@@ -145,8 +145,8 @@ In WLED, turn on the realtime input (**Config → Sync Interfaces → Realtime**
 - **Each read of the kernel gives one frame.** The first frame goes out at once. Its charts are empty, because one sample needs two readings. `--count` counts these frames.
 - **A long interval keeps the picture.** WLED goes back to its own effect after 2.5 seconds with no frame. When the interval is longer than 1 second, `glance` sends the last frame again each second. `--count` does not count such a repeat. After `glance` stops, the matrix goes back to its own effect.
 - **A failed read of the kernel gives a red frame** around the charts. The columns stay as they were until a read works again.
-- **A failure does not stop the mode.** A failed read and a failed send each print one line on the standard error when the failure starts, and one line when it ends.
-- **A matrix that has no power can give no line.** UDP gives no answer, so `glance` sees only a failure that this host reports, for example a network that is down. When the matrix is back, the charts come back too.
+- **A failure does not stop the mode.** A failed read and a failed send each print one line on the standard error when the failure starts, and one line when it ends. A failure of the sends ends after the sends work for 10 seconds in a row.
+- **A matrix that has no power can give no line.** UDP gives no answer, so `glance` sees only a failure that this host reports, for example a network that is down. A Mac on the same network accepts some sends to such a matrix and refuses others. This is one failure, so `glance` prints one line. When the matrix is back, the charts come back too.
 - **`glance` resolves the address one time, at the start.** An address that does not resolve stops the run with status 1. If the matrix gets a different IP address, start `glance` again.
 
 ## Start at login

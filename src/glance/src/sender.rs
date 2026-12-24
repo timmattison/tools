@@ -23,6 +23,13 @@ use crate::view::{KernelInput, View};
 /// matrix is 2.5 seconds, and after it the matrix shows its own effect.
 pub const MAX_SEND_GAP: Duration = Duration::from_secs(1);
 
+/// How long the sends must work in a row before a failure of the sends is over.
+///
+/// For a matrix that has no power, macOS accepts the sends for about 5 seconds
+/// while it looks for the matrix, and then refuses them for 20 seconds, again
+/// and again. So one send that works does not show that the failure is over.
+const SEND_PROOF: Duration = Duration::from_secs(10);
+
 /// The last sentence of each refusal of an address: what a person can give.
 const ADDRESS_FORM: &str = "Give a host or host:port, for example 192.0.2.10 or wled.local:4048";
 
@@ -226,12 +233,15 @@ pub struct Settings<'a> {
 ///
 /// A failed read gives the band its failure mark. A failed read and a failed
 /// send do not stop the run. Each one says one line when the failure starts and
-/// one line when it ends.
+/// one line when it ends. A failure of the sends ends when the sends work for
+/// 10 seconds in a row.
 pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
     let mut input = KernelInput::new();
     let mut view = View::new(COLUMNS.into());
-    let mut reads = Outage::default();
-    let mut sends = Outage::default();
+    let mut reads = Outage::ends_after(Duration::ZERO);
+    let mut sends = Outage::ends_after(SEND_PROOF);
+    // The time of the run: the sum of its waits.
+    let mut now = Duration::ZERO;
     let mut packets = Vec::new();
     let mut frames: u64 = 0;
     while settings.count.is_none_or(|count| frames < count) {
@@ -239,14 +249,15 @@ pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
             let mut gaps = send_gaps(settings.interval.duration()).peekable();
             while let Some(gap) = gaps.next() {
                 outside.wait(gap);
+                now = now.saturating_add(gap);
                 if gaps.peek().is_some() {
-                    send(outside, &packets, settings.address, &mut sends);
+                    send(outside, &packets, settings.address, &mut sends, now);
                 }
             }
         }
 
         input.apply(outside.read(), &mut view);
-        match reads.observe(view.error()) {
+        match reads.observe(view.error(), now) {
             Some(Change::Started(reason)) => outside.say(&format!(
                 "{reason}. The frame of the charts is red until a read works. \
                  glance reads again after each interval."
@@ -261,16 +272,22 @@ pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
             failed: view.error().is_some(),
         }));
         packets = ddp::packets(frame.rgb());
-        send(outside, &packets, settings.address, &mut sends);
+        send(outside, &packets, settings.address, &mut sends, now);
         frames = frames.saturating_add(1);
     }
 }
 
 /// Sends the packets of one frame, and says when a failure of the sends starts
-/// and when it ends.
-fn send(outside: &mut impl Outside, packets: &[Vec<u8>], address: &Address, sends: &mut Outage) {
+/// and when it ends. `now` is the time of the run.
+fn send(
+    outside: &mut impl Outside,
+    packets: &[Vec<u8>],
+    address: &Address,
+    sends: &mut Outage,
+    now: Duration,
+) {
     let error = outside.send(packets).err().map(|error| error.to_string());
-    match sends.observe(error.as_deref()) {
+    match sends.observe(error.as_deref(), now) {
         Some(Change::Started(reason)) => outside.say(&format!(
             "cannot send to the matrix at {address}: {reason}. \
              glance sends again at least one time each second. \
@@ -295,19 +312,52 @@ enum Change<'a> {
 
 /// Watches one thing that the run does again and again, so that a failure which
 /// stays says one line and not one line each time.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Outage {
-    failing: bool,
+    /// How long the tries must work in a row before a failure is over.
+    proof: Duration,
+    state: State,
+}
+
+/// What the last tries of an [`Outage`] showed.
+#[derive(Debug)]
+enum State {
+    /// There is no failure.
+    Works,
+    /// The last try failed.
+    Fails,
+    /// The tries work since this time of the run, and the failure is not over.
+    WorksSince(Duration),
 }
 
 impl Outage {
-    /// Takes the result of one more try: the reason of its failure, or `None`
-    /// when it worked. Gives the change since the try before it.
-    fn observe<'a>(&mut self, error: Option<&'a str>) -> Option<Change<'a>> {
-        let was_failing = std::mem::replace(&mut self.failing, error.is_some());
-        match error {
-            Some(reason) => (!was_failing).then_some(Change::Started(reason)),
-            None => was_failing.then_some(Change::Ended),
+    /// A watch whose failure is over after the tries work for `proof` in a row.
+    fn ends_after(proof: Duration) -> Outage {
+        Outage {
+            proof,
+            state: State::Works,
+        }
+    }
+
+    /// Takes the result of one more try at the time `now` of the run: the reason
+    /// of its failure, or `None` when it worked. Gives the start or the end of a
+    /// failure, when this try makes one.
+    fn observe<'a>(&mut self, error: Option<&'a str>, now: Duration) -> Option<Change<'a>> {
+        if let Some(reason) = error {
+            let before = std::mem::replace(&mut self.state, State::Fails);
+            return matches!(before, State::Works).then_some(Change::Started(reason));
+        }
+        let since = match self.state {
+            State::Works => return None,
+            State::Fails => now,
+            State::WorksSince(since) => since,
+        };
+        if now.saturating_sub(since) >= self.proof {
+            self.state = State::Works;
+            Some(Change::Ended)
+        } else {
+            self.state = State::WorksSince(since);
+            None
         }
     }
 }
