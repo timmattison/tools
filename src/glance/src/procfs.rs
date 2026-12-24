@@ -295,8 +295,23 @@ pub fn pressure_level(pressure: Option<&str>) -> Result<i32, ParseError> {
 /// # Errors
 ///
 /// Gives a [`ParseError`] if the text has no such line.
-fn cores(_stat: &str) -> Result<NonZeroU32, ParseError> {
-    Ok(NonZeroU32::MIN)
+fn cores(stat: &str) -> Result<NonZeroU32, ParseError> {
+    let is_logical_cpu = |line: &&str| {
+        line.split_ascii_whitespace()
+            .next()
+            .and_then(|label| label.strip_prefix(CPU_LABEL))
+            .is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    };
+    let count = stat.lines().filter(is_logical_cpu).count();
+    u32::try_from(count)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| ParseError {
+            file: STAT_PATH,
+            reason: format!("the file has no line of a logical CPU, for example \"{CPU_LABEL}0 \""),
+        })
 }
 
 /// The 1-minute load average of `/proc/loadavg`, with the number of cores of
@@ -306,8 +321,16 @@ fn cores(_stat: &str) -> Result<NonZeroU32, ParseError> {
 ///
 /// Gives a [`ParseError`] if the first value of `loadavg` is absent or is not a
 /// load average, or if `stat` has no line of a logical CPU.
-pub fn load(_loadavg: &str, stat: &str) -> Result<Load, ParseError> {
-    Ok(Load::new(0.0, cores(stat)?).expect("a stub"))
+pub fn load(loadavg: &str, stat: &str) -> Result<Load, ParseError> {
+    let cores = cores(stat)?;
+    let word = loadavg.split_ascii_whitespace().next().unwrap_or_default();
+    word.parse()
+        .ok()
+        .and_then(|average| Load::new(average, cores))
+        .ok_or_else(|| ParseError {
+            file: LOADAVG_PATH,
+            reason: format!("the file starts with \"{word}\", which is not a load average"),
+        })
 }
 
 /// The short name of this host, from the bytes of `/proc/sys/kernel/hostname`.

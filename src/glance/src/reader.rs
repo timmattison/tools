@@ -88,6 +88,12 @@ mod macos {
     /// The `sysctl` that holds the percentage of the memory that is free.
     const FREE_PERCENT: &CStr = c"kern.memorystatus_level";
 
+    /// The name of the call that reads the load averages.
+    const LOAD_CALL: &str = "getloadavg";
+
+    /// The `sysctl` that holds the number of logical CPUs that are online.
+    const CORES: &CStr = c"hw.logicalcpu";
+
     /// The index of the user ticks in `cpu_ticks`.
     const USER_INDEX: usize = libc::CPU_STATE_USER as usize;
 
@@ -190,9 +196,29 @@ mod macos {
 
     /// Reads the 1-minute load average and the number of logical CPUs that are
     /// online.
-    #[expect(clippy::unnecessary_wraps, reason = "a stub")]
     fn read_load() -> Result<Load, ReadError> {
-        Ok(Load::new(0.0, NonZeroU32::MIN).expect("a stub"))
+        let mut average = 0.0;
+        // SAFETY: the pointer names one `f64` of this function, and the call writes
+        // no more than the one value that the second argument states.
+        let count = unsafe { libc::getloadavg(&mut average, 1) };
+        if count != 1 {
+            return Err(ReadError {
+                call: LOAD_CALL,
+                reason: format!("the call ended with {count}"),
+            });
+        }
+        let raw = read_i32_sysctl(CORES)?;
+        let cores = u32::try_from(raw)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| ReadError {
+                call: sysctl_name(CORES),
+                reason: format!("the kernel gave {raw} cores"),
+            })?;
+        Load::new(average, cores).ok_or_else(|| ReadError {
+            call: LOAD_CALL,
+            reason: format!("the call gave {average}, which is not a load average"),
+        })
     }
 
     /// The size of the buffer that receives the name of the host.
@@ -217,9 +243,14 @@ mod macos {
         HostName::from_raw(buffer.get(..end).unwrap_or_default())
     }
 
+    /// The name of a `sysctl` for the text of an error.
+    fn sysctl_name(name: &'static CStr) -> &'static str {
+        name.to_str().unwrap_or("sysctl")
+    }
+
     /// Reads the `i32` value of the `sysctl` `name`.
     fn read_i32_sysctl(name: &'static CStr) -> Result<i32, ReadError> {
-        let call = name.to_str().unwrap_or("sysctl");
+        let call = sysctl_name(name);
         let mut value: i32 = 0;
         let mut size = size_of::<i32>();
         // SAFETY: `name` is a C string. The pointer names one `i32` of this

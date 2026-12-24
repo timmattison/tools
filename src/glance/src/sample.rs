@@ -44,7 +44,7 @@ impl Sample {
         Sample {
             cpu: CpuShare::between(earlier.ticks, later.ticks),
             pressure: Pressure::from_raw(later.pressure_level, later.free_percent),
-            load: None,
+            load: Some(later.load),
         }
     }
 }
