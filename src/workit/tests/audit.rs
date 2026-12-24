@@ -1155,6 +1155,19 @@ fn a_shell_script_that_the_hook_starts_is_read() {
             &[("scripts/test", SLOW, 1)],
         );
     }
+    // The same is true for a program that starts commands, and for each builtin.
+    for name in [
+        "env", "time", "bash", "node", "pnpm", "cargo", "echo", "cd", "eval",
+    ] {
+        let script = format!("scripts/{name}");
+        for start in ["./", "bash ", "setsid ./"] {
+            assert_hook(
+                &format!("{start}{script}\n"),
+                &[(&script, "#!/bin/sh\ncargo test\n")],
+                &[(&script, SLOW, 1)],
+            );
+        }
+    }
     // A script with no extension, behind a program that the audit does not know.
     assert_hook(
         "setsid ./checks\n",
