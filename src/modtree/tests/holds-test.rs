@@ -231,3 +231,127 @@ fn a_module_with_no_file_in_a_macro_call_is_not_an_error() {
 fn a_root_file_that_is_not_there_is_an_error() {
     assert!(matches!(ask(&[]), Err(Error::Read { .. })));
 }
+
+#[test]
+fn a_test_in_an_included_file_is_found() {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "an included file",
+            &[("main.rs", "include!(\"tests.rs\");"), ("tests.rs", TEST)],
+        ),
+        (
+            "a module of an included file starts at the directory of that file",
+            &[
+                ("main.rs", "include!(\"sub/tests.rs\");"),
+                ("sub/tests.rs", "mod b;"),
+                ("sub/b.rs", TEST),
+            ],
+        ),
+        (
+            "a full path, braces, and a trailing comma",
+            &[
+                ("main.rs", "std::include! { \"tests.rs\", }"),
+                ("tests.rs", TEST),
+            ],
+        ),
+        (
+            "a raw string literal",
+            &[("main.rs", "include![r\"tests.rs\"];"), ("tests.rs", TEST)],
+        ),
+        (
+            "a path starts at the directory of the file with the call",
+            &[
+                ("main.rs", "mod a;"),
+                ("a/mod.rs", "include!(\"x.rs\");"),
+                ("a/x.rs", TEST),
+            ],
+        ),
+        (
+            "a file that is a module too reads its modules in both directories",
+            &[
+                ("main.rs", "include!(\"a.rs\"); mod a;"),
+                ("a.rs", "mod b;"),
+                ("b.rs", TEST),
+                ("a/b.rs", ""),
+            ],
+        ),
+    ];
+    for (case, files) in cases {
+        assert_test(case, files);
+    }
+}
+
+#[test]
+fn an_included_file_with_no_known_name_counts_as_a_test() {
+    // Nobody knows the file without a build.
+    for source in [
+        "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));",
+        "macro_rules! m { ($file:literal) => { include!($file); } }",
+    ] {
+        assert_test(source, &[("main.rs", source)]);
+    }
+}
+
+#[test]
+fn an_included_file_can_hold_an_expression() {
+    assert_no_test(
+        "an expression",
+        &[
+            ("main.rs", "const T: [u8; 2] = include!(\"table.in\");"),
+            ("table.in", "[1, 2]"),
+        ],
+    );
+}
+
+#[test]
+fn an_included_file_that_has_no_tokens_is_an_error_with_its_line() {
+    let error = ask(&[
+        ("main.rs", "const T: &str = include!(\"table.in\");"),
+        ("table.in", "[1,\n\"open]"),
+    ])
+    .expect_err("the file has no tokens");
+    let Error::Parse { path, line, .. } = &error else {
+        panic!("a parse error, not {error:?}");
+    };
+    assert!(path.ends_with("table.in"), "{error}");
+    assert_eq!(*line, 2, "{error}");
+}
+
+#[test]
+fn a_missing_included_file_is_an_error() {
+    let error = ask(&[("main.rs", "include!(\"gone.rs\");")]).expect_err("no file is there");
+    assert!(
+        matches!(&error, Error::Read { path, .. } if path.ends_with("gone.rs")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_missing_included_file_in_a_macro_call_is_not_an_error() {
+    // The tokens of a macro are text that the macro can write anywhere.
+    assert_no_test(
+        "quote",
+        &[("main.rs", "fn f() { quote! { include!(\"gone.rs\"); } }")],
+    );
+}
+
+#[test]
+fn a_file_that_is_included_as_data_is_not_part_of_the_tree() {
+    for source in [
+        "const T: &str = include_str!(\"tests.rs\");",
+        "const T: &[u8] = include_bytes!(\"tests.rs\");",
+    ] {
+        assert_no_test(source, &[("main.rs", source), ("tests.rs", TEST)]);
+    }
+}
+
+#[test]
+fn a_cycle_of_included_files_ends() {
+    assert_no_test(
+        "a cycle",
+        &[
+            ("main.rs", "include!(\"a.rs\");"),
+            ("a.rs", "include!(\"a.rs\");"),
+        ],
+    );
+}
