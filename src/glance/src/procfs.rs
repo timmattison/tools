@@ -1,4 +1,4 @@
-//! The parse of the four files of `/proc` that the reader of Linux reads.
+//! The parse of the five files of `/proc` that the reader of Linux reads.
 //!
 //! The reader of Linux reads each file and gives its text to these functions.
 //! These functions read no file, so this module compiles on each platform, and
@@ -10,21 +10,29 @@
 //! | system ticks | `system` + `irq` + `softirq` + `steal` |
 //! | idle ticks | `idle` + `iowait` |
 //! | free percentage | `MemAvailable` / `MemTotal` of `/proc/meminfo` |
+//! | load | the first value of `/proc/loadavg` |
+//! | cores | the number of the `cpu<N>` lines of `/proc/stat` |
 //! | pressure level | `avg10` of the `some` and `full` lines of `/proc/pressure/memory` |
 //! | host name | `/proc/sys/kernel/hostname` |
 
 use std::fmt;
+use std::num::NonZeroU32;
 
 use crate::cpu::Ticks;
 use crate::host::HostName;
+use crate::load::Load;
 use crate::pressure::{RAW_CRITICAL, RAW_NORMAL, RAW_WARN};
 use crate::sample::Reading;
 
-/// The file that holds the CPU tick counters.
+/// The file that holds the CPU tick counters, with one line for each logical CPU
+/// that is online.
 pub const STAT_PATH: &str = "/proc/stat";
 
 /// The file that holds the size of the memory and the memory that is available.
 pub const MEMINFO_PATH: &str = "/proc/meminfo";
+
+/// The file that holds the load averages of the last 1, 5, and 15 minutes.
+pub const LOADAVG_PATH: &str = "/proc/loadavg";
 
 /// The file that holds the pressure stall information of the memory. A
 /// kernel with no pressure stall information gives no such file. A kernel that
@@ -281,6 +289,50 @@ pub fn pressure_level(pressure: Option<&str>) -> Result<i32, ParseError> {
     })
 }
 
+/// The number of cores: the number of the `cpu<N>` lines of `/proc/stat`. The
+/// kernel gives one such line for each logical CPU that is online.
+///
+/// # Errors
+///
+/// Gives a [`ParseError`] if the text has no such line.
+fn cores(stat: &str) -> Result<NonZeroU32, ParseError> {
+    let is_logical_cpu = |line: &&str| {
+        line.split_ascii_whitespace()
+            .next()
+            .and_then(|label| label.strip_prefix(CPU_LABEL))
+            .is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    };
+    let count = stat.lines().filter(is_logical_cpu).count();
+    u32::try_from(count)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| ParseError {
+            file: STAT_PATH,
+            reason: format!("the file has no line of a logical CPU, for example \"{CPU_LABEL}0 \""),
+        })
+}
+
+/// The 1-minute load average of `/proc/loadavg`, with the number of cores of
+/// `/proc/stat`.
+///
+/// # Errors
+///
+/// Gives a [`ParseError`] if the first value of `loadavg` is absent or is not a
+/// load average, or if `stat` has no line of a logical CPU.
+pub fn load(loadavg: &str, stat: &str) -> Result<Load, ParseError> {
+    let cores = cores(stat)?;
+    let word = loadavg.split_ascii_whitespace().next().unwrap_or_default();
+    word.parse()
+        .ok()
+        .and_then(|average| Load::new(average, cores))
+        .ok_or_else(|| ParseError {
+            file: LOADAVG_PATH,
+            reason: format!("the file starts with \"{word}\", which is not a load average"),
+        })
+}
+
 /// The short name of this host, from the bytes of `/proc/sys/kernel/hostname`.
 ///
 /// The kernel ends the name with a newline, and the short name does not hold
@@ -290,18 +342,24 @@ pub fn host_name(hostname: &[u8]) -> HostName {
     HostName::from_raw(hostname.trim_ascii_end())
 }
 
-/// One reading of the kernel, from the text of the three files of the values.
+/// One reading of the kernel, from the text of the four files of the values.
 ///
 /// `pressure` is `None` when the kernel gives no pressure value.
 ///
 /// # Errors
 ///
 /// Gives the [`ParseError`] of the first file whose text does not parse.
-pub fn reading(stat: &str, meminfo: &str, pressure: Option<&str>) -> Result<Reading, ParseError> {
+pub fn reading(
+    stat: &str,
+    meminfo: &str,
+    loadavg: &str,
+    pressure: Option<&str>,
+) -> Result<Reading, ParseError> {
     Ok(Reading {
         ticks: ticks(stat)?,
         pressure_level: pressure_level(pressure)?,
         free_percent: free_percent(meminfo)?,
+        load: load(loadavg, stat)?,
     })
 }
 
@@ -541,12 +599,63 @@ btime 1700000000
         assert_eq!(host_name(b"\n").as_str(), crate::host::UNKNOWN_HOST);
     }
 
-    /// The `/proc/stat` of an idle host at the start of an interval.
-    const IDLE_EARLIER: &str = "cpu  1000 0 1000 10000 0 0 0 0 0 0\n";
+    /// The text of `/proc/loadavg` on a host with some load.
+    const LOADAVG: &str = "3.42 2.10 1.05 2/1234 56789\n";
+
+    fn expected_load(average: f64, cores: u32) -> Load {
+        let cores = NonZeroU32::new(cores).expect("at least one core");
+        Load::new(average, cores).expect("a load average")
+    }
+
+    #[test]
+    fn the_load_is_the_first_value_of_the_loadavg_file_with_the_cores_of_the_stat_file() {
+        assert_eq!(load(LOADAVG, STAT), Ok(expected_load(3.42, 2)));
+        let idle = load("0.00 0.01 0.05 1/2 3\n", STAT);
+        assert_eq!(idle, Ok(expected_load(0.0, 2)));
+        let busy = load("12345.67 0.01 0.05 1/2 3\n", STAT);
+        assert_eq!(busy, Ok(expected_load(12345.67, 2)));
+    }
+
+    /// A CPU that is offline has no line, so the numbers can have a gap. The `cpu`
+    /// line and a line with a longer name are not a logical CPU.
+    #[test]
+    fn the_cores_are_the_lines_of_the_logical_cpus_that_are_online() {
+        let stat = "cpu  1 2\ncpu0 1\ncpu2 1\ncpu10 1\ncpu 1\ncpux 1\ncpu3x 1\nintr 1\n";
+        assert_eq!(cores(stat).map(NonZeroU32::get), Ok(3));
+        let many: String = (0..256).map(|cpu| format!("cpu{cpu} 1 2 3\n")).collect();
+        assert_eq!(cores(&many).map(NonZeroU32::get), Ok(256));
+    }
+
+    #[test]
+    fn a_loadavg_file_with_no_load_does_not_parse() {
+        for text in [
+            "",
+            "\n",
+            "x 2.10 1.05",
+            "-0.01 2.10 1.05",
+            "NaN 2.10 1.05",
+            "inf 2.10 1.05",
+            "3,42 2.10 1.05",
+        ] {
+            let error = load(text, STAT).expect_err(text);
+            assert_eq!(error.file(), LOADAVG_PATH, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_stat_file_with_no_line_of_a_logical_cpu_gives_no_load() {
+        for stat in ["", "cpu  100 20 30 400 50 6 7 8 9 10\nintr 123 0 0\n"] {
+            let error = load(LOADAVG, stat).expect_err(stat);
+            assert_eq!(error.file(), STAT_PATH, "{stat:?}");
+        }
+    }
+
+    /// The `/proc/stat` of an idle host with one core at the start of an interval.
+    const IDLE_EARLIER: &str = "cpu  1000 0 1000 10000 0 0 0 0 0 0\ncpu0 1 1 1 1 1 1 1 1 1 1\n";
 
     /// The same host 1000 ticks later: 55 user ticks, 7 system ticks (5
     /// system, 1 irq, 1 softirq), and 938 idle ticks (930 idle, 8 iowait).
-    const IDLE_LATER: &str = "cpu  1055 0 1005 10930 8 1 1 0 0 0\n";
+    const IDLE_LATER: &str = "cpu  1055 0 1005 10930 8 1 1 0 0 0\ncpu0 1 1 1 1 1 1 1 1 1 1\n";
 
     /// A `/proc/meminfo` with 11% of the memory in use.
     const MEMINFO_11_IN_USE: &str = "MemTotal: 1000 kB\nMemAvailable: 890 kB\n";
@@ -554,8 +663,11 @@ btime 1700000000
     #[test]
     fn the_files_of_an_idle_host_give_its_sample() {
         let pressure = pressure_with("0.50", "0.00");
-        let earlier = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, Some(&pressure)).expect("parses");
-        let later = reading(IDLE_LATER, MEMINFO_11_IN_USE, Some(&pressure)).expect("parses");
+        let read = |stat, loadavg| {
+            reading(stat, MEMINFO_11_IN_USE, loadavg, Some(&pressure)).expect("parses")
+        };
+        let earlier = read(IDLE_EARLIER, "9.99 1.00 1.00 1/2 3\n");
+        let later = read(IDLE_LATER, LOADAVG);
         let sample = Sample::between(&earlier, &later);
         assert!((sample.cpu.user() - 0.055).abs() < TOLERANCE, "{sample:?}");
         assert!(
@@ -565,6 +677,7 @@ btime 1700000000
         assert!((sample.cpu.idle() - 0.938).abs() < TOLERANCE, "{sample:?}");
         assert_eq!(sample.pressure.percent_in_use(), 11);
         assert_eq!(sample.pressure.level(), Level::Normal);
+        assert_eq!(sample.load, Some(expected_load(3.42, 1)));
     }
 
     #[test]
@@ -579,10 +692,10 @@ btime 1700000000
             (None, Level::Unknown(RAW_UNKNOWN)),
         ];
         for (pressure, level) in files {
-            let earlier =
-                reading(IDLE_EARLIER, MEMINFO_11_IN_USE, pressure.as_deref()).expect("parses");
-            let later =
-                reading(IDLE_LATER, MEMINFO_11_IN_USE, pressure.as_deref()).expect("parses");
+            let read = |stat| {
+                reading(stat, MEMINFO_11_IN_USE, LOADAVG, pressure.as_deref()).expect("parses")
+            };
+            let (earlier, later) = (read(IDLE_EARLIER), read(IDLE_LATER));
             let sample = Sample::between(&earlier, &later);
             assert_eq!(sample.pressure.level(), level, "{pressure:?}");
             let line = sample_json(&host, &sample);
@@ -600,11 +713,18 @@ btime 1700000000
     #[test]
     fn a_reading_with_a_file_that_does_not_parse_names_that_file() {
         let pressure = pressure_with("0.00", "0.00");
-        let bad_stat = reading("intr 1\n", MEMINFO_11_IN_USE, Some(&pressure));
+        let bad_stat = reading("intr 1\n", MEMINFO_11_IN_USE, LOADAVG, Some(&pressure));
         assert_eq!(bad_stat.map_err(|error| error.file()), Err(STAT_PATH));
-        let bad_meminfo = reading(IDLE_EARLIER, "MemTotal: 1000 kB\n", Some(&pressure));
+        let bad_meminfo = reading(
+            IDLE_EARLIER,
+            "MemTotal: 1000 kB\n",
+            LOADAVG,
+            Some(&pressure),
+        );
         assert_eq!(bad_meminfo.map_err(|error| error.file()), Err(MEMINFO_PATH));
-        let bad_pressure = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, Some(""));
+        let bad_loadavg = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, "", Some(&pressure));
+        assert_eq!(bad_loadavg.map_err(|error| error.file()), Err(LOADAVG_PATH));
+        let bad_pressure = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, LOADAVG, Some(""));
         assert_eq!(
             bad_pressure.map_err(|error| error.file()),
             Err(PRESSURE_PATH)

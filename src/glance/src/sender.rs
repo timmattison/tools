@@ -292,6 +292,7 @@ pub fn run<K: Kernel>(
         let frame = Frame::draw(&hosts.map(|host| Band {
             name: host.origin().host,
             history: host.view().history(),
+            load: host.view().load(),
             failed: host.view().error().is_some(),
         }));
         packets = ddp::packets(frame.rgb());
@@ -465,10 +466,12 @@ mod tests {
     use crate::cpu::Ticks;
     use crate::history::History;
     use crate::host::HostName;
+    use crate::load::Load;
     use crate::matrix::COLUMNS;
     use crate::sample::{Reading, Sample};
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::num::NonZeroU32;
 
     fn address(text: &str) -> Result<Address, AddressError> {
         text.parse()
@@ -697,7 +700,13 @@ mod tests {
         }
     }
 
-    /// The reading after `step` intervals, in which the user share is 50%.
+    /// The load `average` of a host with 2 cores.
+    fn load(average: f64) -> Load {
+        Load::new(average, NonZeroU32::MIN.saturating_add(1)).unwrap()
+    }
+
+    /// The reading after `step` intervals, in which the user share is 50%. The load
+    /// of each step is different.
     fn reading(step: u32) -> Reading {
         Reading {
             ticks: Ticks {
@@ -707,24 +716,31 @@ mod tests {
             },
             pressure_level: 1,
             free_percent: 40,
+            load: load(f64::from(step)),
         }
     }
 
     /// The event of a frame that shows the hosts `bands`: the name, the number of
-    /// samples, and the failure mark of each one.
+    /// samples, and the failure mark of each one. A host with the failure mark or
+    /// with no sample shows no load, and each other host shows the load of its newest
+    /// sample.
     fn sent_bands(bands: &[(&str, usize, bool)]) -> Event {
         let histories = bands.iter().map(|&(_, samples, _)| {
             let mut history = History::new(COLUMNS.into());
-            for _ in 0..samples {
-                history.push(Sample::between(&reading(0), &reading(1)));
+            for step in (1..).take(samples) {
+                history.push(Sample::between(&reading(step - 1), &reading(step)));
             }
             history
         });
         let histories: Vec<_> = histories.collect();
         let bands = bands.iter().zip(&histories);
-        let bands = bands.map(|(&(name, _, failed), history)| Band {
+        let bands = bands.map(|(&(name, samples, failed), history)| Band {
             name,
             history,
+            load: match (failed, samples) {
+                (true, _) | (_, 0) => None,
+                (false, samples) => Some(load(f64::from(u32::try_from(samples).unwrap()))),
+            },
             failed,
         });
         let frame = Frame::draw(&Bands::new(bands.collect()).unwrap());
@@ -886,6 +902,7 @@ mod tests {
                     ticks,
                     pressure_level: 1,
                     free_percent: i32::try_from(step).unwrap(),
+                    load: load(0.5),
                 }
             })
             .collect();
@@ -918,6 +935,7 @@ mod tests {
                 let frame = Frame::draw(&bands.map(|name| Band {
                     name,
                     history: &history,
+                    load: Some(load(0.5)),
                     failed: false,
                 }));
                 Event::Sent(ddp::packets(frame.rgb()))

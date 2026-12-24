@@ -1,9 +1,10 @@
 //! The frame of an LED matrix of 64x64 pixels, with one band for each host.
 //!
 //! A band is what the status item shows for one host: the CPU chart on the left,
-//! the memory chart on the right, and the name of the host at the top.
-//! [`chart`] draws the charts in the dark appearance, and the panel is black
-//! where the menu bar shows through. [`font`] gives the glyphs of the name.
+//! the memory chart on the right, and two rows of text at the top. The load of the
+//! host is at the left edge of the top row, and the name of the host is in the row
+//! below. [`chart`] draws the charts in the dark appearance, and the panel is black
+//! where the menu bar shows through. [`font`] gives the glyphs of the two texts.
 //!
 //! The bands lie in a stack from the top of the panel. One band has 64 rows, each
 //! of two bands has 32 rows, and each of three bands has 21 rows. The image of
@@ -14,7 +15,7 @@
 //! and the memory chart is below it. Each chart is as wide as the panel, so it
 //! shows 62 samples and not 30, but it has 30 rows inside its frame and not 62.
 //! The image is 64 pixels wide and 63 pixels high, so the last row of the panel
-//! stays black. The name is over the CPU chart only.
+//! stays black. The two rows of text are over the CPU chart only.
 //!
 //! The drawing is pure. [`crate::ddp`] turns the bytes of a frame into packets.
 
@@ -24,6 +25,7 @@ use std::num::{NonZeroU16, NonZeroUsize};
 use crate::chart::{self, Appearance, Geometry, Layout};
 use crate::font;
 use crate::history::History;
+use crate::load::Load;
 use crate::sample::Sample;
 
 /// The width and the height of the panel, in pixels.
@@ -65,11 +67,11 @@ const THREE_BANDS: Geometry = band_geometry(21, COLUMNS);
 const WIDE_BAND: Geometry = band_geometry(32, WIDE_COLUMNS).with_layout(Layout::Wide);
 
 /// The geometry of two charts side by side, each with `rows` rows and with
-/// `columns` columns inside its frame. The compiler calls it, so a number of rows
-/// that the charts refuse does not compile.
+/// `columns` columns inside its frame, and with the text rows of [`font`]. The
+/// compiler calls it, so a number of rows that the charts refuse does not compile.
 const fn band_geometry(rows: u32, columns: NonZeroU16) -> Geometry {
     match Geometry::new(rows, columns, SCALE) {
-        Ok(geometry) => geometry,
+        Ok(geometry) => geometry.with_text_line(font::LINE_HEIGHT),
         Err(_) => panic!("the charts refuse the geometry of a band"),
     }
 }
@@ -82,6 +84,9 @@ pub struct Band<'a> {
     /// The samples of the host. The band shows the newest ones, as many as
     /// [`Bands::columns`] gives.
     pub history: &'a History<Sample>,
+    /// The load of the host. With `None`, the band shows no load, and the name stays
+    /// in its row.
+    pub load: Option<Load>,
     /// The failure mark. A band with the mark has a red frame, and its columns
     /// stay as they are.
     pub failed: bool,
@@ -228,10 +233,17 @@ fn draw_band(band: &Band<'_>, geometry: Geometry, area: &mut [u8]) {
         Appearance::Dark.frame()
     };
     let mut image = chart::render_with_frame(band.history, geometry, frame);
-    let glyphs = font::label(band.name, image.width(), image.height());
-    // The glyphs take their size from the image, so the image never refuses
-    // them.
-    let _ = image.paint_label(&glyphs, Appearance::Dark);
+    if let Some(areas) = geometry.text_areas() {
+        let (width, height) = (image.width(), image.height());
+        // The glyphs take their size from the image, so the image never refuses
+        // them.
+        let name = font::glyphs(band.name, width, height, areas.name);
+        let _ = image.paint_label(&name, Appearance::Dark);
+        if let Some((load, area)) = band.load.zip(areas.load) {
+            let text = font::glyphs(&load.to_string(), width, height, area);
+            let _ = image.paint_load(&text, load.level(), Appearance::Dark, area);
+        }
+    }
 
     let on_black = image.premultiplied_bytes();
     let width = usize::try_from(image.width()).unwrap_or(PANEL_SIDE);
@@ -246,9 +258,11 @@ fn draw_band(band: &Band<'_>, geometry: Geometry, area: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chart::{Layout, Pixmap, Rgba, CRITICAL};
+    use crate::chart::{Alignment, Layout, Pixmap, Rgba, TextArea, CRITICAL};
     use crate::cpu::{CpuShare, Ticks};
     use crate::pressure::Pressure;
+    use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
 
     /// The heights of the bands of 1, 2, and 3 hosts.
     const HEIGHTS: [(usize, u32); 3] = [(1, 64), (2, 32), (3, 21)];
@@ -281,6 +295,7 @@ mod tests {
             history.push(Sample {
                 cpu: CpuShare::between(Ticks::default(), ticks),
                 pressure: Pressure::from_raw(level, free),
+                load: None,
             });
         }
         history
@@ -341,6 +356,7 @@ mod tests {
             let bands = histories.iter().take(count).map(|history| Band {
                 name: "",
                 history,
+                load: None,
                 failed: false,
             });
             let frame = Frame::draw(&Bands::new(bands.collect()).unwrap());
@@ -357,6 +373,7 @@ mod tests {
         let band = Band {
             name: "",
             history: &empty,
+            load: None,
             failed: false,
         };
         let frame = Frame::draw(&Bands::new(vec![band]).unwrap());
@@ -383,6 +400,7 @@ mod tests {
                 let bands = bands.map(|(index, history)| Band {
                     name: "",
                     history,
+                    load: None,
                     failed: index == failed,
                 });
                 let frame = Frame::draw(&Bands::new(bands.collect()).unwrap());
@@ -399,7 +417,7 @@ mod tests {
         }
     }
 
-    /// Each band has its own name, in the rows below its top frame.
+    /// Each band has its own name, in the second row of text below its top frame.
     #[test]
     fn each_band_shows_its_name_over_its_charts() {
         const NAMES: [&str; 3] = ["M4-Pro-Mac-Mini", "m1-ts", "tim@studio.example.com"];
@@ -409,6 +427,7 @@ mod tests {
             let bands = bands.map(|(history, name)| Band {
                 name,
                 history,
+                load: None,
                 failed: false,
             });
             let frame = Frame::draw(&Bands::new(bands.collect()).unwrap());
@@ -418,7 +437,14 @@ mod tests {
                 .map(|(history, name)| {
                     let plain = charts(history, height);
                     let mut named = plain.clone();
-                    let glyphs = font::label(name, IMAGE_WIDTH, height);
+                    let area = TextArea {
+                        left: 1,
+                        top: 8,
+                        width: 61,
+                        height: 7,
+                        alignment: Alignment::Center,
+                    };
+                    let glyphs = font::glyphs(name, IMAGE_WIDTH, height, area);
                     named.paint_label(&glyphs, Appearance::Dark).unwrap();
                     assert_ne!(named.bytes(), plain.bytes(), "{name} has no ink");
                     named
@@ -435,6 +461,7 @@ mod tests {
         Frame::draw(&Bands::wide(Band {
             name,
             history,
+            load: None,
             failed,
         }))
     }
@@ -532,12 +559,153 @@ mod tests {
         }
     }
 
+    /// A layout of the panel: its bands with one item each, the height of a band, and
+    /// the number of columns of the CPU chart.
+    type PanelLayout = (Bands<()>, usize, usize);
+
+    /// The layouts of the panel: 1, 2, and 3 bands, and the wide band.
+    fn panel_layouts() -> [PanelLayout; 4] {
+        let bands = |count| Bands::new(vec![(); count]).unwrap();
+        [
+            (bands(1), 64, 30),
+            (bands(2), 32, 30),
+            (bands(3), 21, 30),
+            (Bands::wide(()), 63, 62),
+        ]
+    }
+
+    /// The frame of `layout` whose bands all show the same host.
+    fn same_bands(
+        layout: &Bands<()>,
+        name: &str,
+        history: &History<Sample>,
+        load: Option<Load>,
+    ) -> Frame {
+        Frame::draw(&layout.map(|()| Band {
+            name,
+            history,
+            load,
+            failed: false,
+        }))
+    }
+
+    fn load(average: f64, cores: u32) -> Load {
+        Load::new(average, NonZeroU32::new(cores).unwrap()).unwrap()
+    }
+
+    /// The samples of a host whose user processes use all of the CPU.
+    fn full_cpu() -> History<Sample> {
+        let mut history = History::new(NonZeroUsize::new(62).unwrap());
+        let ticks = Ticks {
+            user: 100,
+            ..Ticks::default()
+        };
+        for _ in 0..WIDE_SAMPLES {
+            history.push(Sample {
+                cpu: CpuShare::between(Ticks::default(), ticks),
+                pressure: Pressure::from_raw(1, 50),
+                load: None,
+            });
+        }
+        history
+    }
+
+    /// The row 0 of a band is its frame. The load has the rows 1 to 7 and the name has
+    /// the rows 8 to 14, with an empty first and last row in each one. The two texts
+    /// change no pixel that the other text changes.
+    #[test]
+    fn each_layout_shows_the_load_in_the_top_row_and_the_name_in_the_row_below() {
+        for (layout, height, columns) in panel_layouts() {
+            for history in [history(0, 0), full_cpu()] {
+                let plain = same_bands(&layout, "", &history, None);
+                let ink = |name, load| -> BTreeSet<_> {
+                    let frame = same_bands(&layout, name, &history, load);
+                    differences(&frame, &plain).into_iter().collect()
+                };
+                for average in [3.42, 12345.67] {
+                    let load = Some(load(average, 20_000));
+                    let only_load = ink("", load);
+                    let only_name = ink("M4-Pro-Mac-Mini", None);
+                    for &(x, y) in &only_load {
+                        let inside = (1..=columns).contains(&x) && (1..=7).contains(&(y % height));
+                        assert!(inside, "{average}, {columns} columns: load at ({x}, {y})");
+                    }
+                    for &(x, y) in &only_name {
+                        let inside = (1..=62).contains(&x) && (9..=13).contains(&(y % height));
+                        assert!(inside, "{columns} columns: name at ({x}, {y})");
+                    }
+                    for band in 0..layout.iter().count() {
+                        // The bottom left corner of a `1` or a `3`, and the top left
+                        // corner of an `M`.
+                        let top = band * height;
+                        assert!(only_load.contains(&(2, top + 6)), "no load in {band}");
+                        assert!(only_name.contains(&(2, top + 9)), "no name in {band}");
+                    }
+                    let both: BTreeSet<_> = only_load.union(&only_name).copied().collect();
+                    assert_eq!(ink("M4-Pro-Mac-Mini", load), both);
+                }
+            }
+        }
+    }
+
+    /// The shape of `3.90` in the font, from its top row.
+    const LOAD_ART: [&str; 5] = [
+        "###.....###.###",
+        "..#.....#.#.#.#",
+        "###.....###.#.#",
+        "..#.......#.#.#",
+        "###..#..###.###",
+    ];
+
+    /// The pixels of a band around the text `3.90`: the text with a margin of one
+    /// pixel. `ink` is the color of the text, and `other` is the color around it.
+    fn assert_load(frame: &Frame, top: usize, ink: Rgb, other: Rgb) {
+        for y in 0..LOAD_ART.len() + 2 {
+            for x in 0..LOAD_ART[0].len() + 2 {
+                let has_ink = y
+                    .checked_sub(1)
+                    .zip(x.checked_sub(1))
+                    .and_then(|(row, column)| LOAD_ART.get(row)?.as_bytes().get(column))
+                    .is_some_and(|mark| *mark == b'#');
+                let expected = if has_ink { ink } else { other };
+                let (x, y) = (1 + x, top + 1 + y);
+                assert_eq!(pixel(frame, x, y), expected, "({x}, {y})");
+            }
+        }
+    }
+
+    /// The three hosts have the same load and different numbers of cores, so each band
+    /// has its own color.
+    #[test]
+    fn the_load_of_each_band_has_the_color_of_the_cores_of_its_own_host() {
+        const COLORS: [(u32, Rgb); 3] =
+            [(2, [255, 59, 48]), (4, [255, 204, 0]), (64, [52, 199, 89])];
+        for (cpu, on_columns) in [(history(0, 0), false), (full_cpu(), true)] {
+            let bands = COLORS.map(|(cores, _)| Band {
+                name: "m1-ts",
+                history: &cpu,
+                load: Some(load(3.90, cores)),
+                failed: false,
+            });
+            let frame = Frame::draw(&Bands::new(bands.to_vec()).unwrap());
+            for (band, (_, color)) in COLORS.into_iter().enumerate() {
+                let (ink, other) = if on_columns {
+                    (BLACK, color)
+                } else {
+                    (color, BLACK)
+                };
+                assert_load(&frame, band * 21, ink, other);
+            }
+        }
+    }
+
     #[test]
     fn a_frame_has_from_1_to_3_bands() {
         let empty = history(0, 0);
         let band = Band {
             name: "m1-ts",
             history: &empty,
+            load: None,
             failed: false,
         };
         for count in [0, 4, 5] {

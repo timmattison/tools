@@ -25,7 +25,7 @@ const SUM_TOLERANCE: f64 = 1e-9;
 
 /// The number of keys in the JSON line of `--sample`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const KEY_COUNT: usize = 7;
+const KEY_COUNT: usize = 9;
 
 /// The variable that makes clap paint its usage errors.
 const FORCE_PAINT_VARIABLE: &str = "CLICOLOR_FORCE";
@@ -91,6 +91,10 @@ fn sample_prints_one_json_line() {
     assert!(expected_levels().contains(&(name, raw)), "{name} {raw}");
     let percent = value["pressure_percent"].as_u64().expect("percent");
     assert!(percent <= 100, "{percent}");
+    let load = value["load_1m"].as_f64().expect("load_1m");
+    assert!(load >= 0.0, "{load}");
+    let cores = value["cores"].as_u64().expect("cores");
+    assert!(cores >= 1, "{cores}");
 }
 
 /// The number of lines that the stream test asks for.
@@ -353,7 +357,12 @@ fn receive_frame(socket: &UdpSocket) -> io::Result<Vec<u8>> {
     let mut frame = Vec::new();
     let mut buffer = [0; 2048];
     loop {
-        let length = socket.recv(&mut buffer)?;
+        let length = match socket.recv(&mut buffer) {
+            // On Linux, a stop and a continue of this process interrupt a read that
+            // has a time limit. No packet is lost.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            received => received?,
+        };
         let (header, data) = buffer[..length]
             .split_first_chunk::<{ glance::ddp::HEADER_BYTES }>()
             .expect("a packet has a header");
@@ -489,6 +498,7 @@ fn empty_wide_frame(name: &str) -> Vec<u8> {
     let bands = Bands::wide(Band {
         name,
         history: &history,
+        load: None,
         failed: false,
     });
     Frame::draw(&bands).rgb().to_vec()
@@ -535,6 +545,7 @@ fn empty_bands(bands: &[(&str, bool)]) -> Vec<u8> {
     let bands = bands.iter().map(|&(name, failed)| Band {
         name,
         history: &history,
+        load: None,
         failed,
     });
     let bands = Bands::new(bands.collect()).expect("from 1 to 3 bands");
