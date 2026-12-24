@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use termvideo::Canvas;
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 use wasmtime_wasi::p2::bindings::clocks::monotonic_clock;
@@ -15,7 +16,7 @@ use wasmtime_wasi::{
     Deterministic, HostWallClock, I32Exit, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
 };
 
-use crate::abi::log;
+use crate::abi::{canvas, log};
 use crate::error::CallFailure;
 use crate::log::{CallLogHandle, LogSource, PluginLog};
 
@@ -65,11 +66,12 @@ impl Default for Limits {
     }
 }
 
-/// The growth of a memory or a table past the limit.
+/// The growth of a memory or a table past the limit, or an answer of the host
+/// that is larger than the limit.
 #[derive(Debug, thiserror::Error)]
 #[error("the instance asked for {asked} bytes of memory")]
-struct MemoryRefused {
-    asked: usize,
+pub(crate) struct MemoryRefused {
+    pub(crate) asked: usize,
 }
 
 /// Bounds the sum of all memories and tables of a store. `StoreLimits` of
@@ -162,6 +164,29 @@ impl CallState {
     }
 }
 
+impl CallState {
+    /// Puts the frame of a renderer into the state. Only a function that gets the
+    /// answer can take the frame back.
+    pub(crate) fn put_frame(&mut self, canvas: Canvas) -> wasmtime::Result<Resource<Canvas>> {
+        Ok(self.table.push(canvas)?)
+    }
+
+    /// The canvas of `frame`, for a function of the interface `canvas`.
+    pub(crate) fn frame(&mut self, frame: &Resource<Canvas>) -> wasmtime::Result<&mut Canvas> {
+        Ok(self.table.get_mut(frame)?)
+    }
+
+    /// Takes the frame of a renderer out of the state.
+    pub(crate) fn take_frame(&mut self, frame: Resource<Canvas>) -> wasmtime::Result<Canvas> {
+        Ok(self.table.delete(frame)?)
+    }
+
+    /// The memory that the instance of this call can have, in bytes.
+    pub(crate) fn memory_limit(&self) -> usize {
+        self.memory.limit
+    }
+}
+
 impl WasiView for CallState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView {
@@ -239,7 +264,8 @@ impl Pollable for Ready {
     async fn ready(&mut self) {}
 }
 
-/// Everything that a plugin can import: WASI 0.2 and the log.
+/// Everything that a plugin can import: WASI 0.2, the log, and the canvas. Only
+/// a renderer gets a frame, thus the canvas gives nothing to a different plugin.
 pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<CallState>> {
     let mut linker: Linker<CallState> = Linker::new(engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
@@ -249,6 +275,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<CallState>> {
     })?;
     linker.allow_shadowing(false);
     log::add_to_linker::<_, HasSelf<CallState>>(&mut linker, |state| state)?;
+    canvas::add_to_linker::<_, HasSelf<CallState>>(&mut linker, |state| state)?;
     Ok(linker)
 }
 

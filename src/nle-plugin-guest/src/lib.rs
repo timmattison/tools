@@ -13,6 +13,10 @@
 //! nothing. Its `type` is `analyzer`, its trait is [`Analyzer`], and its macro is
 //! [`export_analyzer!`].
 //!
+//! A renderer plugin draws on each frame of an exported video. Its `type` is
+//! `renderer`, its trait is [`Renderer`], and its macro is [`export_renderer!`].
+//! It draws with the functions of [`Frame`], which clip to the frame.
+//!
 //! ```
 //! use nle_plugin_guest::{Event, EventKind, InPlaceFilter, OptionEntry, RegionView};
 //!
@@ -62,8 +66,8 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
@@ -76,8 +80,8 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
@@ -90,8 +94,22 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
+            },
+        });
+    }
+
+    pub mod renderer {
+        wit_bindgen::generate!({
+            path: "../nle-plugins/wit",
+            world: "renderer-plugin",
+            pub_export_macro: true,
+            export_macro_name: "export",
+            additional_derives: [PartialEq],
+            with: {
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
@@ -106,6 +124,10 @@ pub use bindings::filter::nle::plugin::types::{
 pub use bindings::in_place_filter::exports::nle::plugin::in_place_filter::{
     Guest as InPlaceFilter, RegionView,
 };
+pub use bindings::renderer::exports::nle::plugin::renderer::{
+    Cell, CellStyle, Grid, Guest as Renderer, RenderContext, Rgb, TerminalState,
+};
+pub use bindings::renderer::nle::plugin::canvas::{Frame, Rect, Rgba, TextStyle};
 pub use bindings::span_filter::exports::nle::plugin::span_filter::{
     Guest as SpanFilter, Span, SpanContext, TerminalSize,
 };
@@ -157,5 +179,13 @@ macro_rules! export_span_filter {
 macro_rules! export_analyzer {
     ($plugin:ident) => {
         $crate::__export!($plugin, analyzer, Analyzer, analyze);
+    };
+}
+
+/// Makes the type, which implements [`Renderer`], the renderer of this plugin.
+#[macro_export]
+macro_rules! export_renderer {
+    ($plugin:ident) => {
+        $crate::__export!($plugin, renderer, Renderer, render);
     };
 }

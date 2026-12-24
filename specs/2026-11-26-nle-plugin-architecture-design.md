@@ -12,9 +12,9 @@ code.
 
 **A rule in this document is a decision.** If the code of a slice disagrees
 with a rule, the code or this document has an error. The slice corrects one of
-the two. The WIT of the three filter worlds is the contract of slice 2, and the
-WIT of the analyzer world is the contract of slice 5. The WIT sketch of the
-renderer world shows the direction, and its slice makes it final.
+the two. The WIT of the three filter worlds is the contract of slice 2, the WIT
+of the analyzer world is the contract of slice 5, and the WIT of the renderer
+world is the contract of slice 6.
 
 ## The decisions
 
@@ -192,11 +192,11 @@ All of the contract is one WIT package, `nle:plugin`. It holds these parts:
 
 The worlds export an interface, not a bare function. The name of an exported
 interface carries the package version, for example
-`nle:plugin/filter@0.1.1`. Thus the host reads the API version of a component
+`nle:plugin/filter@0.1.2`. Thus the host reads the API version of a component
 from its export names before it instantiates the component. The host refuses a
 version that it does not know, with a message that names both versions. It
 knows its own version and each earlier version with the same minor number, thus
-a component for `0.1.0` loads in a host of `0.1.1`.
+a component for `0.1.0` or for `0.1.1` loads in a host of `0.1.2`.
 
 The WIT files live in the host crate, `src/nle-plugins/wit/`. The Rust guest
 crate reads the same files. There is one copy.
@@ -211,14 +211,15 @@ of each world, from `wasm-tools component embed --dummy`, exported
 ### The shared types
 
 ```wit
-package nle:plugin@0.1.1;
+package nle:plugin@0.1.2;
 
 interface types {
     /// The kind of a recording event. It matches `EventType` of beta.
     enum event-kind { output, input }
 
     /// One event. `time` is in seconds. A filter and an analyzer see times
-    /// relative to the start of their region.
+    /// relative to the start of their region. A renderer sees times on the
+    /// timeline.
     record event {
         time: f64,
         kind: event-kind,
@@ -486,62 +487,156 @@ The chapter panel does not show the markers (issue #811, decision D-811-2).
 
 ### The renderer world
 
-This sketch shows the direction. Slice 6 makes it final.
+Slice 6 made this world final, and it is the contract of a renderer.
 
 ```wit
+/// What a renderer draws on.
 interface canvas {
-    record rgba { r: u8, g: u8, b: u8, a: u8 }
-    record rect { x: s32, y: s32, width: u32, height: u32 }
-    record text-style { size: f32, color: rgba, bold: bool }
+    /// A color with its alpha. An alpha of 0 changes nothing, and an alpha of 255
+    /// hides what is below the color. The channels are not multiplied by the
+    /// alpha.
+    record rgba {
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    }
 
-    /// The frame of the host: an RGBA image that the host owns.
+    /// A box of pixels. The pixel (0, 0) is the top-left corner of the frame, `x`
+    /// goes to the right, and `y` goes down. A part of the box, or all of it, can
+    /// be outside the frame.
+    record rect {
+        x: s32,
+        y: s32,
+        width: u32,
+        height: u32,
+    }
+
+    /// How a text looks.
+    record text-style {
+        /// The size in pixels: above 0, and at most 1,000.
+        size: f64,
+        color: rgba,
+        bold: bool,
+    }
+
+    /// The frame of one time: an image that the editor owns. Each function clips
+    /// to the frame, thus a renderer changes no pixel outside it. No function
+    /// changes the size of the frame.
     resource frame {
+        /// The number of pixels in one row.
         width: func() -> u32;
+
+        /// The number of pixel rows.
         height: func() -> u32;
-        /// The pixels of `area`, 4 bytes for each pixel, row by row.
+
+        /// The pixels of `area`, row by row, with 4 bytes for each pixel: red,
+        /// green, blue, and alpha. A pixel of the frame has the alpha 255. For
+        /// each pixel outside the frame, the 4 bytes are 0. Thus `write-pixels`
+        /// with the answer changes nothing.
+        ///
+        /// The call of the plugin fails when the answer is larger than the memory
+        /// limit of the plugin.
         read-pixels: func(area: rect) -> list<u8>;
-        /// Blends `pixels` onto `area` with their alpha.
+
+        /// Blends `pixels` onto `area` with their alpha. The bytes have the form
+        /// that `read-pixels` answers.
+        ///
+        /// It answers an error, and it draws nothing, when the number of bytes is
+        /// not 4 for each pixel of `area`. A pixel outside the frame counts too.
         write-pixels: func(area: rect, pixels: list<u8>) -> result<_, string>;
+
+        /// Blends `color` onto each pixel of `area` with its alpha.
         fill-rect: func(area: rect, color: rgba);
-        /// Draws text with the font of the host.
-        draw-text: func(x: s32, y: s32, text: string, style: text-style);
+
+        /// Draws one line of text with the fonts of the editor. `x` is the left
+        /// edge of the first character, and `y` is the top of the line.
+        ///
+        /// The characters are in columns, as in a terminal: a wide character has
+        /// two columns. The grid of the frame gives the width of a column. For a
+        /// text of the size `text-size`, it is `cell-width`, and it scales with
+        /// the size. A control character, for example a line feed, draws nothing
+        /// and has no column.
+        ///
+        /// It answers an error, and it draws nothing, when the size is outside its
+        /// limits, or when the text has more than 1,000 characters.
+        draw-text: func(x: s32, y: s32, text: string, style: text-style) -> result<_, string>;
     }
 }
 
+/// A renderer: it draws on each frame of an exported video.
 interface renderer {
     use types.{event, option-entry};
     use canvas.{frame};
 
-    record rgb { r: u8, g: u8, b: u8 }
+    /// A color.
+    record rgb {
+        r: u8,
+        g: u8,
+        b: u8,
+    }
+
+    /// The attributes of a cell that a renderer can show again.
     flags cell-style { bold, italic, underline }
 
+    /// One cell of the screen.
     record cell {
+        /// The character. An empty cell holds a space. A wide character has two
+        /// cells, and the second one holds the character U+0000.
         ch: char,
+        /// The color of the character on the screen.
         fg: rgb,
+        /// The color behind the character on the screen.
         bg: rgb,
         style: cell-style,
     }
 
-    /// The screen at the time of the frame.
+    /// The screen of the terminal at the time of the frame.
     record terminal-state {
         columns: u32,
         rows: u32,
-        /// The cells, row by row.
+        /// The cells, row by row: `columns * rows` of them.
         cells: list<cell>,
-        /// The cursor as (column, row), when it shows.
+        /// The cursor as (column, row), or `none` when the recording hides it.
+        /// The first column and the first row are 0.
         cursor: option<tuple<u32, u32>>,
     }
 
+    /// Where the terminal is in the frame, in pixels. The cell at `column` and
+    /// `row` has its top-left corner at `left + column * cell-width` and
+    /// `top + row * cell-height`. Each value can have a fraction, because a small
+    /// resolution can make the cells smaller. The editor rounds each edge of a
+    /// cell to a whole pixel.
+    record grid {
+        left: f64,
+        top: f64,
+        cell-width: f64,
+        cell-height: f64,
+        /// The size of the text of the terminal, for `text-style` of `canvas`.
+        text-size: f64,
+    }
+
+    /// What a renderer knows about the frame.
     record render-context {
         /// The time of the frame on the timeline, in seconds.
         time: f64,
-        /// The size of one cell in pixels.
-        cell-width: u32,
-        cell-height: u32,
-        /// The input events of the last `lookback` seconds of the manifest.
+        grid: grid,
+        /// The input events of the last `lookback` seconds of the manifest, in the
+        /// order of their time. An event at the time of the frame is one of them,
+        /// and an event exactly `lookback` seconds before it is not. A `lookback`
+        /// of 0 gives no event.
         recent-input: list<event>,
     }
 
+    /// The renderer. It draws on `frame`, which holds the terminal, the
+    /// annotations, and what each renderer before it drew.
+    ///
+    /// The editor calls it one time for each frame, in the order of their time,
+    /// and each call gets a new instance. Thus a renderer keeps nothing from one
+    /// frame to the next. An effect that changes with time computes from `time`
+    /// and `recent-input`.
+    ///
+    /// An `err` answer fails the export with the message.
     render: func(
         state: terminal-state,
         frame: borrow<frame>,
@@ -550,6 +645,7 @@ interface renderer {
     ) -> result<_, string>;
 }
 
+/// A plugin whose manifest has the type `renderer`.
 world renderer-plugin {
     import log;
     import canvas;
@@ -557,22 +653,34 @@ world renderer-plugin {
 }
 ```
 
-The frame is a resource that the host owns. The plugin draws through its
-methods, thus no copy of the image crosses the boundary for each frame. The
-plugin can write to no other place. Each method clips to the frame. `draw-text`
-uses the font of the host, thus a captions plugin (issue #163) and a keystroke
-overlay (issue #161) need no font of their own.
+**The frame is a resource that the host owns.** The plugin draws through its
+functions, thus no copy of the full image crosses the boundary for each frame.
+The plugin can write to no other place, and each function clips to the frame. No
+function changes the size of the frame. `draw-text` uses the fonts of the host,
+thus a captions plugin (issue #163) and a keystroke overlay (issue #161) need no
+font of their own.
+
+**The grid tells where the terminal is.** A frame has a margin around the
+terminal, and it can have a band for an annotation. A small resolution can make
+the cells smaller. Thus the size of a cell does not give the place of a cell in
+the frame, and the grid holds the two.
+
+**The host does the work of a function outside the fuel of the plugin.** Thus
+`text-style` and `draw-text` have limits, and `write-pixels` refuses a wrong
+number of bytes. `read-pixels` obeys the memory limit of the call, and the
+wall-clock backstop stops a call that uses these functions again and again.
 
 A renderer keeps no state between frames, because each frame gets a new
-instance. The frame of a time is thus the same when the preview seeks to it and
-when the export reaches it. An effect that changes with time computes from
-`context.time` and `context.recent-input`.
+instance. The same screen, time, input, and options thus always give the same
+frame. An effect that changes with time computes from `context.time` and
+`context.recent-input`.
 
 ### Failures
 
-Each of these failures stops the call. A failure of a filter or of a renderer
-fails the render with a `NleError::RenderError` that names the plugin, its
-version, and the cause:
+Each of these failures stops the call. A failure of a filter fails the render,
+and a failure of a renderer fails the video export. Each one gives a
+`NleError::RenderError` that names the plugin, its version, and the cause. The
+error of a renderer also gives the time of the frame:
 
 - The plugin answers `err(message)`. The error shows the first 2,000 characters
   of the message, and U+FFFD for each control character other than a line feed.
@@ -597,6 +705,17 @@ The editor makes three more checks of an analysis, and each one is such a failur
 The time of a marker must be finite and not below zero. The value of a metric
 must be finite. An analysis has at most 10,000 markers and at most 10,000
 metrics, because the window draws an element for each one.
+
+**A renderer fails only an export to a video** (issue #812). The render, the
+preview, and each other export complete:
+
+- The export makes each renderer ready before it starts FFmpeg. Thus an absent
+  plugin, or a value of an option that breaks its rule, fails the export at its
+  start, and the file at the output path stays as it is.
+- The panel of the renderers makes the same check. It shows the reason below the
+  row of the renderer, thus a person sees it before an export.
+- A failure on a frame stops the export and FFmpeg. FFmpeg writes to a temporary
+  file, thus the file at the output path stays as it is.
 
 A write past the bound of the log is not a failure. In one call, the host
 keeps only the first 64 KiB of the bytes that the plugin writes through `log`,
@@ -836,6 +955,11 @@ An analyzer plugin has a kind of the same form, `plugin:<name>`. The project
 keeps it in `AppliedAnalyzer`, in a list of its own. An absent analyzer does not
 fail the render, as [the failures](#failures) tell.
 
+A renderer plugin also has the kind `plugin:<name>`. The project keeps it in
+`AppliedRenderer`, in a list of its own. The order of that list is the order of
+the draw, thus a later renderer draws over an earlier one. An absent renderer
+fails the export to a video, and nothing else.
+
 ## Distribution
 
 ### The plugins directory
@@ -938,7 +1062,7 @@ editor writes there, and that flow loads the plugin that it installs.
 | A plugin runs forever | The fuel limit stops the call. No host function waits, because each clock function of the WASI context returns at once. The epoch deadline stops a call that spends its time in host functions that return. |
 | A plugin takes all of the memory | The memory limit stops the growth of an instance, over all of its memories and tables, and it bounds the answer. The host keeps at most 64 KiB of the log of one call, and at most 1 MiB of the log of one plugin. |
 | A plugin escapes through a defect of the runtime | The host pins an LTS line of wasmtime, which gets security fixes for 24 months. A known advisory against wasmtime must stop the checks, thus slice 2 waited for issue #740, which put `cargo audit` in the one list of `scripts/rust-checks.sh`, at pre-push and in CI. |
-| A renderer writes outside its frame | The frame resource is the only target, and each method clips to the frame. |
+| A renderer writes outside its frame | The frame resource is the only target, and each function clips to the frame. The conformance plugin tries each function with areas outside the frame, and a test compares each pixel. |
 | A plugin puts HTML or JavaScript into the webview | A plugin gets no access to the webview. The settings panel comes from the options schema. |
 | A URL serves a changed component | The install shows the SHA-256, the editor never downloads an update by itself, and the sandbox applies to the changed component too. |
 
@@ -1167,18 +1291,33 @@ The slice settled these points:
 ### Slice 6: Renderer plugins
 
 - The WIT package gets `canvas`, `renderer`, and `renderer-plugin`, and its
-  version goes up by one patch number.
+  version goes to `0.1.2`. A plugin built for `0.1.0` or for `0.1.1` still loads,
+  and a test asserts it.
 - The project keeps a list of applied renderers with their options. The field
   has a serde default, thus an old project file still loads.
 - The host builds `terminal-state` from `termstate::TerminalState`. It gives
-  the frame to each applied renderer, in the order
-  of the list.
+  the frame to each applied renderer, in the order of the list.
 - The export of issue #158 runs the renderers on each frame.
+- The preview shows a notice that the renderers apply to the export only. The
+  preview of issue #151 draws in the webview, thus no RGBA frame exists in Rust
+  for it.
 
-If the preview of issue #151 draws in the webview with xterm.js, no RGBA frame
-exists in Rust for the preview. The renderers then apply to the export only,
-and the preview shows a notice. Issue #151 makes that choice. This slice obeys
-it.
+The slice settled these points:
+
+- The editor draws a video in its own process, through the crate `termvideo`, and
+  it runs the plugins there (issue #812, decision D-812-1). It does not start
+  `beta export video`, and it needs FFmpeg itself. `beta export video` uses the
+  same crate, thus the two make equal frames for a project with no renderer.
+- The renderers draw after the terminal and the annotations. They run one after
+  the other on the thread of the export, thus their work adds to the time of the
+  export.
+- An export that has no frames, to `.html`, `.json`, or `.json.gz`, writes its
+  file with no renderer. The export bar then shows a notice that the renderers
+  apply to MP4 and GIF only (issue #812, decision D-812-2).
+- The panel of the renderers and the Plugin Filters panel are one form (issue
+  #812, decision D-812-3). A renderer has no region, because it draws on each
+  frame. Its row also has two buttons that move it up and down. Each change is
+  one undo step, and it does not render the project again.
 
 ### Slice 7: Install from a URL
 

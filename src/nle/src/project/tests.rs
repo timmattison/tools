@@ -2,7 +2,7 @@
 
 use crate::error::NleError;
 use crate::preview::PreviewTheme;
-use crate::types::{AppliedAnalyzer, Fade, FadeTarget, Seconds, Transition};
+use crate::types::{AppliedAnalyzer, AppliedRenderer, Fade, FadeTarget, Seconds, Transition};
 
 #[test]
 fn seconds_refuses_a_time_that_is_not_finite_or_is_below_zero() {
@@ -184,6 +184,7 @@ fn valid_project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -391,6 +392,7 @@ fn two_clip_project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -780,6 +782,35 @@ fn analyzers_survive_a_save_and_a_load_and_a_missing_key_gives_none() {
     assert_eq!(EditProject::load(&path).unwrap(), project);
 }
 
+/// The file of a project from before the renderers has no key for them.
+#[test]
+fn renderers_survive_a_save_and_a_load_in_their_order_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renderers.json");
+    let mut project = valid_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"renderers\""), "{text}");
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+
+    let renderer = |name: &str, options| AppliedRenderer {
+        kind: FilterKind::new(name),
+        options,
+    };
+    project.renderers = vec![
+        renderer(
+            "plugin:caption-bar",
+            FilterOptions::new()
+                .with("opacity", 0.5)
+                .with("text", "日本語 🎉"),
+        ),
+        renderer("plugin:a-second-one", FilterOptions::new()),
+    ];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+}
+
 #[test]
 fn next_annotation_id_and_annotations_in_order() {
     let mut project = valid_project();
@@ -917,6 +948,7 @@ fn under_project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -955,6 +987,7 @@ fn one_clip_project(clip: Clip) -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 

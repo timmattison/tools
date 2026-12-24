@@ -12,6 +12,9 @@ dirs.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+# The screen and the canvas of a frame, for the renderer plugins.
+termstate.workspace = true
+termvideo.workspace = true
 thiserror.workspace = true
 # The writer that wasmtime-wasi asks of a standard output.
 tokio.workspace = true
@@ -20,8 +23,13 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 
 [dev-dependencies]
+# The hook of a video export answers with this error type.
+anyhow.workspace = true
 # The test of a manifest that is a FIFO starts `mkfifo`.
 childenv.workspace = true
+# The fake `ffmpeg` of the tests of a renderer. `std::fs::write` can write a file
+# that fails to run with ETXTBSY on Linux.
+gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 # The tests build components from the WIT files and from core modules in the
 # text format, thus they need no WASM toolchain.

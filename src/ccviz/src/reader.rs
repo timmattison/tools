@@ -1,0 +1,722 @@
+//! The reader of the Claude Code transcripts.
+//!
+//! [`Transcripts::find`] walks the projects directory, and
+//! [`Transcripts::read`] reads each file that it found, on one thread for each
+//! processor. A file or a line that the reader cannot read never stops a run.
+//! The reader counts it, and it continues.
+//!
+//! An [`Entry`] holds the time, names, and numbers. It never holds the text of
+//! a prompt, of an answer, or of a tool call, thus no view can show that text.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use claude_transcript::Record;
+use rayon::prelude::*;
+use serde_json::value::RawValue;
+use walkdir::WalkDir;
+
+/// The extension of a transcript.
+const TRANSCRIPT_EXTENSION: &str = "jsonl";
+/// The end of the name of a directory that holds the worktrees of a repository.
+const WORKTREES_SUFFIX: &str = "-worktrees";
+
+const KEY_TYPE: &str = "type";
+const KEY_TIMESTAMP: &str = "timestamp";
+const KEY_MESSAGE: &str = "message";
+const KEY_ID: &str = "id";
+const KEY_MODEL: &str = "model";
+const KEY_USAGE: &str = "usage";
+const KEY_INPUT_TOKENS: &str = "input_tokens";
+const KEY_OUTPUT_TOKENS: &str = "output_tokens";
+const KEY_CONTENT: &str = "content";
+const KEY_NAME: &str = "name";
+const TYPE_USER: &str = "user";
+const TYPE_ASSISTANT: &str = "assistant";
+const TYPE_TOOL_USE: &str = "tool_use";
+
+/// One entry of a transcript, of the type `user` or `assistant`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The time of the entry.
+    pub time: DateTime<Utc>,
+    /// The project of the entry, by the rule of [`project_name`]. `None` when
+    /// the entry holds no `cwd`.
+    pub project: Option<Arc<str>>,
+    /// Who made the entry.
+    pub role: Role,
+}
+
+/// Who made an entry, with the facts that only that role has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    /// The user, or a tool that gives its result to the model.
+    User,
+    /// The model.
+    Assistant(Answer),
+}
+
+/// The facts of an entry of the type `assistant`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// `message.id`. Claude Code writes one line for each part of an answer,
+    /// and each of these lines holds the same ID. A line can hold the usage of
+    /// an answer that was not complete, thus the largest usage is the correct
+    /// one.
+    pub message_id: Option<Box<str>>,
+    /// `message.model`.
+    pub model: Option<Arc<str>>,
+    /// `message.usage.input_tokens`, or 0.
+    pub input_tokens: u64,
+    /// `message.usage.output_tokens`, or 0.
+    pub output_tokens: u64,
+    /// Each `tool_use` item with a `name`, in file order.
+    pub tools: Vec<ToolCall>,
+}
+
+/// One `tool_use` item of an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    /// The `id` of the item. A copy of a session repeats it.
+    pub id: Option<Box<str>>,
+    /// The `name` of the tool.
+    pub name: Arc<str>,
+}
+
+/// What [`Transcripts::read`] learned.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// The entries, in the order of the paths of their files and then in file
+    /// order.
+    pub entries: Vec<Entry>,
+    /// The count of the files that the reader read to their end.
+    pub files: usize,
+    /// The count of the files and the directories that the reader could not
+    /// read.
+    pub unreadable: usize,
+    /// The count of the lines that are not a JSON object, and of the entries of
+    /// the type `user` or `assistant` with a `timestamp` that is not a time.
+    pub skipped_lines: usize,
+}
+
+/// The transcripts of a projects directory.
+#[derive(Debug)]
+pub struct Transcripts {
+    files: Vec<TranscriptFile>,
+    unreadable: usize,
+}
+
+/// A transcript, and its size when the reader found it.
+#[derive(Debug)]
+struct TranscriptFile {
+    path: PathBuf,
+    bytes: u64,
+}
+
+/// The reader could not list the projects directory.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot list the projects directory {}: {source}", path.display())]
+pub struct FindError {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl Transcripts {
+    /// Finds each `.jsonl` file below `projects_dir`, at each depth. The
+    /// transcripts of the subagents are below the directory of their session.
+    ///
+    /// The walk goes through a symbolic link. A transcript with two routes is in
+    /// the result one time. A directory below `projects_dir` that it cannot list
+    /// adds 1 to [`Reading::unreadable`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FindError`] when `projects_dir` itself cannot be listed, for
+    /// example because it does not exist.
+    pub fn find(projects_dir: &Path) -> Result<Self, FindError> {
+        std::fs::read_dir(projects_dir).map_err(|source| FindError {
+            path: projects_dir.to_path_buf(),
+            source,
+        })?;
+        let mut found = Self {
+            files: Vec::new(),
+            unreadable: 0,
+        };
+        let walk = WalkDir::new(projects_dir)
+            .follow_links(true)
+            .sort_by_file_name();
+        // The canonical path of each transcript that the result holds.
+        let mut seen = HashSet::new();
+        for item in walk {
+            let file = item.map_err(io::Error::from).and_then(|item| {
+                let is_transcript = item.file_type().is_file()
+                    && item
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == TRANSCRIPT_EXTENSION);
+                if !is_transcript || !seen.insert(std::fs::canonicalize(item.path())?) {
+                    return Ok(None);
+                }
+                let bytes = item.metadata()?.len();
+                Ok(Some(TranscriptFile {
+                    path: item.into_path(),
+                    bytes,
+                }))
+            });
+            match file {
+                Ok(file) => found.files.extend(file),
+                Err(_) => found.unreadable += 1,
+            }
+        }
+        Ok(found)
+    }
+
+    /// The count of the files.
+    #[must_use]
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The sum of the sizes of the files, in bytes.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.bytes).sum()
+    }
+
+    /// Reads the files in parallel, with at most one thread for each processor.
+    ///
+    /// After each file, `on_file` gets the size of that file in bytes. The
+    /// calls come from different threads.
+    #[must_use]
+    pub fn read(&self, on_file: impl Fn(u64) + Sync) -> Reading {
+        // The global pool of rayon has one thread for each processor.
+        let files: Vec<FileReading> = self
+            .files
+            .par_iter()
+            .map(|file| {
+                let reading = read_file(&file.path);
+                on_file(file.bytes);
+                reading
+            })
+            .collect();
+
+        let mut reading = Reading {
+            unreadable: self.unreadable,
+            ..Reading::default()
+        };
+        for file in files {
+            reading.entries.extend(file.entries);
+            reading.skipped_lines += file.skipped_lines;
+            if file.complete {
+                reading.files += 1;
+            } else {
+                reading.unreadable += 1;
+            }
+        }
+        reading
+    }
+}
+
+/// What one transcript gave.
+#[derive(Default)]
+struct FileReading {
+    entries: Vec<Entry>,
+    skipped_lines: usize,
+    /// Whether the reader read the file to its end.
+    complete: bool,
+}
+
+/// Reads one transcript.
+fn read_file(path: &Path) -> FileReading {
+    match File::open(path) {
+        Ok(file) => read_lines(BufReader::new(file)),
+        Err(_) => FileReading::default(),
+    }
+}
+
+/// Reads the lines of one transcript. The entries before a fault stay in the
+/// result.
+fn read_lines(mut file: impl BufRead) -> FileReading {
+    let mut reading = FileReading::default();
+    let mut names = Names::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match file.read_until(b'\n', &mut line) {
+            Ok(0) => {
+                reading.complete = true;
+                return reading;
+            }
+            Ok(_) => match read_line(&line, &mut names) {
+                Line::Used(entry) => reading.entries.push(entry),
+                Line::NotUsed => {}
+                Line::Faulty => reading.skipped_lines += 1,
+            },
+            Err(_) => return reading,
+        }
+    }
+}
+
+/// The names of one transcript. Each name is in memory one time, because a
+/// transcript repeats its project and its model on each line.
+#[derive(Default)]
+struct Names(HashSet<Arc<str>>);
+
+impl Names {
+    fn shared(&mut self, name: &str) -> Arc<str> {
+        if let Some(shared) = self.0.get(name) {
+            return Arc::clone(shared);
+        }
+        let shared: Arc<str> = name.into();
+        self.0.insert(Arc::clone(&shared));
+        shared
+    }
+}
+
+/// What the reader does with one line.
+enum Line {
+    /// The line is an entry of the pictures.
+    Used(Entry),
+    /// The line is correct, but it is not an entry of the pictures.
+    NotUsed,
+    /// The reader cannot use the line.
+    Faulty,
+}
+
+/// Reads one line of a transcript.
+fn read_line(line: &[u8], names: &mut Names) -> Line {
+    if line.trim_ascii().is_empty() {
+        return Line::NotUsed;
+    }
+    let Some(record) = Record::parse(line) else {
+        return Line::Faulty;
+    };
+    let is_answer = match record.get::<String>(KEY_TYPE).as_deref() {
+        Some(TYPE_USER) => false,
+        Some(TYPE_ASSISTANT) => true,
+        _ => return Line::NotUsed,
+    };
+    if !record.has_key(KEY_TIMESTAMP) {
+        return Line::NotUsed;
+    }
+    let Some(time) = record
+        .get::<String>(KEY_TIMESTAMP)
+        .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+    else {
+        return Line::Faulty;
+    };
+    Line::Used(Entry {
+        time: time.to_utc(),
+        project: record.cwd().map(|cwd| names.shared(project_name(&cwd))),
+        role: if is_answer {
+            Role::Assistant(read_answer(&record, names))
+        } else {
+            Role::User
+        },
+    })
+}
+
+/// Reads the `message` of an entry of the type `assistant`.
+///
+/// Each field stands alone. A field that is missing, or that has a wrong type,
+/// does not cost the other fields.
+fn read_answer(entry: &Record<'_>, names: &mut Names) -> Answer {
+    let Some(message) = object(entry, KEY_MESSAGE) else {
+        return Answer::default();
+    };
+    let usage = object(&message, KEY_USAGE);
+    let tokens = |key| {
+        usage
+            .as_ref()
+            .and_then(|usage| usage.get::<u64>(key))
+            .unwrap_or(0)
+    };
+    // The content of an answer is an array. Each other form holds no tool call.
+    let content: Vec<&RawValue> = message
+        .raw(KEY_CONTENT)
+        .and_then(|content| serde_json::from_str(content.get()).ok())
+        .unwrap_or_default();
+    Answer {
+        message_id: message.get::<String>(KEY_ID).map(String::into_boxed_str),
+        model: message
+            .get::<String>(KEY_MODEL)
+            .map(|model| names.shared(&model)),
+        input_tokens: tokens(KEY_INPUT_TOKENS),
+        output_tokens: tokens(KEY_OUTPUT_TOKENS),
+        tools: content
+            .into_iter()
+            .filter_map(|item| Record::parse(item.get().as_bytes()))
+            .filter(|item| item.get::<String>(KEY_TYPE).as_deref() == Some(TYPE_TOOL_USE))
+            .filter_map(|item| {
+                let name = item.get::<String>(KEY_NAME)?;
+                Some(ToolCall {
+                    id: item.get::<String>(KEY_ID).map(String::into_boxed_str),
+                    name: names.shared(&name),
+                })
+            })
+            .collect(),
+    }
+}
+
+/// The object that `record` holds as the value of `key`.
+fn object<'a>(record: &Record<'a>, key: &str) -> Option<Record<'a>> {
+    Record::parse(record.raw(key)?.get().as_bytes())
+}
+
+/// The project that a working directory belongs to.
+///
+/// `nwt` puts the worktrees of the repository `X` into `X-worktrees/`. Thus a
+/// path in `X-worktrees/` belongs to `X`, at each depth, and the innermost such
+/// directory counts. Each other path belongs to its last component.
+#[must_use]
+pub fn project_name(cwd: &str) -> &str {
+    let mut components =
+        Path::new(cwd)
+            .components()
+            .rev()
+            .filter_map(|component| match component {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            });
+    let Some(last) = components.next() else {
+        return cwd;
+    };
+    components
+        .find_map(|name| {
+            name.strip_suffix(WORKTREES_SUFFIX)
+                .filter(|repository| !repository.is_empty())
+        })
+        .unwrap_or(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::fs;
+    use std::io::Read;
+    use std::sync::Mutex;
+
+    /// A projects directory of one test.
+    struct Store {
+        dir: tempfile::TempDir,
+    }
+
+    impl Store {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().expect("a temporary directory"),
+            }
+        }
+
+        /// Writes `lines` to the transcript `name`.
+        fn with(self, name: &str, lines: &[&str]) -> Self {
+            let path = self.dir.path().join(name);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("the folder");
+            fs::write(path, lines.join("\n")).expect("the transcript");
+            self
+        }
+
+        fn find(&self) -> Transcripts {
+            Transcripts::find(self.dir.path()).expect("the projects directory exists")
+        }
+
+        fn read(&self) -> Reading {
+            self.find().read(|_| {})
+        }
+    }
+
+    const USER: &str = r#"{"type":"user","timestamp":"2026-12-24T03:28:45.543Z","cwd":"/code/tools","message":{"role":"user","content":"a prompt"}}"#;
+    const ASSISTANT: &str = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":"/code/tools","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":40,"cache_read_input_tokens":500},"content":[{"type":"text","text":"an answer"},{"type":"tool_use","id":"toolu_1","name":"Read","input":{}},{"type":"tool_use","name":"Bash","input":{}}]}}"#;
+
+    fn time(text: &str) -> DateTime<Utc> {
+        text.parse().expect("a time")
+    }
+
+    #[test]
+    fn the_reader_keeps_the_facts_of_a_user_and_an_assistant_entry() {
+        let reading = Store::new().with("p/a.jsonl", &[USER, ASSISTANT]).read();
+
+        assert_eq!(
+            reading.entries,
+            [
+                Entry {
+                    time: time("2026-12-24T03:28:45.543Z"),
+                    project: Some("tools".into()),
+                    role: Role::User,
+                },
+                Entry {
+                    time: time("2026-12-24T03:28:46Z"),
+                    project: Some("tools".into()),
+                    role: Role::Assistant(Answer {
+                        message_id: Some("msg_1".into()),
+                        model: Some("claude-opus-5-5".into()),
+                        input_tokens: 3,
+                        output_tokens: 40,
+                        tools: vec![
+                            ToolCall {
+                                id: Some("toolu_1".into()),
+                                name: "Read".into(),
+                            },
+                            ToolCall {
+                                id: None,
+                                name: "Bash".into(),
+                            },
+                        ],
+                    }),
+                },
+            ]
+        );
+        assert_eq!((reading.files, reading.skipped_lines), (1, 0));
+    }
+
+    #[test]
+    fn an_entry_of_another_type_or_with_no_timestamp_is_not_used_and_not_counted() {
+        let reading = Store::new()
+            .with(
+                "p/a.jsonl",
+                &[
+                    r#"{"type":"attachment","timestamp":"2026-12-24T03:28:45Z","cwd":"/code/tools"}"#,
+                    r#"{"type":"system","timestamp":"2026-12-24T03:28:45Z","cwd":"/code/tools"}"#,
+                    r#"{"type":"last-prompt","lastPrompt":"text"}"#,
+                    r#"{"type":"user","cwd":"/code/tools"}"#,
+                    r#"{"timestamp":"2026-12-24T03:28:45Z"}"#,
+                    "",
+                    USER,
+                ],
+            )
+            .read();
+
+        assert_eq!((reading.entries.len(), reading.skipped_lines), (1, 0));
+    }
+
+    #[test]
+    fn a_line_that_the_reader_cannot_use_is_counted_and_does_not_stop_the_run() {
+        let reading = Store::new()
+            .with(
+                "p/a.jsonl",
+                &[
+                    "this is not JSON",
+                    r#"["an", "array"]"#,
+                    r#"{"type":"user","timestamp":"yesterday","cwd":"/code/tools"}"#,
+                    r#"{"type":"assistant","timestamp":17,"cwd":"/code/tools"}"#,
+                    USER,
+                    r#"{"type":"user","timest"#,
+                ],
+            )
+            .read();
+
+        assert_eq!((reading.entries.len(), reading.skipped_lines), (1, 5));
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_costs_only_that_line() {
+        let bytes = [USER.as_bytes(), &[0xff], USER.as_bytes()].join(&b'\n');
+
+        let reading = read_lines(bytes.as_slice());
+
+        assert_eq!(
+            (
+                reading.entries.len(),
+                reading.skipped_lines,
+                reading.complete
+            ),
+            (2, 1, true)
+        );
+    }
+
+    /// A reader that always gives an error.
+    struct Fault;
+
+    impl io::Read for Fault {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("a fault"))
+        }
+    }
+
+    #[test]
+    fn the_entries_before_a_fault_in_the_read_stay() {
+        let text = format!("{USER}\n");
+
+        let reading = read_lines(BufReader::new(text.as_bytes().chain(Fault)));
+
+        assert_eq!(
+            (
+                reading.entries.len(),
+                reading.skipped_lines,
+                reading.complete
+            ),
+            (1, 0, false)
+        );
+    }
+
+    #[test]
+    fn a_wrong_type_inside_a_message_costs_only_that_field() {
+        let line = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":7,"message":{"id":"msg_1","model":null,"usage":{"input_tokens":-3,"output_tokens":18446744073709551615},"content":[{"type":"tool_use","name":5},{"type":"tool_use","id":7,"name":"Bash"},"text"]}}"#;
+        let reading = Store::new().with("p/a.jsonl", &[line]).read();
+
+        assert_eq!(
+            reading.entries,
+            [Entry {
+                time: time("2026-12-24T03:28:46Z"),
+                project: None,
+                role: Role::Assistant(Answer {
+                    message_id: Some("msg_1".into()),
+                    model: None,
+                    input_tokens: 0,
+                    output_tokens: u64::MAX,
+                    tools: vec![ToolCall {
+                        id: None,
+                        name: "Bash".into(),
+                    }],
+                }),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_transcript_of_a_subagent_is_found_and_a_file_with_another_extension_is_not() {
+        let reading = Store::new()
+            .with("p/session.jsonl", &[USER])
+            .with("p/session/subagents/agent-1.jsonl", &[ASSISTANT])
+            .with("p/session/tool-results/1.txt", &[USER])
+            .read();
+
+        assert_eq!((reading.files, reading.entries.len()), (2, 2));
+    }
+
+    #[test]
+    fn a_file_that_the_reader_cannot_open_is_counted_and_the_run_continues() {
+        let store = Store::new()
+            .with("p/a.jsonl", &[USER])
+            .with("p/b.jsonl", &[USER])
+            .with("p/c.jsonl", &[USER]);
+        let transcripts = store.find();
+        // Claude Code can remove a transcript between the walk and the read.
+        fs::remove_file(store.dir.path().join("p/b.jsonl")).expect("the file is there");
+
+        let reading = transcripts.read(|_| {});
+
+        assert_eq!(
+            (reading.files, reading.unreadable, reading.entries.len()),
+            (2, 1, 2)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fault_in_the_walk_is_counted_and_the_run_continues() {
+        let store = Store::new().with("p/a.jsonl", &[USER]);
+        std::os::unix::fs::symlink(
+            store.dir.path().join("missing"),
+            store.dir.path().join("p/broken.jsonl"),
+        )
+        .expect("the link");
+
+        let reading = store.read();
+
+        assert_eq!((reading.files, reading.unreadable), (1, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_with_two_routes_counts_one_time() {
+        use std::os::unix::fs::symlink;
+
+        let store = Store::new()
+            .with("old/a.jsonl", &[USER, ASSISTANT])
+            .with("old/b.jsonl", &[USER]);
+        let outside = Store::new().with("d.jsonl", &[USER]);
+        let root = store.dir.path();
+        symlink(root.join("old"), root.join("new")).expect("the link to a directory");
+        symlink(root.join("old/a.jsonl"), root.join("old/c.jsonl")).expect("the link to a file");
+        symlink(outside.dir.path(), root.join("outside")).expect("the link out of the store");
+
+        let reading = store.read();
+
+        assert_eq!(
+            (reading.files, reading.unreadable, reading.entries.len()),
+            (3, 0, 4)
+        );
+    }
+
+    #[test]
+    fn a_projects_directory_that_does_not_exist_is_an_error_that_names_it() {
+        let store = Store::new();
+        let missing = store.dir.path().join("missing");
+
+        let error = Transcripts::find(&missing).expect_err("the directory does not exist");
+
+        assert!(
+            error.to_string().contains(&missing.display().to_string()),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn each_file_reports_its_size_and_the_threads_are_at_most_the_processors() {
+        let mut store = Store::new();
+        for index in 0..200 {
+            store = store.with(&format!("p/{index}.jsonl"), &[USER]);
+        }
+        let transcripts = store.find();
+        let seen = Mutex::new((0_u64, HashSet::new()));
+
+        let reading = transcripts.read(|bytes| {
+            let mut seen = seen.lock().expect("no reader thread panics");
+            seen.0 += bytes;
+            seen.1.insert(std::thread::current().id());
+        });
+
+        let (bytes, threads) = seen.into_inner().expect("no reader thread panics");
+        let processors = std::thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!((reading.files, transcripts.file_count()), (200, 200));
+        assert_eq!(bytes, transcripts.total_bytes());
+        assert!(bytes > 0);
+        assert!(threads.len() <= processors, "{} threads", threads.len());
+    }
+
+    #[test]
+    fn a_path_in_a_worktrees_directory_belongs_to_its_repository() {
+        for (cwd, project) in [
+            ("/code/tools", "tools"),
+            ("/code/tools/", "tools"),
+            ("/code/tools/src/gsw", "gsw"),
+            ("/code/tools-worktrees/issue-8", "tools"),
+            ("/code/tools-worktrees/issue-8/src/gsw", "tools"),
+            ("/code/a-worktrees/x/b-worktrees/y", "b"),
+            // The directory itself is not a path in it.
+            ("/code/tools-worktrees", "tools-worktrees"),
+            ("/code/-worktrees/x", "x"),
+            ("/code/日本語", "日本語"),
+            ("/code/café-worktrees/issue-8", "café"),
+            ("/", "/"),
+        ] {
+            assert_eq!(project_name(cwd), project, "{cwd}");
+        }
+    }
+
+    #[test]
+    fn a_working_directory_with_multi_byte_characters_gives_the_project() {
+        let reading = Store::new()
+            .with(
+                "p/a.jsonl",
+                &[
+                    r#"{"type":"user","timestamp":"2026-12-24T03:28:45Z","cwd":"/code/日本語"}"#,
+                    r#"{"type":"user","timestamp":"2026-12-24T03:28:45Z","cwd":"/code/caf\u00e9"}"#,
+                ],
+            )
+            .read();
+
+        let projects: Vec<_> = reading
+            .entries
+            .iter()
+            .filter_map(|entry| entry.project.as_deref())
+            .collect();
+        assert_eq!(projects, ["日本語", "café"]);
+    }
+}

@@ -18,7 +18,8 @@ pub struct Source<'a> {
     pub events: &'a [Event],
     /// The chapters, in any order.
     pub chapters: &'a [Chapter],
-    /// The annotations. A later one goes over an earlier one.
+    /// The annotations. An overlay goes over an annotation above or below the
+    /// terminal. Else a later one goes over an earlier one.
     pub annotations: &'a [Annotation],
 }
 

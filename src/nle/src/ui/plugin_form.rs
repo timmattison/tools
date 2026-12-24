@@ -1,9 +1,9 @@
 //! The form of the plugins in the properties panel, and the Plugin Filters
 //! panel. Issue #810.
 //!
-//! The Plugin Filters panel and the Analyzers panel of the `analyzers` module
-//! are the same form over a different list of the project: [`PluginList`]. The
-//! form draws one widget for each option that the manifest of a plugin declares,
+//! The Plugin Filters panel, the Analyzers panel of the `analyzers` module, and
+//! the Renderers panel of the `renderers` module are the same form over a
+//! different list of the project: [`PluginList`]. The form draws one widget for each option that the manifest of a plugin declares,
 //! thus a plugin gives no interface of its own. The check of each value is the
 //! check that the host makes before a call.
 //!
@@ -24,8 +24,8 @@ use super::{
     END_LABEL, REGION_HINT, REMOVE_LABEL, START_LABEL,
 };
 use crate::editor::Edit;
-use crate::plugins::directory::{analyzer_name, kind, plugin_of};
-use crate::types::{AppliedAnalyzer, AppliedFilter, FilterOptions, FilterRegion};
+use crate::plugins::directory::{kind, plugin_of, shown_name};
+use crate::types::{AppliedAnalyzer, AppliedFilter, AppliedRenderer, FilterOptions, FilterRegion};
 
 /// The label of the menu of the plugins.
 const PLUGIN_LABEL: &str = "Plugin";
@@ -33,6 +33,12 @@ const PLUGIN_LABEL: &str = "Plugin";
 const CANCEL_LABEL: &str = "Cancel";
 /// The text of the button that puts the item of a row in the form.
 const EDIT_LABEL: &str = "Edit";
+/// The text of the button that moves a renderer one place to the start.
+const MOVE_UP_LABEL: &str = "Move Up";
+/// The text of the button that moves a renderer one place to the end.
+const MOVE_DOWN_LABEL: &str = "Move Down";
+/// The start of the message for a renderer that does not move.
+const MOVE_FAILED: &str = "Failed to move the renderer";
 /// The note in the row of an item whose plugin is not there.
 const NOT_LOADED: &str = "the plugin is not loaded";
 /// The problem of a text that is no number.
@@ -47,6 +53,9 @@ pub(super) enum PluginList {
     Filters,
     /// The analyzers.
     Analyzers,
+    /// The renderers. They draw in the order of the list, thus the panel moves
+    /// them too.
+    Renderers,
 }
 
 /// The texts of a panel.
@@ -90,6 +99,16 @@ impl PluginList {
                 save_failed: "Failed to change the analyzer",
                 remove_failed: "Failed to remove the analyzer",
             },
+            Self::Renderers => Texts {
+                heading: "Renderers",
+                hint: "A renderer draws on each frame of an MP4 or GIF export, and a later one \
+                       draws over an earlier one. The preview does not show it.",
+                add: "Add Renderer",
+                save: "Save Renderer",
+                add_failed: "Failed to add the renderer",
+                save_failed: "Failed to change the renderer",
+                remove_failed: "Failed to remove the renderer",
+            },
         }
     }
 
@@ -98,6 +117,7 @@ impl PluginList {
         match self {
             Self::Filters => plugin_type.is_filter(),
             Self::Analyzers => plugin_type == PluginType::Analyzer,
+            Self::Renderers => plugin_type == PluginType::Renderer,
         }
     }
 
@@ -113,6 +133,10 @@ impl PluginList {
                 let analyzers = project.analyzers.iter().cloned();
                 analyzers.map(Item::Analyzer).collect()
             }
+            Self::Renderers => {
+                let renderers = project.renderers.iter().cloned();
+                renderers.map(Item::Renderer).collect()
+            }
         }
     }
 
@@ -121,15 +145,17 @@ impl PluginList {
         match self {
             Self::Filters => Edit::RemoveFilter { index },
             Self::Analyzers => Edit::RemoveAnalyzer { index },
+            Self::Renderers => Edit::RemoveRenderer { index },
         }
     }
 }
 
-/// One item of a list: a filter or an analyzer of the project.
+/// One item of a list: a filter, an analyzer, or a renderer of the project.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Filter(AppliedFilter),
     Analyzer(AppliedAnalyzer),
+    Renderer(AppliedRenderer),
 }
 
 impl Item {
@@ -137,14 +163,15 @@ impl Item {
         match self {
             Self::Filter(filter) => &filter.options,
             Self::Analyzer(analyzer) => &analyzer.options,
+            Self::Renderer(renderer) => &renderer.options,
         }
     }
 
-    /// The region of a filter. An analyzer reads the whole timeline.
+    /// The region of a filter. An analyzer and a renderer have the whole timeline.
     fn region(&self) -> Option<&FilterRegion> {
         match self {
             Self::Filter(filter) => Some(&filter.region),
-            Self::Analyzer(_) => None,
+            Self::Analyzer(_) | Self::Renderer(_) => None,
         }
     }
 
@@ -155,6 +182,9 @@ impl Item {
             Self::Filter(filter) => insert_filter(loaded, filter),
             Self::Analyzer(analyzer) => {
                 chapters::edit_document(loaded, |_| Edit::AddAnalyzer { analyzer })
+            }
+            Self::Renderer(renderer) => {
+                chapters::edit_document(loaded, |_| Edit::AddRenderer { renderer })
             }
         }
     }
@@ -168,6 +198,9 @@ impl Item {
             }
             Self::Analyzer(analyzer) => {
                 chapters::edit_document(loaded, |_| Edit::ReplaceAnalyzer { index, analyzer })
+            }
+            Self::Renderer(renderer) => {
+                chapters::edit_document(loaded, |_| Edit::ReplaceRenderer { index, renderer })
             }
         }
     }
@@ -235,14 +268,36 @@ struct Target {
 }
 
 impl Target {
-    /// The index of the item in the `items` of the project now, or `None` when
-    /// the project does not hold it. A different edit can move the item, thus an
-    /// equal item at a different index is the target too.
+    /// The index of the item in the `items` of the project now. A different edit
+    /// can move the item, thus the one equal item at a different index is the
+    /// target too. It is `None` when the project does not hold the item, and when
+    /// more than one equal item is at a different index, because each of them can
+    /// be the target.
     fn place(&self, items: &[Item]) -> Option<usize> {
         if items.get(self.index) == Some(&self.item) {
             return Some(self.index);
         }
-        items.iter().position(|item| *item == self.item)
+        let mut equal = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| **item == self.item)
+            .map(|(index, _)| index);
+        let first = equal.next()?;
+        equal.next().is_none().then_some(first)
+    }
+}
+
+/// The index of the item that was at `index`, after a move of the item at `from`
+/// to `to`.
+fn index_after_move(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && to >= index {
+        index.saturating_sub(1)
+    } else if from > index && to <= index {
+        index.saturating_add(1)
+    } else {
+        index
     }
 }
 
@@ -277,6 +332,9 @@ impl Form {
     ///
     /// - An undo, a redo, or a Remove took the target away. A redo that gives the
     ///   target back gives the edit back too.
+    /// - The index of the target holds a different item, and more than one equal
+    ///   item is in the list. An undo or a redo that puts the target back at its
+    ///   index gives the edit back.
     /// - The plugin of the form is not there. New limits load the plugins again,
     ///   and the form comes back with its plugin.
     ///
@@ -359,6 +417,10 @@ impl Form {
                 kind,
                 options: self.options(manifest)?,
             }),
+            PluginList::Renderers => Item::Renderer(AppliedRenderer {
+                kind,
+                options: self.options(manifest)?,
+            }),
         })
     }
 
@@ -377,13 +439,13 @@ impl Form {
     }
 }
 
-/// One item of the list in the project that has a row: a filter of a plugin, or
-/// an analyzer.
+/// One item of the list in the project that has a row: a filter of a plugin, an
+/// analyzer, or a renderer.
 struct Row {
     /// The index of the item in its list of the project.
     index: usize,
-    /// The name of the plugin, or the complete kind of an analyzer with no prefix
-    /// `plugin:`.
+    /// The name of the plugin, or the complete kind of an analyzer or a renderer
+    /// with no prefix `plugin:`.
     name: String,
     /// The `name`, the region of a filter, and each option that is not the
     /// default.
@@ -394,8 +456,8 @@ struct Row {
     loaded: bool,
 }
 
-/// One row for each filter of a plugin and for each analyzer of the `items`. A
-/// built-in filter has no row, but it keeps its place in the index.
+/// One row for each filter of a plugin, each analyzer, and each renderer of the
+/// `items`. A built-in filter has no row, but it keeps its place in the index.
 fn rows_of(items: Vec<Item>, manifests: &[Manifest]) -> Vec<Row> {
     items
         .into_iter()
@@ -403,7 +465,8 @@ fn rows_of(items: Vec<Item>, manifests: &[Manifest]) -> Vec<Row> {
         .filter_map(|(index, item)| {
             let name = match &item {
                 Item::Filter(filter) => plugin_of(&filter.kind)?,
-                Item::Analyzer(analyzer) => analyzer_name(&analyzer.kind),
+                Item::Analyzer(analyzer) => shown_name(&analyzer.kind),
+                Item::Renderer(renderer) => shown_name(&renderer.kind),
             }
             .to_owned();
             let mut text = match item.region() {
@@ -519,10 +582,59 @@ impl Panel {
     fn remove(self, index: usize, on_result: EventHandler<Result<(), String>>) {
         let in_edit = self.current().target.map(|target| target.index);
         let outcome = chapters::edit_document(self.loaded, |_| self.list.remove(index));
-        if outcome.is_ok() && in_edit == Some(index) {
-            self.end_edit();
+        if let (Ok(()), Some(target)) = (&outcome, in_edit) {
+            if target == index {
+                self.end_edit();
+            } else if index < target {
+                self.set_target_index(target.saturating_sub(1));
+            }
         }
         report(on_result, self.list.texts().remove_failed, outcome);
+    }
+
+    /// Moves the renderer at `from` to the place `to` of the list. An edit stays
+    /// with its renderer. `on_result` gets the outcome.
+    fn move_renderer(self, from: usize, to: usize, on_result: EventHandler<Result<(), String>>) {
+        let in_edit = self.current().target.map(|target| target.index);
+        let outcome = chapters::edit_document(self.loaded, |_| Edit::MoveRenderer { from, to });
+        if let (Ok(()), Some(index)) = (&outcome, in_edit) {
+            self.set_target_index(index_after_move(index, from, to));
+        }
+        report(on_result, MOVE_FAILED, outcome);
+    }
+
+    /// The two buttons that move the renderer at `index` of a list with `count`
+    /// renderers. The first one cannot move up, and the last one cannot move down.
+    fn move_buttons(
+        self,
+        index: usize,
+        count: usize,
+        on_result: EventHandler<Result<(), String>>,
+    ) -> Element {
+        let up = index.checked_sub(1);
+        let down = index.checked_add(1).filter(|below| *below < count);
+        rsx! {
+            for (label , to) in [(MOVE_UP_LABEL, up), (MOVE_DOWN_LABEL, down)] {
+                button {
+                    key: "{label}",
+                    disabled: to.is_none(),
+                    onclick: move |_| {
+                        if let Some(to) = to {
+                            self.move_renderer(index, to, on_result);
+                        }
+                    },
+                    {label}
+                }
+            }
+        }
+    }
+
+    /// Puts the item in edit at `index`, after an edit that moved it. The rest of
+    /// the form stays.
+    fn set_target_index(mut self, index: usize) {
+        if let Some(target) = &mut self.form.write().target {
+            target.index = index;
+        }
     }
 
     /// Empties the form. The next click on its button adds an item.
@@ -620,9 +732,9 @@ impl Panel {
 
     /// The panel: the menu of the plugins, two fields for the region of a filter,
     /// one widget for each option of the plugin, the button that adds or saves
-    /// the item, and one row for each filter of a plugin and for each analyzer.
-    /// `detail` gives what shows below the row of the item at an index of the
-    /// list.
+    /// the item, and one row for each filter of a plugin, each analyzer, and each
+    /// renderer. The row of a renderer has two buttons that move it. `detail`
+    /// gives what shows below the row of the item at an index of the list.
     ///
     /// `on_result` gets the outcome of each edit of the project. Edit and Cancel
     /// change no project, so they send nothing. With no plugin, there is no form,
@@ -633,7 +745,10 @@ impl Panel {
         detail: impl Fn(usize) -> Element,
     ) -> Element {
         let manifests = self.plugins.manifests(self.list);
-        let rows = rows_of(self.list.items(self.loaded.read().as_ref()), &manifests);
+        let items = self.list.items(self.loaded.read().as_ref());
+        let count = items.len();
+        let rows = rows_of(items, &manifests);
+        let moves = self.list == PluginList::Renderers;
         let shown = self.current();
         let manifest = shown.manifest(&manifests);
         if manifest.is_none() && rows.is_empty() {
@@ -646,7 +761,9 @@ impl Panel {
                     {self.fields(&shown, manifest, &manifests, on_result)}
                 }
                 for Row { index, name, text, item, loaded } in rows {
-                    div { class: "edit-row", key: "{index}",
+                    div {
+                        class: if moves { "edit-row movable-row" } else { "edit-row" },
+                        key: "{index}",
                         span { class: "plugin-text", "{text}" }
                         div { class: "edit-buttons",
                             if loaded {
@@ -656,6 +773,9 @@ impl Panel {
                                     },
                                     {EDIT_LABEL}
                                 }
+                            }
+                            if moves {
+                                {self.move_buttons(index, count, on_result)}
                             }
                             button { onclick: move |_| self.remove(index, on_result), {REMOVE_LABEL} }
                         }

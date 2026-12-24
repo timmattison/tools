@@ -74,16 +74,17 @@ cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
 - One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and
   the pipe to FFmpeg
-- A hook that gets each frame after its draw and before FFmpeg gets it, and that can change its pixels
+- A hook that gets each frame after its draw and before FFmpeg gets it, and that can draw on it
 - The steps of the export as values, so that each tool writes its own report
 - No FFmpeg process that stays after an export that fails
 
-Used by `beta`, whose `beta export video` makes its videos through it.
+Used by `beta` and `nle`, which make their videos through it, and by `nle-plugins`, whose renderer plugins draw on its
+frames.
 
 ### nle-plugins and nle-plugin-guest
-The two sides of a plugin of `nle`, which is a filter or an analyzer. `nle-plugins` loads a plugin folder and runs
-its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate
-that the author of a plugin uses.
+The two sides of a plugin of `nle`, which is a filter, an analyzer, or a renderer. `nle-plugins` loads a plugin folder
+and runs its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is
+the crate that the author of a plugin uses.
 
 See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
 
@@ -95,6 +96,7 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [bibibi](src/bibibi/README.md) — Finds the commit that caused a regression, with a test from a later commit.
 - [bm](src/bm/README.md) — Bulk Move — recursively find and move files matching a pattern to a destination.
 - [cctop](src/cctop/README.md) — Claude Code top — one row for each live Claude Code session with its state, and a macOS notification when a session needs you.
+- [ccviz](src/ccviz/README.md) — Claude Code visualizer — draws the activity in the Claude Code transcripts over time as a stream graph, in one HTML page.
 - [cdknuke](src/cdknuke/README.md) — Removes `cdk.out` directories from AWS CDK projects throughout a repo.
 - [cdva](src/cdva/README.md) — cloc DVA — counts the lines of a tree the way `cloc` does, and reports the test code apart from the production code.
 - [cf](src/cf/README.md) — Count Files — recursively counts files, with optional suffix/prefix/substring filters.

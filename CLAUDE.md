@@ -165,6 +165,7 @@ Benefits of the channel-based shutdown:
 - `prhash` - Progress Hash (custom template with dynamic width)
 - `grind` - the progress bar of the replay, through `gitscratch`'s `Console` (feature `progress`)
 - `grime` - the spinner of the merge phases, through the same `Console`
+- `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
 
@@ -240,6 +241,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 
 ### Crates Currently Using testcolor
 
+- `ccviz` - the end-to-end tests that read standard error, the help test, and
+  the progress bar on a terminal
 - `cdknuke` - the help test of the options that it shares with `rr` and
   `nodenuke`, and the end-to-end tests of a dry run and a real run
 - `cdva` - the help tests: the long help of `--strict`, and the long name of
@@ -926,11 +929,14 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 
 - `report` gets each step as a `Progress`. The crate writes nothing to stdout,
   and it denies `clippy::print_stdout`. The caller writes the text of its report.
-- `hook` gets each `Frame` after its draw and before FFmpeg gets it: the pixels,
-  the terminal, and the time. It can change each pixel, but not the size of the
-  frame. With `None`, the export calls no hook.
-- An error of the hook stops the export, and the caller gets that error. After an
-  error or a panic, no FFmpeg process stays.
+- `hook` gets each `Frame` after its draw and before FFmpeg gets it: the
+  `Canvas`, the place of the terminal on it, the terminal, and the time. The hook
+  owns the canvas, and it gives the canvas back. It can change each pixel, but not
+  the size of the frame. With `None`, the export calls no hook.
+- `Canvas` reads and writes pixels, fills an area, and draws text with the fonts
+  of the crate. Each function clips to the frame.
+- An error of the hook stops the export, and the caller gets that error, thus it
+  can `downcast` it. After an error or a panic, no FFmpeg process stays.
 - `termvideo::annotation` holds the rules of an annotation that a video and
   `beta play` share.
 
@@ -955,6 +961,9 @@ A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 ### Tools Currently Using termvideo
 
 - `beta` - `beta export video`, with no hook, and the annotations of `beta play`
+- `nle` - the MP4 and GIF export, with a hook that gives each frame to the
+  renderers of the project
+- `nle-plugins` - the `Canvas`, which is the resource `frame` of a renderer plugin
 
 ## Stop Signals
 
@@ -1234,7 +1243,7 @@ file.
 ### Crates Currently Using testwait
 
 `beta`, `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
-`httpfile`, `ic`, `krt`, `lg`, `msgs`, `op-cache`, `popstop`, `prgz`,
+`httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`, `popstop`, `prgz`,
 `repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `termvideo`,
 `thermal-watch`, `wb`, `wdid`, `wn`.
 

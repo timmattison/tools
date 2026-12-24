@@ -492,6 +492,7 @@ fn two_clip_project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -564,6 +565,7 @@ fn render_puts_a_hard_cut_at_the_start_of_each_clip_after_the_first() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -635,6 +637,7 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -686,6 +689,7 @@ fn the_hard_cut_undoes_the_selection_of_g1_of_the_earlier_clip() {
         }],
         filters: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
     };
@@ -720,6 +724,7 @@ fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -789,6 +794,7 @@ fn three_sizes_project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -913,6 +919,7 @@ fn render_puts_no_cut_at_a_clip_that_plays_nothing() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -1089,6 +1096,7 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -1110,6 +1118,7 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -1147,6 +1156,7 @@ fn chapter_project(
         chapters: markers,
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -2695,6 +2705,7 @@ fn a_clip_then_a_wider_clip_that_plays_nothing() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -2754,6 +2765,7 @@ fn render_takes_the_size_from_the_header_clip_when_no_clip_plays() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();

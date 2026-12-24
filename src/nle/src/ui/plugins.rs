@@ -7,8 +7,9 @@
 //! The plugins load in the background, thus the window opens at once, also when
 //! the start code of a plugin runs to its limit. A change of the limits loads
 //! the plugins again. After each load, the editor of the open document gets the
-//! new filters.
+//! new filters and the new renderers.
 
+use std::slice;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -18,10 +19,13 @@ use super::history::keep_keys_in_field;
 use super::plugin_form::PluginList;
 use super::{report, Document};
 use crate::analysis::AnalyzerRegistry;
+use crate::error::NleError;
 use crate::pipeline::FilterRegistry;
 use crate::plugins::directory::{folder_name, InstalledPlugins};
 use crate::plugins::store::PluginStore;
+use crate::renderers::RendererRegistry;
 use crate::settings::{PluginLimits, Settings};
+use crate::types::{AppliedRenderer, LoadedRecording};
 
 /// The heading of the section.
 const PLUGINS_HEADING: &str = "Plugins";
@@ -52,7 +56,8 @@ const LIMITS_FAILED_PREFIX: &str = "Failed to change the limits of the plugins";
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Plugins {
     store: Signal<PluginStore>,
-    /// The open document, whose editor gets the filters of each load.
+    /// The open document, whose editor gets the filters and the renderers of each
+    /// load.
     document: Signal<Option<Document>>,
     /// The result of the last load, or `None` while a load runs.
     installed: Signal<Option<Installed>>,
@@ -66,6 +71,8 @@ struct Installed {
     /// The analyzers of `plugins`. Each load makes one new registry, thus the
     /// analyzers run again after a load.
     analyzers: Arc<AnalyzerRegistry>,
+    /// The renderers of `plugins`.
+    renderers: Arc<RendererRegistry>,
 }
 
 /// The plugins of `store`. The first render starts their load, and each call of
@@ -86,9 +93,22 @@ pub(super) fn use_plugins(
 }
 
 impl Plugins {
-    /// The filters for a new document: each built-in filter, and each plugin of
-    /// the last load. A document that opens while a load runs gets the plugins
-    /// at the end of that load.
+    /// Opens a document of `recording` with the filters and the renderers of the
+    /// last load. A document that opens while a load runs gets the plugins at the
+    /// end of that load.
+    ///
+    /// # Errors
+    /// Returns the errors of `Document::open`.
+    pub(super) fn open(self, recording: LoadedRecording) -> Result<Document, NleError> {
+        let mut document = Document::open(recording, self.registry())?;
+        if let Some(installed) = &*self.installed.peek() {
+            let renderers = Arc::clone(&installed.renderers);
+            document.editor.set_renderers(renderers);
+        }
+        Ok(document)
+    }
+
+    /// Each built-in filter, and each filter plugin of the last load.
     pub(super) fn registry(self) -> Arc<FilterRegistry> {
         let installed = self.installed.peek();
         Arc::new(
@@ -121,29 +141,42 @@ impl Plugins {
         Some(Arc::clone(&installed.as_ref()?.analyzers))
     }
 
+    /// The reason why a video export refuses `renderer`, or `None` when the export
+    /// takes it and while a load runs. A component that calls this function renders
+    /// again at the end of a load.
+    pub(super) fn refusal(self, renderer: &AppliedRenderer) -> Option<String> {
+        let installed = self.installed.read();
+        let renderers = &installed.as_ref()?.renderers;
+        let refused = renderers.prepare(slice::from_ref(renderer)).err()?;
+        Some(refused.to_string())
+    }
+
     /// Whether a load runs. A component that calls this function renders again at
     /// the start and at the end of a load.
     pub(super) fn is_loading(self) -> bool {
         self.installed.read().is_none()
     }
 
-    /// Loads the plugins, and gives their filters to the editor of the open
-    /// document.
+    /// Loads the plugins, and gives their filters and their renderers to the editor
+    /// of the open document.
     async fn load(mut self) {
         let store = self.store.peek().clone();
         let limits = *self.limits.peek();
         let plugins = store.load(limits).await;
+        let renderers = Arc::new(plugins.renderers());
         // A write starts a render of each reader, thus it needs a document.
         if self.document.peek().is_some() {
             let filters = Arc::new(plugins.registry());
             self.document.with_mut(|document| {
                 if let Some(open) = document {
                     open.editor.set_filters(filters);
+                    open.editor.set_renderers(Arc::clone(&renderers));
                 }
             });
         }
         self.installed.set(Some(Installed {
             analyzers: Arc::new(plugins.analyzers()),
+            renderers,
             plugins,
         }));
     }
