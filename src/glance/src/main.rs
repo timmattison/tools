@@ -539,6 +539,19 @@ mod tests {
         }
     }
 
+    /// clap drops the rule that a flag needs `--host` when a flag that conflicts
+    /// with `--host` is present.
+    #[test]
+    fn a_flag_of_host_cannot_go_with_a_mode_that_has_no_host() {
+        use clap::error::ErrorKind::ArgumentConflict;
+        for flag in [&["--resolve"][..], &["--remote-binary", "x"]] {
+            for mode in [&["--sample"][..], &["--stream"], &["--matrix", "m"]] {
+                let refused = parse(&[flag, mode].concat()).err().map(|e| e.kind());
+                assert_eq!(refused, Some(ArgumentConflict), "{flag:?} {mode:?}");
+            }
+        }
+    }
+
     #[test]
     fn count_needs_a_stream_or_a_matrix() {
         use clap::error::ErrorKind::MissingRequiredArgument;
