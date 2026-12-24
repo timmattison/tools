@@ -287,14 +287,15 @@ mod tests {
     }
 
     #[test]
-    fn a_node_is_in_the_middle_of_its_sector_on_the_ring_of_its_depth() {
-        let tree = Tree::new(SAMPLE);
+    fn a_node_is_in_the_middle_of_its_sector_and_the_outer_rings_are_closer() {
+        let tree = Tree::new(["a/b/c/d", "x"]);
 
-        for (path, depth) in [("src", 1.0), ("src/a.rs", 2.0), ("src/deep/er/d.rs", 4.0)] {
+        for (path, radius) in [("a", 1.0), ("a/b", 2.0), ("a/b/c", 3.0), ("a/b/c/d", 4.0)] {
             let node = at(&tree, path);
-            let angle = f64::midpoint(node.sector.start, node.sector.end);
-            assert!(close(node.x, RING * depth * angle.cos()), "{path}");
-            assert!(close(node.y, RING * depth * angle.sin()), "{path}");
+            let middle = f64::midpoint(node.sector.start, node.sector.end);
+            let radius = RING * f64::sqrt(radius);
+            assert!(close(node.x, radius * middle.cos()), "{path}: {node:?}");
+            assert!(close(node.y, radius * middle.sin()), "{path}: {node:?}");
         }
     }
 

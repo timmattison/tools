@@ -176,6 +176,7 @@ mod tests {
     use crate::replay::timeline::Pace;
     use chrono::{DateTime, TimeDelta, Utc};
     use serde_json::{json, Value};
+    use std::io::Write as _;
     use std::num::NonZeroU32;
 
     const SESSION: &str = "0a1b2c3d-1111-2222-3333-444455556666";
@@ -238,10 +239,14 @@ mod tests {
         .expect("the inline JSON parses")
     }
 
-    /// Runs `program` under `node`, and gives what it prints.
+    /// Runs `program` under `node`, and gives what it prints. The program goes
+    /// through a file, because it can be longer than an argument can be.
     fn run(program: &str) -> String {
+        let mut file = tempfile::NamedTempFile::new().expect("a temporary file");
+        file.write_all(program.as_bytes()).expect("the program");
         let output = childenv::fixture_command("node")
-            .args(["--eval", program])
+            .args(["--input-type=commonjs", "-"])
+            .stdin(file.reopen().expect("the program"))
             .output()
             .expect("node runs");
         assert!(
@@ -476,11 +481,13 @@ mod tests {
     /// calls of the canvas, and gives what `actions` prints.
     fn run_page(page: &str, actions: &str) -> String {
         const DOCUMENT: &str = r#"
-            const texts = [], arcs = [];
+            const texts = [], arcs = [], points = [];
             const context = new Proxy({}, {
                 get: (own, name) => own[name] ?? ((...values) => {
                     if (name === "fillText") texts.push(values[0]);
                     if (name === "arc") arcs.push(values.slice(0, 3));
+                    if (name === "moveTo" || name === "lineTo") points.push(values);
+                    if (name === "measureText") return { width: 7 * values[0].length };
                     if (values.some(Number.isNaN)) throw new Error(`${name} gets ${values}`);
                 }),
                 set: (own, name, value) => { own[name] = value; return true; },
@@ -596,5 +603,71 @@ mod tests {
                 "true",
             ]
         );
+    }
+
+    #[test]
+    fn the_tree_fills_the_window_and_is_in_its_middle() {
+        let output = run_page(
+            &page(&activities()),
+            r#"
+            click();
+            for (const [width, height] of [[1000, 800], [400, 800]]) {
+                Object.assign(globalThis, { innerWidth: width, innerHeight: height });
+                points.length = 0;
+                // No file glows at the end, thus each point is on an edge of the tree.
+                scrub(23000);
+                handlers.resize();
+                const range = (values) => [Math.min(...values), Math.max(...values)].map(Math.round);
+                console.log(range(points.map(([x]) => x)).join(" "), "|", range(points.map(([, y]) => y)).join(" "));
+            }
+            "#,
+        );
+
+        let ranges: Vec<Vec<f64>> = output
+            .lines()
+            .map(|line| {
+                line.split([' ', '|'])
+                    .filter_map(|number| number.parse().ok())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(ranges.len(), 2, "{output}");
+        // The space around the tree is 80 px. The height limits the wide window,
+        // and the width limits the narrow one.
+        assert_eq!(ranges[0][2..], [80.0, 720.0], "{output}");
+        assert_eq!(ranges[1][..2], [80.0, 320.0], "{output}");
+        // The other direction has the tree in the middle.
+        assert!(
+            (ranges[0][0] + ranges[0][1] - 1000.0).abs() <= 1.0,
+            "{output}"
+        );
+        assert!(
+            (ranges[1][2] + ranges[1][3] - 800.0).abs() <= 1.0,
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_file_name_shows_only_where_it_covers_no_other_text() {
+        // The files are so near to each other that their names overlap.
+        let mut activities: Vec<_> = (0..500)
+            .map(|index| activity(0, SESSION, &format!("a/{index:03}"), FileEventKind::Read))
+            .collect();
+        activities.push(activity(10, SESSION, "a/250", FileEventKind::Read));
+        activities.push(activity(10, OTHER_SESSION, "a/251", FileEventKind::Read));
+        activities.push(activity(10, "third", "a/000", FileEventKind::Read));
+
+        let output = run_page(
+            &page(&activities),
+            r#"
+            click();
+            texts.length = 0;
+            scrub(11000);
+            console.log(texts.filter((text) => /^[0-9]{3}$/.test(text)).sort().join(" "));
+            console.log(["0a1b2c3d", "日本語のセッショ", "third"].every((label) => texts.includes(label)));
+            "#,
+        );
+
+        assert_eq!(output.lines().collect::<Vec<_>>(), ["000 250", "true"]);
     }
 }
