@@ -37,12 +37,15 @@ use objc2_foundation::{
     NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
-use crate::chart::{render, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba};
+use crate::chart::{
+    render, Alignment, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba, TextArea,
+};
 use crate::connection::Remote;
 use crate::interval::Interval;
 use crate::live::LiveHost;
 use crate::reader::Reader;
 use crate::text::{menu_titles, Origin, MENU_LINES, QUIT_TITLE};
+use crate::view::View;
 
 /// The exit status of a start off the main thread.
 const EXIT_NOT_MAIN_THREAD: u8 = 1;
@@ -243,28 +246,20 @@ impl Monitor {
 
         let line_height = label_line_height();
         let host = self.ivars().host.borrow();
-        let mut drawings: Vec<(Geometry, Pixmap)> = scales
+        let pixmaps: Vec<Pixmap> = scales
             .iter()
             .map(|&scale| {
                 let geometry =
                     Geometry::from_status_bar(thickness, f64::from(scale), Some(line_height));
-                (
-                    geometry,
-                    render(host.view().history(), geometry, appearance),
-                )
+                host_image(host.view(), host.origin().host, geometry, appearance)
             })
             .collect();
-        let Some((_, first)) = drawings.first() else {
+        let Some(first) = pixmaps.first() else {
             return;
         };
         let points = points_of(first);
-        let label = host.origin().host;
         let image = NSImage::initWithSize(NSImage::alloc(), points);
-        for (geometry, pixmap) in &mut drawings {
-            if let Some(rect) = label_rect(*geometry) {
-                // A refused step leaves the charts of this scale with no label.
-                draw_label(pixmap, label, rect, appearance);
-            }
+        for pixmap in &pixmaps {
             let Some(representation) = bitmap_representation(
                 pixmap.width(),
                 pixmap.height(),
@@ -411,13 +406,24 @@ fn opaque([red, green, blue, _]: Rgba) -> Rgba {
     [red, green, blue, u8::MAX]
 }
 
+/// The image of one host: the charts of `view`, and the `name` of the host.
+///
+/// If AppKit refuses a step for a text, the image does not have that text.
+fn host_image(view: &View, name: &str, geometry: Geometry, appearance: Appearance) -> Pixmap {
+    let mut pixmap = render(view.history(), geometry, appearance);
+    if let Some(areas) = geometry.text_areas() {
+        draw_label(&mut pixmap, name, areas.name, appearance);
+    }
+    pixmap
+}
+
 /// The share of each pixel of `pixmap` that the glyphs of `text` cover when
-/// AppKit draws them into `rect` in `ink`.
+/// AppKit draws them into `area` in `ink`.
 ///
 /// AppKit draws the glyphs alone into a transparent bitmap of the size of
 /// `pixmap`. The ink must be opaque, so the alpha of each pixel is the
 /// coverage. Returns `None` when AppKit refuses a step.
-fn coverage_in(pixmap: &Pixmap, text: &str, rect: NSRect, ink: Rgba) -> Option<Coverage> {
+fn coverage_in(pixmap: &Pixmap, text: &str, area: TextArea, ink: Rgba) -> Option<Coverage> {
     let transparent = vec![0; pixmap.bytes().len()];
     let representation = bitmap_representation(
         pixmap.width(),
@@ -425,7 +431,8 @@ fn coverage_in(pixmap: &Pixmap, text: &str, rect: NSRect, ink: Rgba) -> Option<C
         &transparent,
         points_of(pixmap),
     )?;
-    if !draw_text(&representation, text, rect, ink) {
+    let rect = rect_of(pixmap, area);
+    if !draw_text(&representation, text, rect, area.alignment, ink) {
         return None;
     }
     Coverage::new(
@@ -435,24 +442,23 @@ fn coverage_in(pixmap: &Pixmap, text: &str, rect: NSRect, ink: Rgba) -> Option<C
     )
 }
 
-/// The glyphs of `text` in `rect` of `pixmap`, in the label color of each
+/// The glyphs of `text` in `area` of `pixmap`, in the label color of each
 /// appearance. Returns `None` when AppKit refuses a step.
-fn label_glyphs(pixmap: &Pixmap, text: &str, rect: NSRect) -> Option<Glyphs> {
+fn glyphs_in(pixmap: &Pixmap, text: &str, area: TextArea) -> Option<Glyphs> {
     let ink = |appearance: Appearance| opaque(appearance.label());
     Glyphs::new(
-        coverage_in(pixmap, text, rect, ink(Appearance::Light))?,
-        coverage_in(pixmap, text, rect, ink(Appearance::Dark))?,
+        coverage_in(pixmap, text, area, ink(Appearance::Light))?,
+        coverage_in(pixmap, text, area, ink(Appearance::Dark))?,
     )
 }
 
-/// Paints the label `text` into `rect` of `pixmap`, in the colors of
+/// Paints the label `text` into `area` of `pixmap`, in the colors of
 /// `appearance`.
 ///
-/// `rect` is in points, with its origin at the bottom left of the image. The
-/// glyphs come from AppKit, and [`Pixmap::paint_label`] paints them. Returns
+/// The glyphs come from AppKit, and [`Pixmap::paint_label`] paints them. Returns
 /// `false` when AppKit refuses a step. The pixmap then stays as it was.
-fn draw_label(pixmap: &mut Pixmap, text: &str, rect: NSRect, appearance: Appearance) -> bool {
-    label_glyphs(pixmap, text, rect)
+fn draw_label(pixmap: &mut Pixmap, text: &str, area: TextArea, appearance: Appearance) -> bool {
+    glyphs_in(pixmap, text, area)
         .is_some_and(|glyphs| pixmap.paint_label(&glyphs, appearance).is_ok())
 }
 
@@ -469,30 +475,32 @@ fn unit_channel(value: u8) -> f64 {
     f64::from(value) / f64::from(u8::MAX)
 }
 
-/// The rectangle of the label, in points, with its origin at the bottom left
-/// of the image. It is `None` when the geometry has no label.
-///
-/// The rectangle spans the image between the two outer frames, so the text
-/// centers across the whole image and never paints over an outer frame. A
-/// centered name crosses the shared border between the two charts.
-fn label_rect(geometry: Geometry) -> Option<NSRect> {
-    let area = geometry.text_areas()?.name;
-    Some(NSRect::new(
+/// The rectangle of `area` in `pixmap`, in points. An area starts at the top left of
+/// the image, and the rectangle has its origin at the bottom left, as AppKit has it.
+fn rect_of(pixmap: &Pixmap, area: TextArea) -> NSRect {
+    let height = f64::from(area.height);
+    NSRect::new(
         NSPoint::new(
             f64::from(area.left),
-            f64::from(geometry.image_height_points() - area.top - area.height),
+            f64::from(pixmap.height_points()) - f64::from(area.top) - height,
         ),
-        NSSize::new(f64::from(area.width), f64::from(area.height)),
-    ))
+        NSSize::new(f64::from(area.width), height),
+    )
 }
 
 /// Draws `text` into `rect` of `representation`, in `color`.
 ///
 /// `rect` is in points, with its origin at the bottom left of the image. The
-/// text is in the system font at [`LABEL_FONT_POINTS`], centered, and
-/// truncated at its end with an ellipsis, so it never makes the image wider.
-/// Returns `false` when AppKit refuses to make a graphics context.
-fn draw_text(representation: &NSBitmapImageRep, text: &str, rect: NSRect, color: Rgba) -> bool {
+/// text is in the system font at [`LABEL_FONT_POINTS`]. The `alignment` gives its place
+/// in the rectangle. A text that is too long ends in an ellipsis, so it never makes
+/// the image wider. Returns `false` when AppKit refuses to make a graphics context.
+fn draw_text(
+    representation: &NSBitmapImageRep,
+    text: &str,
+    rect: NSRect,
+    alignment: Alignment,
+    color: Rgba,
+) -> bool {
     let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(representation) else {
         return false;
     };
@@ -505,7 +513,10 @@ fn draw_text(representation: &NSBitmapImageRep, text: &str, rect: NSRect, color:
         unit_channel(alpha),
     );
     let paragraph = NSMutableParagraphStyle::new();
-    paragraph.setAlignment(NSTextAlignment::Center);
+    paragraph.setAlignment(match alignment {
+        Alignment::Left => NSTextAlignment::Left,
+        Alignment::Center => NSTextAlignment::Center,
+    });
     paragraph.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     // SAFETY: These are constants of AppKit that exist at run time.
     let keys = unsafe {
@@ -648,10 +659,11 @@ mod tests {
     use objc2_foundation::{NSDate, NSDictionary, NSObject, NSRunLoop, NSString, NSTimer};
 
     use super::{
-        draw_label, label_line_height, label_rect, start_repeating_timer, LABEL_FONT_POINTS,
-        TIMER_TOLERANCE,
+        draw_label, label_line_height, start_repeating_timer, LABEL_FONT_POINTS, TIMER_TOLERANCE,
     };
-    use crate::chart::{render, Appearance, Geometry, Pixmap, Rgba, FRAME_POINTS, SYSTEM};
+    use crate::chart::{
+        render, Appearance, Geometry, Pixmap, Rgba, TextArea, FRAME_POINTS, SYSTEM,
+    };
     use crate::cpu::{CpuShare, Ticks};
     use crate::history::History;
     use crate::pressure::Pressure;
@@ -667,10 +679,16 @@ mod tests {
     /// the author, and it must fit the label with no ellipsis.
     const LABEL: &str = "M4-Pro-Mac-Mini";
 
+    /// The place of the label.
+    fn name_area(geometry: Geometry) -> TextArea {
+        let areas = geometry.text_areas().expect("the status bar holds a label");
+        areas.name
+    }
+
     /// The rows of the label, in points from the top of the image.
     fn name_rows(geometry: Geometry) -> std::ops::Range<u32> {
-        let areas = geometry.text_areas().expect("the status bar holds a label");
-        areas.name.top..areas.name.top + areas.name.height
+        let area = name_area(geometry);
+        area.top..area.top + area.height
     }
 
     /// Tells if any pixel of row `y` differs between the two images.
@@ -692,7 +710,7 @@ mod tests {
         assert!(draw_label(
             &mut pixmap,
             LABEL,
-            label_rect(geometry).expect("the status bar holds a label"),
+            name_area(geometry),
             Appearance::Light
         ));
 
@@ -751,7 +769,7 @@ mod tests {
             assert!(draw_label(
                 &mut pixmap,
                 LABEL,
-                label_rect(geometry).expect("the status bar holds a label"),
+                name_area(geometry),
                 appearance
             ));
 
@@ -778,16 +796,16 @@ mod tests {
     }
 
     #[test]
-    fn a_thin_bar_has_no_label_rect() {
+    fn a_thin_bar_has_no_text() {
         let geometry = Geometry::from_status_bar(10.0, 2.0, Some(label_line_height()));
-        assert!(label_rect(geometry).is_none());
+        assert!(geometry.text_areas().is_none());
     }
 
     #[test]
     fn the_name_of_a_mac_fits_the_label_with_no_ellipsis() {
         let geometry =
             Geometry::from_status_bar(THICKNESS, f64::from(LABEL_SCALE), Some(label_line_height()));
-        let rect = label_rect(geometry).expect("the status bar holds a label");
+        let label_width = f64::from(name_area(geometry).width);
         let font = NSFont::systemFontOfSize(LABEL_FONT_POINTS);
         // SAFETY: This is a constant of AppKit that exists at run time.
         let key = unsafe { NSFontAttributeName };
@@ -797,10 +815,9 @@ mod tests {
         // expects for it.
         let size = unsafe { NSString::from_str(LABEL).sizeWithAttributes(Some(&attributes)) };
         assert!(
-            size.width <= rect.size.width,
-            "{LABEL} is {} points wide, and the label is {} points wide",
-            size.width,
-            rect.size.width
+            size.width <= label_width,
+            "{LABEL} is {} points wide, and the label is {label_width} points wide",
+            size.width
         );
     }
 
