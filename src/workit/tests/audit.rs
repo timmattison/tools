@@ -1670,12 +1670,41 @@ fn each_spelling_of_the_arguments_is_read() {
         ("\"${@: -1}\"", "run x ./scripts/gone"),
         ("\"${@:0}\"", "run"),
         ("\"${@:1:1}\" fmt", "run cargo"),
-        // The function gives the subcommand, and the call gives the program.
-        ("\"$@\" test", "run cargo"),
-        ("$@ --locked test", "run cargo"),
     ] {
         let hook = format!("run() {{ {body}; }}\n{call}\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+    // The function gives the words after the program, which the call gives.
+    for body in [
+        "\"$@\" test",
+        "$@ --locked test",
+        "\"$@\" --color never test",
+        "\"$@\" +nightly test",
+        "\"$@\" hack test",
+        "setsid \"$@\" test",
+    ] {
+        let hook = format!("run() {{ {body}; }}\nrun cargo\n");
+        assert_hook(&hook, &[], &[(HOOK, SLOW, 1)]);
+    }
+    for body in ["\"$@\" check", "\"$@\" run check"] {
+        let hook = format!("run() {{ {body}; }}\nrun pnpm\n");
+        let files = [("package.json", SLOW_PACKAGE)];
+        assert_hook(&hook, &files, &[("package.json", SLOW, 1)]);
+    }
+    // The subcommand comes from a variable. The body refuses it as a program
+    // name, and the call refuses it as a subcommand.
+    assert_hook(
+        "run() { \"$@\" \"$SUBCOMMAND\"; }\nrun cargo\n",
+        &[],
+        &[(HOOK, NOT_READ, 2)],
+    );
+    // These words after the arguments are data.
+    for (body, call) in [
+        ("find . -name x -exec \"$@\" {} +", "run cargo fmt"),
+        ("\"$@\" .", "run eslint"),
+        ("\"$@\" -- \"$@\"", "run cargo fmt"),
+    ] {
+        assert_hook(&format!("run() {{ {body}; }}\n{call}\n"), &[], &[]);
     }
 }
 

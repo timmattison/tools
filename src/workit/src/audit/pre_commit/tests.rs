@@ -172,6 +172,28 @@ fn no_form_of_a_slow_command_is_clean() {
     assert_eq!(clean, limit);
 }
 
+/// The function can give the last words of a command, and its call the first
+/// ones.
+#[test]
+fn no_split_of_a_slow_command_is_clean() {
+    let fixture = Fixture::new();
+    let mut clean = Vec::new();
+    for command in COMMANDS {
+        for (space, _) in command.match_indices(' ') {
+            let (head, tail) = command.split_at(space);
+            let tail = tail.trim_start();
+            for body in [format!("\"$@\" {tail}"), format!("setsid \"$@\" {tail}")] {
+                let hook = format!("run() {{ {body}; }}\nrun {head}\n");
+                if fixture.is_clean(&hook) {
+                    clean.push(hook);
+                }
+            }
+        }
+    }
+    // The limit of `UNSEEN_BEHIND_UNKNOWN_PROGRAM`.
+    assert_eq!(clean, ["run() { setsid \"$@\" test; }\nrun $RUNNER\n"]);
+}
+
 #[test]
 fn no_form_of_a_fast_command_is_a_finding() {
     let fixture = Fixture::new();
