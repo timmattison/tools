@@ -152,8 +152,8 @@ the counts:
 files read: 19,828, files not readable: 0, entries used: 1,348,821, lines skipped: 0
 ```
 
-A skipped line is not a JSON object, or its `timestamp` is not a time. A line of a different type is
-not in this count.
+A skipped line is not a JSON object, or it is a `user` or `assistant` entry whose `timestamp` is not a
+time.
 
 These cases stop the run with status 1 and a message that gives the next step:
 
