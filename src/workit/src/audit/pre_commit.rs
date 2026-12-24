@@ -712,8 +712,13 @@ impl Reader<'_> {
             if is_path {
                 if let Place::File(path) = self.place(word, context) {
                     let outcome = self.script(&path, interpreter, context.current.clone());
+                    let is_sourced = SOURCE_BUILTINS.contains(&name);
+                    // With no words, a sourced file has the arguments of its caller.
+                    if is_sourced && rest.is_empty() {
+                        self.arguments.extend(outcome.arguments.iter().cloned());
+                    }
                     let end = self.arguments(outcome, rest, input, context);
-                    if SOURCE_BUILTINS.contains(&name) {
+                    if is_sourced {
                         context.current = end;
                     }
                     return;
