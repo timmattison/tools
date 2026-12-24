@@ -61,19 +61,8 @@ pub enum EventType {
 pub struct ExportOptions {
     pub input_path: String,
     pub output_path: String,
-    pub format: ExportFormat,
     pub theme: Option<String>,
     pub compress: Option<bool>,
-    pub fps: Option<u32>,
-    pub resolution: Option<String>,
-    pub optimize_web: Option<bool>,
-}
-
-/// The format to export a recording to.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ExportFormat {
-    Video,
-    Web,
 }
 
 /// Response from loading a recording, includes both data and metadata.

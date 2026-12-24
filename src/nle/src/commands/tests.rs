@@ -17,16 +17,12 @@ fn write_fixture(path: &Path, compress: bool) {
     Recording::test_fixture().save(path, compress).unwrap();
 }
 
-fn options(input_path: &Path, output_path: &str, format: ExportFormat) -> ExportOptions {
+fn options(input_path: &Path, output_path: &str) -> ExportOptions {
     ExportOptions {
         input_path: input_path.to_string_lossy().to_string(),
         output_path: output_path.to_string(),
-        format,
         theme: None,
         compress: None,
-        fps: None,
-        resolution: None,
-        optimize_web: None,
     }
 }
 
@@ -190,73 +186,24 @@ fn list_recordings_in_reports_a_missing_directory() {
 }
 
 #[test]
-fn video_export_args_lists_every_option_in_order() {
+fn web_export_args_with_no_options_is_the_base_list() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.json");
     write_fixture(&input, false);
-    let mut opts = options(&input, &out_path(&dir, "out.mp4"), ExportFormat::Video);
-    opts.theme = Some("dark".to_string());
-    opts.fps = Some(30);
-    opts.resolution = Some("1280x720".to_string());
-    opts.optimize_web = Some(true);
+    let opts = options(&input, &out_path(&dir, "out.html"));
 
     let canonical = input.canonicalize().unwrap().to_string_lossy().to_string();
-    let mut expected = strings(&["export", "video"]);
+    let mut expected = strings(&["export", "web"]);
     expected.push(canonical);
-    expected.extend(strings(&[
-        "--output",
-        &canonical_out(&dir, "out.mp4"),
-        "--theme",
-        "dark",
-        "--fps",
-        "30",
-        "--resolution",
-        "1280x720",
-        "--optimize-web",
-        "--progress",
-        "json",
-    ]));
-    assert_eq!(video_export_args(&opts).unwrap(), expected);
+    expected.extend(strings(&["--output", &canonical_out(&dir, "out.html")]));
+    assert_eq!(web_export_args(&opts).unwrap(), expected);
 }
 
 #[test]
-fn video_export_args_with_no_options_is_the_base_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let opts = options(&input, &out_path(&dir, "out.mp4"), ExportFormat::Video);
-
-    let canonical = input.canonicalize().unwrap().to_string_lossy().to_string();
-    let mut expected = strings(&["export", "video"]);
-    expected.push(canonical);
-    expected.extend(strings(&[
-        "--output",
-        &canonical_out(&dir, "out.mp4"),
-        "--progress",
-        "json",
-    ]));
-    assert_eq!(video_export_args(&opts).unwrap(), expected);
-}
-
-#[test]
-fn video_export_args_rejects_the_web_format() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let err = video_export_args(&options(&input, "out.mp4", ExportFormat::Web)).unwrap_err();
-    assert!(matches!(err, NleError::ExportError(_)), "got {err}");
-    assert!(
-        err.to_string()
-            .contains("export_video requires Video format"),
-        "got {err}"
-    );
-}
-
-#[test]
-fn video_export_args_rejects_a_missing_input() {
+fn web_export_args_rejects_a_missing_input() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("missing.json");
-    let err = video_export_args(&options(&input, "out.mp4", ExportFormat::Video)).unwrap_err();
+    let err = web_export_args(&options(&input, "out.html")).unwrap_err();
     assert!(matches!(err, NleError::FileNotFound(_)), "got {err}");
 }
 
@@ -265,7 +212,7 @@ fn web_export_args_lists_every_option_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.json");
     write_fixture(&input, false);
-    let mut opts = options(&input, &out_path(&dir, "out.html"), ExportFormat::Web);
+    let mut opts = options(&input, &out_path(&dir, "out.html"));
     opts.theme = Some("light".to_string());
     opts.compress = Some(true);
 
@@ -280,19 +227,6 @@ fn web_export_args_lists_every_option_in_order() {
         "--compress",
     ]));
     assert_eq!(web_export_args(&opts).unwrap(), expected);
-}
-
-#[test]
-fn web_export_args_rejects_the_video_format() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let err = web_export_args(&options(&input, "out.html", ExportFormat::Video)).unwrap_err();
-    assert!(matches!(err, NleError::ExportError(_)), "got {err}");
-    assert!(
-        err.to_string().contains("export_web requires Web format"),
-        "got {err}"
-    );
 }
 
 #[test]
@@ -348,78 +282,14 @@ fn list_recordings_in_ignores_the_case_of_the_ending() {
 }
 
 #[test]
-fn video_export_args_refuses_a_name_without_a_video_ending() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let output = dir.path().join("out.txt");
-    let err = video_export_args(&options(
-        &input,
-        &output.to_string_lossy(),
-        ExportFormat::Video,
-    ))
-    .unwrap_err();
-    assert!(matches!(err, NleError::ExportError(_)), "got {err}");
-    assert!(err.to_string().contains("must end in"), "got {err}");
-}
-
-#[test]
-fn video_export_args_refuses_a_missing_output_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let output = dir.path().join("missing-dir").join("out.mp4");
-    let err = video_export_args(&options(
-        &input,
-        &output.to_string_lossy(),
-        ExportFormat::Video,
-    ))
-    .unwrap_err();
-    assert!(matches!(err, NleError::ExportError(_)), "got {err}");
-    assert!(
-        err.to_string().contains("Parent directory does not exist"),
-        "got {err}"
-    );
-}
-
-#[test]
 fn web_export_args_refuses_a_name_without_a_web_ending() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.json");
     write_fixture(&input, false);
     let output = dir.path().join("out.mp4");
-    let err = web_export_args(&options(
-        &input,
-        &output.to_string_lossy(),
-        ExportFormat::Web,
-    ))
-    .unwrap_err();
+    let err = web_export_args(&options(&input, &output.to_string_lossy())).unwrap_err();
     assert!(matches!(err, NleError::ExportError(_)), "got {err}");
     assert!(err.to_string().contains("must end in"), "got {err}");
-}
-
-#[test]
-fn video_export_args_gives_beta_the_canonical_output_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let output = dir.path().join("sub").join("..").join("out.gif");
-    fs::create_dir(dir.path().join("sub")).unwrap();
-    let args = video_export_args(&options(
-        &input,
-        &output.to_string_lossy(),
-        ExportFormat::Video,
-    ))
-    .unwrap();
-    let expected = dir
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("out.gif")
-        .to_string_lossy()
-        .to_string();
-    let at = args.iter().position(|a| a == "--output").unwrap();
-    assert_eq!(args[at + 1], expected);
 }
 
 #[cfg(unix)]
@@ -567,67 +437,6 @@ fn save_recording_to_refuses_a_gzip_link_to_a_json_name() {
 
 #[cfg(unix)]
 #[test]
-fn video_export_args_refuses_an_mp4_link_to_a_gif_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let link = dir.path().join("out.mp4");
-    std::os::unix::fs::symlink(dir.path().join("real.gif"), &link).unwrap();
-    let err = video_export_args(&options(
-        &input,
-        &link.to_string_lossy(),
-        ExportFormat::Video,
-    ))
-    .unwrap_err();
-    assert!(matches!(err, NleError::ExportError(_)), "got {err}");
-    assert!(err.to_string().contains("must end in .mp4"), "got {err}");
-}
-
-#[cfg(unix)]
-#[test]
-fn video_export_args_accepts_a_link_whose_ending_differs_only_in_case() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let link = dir.path().join("OUT.MP4");
-    std::os::unix::fs::symlink(dir.path().join("real.mp4"), &link).unwrap();
-    let args = video_export_args(&options(
-        &input,
-        &link.to_string_lossy(),
-        ExportFormat::Video,
-    ))
-    .unwrap();
-    let at = args.iter().position(|a| a == "--output").unwrap();
-    assert_eq!(args[at + 1], canonical_out(&dir, "real.mp4"));
-}
-
-#[cfg(unix)]
-#[test]
-fn video_export_args_gives_beta_the_target_of_a_symlink() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("a.json");
-    write_fixture(&input, false);
-    let link = dir.path().join("out.mp4");
-    std::os::unix::fs::symlink(dir.path().join("real.mp4"), &link).unwrap();
-    let args = video_export_args(&options(
-        &input,
-        &link.to_string_lossy(),
-        ExportFormat::Video,
-    ))
-    .unwrap();
-    let expected = dir
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("real.mp4")
-        .to_string_lossy()
-        .to_string();
-    let at = args.iter().position(|a| a == "--output").unwrap();
-    assert_eq!(args[at + 1], expected);
-}
-
-#[cfg(unix)]
-#[test]
 fn web_export_args_refuses_a_link_to_a_file_without_a_web_ending() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.json");
@@ -636,8 +445,7 @@ fn web_export_args_refuses_a_link_to_a_file_without_a_web_ending() {
     fs::write(&target, b"keep").unwrap();
     let link = dir.path().join("page.html");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let err =
-        web_export_args(&options(&input, &link.to_string_lossy(), ExportFormat::Web)).unwrap_err();
+    let err = web_export_args(&options(&input, &link.to_string_lossy())).unwrap_err();
     assert!(matches!(err, NleError::ExportError(_)), "got {err}");
     assert!(err.to_string().contains("must end in"), "got {err}");
 }
@@ -645,32 +453,24 @@ fn web_export_args_refuses_a_link_to_a_file_without_a_web_ending() {
 /// A link whose chain ends at a path that is not valid UTF-8 is refused.
 /// `beta` takes the output path as text, and a lossy text names a different
 /// file. APFS keeps such a target in a link, but it refuses such a file name,
-/// thus each link ends at a missing file.
+/// thus the link ends at a missing file.
 #[cfg(unix)]
 #[test]
-fn export_args_refuse_a_link_to_a_name_that_is_not_utf8() {
+fn web_export_args_refuses_a_link_to_a_name_that_is_not_utf8() {
     use std::os::unix::ffi::OsStrExt;
 
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.json");
     write_fixture(&input, false);
-    let cases: [(&str, &[u8], ExportFormat); 2] = [
-        ("out.mp4", b"x\xff.mp4", ExportFormat::Video),
-        ("page.html", b"x\xff.html", ExportFormat::Web),
-    ];
-    for (name, target, format) in cases {
-        let link = dir.path().join(name);
-        std::os::unix::fs::symlink(OsStr::from_bytes(target), &link).unwrap();
-        let export = options(&input, &link.to_string_lossy(), format);
-        let result = match export.format {
-            ExportFormat::Video => video_export_args(&export),
-            ExportFormat::Web => web_export_args(&export),
-        };
-        let Err(NleError::ExportError(text)) = result else {
-            panic!("{name}: expected an ExportError, got {result:?}");
-        };
-        assert!(text.contains("not valid UTF-8"), "{name}: {text}");
-    }
+    let link = dir.path().join("page.html");
+    std::os::unix::fs::symlink(OsStr::from_bytes(b"x\xff.html"), &link).unwrap();
+
+    let result = web_export_args(&options(&input, &link.to_string_lossy()));
+
+    let Err(NleError::ExportError(text)) = result else {
+        panic!("expected an ExportError, got {result:?}");
+    };
+    assert!(text.contains("not valid UTF-8"), "{text}");
 }
 
 #[test]
@@ -820,9 +620,9 @@ fn beta_command_finds_beta_in_cargo_bin_from_the_finder_path() {
 fn run_beta_returns_the_output_path_when_beta_succeeds() {
     let home = home_with_beta_script(SUCCEEDING_BETA);
 
-    let result = block_on(run_beta(&[], "out.mp4", finder_vars(&home), |_| {}));
+    let result = block_on(run_beta(&[], "page.html", finder_vars(&home)));
 
-    assert_eq!(result.unwrap(), "out.mp4");
+    assert_eq!(result.unwrap(), "page.html");
 }
 
 #[cfg(unix)]
@@ -832,7 +632,7 @@ fn run_beta_reports_the_stderr_of_a_failed_beta() {
     let missing = home.path().join("no-such-file");
     let args = vec![missing.to_string_lossy().to_string()];
 
-    let result = block_on(run_beta(&args, "out.mp4", finder_vars(&home), |_| {}));
+    let result = block_on(run_beta(&args, "page.html", finder_vars(&home)));
 
     let Err(NleError::ExportError(text)) = result else {
         panic!("expected an ExportError, got {result:?}");
@@ -841,10 +641,10 @@ fn run_beta_reports_the_stderr_of_a_failed_beta() {
     assert!(text.contains("no-such-file"), "got {text}");
 }
 
-/// A `beta` that does not know an option, as a version before `--progress`.
+/// A `beta` that does not know an option, as an old version.
 #[cfg(unix)]
 const OLD_BETA: &str = "#!/bin/sh\n\
-    echo \"error: unexpected argument '--progress' found\" >&2\n\
+    echo \"error: unexpected argument '--compress' found\" >&2\n\
     exit 2\n";
 
 #[cfg(unix)]
@@ -853,9 +653,9 @@ fn run_beta_tells_how_to_replace_a_beta_that_refuses_an_option() {
     const INSTALL: &str = "cargo install --git https://github.com/timmattison/tools beta";
     for (script, has_install) in [(OLD_BETA, true), (FAILING_BETA, false)] {
         let home = home_with_beta_script(script);
-        let args = vec!["--progress".to_string()];
+        let args = vec!["--compress".to_string()];
 
-        let result = block_on(run_beta(&args, "out.mp4", finder_vars(&home), |_| {}));
+        let result = block_on(run_beta(&args, "page.html", finder_vars(&home)));
 
         let Err(NleError::ExportError(text)) = result else {
             panic!("expected an ExportError, got {result:?}");
@@ -868,41 +668,8 @@ fn run_beta_tells_how_to_replace_a_beta_that_refuses_an_option() {
             "got {text}"
         );
         // The words of `beta` stay in each message.
-        assert!(text.contains("--progress"), "got {text}");
+        assert!(text.contains("--compress"), "got {text}");
     }
-}
-
-/// A `beta` that prints one frame line, then waits for the marker file that
-/// its first argument names. It gives up after about 20 seconds.
-#[cfg(unix)]
-const WAITING_BETA: &str = "#!/bin/sh\n\
-    echo '{\"event\":\"frame\",\"done\":1,\"total\":2,\"percent\":50}'\n\
-    i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); \
-    if [ \"$i\" -gt 200 ]; then echo 'no progress arrived' >&2; exit 1; fi; \
-    sleep 0.1; done; exit 0\n";
-
-#[cfg(unix)]
-#[test]
-fn run_beta_reports_progress_while_beta_runs() {
-    let home = home_with_beta_script(WAITING_BETA);
-    let marker = home.path().join("progress-arrived");
-    let args = vec![marker.to_string_lossy().to_string()];
-    let mut reported = Vec::new();
-
-    let result = block_on(run_beta(&args, "out.mp4", finder_vars(&home), |progress| {
-        reported.push(progress);
-        fs::write(&marker, b"").unwrap();
-    }));
-
-    assert_eq!(result.unwrap(), "out.mp4");
-    assert_eq!(
-        reported,
-        [ExportProgress::Frames {
-            done: 1,
-            total: 2,
-            percent: 50
-        }]
-    );
 }
 
 /// The variable that makes the probe test run. It is set only by the outer
@@ -922,9 +689,9 @@ fn stdin_probe_runs_beta_with_the_stdin_of_this_process() {
     }
     let home = home_with_beta_script(NULL_STDIN_BETA);
 
-    let result = block_on(run_beta(&[], "out.mp4", finder_vars(&home), |_| {}));
+    let result = block_on(run_beta(&[], "page.html", finder_vars(&home)));
 
-    assert_eq!(result.unwrap(), "out.mp4");
+    assert_eq!(result.unwrap(), "page.html");
 }
 
 /// `cargo test` can run with `/dev/null` as its stdin, and then a test that
@@ -1007,7 +774,7 @@ fn beta_command_sets_only_a_path_from_the_cargo_home_and_home_vars() {
 
 #[test]
 fn beta_command_sets_no_path_when_no_path_can_be_built() {
-    let command = beta_command(&[], vars(&[(PATH_NAME, "/a"), (CARGO_HOME_NAME, "/x:y")]));
+    let command = beta_command(&[], vars(&[(CARGO_HOME_NAME, "/x:y")]));
 
     assert!(
         command.get_envs().all(|(_, value)| value.is_none()),
@@ -1017,8 +784,8 @@ fn beta_command_sets_no_path_when_no_path_can_be_built() {
 }
 
 #[test]
-fn beta_path_lists_app_then_cargo_then_homebrew_dirs() {
-    let path = beta_path_env(vars(&[
+fn program_path_lists_app_then_cargo_then_homebrew_dirs() {
+    let path = program_path(vars(&[
         (PATH_NAME, "/a:/b"),
         (CARGO_HOME_NAME, "/cargo-home"),
         (HOME_NAME, "/home-dir"),
@@ -1039,9 +806,9 @@ fn beta_path_lists_app_then_cargo_then_homebrew_dirs() {
 }
 
 #[test]
-fn beta_path_adds_no_directory_that_is_already_an_entry() {
+fn program_path_adds_no_directory_that_is_already_an_entry() {
     let app_path = format!("/z:{HOMEBREW_INTEL_BIN}:/home-dir/.cargo/bin");
-    let path = beta_path_env(vars(&[(PATH_NAME, &app_path), (HOME_NAME, "/home-dir")])).unwrap();
+    let path = program_path(vars(&[(PATH_NAME, &app_path), (HOME_NAME, "/home-dir")])).unwrap();
 
     assert_eq!(
         split(&path),
@@ -1055,15 +822,18 @@ fn beta_path_adds_no_directory_that_is_already_an_entry() {
 }
 
 #[test]
-fn beta_path_with_no_inputs_holds_only_the_homebrew_dirs() {
-    let path = beta_path_env(vars(&[])).unwrap();
+fn program_path_with_no_inputs_holds_only_the_homebrew_dirs() {
+    let path = program_path(vars(&[])).unwrap();
 
     assert_eq!(split(&path), paths(HOMEBREW_BIN_DIRS));
 }
 
 #[test]
-fn beta_path_is_none_when_a_directory_holds_the_separator() {
-    let path = beta_path_env(vars(&[(PATH_NAME, "/a"), (CARGO_HOME_NAME, "/x:y")]));
+fn program_path_is_the_path_of_the_app_when_a_directory_holds_the_separator() {
+    for (app_path, expected) in [(Some("/a"), Some("/a")), (None, None)] {
+        let mut pairs = vec![(CARGO_HOME_NAME, "/x:y")];
+        pairs.extend(app_path.map(|path| (PATH_NAME, path)));
 
-    assert_eq!(path, None);
+        assert_eq!(program_path(vars(&pairs)), expected.map(OsString::from));
+    }
 }

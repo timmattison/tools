@@ -1481,51 +1481,73 @@ async fn a_web_page_fades_the_hud_from_the_background_of_the_export_theme() {
     }
 }
 
-/// The frames of a video of `editor` in `theme`, with 2 frames for each second.
+/// `hud_editor`, with a terminal that has room for one box of the HUD. Thus the
+/// frames of its video are small.
 #[cfg(unix)]
-async fn frames(editor: &Editor, theme: crate::export::Theme) -> Vec<u8> {
+fn small_hud_editor(theme: Option<&str>) -> Editor {
+    let mut project = hud_editor(theme).project().clone();
+    for clip in &mut project.clips {
+        clip.source = Arc::new(Recording {
+            width: 12,
+            height: 6,
+            ..Recording::clone(&clip.source)
+        });
+    }
+    Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
+}
+
+/// The frames that `export` gives to FFmpeg.
+#[cfg(unix)]
+async fn frames<F>(
+    theme: crate::export::Theme,
+    export: impl FnOnce(ExportRequest, Machine) -> F,
+) -> Vec<u8>
+where
+    F: std::future::Future<Output = Result<PathBuf, NleError>>,
+{
     let machine = crate::export::video::tests::FakeMachine::that_keeps_frames();
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("out.mp4");
     let request = ExportRequest {
-        output_path: file.clone(),
+        output_path: dir.path().join("out.mp4"),
+        // The frame at 1.6 s is in the middle of a fade of the HUD.
         target: ExportTarget::Video {
             theme,
-            fps: std::num::NonZeroU32::new(2),
-            resolution: Some("160x120".parse().unwrap()),
+            fps: std::num::NonZeroU32::new(5),
+            resolution: None,
             optimize_web: false,
         },
     };
-    editor
-        .export_with(request, |_| {}, machine.machine())
-        .await
-        .unwrap();
-    std::fs::read(&file).unwrap()
+    let file = export(request, machine.machine()).await.unwrap();
+    std::fs::read(file).unwrap()
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_video_fades_the_hud_from_the_background_of_the_export_theme() {
-    use crate::export::Theme;
+    use crate::export::{export_recording_with, Theme};
 
-    // Each editor gives its own render, because its option names the theme.
-    let expected = |theme: Theme| {
-        let editor = hud_editor(Some(theme.as_str()));
-        async move { frames(&editor, theme).await }
+    // The frames of a render whose HUD fades from the background of `hud`.
+    let drawn = |hud: &'static str, theme| {
+        let render = small_hud_editor(Some(hud)).render().unwrap();
+        frames(theme, move |request, machine| {
+            export_recording_with(render, request, |_| {}, machine)
+        })
     };
-    let dracula = expected(Theme::Dracula).await;
-    let auto = expected(Theme::Auto).await;
-    assert!(dracula != auto, "the theme must change the frames");
-
-    for (option, theme, expected) in [
-        (None, Theme::Dracula, &dracula),
-        (Some("monokai"), Theme::Dracula, &dracula),
-        (Some("dracula"), Theme::Auto, &auto),
+    for (option, theme, other) in [
+        (None, Theme::Dracula, "auto"),
+        (Some("monokai"), Theme::Dracula, "monokai"),
+        (Some("dracula"), Theme::Auto, "dracula"),
     ] {
+        let expected = drawn(theme.as_str(), theme).await;
         assert!(
-            frames(&hud_editor(option), theme).await == *expected,
-            "{option:?} in {theme:?}"
+            drawn(other, theme).await != expected,
+            "the theme of the HUD must change the frames, or the test proves nothing"
         );
+        let editor = small_hud_editor(option);
+        let exported = frames(theme, |request, machine| {
+            editor.export_with(request, |_| {}, machine)
+        });
+        assert!(exported.await == expected, "{option:?} in {theme:?}");
     }
 }
 

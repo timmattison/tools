@@ -291,7 +291,7 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
             "out.mp4",
             Theme::Dracula,
             None,
-            Some("64x48"),
+            Some("400x380"),
             true,
             TerminalTheme::dracula(),
             60,

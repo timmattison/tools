@@ -21,13 +21,12 @@ fn recording() -> Recording {
     recording
 }
 
-/// A `beta` that copies its input to its output, writes its arguments one per
-/// line to the output name plus `.args`, and reports one frame line.
+/// A `beta` that copies its input to its output, and writes its arguments one per
+/// line to the output name plus `.args`.
 #[cfg(unix)]
 pub(crate) const COPYING_BETA: &str = "#!/bin/sh\n\
     cp \"$3\" \"$5\"\n\
-    printf '%s\\n' \"$@\" > \"$5.args\"\n\
-    echo '{\"event\":\"frame\",\"done\":30,\"total\":60,\"percent\":50}'\n";
+    printf '%s\\n' \"$@\" > \"$5.args\"\n";
 
 /// The arguments that `COPYING_BETA` wrote for the output file `output`.
 #[cfg(unix)]
@@ -39,46 +38,6 @@ fn written_args(output: &Path) -> Vec<String> {
         .lines()
         .map(ToString::to_string)
         .collect()
-}
-
-#[test]
-fn parse_progress_line_reads_a_frame_line_and_refuses_other_lines() {
-    let frames = |done, total, percent| {
-        Some(ExportProgress::Frames {
-            done,
-            total,
-            percent,
-        })
-    };
-    for (line, expected) in [
-        (
-            r#"{"event":"frame","done":31,"total":300,"percent":10}"#,
-            frames(31, 300, 10),
-        ),
-        // A later `beta` can add a key, and a line can end with a `\r`.
-        (
-            "{\"event\":\"frame\",\"done\":10,\"total\":10,\"percent\":100,\"fps\":60}\r",
-            frames(10, 10, 100),
-        ),
-        (r#"{"event":"message","text":"Frames: 32"}"#, None),
-        // A later `beta` can add an event.
-        (r#"{"event":"audio","done":1,"total":2,"percent":50}"#, None),
-        (r#"{"event":"frame","done":5,"total":0,"percent":0}"#, None),
-        (
-            r#"{"event":"frame","done":7,"total":3,"percent":100}"#,
-            None,
-        ),
-        (
-            r#"{"event":"frame","done":2,"total":3,"percent":101}"#,
-            None,
-        ),
-        (r#"{"event":"frame","done":-1,"total":3,"percent":0}"#, None),
-        (r#"{"event":"frame","done":2,"total":3}"#, None),
-        ("Processed frame 31 / 300", None),
-        ("", None),
-    ] {
-        assert_eq!(parse_progress_line(line), expected, "{line:?}");
-    }
 }
 
 #[test]
@@ -131,18 +90,16 @@ fn a_resolution_parses_and_displays_and_a_bad_one_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_video_export_runs_beta_on_the_rendered_recording() {
+fn a_web_export_runs_beta_with_the_theme_and_compress() {
     let home = home_with_beta_script(COPYING_BETA);
     let out = tempfile::tempdir().unwrap();
-    let output = out.path().join("out.mp4");
-    let canonical_output = out.path().canonicalize().unwrap().join("out.mp4");
+    let canonical_output = out.path().canonicalize().unwrap().join("page.html");
+    let output = out.path().join("page.html");
     let request = ExportRequest {
         output_path: output.clone(),
-        target: ExportTarget::Video {
-            theme: Theme::Dracula,
-            fps: NonZeroU32::new(30),
-            resolution: Some("1280x720".parse().unwrap()),
-            optimize_web: true,
+        target: ExportTarget::Web {
+            theme: Theme::Monokai,
+            compress: true,
         },
     };
     let reported = Reported::default();
@@ -154,65 +111,8 @@ fn a_video_export_runs_beta_on_the_rendered_recording() {
         Machine::with_vars(finder_vars(&home)),
     ));
 
-    assert_eq!(
-        *reported.lock().unwrap(),
-        [
-            ExportProgress::Writing,
-            ExportProgress::Frames {
-                done: 30,
-                total: 60,
-                percent: 50
-            }
-        ]
-    );
+    assert_eq!(*reported.lock().unwrap(), [ExportProgress::Writing]);
     assert_eq!(result.unwrap(), output);
-    assert_eq!(Recording::load(&canonical_output).unwrap(), recording());
-    let args = written_args(&canonical_output);
-    let input = args.get(2).unwrap().clone();
-    let expected: Vec<String> = [
-        "export",
-        "video",
-        input.as_str(),
-        "--output",
-        canonical_output.to_str().unwrap(),
-        "--theme",
-        "dracula",
-        "--fps",
-        "30",
-        "--resolution",
-        "1280x720",
-        "--optimize-web",
-        "--progress",
-        "json",
-    ]
-    .map(ToString::to_string)
-    .to_vec();
-    assert_eq!(args, expected);
-    assert!(!Path::new(&input).exists(), "the work file stays: {input}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_web_export_runs_beta_with_the_theme_and_compress() {
-    let home = home_with_beta_script(COPYING_BETA);
-    let out = tempfile::tempdir().unwrap();
-    let canonical_output = out.path().canonicalize().unwrap().join("page.html");
-    let request = ExportRequest {
-        output_path: out.path().join("page.html"),
-        target: ExportTarget::Web {
-            theme: Theme::Monokai,
-            compress: true,
-        },
-    };
-
-    let result = block_on(export_recording_with(
-        Arc::new(recording()),
-        request,
-        |_| {},
-        Machine::with_vars(finder_vars(&home)),
-    ));
-
-    result.unwrap();
     assert_eq!(Recording::load(&canonical_output).unwrap(), recording());
     let args = written_args(&canonical_output);
     let input = args.get(2).unwrap().clone();
@@ -229,6 +129,7 @@ fn a_web_export_runs_beta_with_the_theme_and_compress() {
     .map(ToString::to_string)
     .to_vec();
     assert_eq!(args, expected);
+    assert!(!Path::new(&input).exists(), "the work file stays: {input}");
 }
 
 #[test]
@@ -334,12 +235,10 @@ fn a_failed_beta_gives_an_export_error_and_removes_the_work_file() {
     let home = home_with_beta_script(FAILING_BETA);
     let out = tempfile::tempdir().unwrap();
     let request = ExportRequest {
-        output_path: out.path().join("out.mp4"),
-        target: ExportTarget::Video {
+        output_path: out.path().join("page.html"),
+        target: ExportTarget::Web {
             theme: Theme::Auto,
-            fps: None,
-            resolution: None,
-            optimize_web: false,
+            compress: false,
         },
     };
 
