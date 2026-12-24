@@ -1022,3 +1022,72 @@ async fn an_interrupt_during_an_attempt_to_connect_opens_no_second_connection() 
         "an interrupt ends the run and is not a failure: {ended:?}"
     );
 }
+
+/// A sink that takes each write and gives the error of that write at the flush.
+///
+/// The standard output of `tokio` does this after the reader closed the pipe.
+struct RefusesAtFlush {
+    taken: Recorder,
+}
+
+impl AsyncWrite for RefusesAtFlush {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.taken).poll_write(context, buffer)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_sink_that_gives_its_error_at_the_flush_ends_the_run() {
+    let (listener, port) = listening().await;
+    let topics = vec!["sensors/#".to_string()];
+    let (taken, mut printed) = recording();
+    let mut messages = RefusesAtFlush { taken };
+    let (mut reports, _reported) = recording();
+
+    let session = run_until(
+        options_for(port),
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        never(),
+    );
+
+    let script = async {
+        let mut broker = Broker::accept(&listener).await;
+        broker.accept_connection().await;
+
+        let filter = broker.read_subscribe().await;
+        broker.grant(filter.pkid, QoS::AtMostOnce).await;
+
+        broker.publish("sensors/kitchen", b"21").await;
+
+        // The session has the message before the connection ends. A run that
+        // misses the error of the flush then fails at once on the connection.
+        printed.lines(3).await;
+        drop(broker);
+    };
+
+    let result = together(session, script).await;
+
+    assert!(
+        matches!(&result, Err(SessionError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe),
+        "a sink that refuses the flush is a failure of the output: {result:?}"
+    );
+}
