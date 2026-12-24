@@ -10,12 +10,18 @@
 //! the charts is 63 pixels wide, so the last column of the panel stays black.
 //! With three bands, the last row stays black too.
 //!
+//! A frame of one host can be wide (`--wide`). The CPU chart is then at the top,
+//! and the memory chart is below it. Each chart is as wide as the panel, so it
+//! shows 62 samples and not 30, but it has 30 rows inside its frame and not 62.
+//! The image is 64 pixels wide and 63 pixels high, so the last row of the panel
+//! stays black. The name is over the CPU chart only.
+//!
 //! The drawing is pure. [`crate::ddp`] turns the bytes of a frame into packets.
 
 use std::fmt;
 use std::num::NonZeroU16;
 
-use crate::chart::{self, Appearance, Geometry};
+use crate::chart::{self, Appearance, Geometry, Layout};
 use crate::font;
 use crate::history::History;
 use crate::sample::Sample;
@@ -32,10 +38,15 @@ const ROW_BYTES: usize = PANEL_SIDE * BYTES_PER_PIXEL;
 /// The number of bytes of one frame.
 pub const FRAME_BYTES: usize = PANEL_SIDE * ROW_BYTES;
 
-/// The number of columns of each chart, thus the number of samples that a band
-/// shows. Two charts of 30 columns are 63 pixels wide with their frames. Two
-/// charts of 31 columns are 65 pixels wide, and the panel has 64.
+/// The number of columns of each of two charts side by side, thus the number of
+/// samples that a band shows. Two charts of 30 columns are 63 pixels wide with
+/// their frames. Two charts of 31 columns are 65 pixels wide, and the panel has
+/// 64.
 pub const COLUMNS: NonZeroU16 = NonZeroU16::new(30).unwrap();
+
+/// The number of columns of each chart of a wide band. A chart of 62 columns is
+/// 64 pixels wide with its frame, as wide as the panel.
+const WIDE_COLUMNS: NonZeroU16 = NonZeroU16::new(62).unwrap();
 
 /// The largest number of bands of one frame.
 pub const MAX_BANDS: usize = 3;
@@ -44,16 +55,20 @@ pub const MAX_BANDS: usize = 3;
 const SCALE: u32 = 1;
 
 /// The geometry of a frame with one band, which uses all 64 rows.
-const ONE_BAND: Geometry = band_geometry(64);
+const ONE_BAND: Geometry = band_geometry(64, COLUMNS);
 /// The geometry of each of two bands.
-const TWO_BANDS: Geometry = band_geometry(32);
+const TWO_BANDS: Geometry = band_geometry(32, COLUMNS);
 /// The geometry of each of three bands. Row 63 of the panel stays black.
-const THREE_BANDS: Geometry = band_geometry(21);
+const THREE_BANDS: Geometry = band_geometry(21, COLUMNS);
+/// The geometry of a wide band. Two charts of 32 rows share one border, so they
+/// use 63 rows, and row 63 of the panel stays black.
+const WIDE_BAND: Geometry = band_geometry(32, WIDE_COLUMNS).with_layout(Layout::Wide);
 
-/// The geometry of a band of `rows` rows. The compiler calls it, so a number of
-/// rows that the charts refuse does not compile.
-const fn band_geometry(rows: u32) -> Geometry {
-    match Geometry::new(rows, COLUMNS, SCALE) {
+/// The geometry of two charts side by side, each with `rows` rows and with
+/// `columns` columns inside its frame. The compiler calls it, so a number of rows
+/// that the charts refuse does not compile.
+const fn band_geometry(rows: u32, columns: NonZeroU16) -> Geometry {
+    match Geometry::new(rows, columns, SCALE) {
         Ok(geometry) => geometry,
         Err(_) => panic!("the charts refuse the geometry of a band"),
     }
@@ -64,7 +79,8 @@ const fn band_geometry(rows: u32) -> Geometry {
 pub struct Band<'a> {
     /// The name of the host.
     pub name: &'a str,
-    /// The samples of the host. The band shows the newest [`COLUMNS`] samples.
+    /// The samples of the host. The band shows the newest [`COLUMNS`] samples, and
+    /// a [wide](Bands::wide) band shows the newest 62.
     pub history: &'a History<Sample>,
     /// The failure mark. A band with the mark has a red frame, and its columns
     /// stay as they are.
@@ -99,7 +115,8 @@ impl std::error::Error for BandCountError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bands<T> {
     items: Vec<T>,
-    /// The geometry of each band. It comes from the number of the items.
+    /// The geometry of each band. It comes from the constructor and from the
+    /// number of the items.
     geometry: Geometry,
 }
 
@@ -126,7 +143,7 @@ impl<T> Bands<T> {
     pub fn wide(item: T) -> Bands<T> {
         Bands {
             items: vec![item],
-            geometry: ONE_BAND,
+            geometry: WIDE_BAND,
         }
     }
 
@@ -178,7 +195,7 @@ impl Frame {
     #[must_use]
     pub fn draw(bands: &Bands<Band<'_>>) -> Frame {
         let mut rgb = vec![0; FRAME_BYTES];
-        let rows = usize::try_from(bands.geometry.height_points()).unwrap_or(PANEL_SIDE);
+        let rows = usize::try_from(bands.geometry.image_height_points()).unwrap_or(PANEL_SIDE);
         // The rows below the last band stay black.
         for (band, area) in bands.iter().zip(rgb.chunks_mut(rows * ROW_BYTES)) {
             draw_band(band, bands.geometry, area);
@@ -195,8 +212,8 @@ impl Frame {
 
 /// Draws one band into the rows of the panel that `area` holds.
 ///
-/// The multiplication of each color by its alpha gives the color on black. The
-/// image is narrower than the panel, so the last column stays black.
+/// The multiplication of each color by its alpha gives the color on black. Where
+/// the image is narrower than the panel, the last column stays black.
 fn draw_band(band: &Band<'_>, geometry: Geometry, area: &mut [u8]) {
     let frame = if band.failed {
         chart::CRITICAL
