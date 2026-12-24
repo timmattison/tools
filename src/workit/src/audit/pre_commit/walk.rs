@@ -24,7 +24,7 @@ use super::{is_arguments, Context, Input, Outcome, Reader, Source, Word};
 /// The text that stands in `Word::code` for a command substitution, and in
 /// `Word::child_code` also for the arguments. It is an expansion with an unknown
 /// value.
-const SUBSTITUTION_CODE: &str = "$_";
+pub(super) const SUBSTITUTION_CODE: &str = "$_";
 
 /// One definition of a shell function.
 pub(super) struct Function {

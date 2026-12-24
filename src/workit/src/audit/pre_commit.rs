@@ -54,7 +54,9 @@
 //! A function, a script and the text of `sh -c` run their arguments when one of
 //! their commands gives them to a program that can run them. The audit then reads
 //! the words after the name of the source, in the directory of that command,
-//! without the words that `shift` removed before it.
+//! without the words that `shift` removed before it. The audit then also reads
+//! the words that the source puts after its arguments, for example the `test` of
+//! `"$@" test`.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
@@ -72,7 +74,8 @@
 //!   a script only when it is there, because the word can be an output file.
 //! - A command behind an unknown program whose name comes from a variable, for
 //!   example `setsid $RUNNER test`.
-//! - The same two behind a call of a function or a script from its own text.
+//! - The same two behind a call of a function or a script from its own text,
+//!   and the words that this text puts after its arguments.
 //! - A `cd` that does not run, because the command before its `&&` failed. The
 //!   audit takes each command before `&&` and `||` as successful.
 //! - The second turn of a loop. The audit reads the body one time, from the
@@ -87,7 +90,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::{Finding, Rule};
-use walk::Function;
+use walk::{Function, SUBSTITUTION_CODE};
 
 mod walk;
 
@@ -292,6 +295,7 @@ pub fn findings(top: &Path) -> Vec<Finding> {
 }
 
 /// One word of a command.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Word {
     /// The word as the script spells it.
     raw: String,
@@ -331,6 +335,17 @@ impl Word {
             child_code: raw.to_owned(),
             is_assignment: false,
         }
+    }
+
+    /// The word in a command of a different source, which has other arguments.
+    /// Nobody there can take it as the arguments of that source.
+    fn outside(&self) -> Self {
+        let mut word = self.clone();
+        if self.is_arguments() {
+            SUBSTITUTION_CODE.clone_into(&mut word.raw);
+        }
+        word.code.clone_from(&self.child_code);
+        word
     }
 
     /// Adds literal text.
@@ -513,6 +528,8 @@ struct Use {
     is_split: bool,
     /// The current directory of the command.
     current: Option<PathBuf>,
+    /// The words of the command after the arguments.
+    after: Vec<Word>,
 }
 
 /// Each use of the arguments of a source. With no use, the arguments are data.
@@ -622,6 +639,7 @@ impl Reader<'_> {
                 first: Some(0),
                 is_split: false,
                 current: context.current.clone(),
+                after: Vec::new(),
             }]),
             shifted: Some(0),
         };
@@ -663,6 +681,7 @@ impl Reader<'_> {
             first,
             is_split,
             current,
+            after,
         } in outcome.arguments
         {
             let mut context = context.in_directory(current.clone());
@@ -681,6 +700,8 @@ impl Reader<'_> {
                 self.refuse(&context.source.file, reason);
                 continue;
             }
+            let words: Vec<_> = words.iter().cloned().chain(after).collect();
+            let words = words.as_slice();
             if is_run {
                 self.start(words, None, input, &mut context);
             } else {
@@ -754,13 +775,15 @@ impl Reader<'_> {
         context.current = self.arguments(outcome, words, input, context);
     }
 
-    /// Keeps the use of the arguments by `word`, a word of them.
-    fn use_arguments(&mut self, word: &Word, is_run: bool, context: &Context) {
+    /// Keeps the use of the arguments by `word`, a word of them. `rest` are the
+    /// words after it.
+    fn use_arguments(&mut self, word: &Word, rest: &[Word], is_run: bool, context: &Context) {
         self.arguments.insert(Use {
             is_run,
             first: sum(context.shifted, word.arguments_from()),
             is_split: context.is_split || !word.raw.starts_with('"'),
             current: context.current.clone(),
+            after: rest.iter().map(Word::outside).collect(),
         });
     }
 
@@ -878,12 +901,7 @@ impl Reader<'_> {
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
             let is_command = interpreter.is_none() && !is_after_option;
-            // In `"$@" test`, the call gives cargo and the source its subcommand.
-            let is_slow_part = rest
-                .iter()
-                .find(|word| !word.is_option())
-                .is_some_and(|word| word.is_one_of(&SLOW_SUBCOMMANDS));
-            let is_known = word.arguments_from().is_some() && !is_slow_part;
+            let is_known = word.arguments_from().is_some();
             if is_unknown && is_command && !is_known {
                 let command = spelled(words);
                 self.refuse(
@@ -891,7 +909,7 @@ impl Reader<'_> {
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
             } else if interpreter.is_none() && word.is_arguments() {
-                self.use_arguments(word, true, context);
+                self.use_arguments(word, rest, true, context);
             }
             if interpreter.is_some() && is_unknown {
                 if !std::mem::take(&mut is_after_option) {
@@ -1039,7 +1057,8 @@ impl Reader<'_> {
                 return;
             }
             if word.is_arguments() {
-                self.use_arguments(word, false, context);
+                let rest = from_word.get(1..).unwrap_or_default();
+                self.use_arguments(word, rest, false, context);
             }
             let is_launcher = word.is_one_of(&[CARGO])
                 || word.is_one_of(&WRAPPERS)

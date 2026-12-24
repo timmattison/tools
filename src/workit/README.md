@@ -114,7 +114,8 @@ The words after a shell function, a script, or the text of `sh -c` can be a comm
 gives `"$@"`, `"$*"`, or the words from one of them on, for example `"${@:2}"`, to a program that can run them. A
 program that only reads them, for example `echo`, `grep` or `git`, cannot. A different part of the words as the
 name of a program, for example `"${@:1:1}"`, gives `pre-commit-not-read`. A package manager puts such words at
-the end of the script.
+the end of the script. The audit also reads the words that the function, the script or the text puts after
+these words, for example the `test` of `run() { "$@" test; }` with `run cargo`.
 The audit follows `shift` and `shift 2`, and it does not read the words that they remove. When it does not know
 if a `shift` runs, for example in a branch of `if` or after `&&`, the words after the function give
 `pre-commit-not-read`. They do so also when `shift` can remove a word such as `$CMD` or `"${CMD[@]}"`, which is
