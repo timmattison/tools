@@ -861,6 +861,12 @@ fn run_beta_tells_how_to_replace_a_beta_that_refuses_an_option() {
             panic!("expected an ExportError, got {result:?}");
         };
         assert_eq!(text.contains(INSTALL), has_install, "got {text}");
+        // A person copies the command, thus nothing comes after it.
+        assert_eq!(
+            text.ends_with(&format!("\n{INSTALL}")),
+            has_install,
+            "got {text}"
+        );
         // The words of `beta` stay in each message.
         assert!(text.contains("--progress"), "got {text}");
     }
