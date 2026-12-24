@@ -604,6 +604,8 @@ fn one_host_fails_and_the_other_host_continues() {
 #[derive(Default)]
 struct UntilLines {
     lines: usize,
+    /// The file that the second line makes, for a fake that waits for that line.
+    second_line_is_said: Option<PathBuf>,
     said: Vec<String>,
     last_frame: Vec<Vec<u8>>,
 }
@@ -622,6 +624,9 @@ impl Outside for UntilLines {
 
     fn say(&mut self, line: &str) {
         self.said.push(line.to_owned());
+        if let (2, Some(file)) = (self.said.len(), &self.second_line_is_said) {
+            fs::write(file, "").expect("the file is made");
+        }
     }
 }
 
@@ -643,6 +648,22 @@ fn run_frames(outside: &mut UntilLines, hosts: &mut Bands<LiveHost<Reader>>) {
         },
     );
 }
+
+/// The line of the host `alpha`, whose connection ended for [`REFUSED`].
+fn refused_line() -> String {
+    format!(
+        "cannot read alpha: {REFUSED}. The frame of its charts is red until a sample arrives. \
+         glance tries again by itself. If the failure stays, make sure that ssh logs in to \
+         alpha with a key and asks for nothing, and that glance is on that host. \
+         --remote-binary gives its path there."
+    )
+}
+
+/// The end of the line of the host `alpha`, which printed a line that is not a
+/// line of `glance --stream`.
+const STEP_FOR_A_BAD_LINE: &str = " ssh works, and glance reads each next line. If the failure \
+     stays, install the same version of glance on this host and on alpha, and make sure that the \
+     shell of alpha prints no text when ssh runs a command.";
 
 /// The first connection fails, and the second one gives a sample. The band then
 /// shows the name that the host reports, and the lines name the destination.
@@ -669,15 +690,7 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     run_frames(&mut outside, &mut hosts);
     let said = outside.said;
     assert_eq!(said.len(), 2, "{said:?}");
-    assert_eq!(
-        said[0],
-        format!(
-            "cannot read alpha: {REFUSED}. The frame of its charts is red until a sample arrives. \
-             glance tries again by itself. If the failure stays, make sure that ssh logs in to \
-             alpha with a key and asks for nothing, and that glance is on that host. \
-             --remote-binary gives its path there."
-        )
-    );
+    assert_eq!(said[0], refused_line());
     assert_eq!(said[1], "the samples of alpha arrive again.");
     assert_eq!(start_count(&starts), 2);
     let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
@@ -731,12 +744,44 @@ fn the_next_step_of_a_failed_host_fits_what_failed() {
         line.starts_with("cannot read alpha: the line is not JSON: "),
         "{line}"
     );
-    assert!(
-        line.ends_with(
-            " ssh works, and glance reads each next line. If the failure stays, install the same \
-             version of glance on this host and on alpha, and make sure that the shell of alpha \
-             prints no text when ssh runs a command."
+    assert!(line.ends_with(STEP_FOR_A_BAD_LINE), "{line}");
+}
+
+/// The first connection ends. The second one prints the line of a different
+/// version of glance, and ends after the run said that line. So the first cause
+/// comes back before the third connection gives a sample.
+#[test]
+fn a_failure_says_the_next_step_of_each_cause_one_time() {
+    let scratch = Scratch::new();
+    let starts = scratch.path("starts");
+    let second_line_is_said = scratch.path("second-line-is-said");
+    let other_version = stream_line("alpha-name", 10).replace("\"system\":0.25,", "");
+    let fake = scratch.script(
+        "ssh",
+        &format!(
+            "{}\ncase $(( $(wc -l < {}) )) in\n1) ;;\n2)\n{}\n{}\n;;\n*)\n{}\nexec sleep {}\n;;\nesac\n\
+             {} >&2\nexit 255",
+            count_start(&starts),
+            quoted(&starts),
+            print(&other_version),
+            wait_for_file(&second_line_is_said),
+            print(&stream_line("alpha-name", 10)),
+            testwait::PARTNER_LIFE.as_secs(),
+            print(REFUSED)
         ),
-        "{line}"
     );
+    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Destination));
+    let mut outside = UntilLines {
+        lines: 3,
+        second_line_is_said: Some(second_line_is_said),
+        ..UntilLines::default()
+    };
+    run_frames(&mut outside, &mut hosts);
+    let said = outside.said;
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said[0], refused_line());
+    assert!(said[1].starts_with("cannot read alpha: "), "{said:?}");
+    assert!(said[1].ends_with(STEP_FOR_A_BAD_LINE), "{said:?}");
+    assert_eq!(said[2], "the samples of alpha arrive again.");
+    assert_eq!(start_count(&starts), 3);
 }
