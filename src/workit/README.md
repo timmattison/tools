@@ -103,6 +103,10 @@ comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 A shell function runs the command in its arguments only when its body gives `"$@"` or `"$*"` to a program.
 The programs `echo`, `printf` and `grep` read the arguments as text.
 
+For a package manager, the script is the first word that `package.json` has as a script. With no such word,
+the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. An option
+that selects a different package gives `pre-commit-not-read`, also after the name of the script.
+
 The audit follows `cd`, `pushd` and subshells to find the `package.json` of a script. It does not follow an
 assignment such as `d=web`. When the directory of a script comes from a variable, the audit gives
 `pre-commit-not-read`, for example for `cd "$d" && pnpm test` or `pnpm --dir "$d" run check`. It does the

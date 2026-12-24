@@ -17,6 +17,8 @@
 //! - A script of a `package.json` in a directory that the audit does not know,
 //!   for example after `cd "$d"`.
 //! - Code of a different language, in an argument or on the standard input.
+//! - A command of a package manager that selects a different package, also with
+//!   an option after the name of the script.
 //!
 //! # Shell text that a command runs
 //!
@@ -31,6 +33,11 @@
 //! goes on from the first of these words that starts commands, or that is a
 //! script of the repository. A program of `READERS` or of `TEXT_PROGRAMS`
 //! reads such a word as data, and it stops the search.
+//!
+//! # The script of a package manager
+//!
+//! It is the first word that the nearest `package.json` has as a script. With no
+//! such word, the words are a program of a dependency with its arguments.
 //!
 //! # Tokens, not the syntax tree
 //!
@@ -245,7 +252,33 @@ const SOURCE_BUILTINS: [&str; 2] = [".", "source"];
 const OTHER_INTERPRETERS: [&str; 7] = [
     "node", "tsx", "ts-node", "python", "python3", "ruby", "perl",
 ];
-const PACKAGE_MANAGERS: [&str; 4] = ["pnpm", "npm", "yarn", "bun"];
+const NPM: &str = "npm";
+const PNPM: &str = "pnpm";
+const YARN: &str = "yarn";
+const PACKAGE_MANAGERS: [&str; 4] = [PNPM, NPM, YARN, "bun"];
+
+/// The options of a package manager that name the directory of the package.
+const DIRECTORY_OPTIONS: [&str; 4] = ["--dir", "-C", "--prefix", "--cwd"];
+
+/// The options that select a different package, and take a value.
+const SELECT_OPTIONS_WITH_VALUE: [&str; 3] = ["--filter", "-F", "--workspace"];
+
+/// The options that select different packages, with no value.
+const SELECT_OPTIONS: [&str; 4] = ["-r", "--recursive", "--workspaces", "-ws"];
+
+/// The short option that selects a package for npm, and takes a value. For
+/// pnpm, it selects the top directory of the repository.
+const SHORT_WORKSPACE: &str = "-w";
+
+/// The long spelling of `SHORT_WORKSPACE` for pnpm.
+const WORKSPACE_ROOT: &str = "--workspace-root";
+
+/// The short options that only npm reads after the name of the script. For a
+/// different manager, they are arguments of the script.
+const NPM_OPTIONS_AFTER_SCRIPT: [&str; 3] = ["-r", "-F", SHORT_WORKSPACE];
+
+/// The word after which each word is an argument of the script.
+const END_OF_OPTIONS: &str = "--";
 
 /// The commands of a package manager that run no script of the hook.
 const INSTALL_COMMANDS: [&str; 3] = ["install", "i", "ci"];
@@ -386,6 +419,22 @@ fn extension(path: &Path) -> Option<&str> {
 enum Interpreter {
     Shell,
     Other,
+}
+
+/// A `package.json` that the audit read.
+struct Manifest {
+    directory: PathBuf,
+    package: Value,
+}
+
+impl Manifest {
+    /// The text of the script `name`.
+    fn script(&self, name: &str) -> Option<&str> {
+        self.package
+            .get("scripts")
+            .and_then(|scripts| scripts.get(name))
+            .and_then(Value::as_str)
+    }
 }
 
 /// Where a word points.
@@ -943,8 +992,9 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads the script of a `package.json` that a package manager runs.
-    /// `words` are the words after the name of the manager.
+    /// Reads the script of a `package.json` that a package manager runs, or the
+    /// program of a dependency when no word names a script. `words` are the
+    /// words after the name of the manager.
     fn package_manager(
         &mut self,
         manager: &Word,
@@ -955,7 +1005,8 @@ impl Reader<'_> {
         let mut directory = context.current.clone();
         let mut selects_packages = false;
         let mut words = words;
-        let script = loop {
+        let (from_script, script, after) = loop {
+            let from_script = words;
             let [word, rest @ ..] = words else { return };
             words = rest;
             let (option, value) = match word.text.split_once('=') {
@@ -963,7 +1014,7 @@ impl Reader<'_> {
                 _ => (word.text.as_str(), None),
             };
             match option {
-                "--dir" | "-C" | "--prefix" | "--cwd" => {
+                _ if DIRECTORY_OPTIONS.contains(&option) => {
                     let value = value.map(|value| Word {
                         raw: value.to_owned(),
                         text: value.to_owned(),
@@ -979,20 +1030,27 @@ impl Reader<'_> {
                         directory = self.directory(named, context);
                     }
                 }
-                "--filter" | "-F" | "--workspace" => {
+                _ if SELECT_OPTIONS_WITH_VALUE.contains(&option)
+                    || (option == SHORT_WORKSPACE && manager.is_one_of(&[NPM]))
+                    || (option == "workspace" && manager.is_one_of(&[YARN])) =>
+                {
                     selects_packages = true;
                     if value.is_none() {
                         words = words.get(1..).unwrap_or_default();
                     }
                 }
-                "-r" | "--recursive" | "--workspaces" => selects_packages = true,
+                SHORT_WORKSPACE | WORKSPACE_ROOT if manager.is_one_of(&[PNPM]) => {
+                    directory = Some(self.top.to_path_buf());
+                }
+                "workspaces" if manager.is_one_of(&[YARN]) => selects_packages = true,
+                _ if SELECT_OPTIONS.contains(&option) => selects_packages = true,
                 "run" | "run-script" => {}
                 "exec" | "dlx" | "x" => {
                     let context = context.in_directory(directory);
                     return self.start(words, None, input, &context);
                 }
                 _ if word.is_option() => {}
-                _ => break word,
+                _ => break (from_script, word, rest),
             }
         };
 
@@ -1006,7 +1064,12 @@ impl Reader<'_> {
         if INSTALL_COMMANDS.contains(&name) {
             return;
         }
-        if selects_packages {
+        let after = after.iter().take_while(|word| word.code != END_OF_OPTIONS);
+        if selects_packages
+            || after
+                .clone()
+                .any(|word| selects_after_script(manager, word))
+        {
             return self.refuse(
                 &context.file,
                 format!("`{command}` runs a script of a different package"),
@@ -1018,50 +1081,77 @@ impl Reader<'_> {
             let context = context.in_directory(directory);
             return self.start(words, Some(Interpreter::Other), input, &context);
         }
-        match directory {
-            Some(directory) => self.package_script(&directory, name),
-            None => self.refuse(
+        let Some(directory) = directory else {
+            return self.refuse(
                 &context.file,
                 format!("`{command}` runs in a directory that the audit does not know"),
-            ),
+            );
+        };
+        let manifest = match self.manifest(&directory) {
+            Ok(manifest) => manifest,
+            Err((file, error)) => return self.refuse(&file, error),
+        };
+        // The first word can be the value of an option. Then a later word
+        // names the script.
+        let later = after.filter(|word| !word.is_option());
+        let found = manifest.as_ref().and_then(|manifest| {
+            std::iter::once(name)
+                .chain(later.filter_map(Word::literal))
+                .find(|name| manifest.script(name).is_some())
+                .map(|name| (manifest, name))
+        });
+        match found {
+            Some((manifest, name)) => self.package_script(manifest, name),
+            // The words are a program of a dependency, with its arguments.
+            // They are fewer than the words of this call, thus the walk ends.
+            None => {
+                let context = context.in_directory(Some(directory));
+                self.start(from_script, None, input, &context);
+            }
         }
     }
 
-    /// Reads the script `name` of the nearest `package.json` at or above
-    /// `directory`. A name that is not a script is a program of a dependency.
-    fn package_script(&mut self, directory: &Path, name: &str) {
+    /// The nearest `package.json` at or above `directory`. `Err` holds its path
+    /// and why the audit did not read it.
+    fn manifest(&self, directory: &Path) -> Result<Option<Manifest>, (String, String)> {
         let Some(directory) = directory
             .ancestors()
             .take_while(|directory| directory.starts_with(self.top))
             .find(|directory| directory.join(PACKAGE_JSON).is_file())
         else {
-            return;
+            return Ok(None);
         };
         let path = directory.join(PACKAGE_JSON);
-        let file = self.relative(&path);
-        let package = fs::read_to_string(&path)
+        fs::read_to_string(&path)
             .map_err(|error| error.to_string())
             .and_then(|text| {
                 serde_json::from_str::<Value>(&text).map_err(|error| error.to_string())
-            });
-        let package = match package {
-            Ok(package) => package,
-            Err(error) => return self.refuse(&file, error),
-        };
+            })
+            .map(|package| {
+                Some(Manifest {
+                    directory: directory.to_path_buf(),
+                    package,
+                })
+            })
+            .map_err(|error| (self.relative(&path), error))
+    }
+
+    /// Reads the script `name` of `manifest`.
+    fn package_script(&mut self, manifest: &Manifest, name: &str) {
+        let path = manifest.directory.join(PACKAGE_JSON);
+        let file = self.relative(&path);
         // A package manager runs `prename` before `name`, and `postname` after it.
         for name in [format!("pre{name}"), name.to_owned(), format!("post{name}")] {
-            let script = package
-                .get("scripts")
-                .and_then(|scripts| scripts.get(&name))
-                .and_then(Value::as_str);
-            let Some(script) = script else { continue };
+            let Some(script) = manifest.script(&name) else {
+                continue;
+            };
             if self.seen.insert((path.clone(), name)) {
                 self.text(
                     script,
                     &mut Context {
                         file: file.clone(),
-                        directory: directory.to_path_buf(),
-                        current: Some(directory.to_path_buf()),
+                        directory: manifest.directory.clone(),
+                        current: Some(manifest.directory.clone()),
                     },
                 );
             }
@@ -1166,6 +1256,27 @@ fn command_words(words: &[Word]) -> &[Word] {
         [keyword, _name, body @ ..] if keyword.raw == FUNCTION => command_words(body),
         _ => words,
     }
+}
+
+/// Whether `word`, which comes after the name of the script, can select a
+/// different package. It can also be an argument of the script, and the audit
+/// does not know which.
+fn selects_after_script(manager: &Word, word: &Word) -> bool {
+    // `code` keeps the name of an option whose value is an expansion.
+    let option = word
+        .code
+        .split_once('=')
+        .map_or(word.code.as_str(), |(option, _)| option);
+    if NPM_OPTIONS_AFTER_SCRIPT.contains(&option) {
+        return manager.is_one_of(&[NPM]);
+    }
+    [
+        &DIRECTORY_OPTIONS[..],
+        &SELECT_OPTIONS_WITH_VALUE,
+        &SELECT_OPTIONS,
+    ]
+    .iter()
+    .any(|options| options.contains(&option))
 }
 
 /// The names of the shell functions in `tokens` that run their arguments.
