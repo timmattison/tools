@@ -43,6 +43,7 @@ use crate::chart::{
 use crate::connection::Remote;
 use crate::interval::Interval;
 use crate::live::LiveHost;
+use crate::load::Load;
 use crate::reader::Reader;
 use crate::text::{menu_titles, Origin, MENU_LINES, QUIT_TITLE};
 use crate::view::View;
@@ -111,7 +112,8 @@ const BYTES_PER_PIXEL: usize = 4;
 /// The bits in one pixel.
 const BITS_PER_PIXEL: isize = 32;
 
-/// The size of the system font of the label at the top of the charts, in points.
+/// The size of the system font of the load text and of the label at the top of the
+/// charts, in points.
 const LABEL_FONT_POINTS: f64 = 7.0;
 
 /// The values that a `Monitor` holds.
@@ -406,13 +408,19 @@ fn opaque([red, green, blue, _]: Rgba) -> Rgba {
     [red, green, blue, u8::MAX]
 }
 
-/// The image of one host: the charts of `view`, and the `name` of the host.
+/// The image of one host: the charts of `view`, the load of `view`, and the `name` of
+/// the host.
 ///
-/// If AppKit refuses a step for a text, the image does not have that text.
+/// The image has no load when the view has no load, and when the bar is too thin for
+/// two rows of text. If AppKit refuses a step for a text, the image does not have that
+/// text.
 fn host_image(view: &View, name: &str, geometry: Geometry, appearance: Appearance) -> Pixmap {
     let mut pixmap = render(view.history(), geometry, appearance);
     if let Some(areas) = geometry.text_areas() {
         draw_label(&mut pixmap, name, areas.name, appearance);
+        if let (Some(load), Some(area)) = (view.load(), areas.load) {
+            draw_load(&mut pixmap, load, area, appearance);
+        }
     }
     pixmap
 }
@@ -462,9 +470,22 @@ fn draw_label(pixmap: &mut Pixmap, text: &str, area: TextArea, appearance: Appea
         .is_some_and(|glyphs| pixmap.paint_label(&glyphs, appearance).is_ok())
 }
 
-/// The line height of the font of the label, in points.
+/// Paints the text of `load` into `area` of `pixmap`, in the color of its level on the
+/// bar of `appearance`.
 ///
-/// The chart module rounds it up to whole points for the label rows.
+/// The glyphs come from AppKit, and [`Pixmap::paint_load`] paints them. Returns
+/// `false` when AppKit refuses a step. The pixmap then stays as it was.
+fn draw_load(pixmap: &mut Pixmap, load: Load, area: TextArea, appearance: Appearance) -> bool {
+    glyphs_in(pixmap, &load.to_string(), area).is_some_and(|glyphs| {
+        pixmap
+            .paint_load(&glyphs, load.level(), appearance, area)
+            .is_ok()
+    })
+}
+
+/// The line height of the font of the two texts, in points.
+///
+/// The chart module rounds it up to whole points for each row of text.
 fn label_line_height() -> f64 {
     let font = NSFont::systemFontOfSize(LABEL_FONT_POINTS);
     font.ascender() - font.descender() + font.leading()

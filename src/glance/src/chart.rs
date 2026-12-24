@@ -219,6 +219,10 @@ pub struct TextAreas {
     pub load: Option<TextArea>,
     /// The place of the label, the name of the host. It is the row below the load,
     /// also when no load shows. When a chart has only one row, it is that row.
+    ///
+    /// It goes from one outer frame of the image to the other. Thus the name never
+    /// covers an outer frame, and it crosses the shared border of two charts that are
+    /// side by side.
     pub name: TextArea,
 }
 
