@@ -687,8 +687,20 @@ fn a_hook_with_fast_checks_is_clean() {
         "grep -q x <<< \"$staged\"\n",
         "case \"$x\" in\n  bash|zsh) cargo fmt ;;\n  fish|sh) ;;\nesac\n",
         "git diff | grep -q x\nbash\n",
+        "bash --version\n",
+        "node --version\n",
+        "command -v node jq\n",
+        "./node_modules/.bin/eslint .\n",
+        "\"${CARGO_HOME}/bin/cargo\" fmt --check\n",
+        "uv run ruff check .\n",
+        "uv sync\n",
+        "bash -o pipefail scripts/clean.sh\n",
     ] {
-        assert_hook(hook, &[("scripts/fast.sh", "cargo test\n")], &[]);
+        let files = [
+            ("scripts/fast.sh", "cargo test\n"),
+            ("scripts/clean.sh", "cargo fmt --check\n"),
+        ];
+        assert_hook(hook, &files, &[]);
     }
 }
 
@@ -717,6 +729,14 @@ fn a_shell_script_that_the_hook_starts_is_read() {
         &[("checks", "#!/bin/sh\ncargo build\n")],
         &[("checks", SLOW, 1)],
     );
+    // `run` is a subcommand of `uv` and of `deno`, and also a name of a script.
+    for hook in ["./scripts/run\n", "bash scripts/run\n", "cd scripts && sh run\n"] {
+        assert_hook(
+            hook,
+            &[("scripts/run", "cargo test\n")],
+            &[("scripts/run", SLOW, 1)],
+        );
+    }
     // A script that starts itself ends the walk.
     assert_hook(
         "./a.sh\n",
@@ -778,6 +798,7 @@ fn a_script_that_is_not_shell_is_not_read_and_never_clean() {
         "pnpm exec tsx scripts/checks.ts --all\n",
         "node --import tsx scripts/checks.ts\n",
         "bun scripts/checks.ts\n",
+        "deno run -A scripts/checks.ts\n",
     ] {
         assert_hook(hook, &script, &[("scripts/checks.ts", NOT_READ, 1)]);
     }
@@ -805,6 +826,17 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "echo 'an open quote\n",
         "./scripts/gone.sh\n",
         "\"$SCRIPTS/gone.sh\"\n",
+        "bash scripts/gone\n",
+        "./scripts/gone\n",
+        "\"$SCRIPTS/checks\"\n",
+        "./scripts/ci-$NAME.sh\n",
+        "sh \"$SCRIPT\"\n",
+        ". \"$FILE\"\n",
+        "bash -x gone\n",
+        "node gone\n",
+        "nice -n 5 ./scripts/gone\n",
+        "uv run scripts/gone.py\n",
+        "python3 -m scripts.checks\n",
         "pnpm --filter web check\n",
         "pnpm -r run check\n",
         "cargo \"$SUBCOMMAND\"\n",
