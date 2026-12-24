@@ -71,6 +71,16 @@ impl Project {
         Self { roots }
     }
 
+    /// The name of the directory. The root of the file system has no name, thus
+    /// its path counts.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.roots.first().map_or_else(String::new, |root| {
+            let name = root.file_name().unwrap_or(root.as_os_str());
+            name.to_string_lossy().into_owned()
+        })
+    }
+
     /// The path of `path` below the project, with `/` between the components.
     /// `None` when it is outside. `""` for the project itself.
     ///
@@ -276,6 +286,18 @@ mod tests {
             .into_iter()
             .map(|activity| activity.path)
             .collect()
+    }
+
+    #[test]
+    fn the_name_of_a_project_is_the_name_of_its_repository() {
+        for (directory, name) in [
+            ("/code/tools", "tools"),
+            ("/code/tools-worktrees/issue-8", "tools"),
+            ("/code/日本語", "日本語"),
+            ("/", "/"),
+        ] {
+            assert_eq!(Project::new([directory.into()]).name(), name);
+        }
     }
 
     #[test]

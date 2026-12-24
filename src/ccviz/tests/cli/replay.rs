@@ -1,4 +1,8 @@
 //! End-to-end tests of `ccviz replay`.
+#![expect(
+    clippy::indexing_slicing,
+    reason = "an index that is not in the page fails the test"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -277,6 +281,7 @@ fn the_range_is_in_days_of_the_local_time_zone() {
 /// A repository of a test, and its root as git gives it.
 fn repository() -> (TestRepo, PathBuf) {
     let repository = TestRepo::init();
+    fs::create_dir(repository.path().join("src")).expect("the directory");
     repository.commit_file("src/main.rs", "", "a commit");
     let root = PathBuf::from(repository.git(&["rev-parse", "--show-toplevel"]).trim());
     let expected = repository.path().canonicalize().expect("the repository");
@@ -293,7 +298,7 @@ fn repository_fixture(root: &Path) -> Fixture {
 #[test]
 fn the_default_project_is_the_repository_of_the_current_directory() {
     let (repository, root) = repository();
-    repository.branch("topic");
+    repository.git(&["branch", "topic"]);
     let worktree = repository.add_worktree("topic");
     let fixture = repository_fixture(&root);
 
