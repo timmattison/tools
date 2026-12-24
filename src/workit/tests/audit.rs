@@ -1561,6 +1561,12 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         &[("scripts/run.sh", "\"$@\"\n"), checks],
         &[(checks.0, SLOW, 1)],
     );
+    // A function that calls itself can also run the words of that call.
+    assert_hook(
+        "run() { if test -n \"$CI\"; then \"$@\"; else run ./scripts/checks.sh; fi; }\nrun\n",
+        &[checks],
+        &[(checks.0, SLOW, 1)],
+    );
     // Each definition that a command can call counts.
     for (first, second) in [("\"$@\"", "echo skip"), ("echo skip", "\"$@\"")] {
         assert_hook(
@@ -1595,6 +1601,10 @@ fn the_words_after_a_script_that_does_not_run_them_are_data() {
         ("lint() { mytool \"$@\"; }\nlint \"$file\"\n", ""),
         (
             "retry() { \"$@\" || retry \"$@\"; }\nretry pnpm lint\npnpm lint\n",
+            "",
+        ),
+        (
+            "walk() { for f in \"$1\"/*; do walk \"$f\"; done; }\nwalk src\n",
             "",
         ),
         ("pnpm lint scripts/slow.sh\n", ""),
