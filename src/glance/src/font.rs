@@ -10,7 +10,7 @@
 //! [`Pixmap::paint_label`](crate::chart::Pixmap::paint_label) then choose the color
 //! of each pixel, as they do in the menu bar.
 
-use crate::chart::{Glyphs, TextArea};
+use crate::chart::{Alignment, Glyphs, TextArea};
 
 /// The width of each glyph, in pixels.
 const GLYPH_WIDTH: u32 = 3;
@@ -122,7 +122,10 @@ pub fn glyphs(text: &str, width: u32, height: u32, area: TextArea) -> Glyphs {
     };
     let count = u32::try_from(shapes.len()).unwrap_or(u32::MAX);
     let text_width = (count * ADVANCE).saturating_sub(GAP);
-    let left = area.left + (area.width - text_width) / 2;
+    let left = match area.alignment {
+        Alignment::Left => area.left,
+        Alignment::Center => area.left + (area.width - text_width) / 2,
+    };
     let top = area.top + GAP;
     Glyphs::bitmap(width, height, |x, y| {
         let (Some(x), Some(y)) = (x.checked_sub(left), y.checked_sub(top)) else {
@@ -138,8 +141,8 @@ pub fn glyphs(text: &str, width: u32, height: u32, area: TextArea) -> Glyphs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chart::TextAreas;
     use crate::chart::{render, Appearance, Geometry, Layout, Pixmap, TRANSPARENT, USER};
-    use crate::chart::{Alignment, TextAreas};
     use crate::connection::Destination;
     use crate::cpu::{CpuShare, Ticks};
     use crate::history::History;

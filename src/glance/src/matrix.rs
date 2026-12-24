@@ -234,10 +234,15 @@ fn draw_band(band: &Band<'_>, geometry: Geometry, area: &mut [u8]) {
     };
     let mut image = chart::render_with_frame(band.history, geometry, frame);
     if let Some(areas) = geometry.text_areas() {
-        let glyphs = font::glyphs(band.name, image.width(), image.height(), areas.name);
+        let (width, height) = (image.width(), image.height());
         // The glyphs take their size from the image, so the image never refuses
         // them.
-        let _ = image.paint_label(&glyphs, Appearance::Dark);
+        let name = font::glyphs(band.name, width, height, areas.name);
+        let _ = image.paint_label(&name, Appearance::Dark);
+        if let Some((load, area)) = band.load.zip(areas.load) {
+            let text = font::glyphs(&load.to_string(), width, height, area);
+            let _ = image.paint_load(&text, load.level(), Appearance::Dark, area);
+        }
     }
 
     let on_black = image.premultiplied_bytes();
