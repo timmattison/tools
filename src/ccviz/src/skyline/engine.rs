@@ -127,7 +127,9 @@ fn arguments(outputs: &[PathBuf], script: &Path) -> Vec<OsString> {
         let is_render = is_image && !has_render;
         has_render |= is_render;
         arguments.push(if is_render { "--render" } else { "--out" }.into());
-        arguments.push(output.into());
+        // sculta reads a value that starts with two hyphens as an option. The
+        // join does not change an absolute path.
+        arguments.push(Path::new(".").join(output).into());
     }
     arguments.push(script.into());
     arguments
