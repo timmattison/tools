@@ -42,9 +42,10 @@ const ABOUT: &str = "A light menu bar monitor of the CPU share and the memory pr
 
 /// The text that `--help` shows after the options.
 const AFTER_HELP: &str = "\
-Each target has one status item: this Mac, and each destination of --host.
-When the status item of the target runs already, glance stops it and starts
-no new one. Thus a second run of the same command closes the status item.
+Without --matrix, each target has one status item: this Mac, and each
+destination of --host. When the status item of the target runs already,
+glance stops it and starts no new one. Thus a second run of the same command
+closes the status item.
 A new status item runs in the background, and glance returns to the shell
 when it is up. -f keeps the status item in the foreground.
 --sample, --stream, and --matrix never stop a status item.

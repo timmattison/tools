@@ -49,7 +49,7 @@ glance --host m1-ts --resolve  # the same, with the name that the second host re
 
 ## Start and stop
 
-Each host that `glance` shows has one status item: this Mac, and each destination of `--host`. A run of `glance` first looks for the status item of its own host. When that status item runs, the run stops it, starts nothing, and exits with status 0. Thus a second run of the same command closes the status item that the first run opened.
+Without `--matrix`, each host that `glance` shows has one status item: this Mac, and each destination of `--host`. Such a run of `glance` first looks for the status item of its own host. When that status item runs, the run stops it, starts nothing, and exits with status 0. Thus a second run of the same command closes the status item that the first run opened.
 
 ```bash
 glance                    # glance: the status item runs as PID 4242. Run glance again to stop it.
