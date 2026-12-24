@@ -294,6 +294,26 @@ fn a_move_after_a_change_of_the_other_time_uses_that_time() {
 }
 
 #[test]
+fn a_drop_at_the_time_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
+    // An edit that changes nothing clears the redo of the undone edit.
+    let project = full_timeline(10.0, 5.0);
+    // The grip, the time of the press, the project after the undo, and the
+    // time of the pointer that puts the bar at the times of that project.
+    let cases = [
+        (Grip::Body, 12.0, with_times(&project, 0.0, 5.0), 2.0),
+        (Grip::End, 15.0, with_times(&project, 10.0, 3.0), 13.0),
+    ];
+    let edits = cases.map(|(grip, time, undone, back)| {
+        let press = press_bar(&project, time);
+        assert_eq!(press.grip(), grip);
+        let drag = to_time(to_time(press, &project, 22.0), &undone, back);
+        assert_eq!(span(drag, &undone), held(&undone), "the span, {grip:?}");
+        drag.drop_edit(&undone).expect("no error")
+    });
+    assert_eq!(edits, [None, None]);
+}
+
+#[test]
 fn a_drop_of_an_annotation_is_one_undo() {
     let project = full_timeline(10.0, 5.0);
     let edit = to_time(press_bar(&project, 12.0), &project, 19.0)
