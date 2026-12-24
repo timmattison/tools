@@ -1,7 +1,7 @@
 //! The run of `glance --matrix`: where the frames go, when they go, and what the
 //! run says when a read or a send fails.
 //!
-//! The run reads the kernel, draws a [`Frame`](crate::matrix::Frame), and sends
+//! The run reads the kernel, draws a [`Frame`], and sends
 //! its [packets](crate::ddp::packets), one time for each interval. The kernel,
 //! the socket, the clock, and the standard error are behind the trait
 //! [`Outside`]. So a test drives the run with no host, no network, and no wait.
