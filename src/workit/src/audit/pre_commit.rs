@@ -285,6 +285,8 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         readings: BTreeMap::new(),
         functions: BTreeMap::new(),
         arguments: BTreeSet::new(),
+        depth: 0,
+        depends_on: None,
         not_read: BTreeMap::new(),
     };
     reader.script(&hook, Some(Interpreter::Shell), Some(top.to_path_buf()));
@@ -479,6 +481,11 @@ impl Word {
     }
 }
 
+/// The lowest of the depths that are there.
+fn lowest(first: Option<usize>, second: Option<usize>) -> Option<usize> {
+    first.into_iter().chain(second).min()
+}
+
 /// Whether `text` starts as a spelling of the arguments.
 fn is_arguments(text: &str) -> bool {
     ARGUMENTS
@@ -540,7 +547,11 @@ struct Source {
 struct Reading {
     /// The slow commands.
     slow: Vec<String>,
-    outcome: Outcome,
+    /// `None` when the next call reads the source, because it is new or stale.
+    outcome: Option<Outcome>,
+    /// The lowest depth of an open read that `outcome` depends on. `None` when
+    /// it depends on none.
+    depends_on: Option<usize>,
 }
 
 /// What a command does with the arguments of its source.
@@ -558,7 +569,8 @@ enum Way {
     /// The same, but only when they hold a `--`, for example `cargo run "$@"`.
     Separator,
     /// The audit does not know it, because it is in the middle of the read of the
-    /// source. Only a call of the source in its own text gets this way.
+    /// source. A call in its own text gets this way, and so does a call in the
+    /// text of a different source that is read in the middle of that read.
     NotKnown,
 }
 
@@ -641,13 +653,18 @@ impl Context {
 struct Reader<'a> {
     top: &'a Path,
     /// What the walk found in each source, for each directory that it started
-    /// in. The scripts that a source starts depend on that directory.
+    /// in. The scripts that a source starts depend on that directory. A source
+    /// that is read again replaces its reading.
     readings: BTreeMap<Source, BTreeMap<Option<PathBuf>, Reading>>,
     /// Each definition of a shell function, by the name of the function. The
     /// audit does not ask which definition runs, thus it keeps all of them.
     functions: BTreeMap<String, Vec<Rc<Function>>>,
     /// The uses of the arguments that the walk found in the source that it reads.
     arguments: Uses,
+    /// The number of the sources whose read is not complete.
+    depth: usize,
+    /// `Reading::depends_on` of the read that goes on now.
+    depends_on: Option<usize>,
     /// Why the audit did not read a file, or a command of it.
     not_read: BTreeMap<String, BTreeSet<String>>,
 }
@@ -672,8 +689,14 @@ impl Reader<'_> {
     }
 
     /// Reads `source`, whose file is in `directory`, with `read`. It starts in
-    /// the directory `start`. The walk reads a source one time for each start
-    /// directory, thus a source that starts itself ends the walk.
+    /// the directory `start`. A call in the middle of that read gets a temporary
+    /// outcome, thus a source that starts itself ends the walk.
+    ///
+    /// An outcome that depends on such a temporary one stays only until the
+    /// outermost of the open sources that it depends on is complete. The next
+    /// call then reads the source again. An inner source does not make it stale,
+    /// because the time is then exponential for functions that all call each
+    /// other.
     fn source(
         &mut self,
         source: Source,
@@ -681,13 +704,17 @@ impl Reader<'_> {
         start: Option<PathBuf>,
         read: impl FnOnce(&mut Self, &mut Context),
     ) -> Outcome {
-        let readings = self.readings.entry(source.clone()).or_default();
-        if let Some(reading) = readings.get(&start) {
-            return reading.outcome.clone();
-        }
         let context = Context::new(source, directory, start);
-        // A source that starts itself gets this outcome.
-        self.reading(&context).outcome = Outcome {
+        let reading = self.reading(&context);
+        if let Some(outcome) = &reading.outcome {
+            let outcome = outcome.clone();
+            let depends_on = reading.depends_on;
+            self.depends_on = lowest(self.depends_on, depends_on);
+            return outcome;
+        }
+        let depth = self.depth;
+        // A call in the middle of this read gets this outcome.
+        let temporary = Outcome {
             end: context.current.clone(),
             arguments: Uses::from([Use {
                 way: Way::NotKnown,
@@ -698,8 +725,28 @@ impl Reader<'_> {
             }]),
             shifted: Some(0),
         };
+        *self.reading(&context) = Reading {
+            slow: Vec::new(),
+            outcome: Some(temporary),
+            depends_on: Some(depth),
+        };
+        self.depth = depth.saturating_add(1);
+        let outer = self.depends_on.take();
         let outcome = self.outcome(context.clone(), read);
-        self.reading(&context).outcome = outcome.clone();
+        self.depth = depth;
+        let depends_on = self.depends_on;
+        // This is the outermost source that these outcomes depend on.
+        if depends_on == Some(depth) {
+            let readings = self.readings.values_mut().flat_map(BTreeMap::values_mut);
+            for reading in readings.filter(|reading| reading.depends_on >= Some(depth)) {
+                reading.outcome = None;
+            }
+        }
+        let depends_on = depends_on.filter(|lowest| *lowest < depth);
+        let reading = self.reading(&context);
+        reading.outcome = Some(outcome.clone());
+        reading.depends_on = depends_on;
+        self.depends_on = lowest(outer, depends_on);
         outcome
     }
 
@@ -799,9 +846,12 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads `words`, which a source gives to itself. The source can run them, but
-    /// it already keeps each use that runs its arguments. Thus the arguments in
-    /// `words` give no such use again, and only a part of a command counts.
+    /// Reads `words`, the arguments of a call of a source whose read is not
+    /// complete. The call is in the text of that source, or of a different source
+    /// that is read in the middle of that read. The first source keeps each use
+    /// of its own that runs its arguments, and the audit reads the different
+    /// source again at its next call. Thus the arguments in `words` give no such
+    /// use here, and only a part of a command counts.
     fn own_call(&mut self, words: &[Word], input: &Input, context: &Context) {
         let known = self.arguments.clone();
         self.behind(words, input, context);
