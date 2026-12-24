@@ -3316,6 +3316,55 @@ fn a_mark_that_starts_before_the_window_shows_at_the_left_edge() {
     assert_eq!(RedactionRow::of(&mark, frame).x, 0.0);
 }
 
+#[test]
+fn a_redaction_of_the_last_event_shows_its_line_in_the_rows() {
+    // The duration of a recording is the time of its last event. The clip of
+    // such a recording starts where the first clip ends, so the project ends
+    // with an event.
+    let last = LENGTH - 0.5;
+    let end = LENGTH + last;
+    let mut source = recording(80, 24);
+    source.duration = last;
+    let edits = vec![
+        Edit::AddTrack { id: TrackId(2) },
+        Edit::AddClip {
+            clip: crate::types::Clip {
+                id: ClipId(2),
+                source: Arc::new(source),
+                in_point: Seconds::ZERO,
+                out_point: seconds(last),
+                timeline_offset: seconds(LENGTH),
+                transition: Transition::Cut,
+            },
+            track: TrackId(2),
+        },
+        redaction_edit(0, "x", "y", end, end + 1.0),
+    ];
+    let mut page = Page::open(edits);
+    let extent = Extent::new(end, START_WIDTH);
+    let line = |view: View| {
+        let x = view.frame(extent).x_of(end);
+        format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
+    };
+
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+    let fit = line(View::default());
+    assert!(html.contains(&fit), "{fit} in {html}");
+
+    // A zoom, and then a scroll to the end of the project.
+    let scroll = 1e9;
+    page.key("+", Modifiers::empty());
+    page.wheel(scroll, 0.0, 0.0, Modifiers::empty());
+    let view = View::default()
+        .zoom(extent, ZOOM_STEP, START_WIDTH / 2.0)
+        .pan(extent, scroll);
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+    let zoomed = line(view);
+    assert!(html.contains(&zoomed), "{zoomed} in {html}");
+}
+
 /// The start of the text of the label of one redaction.
 const REDACTION_TITLE_START: &str = "Redaction at";
 

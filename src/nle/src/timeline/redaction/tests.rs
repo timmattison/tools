@@ -104,3 +104,45 @@ fn a_scroll_changes_no_mark_and_hides_the_marks_outside_the_window() {
         Some(&mark(25.5, 25.75, 2))
     );
 }
+
+/// The widths of the windows of the tests of the last event, in pixels.
+const END_WIDTHS: std::ops::RangeInclusive<u32> = 800..=1600;
+/// The lengths of the projects of the tests of the last event, in seconds.
+const END_DURATIONS: [f64; 3] = [59.9, 61.3, 100.1];
+/// The zooms of the tests of the last event, as factors of the Fit zoom.
+const END_ZOOMS: [f64; 3] = [1.0, 3.7, 10.0];
+/// A scroll that goes to the end of each project of the tests, in pixels.
+const TO_THE_END: f64 = 1e12;
+
+#[test]
+fn the_event_at_the_end_of_the_project_keeps_its_mark() {
+    for factor in END_ZOOMS {
+        // The count of the windows where the rounding puts the event past the
+        // right edge. With no such window, this test proves nothing.
+        let mut past_the_edge = 0;
+        for duration in END_DURATIONS {
+            for width in END_WIDTHS {
+                let extent = Extent::new(duration, f64::from(width));
+                let frame = View::default()
+                    .zoom(extent, factor, 0.0)
+                    .pan(extent, TO_THE_END)
+                    .frame(extent);
+                if frame.x_of(duration) > frame.width() {
+                    past_the_edge += 1;
+                }
+                assert_eq!(
+                    redaction_marks(&[duration], frame),
+                    vec![mark(duration, duration, 1)],
+                    "zoom {factor}, {frame:?}"
+                );
+            }
+        }
+        assert!(past_the_edge > 0, "zoom {factor}");
+    }
+}
+
+#[test]
+fn a_mark_that_starts_past_the_right_edge_does_not_show() {
+    let one_pixel_past = whole().time_at(WIDTH + 1.0);
+    assert_eq!(redaction_marks(&[one_pixel_past], whole()), Vec::new());
+}

@@ -4668,6 +4668,21 @@ fn the_marks_of_the_redactions_start_at_the_top_of_the_rows() {
     assert!(mark.contains("top: 0;"), "{mark}");
 }
 
+/// A mark goes from its line to the right edge of the rows. Thus its label
+/// stays at the line when it fits, and moves to the left when it does not.
+#[test]
+fn the_label_of_a_mark_of_a_redaction_moves_left_at_the_right_edge() {
+    let mark = rule_body(".redaction-mark");
+    for declaration in ["right: 0;", "display: flex;", "justify-content: flex-end;"] {
+        assert!(mark.contains(declaration), "{declaration} in {mark}");
+    }
+    let label = rule_body(".redaction-mark-label");
+    for declaration in ["flex: none;", "margin-right: auto;"] {
+        assert!(label.contains(declaration), "{declaration} in {label}");
+    }
+    assert!(!label.contains("position: absolute;"), "{label}");
+}
+
 /// The selectors of the rules of the style sheet, in source order.
 fn style_selectors() -> Vec<&'static str> {
     STYLE
