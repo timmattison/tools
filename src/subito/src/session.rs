@@ -180,9 +180,11 @@ impl Default for Backoff {
 /// # Errors
 ///
 /// Gives [`SessionError::AllSubscriptionsRefused`] when the broker refuses
-/// every topic, because a policy that denies every topic denies it again, and
-/// [`SessionError::Signal`] when the process cannot wait for the stop signal.
-/// Every other failure starts another attempt.
+/// every topic, because a policy that denies every topic denies it again,
+/// [`SessionError::Output`] when a sink refuses a line, because a sink that
+/// refuses a line refuses every line after it, and [`SessionError::Signal`] when
+/// the process cannot wait for the stop signal. Every other failure starts
+/// another attempt.
 pub async fn run_forever<F, Fut>(
     connect: F,
     topics: &[String],
@@ -209,7 +211,8 @@ where
     .await
 }
 
-/// Runs a session again after every failure, and waits as `backoff` states.
+/// Runs a session again after every failure a new connection can repair, and
+/// waits as `backoff` states.
 ///
 /// `backoff` is a parameter, and not the policy the tool ships, so a test does
 /// not wait a second for each attempt. `messages` and `reports` are the two
@@ -308,13 +311,17 @@ where
 /// only reads the same answer, and a tool that keeps trying prints the same
 /// two lines for as long as it runs.
 ///
+/// A sink that refuses a line refuses every line after it, for example the pipe
+/// of a `head` that ended, so another attempt only loses the next message in the
+/// same way.
+///
 /// A failure of the stop signal ends the run for a different reason: the
 /// shutdown gave its one answer already, and a supervisor that waited on it
 /// again would wait on a future that has no second answer.
 fn is_terminal(failure: &SessionError) -> bool {
     matches!(
         failure,
-        SessionError::AllSubscriptionsRefused | SessionError::Signal(_)
+        SessionError::AllSubscriptionsRefused | SessionError::Output(_) | SessionError::Signal(_)
     )
 }
 
