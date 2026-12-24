@@ -13,15 +13,27 @@
 //! follow.
 
 use std::iter;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use brush_parser::word::{self, TildeExpr, WordPiece, WordPieceWithSource};
 use brush_parser::{ast, parse_tokens, tokenize_str, ParserOptions, Token, WordParseError};
 
-use super::{Context, Input, Reader, Word};
+use super::{Context, Input, Outcome, Reader, Source, Word};
 
 /// The text that stands in `Word::code` for a command substitution. It is an
 /// expansion with an unknown value.
 const SUBSTITUTION_CODE: &str = "$_";
+
+/// One definition of a shell function.
+pub(super) struct Function {
+    pub(super) source: Source,
+    body: ast::FunctionBody,
+    /// The directory of the file with the definition.
+    directory: PathBuf,
+    /// The current directory at the definition.
+    pub(super) current: Option<PathBuf>,
+}
 
 impl Reader<'_> {
     /// Reads each command of the shell text `text`.
@@ -70,19 +82,39 @@ impl Reader<'_> {
             ast::Command::Compound(command, redirects) => {
                 self.compound(command, redirects.as_ref(), input, context);
             }
-            ast::Command::Function(function) => {
-                let ast::FunctionBody(body, redirects) = &function.body;
-                let outer = std::mem::take(&mut self.runs_arguments);
-                self.compound(body, redirects.as_ref(), input, context);
-                if std::mem::replace(&mut self.runs_arguments, outer) {
-                    self.functions.insert(function.fname.value.clone());
-                }
-            }
+            ast::Command::Function(function) => self.define(function, context),
             ast::Command::ExtendedTest(test, redirects) => {
                 self.substitutions(&test.to_string(), context);
                 self.redirects(redirects.as_ref(), context);
             }
         }
+    }
+
+    /// Keeps `function` for its calls. The audit reads its body at a call.
+    fn define(&mut self, function: &ast::FunctionDefinition, context: &Context) {
+        let source = Source {
+            file: context.source.file.clone(),
+            part: function.to_string(),
+        };
+        let name = function.fname.value.clone();
+        let definitions = self.functions.entry(name).or_default();
+        if definitions.iter().all(|known| known.source != source) {
+            definitions.push(Rc::new(Function {
+                source,
+                body: function.body.clone(),
+                directory: context.directory.clone(),
+                current: context.current.clone(),
+            }));
+        }
+    }
+
+    /// Reads the body of `function`, which starts in the directory `start`.
+    pub(super) fn function(&mut self, function: &Function, start: Option<PathBuf>) -> Outcome {
+        let ast::FunctionBody(body, redirects) = &function.body;
+        let source = function.source.clone();
+        self.source(source, &function.directory, start, |reader, context| {
+            reader.compound(body, redirects.as_ref(), &Input::Inherited, context);
+        })
     }
 
     /// Reads each list of `command`. The commands in it read its input.
@@ -96,7 +128,8 @@ impl Reader<'_> {
         use ast::CompoundCommand as Compound;
         let redirected = self.redirects(redirects, context);
         let input = redirected.as_ref().unwrap_or(input);
-        let lists = match command {
+        // The lists that can run or not. The first one of a pair is a condition.
+        let branches: Vec<[Option<&ast::CompoundList>; 2]> = match command {
             Compound::Arithmetic(command) => {
                 self.substitutions(&command.expr.value, context);
                 vec![]
@@ -106,36 +139,48 @@ impl Reader<'_> {
                 for expression in expressions.into_iter().flatten() {
                     self.substitutions(&expression.value, context);
                 }
-                vec![&clause.body.list]
+                vec![[None, Some(&clause.body.list)]]
             }
-            Compound::BraceGroup(group) => vec![&group.list],
+            Compound::BraceGroup(group) => return self.list(&group.list, input, context),
             Compound::Subshell(subshell) => {
                 return self.list(&subshell.list, input, &mut context.clone());
             }
             Compound::ForClause(clause) => {
                 self.words(clause.values.iter().flatten(), context);
-                vec![&clause.body.list]
+                vec![[None, Some(&clause.body.list)]]
             }
             Compound::CaseClause(clause) => {
                 let patterns = clause.cases.iter().flat_map(|case| &case.patterns);
                 self.words(iter::once(&clause.value).chain(patterns), context);
-                clause.cases.iter().flat_map(|case| &case.cmd).collect()
+                let lists = clause.cases.iter().map(|case| [None, case.cmd.as_ref()]);
+                lists.collect()
             }
             Compound::IfClause(clause) => {
+                self.list(&clause.condition, input, context);
                 let others = clause.elses.iter().flatten();
-                let others = others.flat_map(|other| other.condition.iter().chain([&other.body]));
-                let lists = [&clause.condition, &clause.then].into_iter();
-                lists.chain(others).collect()
+                let others = others.map(|other| [other.condition.as_ref(), Some(&other.body)]);
+                iter::once([None, Some(&clause.then)])
+                    .chain(others)
+                    .collect()
             }
             Compound::WhileClause(clause) | Compound::UntilClause(clause) => {
-                vec![&clause.0, &clause.1.list]
+                self.list(&clause.0, input, context);
+                vec![[None, Some(&clause.1.list)]]
             }
             Compound::Coprocess(process) => {
                 return self.node(&process.body, &Input::Unknown, &mut context.clone());
             }
         };
-        for list in lists {
-            self.list(list, input, context);
+        let before = context.current.clone();
+        for lists in branches {
+            let mut branch = context.in_directory(before.clone());
+            for list in lists.into_iter().flatten() {
+                self.list(list, input, &mut branch);
+            }
+            // Nobody knows if the branch runs.
+            if branch.current != before {
+                context.current = None;
+            }
         }
     }
 

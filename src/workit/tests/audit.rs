@@ -1473,7 +1473,15 @@ fn a_cd_that_runs_in_the_shell_of_the_hook_changes_its_directory() {
         assert_hook(hook, &[top, web, script], &[("web/package.json", SLOW, 1)]);
     }
     // A child process does not change the directory of the hook.
-    assert_hook("./env.sh\npnpm check\n", &[top, web, script], &[]);
+    for hook in ["./env.sh\npnpm check\n", "env cd web\npnpm check\n"] {
+        assert_hook(hook, &[top, web, script], &[]);
+    }
+    // `command git` is the program, and not the function that holds it.
+    assert_hook(
+        "git() { command git \"$@\"; }\ngit status\npnpm check\n",
+        &TWO_DIRECTORIES,
+        &[],
+    );
 }
 
 #[test]

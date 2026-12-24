@@ -116,8 +116,11 @@ For a package manager, the script is the first word that `package.json` has as a
 the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. An option
 that selects a different package gives `pre-commit-not-read`, also after the name of the script.
 
-The audit follows `cd`, `pushd` and subshells to find the `package.json` of a script. It does not follow an
-assignment such as `d=web`. When the directory of a script comes from a variable, the audit gives
+The audit follows `cd`, `pushd` and subshells to find the `package.json` of a script. It reads a function in
+the directory of each call, and it follows a `cd` in a function, in `eval`, and in a script after `.` or
+`source`. After a `cd` in a branch of `if` or `case`, or in the body of a loop, the audit does not know the
+directory. It takes each command before `&&` or `||` as successful, thus it does not see that a `cd` after it
+does not run. It does not follow an assignment such as `d=web`. When the directory of a script comes from a variable, the audit gives
 `pre-commit-not-read`, for example for `cd "$d" && pnpm test` or `pnpm --dir "$d" run check`. It does the
 same after `cd -`, `popd`, or a `cd` to a directory that does not exist. The audit knows the value of
 `$(git rev-parse --show-toplevel)`, of `$(dirname "$0")` or `${0%/*}`, and of `$PWD` or `$(pwd)`. It does not
