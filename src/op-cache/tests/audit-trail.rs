@@ -2,13 +2,25 @@
 //! with a fake `op` on PATH and runs the real `op-cache` binary against it.
 //! The process environment of the test is never changed.
 
+// The fake programs are `#!/bin/sh` scripts, and the fixture links the system
+// programs that they start.
+#![cfg(unix)]
+
 use gitscratch::testing::executable::write_executable;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const REFERENCE: &str = "op://Private/Item/field";
+
+/// Each program that `op-cache` or a fake script of this file starts by name.
+/// The `PATH` of the fixture holds these programs and no other system program.
+const SYSTEM_PROGRAMS: [&str; 5] = ["git", "ls", "mv", "sleep", "wc"];
+
+/// The directories that hold the programs of [`SYSTEM_PROGRAMS`].
+const SYSTEM_DIRECTORIES: [&str; 2] = ["/usr/bin", "/bin"];
 
 /// One throwaway world: a git repo, a fake `op`, and private state directories.
 struct Fixture {
@@ -18,8 +30,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("create fixture dir");
-        for dir in ["bin", "home", "state", "claude", "repo"] {
+        for dir in ["bin", "system", "home", "state", "claude", "repo"] {
             fs::create_dir_all(root.path().join(dir)).expect("create fixture subdir");
+        }
+        for program in SYSTEM_PROGRAMS {
+            let target = SYSTEM_DIRECTORIES
+                .iter()
+                .map(|directory| Path::new(directory).join(program))
+                .find(|path| path.exists())
+                .unwrap_or_else(|| panic!("{program} is in {SYSTEM_DIRECTORIES:?}"));
+            symlink(target, root.path().join("system").join(program)).expect("link a program");
         }
         let status = childenv::fixture_command("git")
             .args(["init", "-q"])
@@ -66,11 +86,13 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
         // A failed execve of one PATH entry makes execvp go on to the next entry,
-        // so a real `op` further along PATH would run. /usr/bin holds `git`;
-        // neither it nor /bin holds an `op`. The PATH of the test process is
-        // never read.
+        // so a real `op` further along PATH would run. A system directory can
+        // hold one, for example /usr/bin/op of the Linux package. Thus PATH
+        // names no system directory. The PATH of the test process is never
+        // read.
         let mut path = self.path("bin").into_os_string();
-        path.push(":/usr/bin:/bin");
+        path.push(":");
+        path.push(self.path("system"));
         command
             .env("PATH", path)
             .env("HOME", self.path("home"))
@@ -780,9 +802,9 @@ fn op_start_has_no_claude_without_a_session_file() {
 }
 
 /// The tests of the macOS notification. Each one puts a fake `osascript` in
-/// `<fixture>/bin` BEFORE it turns notifications on, because the real
-/// `/usr/bin/osascript` is on the PATH of the fixture and would show a real
-/// notification on the screen of whoever runs the tests.
+/// `<fixture>/bin`. The PATH of the fixture holds no system directory, thus the
+/// real `/usr/bin/osascript` cannot show a notification on the screen of the
+/// person who runs the tests.
 #[cfg(target_os = "macos")]
 mod notification {
     use super::*;
