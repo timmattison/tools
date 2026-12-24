@@ -629,7 +629,7 @@ fn missing_analyzer(index: usize) -> NleError {
 }
 
 /// The edit error for a clip that does not exist.
-fn missing_clip(id: ClipId) -> NleError {
+pub(crate) fn missing_clip(id: ClipId) -> NleError {
     NleError::EditError(format!("clip {} does not exist", id.0))
 }
 

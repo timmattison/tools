@@ -1140,7 +1140,7 @@ fn track_rows(
                 .clips
                 .iter()
                 .filter_map(|id| clips.iter().zip(events).find(|(clip, _)| clip.id == *id))
-                .map(|(clip, events)| ClipBlock::of(clip, events.clone(), frame, drag))
+                .map(|(clip, events)| ClipBlock::of(project, clip, events.clone(), frame, drag))
                 .collect(),
             insertion: insertion
                 .filter(|place| place.track == index)
@@ -1150,19 +1150,25 @@ fn track_rows(
 }
 
 impl ClipBlock {
-    /// The block of `clip` with `events` in `frame`. When `drag` moves the
-    /// clip, the block moves by a transform, and when `drag` trims it, the
-    /// block takes its trimmed place and width. Both change only the style of
-    /// the block, and no tile renders again.
-    fn of(clip: &Clip, events: ClipEvents, frame: Frame, drag: Option<ClipDrag>) -> Self {
+    /// The block of `clip` of `project` with `events` in `frame`. When
+    /// `drag` moves the clip, the block moves by a transform, and when `drag`
+    /// trims it, the block takes its trimmed place and width. Both change only
+    /// the style of the block, and no tile renders again.
+    fn of(
+        project: &EditProject,
+        clip: &Clip,
+        events: ClipEvents,
+        frame: Frame,
+        drag: Option<ClipDrag>,
+    ) -> Self {
         let pixels_per_second = frame.pixels_per_second();
         let start = clip.timeline_offset.get();
         let width = events.length() * pixels_per_second;
         let x = frame.x_of(start);
         let place = format!("left: {}px; width: {width}px;", start * pixels_per_second);
         let dragging = drag.filter(|drag| drag.clip() == clip.id);
-        let trimmed = dragging.and_then(|drag| drag.trimmed_block(pixels_per_second));
-        let moved = dragging.and_then(|drag| drag.offset(pixels_per_second));
+        let trimmed = dragging.and_then(|drag| drag.trimmed_block(project, pixels_per_second));
+        let moved = dragging.and_then(|drag| drag.offset(project, pixels_per_second));
         let (class, style, label_x) = match (trimmed, moved) {
             (Some(block), _) => (
                 TRIMMED_CLIP_CLASS,
