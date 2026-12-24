@@ -328,8 +328,8 @@ fn host_line(change: &Change<&Failure>, origin: &Origin<'_>) -> String {
 
 /// What a person can do about a failure of the second host `destination`.
 ///
-/// The connection stops only for [`Cause::End`]. For the other causes `ssh`
-/// logged in, and `glance` runs on that host.
+/// The connection stops only for [`Cause::End`]. For the other causes, `ssh`
+/// logged in and the connection continues.
 fn next_step(cause: Cause, destination: &str) -> String {
     match cause {
         Cause::End => format!(

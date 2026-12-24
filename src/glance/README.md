@@ -167,7 +167,7 @@ glance --matrix wled.local --local --host m1-ts --host studio # this host, m1-ts
 - **With `--host`, the matrix shows only the hosts of `--host`**, unless `--local` adds this host.
 - **Each host can be a Mac or a Linux host.** `glance` keeps one `ssh` connection open for each `--host`, as the status item does. The steps and the rules of [Show a second host](#show-a-second-host) also apply here. `--remote-binary` and `--resolve` apply to each `--host`.
 - **The name of a band** is the destination as you typed it. With `--resolve`, it is the name that the host reports.
-- **A host that fails has a red frame.** Its columns stay as they were, and the other bands continue. `glance` connects again on its own, with the same delays as the status item. The frame gets its normal color with the next sample.
+- **A host that fails has a red frame.** Its columns stay as they were, and the other bands continue. When its connection stops, `glance` connects again on its own, with the same delays as the status item. The frame gets its normal color with the next sample.
 - **The standard error names the host that fails.** It gets one line when the failure starts and one line when it ends. The line names a host of `--host` by its destination, also with `--resolve`. The line also tells what to do, for the kind of the failure: the connection, a read that fails on that host, or a line that does not come from glance.
 - **More than 3 hosts, or one destination two times, is a usage error.** `--local` counts as one host.
 - **No `ssh` child stays behind.** At the end of `--count`, `glance` stops each one. Control-C goes to each one too. After a different stop of `glance`, each `ssh` child stops on its next write.

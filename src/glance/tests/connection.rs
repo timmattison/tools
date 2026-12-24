@@ -669,8 +669,15 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     run_frames(&mut outside, &mut hosts);
     let said = outside.said;
     assert_eq!(said.len(), 2, "{said:?}");
-    let start = format!("cannot read alpha: {REFUSED}. ");
-    assert!(said[0].starts_with(&start), "{said:?}");
+    assert_eq!(
+        said[0],
+        format!(
+            "cannot read alpha: {REFUSED}. The frame of its charts is red until a sample arrives. \
+             glance tries again by itself. If the failure stays, make sure that ssh logs in to \
+             alpha with a key and asks for nothing, and that glance is on that host. \
+             --remote-binary gives its path there."
+        )
+    );
     assert_eq!(said[1], "the samples of alpha arrive again.");
     assert_eq!(start_count(&starts), 2);
     let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
