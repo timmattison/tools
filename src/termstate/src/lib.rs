@@ -675,6 +675,7 @@ impl Clone for TerminalState {
             autowrap: self.autowrap,
             wrap_pending: self.wrap_pending,
             cursor_visible: self.cursor_visible,
+            cursor_look: CursorLook::default(),
             dynamic_palette: self.dynamic_palette.clone(),
             selection_fg: self.selection_fg,
             selection_bg: self.selection_bg,
@@ -746,6 +747,7 @@ impl PartialEq for TerminalState {
             autowrap,
             wrap_pending,
             cursor_visible,
+            cursor_look: _,
             dynamic_palette,
             selection_fg,
             selection_bg,
@@ -857,6 +859,32 @@ impl CharacterSets {
     }
 }
 
+/// The shape of the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    /// A block that fills the cell.
+    #[default]
+    Block,
+    /// A line at the bottom of the cell.
+    Underline,
+    /// A line at the left of the cell.
+    Bar,
+}
+
+/// How the cursor looks while it is visible. The default is the look of a new
+/// terminal: a steady block with no color of its own, as in xterm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CursorLook {
+    /// The shape. DECSCUSR (`CSI Ps SP q`) sets it.
+    pub shape: CursorShape,
+    /// Whether the cursor blinks. DECSCUSR and mode 12 (`CSI ? 12 h` and
+    /// `CSI ? 12 l`) set it, and the last of the two counts.
+    pub blink: bool,
+    /// The color that the last OSC 12 set, or `None` when no OSC 12 set one or
+    /// an OSC 112 reset it.
+    pub color: Option<(u8, u8, u8)>,
+}
+
 /// The state that DECSC saves in xterm: the cursor position, the pen, and the
 /// character sets. The pen is the colors, the source of each color, and each
 /// text flag. DECRC restores all of them.
@@ -945,6 +973,8 @@ pub struct TerminalState {
     wrap_pending: bool,
     // Cursor visibility
     cursor_visible: bool,
+    // The shape, the blink, and the color of the cursor
+    cursor_look: CursorLook,
     // Dynamic color palette for OSC sequences. `None` is the standard color.
     dynamic_palette: Vec<Option<(u8, u8, u8)>>,
     // Selection colors
@@ -1029,6 +1059,7 @@ impl TerminalState {
             autowrap: true,
             wrap_pending: false,
             cursor_visible: true,
+            cursor_look: CursorLook::default(),
             dynamic_palette: vec![None; 256],
             selection_fg: Some((0, 0, 0)), // Default selection: black on yellow
             selection_bg: Some((255, 255, 0)),
@@ -1195,6 +1226,13 @@ impl TerminalState {
     /// Returns whether the application has the cursor visible.
     pub fn is_cursor_visible(&self) -> bool {
         self.cursor_visible
+    }
+
+    /// Returns the shape, the blink, and the color of the cursor. The save and
+    /// the restore of the cursor do not change them. RIS and a soft reset
+    /// (DECSTR or DECSCL) give a steady block, and they keep the color.
+    pub fn cursor_look(&self) -> CursorLook {
+        self.cursor_look
     }
 
     /// Returns how many times a restore of the cursor state has run: ESC 8,

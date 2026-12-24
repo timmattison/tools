@@ -1,4 +1,7 @@
-use crate::{line_drawing_glyph, Cell, ColorSource, SavedCursor, TerminalState, TerminalTheme};
+use crate::{
+    line_drawing_glyph, Cell, ColorSource, CursorLook, CursorShape, SavedCursor, TerminalState,
+    TerminalTheme,
+};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -322,6 +325,10 @@ fn a_csi_with_a_marker_or_an_intermediate_changes_nothing() {
         // A second intermediate after the ? makes neither DECSET nor DECRST.
         "\x1b[?1049 h",
         "\x1b[?1049 l",
+        // Only the one intermediate SP makes DECSCUSR. CSI q is DECLL.
+        "\x1b[5q",
+        "\x1b[?5 q",
+        "\x1b[5  q",
     ]);
 }
 
@@ -2339,6 +2346,7 @@ fn a_change_of_one_field_makes_the_terminals_unequal() {
         }),
         ("g1_selected", |t| t.character_sets.g1_selected = true),
         ("cursor_visible", |t| t.cursor_visible = !t.cursor_visible),
+        ("cursor_look", |t| t.cursor_look.blink = true),
         ("selection_fg", |t| t.selection_fg = None),
         ("selection_bg", |t| t.selection_bg = None),
         ("override_fg", |t| t.override_fg = Some((1, 2, 3))),
@@ -2520,4 +2528,150 @@ fn an_osc_4_and_an_osc_104_read_more_entries_than_vte_gives_parameters() {
             );
         }
     }
+}
+
+// Tests of the look of the cursor: DECSCUSR, mode 12, OSC 12, and OSC 112.
+
+/// The shape and the blink of the cursor after `output`.
+fn shape_and_blink(output: &str) -> (CursorShape, bool) {
+    let CursorLook { shape, blink, .. } = feed_text(output).cursor_look();
+    (shape, blink)
+}
+
+#[test]
+fn the_cursor_of_a_new_terminal_is_a_steady_block_with_no_color_of_its_own() {
+    assert_eq!(
+        feed_text("").cursor_look(),
+        CursorLook {
+            shape: CursorShape::Block,
+            blink: false,
+            color: None
+        }
+    );
+}
+
+#[test]
+fn decscusr_sets_the_shape_and_the_blink() {
+    // CASE_DECSCUSR in xterm's charproc.c. A missing value and 0 are the same
+    // as 1. The start is a look that each case changes.
+    for (style, expected) in [
+        ("", (CursorShape::Block, true)),
+        ("0", (CursorShape::Block, true)),
+        ("1", (CursorShape::Block, true)),
+        ("2", (CursorShape::Block, false)),
+        ("3", (CursorShape::Underline, true)),
+        ("4", (CursorShape::Underline, false)),
+        ("5", (CursorShape::Bar, true)),
+        ("6", (CursorShape::Bar, false)),
+        // Only the first parameter counts.
+        ("6;3", (CursorShape::Bar, false)),
+    ] {
+        let start = if matches!(expected, (CursorShape::Bar, _)) {
+            "\x1b[3 q"
+        } else {
+            "\x1b[5 q"
+        };
+        assert_eq!(
+            shape_and_blink(&format!("{start}\x1b[{style} q")),
+            expected,
+            "DECSCUSR {style:?}"
+        );
+    }
+}
+
+#[test]
+fn a_decscusr_with_an_unknown_value_changes_nothing() {
+    for style in ["7", "100", "65535"] {
+        assert_eq!(
+            shape_and_blink(&format!("\x1b[5 q\x1b[{style} q")),
+            (CursorShape::Bar, true),
+            "DECSCUSR {style}"
+        );
+    }
+}
+
+#[test]
+fn the_last_of_decscusr_and_mode_12_sets_the_blink() {
+    // In xterm, both write `cursor_blink_esc`. Mode 12 keeps the shape.
+    for (output, expected) in [
+        ("\x1b[?12h", (CursorShape::Block, true)),
+        ("\x1b[?12h\x1b[?12l", (CursorShape::Block, false)),
+        ("\x1b[6 q\x1b[?12h", (CursorShape::Bar, true)),
+        ("\x1b[3 q\x1b[?12l", (CursorShape::Underline, false)),
+        ("\x1b[?12l\x1b[3 q", (CursorShape::Underline, true)),
+        ("\x1b[?12h\x1b[2 q", (CursorShape::Block, false)),
+        // Terminfo gives the modes in one list, for example in `cvvis`.
+        ("\x1b[?12;25h", (CursorShape::Block, true)),
+    ] {
+        assert_eq!(shape_and_blink(output), expected, "{output:?}");
+    }
+}
+
+#[test]
+fn the_color_of_the_cursor_is_the_color_of_the_last_osc_12_until_an_osc_112() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+    for (output, expected) in [
+        ("a", None),
+        ("\x1b]12;#102030\x07", Some((16, 32, 48))),
+        ("\x1b]12;rgb:40/50/60\x1b\\", Some((64, 80, 96))),
+        // A query and a value that is no color keep the color.
+        ("\x1b]12;?\x07", Some((64, 80, 96))),
+        ("\x1b]12;bogus\x07", Some((64, 80, 96))),
+        ("\x1b]12\x07", Some((64, 80, 96))),
+        // The default text color and its reset are not the color of the cursor.
+        ("\x1b]10;#708090\x07\x1b]110\x07", Some((64, 80, 96))),
+        ("\x1b]112\x07", None),
+        ("\x1b]12;#0a0b0c\x07\x1b]112;\x1b\\", None),
+    ] {
+        term.process_output(output).expect("a feed");
+        assert_eq!(term.cursor_look().color, expected, "after {output:?}");
+    }
+}
+
+#[test]
+fn decstr_and_ris_give_a_steady_block_and_keep_the_color_of_the_cursor() {
+    // ReallyReset in xterm's charproc.c sets the shape and the blink in both
+    // forms of the reset. It keeps the color, as the colors of OSC 10 and 11.
+    for reset in [DECSTR, "\x1bc"] {
+        for start in ["\x1b[5 q", "\x1b[4 q\x1b[?12h"] {
+            let state = feed_text(&format!("{start}\x1b]12;#102030\x07{reset}"));
+            assert_eq!(
+                state.cursor_look(),
+                CursorLook {
+                    color: Some((16, 32, 48)),
+                    ..CursorLook::default()
+                },
+                "{start:?} then {reset:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_restore_of_the_cursor_keeps_its_look() {
+    for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
+        let state = feed_text(&format!("{save}\x1b[5 q\x1b]12;#102030\x07{restore}"));
+        assert_eq!(
+            state.cursor_look(),
+            CursorLook {
+                shape: CursorShape::Bar,
+                blink: true,
+                color: Some((16, 32, 48)),
+            },
+            "{restore:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clone_keeps_the_look_of_the_cursor() {
+    let state = feed_text("\x1b[3 q\x1b]12;#102030\x07");
+    assert_eq!(
+        state.clone().cursor_look(),
+        CursorLook {
+            shape: CursorShape::Underline,
+            blink: true,
+            color: Some((16, 32, 48)),
+        }
+    );
 }
