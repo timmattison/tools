@@ -224,6 +224,22 @@ fn a_text_shows_in_the_columns_of_its_characters() {
     }
 }
 
+/// An emoji sequence is one picture in some terminals, but the draw gives each of
+/// its characters its own columns. The text after it must show too.
+#[test]
+fn a_text_after_an_emoji_sequence_shows_to_its_last_character() {
+    for (text, letters) in [
+        ("👨\u{200d}👩\u{200d}👧\u{200d}👦 trip", "AAAAAAAA trip"),
+        ("👍🏽👍🏽 trip", "AAAAAAAA trip"),
+    ] {
+        let last = |text| {
+            let canvas = canvas_with_text(0, 0, text, style(12.0));
+            changed_columns(&canvas).expect("the text shows").1
+        };
+        assert_eq!(last(text), last(letters), "{text}");
+    }
+}
+
 #[test]
 fn the_size_of_a_text_scales_its_columns() {
     let last = |size| {
