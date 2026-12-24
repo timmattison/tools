@@ -1550,6 +1550,12 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         &[],
         &[(HOOK, NOT_READ, 1)],
     );
+    // With no words of its own, a sourced file has the arguments of its caller.
+    assert_hook(
+        "run() { . ./scripts/run.sh; }\nrun ./scripts/checks.sh\n",
+        &[("scripts/run.sh", "\"$@\"\n"), checks],
+        &[(checks.0, SLOW, 1)],
+    );
     // The words run where the script runs them.
     assert_hook(
         "in_web() { (cd web && \"$@\"); }\nin_web pnpm check\n",
