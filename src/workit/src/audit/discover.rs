@@ -234,8 +234,8 @@ fn root_above(directory: &Directory, root: &Path) -> String {
 fn no_workspace(directory: &Directory) -> String {
     format!(
         "{} holds no Cargo workspace. Give a directory that holds a {MANIFEST}. The audit does \
-         not read a hidden directory, a linked worktree, a `target` or `node_modules` directory, \
-         or a directory that .gitignore excludes.",
+         not read a hidden directory, a linked worktree, a symbolic link, a `target` or \
+         `node_modules` directory, or a directory that a .gitignore of a git repository excludes.",
         directory.named.display()
     )
 }

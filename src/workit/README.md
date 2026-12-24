@@ -91,7 +91,8 @@ The audit reports one table for each repository. The name of the repository is `
 `origin`. If there is no such remote, the name is the name of the directory.
 
 The walk does not read a linked worktree, a `target` or `node_modules` directory, a hidden directory, or a
-directory that a `.gitignore` excludes. A linked worktree is a correct argument.
+directory that a `.gitignore` of a git repository excludes. It does not follow a symbolic link. A linked
+worktree is a correct argument, and so is a symbolic link.
 
 ### The pre-commit hook
 
