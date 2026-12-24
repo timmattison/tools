@@ -10,7 +10,9 @@ use chrono::Local;
 use crate::replay::project::Project;
 use crate::replay::timeline::{Pace, Timeline};
 use crate::replay::tree::Tree;
-use crate::source::{self, number, DateRange, EmptyRange, SourceArgs, SourceError, WriteError};
+use crate::source::{
+    self, number, DateRange, EmptyRange, RangeArgs, SourceArgs, SourceError, WriteError,
+};
 
 pub mod page;
 pub mod project;
@@ -23,6 +25,9 @@ pub struct ReplayArgs {
     /// The directory of the project. A worktree counts as its repository [default: the root of the git repository that holds the current directory]
     #[arg(long, value_name = "DIR")]
     project: Option<PathBuf>,
+
+    #[command(flatten)]
+    days: RangeArgs,
 
     #[command(flatten)]
     source: SourceArgs,
@@ -105,7 +110,7 @@ impl ReplayArgs {
     ///
     /// Returns [`EmptyRange`] when `--since` is after `--until`.
     pub fn range(&self) -> Result<DateRange, EmptyRange> {
-        self.source.range()
+        self.days.range()
     }
 
     /// Reads the transcripts, writes the page of the events in `range`, and
@@ -146,7 +151,7 @@ impl ReplayArgs {
             },
         );
         let page = page::render(&project.name(), &tree, &timeline)?;
-        source::write_page(&self.output, page)?;
+        source::write_file(&self.output, page)?;
         Ok(())
     }
 
