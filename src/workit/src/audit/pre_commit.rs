@@ -215,6 +215,20 @@ const NPM_OPTIONS_AFTER_SCRIPT: [&str; 3] = ["-r", "-F", SHORT_WORKSPACE];
 /// The commands of a package manager that run no script of the hook.
 const INSTALL_COMMANDS: [&str; 3] = ["install", "i", "ci"];
 
+/// The commands of npm that run the script `TEST_SCRIPT`, some of them after an
+/// installation. pnpm has a part of them.
+const TEST_COMMANDS: [&str; 8] = [
+    "t",
+    "tst",
+    "it",
+    "install-test",
+    "cit",
+    "sit",
+    "clean-install-test",
+    "install-ci-test",
+];
+const TEST_SCRIPT: &str = "test";
+
 const SHELL_EXTENSIONS: [&str; 4] = ["sh", "bash", "zsh", "ksh"];
 const OTHER_EXTENSIONS: [&str; 10] = [
     "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "py", "rb", "pl",
@@ -938,6 +952,8 @@ impl Reader<'_> {
     ) {
         let mut directory = context.current.clone();
         let mut selects_packages = false;
+        // Only npm and pnpm have `TEST_COMMANDS`, and only without `run`.
+        let mut has_test_commands = manager.is_one_of(&[NPM, PNPM]);
         let mut words = words;
         let (from_script, script) = loop {
             let from_script = words;
@@ -973,7 +989,7 @@ impl Reader<'_> {
                 }
                 "workspaces" if manager.is_one_of(&[YARN]) => selects_packages = true,
                 _ if SELECT_OPTIONS.contains(&option) => selects_packages = true,
-                "run" | "run-script" => {}
+                "run" | "run-script" => has_test_commands = false,
                 "exec" | "dlx" | "x" => {
                     let mut context = context.in_directory(directory);
                     return self.start(words, None, input, &mut context);
@@ -993,7 +1009,7 @@ impl Reader<'_> {
         }
         // After `--`, each word is an argument of the script.
         let is_own = |word: &&Word| word.code != "--";
-        let mut own = from_script.iter().take_while(is_own);
+        let own = from_script.iter().take_while(is_own);
         if selects_packages || own.clone().any(|word| selects_after_script(manager, word)) {
             let reason = format!("`{command}` runs a script of a different package");
             return self.refuse(&context.source.file, reason);
@@ -1015,13 +1031,18 @@ impl Reader<'_> {
         // The first word can be the value of an option. Then a later word
         // names the script.
         let found = manifest.as_ref().and_then(|manifest| {
-            let is_script = |word: &Word| manifest.script(word.literal()?);
-            let index = own.position(|word| is_script(word).is_some())?;
-            Some((manifest, from_script.get(index..)?.split_first()?))
+            let (index, name) = own.enumerate().find_map(|(index, word)| {
+                let name = match word.literal()? {
+                    name if has_test_commands && TEST_COMMANDS.contains(&name) => TEST_SCRIPT,
+                    name => name,
+                };
+                manifest.script(name).map(|_| (index, name))
+            })?;
+            Some((manifest, name, from_script.get(index + 1..)?))
         });
         match found {
-            Some((manifest, (name, words))) => {
-                self.package_script(manifest, &name.text, words, input, context);
+            Some((manifest, name, words)) => {
+                self.package_script(manifest, name, words, input, context);
             }
             // The words are a program of a dependency, with its arguments.
             // They are fewer than the words of this call, thus the walk ends.

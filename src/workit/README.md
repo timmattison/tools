@@ -115,7 +115,8 @@ gives `"$@"`, `"$*"`, or a part of them to a program that can run them. A progra
 example `echo`, `grep` or `git`, cannot. A package manager puts such words at the end of the script.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
-the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. An option
+the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The short
+names of `npm test`, for example `npm t` and `npm it`, mean the script `test`. An option
 that selects a different package gives `pre-commit-not-read`, also after the name of the script.
 
 The audit follows `cd`, `pushd` and subshells to find the `package.json` of a script. It reads a function in
