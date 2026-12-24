@@ -1796,8 +1796,20 @@ fn the_arguments_of_cargo_can_hold_the_separator() {
 
 #[test]
 fn a_command_with_the_arguments_counts_one_time() {
-    let run = "run() { \"$@\"; }\n";
-    assert_hook(&format!("{run}run cargo test\n"), &[], &[(HOOK, SLOW, 1)]);
+    for hook in [
+        "run() { \"$@\"; }\nrun cargo test\n",
+        // The call of the function in its own body is not one more use.
+        "retry() { \"$@\" || retry \"$@\"; }\nretry cargo test\n",
+        "retry() { n=$1; shift; \"$@\" || retry 2 \"$@\"; }\nretry 3 cargo test\n",
+    ] {
+        assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
+    }
+    // The words run only in `web`, where the script is fast.
+    assert_hook(
+        "in_web() { (cd web && \"$@\") || in_web \"$@\"; }\nin_web pnpm check\n",
+        &SLOW_AT_THE_TOP,
+        &[],
+    );
 }
 
 #[test]
@@ -1814,6 +1826,12 @@ fn a_command_in_two_parts_is_not_read_and_never_clean() {
         "run() { . ./scripts/run.sh; }\nrun nice\n",
         &script,
         &[(HOOK, NOT_READ, 1), (script[0].0, SLOW, 1)],
+    );
+    // The function gives a part of the command in the call of itself.
+    assert_hook(
+        "run() { if test -n \"$CI\"; then \"$@\"; else run pnpm \"$@\"; fi; }\nrun check\n",
+        &[("package.json", SLOW_PACKAGE)],
+        &[(HOOK, NOT_READ, 1)],
     );
     // With no call, or with no words in it, the function has no arguments.
     for hook in [
