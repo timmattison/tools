@@ -8,11 +8,13 @@ use std::sync::LazyLock;
 use nle_plugins::Host;
 use tempfile::TempDir;
 
-/// The plugin of each form, the analyzer, and the plugin of the sandbox tests.
+/// The plugin of each form, the analyzer, the renderer, and the plugin of the
+/// sandbox tests.
 pub(crate) const EVENT_FORM: &str = "nle-example-filter";
 pub(crate) const IN_PLACE_FORM: &str = "nle-example-in-place-filter";
 pub(crate) const SPAN_FORM: &str = "nle-example-span-filter";
 pub(crate) const ANALYZER: &str = "nle-example-analyzer";
+pub(crate) const RENDERER: &str = "nle-example-renderer";
 pub(crate) const CONFORMANCE: &str = "nle-conformance-guest";
 
 /// The target that an author builds a plugin for.
@@ -37,7 +39,8 @@ pub(crate) fn build(target: &[&str]) {
     let output = childenv::fixture_command(cargo)
         .args(["build", "--locked", "--release"])
         .args(["-p", EVENT_FORM, "-p", IN_PLACE_FORM])
-        .args(["-p", SPAN_FORM, "-p", ANALYZER, "-p", CONFORMANCE])
+        .args(["-p", SPAN_FORM, "-p", ANALYZER, "-p", RENDERER])
+        .args(["-p", CONFORMANCE])
         .args(target)
         .arg("--target-dir")
         .arg(build_directory())
@@ -90,13 +93,22 @@ pub(crate) fn install_in(package: &str, folder: &Path) {
     fs::copy(component, folder.join("plugin.wasm")).expect("the component");
 }
 
-/// Installs the conformance plugin in `folder` as an analyzer. Its component is
-/// a span filter and an analyzer, and the type in the manifest decides.
+/// Installs the conformance plugin in `folder` as an analyzer.
 pub(crate) fn install_conformance_analyzer_in(folder: &Path) {
+    install_conformance_as("analyzer", folder);
+}
+
+/// Installs the conformance plugin in `folder` with the type `plugin_type`. Its
+/// component is a span filter, an analyzer, and a renderer, and the type in the
+/// manifest decides.
+pub(crate) fn install_conformance_as(plugin_type: &str, folder: &Path) {
     install_in(CONFORMANCE, folder);
     let path = folder.join("plugin.json");
     let text = fs::read_to_string(&path).expect("the manifest");
     let mut manifest: serde_json::Value = serde_json::from_str(&text).expect("the manifest");
-    manifest["type"] = "analyzer".into();
+    manifest["type"] = plugin_type.into();
+    if plugin_type == "renderer" {
+        manifest["lookback"] = 1.into();
+    }
     fs::write(&path, manifest.to_string()).expect("the manifest");
 }

@@ -8114,6 +8114,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nle-example-renderer"
+version = "0.1.0"
+dependencies = [
+ "nle-plugin-guest",
+]
+
+[[package]]
 name = "nle-example-span-filter"
 version = "0.1.0"
 dependencies = [
