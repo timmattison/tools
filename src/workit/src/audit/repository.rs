@@ -33,6 +33,11 @@ impl Repository {
         path.starts_with(&self.path) && top_of(path).is_none_or(|top| self.path.starts_with(top))
     }
 
+    /// Whether a problem at `path` leaves a part of this repository unread.
+    pub fn is_touched_by(&self, path: &Path) -> bool {
+        self.holds(path)
+    }
+
     /// The path `path` relative to the top directory, with `/` between its
     /// parts.
     pub fn relative(&self, path: &Path) -> String {
@@ -116,5 +121,34 @@ fn origin(top: &Path) -> Result<Option<String>, String> {
         // Git exits with 2 when the checkout has no such remote.
         Some(2) => Ok(None),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_problem_in_or_above_a_repository_touches_it() {
+        let repository = Repository {
+            name: "repo".to_owned(),
+            path: PathBuf::from("/nowhere/u/repo"),
+            workspaces: Vec::new(),
+            findings: Vec::new(),
+            complete: true,
+            whole: true,
+            accepted: 0,
+        };
+        for (path, expected) in [
+            ("/nowhere/u/repo/a", true),
+            ("/nowhere/u", true),
+            ("/nowhere/u/other", false),
+        ] {
+            assert_eq!(
+                repository.is_touched_by(Path::new(path)),
+                expected,
+                "{path}"
+            );
+        }
     }
 }

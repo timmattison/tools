@@ -1388,3 +1388,37 @@ fn an_entry_of_a_repository_with_a_directory_that_the_walk_cannot_read_is_a_note
     );
     assert_eq!(run.code, Some(2), "{}", run.stderr);
 }
+
+#[test]
+fn a_remote_that_cannot_be_read_does_not_touch_a_repository_below() {
+    let fixture = Fixture::empty()
+        .write("outer/Cargo.toml", ROOT_MANIFEST)
+        .write("outer/a/Cargo.toml", PACKAGE)
+        .write("outer/a/src/lib.rs", "")
+        .write("outer/inner/Cargo.toml", ROOT_MANIFEST)
+        .write("outer/inner/a/Cargo.toml", PACKAGE)
+        .write("outer/inner/a/src/lib.rs", "")
+        .git("outer", &["init", "--quiet"])
+        .git("outer/inner", &["init", "--quiet"])
+        // Git refuses a configuration that does not parse.
+        .write("outer/.git/config", "[");
+
+    let run = fixture.run(&["audit", "--json", "outer"]);
+    let document = run.json();
+    let complete: Vec<_> = document["repositories"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|repository| (repository["repository"].as_str(), &repository["complete"]))
+        .collect();
+    assert_eq!(
+        complete,
+        [
+            (Some("outer"), &Value::Bool(false)),
+            (Some("inner"), &Value::Bool(true))
+        ],
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+}

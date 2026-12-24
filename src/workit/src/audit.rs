@@ -205,7 +205,7 @@ fn audit(named: &[PathBuf], entries: &[allow::Entry]) -> Report {
     for repository in &mut repositories {
         repository.complete = !problems
             .iter()
-            .any(|problem| repository.holds(&problem.path));
+            .any(|problem| repository.is_touched_by(&problem.path));
         repository.whole = directories
             .iter()
             .any(|directory| directory.holds(&repository.path));
