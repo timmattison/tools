@@ -3,9 +3,12 @@
 //! cross each form with each spelling, because a form that the reader does not
 //! know gives a wrong result with no message.
 
+use std::collections::BTreeMap;
 use std::fs;
 
 use tempfile::TempDir;
+
+use super::super::Rule;
 
 /// The place of the command in a start.
 const PLACE: &str = "{}";
@@ -47,7 +50,7 @@ const STARTS: [&str; 32] = [
 ];
 
 /// Each spelling of a command that is slow, or that the reader cannot follow.
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 24] = [
     "cargo test",
     "$HOME/.cargo/bin/cargo test",
     "cargo $FLAGS test",
@@ -70,6 +73,8 @@ const COMMANDS: [&str; 22] = [
     "yarn workspace web test",
     "npm test -w web",
     "pnpm --reporter silent check",
+    "cargo run -- ./scripts/checks.sh",
+    "cargo run -q -p xtask -- bash scripts/checks.sh",
 ];
 
 /// Commands that run nothing slow.
@@ -108,6 +113,33 @@ const UNKNOWN_DIRECTORY_HOOKS: [&str; 3] = [
     "sh -c \"cd $DIR && pnpm tsc --noEmit\"\n",
 ];
 
+/// Each shell that names no script, or a script from the directory of the
+/// source.
+const SHELL_COMMANDS: [&str; 5] = [
+    "bash",
+    "nice bash",
+    "sh -s",
+    "bash \"${0%/*}/fast.sh\"",
+    "bash \"${0%/*}/checks.sh\"",
+];
+
+/// Each way to give a command its standard input.
+const INPUTS: [&str; 4] = [
+    PLACE,
+    "{} <<< 'cargo test'",
+    "echo 'cargo test' | {}",
+    "{} <<EOF\ncargo test\nEOF",
+];
+
+/// The words that a source can put before a command.
+const PREFIXES: [&str; 3] = ["", "nice ", "setsid "];
+
+/// The script that holds the lines of a function body.
+const SPLIT_SCRIPT: &str = "scripts/run.sh";
+
+/// The expansion whose value is the directory of the source that holds it.
+const OWN_DIRECTORY: &str = "${0%/*}";
+
 /// The scripts and the packages that the commands name.
 const FILES: [(&str, &str); 4] = [
     ("scripts/checks.sh", "cargo test\n"),
@@ -138,8 +170,9 @@ impl Fixture {
         fs::write(path, text).expect("write the file");
     }
 
-    /// Whether the audit reports nothing for the hook `hook`.
-    fn is_clean(&self, hook: &str) -> bool {
+    /// The package, the rule and the count of each finding about the hook
+    /// `hook`, in order.
+    fn findings(&self, hook: &str) -> Vec<(String, Rule, usize)> {
         self.write(super::HOOK, hook);
         // The reader compares canonical paths.
         let top = self
@@ -147,7 +180,37 @@ impl Fixture {
             .path()
             .canonicalize()
             .expect("canonical fixture path");
-        super::findings(&top).is_empty()
+        let mut findings: Vec<_> = super::findings(&top)
+            .into_iter()
+            .map(|finding| (finding.package, finding.rule, finding.count))
+            .collect();
+        findings.sort();
+        findings
+    }
+
+    /// Whether the audit reports nothing for the hook `hook`.
+    fn is_clean(&self, hook: &str) -> bool {
+        self.findings(hook).is_empty()
+    }
+
+    /// The findings about the hook `hook`, which runs `SPLIT_SCRIPT` with the
+    /// lines `lines`. The findings of the script count for the hook, because
+    /// the call of the script can give a part of the command.
+    fn script_findings(&self, lines: &str, hook: &str) -> Vec<(String, Rule, usize)> {
+        self.write(SPLIT_SCRIPT, &format!("{lines}\n"));
+        let mut counts = BTreeMap::new();
+        for (package, rule, count) in self.findings(hook) {
+            let package = if package == SPLIT_SCRIPT {
+                super::HOOK.to_owned()
+            } else {
+                package
+            };
+            *counts.entry((package, rule)).or_insert(0) += count;
+        }
+        counts
+            .into_iter()
+            .map(|((package, rule), count)| (package, rule, count))
+            .collect()
     }
 }
 
@@ -185,8 +248,15 @@ fn no_split_of_a_slow_command_is_clean() {
         for (space, _) in command.match_indices(' ') {
             let (head, tail) = command.split_at(space);
             let tail = tail.trim_start();
-            for body in [format!("\"$@\" {tail}"), format!("setsid \"$@\" {tail}")] {
-                let hook = format!("run() {{ {body}; }}\nrun {head}\n");
+            // The body of the function, and the words of its call.
+            let splits = [
+                (format!("\"$@\" {tail}"), head),
+                (format!("setsid \"$@\" {tail}"), head),
+                (format!("{head} \"$@\""), tail),
+                (format!("setsid {head} \"$@\""), tail),
+            ];
+            for (body, call) in splits {
+                let hook = format!("run() {{ {body}; }}\nrun {call}\n");
                 if fixture.is_clean(&hook) {
                     clean.push(hook);
                 }
@@ -194,9 +264,77 @@ fn no_split_of_a_slow_command_is_clean() {
         }
     }
     // The limit of `UNSEEN_BEHIND_UNKNOWN_PROGRAM`.
-    let limit = ["$RUNNER", "'$RUNNER'"];
-    let limit = limit.map(|head| format!("run() {{ setsid \"$@\" test; }}\nrun {head}\n"));
+    let limit: Vec<_> = ["$RUNNER", "'$RUNNER'"]
+        .iter()
+        .flat_map(|name| {
+            [
+                format!("run() {{ setsid \"$@\" test; }}\nrun {name}\n"),
+                format!("run() {{ setsid {name} \"$@\"; }}\nrun test\n"),
+            ]
+        })
+        .collect();
     assert_eq!(clean, limit);
+}
+
+/// A function or a script can hold one part of a command, and its call the
+/// other part. The audit must give the same findings as for the full command.
+#[test]
+fn a_split_command_gives_the_findings_of_the_full_command() {
+    let fixture = Fixture::new();
+    let mut differences = Vec::new();
+    let commands = COMMANDS.iter().chain(&FAST_COMMANDS).chain(&SHELL_COMMANDS);
+    for &command in commands {
+        // The last split puts the full command in the call.
+        let splits: Vec<_> = command
+            .match_indices(' ')
+            .map(|(space, _)| command.split_at(space))
+            .map(|(head, tail)| (head, tail.trim_start()))
+            .chain([(command, "")])
+            .collect();
+        for input in INPUTS {
+            for prefix in PREFIXES {
+                let lines = |words: &str| input.replace(PLACE, &format!("{prefix}{words}"));
+                let full_lines = lines(command);
+                let full_function = format!("run() {{\n{full_lines}\n}}\nrun\n");
+                let full_function_findings = fixture.findings(&full_function);
+                let full_script = format!("./{SPLIT_SCRIPT}\n");
+                let full_script_findings = fixture.script_findings(&full_lines, &full_script);
+                for &(head, tail) in &splits {
+                    let split_lines = lines(format!("\"$@\" {tail}").trim_end());
+
+                    let split_function = format!("run() {{\n{split_lines}\n}}\nrun {head}\n");
+                    let split_findings = fixture.findings(&split_function);
+                    if split_findings != full_function_findings {
+                        differences.push(format!(
+                            "function: full {full_function:?} gives \
+                             {full_function_findings:?}, split {split_function:?} gives \
+                             {split_findings:?}"
+                        ));
+                    }
+
+                    // In a script, this word names the directory of the hook.
+                    if head.contains(OWN_DIRECTORY) {
+                        continue;
+                    }
+                    let split_script = format!("./{SPLIT_SCRIPT} {head}\n");
+                    let split_findings = fixture.script_findings(&split_lines, &split_script);
+                    if split_findings != full_script_findings {
+                        differences.push(format!(
+                            "script: full {full_lines:?} gives {full_script_findings:?}, \
+                             split {split_lines:?} with {split_script:?} gives \
+                             {split_findings:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
 }
 
 #[test]
