@@ -11,6 +11,9 @@ the root file, and it follows each `mod` item to the file that rustc reads for i
 
 It does not evaluate a `cfg`, thus a module for a different platform is part of the tree.
 
+It does not expand a macro. If an argument of a macro names a module or its file (`mod $name;`), the answer is
+"test", because nobody knows the file. A wrong "test" is the safe side.
+
 A file that cannot be read, a file that does not parse, and a `mod` item with no file are errors. None of
 them means "no test".
 

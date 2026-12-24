@@ -21,7 +21,8 @@
 //! An attribute whose name holds the text `test`, for example `#[gtest]`, counts
 //! as a test, also when nobody knows the attribute. A wrong "test" keeps one
 //! harness that nobody needs. A wrong "no test" tells a person to turn a test
-//! off.
+//! off. For the same reason, `mod $name;` and `#[path = $file]` in a macro count
+//! as a test: the walk does not expand the macro, thus it does not know the file.
 //!
 //! # What this crate does not see
 //!
@@ -203,11 +204,19 @@ impl Tree {
                 [TokenTree::Punct(hash), TokenTree::Group(attribute), after @ ..]
                     if hash.as_char() == '#' && attribute.delimiter() == Delimiter::Bracket =>
                 {
-                    if names_a_test(attribute.stream()) {
+                    if names_a_test(attribute.stream())
+                        || takes_its_path_from_a_macro(attribute.stream())
+                    {
                         return Ok(true);
                     }
                     paths.extend(path_values(attribute.stream()));
                     after
+                }
+                // `mod $name;`: only an expansion of the macro gives the file.
+                [TokenTree::Ident(keyword), TokenTree::Punct(dollar), TokenTree::Ident(_), TokenTree::Punct(end), ..]
+                    if keyword == "mod" && dollar.as_char() == '$' && end.as_char() == ';' =>
+                {
+                    return Ok(true);
                 }
                 [TokenTree::Ident(keyword), TokenTree::Ident(name), TokenTree::Punct(end), after @ ..]
                     if keyword == "mod" && end.as_char() == ';' =>
@@ -297,6 +306,22 @@ const CFG_ATTR: &str = "cfg_attr";
 /// The attribute that makes a test, and whose name does not hold `test`.
 const QUICKCHECK: &str = "quickcheck";
 
+/// The attribute that names the file of a module.
+const PATH: &str = "path";
+
+/// Whether the content of an attribute is `path = $argument` of a macro, also
+/// in a `cfg_attr`.
+fn takes_its_path_from_a_macro(attribute: TokenStream) -> bool {
+    let (name, arguments) = split_attribute(attribute);
+    if name == CFG_ATTR {
+        return conditional_attributes(arguments)
+            .into_iter()
+            .any(takes_its_path_from_a_macro);
+    }
+    name == PATH
+        && matches!(arguments.as_slice(), [_, TokenTree::Punct(dollar), ..] if dollar.as_char() == '$')
+}
+
 /// The values of `path = "…"` in the content of one attribute. A `cfg_attr` can
 /// hold some of them.
 fn path_values(attribute: TokenStream) -> Vec<String> {
@@ -306,7 +331,7 @@ fn path_values(attribute: TokenStream) -> Vec<String> {
             .into_iter()
             .flat_map(path_values)
             .collect(),
-        "path" => match arguments.as_slice() {
+        PATH => match arguments.as_slice() {
             [TokenTree::Punct(_), TokenTree::Literal(value)] => {
                 syn::parse_str::<syn::LitStr>(&value.to_string())
                     .map(|value| value.value())
