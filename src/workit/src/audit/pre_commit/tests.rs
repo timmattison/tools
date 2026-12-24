@@ -3,12 +3,9 @@
 //! cross each form with each spelling, because a form that the reader does not
 //! know gives a wrong result with no message.
 
-use std::collections::BTreeMap;
 use std::fs;
 
 use tempfile::TempDir;
-
-use super::super::Rule;
 
 /// The place of the command in a start.
 const PLACE: &str = "{}";
@@ -145,9 +142,6 @@ const PREFIXES: [&str; 3] = ["", "nice ", "setsid "];
 /// The script that holds the lines of a function body.
 const SPLIT_SCRIPT: &str = "scripts/run.sh";
 
-/// The expansion whose value is the directory of the source that holds it.
-const OWN_DIRECTORY: &str = "${0%/*}";
-
 /// The scripts and the packages that the commands name.
 const FILES: [(&str, &str); 4] = [
     ("scripts/checks.sh", "cargo test\n"),
@@ -178,9 +172,8 @@ impl Fixture {
         fs::write(path, text).expect("write the file");
     }
 
-    /// The package, the rule and the count of each finding about the hook
-    /// `hook`, in order.
-    fn findings(&self, hook: &str) -> Vec<(String, Rule, usize)> {
+    /// Whether the audit reports nothing for the hook `hook`.
+    fn is_clean(&self, hook: &str) -> bool {
         self.write(super::HOOK, hook);
         // The reader compares canonical paths.
         let top = self
@@ -188,37 +181,18 @@ impl Fixture {
             .path()
             .canonicalize()
             .expect("canonical fixture path");
-        let mut findings: Vec<_> = super::findings(&top)
-            .into_iter()
-            .map(|finding| (finding.package, finding.rule, finding.count))
-            .collect();
-        findings.sort();
-        findings
+        super::findings(&top).is_empty()
     }
 
-    /// Whether the audit reports nothing for the hook `hook`.
-    fn is_clean(&self, hook: &str) -> bool {
-        self.findings(hook).is_empty()
-    }
-
-    /// The findings about the hook `hook`, which runs `SPLIT_SCRIPT` with the
-    /// lines `lines`. The findings of the script count for the hook, because
-    /// the call of the script can give a part of the command.
-    fn script_findings(&self, lines: &str, hook: &str) -> Vec<(String, Rule, usize)> {
+    /// Whether the audit reports nothing for a function with the lines `lines`,
+    /// and for the script `SPLIT_SCRIPT` with these lines. The hook calls each of
+    /// them with the words `words`.
+    fn are_clean(&self, lines: &str, words: &str) -> [bool; 2] {
         self.write(SPLIT_SCRIPT, &format!("{lines}\n"));
-        let mut counts = BTreeMap::new();
-        for (package, rule, count) in self.findings(hook) {
-            let package = if package == SPLIT_SCRIPT {
-                super::HOOK.to_owned()
-            } else {
-                package
-            };
-            *counts.entry((package, rule)).or_insert(0) += count;
-        }
-        counts
-            .into_iter()
-            .map(|((package, rule), count)| (package, rule, count))
-            .collect()
+        [
+            self.is_clean(&format!("run() {{\n{lines}\n}}\nrun {words}\n")),
+            self.is_clean(&format!("./{SPLIT_SCRIPT} {words}\n")),
+        ]
     }
 }
 
@@ -247,50 +221,12 @@ fn no_form_of_a_slow_command_is_clean() {
     assert_eq!(clean, limit);
 }
 
-/// The function can give the last words of a command, and its call the first
-/// ones.
+/// A function or a script can hold one part of a command, and its call the
+/// other part. When the full command has a finding, no split of it is clean.
 #[test]
-fn no_split_of_a_slow_command_is_clean() {
+fn a_split_of_a_slow_command_is_never_clean() {
     let fixture = Fixture::new();
     let mut clean = Vec::new();
-    for command in COMMANDS {
-        for (space, _) in command.match_indices(' ') {
-            let (head, tail) = command.split_at(space);
-            let tail = tail.trim_start();
-            // The body of the function, and the words of its call.
-            let splits = [
-                (format!("\"$@\" {tail}"), head),
-                (format!("setsid \"$@\" {tail}"), head),
-                (format!("{head} \"$@\""), tail),
-                (format!("setsid {head} \"$@\""), tail),
-            ];
-            for (body, call) in splits {
-                let hook = format!("run() {{ {body}; }}\nrun {call}\n");
-                if fixture.is_clean(&hook) {
-                    clean.push(hook);
-                }
-            }
-        }
-    }
-    // The limit of `UNSEEN_BEHIND_UNKNOWN_PROGRAM`.
-    let limit: Vec<_> = ["$RUNNER", "'$RUNNER'"]
-        .iter()
-        .flat_map(|name| {
-            [
-                format!("run() {{ setsid \"$@\" test; }}\nrun {name}\n"),
-                format!("run() {{ setsid {name} \"$@\"; }}\nrun test\n"),
-            ]
-        })
-        .collect();
-    assert_eq!(clean, limit);
-}
-
-/// A function or a script can hold one part of a command, and its call the
-/// other part. The audit must give the same findings as for the full command.
-#[test]
-fn a_split_command_gives_the_findings_of_the_full_command() {
-    let fixture = Fixture::new();
-    let mut differences = Vec::new();
     let commands = COMMANDS.iter().chain(&FAST_COMMANDS).chain(&SHELL_COMMANDS);
     for &command in commands {
         // The last split puts the full command in the call.
@@ -303,46 +239,32 @@ fn a_split_command_gives_the_findings_of_the_full_command() {
         for input in INPUTS {
             for prefix in PREFIXES {
                 let lines = |words: &str| input.replace(PLACE, &format!("{prefix}{words}"));
-                let full_lines = lines(command);
-                let full_function = format!("run() {{\n{full_lines}\n}}\nrun\n");
-                let full_function_findings = fixture.findings(&full_function);
-                let full_script = format!("./{SPLIT_SCRIPT}\n");
-                let full_script_findings = fixture.script_findings(&full_lines, &full_script);
+                let full = fixture.are_clean(&lines(command), "");
                 for &(head, tail) in &splits {
-                    let split_lines = lines(format!("\"$@\" {tail}").trim_end());
-
-                    let split_function = format!("run() {{\n{split_lines}\n}}\nrun {head}\n");
-                    let split_findings = fixture.findings(&split_function);
-                    if split_findings != full_function_findings {
-                        differences.push(format!(
-                            "function: full {full_function:?} gives \
-                             {full_function_findings:?}, split {split_function:?} gives \
-                             {split_findings:?}"
-                        ));
-                    }
-
-                    // In a script, this word names the directory of the hook.
-                    if head.contains(OWN_DIRECTORY) {
-                        continue;
-                    }
-                    let split_script = format!("./{SPLIT_SCRIPT} {head}\n");
-                    let split_findings = fixture.script_findings(&split_lines, &split_script);
-                    if split_findings != full_script_findings {
-                        differences.push(format!(
-                            "script: full {full_lines:?} gives {full_script_findings:?}, \
-                             split {split_lines:?} with {split_script:?} gives \
-                             {split_findings:?}"
-                        ));
+                    for (own, words) in [
+                        (format!("\"$@\" {tail}"), head),
+                        (format!("{head} \"$@\""), tail),
+                    ] {
+                        let own = lines(own.trim_end());
+                        let split = fixture.are_clean(&own, words);
+                        for (source, is_wrong) in [
+                            ("function", split[0] && !full[0]),
+                            ("script", split[1] && !full[1]),
+                        ] {
+                            if is_wrong {
+                                clean.push(format!("{source} {own:?} with {words:?}"));
+                            }
+                        }
                     }
                 }
             }
         }
     }
     assert!(
-        differences.is_empty(),
-        "{} differences:\n{}",
-        differences.len(),
-        differences.join("\n")
+        clean.is_empty(),
+        "{} are clean:\n{}",
+        clean.len(),
+        clean.join("\n")
     );
 }
 

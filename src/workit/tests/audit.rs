@@ -1658,25 +1658,11 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         );
     }
     // The words that a script puts after its arguments name its own directory.
-    assert_hook(
-        "./tools/with.sh pnpm\n",
-        &[
-            (
-                "tools/with.sh",
-                "\"$@\" --dir \"$(dirname \"$0\")\" check\n",
-            ),
-            ("tools/package.json", SLOW_PACKAGE),
-            ("package.json", FAST_PACKAGE),
-        ],
-        &[("tools/package.json", SLOW, 1)],
-    );
+    let script = "\"$@\" \"$(dirname \"$0\")/checks.sh\"\n";
     assert_hook(
         "./scripts/run.sh bash\n",
-        &[
-            ("scripts/run.sh", "\"$@\" \"$(dirname \"$0\")/fast.sh\"\n"),
-            ("scripts/fast.sh", "cargo fmt --check\n"),
-        ],
-        &[],
+        &[("scripts/run.sh", script), checks],
+        &[(HOOK, NOT_READ, 1), (checks.0, SLOW, 1)],
     );
     // The words run where the script runs them.
     assert_hook(
@@ -1730,7 +1716,7 @@ fn each_spelling_of_the_arguments_is_read() {
         let hook = format!("run() {{ {body}; }}\n{call}\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
-    // The function gives the words after the program, which the call gives.
+    // The function and the call each give a part of the command.
     for body in [
         "\"$@\" test",
         "$@ --locked test",
@@ -1740,27 +1726,27 @@ fn each_spelling_of_the_arguments_is_read() {
         "setsid \"$@\" test",
     ] {
         let hook = format!("run() {{ {body}; }}\nrun cargo\n");
-        assert_hook(&hook, &[], &[(HOOK, SLOW, 1)]);
+        assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
     for body in ["\"$@\" check", "\"$@\" run check"] {
         let hook = format!("run() {{ {body}; }}\nrun pnpm\n");
         let files = [("package.json", SLOW_PACKAGE)];
-        assert_hook(&hook, &files, &[("package.json", SLOW, 1)]);
+        assert_hook(&hook, &files, &[(HOOK, NOT_READ, 1)]);
     }
-    // The subcommand comes from a variable. Only the call reads the command,
-    // and it refuses the subcommand.
+    // With no arguments, the variable is the name of a program.
     assert_hook(
         "run() { \"$@\" \"$SUBCOMMAND\"; }\nrun cargo\n",
         &[],
-        &[(HOOK, NOT_READ, 1)],
+        &[(HOOK, NOT_READ, 2)],
     );
-    // These words after the arguments are data.
+    // The audit does not ask if the other part is data.
     for (body, call) in [
         ("find . -name x -exec \"$@\" {} +", "run cargo fmt"),
         ("\"$@\" .", "run eslint"),
         ("\"$@\" -- \"$@\"", "run cargo fmt"),
     ] {
-        assert_hook(&format!("run() {{ {body}; }}\n{call}\n"), &[], &[]);
+        let hook = format!("run() {{ {body}; }}\n{call}\n");
+        assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
 }
 
@@ -1768,32 +1754,34 @@ fn each_spelling_of_the_arguments_is_read() {
 fn the_arguments_of_cargo_can_hold_the_separator() {
     let script = [("scripts/checks.sh", "cargo test\n")];
     let xtask = "xtask() { cargo run -q -p xtask \"$@\"; }\n";
-    // The call gives the `--`, and the script is after it.
+    // The call gives the `--`, thus cargo can run the words after it.
     for hook in [
         format!("{xtask}xtask -- ./scripts/checks.sh\n"),
         format!("{xtask}xtask -- bash scripts/checks.sh\n"),
+        format!("{xtask}xtask -- test\n"),
         format!("{xtask}main() {{ xtask \"$@\"; }}\nmain -- ./scripts/checks.sh\n"),
         "xtask() { shift; cargo run -p xtask \"$@\"; }\nxtask label -- ./scripts/checks.sh\n"
             .to_owned(),
-        "xtask() { cargo run \"$@\" --quiet -- ./scripts/checks.sh; }\nxtask -p xtask\n".to_owned(),
+        "xtask() { cargo run $@; }\nxtask \"-- cargo test\"\n".to_owned(),
+        "xtask() { test \"$1\" = -q && shift; cargo run \"$@\"; }\nxtask -- ./scripts/checks.sh\n"
+            .to_owned(),
     ] {
-        assert_hook(&hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
+        assert_hook(&hook, &script, &[(HOOK, NOT_READ, 1)]);
     }
-    // Only the source reads the words after its own `--`, thus one time.
+    // The function reads the words after its own `--`.
+    assert_hook(
+        "xtask() { cargo run \"$@\" --quiet -- ./scripts/checks.sh; }\nxtask -p xtask\n",
+        &script,
+        &[("scripts/checks.sh", SLOW, 1)],
+    );
     assert_hook(
         "xtask() { cargo run \"$@\" -- cargo test; }\nxtask -- -q\n",
         &[],
-        &[(HOOK, SLOW, 1)],
+        &[(HOOK, SLOW, 1), (HOOK, NOT_READ, 1)],
     );
     for hook in [
-        "xtask() { cargo run $@; }\nxtask \"-- cargo test\"\n",
-        "xtask() { test \"$1\" = -q && shift; cargo run \"$@\"; }\nxtask -- ./scripts/checks.sh\n",
-    ] {
-        assert_hook(hook, &script, &[(HOOK, NOT_READ, 1)]);
-    }
-    for hook in [
-        // The words of the call are not a command of cargo.
-        format!("{xtask}xtask -- test\n"),
+        // A `shift` removes the `--`.
+        "xtask() { shift; cargo run \"$@\"; }\nxtask -- -q\n".to_owned(),
         // A word before the `--` can be the name of a crate.
         format!("{xtask}xtask ./scripts/checks.sh\n"),
         "lint() { cargo clippy -p \"$@\"; }\nlint node\n".to_owned(),
@@ -1808,35 +1796,57 @@ fn the_arguments_of_cargo_can_hold_the_separator() {
 
 #[test]
 fn a_command_with_the_arguments_counts_one_time() {
+    let run = "run() { \"$@\"; }\n";
+    assert_hook(&format!("{run}run cargo test\n"), &[], &[(HOOK, SLOW, 1)]);
+}
+
+#[test]
+fn a_command_in_two_parts_is_not_read_and_never_clean() {
     let script = [("scripts/run.sh", "\"$@\" cargo test\n")];
+    // The function reads its own part, and the call refuses the other part.
     for hook in [
         "run() { \"$@\" cargo test; }\nrun nice\n",
         "run() { setsid \"$@\" cargo test; }\nrun nice\n",
-        // A source with no call has no arguments.
-        "run() { \"$@\" cargo test; }\n",
-        "\"$@\" cargo test\n",
-        "run() { . ./scripts/run.sh; }\nrun nice\n",
     ] {
-        assert_hook(hook, &script, &[(HOOK, SLOW, 1)]);
+        assert_hook(hook, &[], &[(HOOK, SLOW, 1), (HOOK, NOT_READ, 1)]);
     }
-    // Only the call knows the program.
-    for (body, call) in [
-        ("for f in $FILES; do \"$@\" \"$f\"; done", "each shellcheck"),
+    assert_hook(
+        "run() { . ./scripts/run.sh; }\nrun nice\n",
+        &script,
+        &[(HOOK, NOT_READ, 1), (script[0].0, SLOW, 1)],
+    );
+    // With no call, or with no words in it, the function has no arguments.
+    for hook in [
+        "run() { \"$@\" cargo test; }\n",
+        "run() { \"$@\" cargo test; }\nrun\n",
+        "run() { setsid \"$@\" cargo test; }\nrun\n",
+        "\"$@\" cargo test\n",
+    ] {
+        assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
+    }
+    assert_hook(
+        "run() { (cd web && \"$@\" checks); }\nchecks() { pnpm check; }\nrun\n",
+        &TWO_DIRECTORIES,
+        &[("web/package.json", SLOW, 1)],
+    );
+    for (hook, count) in [
+        // With no arguments, the variable is the name of a program.
         (
-            "for f in $FILES; do \"$@\" \"$f\"; done",
-            "each rustfmt --check",
+            "each() { for f in $FILES; do \"$@\" \"$f\"; done; }\neach shellcheck\n",
+            2,
+        ),
+        ("lint() { nice \"$@\" lint; }\nlint -n 5\n", 1),
+        // The code after `-m` is not shell.
+        (
+            "run() { uv run \"$@\" -m scripts.checks; }\nrun --quiet\n",
+            2,
+        ),
+        (
+            "run() { nohup --x ./scripts/gone \"$@\"; }\nrun cargo fmt\n",
+            1,
         ),
     ] {
-        assert_hook(&format!("each() {{ {body}; }}\n{call}\n"), &[], &[]);
-    }
-    // A wrapper before the arguments cannot run the function `lint`.
-    assert_hook("lint() { nice \"$@\" lint; }\nlint -n 5\n", &[], &[]);
-    for hook in [
-        // The wrapper before the arguments says that the code is not shell.
-        "run() { uv run \"$@\" -m scripts.checks; }\nrun --quiet\n",
-        "run() { nohup --x ./scripts/gone \"$@\"; }\nrun cargo fmt\n",
-    ] {
-        assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
+        assert_hook(hook, &[], &[(HOOK, NOT_READ, count)]);
     }
 }
 
@@ -1847,12 +1857,11 @@ fn a_command_that_calls_its_function_again_ends_the_audit() {
         ("web/package.json", FAST_PACKAGE),
         ("again.sh", "\"$@\" ./again.sh\n"),
     ];
-    // A package manager runs a program of a dependency, and never a function.
-    // A program whose name comes from a variable cannot run a function too.
+    // The audit does not ask if the words of the call can run a function.
     for (hook, expected) in [
-        ("lint() { \"$@\" lint; }\nlint pnpm\n", None),
-        ("tsc() { \"$@\" tsc --noEmit; }\ntsc pnpm\n", None),
-        ("lint() { \"$@\" lint; }\nlint pnpm exec\n", None),
+        ("lint() { \"$@\" lint; }\nlint pnpm\n", Some(1)),
+        ("tsc() { \"$@\" tsc --noEmit; }\ntsc pnpm\n", Some(1)),
+        ("lint() { \"$@\" lint; }\nlint pnpm exec\n", Some(1)),
         ("lint() { \"$@\" lint; }\nlint \"$PM\"\n", Some(1)),
         (
             "build() { \"$@\" build; }\nbuild \"${CARGO:-cargo}\"\n",
@@ -1863,15 +1872,12 @@ fn a_command_that_calls_its_function_again_ends_the_audit() {
             "pnpm exec sh -c 'run() { \"$@\"; }; run $RUNNER test'\n",
             Some(1),
         ),
-        // These calls do not end. The last one makes two calls each time.
-        ("run() { \"$@\" run; }\nrun\n", Some(1)),
         ("run() { \"$@\" run; }\nrun run\n", Some(1)),
         ("run() { \"$@\" run; }\nrun eval\n", Some(1)),
-        ("./again.sh\n", Some(1)),
-        (
-            "run() { (cd web && \"$@\" run); \"$@\" run; }\nrun\n",
-            Some(1),
-        ),
+        // With no words, these calls do not end, but they run nothing.
+        ("run() { \"$@\" run; }\nrun\n", None),
+        ("./again.sh\n", None),
+        ("run() { (cd web && \"$@\" run); \"$@\" run; }\nrun\n", None),
     ] {
         let expected: Vec<_> = expected
             .map(|count| (HOOK, NOT_READ, count))
@@ -1885,17 +1891,36 @@ fn a_command_that_calls_its_function_again_ends_the_audit() {
         &[],
         &[(HOOK, SLOW, 1)],
     );
+    // A function with one line for each package of a repository.
+    let packages: Vec<_> = (1..=20).map(|n| format!("d{n}/package.json")).collect();
+    let files: Vec<_> = packages
+        .iter()
+        .map(|package| (package.as_str(), FAST_PACKAGE))
+        .collect();
+    let lines: String = (1..=20)
+        .map(|n| format!("  (cd d{n} && \"$@\" lint)\n"))
+        .collect();
+    assert_hook(
+        &format!("lint() {{\n{lines}}}\nlint $PM\n"),
+        &files,
+        &[(HOOK, NOT_READ, 1)],
+    );
 }
 
 #[test]
-fn a_command_with_the_arguments_keeps_its_input() {
+fn an_input_of_the_function_is_a_part_of_its_command() {
     let sourced = [("scripts/run.sh", "\"$@\"\n")];
     for (function, call, rule) in [
-        ("run() { \"$@\" <<< \"cargo test\"; }", "run bash", SLOW),
+        ("run() { \"$@\" <<< \"cargo test\"; }", "run bash", NOT_READ),
+        (
+            "run() { setsid \"$@\" <<< \"cargo test\"; }",
+            "run bash",
+            NOT_READ,
+        ),
         (
             "run() {\n\"$@\" <<EOF\ncargo test\nEOF\n}",
             "run bash",
-            SLOW,
+            NOT_READ,
         ),
         (
             "run() { echo \"cargo test\" | \"$@\"; }",
@@ -1905,7 +1930,7 @@ fn a_command_with_the_arguments_keeps_its_input() {
         (
             "run() { . ./scripts/run.sh <<< \"cargo test\"; }",
             "run bash",
-            SLOW,
+            NOT_READ,
         ),
         // With no input in the function, the command has the input of the call.
         ("run() { \"$@\"; }", "run bash <<< \"cargo test\"", SLOW),
@@ -2069,36 +2094,38 @@ fn a_package_manager_names_its_script_after_its_options() {
 
 #[test]
 fn the_arguments_name_the_script_of_a_package_manager() {
-    let web = ("web/package.json", SLOW, 1);
-    let not_read = (HOOK, NOT_READ, 1);
-    for (function, call, expected) in [
-        ("run() { pnpm --dir \"$@\"; }", "run web check", Some(web)),
-        ("run() { nice pnpm \"$@\"; }", "run -C web check", Some(web)),
+    for (function, call) in [
+        ("run() { pnpm --dir \"$@\"; }", "run web check"),
+        ("run() { pnpm --dir \"$@\" exec tsc; }", "run web check"),
+        ("run() { nice pnpm \"$@\"; }", "run -C web check"),
         (
             "run() { cd web; pnpm --reporter silent \"$@\"; }",
             "run check",
-            Some(web),
         ),
-        (
-            "run() { yarn workspace \"$@\"; }",
-            "run web check",
-            Some(not_read),
-        ),
-        ("run() { pnpm \"$@\"; }", "run check", None),
-        ("run() { pnpm eslint \"$@\"; }", "run web", None),
-        // The function names the program, thus the arguments are data.
+        ("run() { yarn workspace \"$@\"; }", "run web check"),
+        ("run() { pnpm \"$@\"; }", "run check"),
+        // The package manager cannot run the function.
+        ("run() { pnpm exec \"$@\" run; }", "run -s"),
+    ] {
+        let hook = format!("{function}\n{call}\n");
+        assert_hook(&hook, &TWO_DIRECTORIES, &[(HOOK, NOT_READ, 1)]);
+    }
+    // The function names the program, thus the arguments are data.
+    for (function, call) in [
+        ("run() { pnpm eslint \"$@\"; }", "run web"),
         (
             "run() { test \"$1\" = -q && shift; pnpm eslint \"$@\"; }",
             "run src",
-            None,
         ),
-        // The package manager cannot run the function.
-        ("run() { pnpm exec \"$@\" run; }", "run -s", None),
     ] {
-        let hook = format!("{function}\n{call}\n");
-        let expected: Vec<_> = expected.into_iter().collect();
-        assert_hook(&hook, &TWO_DIRECTORIES, &expected);
+        assert_hook(&format!("{function}\n{call}\n"), &TWO_DIRECTORIES, &[]);
     }
+    // With no arguments, the word after them is the script.
+    assert_hook(
+        "run() { cd web; pnpm \"$@\" check; }\nrun\n",
+        &TWO_DIRECTORIES,
+        &[("web/package.json", SLOW, 1)],
+    );
 }
 
 #[test]
