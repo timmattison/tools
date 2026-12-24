@@ -7,6 +7,7 @@
 //! its own copy of the same few pieces. This crate holds each piece once:
 //!
 //! - [`GithubRepo`] reads the URL of a git remote and names the repository.
+//! - [`owner_and_name`] reads the same URL on any host, for a name in text.
 //! - [`PullNumber`] is the number of one pull request.
 //! - [`Response`] and [`parse_response`] read the output of `gh api -i`.
 //! - [`EtagEntry`] keeps one answer for a read that asks GitHub if the page
@@ -24,4 +25,4 @@ mod repo;
 pub use etag::EtagEntry;
 pub use pull::PullNumber;
 pub use reply::{parse_response, RateLimitWait, Response};
-pub use repo::GithubRepo;
+pub use repo::{owner_and_name, GithubRepo};

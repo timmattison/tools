@@ -1619,6 +1619,8 @@ dependencies = [
  "minijinja",
  "num-format",
  "rayon",
+ "repowalker",
+ "serde",
  "serde_json",
  "tempfile",
  "termbar",
@@ -7779,6 +7781,7 @@ checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
 dependencies = [
  "memo-map",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7842,6 +7845,16 @@ dependencies = [
  "serde_urlencoded",
  "similar",
  "tokio",
+]
+
+[[package]]
+name = "modtree"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -15712,11 +15725,21 @@ name = "workit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brush-parser",
  "buildinfo",
  "childenv",
  "clap",
+ "comfy-table",
+ "ghrest",
+ "ignore",
+ "modtree",
+ "pulldown-cmark",
  "regex",
+ "serde",
+ "serde_json",
+ "shellquote",
  "tempfile",
+ "toml 0.8.23",
  "toml_edit 0.22.27",
  "walkdir",
 ]
