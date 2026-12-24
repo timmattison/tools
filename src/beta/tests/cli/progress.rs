@@ -41,3 +41,56 @@ fn the_report_is_text_for_a_person_by_default() {
         ]
     );
 }
+
+/// The arguments of a small export with the report for a program.
+const SMALL_FRAMES_JSON: [&str; 6] = ["--fps", "1", "--resolution", "64x48", "--progress", "json"];
+
+#[test]
+fn a_program_gets_one_json_object_on_each_line() {
+    // The quotation marks prove that a message is a JSON string.
+    let name = "a \"quoted\" name.mp4";
+    let run = export(&recording(), name, &SMALL_FRAMES_JSON);
+    let saved = format!("Video export saved to: {}", run.video_file(name).display());
+    let message = |text: &str| json!({"event": "message", "text": text});
+    let frame = |done: u32, percent: u32| json!({"event": "frame", "done": done, "total": 32, "percent": percent});
+
+    let events: Vec<Value> = run
+        .stdout_lines()
+        .iter()
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("{line:?} is not JSON: {e}"))
+        })
+        .collect();
+
+    assert_eq!(
+        events,
+        [
+            message("Generating and encoding video..."),
+            message("Resolution: 64x48"),
+            message("FPS: 1"),
+            message("Theme: dracula"),
+            message("Chapters: 1"),
+            message("Loaded 1 fonts for better Unicode coverage"),
+            frame(1, 3),
+            frame(31, 96),
+            frame(32, 100),
+            message(&saved),
+            message("Duration: 32.0s"),
+            message("Frames: 32"),
+        ]
+    );
+}
+
+#[test]
+fn a_program_gets_the_note_about_the_chapters_of_a_gif_as_a_message() {
+    let run = export(&recording(), "out.gif", &SMALL_FRAMES_JSON);
+    let lines = run.stdout_lines();
+    let first: Value = serde_json::from_str(&lines[0]).expect("the first line is JSON");
+    assert_eq!(
+        first,
+        json!({
+            "event": "message",
+            "text": "GIF has no chapters: the 1 chapter(s) are not in the GIF.",
+        })
+    );
+}
