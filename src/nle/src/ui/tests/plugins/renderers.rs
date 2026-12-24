@@ -419,12 +419,21 @@ async fn a_renderer_in_edit_keeps_the_edit_when_it_moves_down() {
 }
 
 #[tokio::test]
-async fn a_renderer_in_edit_keeps_the_edit_when_a_different_one_moves_over_it() {
+async fn a_renderer_in_edit_keeps_the_edit_when_a_different_one_moves_down_over_it() {
     let mut list = List::of(&["x", "a", "x"]).await;
     list.click(2, EDIT);
     list.click(1, DOWN);
     list.save("new");
     list.assert_captions(&["x", "new", "a"]).await;
+}
+
+#[tokio::test]
+async fn a_renderer_in_edit_keeps_the_edit_when_a_different_one_moves_up_over_it() {
+    let mut list = List::of(&["a", "x", "b", "x"]).await;
+    list.click(1, EDIT);
+    list.click(2, UP);
+    list.save("new");
+    list.assert_captions(&["a", "b", "new", "x"]).await;
 }
 
 /// The undo puts an equal renderer at a lower index than the renderer in edit,
