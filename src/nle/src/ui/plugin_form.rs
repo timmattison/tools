@@ -279,6 +279,20 @@ impl Target {
     }
 }
 
+/// The index of the item that was at `index`, after a move of the item at `from`
+/// to `to`.
+fn index_after_move(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && to >= index {
+        index.saturating_sub(1)
+    } else if from > index && to <= index {
+        index.saturating_add(1)
+    } else {
+        index
+    }
+}
+
 /// One option in the form: the text that its widget shows, and the value of
 /// that text, or the reason why the option refuses it. The reason comes after a
 /// subject, for example "the value".
@@ -566,7 +580,11 @@ impl Panel {
     /// Moves the renderer at `from` to the place `to` of the list. An edit stays
     /// with its renderer. `on_result` gets the outcome.
     fn move_renderer(self, from: usize, to: usize, on_result: EventHandler<Result<(), String>>) {
+        let in_edit = self.current().target.map(|target| target.index);
         let outcome = chapters::edit_document(self.loaded, |_| Edit::MoveRenderer { from, to });
+        if let (Ok(()), Some(index)) = (&outcome, in_edit) {
+            self.set_target_index(index_after_move(index, from, to));
+        }
         report(on_result, MOVE_FAILED, outcome);
     }
 
@@ -593,6 +611,14 @@ impl Panel {
                     {label}
                 }
             }
+        }
+    }
+
+    /// Puts the item in edit at `index`, after an edit that moved it. The rest of
+    /// the form stays.
+    fn set_target_index(mut self, index: usize) {
+        if let Some(target) = &mut self.form.write().target {
+            target.index = index;
         }
     }
 
