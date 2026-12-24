@@ -31,6 +31,7 @@ use std::fmt;
 use std::num::{NonZeroU16, NonZeroUsize};
 
 use crate::history::History;
+use crate::load::LoadLevel;
 use crate::pressure::Level;
 use crate::sample::Sample;
 
@@ -52,6 +53,10 @@ pub const CRITICAL: Rgba = [255, 59, 48, 255];
 /// The color of the memory column at a level that this tool does not know. It is gray.
 pub const UNKNOWN: Rgba = [142, 142, 147, 255];
 
+/// The color of a load that is near the number of cores. It is yellow. The colors
+/// of the other two levels are [`NORMAL`] and [`CRITICAL`].
+pub const LOAD_NEAR: Rgba = [255, 204, 0, 255];
+
 /// The label color in the light appearance. It is black at 85%.
 const LABEL_LIGHT: Rgba = [0, 0, 0, 217];
 /// The label color in the dark appearance. It is white at 85%.
@@ -65,6 +70,9 @@ const BAR_DARK: Rgba = [0, 0, 0, 255];
 
 /// The width of the frame of each chart, in points.
 pub const FRAME_POINTS: u32 = 1;
+/// The empty space on the left and on the right of the load text, inside the frame
+/// of the CPU chart, in points. It is also the margin of the box of the load text.
+const LOAD_MARGIN_POINTS: u32 = 1;
 /// The number of columns of each chart of the status item. With one shared
 /// border, the image is 67 points wide, and the label gets 65 points between
 /// the two outer frames. That holds a host name such as `M4-Pro-Mac-Mini`
@@ -157,8 +165,44 @@ pub enum Layout {
     Wide,
 }
 
+/// How a text lies in its [`TextArea`] when the area is wider than the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alignment {
+    /// The text starts at the left edge of the area.
+    Left,
+    /// The text is in the center of the area.
+    Center,
+}
+
+/// The place of one row of text in the image, in points from the top left corner of
+/// the image. A text that is wider than its area ends in an ellipsis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextArea {
+    /// The left edge.
+    pub left: u32,
+    /// The top edge.
+    pub top: u32,
+    /// The width.
+    pub width: u32,
+    /// The height: one line of text.
+    pub height: u32,
+    /// Where the text is in the area.
+    pub alignment: Alignment,
+}
+
+/// The places of the two texts of an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextAreas {
+    /// The place of the load, at the left edge of the top row of the CPU chart. It is
+    /// `None` when a chart is too low for two rows of text.
+    pub load: Option<TextArea>,
+    /// The place of the label, the name of the host. It is the row below the load,
+    /// also when no load shows. When a chart has only one row, it is that row.
+    pub name: TextArea,
+}
+
 /// The layout of the charts, the height of each chart in points, the columns of
-/// each chart, the pixels per point, and the label.
+/// each chart, the pixels per point, and the height of a line of text.
 ///
 /// The size of the image comes from the size of each chart and from the layout.
 /// The width comes from the columns, and it does not depend on the height.
@@ -168,15 +212,16 @@ pub struct Geometry {
     height_points: u32,
     columns: NonZeroU16,
     scale: u32,
-    label_points: Option<u32>,
+    text_line_points: Option<u32>,
 }
 
 impl Geometry {
     /// The smallest height. A frame, one row, and a frame.
     pub const MIN_HEIGHT_POINTS: u32 = 3;
 
-    /// Makes a geometry without a label, with the charts side by side.
-    /// [`Geometry::with_layout`] changes the layout.
+    /// Makes a geometry without text, with the charts side by side.
+    /// [`Geometry::with_layout`] changes the layout, and
+    /// [`Geometry::with_text_line`] adds the text.
     ///
     /// The height is the height of each chart. Each chart has `columns` columns
     /// inside its frame.
@@ -200,7 +245,7 @@ impl Geometry {
             height_points,
             columns,
             scale,
-            label_points: None,
+            text_line_points: None,
         })
     }
 
@@ -211,40 +256,51 @@ impl Geometry {
         Geometry { layout, ..self }
     }
 
+    /// Gives the same charts with rows of text that are `line_points` high. If the
+    /// interior of a chart is lower than one row, there is no text. The text does
+    /// not change the size of the charts.
+    #[must_use]
+    pub const fn with_text_line(self, line_points: u32) -> Geometry {
+        let fits = line_points <= self.interior_height_points();
+        Geometry {
+            text_line_points: if fits { Some(line_points) } else { None },
+            ..self
+        }
+    }
+
     /// Makes the geometry of the status bar of the screen, with the 32 columns
     /// of the status item in each chart.
     ///
     /// The inputs are `NSStatusBar.thickness`, `NSScreen.backingScaleFactor`,
-    /// and the line height of the label text. The line height is `None` when
-    /// there is no label. The scale is the backing scale rounded, and at least 1.
+    /// and the line height of the text. The line height is `None` when there is no
+    /// text. The scale is the backing scale rounded, and at least 1.
     ///
     /// The height of the charts is the whole points of the thickness, and at
     /// least `MIN_HEIGHT_POINTS`. An input that is not finite gives the
-    /// minimum. The label does not change the height.
+    /// minimum. The text does not change the height.
     ///
-    /// The label height is the line height rounded up to whole points. A line
-    /// height that is not finite or not above 0 gives no label. If the interior
-    /// of a chart is lower than the label height, there is no label too.
+    /// The height of a row of text is the line height rounded up to whole points. A
+    /// line height that is not finite or not above 0 gives no text.
     #[must_use]
     pub fn from_status_bar(
         thickness_points: f64,
         backing_scale: f64,
-        label_line_height_points: Option<f64>,
+        line_height_points: Option<f64>,
     ) -> Geometry {
         let height_points = whole_number(thickness_points.floor()).max(Self::MIN_HEIGHT_POINTS);
         let scale = whole_number(backing_scale.round()).max(1);
-        let interior = height_points - 2 * FRAME_POINTS;
-        let label_points = label_line_height_points
-            .filter(|line_height| line_height.is_finite() && *line_height > 0.0)
-            .map(|line_height| whole_number(line_height.ceil()))
-            .filter(|label| *label <= interior);
-        Geometry {
+        let charts = Geometry {
             layout: Layout::SideBySide,
             height_points,
             columns: STATUS_ITEM_COLUMNS,
             scale,
-            label_points,
-        }
+            text_line_points: None,
+        };
+        line_height_points
+            .filter(|line_height| line_height.is_finite() && *line_height > 0.0)
+            .map_or(charts, |line_height| {
+                charts.with_text_line(whole_number(line_height.ceil()))
+            })
     }
 
     /// The top left corner of the CPU chart and of the memory chart, in points.
@@ -295,12 +351,25 @@ impl Geometry {
         u32::from(self.columns.get()) + 2 * FRAME_POINTS
     }
 
-    /// The rows of the label, in points from the top of the image.
-    /// It is `None` when there is no label. The rows start inside the frame.
+    /// The height of the interior of each chart, inside its frame, in points.
+    const fn interior_height_points(self) -> u32 {
+        self.height_points - 2 * FRAME_POINTS
+    }
+
+    /// The places of the load and of the label. It is `None` when there is no text.
     #[must_use]
-    pub fn label_rows_points(self) -> Option<std::ops::Range<u32>> {
-        self.label_points
-            .map(|label| FRAME_POINTS..FRAME_POINTS + label)
+    pub fn text_areas(self) -> Option<TextAreas> {
+        let height = self.text_line_points?;
+        Some(TextAreas {
+            load: None,
+            name: TextArea {
+                left: FRAME_POINTS,
+                top: FRAME_POINTS,
+                width: self.image_width_points() - 2 * FRAME_POINTS,
+                height,
+                alignment: Alignment::Center,
+            },
+        })
     }
 
     /// The height of each chart in points. Side by side, it is also the height of
@@ -487,12 +556,7 @@ impl Pixmap {
         glyphs: &Glyphs,
         appearance: Appearance,
     ) -> Result<(), SizeMismatch> {
-        if glyphs.size() != (self.width, self.height) {
-            return Err(SizeMismatch {
-                image: (self.width, self.height),
-                glyphs: glyphs.size(),
-            });
-        }
+        self.refuse_other_size(glyphs)?;
         let pixels = self.bytes.as_chunks_mut::<BYTES_PER_PIXEL>().0;
         for (index, pixel) in pixels.iter_mut().enumerate() {
             let covered =
@@ -507,6 +571,36 @@ impl Pixmap {
             }
         }
         Ok(())
+    }
+
+    /// Paints the glyphs of the load text, whose place is `area`, in the colors of
+    /// `level` on the bar of `appearance`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SizeMismatch`] when the glyphs are not the size of the image
+    /// in pixels. The image then stays as it was.
+    pub fn paint_load(
+        &mut self,
+        glyphs: &Glyphs,
+        _level: LoadLevel,
+        _appearance: Appearance,
+        _area: TextArea,
+    ) -> Result<(), SizeMismatch> {
+        self.refuse_other_size(glyphs)
+    }
+
+    /// Refuses glyphs that are not the size of the image in pixels.
+    fn refuse_other_size(&self, glyphs: &Glyphs) -> Result<(), SizeMismatch> {
+        let image = (self.width, self.height);
+        if glyphs.size() == image {
+            Ok(())
+        } else {
+            Err(SizeMismatch {
+                image,
+                glyphs: glyphs.size(),
+            })
+        }
     }
 }
 
@@ -598,8 +692,8 @@ impl Glyphs {
     }
 }
 
-/// The reason that [`Pixmap::paint_label`] refuses the glyphs: they are not
-/// the size of the image.
+/// The reason that [`Pixmap::paint_label`] and [`Pixmap::paint_load`] refuse the
+/// glyphs: they are not the size of the image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeMismatch {
     /// The width and the height of the image, in pixels.
@@ -716,6 +810,16 @@ fn level_color(level: Level) -> Rgba {
         Level::Critical => CRITICAL,
         Level::Unknown(_) => UNKNOWN,
     }
+}
+
+/// The color of the box of the load text at a level.
+fn load_box_color(_level: LoadLevel) -> Rgba {
+    TRANSPARENT
+}
+
+/// The color of the load text over an empty pixel, on the bar of `appearance`.
+fn load_text_color(_level: LoadLevel, _appearance: Appearance) -> Rgba {
+    TRANSPARENT
 }
 
 /// The number of rows of the memory column: `round(percent * rows / 100)`.
@@ -1229,14 +1333,39 @@ mod tests {
     /// The thicknesses of the status bar in the label tests.
     const THICKNESSES: [f64; 2] = [22.0, 24.0];
 
+    /// The place of the load: the left edge, the top row, and the width.
+    fn load_area(left: u32, top: u32, width: u32, height: u32) -> TextArea {
+        TextArea {
+            left,
+            top,
+            width,
+            height,
+            alignment: Alignment::Left,
+        }
+    }
+
+    /// The place of the name of the host.
+    fn name_area(left: u32, top: u32, width: u32, height: u32) -> TextArea {
+        TextArea {
+            alignment: Alignment::Center,
+            ..load_area(left, top, width, height)
+        }
+    }
+
+    /// The interior of the CPU chart is the columns 1 to 32, and one empty column
+    /// is on each side of the load. The name has the 65 columns between the two
+    /// outer frames.
     #[test]
-    fn the_label_takes_the_top_rows_of_the_interior() {
+    fn the_load_is_in_the_top_row_of_the_cpu_chart_and_the_name_is_in_the_row_below() {
         for thickness in THICKNESSES {
             for scale in [1.0, 2.0] {
                 let geometry = Geometry::from_status_bar(thickness, scale, Some(LINE_HEIGHT));
                 assert_eq!(
-                    geometry.label_rows_points(),
-                    Some(1..10),
+                    geometry.text_areas(),
+                    Some(TextAreas {
+                        load: Some(load_area(2, 1, 30, 9)),
+                        name: name_area(1, 10, 65, 9),
+                    }),
                     "thickness {thickness}"
                 );
             }
@@ -1244,32 +1373,71 @@ mod tests {
     }
 
     #[test]
-    fn the_label_rows_are_the_line_height_rounded_up() {
-        let label = |line_height| {
-            let geometry = Geometry::from_status_bar(22.0, 2.0, Some(line_height));
-            geometry.label_rows_points().map(|rows| rows.len())
-        };
-        assert_eq!(label(8.0), Some(8));
-        assert_eq!(label(8.01), Some(9));
+    fn the_two_text_rows_of_a_wide_image_are_in_the_cpu_chart() {
+        let geometry = wide_geometry(1).with_text_line(7);
+        assert_eq!(
+            geometry.text_areas(),
+            Some(TextAreas {
+                load: Some(load_area(2, 1, 60, 7)),
+                name: name_area(1, 8, 62, 7),
+            })
+        );
+    }
+
+    /// The interior needs 18 points for two rows of 9 points.
+    #[test]
+    fn a_bar_that_is_too_thin_for_two_text_rows_has_only_the_name_in_the_top_row() {
+        for thickness in [11.0, 19.0, 19.9] {
+            let geometry = Geometry::from_status_bar(thickness, 2.0, Some(LINE_HEIGHT));
+            assert_eq!(
+                geometry.text_areas(),
+                Some(TextAreas {
+                    load: None,
+                    name: name_area(1, 1, 65, 9),
+                }),
+                "thickness {thickness}"
+            );
+        }
+        let enough = Geometry::from_status_bar(20.0, 2.0, Some(LINE_HEIGHT));
+        let areas = enough.text_areas().expect("a bar with text");
+        assert_eq!(areas.load, Some(load_area(2, 1, 30, 9)));
+        assert_eq!(areas.name, name_area(1, 10, 65, 9));
     }
 
     #[test]
-    fn a_line_height_that_is_not_usable_gives_no_label() {
+    fn a_chart_with_one_column_has_no_room_for_the_load() {
+        let geometry = Geometry::new(HEIGHT, NonZeroU16::MIN, 1).unwrap();
+        let areas = geometry.with_text_line(9).text_areas().expect("text");
+        assert_eq!(areas.load.map(|area| area.width), Some(0));
+    }
+
+    #[test]
+    fn a_text_row_is_the_line_height_rounded_up() {
+        let height = |line_height| {
+            let geometry = Geometry::from_status_bar(22.0, 2.0, Some(line_height));
+            geometry.text_areas().map(|areas| areas.name.height)
+        };
+        assert_eq!(height(8.0), Some(8));
+        assert_eq!(height(8.01), Some(9));
+    }
+
+    #[test]
+    fn a_line_height_that_is_not_usable_gives_no_text() {
         for line_height in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
             for thickness in THICKNESSES {
                 let geometry = Geometry::from_status_bar(thickness, 2.0, Some(line_height));
                 assert_eq!(geometry, Geometry::from_status_bar(thickness, 2.0, None));
-                assert_eq!(geometry.label_rows_points(), None);
+                assert_eq!(geometry.text_areas(), None);
             }
         }
     }
 
     #[test]
-    fn an_interior_lower_than_the_line_height_gives_no_label() {
+    fn an_interior_lower_than_the_line_height_gives_no_text() {
         let thin = Geometry::from_status_bar(10.0, 2.0, Some(LINE_HEIGHT));
-        assert_eq!(thin.label_rows_points(), None);
+        assert_eq!(thin.text_areas(), None);
         let enough = Geometry::from_status_bar(11.0, 2.0, Some(LINE_HEIGHT));
-        assert_eq!(enough.label_rows_points(), Some(1..10));
+        assert!(enough.text_areas().is_some());
     }
 
     #[test]
@@ -1464,9 +1632,9 @@ mod tests {
     }
 
     #[test]
-    fn geometry_new_has_no_label() {
+    fn geometry_new_has_no_text() {
         let geometry = Geometry::new(22, STATUS_ITEM, 2).unwrap();
-        assert_eq!(geometry.label_rows_points(), None);
+        assert_eq!(geometry.text_areas(), None);
     }
 
     #[test]
@@ -1753,6 +1921,191 @@ mod tests {
             let mut pixmap = row_of(&[USER]);
             pixmap.paint_label(&black_only, appearance).unwrap();
             assert_ne!(pixmap.pixel(0, 0), USER, "{appearance:?}: black only");
+        }
+    }
+
+    /// Each level of the load, with its color on a dark bar and in the box, and its
+    /// color on a light bar.
+    const LOAD_COLORS: [(LoadLevel, Rgba, Rgba); 3] = [
+        (LoadLevel::Below, [52, 199, 89, 255], [36, 138, 61, 255]),
+        (LoadLevel::Near, [255, 204, 0, 255], [178, 134, 0, 255]),
+        (LoadLevel::Above, [255, 59, 48, 255], [215, 0, 21, 255]),
+    ];
+    /// The color of the glyphs on a box.
+    const BLACK: Rgba = [0, 0, 0, 255];
+
+    /// The geometry of the load tests: the status item with two rows of text.
+    fn load_geometry(scale: u32) -> Geometry {
+        Geometry::from_status_bar(22.0, f64::from(scale), Some(LINE_HEIGHT))
+    }
+
+    /// Paints a load text on the charts of `count` samples of a CPU at 100%, and
+    /// checks each pixel of the image, for each level, appearance, and scale.
+    ///
+    /// The glyphs of the text are two lines, in the columns 3 and 5 and in the rows 3
+    /// to 7, in points. So the box is the columns 2 to 6 and the rows 2 to 8.
+    fn assert_load_text(count: usize) {
+        let samples = vec![sample(100, 0, 0, LEVEL_CRITICAL, ALL_IN_USE); count];
+        let history = history_of(COLUMNS, &samples);
+        for scale in SCALES {
+            let geometry = load_geometry(scale);
+            let area = geometry.text_areas().and_then(|areas| areas.load).unwrap();
+            for (appearance, (level, vivid, on_light)) in APPEARANCES
+                .into_iter()
+                .flat_map(|appearance| LOAD_COLORS.map(|colors| (appearance, colors)))
+            {
+                let plain = render(&history, geometry, appearance);
+                let mut painted = plain.clone();
+                let has_ink =
+                    |x: u32, y: u32| [3, 5].contains(&(x / scale)) && (3..8).contains(&(y / scale));
+                let glyphs = Glyphs::bitmap(plain.width(), plain.height(), has_ink);
+                painted
+                    .paint_load(&glyphs, level, appearance, area)
+                    .unwrap();
+                let text = match appearance {
+                    Appearance::Light => on_light,
+                    Appearance::Dark => vivid,
+                };
+                for y in 0..plain.height() {
+                    for x in 0..plain.width() {
+                        let behind = plain.pixel(x, y);
+                        let in_box =
+                            (2..=6).contains(&(x / scale)) && (2..=8).contains(&(y / scale));
+                        let expected = match (has_ink(x, y), in_box, behind) {
+                            (true, _, TRANSPARENT) => text,
+                            (true, _, _) => BLACK,
+                            (false, true, SYSTEM) => vivid,
+                            (false, _, behind) => behind,
+                        };
+                        assert_eq!(
+                            painted.pixel(x, y),
+                            expected,
+                            "{appearance:?}, {level:?}, scale {scale}, ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_load_over_an_empty_chart_has_its_own_color_and_no_box() {
+        assert_load_text(0);
+    }
+
+    #[test]
+    fn the_load_over_full_cpu_columns_is_black_on_a_box_in_its_color() {
+        assert_load_text(COLUMNS);
+    }
+
+    /// The oldest of 29 samples is in the column 4, between the two glyphs.
+    #[test]
+    fn a_load_with_a_column_behind_one_half_shows_both_forms() {
+        assert_load_text(29);
+    }
+
+    /// Glyphs that cover all of the image give a box that covers all of the top row
+    /// of the CPU chart, and no pixel of a frame, of the name, or of the memory chart.
+    #[test]
+    fn the_box_of_the_load_stays_in_the_top_row_of_the_cpu_chart() {
+        for scale in SCALES {
+            let side_by_side = (load_geometry(scale), 9);
+            let wide = (wide_geometry(scale).with_text_line(7), 7);
+            for (geometry, line) in [side_by_side, wide] {
+                let area = geometry.text_areas().and_then(|areas| areas.load).unwrap();
+                let columns = geometry.columns().get();
+                let samples = vec![sample(100, 0, 0, LEVEL_NORMAL, ALL_IN_USE); columns];
+                let history = history_of(columns, &samples);
+                for appearance in APPEARANCES {
+                    let plain = render(&history, geometry, appearance);
+                    let mut painted = plain.clone();
+                    let all = Glyphs::bitmap(plain.width(), plain.height(), |_, _| true);
+                    painted
+                        .paint_load(&all, LoadLevel::Near, appearance, area)
+                        .unwrap();
+                    let columns = 1..=u32::try_from(columns).unwrap();
+                    for y in 0..plain.height() {
+                        for x in 0..plain.width() {
+                            let inside =
+                                columns.contains(&(x / scale)) && (1..=line).contains(&(y / scale));
+                            let expected = if inside { BLACK } else { plain.pixel(x, y) };
+                            assert_eq!(painted.pixel(x, y), expected, "({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Over an empty pixel, the text is dark on a light bar and light on a dark bar,
+    /// so it takes the coverage of the label ink of that bar. On a box, it is black.
+    #[test]
+    fn the_load_takes_the_coverage_of_the_ink_that_is_nearest_to_its_color() {
+        let geometry = load_geometry(1);
+        let area = geometry.text_areas().and_then(|areas| areas.load).unwrap();
+        let (width, height) = (
+            geometry.image_width_points(),
+            geometry.image_height_points(),
+        );
+        let one_pixel = |amount: u8| {
+            let mut values = vec![NONE; usize::try_from(width * height).unwrap()];
+            values[usize::try_from(4 * width + 4).unwrap()] = amount;
+            Coverage::new(width, height, values).unwrap()
+        };
+        let glyphs = Glyphs::new(one_pixel(FULL), one_pixel(HALF)).unwrap();
+        let full = vec![sample(100, 0, 0, LEVEL_NORMAL, ALL_IN_USE); COLUMNS];
+        for (samples, appearance, expected) in [
+            (&[][..], Appearance::Light, [36, 138, 61, FULL]),
+            (&[], Appearance::Dark, [52, 199, 89, HALF]),
+            (&full, Appearance::Light, BLACK),
+            (&full, Appearance::Dark, BLACK),
+        ] {
+            let mut pixmap = render(&history_of(COLUMNS, samples), geometry, appearance);
+            pixmap
+                .paint_load(&glyphs, LoadLevel::Below, appearance, area)
+                .unwrap();
+            assert_eq!(pixmap.pixel(4, 4), expected, "{appearance:?}");
+        }
+    }
+
+    #[test]
+    fn glyphs_with_no_ink_and_glyphs_of_another_size_paint_no_load() {
+        let geometry = load_geometry(1);
+        let area = geometry.text_areas().and_then(|areas| areas.load).unwrap();
+        let full = vec![sample(100, 0, 0, LEVEL_NORMAL, ALL_IN_USE); COLUMNS];
+        let plain = render(&history_of(COLUMNS, &full), geometry, Appearance::Dark);
+        let mut painted = plain.clone();
+        let (width, height) = (plain.width(), plain.height());
+        let empty = Glyphs::bitmap(width, height, |_, _| false);
+        let refused = Glyphs::bitmap(width + 1, height, |_, _| true);
+        let mut paint =
+            |glyphs| painted.paint_load(glyphs, LoadLevel::Above, Appearance::Dark, area);
+        assert_eq!(paint(&empty), Ok(()));
+        let error = SizeMismatch {
+            image: (width, height),
+            glyphs: (width + 1, height),
+        };
+        assert_eq!(paint(&refused), Err(error));
+        assert_eq!(painted.bytes(), plain.bytes());
+    }
+
+    /// The text on the bar has at least the contrast that WCAG 2 accepts for a graphic,
+    /// and the black text on a box has the contrast for normal text.
+    #[test]
+    fn the_colors_of_the_load_have_sufficient_contrast() {
+        const MIN_CONTRAST_ON_THE_BAR: f64 = 3.0;
+        for (level, vivid, on_light) in LOAD_COLORS {
+            for (appearance, text) in [(Appearance::Light, on_light), (Appearance::Dark, vivid)] {
+                assert_eq!(load_text_color(level, appearance), text, "{level:?}");
+                let on_bar = contrast(shown(text, appearance), [bar(appearance); 3]);
+                assert!(
+                    on_bar >= MIN_CONTRAST_ON_THE_BAR,
+                    "{level:?}, {appearance:?}: {on_bar:.2} to 1"
+                );
+                assert_eq!(load_box_color(level), vivid, "{level:?}");
+                let on_box = contrast(shown(BLACK, appearance), shown(vivid, appearance));
+                assert!(on_box >= MIN_CONTRAST, "{level:?}: {on_box:.2} to 1");
+            }
         }
     }
 }

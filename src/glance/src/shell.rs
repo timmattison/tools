@@ -37,7 +37,7 @@ use objc2_foundation::{
     NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
-use crate::chart::{render, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba, FRAME_POINTS};
+use crate::chart::{render, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba};
 use crate::connection::Remote;
 use crate::interval::Interval;
 use crate::live::LiveHost;
@@ -476,16 +476,13 @@ fn unit_channel(value: u8) -> f64 {
 /// centers across the whole image and never paints over an outer frame. A
 /// centered name crosses the shared border between the two charts.
 fn label_rect(geometry: Geometry) -> Option<NSRect> {
-    let rows = geometry.label_rows_points()?;
+    let area = geometry.text_areas()?.name;
     Some(NSRect::new(
         NSPoint::new(
-            f64::from(FRAME_POINTS),
-            f64::from(geometry.image_height_points() - rows.end),
+            f64::from(area.left),
+            f64::from(geometry.image_height_points() - area.top - area.height),
         ),
-        NSSize::new(
-            f64::from(geometry.image_width_points() - 2 * FRAME_POINTS),
-            f64::from(rows.end - rows.start),
-        ),
+        NSSize::new(f64::from(area.width), f64::from(area.height)),
     ))
 }
 
@@ -670,18 +667,22 @@ mod tests {
     /// the author, and it must fit the label with no ellipsis.
     const LABEL: &str = "M4-Pro-Mac-Mini";
 
+    /// The rows of the label, in points from the top of the image.
+    fn name_rows(geometry: Geometry) -> std::ops::Range<u32> {
+        let areas = geometry.text_areas().expect("the status bar holds a label");
+        areas.name.top..areas.name.top + areas.name.height
+    }
+
     /// Tells if any pixel of row `y` differs between the two images.
     fn row_changed(before: &Pixmap, after: &Pixmap, y: u32) -> bool {
         (0..after.width()).any(|x| before.pixel(x, y) != after.pixel(x, y))
     }
 
     #[test]
-    fn the_label_paints_the_top_of_the_interior_and_nothing_in_the_bottom_half() {
+    fn the_label_paints_its_own_row_and_nothing_outside_of_it() {
         let geometry =
             Geometry::from_status_bar(THICKNESS, f64::from(LABEL_SCALE), Some(label_line_height()));
-        let rows = geometry
-            .label_rows_points()
-            .expect("the status bar holds a label");
+        let rows = name_rows(geometry);
         let mut pixmap = render(
             &History::new(geometry.columns()),
             geometry,
@@ -698,10 +699,10 @@ mod tests {
         let top = rows.start * LABEL_SCALE;
         let bottom = rows.end * LABEL_SCALE;
         let middle = (top + bottom) / 2;
-        for y in pixmap.height() / 2..pixmap.height() {
+        for y in (0..top).chain(bottom..pixmap.height()) {
             assert!(
                 !row_changed(&before, &pixmap, y),
-                "the label changed row {y}, in the bottom half"
+                "the label changed row {y}, outside of its row"
             );
         }
         // A drawing in pixels, not in points, fills only one half of the rows.
@@ -722,9 +723,7 @@ mod tests {
     fn the_label_only_darkens_full_columns_in_each_appearance() {
         let geometry =
             Geometry::from_status_bar(THICKNESS, f64::from(LABEL_SCALE), Some(label_line_height()));
-        let rows = geometry
-            .label_rows_points()
-            .expect("the status bar holds a label");
+        let rows = name_rows(geometry);
         let mut history = History::new(geometry.columns());
         for _ in 0..geometry.columns().get() {
             history.push(Sample {
