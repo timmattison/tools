@@ -7,6 +7,8 @@
 //!
 //! An [`Entry`] holds the time, names, and numbers. It never holds the text of
 //! a prompt, of an answer, or of a tool call, thus no view can show that text.
+//! A [`FileEvent`] holds the path of the file of a call, and nothing else of
+//! the input of that call.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -35,9 +37,20 @@ const KEY_INPUT_TOKENS: &str = "input_tokens";
 const KEY_OUTPUT_TOKENS: &str = "output_tokens";
 const KEY_CONTENT: &str = "content";
 const KEY_NAME: &str = "name";
+const KEY_INPUT: &str = "input";
+const KEY_FILE_PATH: &str = "file_path";
+const KEY_NOTEBOOK_PATH: &str = "notebook_path";
+const KEY_SESSION_ID: &str = "sessionId";
+const KEY_AGENT_ID: &str = "agentId";
+const KEY_IS_SIDECHAIN: &str = "isSidechain";
 const TYPE_USER: &str = "user";
 const TYPE_ASSISTANT: &str = "assistant";
 const TYPE_TOOL_USE: &str = "tool_use";
+const TOOL_READ: &str = "Read";
+const TOOL_EDIT: &str = "Edit";
+const TOOL_WRITE: &str = "Write";
+const TOOL_MULTI_EDIT: &str = "MultiEdit";
+const TOOL_NOTEBOOK_EDIT: &str = "NotebookEdit";
 
 /// One entry of a transcript, of the type `user` or `assistant`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +257,7 @@ impl Transcripts {
         };
         for file in files {
             reading.entries.extend(file.entries);
+            reading.file_events.extend(file.file_events);
             reading.skipped_lines += file.skipped_lines;
             if file.complete {
                 reading.files += 1;
@@ -259,6 +273,7 @@ impl Transcripts {
 #[derive(Default)]
 struct FileReading {
     entries: Vec<Entry>,
+    file_events: Vec<FileEvent>,
     skipped_lines: usize,
     /// Whether the reader read the file to its end.
     complete: bool,
@@ -286,7 +301,10 @@ fn read_lines(mut file: impl BufRead) -> FileReading {
                 return reading;
             }
             Ok(_) => match read_line(&line, &mut names) {
-                Line::Used(entry) => reading.entries.push(entry),
+                Line::Used(entry, file_events) => {
+                    reading.entries.push(entry);
+                    reading.file_events.extend(file_events);
+                }
                 Line::NotUsed => {}
                 Line::Faulty => reading.skipped_lines += 1,
             },
@@ -313,8 +331,8 @@ impl Names {
 
 /// What the reader does with one line.
 enum Line {
-    /// The line is an entry of the pictures.
-    Used(Entry),
+    /// The line is an entry of the pictures, with its calls on files.
+    Used(Entry, Vec<FileEvent>),
     /// The line is correct, but it is not an entry of the pictures.
     NotUsed,
     /// The reader cannot use the line.
@@ -343,24 +361,101 @@ fn read_line(line: &[u8], names: &mut Names) -> Line {
     else {
         return Line::Faulty;
     };
-    Line::Used(Entry {
-        time: time.to_utc(),
-        project: record.cwd().map(|cwd| names.shared(project_name(&cwd))),
-        role: if is_answer {
-            Role::Assistant(read_answer(&record, names))
-        } else {
-            Role::User
+    let time = time.to_utc();
+    let cwd = record.cwd();
+    let project = cwd.as_deref().map(|cwd| names.shared(project_name(cwd)));
+    let (role, file_calls) = if is_answer {
+        let (answer, file_calls) = read_answer(&record, names);
+        (Role::Assistant(answer), file_calls)
+    } else {
+        (Role::User, Vec::new())
+    };
+    let file_events = file_events(&record, time, cwd.as_deref(), file_calls, names);
+    Line::Used(
+        Entry {
+            time,
+            project,
+            role,
         },
-    })
+        file_events,
+    )
 }
 
-/// Reads the `message` of an entry of the type `assistant`.
+/// The events of the calls on files of one entry.
+///
+/// An entry with no `cwd` or with no string `sessionId` gives no event, because
+/// nobody can tell its project or its session.
+fn file_events(
+    entry: &Record<'_>,
+    time: DateTime<Utc>,
+    cwd: Option<&str>,
+    calls: Vec<FileCall>,
+    names: &mut Names,
+) -> Vec<FileEvent> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let (Some(cwd), Some(session)) = (cwd, entry.get::<String>(KEY_SESSION_ID)) else {
+        return Vec::new();
+    };
+    let cwd = names.shared(cwd);
+    let session = names.shared(&session);
+    let agent = entry
+        .get::<String>(KEY_AGENT_ID)
+        .map(|agent| names.shared(&agent));
+    let is_sidechain = entry.get::<bool>(KEY_IS_SIDECHAIN) == Some(true);
+    calls
+        .into_iter()
+        .map(|call| FileEvent {
+            time,
+            session: Arc::clone(&session),
+            agent: agent.clone(),
+            is_sidechain,
+            cwd: Arc::clone(&cwd),
+            path: call.path,
+            kind: call.kind,
+            call_id: call.call_id,
+        })
+        .collect()
+}
+
+/// The facts of one call on a file that only its `tool_use` item holds.
+struct FileCall {
+    path: Box<str>,
+    kind: FileEventKind,
+    call_id: Option<Box<str>>,
+}
+
+/// What the tool `name` does with a file. `None` for each tool that is not one
+/// of the file tools.
+fn file_event_kind(name: &str) -> Option<FileEventKind> {
+    match name {
+        TOOL_READ => Some(FileEventKind::Read),
+        TOOL_EDIT | TOOL_WRITE | TOOL_MULTI_EDIT | TOOL_NOTEBOOK_EDIT => {
+            Some(FileEventKind::Change)
+        }
+        _ => None,
+    }
+}
+
+/// The path that the input of a `tool_use` item names. An empty path is no path.
+fn file_path(item: &Record<'_>) -> Option<Box<str>> {
+    let input = object(item, KEY_INPUT)?;
+    input
+        .get::<String>(KEY_FILE_PATH)
+        .or_else(|| input.get::<String>(KEY_NOTEBOOK_PATH))
+        .filter(|path| !path.is_empty())
+        .map(String::into_boxed_str)
+}
+
+/// Reads the `message` of an entry of the type `assistant`, and the calls on
+/// files that its content holds.
 ///
 /// Each field stands alone. A field that is missing, or that has a wrong type,
 /// does not cost the other fields.
-fn read_answer(entry: &Record<'_>, names: &mut Names) -> Answer {
+fn read_answer(entry: &Record<'_>, names: &mut Names) -> (Answer, Vec<FileCall>) {
     let Some(message) = object(entry, KEY_MESSAGE) else {
-        return Answer::default();
+        return (Answer::default(), Vec::new());
     };
     let usage = object(&message, KEY_USAGE);
     let tokens = |key| {
@@ -374,26 +469,38 @@ fn read_answer(entry: &Record<'_>, names: &mut Names) -> Answer {
         .raw(KEY_CONTENT)
         .and_then(|content| serde_json::from_str(content.get()).ok())
         .unwrap_or_default();
-    Answer {
+    let mut file_calls = Vec::new();
+    let tools = content
+        .into_iter()
+        .filter_map(|item| Record::parse(item.get().as_bytes()))
+        .filter(|item| item.get::<String>(KEY_TYPE).as_deref() == Some(TYPE_TOOL_USE))
+        .filter_map(|item| {
+            let name = item.get::<String>(KEY_NAME)?;
+            let id = item.get::<String>(KEY_ID).map(String::into_boxed_str);
+            let file = file_event_kind(&name).and_then(|kind| Some((kind, file_path(&item)?)));
+            if let Some((kind, path)) = file {
+                file_calls.push(FileCall {
+                    path,
+                    kind,
+                    call_id: id.clone(),
+                });
+            }
+            Some(ToolCall {
+                id,
+                name: names.shared(&name),
+            })
+        })
+        .collect();
+    let answer = Answer {
         message_id: message.get::<String>(KEY_ID).map(String::into_boxed_str),
         model: message
             .get::<String>(KEY_MODEL)
             .map(|model| names.shared(&model)),
         input_tokens: tokens(KEY_INPUT_TOKENS),
         output_tokens: tokens(KEY_OUTPUT_TOKENS),
-        tools: content
-            .into_iter()
-            .filter_map(|item| Record::parse(item.get().as_bytes()))
-            .filter(|item| item.get::<String>(KEY_TYPE).as_deref() == Some(TYPE_TOOL_USE))
-            .filter_map(|item| {
-                let name = item.get::<String>(KEY_NAME)?;
-                Some(ToolCall {
-                    id: item.get::<String>(KEY_ID).map(String::into_boxed_str),
-                    name: names.shared(&name),
-                })
-            })
-            .collect(),
-    }
+        tools,
+    };
+    (answer, file_calls)
 }
 
 /// The object that `record` holds as the value of `key`.
@@ -420,11 +527,15 @@ pub fn project_name(cwd: &str) -> &str {
         return cwd;
     };
     components
-        .find_map(|name| {
-            name.strip_suffix(WORKTREES_SUFFIX)
-                .filter(|repository| !repository.is_empty())
-        })
+        .find_map(repository_of_worktrees_dir)
         .unwrap_or(last)
+}
+
+/// The repository `X` of a directory with the name `X-worktrees`. `None` for
+/// each other name, also for `-worktrees` alone.
+pub(crate) fn repository_of_worktrees_dir(name: &str) -> Option<&str> {
+    name.strip_suffix(WORKTREES_SUFFIX)
+        .filter(|repository| !repository.is_empty())
 }
 
 #[cfg(test)]
