@@ -246,7 +246,7 @@ const realTimeAt = (events, time) => {
     }
 
     // Each session shows its label. A file shows its name where there is space.
-    const boxes = [];
+    const boxes = [...mapBoxes];
     const names = [];
     actors.forEach(({ keyframes, label, subagent }, index) => {
       const position = positionOf(nodes, keyframes, time);
