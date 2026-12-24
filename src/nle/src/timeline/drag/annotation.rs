@@ -352,11 +352,11 @@ impl AnnotationDrag {
     /// The edit of a drop of the annotation on `project`: one
     /// `Edit::UpdateAnnotation` with the time span that `span` gives, so one
     /// undo puts the annotation back. The content and each time that the drag
-    /// does not change are those that `project` holds now. The answer is `None` while the press is a
-    /// click, for a drag that leaves the gripped point at its time at the
-    /// press, and for a drag that gives the annotation the times that `project`
-    /// holds now. An undo during the drag can cause the last case, and an edit
-    /// that changes nothing clears the redo of that undo.
+    /// does not change are those that `project` holds now. The answer is `None`
+    /// while the press is a click, for a drag that leaves the gripped point at
+    /// its time at the press, and for a drag that gives the annotation the times
+    /// that `project` holds now. An undo during the drag can cause the last
+    /// case, and an edit that changes nothing clears the redo of that undo.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project does not have the
