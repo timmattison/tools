@@ -275,8 +275,9 @@ impl std::error::Error for LineError {}
 /// Gives a [`LineError`] if the line is not a JSON object, if a key is absent
 /// or has the wrong type, if a share is outside 0 to 1, if the level name does
 /// not fit the raw level, if the percentage is above 100, if the load is
-/// negative, or if the number of cores is 0. A line with neither `load_1m` nor
-/// `cores` comes from an older `glance`, and gives a sample with no load.
+/// negative, or if the number of cores is 0 or above [`u32::MAX`]. A line with
+/// neither `load_1m` nor `cores` comes from an older `glance`, and gives a sample
+/// with no load.
 pub fn parse_line(line: &str) -> Result<StreamLine, LineError> {
     let value: Value =
         serde_json::from_str(line.trim_end()).map_err(|error| LineError::NotJson {
