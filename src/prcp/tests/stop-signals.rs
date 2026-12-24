@@ -1714,6 +1714,9 @@ fn blocked_signals(task: &Path) -> Option<u64> {
 // blocks the signal. A main thread that waits for a stalled mount runs no handler,
 // so the signal then has no effect. A test cannot stall a mount, so this test
 // reads the masks of the threads.
+//
+// SIGCONT obeys the same rule. When it continues a suspended process, macOS wakes
+// only the thread that takes it, thus that thread must hold the pending signal.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_main_thread_leaves_each_stop_signal_to_a_different_thread() {
@@ -1726,7 +1729,7 @@ fn the_main_thread_leaves_each_stop_signal_to_a_different_thread() {
         .filter(|task| *task != main)
         .collect();
 
-    for signal in stopsignals::STOP_SIGNALS {
+    for signal in stopsignals::STOP_SIGNALS.into_iter().chain([libc::SIGCONT]) {
         let bit = 1_u64 << (signal - 1);
         assert_ne!(
             blocked_signals(&main).unwrap() & bit,
