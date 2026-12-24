@@ -334,8 +334,10 @@ impl AnnotationDrag {
     /// `Edit::UpdateAnnotation` with the time that the drag changes, so one
     /// undo puts the annotation back. The content and the other time are those
     /// that `project` holds now. The answer is `None` while the press is a
-    /// click, and for a drag that leaves the gripped point at its time at the
-    /// press.
+    /// click, for a drag that leaves the gripped point at its time at the
+    /// press, and for a drag that gives the annotation the times that `project`
+    /// holds now. An undo during the drag can cause the last case, and an edit
+    /// that changes nothing clears the redo of that undo.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project does not have the
@@ -348,7 +350,11 @@ impl AnnotationDrag {
         };
         let marker = marker_of(project, self.annotation)
             .ok_or_else(|| missing_annotation(self.annotation))?;
-        let span = change.of(Span::of(marker));
+        let held = Span::of(marker);
+        let span = change.of(held);
+        if same_time(span.start, held.start) && same_time(span.duration, held.duration) {
+            return Ok(None);
+        }
         Ok(Some(Edit::UpdateAnnotation {
             annotation: AnnotationMarker {
                 start: Seconds::new(span.start)?,
