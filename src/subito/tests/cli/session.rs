@@ -3,7 +3,7 @@
 //! The transport is a plain WebSocket. The presigner and TLS carry their own
 //! tests, and neither belongs in a test of the session.
 
-use crate::broker::{listening, Broker, STEP_TIMEOUT};
+use crate::broker::{accept_stream, listening, Broker, STEP_TIMEOUT};
 use rumqttc::{MqttOptions, QoS, Transport};
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -970,4 +970,55 @@ async fn an_interrupt_ends_a_run_whose_reports_nobody_reads() {
         .expect("the supervisor waited for its report and did not answer the interrupt");
 
     assert!(ended.is_ok(), "the interrupt ends the run: {ended:?}");
+}
+
+/// A lost network gives attempts that connect and get no answer.
+#[tokio::test]
+async fn an_interrupt_during_an_attempt_to_connect_opens_no_second_connection() {
+    let (listener, port) = listening().await;
+    let topics = vec!["sensors/#".to_string()];
+    let (mut messages, _printed) = recording();
+    let (mut reports, _reported) = recording();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+
+    let session = run_until(
+        options_for(port),
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        async move {
+            stopped.await.ok();
+            Ok(())
+        },
+    );
+    let mut session = std::pin::pin!(session);
+
+    // The test holds this connection open and never answers its handshake.
+    let silent = tokio::select! {
+        ended = session.as_mut() => panic!("the run ended before the interrupt: {ended:?}"),
+        stream = accept_stream(&listener) => stream,
+    };
+
+    stop.send(())
+        .expect("the session stopped before the interrupt arrived");
+
+    // The listener comes first, so a run that connects again and then ends
+    // fails here too.
+    let ended = tokio::select! {
+        biased;
+        _ = listener.accept() => {
+            panic!("the run opened a second connection after the interrupt")
+        }
+        ended = tokio::time::timeout(STEP_TIMEOUT, session) => {
+            ended.expect("the run did not answer the interrupt")
+        }
+    };
+    drop(silent);
+
+    assert!(
+        ended.is_ok(),
+        "an interrupt ends the run and is not a failure: {ended:?}"
+    );
 }
