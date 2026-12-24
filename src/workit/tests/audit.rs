@@ -1640,6 +1640,30 @@ fn a_package_manager_names_its_script_after_its_options() {
 }
 
 #[test]
+fn each_command_that_runs_the_script_test_is_read() {
+    let package = r#"{"scripts": {"t": "tsc", "test": "cargo test"}}"#;
+    let files = [("package.json", package)];
+    for hook in [
+        "npm t\n",
+        "npm tst\n",
+        "npm it\n",
+        "npm install-test\n",
+        "npm cit\n",
+        "npm sit\n",
+        "npm clean-install-test\n",
+        "npm install-ci-test\n",
+        "pnpm t\n",
+        "pnpm --reporter silent t\n",
+    ] {
+        assert_hook(hook, &files, &[("package.json", SLOW, 1)]);
+    }
+    // After `run`, the word is the name of a script. Yarn has no short name.
+    for hook in ["npm run t\n", "pnpm run t\n", "yarn t\n"] {
+        assert_hook(hook, &files, &[]);
+    }
+}
+
+#[test]
 fn a_program_of_a_dependency_is_read_with_its_arguments() {
     let files = [
         ("package.json", FAST_PACKAGE),
