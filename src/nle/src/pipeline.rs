@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::annotation::{Annotation, AnnotationMarker};
 use crate::error::NleError;
+use crate::filters::redaction;
 use crate::splice::Spliced;
 use crate::types::{
     AppliedFilter, Chapter, EditProject, Event, FilterKind, FilterOptions, FilterRegion, Recording,
@@ -519,10 +520,12 @@ impl fmt::Debug for FilterRegistry {
 }
 
 /// The timeline between two filter steps: the events, the marks, the chapter
-/// times, the end, the size of the screen, and the time map from the timeline
-/// before the first step. The size is `None` when the run has no header. The
-/// chapter times are in the order of the chapters that the caller gave, not in
-/// time order.
+/// times, the end, the size of the screen, the time map from the timeline
+/// before the first step, and the times where a redaction changed an event.
+/// The size is `None` when the run has no header. The chapter times are in the
+/// order of the chapters that the caller gave, not in time order. The times of
+/// the redactions are in the order of the steps, on the timeline before the
+/// first step. Thus no later step moves them.
 struct Timeline {
     events: Vec<Event>,
     marks: Vec<Mark>,
@@ -530,6 +533,7 @@ struct Timeline {
     end: f64,
     size: Option<TerminalSize>,
     time_map: Arc<TimeMap>,
+    redactions: Vec<f64>,
 }
 
 impl Timeline {
@@ -542,6 +546,7 @@ impl Timeline {
             end,
             size,
             time_map: Arc::new(TimeMap::identity()),
+            redactions: Vec::new(),
         }
     }
 
@@ -886,11 +891,13 @@ impl FilterRegistry {
     /// in-place filter and a screen filter change no time. The events draw on
     /// a terminal of the size of `timeline`, and only a screen filter changes
     /// it. When that size is `None`, a span filter and a cut filter get the
-    /// size of a VT100 and a screen filter fails. `rewritten` holds the parts of the timeline that
-    /// the screen filters of earlier steps rewrote. A screen filter adds its
-    /// part, and a step that changes times moves each part to the new times of
-    /// its own events, or over its whole answer when the step does not pair its
-    /// answer with the events of its region.
+    /// size of a VT100 and a screen filter fails. A redaction adds the time of
+    /// each event that it changed to the redactions of `timeline`. `rewritten`
+    /// holds the parts of the timeline that the screen filters of earlier steps
+    /// rewrote. A screen filter adds its part, and a step that changes times
+    /// moves each part to the new times of its own events, or over its whole
+    /// answer when the step does not pair its answer with the events of its
+    /// region.
     fn apply(
         &self,
         timeline: Timeline,
@@ -909,6 +916,7 @@ impl FilterRegistry {
             mut end,
             mut size,
             mut time_map,
+            mut redactions,
         } = timeline;
 
         let mut before = Vec::new();
@@ -1031,10 +1039,11 @@ impl FilterRegistry {
             Registered::Span(filter) => {
                 let length = view.length;
                 let screen_rewritten = rewritten.overlaps(start, region_end);
+                let redacts = applied.kind.as_str() == redaction::KIND;
                 // The filter takes the events of the region. A part that
-                // overlaps the region pairs them with the answer, so they are
-                // kept only for such a part.
-                let old = if screen_rewritten {
+                // overlaps the region pairs them with the answer, and so do the
+                // times of a redaction, so they are kept only for these two.
+                let old = if screen_rewritten || redacts {
                     inside.clone()
                 } else {
                     Vec::new()
@@ -1058,6 +1067,12 @@ impl FilterRegistry {
                     screen_rewritten,
                 };
                 let answer = filter(span, context, &applied.options).map_err(failed)?;
+                if redacts {
+                    redactions.extend(
+                        redaction::changed_times(&old_times, &old, &answer.events)
+                            .map(|time| time_map.rendered_to_project(time)),
+                    );
+                }
                 let largest = last_time(&answer.events);
                 if !(answer.length.is_finite() && answer.length >= 0.0 && answer.length >= largest)
                 {
@@ -1259,6 +1274,7 @@ impl FilterRegistry {
             end,
             size,
             time_map,
+            redactions,
         })
     }
 
@@ -1502,6 +1518,8 @@ impl FilterRegistry {
         // A stable sort: two chapters at one time keep their order.
         chapters.sort_by(|a, b| a.time.total_cmp(&b.time));
         let annotations = moved_annotations(&notes, note_times, end);
+        let mut redactions = timeline.redactions;
+        redactions.sort_by(f64::total_cmp);
 
         Ok(Rendered {
             recording: Recording {
@@ -1520,7 +1538,7 @@ impl FilterRegistry {
             marks: timeline.marks,
             time_map: TimeMap::clone(&timeline.time_map),
             stages,
-            redactions: Vec::new(),
+            redactions,
         })
     }
 }
