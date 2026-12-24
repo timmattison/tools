@@ -159,7 +159,8 @@ finding = "unused-crate-type"
 reason = "The host loads the plugin as a cdylib."
 ```
 
-Each key is necessary. An entry hides one finding of one package. An entry that matches no finding is the
+Each key is necessary, and two entries for the same finding are a usage error. An entry hides one finding of
+one package. An entry that matches no finding is the
 finding `stale-allow`. If the run did not audit all of the repository of an entry, the run gives a note, and
 the entry is not stale.
 

@@ -39,6 +39,7 @@ struct RawEntry {
 }
 
 /// One accepted finding.
+#[derive(PartialEq)]
 pub struct Entry {
     /// The name of the repository, as the output gives it.
     repository: String,
@@ -51,8 +52,8 @@ pub struct Entry {
 /// # Errors
 ///
 /// Gives the fault and the next step when the file cannot be read, when it is
-/// not TOML of the correct form, and when an entry has an unknown finding or no
-/// reason.
+/// not TOML of the correct form, when an entry has an unknown finding or no
+/// reason, and when two entries accept the same finding.
 pub fn read(path: &Path) -> Result<Vec<Entry>, String> {
     let named = path.display();
     let text = fs::read_to_string(path).map_err(|error| {
@@ -64,10 +65,21 @@ pub fn read(path: &Path) -> Result<Vec<Entry>, String> {
              package, finding and reason. The parser says:\n{error}"
         )
     })?;
-    file.allow
-        .into_iter()
-        .map(|entry| check(entry).map_err(|fault| format!("cannot use {named}: {fault}")))
-        .collect()
+    let mut entries = Vec::new();
+    for raw in file.allow {
+        let entry = check(raw).map_err(|fault| format!("cannot use {named}: {fault}"))?;
+        if entries.contains(&entry) {
+            return Err(format!(
+                "cannot use {named}: it has two entries for `{}` of {} in {}. Remove one of them, \
+                 and keep the other one.",
+                entry.rule.id(),
+                entry.package,
+                entry.repository
+            ));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 /// Checks the values of one entry.
