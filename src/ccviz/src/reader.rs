@@ -570,6 +570,28 @@ mod tests {
         assert_eq!((reading.files, reading.unreadable), (1, 1));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_with_two_routes_counts_one_time() {
+        use std::os::unix::fs::symlink;
+
+        let store = Store::new()
+            .with("old/a.jsonl", &[USER, ASSISTANT])
+            .with("old/b.jsonl", &[USER]);
+        let outside = Store::new().with("d.jsonl", &[USER]);
+        let root = store.dir.path();
+        symlink(root.join("old"), root.join("new")).expect("the link to a directory");
+        symlink(root.join("old/a.jsonl"), root.join("old/c.jsonl")).expect("the link to a file");
+        symlink(outside.dir.path(), root.join("outside")).expect("the link out of the store");
+
+        let reading = store.read();
+
+        assert_eq!(
+            (reading.files, reading.unreadable, reading.entries.len()),
+            (3, 0, 4)
+        );
+    }
+
     #[test]
     fn a_projects_directory_that_does_not_exist_is_an_error_that_names_it() {
         let store = Store::new();
