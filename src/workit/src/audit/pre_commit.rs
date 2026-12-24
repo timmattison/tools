@@ -31,8 +31,9 @@
 //!
 //! Such a program can run the words after it, for example `setsid`. The audit
 //! goes on from the first of these words that starts commands, or that is a
-//! script of the repository. A program of `READERS`, `LINTERS` or `TEXT_PROGRAMS`
-//! reads such a word as data, and it stops the search.
+//! script of the repository. A program of `TEXT_PROGRAMS` reads such a word as
+//! data, and it stops the search. A program of `READERS` or `LINTERS` does so
+//! too, but not when the word directly after it is `cargo`.
 //!
 //! # The script of a package manager
 //!
@@ -642,26 +643,6 @@ impl Reader<'_> {
         context.current = self.arguments(Outcome { end, arguments }, words, input, context);
     }
 
-    /// Reads one simple command.
-    fn command(&mut self, words: &[Word], input: &Input, context: &mut Context) {
-        let is_text = |first| self.is_program(first, &TEXT_PROGRAMS, context);
-        if words.first().is_none_or(is_text) {
-            return;
-        }
-        let count_before = self.reading(context).slow.len();
-        self.start(words, None, input, context);
-        // `eval cargo test` is one command: the read of its text counted it.
-        let is_counted = self.reading(context).slow.len() > count_before;
-        match slow_command(words) {
-            Ok(Some(command)) if !is_counted => self.reading(context).slow.push(command),
-            Ok(_) => {}
-            Err(command) => self.refuse(
-                &context.source.file,
-                format!("the subcommand of `{command}` comes from a variable"),
-            ),
-        }
-    }
-
     /// Finds the script that a command starts, and reads it. `interpreter` is
     /// the program that reads the script, when a word before `words` names it.
     /// `input` is what that program can read its script from.
@@ -788,9 +769,10 @@ impl Reader<'_> {
             if builtin == Some(COMMAND) && is_lookup {
                 return;
             }
-            // A path to cargo is the program, and `slow_command` reads it.
-            if interpreter.is_none() && word.text.contains('/') && word.is_one_of(&[CARGO]) {
-                return;
+            // It can also run a later word, for example a script after `run --`.
+            if interpreter.is_none() && word.is_one_of(&[CARGO]) {
+                self.cargo(words.get(index..).unwrap_or_default(), context);
+                return self.behind(rest, input, context);
             }
             if builtin == Some(EVAL) {
                 let code: Vec<_> = rest.iter().map(|word| word.code.as_str()).collect();
@@ -829,7 +811,8 @@ impl Reader<'_> {
                 return self.package_manager(word, rest, input, context);
             }
 
-            if interpreter.is_none() && self.only_reads(word, context) {
+            let from_word = words.get(index..).unwrap_or_default();
+            if interpreter.is_none() && self.only_reads(from_word, context) {
                 return;
             }
 
@@ -868,33 +851,81 @@ impl Reader<'_> {
         self.refuse(&context.source.file, reason);
     }
 
+    /// Reads `command`, which starts with the word of cargo. It keeps a command
+    /// with a slow subcommand, and it refuses one whose subcommand is not known:
+    /// no literal subcommand follows, and a word holds an expansion.
+    fn cargo(&mut self, command: &[Word], context: &Context) {
+        let rest = command.get(1..).unwrap_or_default();
+        let mut arguments = rest.iter();
+        let mut literals = Vec::new();
+        while let Some(argument) = arguments.next() {
+            // The value of the expansion can be an option, thus read on.
+            if argument.has_expansion {
+                continue;
+            }
+            if literals.is_empty() && CARGO_OPTIONS_WITH_VALUE.contains(&argument.text.as_str()) {
+                arguments.next();
+            } else if !argument.is_option() && !argument.text.starts_with('+') {
+                literals.push(argument);
+            }
+        }
+        let is_slow = |argument: &&&Word| argument.is_one_of(&SLOW_SUBCOMMANDS);
+        let subcommand = match literals.as_slice() {
+            // A word before the subcommand can be the value of an option.
+            [runner, later @ ..] if runner.is_one_of(&CARGO_RUNNERS) => {
+                later.iter().find(is_slow).or(later.first())
+            }
+            literals => literals.first(),
+        };
+        match subcommand {
+            Some(subcommand) if is_slow(&subcommand) => {
+                let command = format!("cargo {}", subcommand.text);
+                self.reading(context).slow.push(command);
+            }
+            None if rest.iter().any(|argument| argument.has_expansion) => {
+                let command = spelled(command);
+                let reason = format!("the subcommand of `{command}` comes from a variable");
+                self.refuse(&context.source.file, reason);
+            }
+            _ => {}
+        }
+    }
+
     /// Reads `words`, which come after a program that the audit does not know.
     /// Such a program can run them.
     fn behind(&mut self, words: &[Word], input: &Input, context: &Context) {
         for (index, word) in words.iter().enumerate() {
-            if self.only_reads(word, context) {
+            let from_word = words.get(index..).unwrap_or_default();
+            if self.only_reads(from_word, context) {
                 return;
             }
             if word.is_arguments() {
                 self.arguments
                     .insert((Use::Passed, context.current.clone()));
             }
-            let is_launcher = word.is_one_of(&WRAPPERS)
+            let is_launcher = word.is_one_of(&[CARGO])
+                || word.is_one_of(&WRAPPERS)
                 || (word.is_one_of(&SHELLS) && !word.is_one_of(&SOURCE_BUILTINS))
                 || word.is_one_of(&OTHER_INTERPRETERS)
                 || word.is_one_of(&PACKAGE_MANAGERS);
             if is_launcher || self.is_program_file(word, context) {
-                let words = words.get(index..).unwrap_or_default();
-                return self.start(words, None, input, &mut context.clone());
+                return self.start(from_word, None, input, &mut context.clone());
             }
         }
     }
 
-    /// Whether the program of `word` reads a file as data.
-    fn only_reads(&self, word: &Word, context: &Context) -> bool {
-        [&READERS[..], &LINTERS, &TEXT_PROGRAMS]
-            .iter()
-            .any(|names| self.is_program(word, names, context))
+    /// Whether the program of the first of `words` reads the words after it as
+    /// data. Before the word of cargo, a name of `READERS` or `LINTERS` can be a
+    /// name and not the program, for example the user in `sudo -u git cargo`.
+    fn only_reads(&self, words: &[Word], context: &Context) -> bool {
+        let Some(word) = words.first() else {
+            return false;
+        };
+        let is_before_cargo = words.get(1).is_some_and(|next| next.is_one_of(&[CARGO]));
+        self.is_program(word, &TEXT_PROGRAMS, context)
+            || (!is_before_cargo
+                && (self.is_program(word, &READERS, context)
+                    || self.is_program(word, &LINTERS, context)))
     }
 
     /// Whether `word` is one of the programs `names`. A script of the repository
@@ -1230,53 +1261,6 @@ fn spelled(words: &[Word]) -> String {
 /// The reason for a script that is not there.
 fn no_file(word: &Word) -> String {
     format!("no file {}", word.raw)
-}
-
-/// The command of cargo with a slow subcommand in the words of one command. The
-/// word `cargo` can be in each position, because an unknown program can run it.
-///
-/// `Err` holds a `cargo` command whose subcommand is not known: no literal
-/// subcommand follows, and one of its words holds an expansion.
-fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
-    let mut words = words;
-    while let [word, rest @ ..] = words {
-        let command = words;
-        words = rest;
-        if !word.is_one_of(&[CARGO]) {
-            continue;
-        }
-        let mut arguments = rest.iter();
-        let mut literals = Vec::new();
-        while let Some(argument) = arguments.next() {
-            // The value of the expansion can be an option, thus read on.
-            if argument.has_expansion {
-                continue;
-            }
-            if literals.is_empty() && CARGO_OPTIONS_WITH_VALUE.contains(&argument.text.as_str()) {
-                arguments.next();
-            } else if !argument.is_option() && !argument.text.starts_with('+') {
-                literals.push(argument);
-            }
-        }
-        let is_slow = |argument: &&&Word| argument.is_one_of(&SLOW_SUBCOMMANDS);
-        let subcommand = match literals.as_slice() {
-            // A word before the subcommand can be the value of an option.
-            [runner, later @ ..] if runner.is_one_of(&CARGO_RUNNERS) => {
-                later.iter().find(is_slow).or(later.first())
-            }
-            literals => literals.first(),
-        };
-        match subcommand {
-            Some(subcommand) if is_slow(&subcommand) => {
-                return Ok(Some(format!("cargo {}", subcommand.text)));
-            }
-            None if rest.iter().any(|argument| argument.has_expansion) => {
-                return Err(spelled(command));
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
 }
 
 /// Whether the file at `path` with the text `text` is a shell script, from its

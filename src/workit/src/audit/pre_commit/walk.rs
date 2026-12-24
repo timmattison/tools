@@ -1,6 +1,6 @@
 //! The walk of the syntax tree of a shell text.
 //!
-//! The walk gives each simple command to [`Reader::command`], with its input and
+//! The walk gives each simple command to [`Reader::start`], with its input and
 //! its current directory. It also reads each command substitution, wherever the
 //! shell permits one. The rules about programs are in the parent module.
 //!
@@ -260,7 +260,7 @@ impl Reader<'_> {
 
         let words: Vec<_> = name.into_iter().chain(arguments).collect();
         let input = after.as_ref().or(before.as_ref()).unwrap_or(input);
-        self.command(&words, input, context);
+        self.start(&words, None, input, context);
     }
 
     /// Reads the parts of a simple command, and gives its words and the input
