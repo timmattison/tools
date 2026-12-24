@@ -21,7 +21,7 @@ mod splice;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::format::format_duration;
+use crate::format::format_positive_duration;
 use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
 use crate::types::{
     AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion, Seconds,
@@ -197,7 +197,7 @@ impl ShortenedGap {
     fn mark(&self) -> Mark {
         Mark {
             time: self.position,
-            label: format!("Pause shortened by {}", format_duration(self.lost)),
+            label: format!("Pause shortened by {}", format_positive_duration(self.lost)),
         }
     }
 }
