@@ -261,13 +261,15 @@ pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<()> + 'a;
 ///
 /// - Without a resolution, the annotations make the frame higher than an MP4 or
 ///   a GIF can have.
+/// - The export cannot create or write the chapters file.
 /// - The font file is not a font, or the system has no font.
 /// - FFmpeg does not start, or it fails.
 /// - The terminal emulator refuses the output of the recording.
 /// - `hook` returns an error. The error of the export is that error.
 ///
-/// After an error, no FFmpeg process stays, and the file at the output path is
-/// not complete.
+/// After an error, no FFmpeg process stays. An error before FFmpeg starts does
+/// not change the file at the output path. After a later error, do not use that
+/// file: it is not complete, or it is the video of an earlier run.
 pub fn export_video(
     source: &Source,
     settings: &Settings,
