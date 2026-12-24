@@ -467,6 +467,36 @@ fn the_walk_skips_what_is_not_source_of_the_repository() {
 }
 
 #[test]
+fn a_gitignore_outside_a_git_repository_excludes_nothing() {
+    let run = Fixture::clean()
+        .write(".gitignore", "/repo/\n")
+        .run(&["audit", "--json", "."]);
+    assert_eq!(run.repositories(), [REPOSITORY]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_walk_follows_no_symbolic_link_and_the_error_says_so() {
+    let fixture = Fixture::clean().write("links/README.md", "");
+    std::os::unix::fs::symlink(
+        fixture.root.join(REPOSITORY),
+        fixture.root.join("links/repo"),
+    )
+    .expect("the link is made");
+
+    let run = fixture.run(&["audit", "links"]);
+    assert_eq!(run.code, Some(2), "{}", run.stdout);
+    for skipped in ["a symbolic link", "a .gitignore of a git repository"] {
+        assert!(run.stderr.contains(skipped), "{skipped}: {}", run.stderr);
+    }
+
+    // The link itself is a correct argument.
+    let run = fixture.run(&["audit", "links/repo"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
 fn a_repository_has_the_name_of_its_origin_and_one_table_for_all_workspaces() {
     let run = Fixture::clean()
         .write("repo/tools/Cargo.toml", ROOT_MANIFEST)
