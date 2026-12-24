@@ -40,9 +40,20 @@ impl Report {
             .flat_map(|repository| &repository.findings)
     }
 
-    /// Writes one table for each repository and the fix of each rule to `out`,
-    /// and each note and each problem to `err`.
+    /// Writes the tables to `out`, and then the messages to `err`. A reader that
+    /// closed `out` still gets the messages.
+    ///
+    /// # Errors
+    ///
+    /// Gives the first fault of the two writes.
     pub fn write_text(&self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
+        let tables = self.write_tables(out);
+        let messages = self.write_messages(err);
+        tables.and(messages)
+    }
+
+    /// Writes one table for each repository and the fix of each rule.
+    fn write_tables(&self, out: &mut impl Write) -> io::Result<()> {
         for repository in &self.repositories {
             writeln!(out, "{} ({})", repository.name, repository.path.display())?;
             if !repository.findings.is_empty() {
@@ -67,8 +78,11 @@ impl Report {
         for rule in rules {
             writeln!(out, " {}: {}", rule.id(), rule.fix())?;
         }
-        out.flush()?;
+        out.flush()
+    }
 
+    /// Writes each note and each problem.
+    fn write_messages(&self, err: &mut impl Write) -> io::Result<()> {
         for note in &self.notes {
             writeln!(err, "note: {note}")?;
         }
