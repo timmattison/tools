@@ -21,7 +21,7 @@
 //!
 //! The signal must also arrive. The system gives it to the main thread first, and
 //! a thread that waits for a stalled mount runs no handler. So the main thread
-//! blocks the stop signals, see [`leave_stop_signals_to_other_threads`].
+//! blocks the stop signals and SIGCONT, see [`leave_stop_signals_to_other_threads`].
 //!
 //! # The lock
 //!
@@ -524,8 +524,13 @@ impl StandbyThread {
     }
 }
 
-/// Block each stop signal on the thread that calls this function, so that the
-/// system gives the signal to a different thread of the process.
+/// Block each stop signal and SIGCONT on the thread that calls this function, so
+/// that the system gives them to a different thread of the process.
+///
+/// A stop signal that arrives while the process is suspended waits on the thread
+/// that will take it. On macOS, SIGCONT wakes only the thread that takes SIGCONT.
+/// So one thread must take both, or the stop signal has no effect. A SIGCONT that
+/// a thread blocks still continues the process.
 ///
 /// Call this on the main thread after the start of the runtime. A new thread gets
 /// the mask of the thread that starts it, so an earlier call blocks the signals on
@@ -542,7 +547,7 @@ pub(crate) fn leave_stop_signals_to_other_threads() -> io::Result<()> {
     // copy of the old mask.
     let error = unsafe {
         libc::sigemptyset(signals.as_mut_ptr());
-        for signal in stopsignals::STOP_SIGNALS {
+        for signal in stopsignals::STOP_SIGNALS.into_iter().chain([libc::SIGCONT]) {
             libc::sigaddset(signals.as_mut_ptr(), signal);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, signals.as_ptr(), std::ptr::null_mut())
