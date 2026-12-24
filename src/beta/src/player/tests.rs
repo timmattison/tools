@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 use termstate::{Cell, ColorSource, TerminalState, TerminalTheme};
+use termvideo::annotation::{
+    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
+};
+use termvideo::{Event, EventType};
 
 use super::Player;
-use crate::annotation::{Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition};
-use crate::export::source::{Event, EventType};
 use crate::Recording;
 
 /// The size of the recording of each test.

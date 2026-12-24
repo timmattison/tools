@@ -16,15 +16,12 @@ tokio = { version = "1.35", features = ["full"] }
 tokio-stream = "0.1"
 chrono = "0.4"
 flate2 = "1.0"
-tempfile.workspace = true  # Chapters file for video export
 
 # Export functionality dependencies
 minijinja = "2.0"          # Template engine for web export
 base64 = "0.22"            # Data embedding for web export
-image = "0.25"             # Image generation for video export
-imageproc = "0.25.0"         # Image processing for video export
-ab_glyph = "0.2"           # Font rendering for video export (replaces rusttype)
-unicode-width.workspace = true # The terminal columns of an annotation text in a video
+termvideo.workspace = true # The video export, and the rules of an annotation
+unicode-width.workspace = true # The terminal columns of an annotation text in `beta play`
 stopsignals.workspace = true # The signals that stop a recording
 libc.workspace = true        # Ends the process group of the recorded program
 sysinfo.workspace = true     # The process groups of the session of the recorded program
@@ -32,6 +29,8 @@ termsize.workspace = true    # The one reader of the terminal size, which takes 
 termstate.workspace = true  # The terminal emulator, shared with nle
 
 [dev-dependencies]
+# The tests of the video export read the frames and the golden frame.
+image.workspace = true
 # The tests write the fake `ffmpeg` with
 # `gitscratch::testing::executable::write_executable`, because a stub that
 # `std::fs::write` writes can fail to run with ETXTBSY on Linux.

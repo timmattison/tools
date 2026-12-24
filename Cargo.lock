@@ -1021,7 +1021,6 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "beta"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
  "altscreen",
  "anyhow",
  "base64 0.22.1",
@@ -1032,7 +1031,6 @@ dependencies = [
  "flate2",
  "gitscratch",
  "image",
- "imageproc",
  "libc",
  "minijinja",
  "portable-pty",
@@ -1043,6 +1041,7 @@ dependencies = [
  "tempfile",
  "termsize",
  "termstate",
+ "termvideo",
  "testwait",
  "tokio",
  "tokio-stream",
@@ -12745,6 +12744,21 @@ dependencies = [
  "anyhow",
  "unicode-width",
  "vte",
+]
+
+[[package]]
+name = "termvideo"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "childenv",
+ "image",
+ "imageproc",
+ "serde",
+ "tempfile",
+ "termstate",
+ "unicode-width",
 ]
 
 [[package]]

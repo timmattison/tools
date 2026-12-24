@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use termstate::TerminalTheme;
+use termvideo::{Progress, Settings, Source};
 
 use super::progress::ProgressFormat;
-use super::source::Source;
-use super::video::{self, Progress, Settings};
 use crate::Recording;
 
 /// The FFmpeg program, which `PATH` finds.
@@ -54,7 +53,7 @@ pub async fn export_video(
         ffmpeg: Path::new(FFMPEG),
     };
 
-    let total_frames = video::export_video(&source, &settings, &mut |step| match step {
+    let total_frames = termvideo::export_video(&source, &settings, &mut |step| match step {
         Progress::Started {
             resolution,
             chapters,
@@ -92,7 +91,7 @@ pub async fn export_video(
 }
 
 /// Why an MP4 export drops a chapter: the rules of `chapter_metadata` in
-/// `video.rs`.
+/// `termvideo`.
 const DROPPED_CHAPTER_RULE: &str = "a chapter must start at 0 s or later, and at least 1 ms before the next chapter and before the end";
 
 /// The lines that an MP4 export prints about the chapters of a recording that

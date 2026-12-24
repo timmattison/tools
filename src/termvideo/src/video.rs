@@ -1,4 +1,4 @@
-use super::annotations::AnnotationLayer;
+use super::annotation_layer::AnnotationLayer;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
 use super::source::{Chapter, EventType, Source};
 use super::tmux::{

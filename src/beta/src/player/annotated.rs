@@ -8,12 +8,12 @@
 use anyhow::Result;
 use termstate::paint::{glyph_of, Glyph, Look, Writer};
 use termstate::{Cell, ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATION};
-use unicode_width::UnicodeWidthChar;
-
-use crate::annotation::{
+use termvideo::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
     AnnotationPosition,
 };
+use unicode_width::UnicodeWidthChar;
+
 use crate::Recording;
 
 /// The sequences that give an empty screen with the default colors and a hidden

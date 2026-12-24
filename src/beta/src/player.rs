@@ -13,11 +13,11 @@ use crossterm::{
     style::{Attribute, SetAttribute},
     terminal::{self, Clear, ClearType},
 };
+use termvideo::{Event, EventType};
 use tokio::time::{interval, Instant};
 use tokio_stream::StreamExt;
 
 use self::annotated::AnnotatedScreen;
-use crate::export::source::{Event, EventType};
 use crate::Recording;
 
 mod annotated;

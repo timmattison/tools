@@ -42,8 +42,10 @@ pub fn fixtures_dir() -> PathBuf {
 }
 
 /// The font of each frame, so that no frame depends on the fonts of the machine.
+/// It is a fixture of `termvideo`, whose own tests use it too.
 pub fn font_path() -> PathBuf {
-    fixtures_dir().join("fonts/SourceCodePro-Regular.ttf")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../termvideo/tests/fixtures/fonts/SourceCodePro-Regular.ttf")
 }
 
 /// Runs `beta` with `args`, with `path_prefix` (if any) before the inherited

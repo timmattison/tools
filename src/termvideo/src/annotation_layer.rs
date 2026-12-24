@@ -335,7 +335,7 @@ fn whole_columns(columns: f64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::PathBuf;
 
     use image::{RgbImage, RgbaImage};
 
@@ -343,8 +343,8 @@ mod tests {
     use crate::annotation::{
         Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
     };
-    use crate::export::layout::FrameLayout;
-    use crate::export::video::FontManager;
+    use crate::layout::FrameLayout;
+    use crate::video::FontManager;
 
     /// The size of the terminal of each test.
     const COLUMNS: u16 = 20;
@@ -375,8 +375,8 @@ mod tests {
         };
         let mut layer = AnnotationLayer::new(&[note(40, last_cell, 4.0)], COLUMNS, ROWS);
         let layout = FrameLayout::new(COLUMNS, ROWS, layer.bands(), None);
-        let font = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/fonts/SourceCodePro-Regular.ttf");
+        let package = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo runs the tests");
+        let font = PathBuf::from(package).join("tests/fixtures/fonts/SourceCodePro-Regular.ttf");
         let mut fonts = FontManager::new(Some(&font)).expect("the fixture font loads");
         let mut frame = RgbImage::new(780, 638);
 

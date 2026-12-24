@@ -1,12 +1,12 @@
-use annotation::Annotation;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use export::progress::ProgressFormat;
-use export::source::{Chapter, Event};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use termvideo::annotation::Annotation;
+use termvideo::{Chapter, Event};
 
 #[derive(Parser)]
 #[command(name = "beta")]
@@ -161,7 +161,6 @@ impl Recording {
     }
 }
 
-mod annotation;
 mod export;
 mod player;
 mod recorder;

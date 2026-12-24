@@ -1,0 +1,25 @@
+[package]
+name = "termvideo"
+version = "0.1.0"
+edition.workspace = true
+description = "The video export of beta: draws the frames of a terminal recording and encodes them with FFmpeg"
+license = "MIT"
+
+[dependencies]
+# The text of a frame. `repo_guards::dependency_wall` keeps this crate the only
+# workspace member that depends on `ab_glyph` or on `imageproc`.
+ab_glyph = "0.2"
+anyhow.workspace = true
+childenv.workspace = true
+image.workspace = true
+imageproc = "0.25.0"
+# The recording of `beta` holds the events, the chapters, and the annotations.
+serde.workspace = true
+# The chapters file that FFmpeg reads.
+tempfile.workspace = true
+termstate.workspace = true
+# The terminal columns of an annotation text.
+unicode-width.workspace = true
+
+[lints]
+workspace = true

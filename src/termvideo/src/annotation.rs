@@ -3,7 +3,7 @@
 //! wrap of their text.
 //!
 //! The web export has the same rules in the JavaScript of its page
-//! (`AnnotationLayer` and `annotationOpacity` in `export/web.rs`).
+//! (`AnnotationLayer` and `annotationOpacity` in `src/beta/src/export/web.rs`).
 
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthChar;
