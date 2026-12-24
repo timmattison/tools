@@ -148,7 +148,8 @@ The audit reads the shell text that a command runs: the text of `sh -c`, `eval` 
 here-document or a here-string that a shell reads. For each other program, the body of a here-document is text.
 The audit then reads only its command substitutions, and none if the tag has a quote or a backslash. A new
 shell has arguments of its own, thus the audit does not know the arguments of the function or of the script in
-its text. For example, `sh -c "$*"` gives `pre-commit-not-read`.
+its text. For example, `sh -c "$*"` gives `pre-commit-not-read`. Single quotes in such a text do not hide a
+variable, thus `sh -c "'$RUNNER' test"` gives it too.
 
 These also get `pre-commit-not-read`:
 

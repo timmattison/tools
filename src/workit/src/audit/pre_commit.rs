@@ -25,8 +25,9 @@
 //! The audit reads the text of `sh -c`, `eval` and `trap`. It also reads a
 //! here-document or a here-string that a shell reads as its script. An
 //! expansion in such a text stays as the script spells it, thus a command
-//! name that comes from a variable is not read. A new shell has arguments of
-//! its own, thus the audit does not know the arguments in its text.
+//! name that comes from a variable is not read. This is also true with single
+//! quotes around it, for example in `sh -c "'$RUNNER' test"`. A new shell has
+//! arguments of its own, thus the audit does not know the arguments in its text.
 //!
 //! # A program that the audit does not know
 //!
@@ -368,9 +369,11 @@ impl Word {
         self.child_code.push_str(child_code);
     }
 
-    /// The text of the word, when the script states all of it.
+    /// The text of the word, when the script states all of it. In the text of
+    /// `sh -c "'$RUNNER' test"`, the first shell replaced the `$RUNNER`, thus a
+    /// `$` in quotes is also an expansion.
     fn literal(&self) -> Option<&str> {
-        (!self.has_expansion).then_some(self.text.as_str())
+        (!self.has_expansion && !self.text.contains('$')).then_some(self.text.as_str())
     }
 
     /// The name of the program that the word starts in command position. After
@@ -1024,7 +1027,7 @@ impl Reader<'_> {
         let mut literals = Vec::new();
         while let Some(argument) = arguments.next() {
             // The value of the expansion can be an option, thus read on.
-            if argument.has_expansion {
+            if argument.literal().is_none() {
                 continue;
             }
             if literals.is_empty() && CARGO_OPTIONS_WITH_VALUE.contains(&argument.text.as_str()) {
@@ -1046,7 +1049,7 @@ impl Reader<'_> {
                 let command = format!("cargo {}", subcommand.text);
                 self.reading(context).slow.push(command);
             }
-            None if rest.iter().any(|argument| argument.has_expansion) => {
+            None if rest.iter().any(|argument| argument.literal().is_none()) => {
                 let command = spelled(command);
                 let reason = format!("the subcommand of `{command}` comes from a variable");
                 self.refuse(&context.source.file, reason);
