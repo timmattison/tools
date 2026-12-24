@@ -62,7 +62,6 @@ const COMMANDS: [&str; 20] = [
 const GAP_STARTS: &[&str] = &[
     "setsid {}",
     "stdbuf -oL {}",
-    "function run { \"$@\"; }\nrun {}",
 ];
 
 /// The commands that the reader does not follow today. A later change removes

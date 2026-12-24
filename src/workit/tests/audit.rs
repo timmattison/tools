@@ -700,6 +700,10 @@ fn a_hook_with_fast_checks_is_clean() {
         "cd \"$d\" && pnpm install\n",
         "cd \"$d\" && pnpm exec eslint .\n",
         "case \"$1\" in\n  \"$X\"|scripts/gone) ;;\nesac\n",
+        "staged_path_matches() {\n    grep -qE -- \"$1\" <<EOF\n$staged_paths\nEOF\n}\n\
+         if staged_path_matches '\\.rs$|(^|/)Cargo\\.(toml|lock)$'; then\n    cargo fmt --check\nfi\n",
+        "step() { echo \"== $1\"; }\nstep \"see docs/build.sh\"\n",
+        "log() { echo \"$@\"; }\nlog \"scripts/gone.sh is slow\"\n",
     ] {
         let files = [
             ("scripts/fast.sh", "cargo test\n"),
@@ -727,6 +731,8 @@ fn a_shell_script_that_the_hook_starts_is_read() {
         "run() { \"$@\"; }\nrun ./scripts/checks.sh\n",
         "cd \"$(dirname \"$0\")/..\" && ./scripts/checks.sh\n",
         "(cd web && true)\n./scripts/checks.sh\n",
+        "function run { \"$@\"; }\nrun ./scripts/checks.sh\n",
+        "function run\n{\n  \"$@\"\n}\nrun ./scripts/checks.sh\n",
     ] {
         assert_hook(hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
     }
@@ -872,6 +878,8 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "python3 -c 'run()'\n",
         "perl -pe 's/a/b/' x\n",
         "python3 <<EOF\nrun()\nEOF\n",
+        "run() { exec \"$@\"; }\nrun ./scripts/gone\n",
+        "function run { ./scripts/gone; }\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
