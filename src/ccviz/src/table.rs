@@ -285,6 +285,20 @@ pub fn aggregate<Tz: TimeZone>(
     })
 }
 
+/// The total of all projects for each day that has an entry.
+///
+/// `zone` gives the calendar day of each entry, and `measure` counts as it does
+/// in [`aggregate`]. A total stops at [`u64::MAX`].
+#[must_use]
+pub fn daily_totals<Tz: TimeZone>(
+    entries: &[Entry],
+    measure: Measure,
+    zone: &Tz,
+) -> HashMap<NaiveDate, u64> {
+    let _ = (entries, measure, zone);
+    HashMap::new()
+}
+
 /// The value of each entry, with the name of the layer that it belongs to.
 fn values(entries: &[Entry], layers: Layers) -> Vec<(&Entry, &str, u64)> {
     let measured = |measure: Measure| match measure {
@@ -873,6 +887,43 @@ mod tests {
             matches!(result, Err(AggregateError::TooManyBuckets { .. })),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn a_daily_total_is_the_sum_of_all_projects_on_the_day_of_the_time_zone() {
+        let new_york = FixedOffset::west_opt(5 * 3600).expect("an offset");
+        let entries = [
+            // This entry is on 1 December in New York.
+            user("2026-12-02T03:00:00Z", "a"),
+            user("2026-12-02T12:00:00Z", "a"),
+            assistant("2026-12-02T12:00:00Z", "b", answer("msg_1", 3, 40)),
+            // A second line of the same answer, and an answer of a third project.
+            assistant("2026-12-02T12:00:01Z", "b", answer("msg_1", 3, 1)),
+            assistant("2026-12-02T13:00:00Z", "c", answer("msg_2", 500, 6_000)),
+        ];
+
+        let messages = daily_totals(&entries, Measure::Messages, &new_york);
+        let tokens = daily_totals(&entries, Measure::Tokens, &new_york);
+
+        assert_eq!(
+            messages,
+            HashMap::from([(day("2026-12-01"), 1), (day("2026-12-02"), 4)])
+        );
+        assert_eq!(tokens.get(&day("2026-12-02")), Some(&6_543));
+        // A prompt has no tokens.
+        assert_eq!(tokens.get(&day("2026-12-01")).copied().unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn a_very_large_daily_total_does_not_cause_a_panic() {
+        let entries = [
+            assistant("2026-12-01T12:00:00Z", "a", answer("1", u64::MAX, 0)),
+            assistant("2026-12-01T12:00:00Z", "b", answer("2", u64::MAX, 0)),
+        ];
+
+        let totals = daily_totals(&entries, Measure::Tokens, &Utc);
+
+        assert_eq!(totals, HashMap::from([(day("2026-12-01"), u64::MAX)]));
     }
 
     #[test]

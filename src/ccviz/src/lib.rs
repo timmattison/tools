@@ -12,6 +12,9 @@
 //!   before it together.
 //! - [`replay`] is the subcommand `ccviz replay`. Its modules select the events
 //!   of a project, and give the tree, the play time, and the page.
+//! - [`skyline`] is the subcommand `ccviz skyline`. Its modules give the place
+//!   and the height of each day, the script of the model, and the run of the
+//!   engine that makes the model.
 
 // Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
 #![deny(unsafe_code)]
@@ -22,6 +25,7 @@ pub mod layout;
 pub mod page;
 pub mod reader;
 pub mod replay;
+pub mod skyline;
 pub mod source;
 pub mod stream;
 pub mod table;
