@@ -418,8 +418,8 @@ const BETA_USAGE_ERROR: i32 = 2;
 
 /// Run the `beta` CLI with `args` as a child process.
 /// Returns `output_path` when `beta` succeeds. When `beta` fails, the error
-/// holds its stderr. When `beta` refuses its command line, the error also tells
-/// how to install the newest `beta`.
+/// holds its stderr. When `beta` refuses its command line, the last line of the
+/// error is the command that installs the newest `beta`.
 ///
 /// `beta` runs with its stdout and stderr piped. The stdout is read line by
 /// line while `beta` runs, and each frame report goes to `on_progress` at
@@ -473,14 +473,14 @@ pub(crate) async fn run_beta(
     let stderr = String::from_utf8_lossy(&stderr);
     // The editor writes each option itself, thus the user cannot cause this.
     let next_step = if status.code() == Some(BETA_USAGE_ERROR) {
-        "The installed beta refused an option of this editor, thus it is a different \
-         version. To install the newest one, run: \
-         cargo install --git https://github.com/timmattison/tools beta\n"
+        "\nThe installed beta refused an option of this editor, thus it is a different \
+         version. To install the newest one, run:\n\
+         cargo install --git https://github.com/timmattison/tools beta"
     } else {
         ""
     };
     Err(NleError::ExportError(format!(
-        "beta export failed: {next_step}{stderr}"
+        "beta export failed: {stderr}{next_step}"
     )))
 }
 
