@@ -965,7 +965,8 @@ fails the export to a video, and nothing else.
 ### The plugins directory
 
 The editor loads each folder in `<data dir>/nle/plugins/` when it starts,
-except a folder whose name starts with `.`.
+except a folder whose name starts with `.`. Before the load, it removes what
+[a crash of an install](#after-a-crash-of-an-install) left there.
 `<data dir>` is `dirs::data_dir()`: `~/Library/Application Support` on macOS
 and `$XDG_DATA_HOME` or `~/.local/share` on Linux. A plugin that fails to load
 does not stop the editor. The editor shows each failed folder with its reason.
@@ -1014,26 +1015,55 @@ them in `<config dir>/nle/settings.json`, and `<config dir>` is
 A URL installs a plugin. It does not run one from the network.
 
 1. The URL names a `plugin.json` on `https`. The editor refuses every other
-   scheme, also as the target of a redirect.
+   scheme, also as the target of a redirect. It also refuses a URL with a user
+   name or a password, because it writes the URL to a file and shows it.
 2. The editor downloads the manifest and the component that `entry` names,
    relative to the URL. It reads at most 64 KiB of the manifest and at most
    64 MiB of the component. At a limit, it stops the read and refuses the
    install, thus a body with no end does not fill the memory.
 3. The editor shows the name, the version, the type, the description, the
    options, the size, the SHA-256 of the component, and the source URL.
+   The download stays in memory until the user accepts.
 4. If the user accepts, the editor writes the folder into a temporary folder
-   of the plugins directory, whose name starts with `.`. Then it renames the
-   temporary folder into place in one step, and it loads the plugin. Thus a
-   crash in the middle of an install leaves no half folder that loads. A file
-   beside the manifest keeps the source URL and the SHA-256. If the user
-   refuses, the editor writes nothing.
+   of the plugins directory, `.nle-new-<random text>`. It loads the plugin from
+   there with the limits of the user (issue #813, decision D-813-2). If the load
+   fails, it refuses the install and deletes the temporary folder, and an old
+   copy stays. Else it renames the temporary folder to the `name` of the plugin
+   in one step, and it loads all plugins again. Thus a crash in the middle of an
+   install leaves no half folder that loads. The file `source.json` beside the
+   manifest keeps the source URL and the SHA-256. If the user refuses, the
+   editor writes nothing.
 5. An update is a new install from the same URL, with the same confirmation.
-   Before the rename, the editor renames the old folder to a name that starts
-   with `.`. After the rename, it deletes the old folder.
+   Before the rename, the editor renames the old folder to `.nle-old-<name>`.
+   After the rename, it deletes the old folder. If the rename fails, it puts the
+   old folder back.
+
+A plugin with the same `name` from a different source is not an update. A
+different source is a different URL, or a folder that a person put there. The
+editor refuses the install, and it names the installed folder and its source
+(issue #813, decision D-813-1). It refuses before it downloads the component.
 
 The sandbox is the security boundary, not the source of the plugin. The
 confirmation tells the user what they install, and the SHA-256 lets them
 compare it with the one that the author publishes.
+
+### After a crash of an install
+
+The next load of the plugins directory completes or removes what a crash left:
+
+| Folder or file | Its fate |
+| --- | --- |
+| `.nle-new-<random text>` | The load deletes it. |
+| `.nle-old-<name>`, and no folder `<name>` | The crash was between the two renames of an update. The load renames it to `<name>`, and the old copy loads. |
+| `.nle-old-<name>`, and a folder `<name>` | The new copy is in place. The load deletes the old copy. |
+| `.nle-lock` | It stays. |
+| Each other name that starts with `.` | It stays, because the editor did not make it. |
+
+An install and this work each hold a lock of the system on `.nle-lock`. Thus the
+start of a second editor does not delete the folders of an install that runs. The
+system releases the lock when a process ends, thus a crash does not keep it. A
+folder that the load cannot rename or delete shows in the list of the failed
+folders, with the next step.
 
 ### Hot reload
 
@@ -1328,6 +1358,23 @@ The slice settled these points:
   body over each size limit, and an `entry` that leaves the folder.
 - A temporary folder that an install leaves behind does not load at the next
   start, and a test asserts it.
+
+The slice settled these points:
+
+- A plugin with the same `name` from a different source stays, and the editor
+  refuses the install (issue #813, decision D-813-1).
+- The editor loads the plugin from the temporary folder before the rename (issue
+  #813, decision D-813-2). Thus a plugin that does not load never replaces one
+  that does.
+- The component is relative to the URL that the user gave, also after a redirect
+  of the manifest. Each part of `entry` becomes one part of the path, thus an
+  `entry` cannot name a different server.
+- An `entry` that is `plugin.json` or `source.json` fails the install, because
+  the component must not replace the manifest that the user accepted.
+- An install and a load of the plugins do not run at the same time. After an
+  install, the editor loads all plugins again, thus each log starts empty.
+- The editor waits 60 s for a connection and for each next part of an answer. A
+  download has no limit for its full time, because the user can cancel it.
 
 ### Slice 8: Hot reload of development plugins
 
