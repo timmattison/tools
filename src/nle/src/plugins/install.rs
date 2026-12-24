@@ -199,8 +199,7 @@ struct Record {
 /// name from a different source, and [`InstallError::Write`] when it cannot be
 /// read.
 pub fn check(directory: &Path, name: &PluginName, source: &PluginUrl) -> Result<(), InstallError> {
-    let _ = (directory, name, source);
-    Ok(())
+    Place::find(directory, name, source).map(drop)
 }
 
 /// Installs `download` in `directory`, or updates the plugin that came from the
@@ -218,8 +217,182 @@ pub fn install<'h>(
     limits: Limits,
     host: impl FnOnce() -> Result<&'h Host, &'h HostError>,
 ) -> Result<(), InstallError> {
-    let _ = (download, directory, limits, host);
+    fs::create_dir_all(directory).map_err(|source| cannot_use(directory, source))?;
+    let name = download.manifest().name();
+    let place = Place::find(directory, name, download.source())?;
+    // Each error from here on drops `new`, which deletes its folder.
+    let new = write(download, directory)?;
+    host()
+        .map_err(|error| InstallError::Load(error.to_string()))?
+        .load(new.path(), limits)
+        .map_err(|error| InstallError::Load(error.to_string()))?;
+    let old = place
+        .old
+        .map(|folder| OldCopy::set_aside(folder, directory, name))
+        .transpose()?;
+    fs::rename(new.path(), &place.folder).map_err(|source| cannot_use(&place.folder, source))?;
+    // The folder has its new name, thus nothing is there to delete.
+    let _ = new.keep();
+    if let Some(old) = old {
+        old.delete();
+    }
     Ok(())
+}
+
+/// The error of a file or a folder of the plugins directory.
+fn cannot_use(path: &Path, source: io::Error) -> InstallError {
+    InstallError::Write {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// The place of a plugin in the plugins directory.
+struct Place {
+    /// The folder that the plugin gets.
+    folder: PathBuf,
+    /// The folder of the installed copy, for an update.
+    old: Option<PathBuf>,
+}
+
+impl Place {
+    /// Finds the place of the plugin `name` of `source`. A folder with the name
+    /// of the plugin also counts when its manifest is absent or broken.
+    fn find(directory: &Path, name: &PluginName, source: &PluginUrl) -> Result<Self, InstallError> {
+        let folder = directory.join(name.as_str());
+        let folders = match plugin_folders(directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            folders => folders.map_err(|source| cannot_use(directory, source))?,
+        };
+        let mut same: Vec<(PathBuf, Option<String>)> = folders
+            .into_iter()
+            .filter(|path| {
+                *path == folder
+                    || PluginFolder::open(path)
+                        .is_ok_and(|installed| installed.manifest().name() == name)
+            })
+            .map(|path| {
+                let url = recorded_url(&path);
+                (path, url)
+            })
+            .collect();
+        let several = same.len() > 1;
+        let other = same
+            .iter()
+            .position(|(_, url)| url.as_deref() != Some(source.as_str()))
+            .or(several.then_some(0));
+        if let Some(other) = other {
+            let (folder, source_url) = same.swap_remove(other);
+            return Err(InstallError::Occupied {
+                name: name.clone(),
+                folder,
+                source_url,
+            });
+        }
+        Ok(Self {
+            folder,
+            old: same.pop().map(|(path, _)| path),
+        })
+    }
+}
+
+/// The URL that the install of the plugin in `folder` recorded. A folder that a
+/// person put there has none.
+fn recorded_url(folder: &Path) -> Option<String> {
+    let record = fs::read(folder.join(RECORD_FILE)).ok()?;
+    let record: Record = serde_json::from_slice(&record).ok()?;
+    Some(record.url)
+}
+
+/// Writes `download` into a new folder of `directory`. The drop of the answer
+/// deletes the folder.
+fn write(download: &Download, directory: &Path) -> Result<TempDir, InstallError> {
+    let new = tempfile::Builder::new()
+        .prefix(NEW_PREFIX)
+        .tempdir_in(directory)
+        .map_err(|source| cannot_use(directory, source))?;
+    let manifest = new.path().join(Manifest::FILE_NAME);
+    create(&manifest, download.manifest_text().as_bytes())
+        .map_err(|source| cannot_use(&manifest, source))?;
+    let record = new.path().join(RECORD_FILE);
+    serde_json::to_vec_pretty(&Record {
+        url: download.source().as_str().to_owned(),
+        sha256: download.sha256().to_owned(),
+    })
+    .map_err(io::Error::from)
+    .and_then(|text| create(&record, &text))
+    .map_err(|source| cannot_use(&record, source))?;
+    let mut component = new.path().to_path_buf();
+    component.extend(download.manifest().entry_parts());
+    create(&component, download.component()).map_err(|source| {
+        if source.kind() == io::ErrorKind::AlreadyExists {
+            let parts: Vec<&str> = download.manifest().entry_parts().collect();
+            InstallError::Entry {
+                name: parts.join("/"),
+            }
+        } else {
+            cannot_use(&component, source)
+        }
+    })?;
+    Ok(new)
+}
+
+/// Writes a new file with `content`, and makes its folder. It never changes a
+/// file that exists, thus a component does not take the place of the manifest
+/// that the person accepted.
+fn create(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut file = File::create_new(path)?;
+    file.write_all(content)?;
+    // The rename of the folder must not come to the disk before the content.
+    file.sync_all()
+}
+
+/// The old copy of a plugin during an update. A drop puts it back into its place,
+/// and [`OldCopy::delete`] deletes it.
+struct OldCopy {
+    /// The folder before the update.
+    folder: PathBuf,
+    /// The folder during the update.
+    aside: PathBuf,
+    /// Whether the new copy is in place.
+    replaced: bool,
+}
+
+impl OldCopy {
+    /// Renames `folder`, which holds the plugin `name`, to a name that does not
+    /// load.
+    fn set_aside(
+        folder: PathBuf,
+        directory: &Path,
+        name: &PluginName,
+    ) -> Result<Self, InstallError> {
+        let aside = directory.join(format!("{OLD_PREFIX}{name}"));
+        fs::rename(&folder, &aside).map_err(|source| cannot_use(&folder, source))?;
+        Ok(Self {
+            folder,
+            aside,
+            replaced: false,
+        })
+    }
+
+    /// Deletes the old copy, because the new one is in place.
+    fn delete(mut self) {
+        self.replaced = true;
+        // The new copy is complete. The next load deletes what stays here.
+        fs::remove_dir_all(&self.aside).ok();
+    }
+}
+
+impl Drop for OldCopy {
+    fn drop(&mut self) {
+        if !self.replaced {
+            // When this rename fails, the next load puts the old copy back.
+            fs::rename(&self.aside, &self.folder).ok();
+        }
+    }
 }
 
 /// Removes what a crash of an install left in `directory`, and gives each folder
