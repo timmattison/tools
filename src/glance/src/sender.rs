@@ -1,10 +1,11 @@
 //! The run of `glance --matrix`: where the frames go, when they go, and what the
-//! run says when a read or a send fails.
+//! run says when a host or a send fails.
 //!
-//! The run reads the kernel, draws a [`Frame`], and sends its
-//! [packets](crate::ddp::packets), one time for each interval. The kernel, the
-//! socket, the clock, and the standard error are behind the trait [`Outside`].
-//! So a test drives the run with no host, no network, and no wait.
+//! The run updates each host, draws a [`Frame`] with one band for each host, and
+//! sends its [packets](crate::ddp::packets), one time for each interval. The
+//! socket, the wait, and the standard error are behind the trait [`Outside`], and
+//! the kernel is behind the trait [`Kernel`]. So a test drives the run with no
+//! host, no network, and no wait.
 
 use std::fmt;
 use std::io;
@@ -215,7 +216,7 @@ pub fn send_gaps(interval: Duration) -> impl Iterator<Item = Duration> {
     })
 }
 
-/// What the run needs from the host that it runs on.
+/// What the run needs from the host that it runs on, other than its kernel.
 pub trait Outside {
     /// Sends the packets of one frame to the matrix.
     ///
@@ -242,16 +243,18 @@ pub struct Settings<'a> {
     pub count: Option<u64>,
 }
 
-/// Runs until `settings.count` frames went out.
+/// Runs until `settings.count` frames went out. Each host has one band, in the
+/// order of `hosts` from the top.
 ///
-/// Each read of the kernel gives one frame. The first read is at the start, and
-/// its frame has empty charts, because one sample needs two readings. A frame
-/// that goes out again in a long interval counts one time.
+/// Each interval updates each host one time and gives one frame. The first
+/// frame is at the start, and its charts are empty: one sample of this host needs
+/// two reads, and the connection to a second host starts with the first update. A
+/// frame that goes out again in a long interval counts one time.
 ///
-/// A failed read gives the band its failure mark. A failed read and a failed
-/// send do not stop the run. Each one says one line when the failure starts and
-/// one line when it ends. A failure of the sends ends when the sends work for
-/// 10 seconds in a row.
+/// A host whose view holds an error has the failure mark in its band, and the
+/// other bands continue. A failed host and a failed send do not stop the run.
+/// Each one says one line when the failure starts and one line when it ends. A
+/// failure of the sends ends when the sends work for 10 seconds in a row.
 pub fn run<K: Kernel>(
     outside: &mut impl Outside,
     hosts: &mut Bands<LiveHost<K>>,
@@ -275,38 +278,74 @@ pub fn run<K: Kernel>(
             }
         }
 
-        for (host, failure) in hosts.iter_mut().zip(failures.iter_mut()).take(1) {
+        for (host, failure) in hosts.iter_mut().zip(failures.iter_mut()) {
             host.update(now);
             if let Some(change) = failure.observe(host.view().error(), now) {
                 outside.say(&host_line(&change, &host.origin()));
             }
         }
 
-        let pictures = hosts.map(|host| Band {
+        let frame = Frame::draw(&hosts.map(|host| Band {
             name: host.origin().host,
             history: host.view().history(),
             failed: host.view().error().is_some(),
-        });
-        let first = pictures.iter().take(1).copied().collect();
-        packets = Bands::new(first)
-            .map(|bands| ddp::packets(Frame::draw(&bands).rgb()))
-            .unwrap_or_default();
+        }));
+        packets = ddp::packets(frame.rgb());
         send(outside, &packets, settings.address, &mut sends, now);
         frames = frames.saturating_add(1);
     }
 }
 
 /// The line that tells the start or the end of the failure of one host.
-fn host_line(change: &Change<'_>, _origin: &Origin<'_>) -> String {
-    match change {
-        Change::Started(reason) => format!(
-            "{reason}. The frame of the charts is red until a read works. \
+///
+/// The line names a second host by its destination, also with `--resolve`. The
+/// destination is the text that the person typed, and it is the same in both
+/// lines.
+fn host_line(change: &Change<'_>, origin: &Origin<'_>) -> String {
+    let Origin { host, destination } = origin;
+    match (change, destination) {
+        (Change::Started(reason), None) => format!(
+            "cannot read this host, {host}: {}. \
+             The frame of its charts is red until a read works. \
              glance reads again after each interval. \
              If the failure stays, make sure that this host lets glance read that value, \
-             for example that a container does not hide /proc."
+             for example that a container does not hide /proc.",
+            in_a_sentence(reason)
         ),
-        Change::Ended => "the read of the kernel works again.".to_owned(),
+        (Change::Ended, None) => format!("the read of this host, {host}, works again."),
+        (Change::Started(reason), Some(destination)) => format!(
+            "cannot read {destination}: {}. \
+             The frame of its charts is red until a sample arrives. \
+             glance tries again by itself. \
+             If the failure stays, make sure that ssh logs in to {destination} with a key and \
+             asks for nothing, and that glance is on that host. \
+             --remote-binary gives its path there.",
+            in_a_sentence(reason)
+        ),
+        (Change::Ended, Some(destination)) => {
+            format!("the samples of {destination} arrive again.")
+        }
     }
+}
+
+/// The text of `reason` for the middle of a line.
+///
+/// The reason of a second host is text that this host did not write. So each
+/// control character becomes a space: a new line cannot make a second line, and
+/// an escape sequence cannot reach the terminal. The full stop at its end goes
+/// away, because the line has its own.
+fn in_a_sentence(reason: &str) -> String {
+    reason
+        .trim_end_matches('.')
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 /// Sends the packets of one frame, and says when a failure of the sends starts
