@@ -396,6 +396,7 @@ fn the_marks_of_a_project_that_does_not_render_have_no_place() {
         vec![PauseMark {
             index: 0,
             time: None,
+            past_end: false,
             duration: seconds(2.0),
         }]
     );

@@ -168,8 +168,12 @@ pub(super) fn PausesPanel(
 }
 
 /// The label of the field of the pause `mark`: its time, as the timeline shows
-/// it. A pause of a project that does not render has no time.
+/// it. A pause of a project that does not render has no time. The label of the
+/// pause that the render refuses says that it is past the end.
 fn pause_label(mark: &PauseMark) -> String {
+    if mark.past_end {
+        return "Pause past the end, duration (s)".to_owned();
+    }
     mark.time.map_or_else(
         || "Pause, duration (s)".to_owned(),
         |time| format!("Pause at {}, duration (s)", format_clock(time, true)),

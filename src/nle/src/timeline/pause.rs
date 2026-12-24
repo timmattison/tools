@@ -24,6 +24,10 @@ pub struct PauseMark {
     /// The project time of the pause in seconds, or `None` when the project
     /// does not render, because the pause then has no place.
     pub time: Option<f64>,
+    /// True for the pause that the render refuses, because its point is past
+    /// the end of the recording. `time` is then `None`. Only the first such
+    /// pause of the filter list has it, because the render stops there.
+    pub past_end: bool,
     /// The length of the pause.
     pub duration: Seconds,
 }
@@ -32,7 +36,10 @@ pub struct PauseMark {
 /// pauses at one time keep the order of their filters.
 #[must_use]
 pub fn pause_marks(editor: &Editor) -> Vec<PauseMark> {
-    let stages = editor.rendered_stages().unwrap_or_default();
+    let (stages, failed) = match editor.rendered_stages() {
+        Ok(stages) => (stages, None),
+        Err(_) => (Default::default(), failed_filter(editor)),
+    };
     let mut marks: Vec<PauseMark> = editor
         .project()
         .filters
@@ -45,6 +52,7 @@ pub fn pause_marks(editor: &Editor) -> Vec<PauseMark> {
                 time: stages
                     .get(index)
                     .map(|stage| pause_time(pause, &filter.region, stage)),
+                past_end: failed == Some(index),
                 duration: pause.duration,
             })
         })
@@ -52,6 +60,17 @@ pub fn pause_marks(editor: &Editor) -> Vec<PauseMark> {
     let place = |mark: &PauseMark| mark.time.unwrap_or_default();
     marks.sort_by(|a, b| place(a).total_cmp(&place(b)));
     marks
+}
+
+/// The index of the filter that stops the render of the project of `editor`.
+/// The answer is `None` when each filter runs, and when the clips do not render.
+fn failed_filter(editor: &Editor) -> Option<usize> {
+    let mut reached = None;
+    let fitted = editor.fit_filters(editor.project().filters.clone(), |index, filter, _| {
+        reached = Some(index);
+        filter.clone()
+    });
+    fitted.err().and(reached)
 }
 
 /// The edit that puts a pause of `duration` at `click`, a project time, into

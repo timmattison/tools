@@ -343,8 +343,9 @@ The pause panel under the idle panel holds **Pause duration (s)**, the duration
 of the next pause of the **Pause Tool**. The duration is a number of seconds that
 is not below zero. Under it, each pause gets a row, in the order of their times:
 
-- The label of the row gives the time of the pause on the timeline. Type a new
-  duration in the field of the row, then press Enter or leave the field.
+- The label of the row gives the time of the pause on the timeline. The rows
+  show no time when the recording does not render. Type a new duration in the
+  field of the row, then press Enter or leave the field.
 - **Remove** removes the pause.
 - Each change and each **Remove** is one edit, thus one **Undo** takes it back.
 - A new duration of one pause, or its removal, moves no other pause, also with
@@ -357,8 +358,10 @@ is not below zero. Under it, each pause gets a row, in the order of their times:
   trim of the last clip, or the **Remove** of a slow speed. Remove the pause
   first.
 - The **Remove** of a plugin filter always applies, also when the recording then
-  ends before a pause. The preview then shows the error. Remove each pause past
-  the end, or click **Undo**.
+  ends before a pause. The preview then shows the error. The row of the first
+  pause that the render refuses then shows **Pause past the end** in place of a
+  time. Remove that pause. The next pause past the end then gets that label.
+  **Undo** takes the removal of the plugin filter back.
 
 Under the four panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not

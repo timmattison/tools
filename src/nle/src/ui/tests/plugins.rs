@@ -500,7 +500,10 @@ async fn each_pause_past_the_end_goes_away_after_the_remove_of_a_plugin_filter()
 
     // The render refuses the pause of the first row. Only that row is new, thus
     // the newest render made only its Remove button.
-    let refused = ("Pause past the end, duration (s)".to_owned(), "1".to_owned());
+    let refused = (
+        "Pause past the end, duration (s)".to_owned(),
+        "1".to_owned(),
+    );
     let other = ("Pause, duration (s)".to_owned(), "1".to_owned());
     assert_eq!(pause_fields(&window)[1..], [refused.clone(), other]);
 
