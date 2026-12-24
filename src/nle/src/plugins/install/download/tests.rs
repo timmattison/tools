@@ -135,6 +135,35 @@ fn the_component_is_in_the_folder_of_the_url() {
     }
 }
 
+/// The client drops some characters of a URL. The manifest refuses each entry
+/// that such a character changes.
+#[test]
+fn no_character_of_an_entry_gives_a_different_folder_or_a_different_file() {
+    let source = PluginUrl::parse("https://example.com/a/b/plugin.json").expect("a URL");
+    let component = |entry: &str| {
+        let manifest = Manifest::parse(&manifest(entry)).ok()?;
+        Some(source.component(&manifest).to_string())
+    };
+    let mut refused = Vec::new();
+    for character in (0..128_u8).map(char::from) {
+        if let Some(url) = component(&format!("..{character}/x.wasm")) {
+            assert!(
+                url.starts_with("https://example.com/a/b/"),
+                "{character:?}: {url}"
+            );
+        }
+        match component(&format!("a{character}b.wasm")) {
+            Some(url) => assert_ne!(url, "https://example.com/a/b/ab.wasm", "{character:?}"),
+            None => refused.push(character),
+        }
+    }
+    let controls: Vec<char> = (0..128_u8)
+        .map(char::from)
+        .filter(char::is_ascii_control)
+        .collect();
+    assert_eq!(refused, controls);
+}
+
 #[tokio::test]
 async fn an_entry_that_leaves_the_folder_is_refused_with_no_request_for_it() {
     for entry in ["../plugin.wasm", "dist/../../plugin.wasm", "/plugin.wasm"] {

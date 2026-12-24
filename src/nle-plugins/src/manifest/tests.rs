@@ -375,14 +375,29 @@ fn an_entry_with_a_parent_part_is_refused() {
 
 #[test]
 fn an_entry_that_names_no_file_is_refused() {
-    for entry in [
-        "", ".", "./", "./.", "p.wasm/", "p.wasm//", "p.wasm/.", "p\0.wasm",
-    ] {
+    for entry in ["", ".", "./", "./.", "p.wasm/", "p.wasm//", "p.wasm/."] {
         assert_refused(
             &with("entry", entry),
             "entry",
             "Write the relative path of the component",
         );
+    }
+}
+
+/// A URL drops a tab and a line break, thus `..` with a tab becomes `..` in the
+/// URL of an install.
+#[test]
+fn an_entry_with_a_control_character_is_refused() {
+    for entry in [
+        "..\t/x.wasm",
+        "..\n/x.wasm",
+        ".\r./x.wasm",
+        "a\nb.wasm",
+        "p\0.wasm",
+        "a\u{7f}b.wasm",
+        "a\u{9b}b.wasm",
+    ] {
+        assert_refused(&with("entry", entry), "entry", "Remove it.");
     }
 }
 
