@@ -1689,6 +1689,23 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         &TWO_DIRECTORIES,
         &[(HOOK, NOT_READ, 1)],
     );
+    // A script that a package manager starts can run its own functions.
+    let in_web = "in_web() { (cd web && \"$@\"); }";
+    let script = format!("{in_web}\n\"$@\"\n");
+    let mut files = TWO_DIRECTORIES.to_vec();
+    files.push(("scripts/pm.sh", &script));
+    for start in [
+        "pnpm exec ./scripts/pm.sh",
+        "pnpm exec bash scripts/pm.sh",
+        "yarn exec ./scripts/pm.sh",
+        &format!("pnpm exec sh -c '{in_web}; \"$@\"' x"),
+    ] {
+        assert_hook(
+            &format!("{start} in_web pnpm check\n"),
+            &files,
+            &[("web/package.json", SLOW, 1)],
+        );
+    }
 }
 
 #[test]
