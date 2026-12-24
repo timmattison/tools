@@ -3596,7 +3596,7 @@ fn a_drag_of_a_bar_changes_only_the_bar() {
     let html = page.html();
     let tag = bar_tag("annotation-mark annotation-mark-dragged", 340.0, 100.0);
     assert!(html.contains(&tag), "{html}");
-    // The text of the bar gives the times of the drag.
+    // The tooltip of the bar gives the times of the drag.
     assert!(
         html.contains("Annotation Build from 0:17.0 to 0:22.0"),
         "{html}"

@@ -178,8 +178,8 @@ right edge of the bar to change its duration:
   stops at the end of the short clip, because the render drops an annotation
   that starts later. A move puts a bar that passed that end before the drag
   wholly into the timeline.
-- During the drag, only the bar changes, and its text gives the new times. The
-  project changes at the release, with one edit, thus one **Undo** puts the
+- During the drag, only the bar changes, and its tooltip gives the new times.
+  The project changes at the release, with one edit, thus one **Undo** puts the
   annotation back.
 - Press Escape during the drag to stop it. The project does not change.
 - Where two bars overlap, the press takes the bar on top: the annotation that
