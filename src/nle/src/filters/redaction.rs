@@ -106,7 +106,7 @@ pub use preset::Preset;
 
 use crate::error::NleError;
 use crate::pipeline::{FilterRegistry, Span, SpanContext};
-use crate::types::{AppliedFilter, FilterKind, FilterOptions, FilterRegion};
+use crate::types::{AppliedFilter, Event, FilterKind, FilterOptions, FilterRegion};
 
 /// The kind of the redaction filter.
 pub const KIND: &str = "redaction";
@@ -266,6 +266,23 @@ pub fn redaction_of(filter: &AppliedFilter) -> Option<Redaction> {
 /// Add the redaction filter to `registry`.
 pub fn register(registry: &mut FilterRegistry) {
     registry.register_span(kind(), redact);
+}
+
+/// The times of the events whose data a redaction changed. `before` holds the
+/// events that the filter got, `times` holds the time of each one, and `after`
+/// holds the answer of the filter. The filter keeps the count and the order of
+/// the events, so the three lists pair by index. An event with a match that its
+/// replacement does not change gives no time.
+pub(crate) fn changed_times<'a>(
+    times: &'a [f64],
+    before: &'a [Event],
+    after: &'a [Event],
+) -> impl Iterator<Item = f64> + 'a {
+    times
+        .iter()
+        .zip(before.iter().zip(after))
+        .filter(|(_, (before, after))| before.data != after.data)
+        .map(|(&time, _)| time)
 }
 
 /// Read the three options of the filter.
