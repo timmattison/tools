@@ -75,22 +75,30 @@ impl BarEnds {
     }
 
     /// Whether the bar of an annotation with `span` has a handle at its right
-    /// edge in the window of `frame`: the bar is as wide as a block of a clip
-    /// that has handles (`has_handles`). An annotation that starts at the end
-    /// of the clips that play or later has none, because no duration puts it
-    /// into the timeline.
+    /// edge in the window of `frame`: the part of the bar before the end of the
+    /// clips that play is as wide as a block of a clip that has handles
+    /// (`has_handles`), because a drag of the edge stops at that end. An
+    /// annotation that starts at that end or later has none, because no
+    /// duration puts it into the timeline.
     #[must_use]
     pub fn has_handle(self, span: Span, frame: Frame) -> bool {
-        span.start < self.played && has_handles(self.width(span, frame))
+        has_handles(width_until(self.played, span, frame))
     }
 
     /// The width in pixels of the bar of an annotation with `span` in the
     /// window of `frame`, with the parts that are outside the window.
     fn width(self, span: Span, frame: Frame) -> f64 {
-        // The difference of the start and the end has a rounding error, and
-        // the duration has none.
-        span.duration.min(self.shown - span.start) * frame.pixels_per_second()
+        width_until(self.shown, span, frame)
     }
+}
+
+/// The width in pixels, in the window of `frame`, of the part of the bar of an
+/// annotation with `span` that is before `end` seconds. It is zero or less for
+/// a bar that starts at `end` or later.
+fn width_until(end: f64, span: Span, frame: Frame) -> f64 {
+    // The difference of the start and the end has a rounding error, and the
+    // duration has none.
+    span.duration.min(end - span.start) * frame.pixels_per_second()
 }
 
 /// A press of the pointer on the bar of an annotation, and the drag that it
@@ -245,7 +253,8 @@ impl AnnotationDrag {
     /// The bar keeps the smallest width of a trimmed clip (`MIN_TRIM_WIDTH`),
     /// or its own width when that is smaller, thus its duration stays above
     /// zero. The edge stops at `end`, the end of the clips that play. A bar
-    /// with a handle starts before `end`, thus that stop leaves a duration too.
+    /// with a handle has a part before `end` (`BarEnds::has_handle`), thus that
+    /// stop leaves a duration too.
     fn resized_to(self, edge: f64, end: f64, targets: &[f64], pixels_per_second: f64) -> Span {
         let start = self.origin.start;
         let first_end = (start + MIN_TRIM_WIDTH / pixels_per_second).min(self.gripped);

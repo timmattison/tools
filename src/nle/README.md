@@ -165,9 +165,10 @@ right edge of the bar to change its duration:
   nothing too.
 - A move keeps the duration of the annotation. A drag of the right edge keeps
   its start. The left edge has no handle, thus a drag of it moves the bar.
-- The handle at the right edge is 8 px wide. A bar narrower than 24 px has no
-  handle, and a press on it moves the annotation. Zoom in to change the duration
-  of a short annotation. A drag of the edge stops where the bar is 24 px wide.
+- The handle at the right edge is 8 px wide. A bar with less than 24 px inside
+  the timeline has no handle, and a press on it moves the annotation. Zoom in to
+  change the duration of a short annotation. A drag of the edge stops where the
+  bar is 24 px wide.
 - The start and the end snap to the same targets as a moved clip, within 10 px:
   time 0, the playhead, and the start and the end of each clip. A time that
   snaps to no target goes to the nearest whole millisecond, or back to its value
