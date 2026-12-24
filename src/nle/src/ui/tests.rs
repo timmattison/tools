@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::format::format_recorded;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
+use crate::types::{AppliedRenderer, Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
 use dioxus_core::{AttributeValue, ElementId, Mutation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,7 +128,7 @@ fn panels_root() -> Element {
     let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
     let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded, rendered, transport, theme }
         Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
         PropertiesPanel { loaded, selection, rendered, pause_tool, plugins, analyses, on_result: |_| {} }
     }
@@ -173,7 +173,7 @@ fn preview_root() -> Element {
     input.transport.set(Some(transport));
     let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded: use_signal(|| None), rendered, transport, theme }
     }
 }
 
@@ -198,7 +198,7 @@ fn theme_root() -> Element {
     input.theme.set(Some(theme));
     input.rendered.set(Some(rendered));
     rsx! {
-        PreviewPane { rendered, transport: preview::use_transport(), theme }
+        PreviewPane { loaded, rendered, transport: preview::use_transport(), theme }
     }
 }
 
@@ -390,8 +390,10 @@ struct FakeExport {
 struct ExportCall {
     request: ExportRequest,
     render: Recording,
+    /// The renderers of the project of the editor.
+    renderers: Vec<AppliedRenderer>,
     /// The debug text of the editor. It names the kind of each filter that the
-    /// editor can render.
+    /// editor can render, and of each renderer that it can run.
     editor: String,
 }
 
@@ -543,6 +545,7 @@ impl Fakes {
                 script.exports.push(ExportCall {
                     request,
                     render,
+                    renderers: editor.project().renderers.clone(),
                     editor: format!("{editor:?}"),
                 });
                 let fake = script

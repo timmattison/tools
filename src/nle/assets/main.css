@@ -763,6 +763,14 @@ h3 {
   font-size: 13px;
 }
 
+/* A wide kind of file has its controls beside this text, thus the text takes
+   two lines before the bar gets wider. */
+.export-notice {
+  max-width: 200px;
+  color: #f9e2af;
+  font-size: 12px;
+}
+
 .edit-panel {
   margin-top: 16px;
 }
@@ -888,6 +896,12 @@ h3 {
   margin: 0 0 0 8px;
 }
 
+/* A renderer has four buttons. They go below its text, because the panel is too
+   narrow for both on one line. */
+.movable-row {
+  flex-wrap: wrap;
+}
+
 /* The markers of one analyzer. A long list scrolls in its own box. */
 .analyzer-markers {
   max-height: 200px;
@@ -988,6 +1002,13 @@ h3 {
   padding: 4px 8px;
   background: #181825;
   border-bottom: 1px solid #313244;
+}
+
+.preview-notice {
+  padding: 4px 8px;
+  background: #181825;
+  color: #f9e2af;
+  font-size: 12px;
 }
 
 .preview-time {

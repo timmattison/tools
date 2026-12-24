@@ -70,20 +70,28 @@ A shared Rust library that runs a child program with a time limit. It drains std
 so a chatty child cannot fill a pipe. It kills and reaps a child that does not finish in time, so a hung child
 cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 
+### modtree
+A shared Rust library that reads the module tree of a Rust target, and says whether it holds a test. It follows each
+`mod` item to the file that rustc reads for it, with `#[path]`. Used by `workit audit` to find a test harness that no
+test needs.
+
+See [src/modtree/README.md](src/modtree/README.md) for the rules.
+
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
 - One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and
   the pipe to FFmpeg
-- A hook that gets each frame after its draw and before FFmpeg gets it, and that can change its pixels
+- A hook that gets each frame after its draw and before FFmpeg gets it, and that can draw on it
 - The steps of the export as values, so that each tool writes its own report
 - No FFmpeg process that stays after an export that fails
 
-Used by `beta`, whose `beta export video` makes its videos through it.
+Used by `beta` and `nle`, which make their videos through it, and by `nle-plugins`, whose renderer plugins draw on its
+frames.
 
 ### nle-plugins and nle-plugin-guest
-The two sides of a plugin of `nle`, which is a filter or an analyzer. `nle-plugins` loads a plugin folder and runs
-its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate
-that the author of a plugin uses.
+The two sides of a plugin of `nle`, which is a filter, an analyzer, or a renderer. `nle-plugins` loads a plugin folder
+and runs its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is
+the crate that the author of a plugin uses.
 
 See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
 
@@ -179,6 +187,6 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [wl](src/wl/README.md) — Shows which process is listening on a given port, and says so when it cannot see the owner.
 - [wn](src/wn/README.md) — What's next — walks a chain of GitHub issues, or each stream of a parallel-work plan, in order and names the first one still open.
 - [wolly](src/wolly/README.md) — Wake-on-LAN tool that sends magic packets with auto subnet broadcast detection.
-- [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree — finds every `Cargo.toml` that is a package, and writes those directories into the members list.
+- [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree, and audits each workspace of a tree against the build rules.
 - [wu](src/wu/README.md) — Cross-platform "who's using" a file/directory/device (process name, PID, user, mode).
 - [zth](src/zth/README.md) — Zero the Hero — recursively finds non-empty files that contain nothing but zero bytes.

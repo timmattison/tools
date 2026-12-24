@@ -743,10 +743,20 @@ mod tests {
         interval: &str,
         count: u64,
     ) {
+        play_bands(script, &mut Bands::new(hosts).unwrap(), interval, count);
+    }
+
+    /// Runs `script` with the hosts of `bands` until `count` frames went out.
+    fn play_bands(
+        script: &mut Script,
+        bands: &mut Bands<LiveHost<ScriptedKernel>>,
+        interval: &str,
+        count: u64,
+    ) {
         let address = address(PLACE).unwrap();
         run(
             script,
-            &mut Bands::new(hosts).unwrap(),
+            bands,
             &Settings {
                 address: &address,
                 interval: seconds(interval),
@@ -858,6 +868,63 @@ mod tests {
             let expected = [0, 1].map(|samples| sent_bands(&bands(samples).collect::<Vec<_>>()));
             assert_eq!(script.sends(), expected, "{names:?}");
             assert!(script.said().is_empty(), "{:?}", script.said());
+        }
+    }
+
+    /// 71 readings whose 70 samples are different: each one has a different free
+    /// percentage. A wide band shows the newest 62 samples, and a band whose charts
+    /// are side by side shows the newest 30.
+    #[test]
+    fn the_last_frame_shows_as_many_samples_as_its_charts_have_columns() {
+        let mut ticks = Ticks::default();
+        let readings: Vec<Reading> = (0..71)
+            .map(|step| {
+                ticks.user += 20 + step % 7;
+                ticks.system += 10 + step % 5;
+                ticks.idle += 40;
+                Reading {
+                    ticks,
+                    pressure_level: 1,
+                    free_percent: i32::try_from(step).unwrap(),
+                }
+            })
+            .collect();
+        let samples: Vec<Sample> = readings
+            .windows(2)
+            .map(|pair| Sample::between(&pair[0], &pair[1]))
+            .collect();
+        assert_eq!(samples.len(), 70);
+
+        for (bands, shown) in [
+            (Bands::wide(NAME), 62),
+            (Bands::new(vec![NAME]).unwrap(), 30),
+        ] {
+            let mut hosts = bands.map(|name| {
+                let kernel = ScriptedKernel {
+                    name: HostName::from_raw(name.as_bytes()),
+                    reads: RefCell::new(readings.iter().copied().map(Ok).collect()),
+                };
+                LiveHost::local(kernel, bands.columns())
+            });
+            let mut script = Script::default();
+            play_bands(&mut script, &mut hosts, "1", 71);
+
+            // The frame of the newest `count` samples.
+            let newest = |count: usize| {
+                let mut history = History::new(count.try_into().unwrap());
+                for sample in &samples[samples.len() - count..] {
+                    history.push(*sample);
+                }
+                let frame = Frame::draw(&bands.map(|name| Band {
+                    name,
+                    history: &history,
+                    failed: false,
+                }));
+                Event::Sent(ddp::packets(frame.rgb()))
+            };
+            let last = script.sends().pop().expect("a frame");
+            assert!(last == newest(shown), "not the newest {shown} samples");
+            assert!(last != newest(shown - 1), "the oldest column has no ink");
         }
     }
 

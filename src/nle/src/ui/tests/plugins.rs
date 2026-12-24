@@ -11,6 +11,7 @@ use crate::types::{FilterKind, FilterOptions};
 
 mod analyzers;
 mod filters;
+mod renderers;
 
 /// The text of the section while the plugins load.
 const LOADING: &str = "The plugins load now.";

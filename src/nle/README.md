@@ -7,7 +7,7 @@ preview pane, and exports the edited recording. The window can add, edit, and
 remove the chapter markers and the annotations of the project, and the
 timeline shows them. Under the tracks, the timeline shows the marks of the
 filters and the markers of the analyzers on a strip of the edited recording. The
-window also loads your [plugins](#plugins): filters and analyzers.
+window also loads your [plugins](#plugins): filters, analyzers, and renderers.
 
 The preview pane draws the terminal of the edited recording at the playhead,
 the red line on the timeline. **Play** plays
@@ -614,6 +614,12 @@ The editing engine of the crate has eight parts:
   outcome of its own. Thus an analyzer that fails stops no other analyzer, and
   it does not fail the render. [Analyzers](#analyzers) below tells what the
   window shows.
+- **Renderers** (`RendererRegistry`): a renderer draws on each frame of a video
+  export, over the terminal and the annotations. It gets its options one time,
+  before the first frame, and it gives the function that draws. The renderers of
+  a project draw in the order of their list. No other export and no preview has a
+  frame, thus no renderer runs there. [Renderers](#renderers) below tells what
+  the window shows.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step
@@ -1083,6 +1089,8 @@ gives the editor one of these:
 - **An analyzer.** It reads the edited recording after each render, and it
   changes nothing. It gives markers and metrics, for example the pauses of the
   recording and the length of the longest pause.
+- **A renderer.** It draws on each frame of an MP4 or GIF export, for example a
+  bar with a caption.
 
 At its start, the editor loads each folder of the plugins directory:
 
@@ -1094,9 +1102,10 @@ At its start, the editor loads each folder of the plugins directory:
 - The editor ignores a folder whose name starts with `.`, and it ignores a file.
 - The load runs in the background, thus the window opens at once. A recording
   that you open before the load ends gets the plugins when the load ends.
-- A project names a filter or an analyzer of a plugin by the kind
+- A project names a filter, an analyzer, or a renderer of a plugin by the kind
   `plugin:<name>`. When the plugin of a filter is absent, the render fails with
-  an error that names the kind. An absent analyzer does not fail the render.
+  an error that names the kind. An absent analyzer does not fail the render. An
+  absent renderer fails only an MP4 or GIF export.
 - The editor does not watch the directory. After you add or change a plugin,
   start the editor again.
 
@@ -1162,6 +1171,28 @@ the export, and the other analyzers complete as with no failed analyzer. The str
 shows no marker of the failed analyzer. The project keeps it, and it runs again
 after the next render.
 
+### Renderers
+
+The **Renderers** panel of the properties panel adds a renderer to the project. It
+shows for an open recording when a renderer plugin loaded, or when the project has
+a renderer. The form is the same as in the **Plugin Filters** panel, but it has no
+region, because a renderer draws on each frame. To add a renderer, select it, set
+its options, and click **Add Renderer**.
+
+- **The renderers apply to an MP4 or GIF export only.** The preview does not show
+  them, and a notice below its toolbar says so. An export to `.json`, `.json.gz`,
+  or `.html` ignores them, and a notice in the export bar says so.
+- Each renderer of the project has a row with **Edit**, **Move Up**, **Move
+  Down**, and **Remove**. A later renderer draws over an earlier one.
+- When the export cannot use a renderer, its row shows the reason. For example,
+  its plugin did not load, or a value breaks a rule of a new version of the plugin.
+  The export then fails before it writes to the file.
+- When a renderer fails on a frame, the export stops. The error banner names the
+  renderer and the time of the frame. The old file, if there is one, stays as it
+  was.
+- The project file keeps the renderers, their options, and their order.
+- Undo and Redo work for each change.
+
 ### The Plugins section
 
 The **Plugins** section is at the end of the properties panel, also when no
@@ -1191,7 +1222,8 @@ The rules of each plugin:
 - One unit of fuel is about one WASM instruction. A call that passes a limit, a
   panic, and an error of the plugin each give an error that names the plugin, its
   version, and the cause. For a filter, this error fails the render. For an
-  analyzer, it shows in the **Analyzers** panel.
+  analyzer, it shows in the **Analyzers** panel. For a renderer, it fails the
+  video export.
 - Each plugin has a log in memory. The host keeps the first 64 KiB that each
   call writes, and the newest 1 MiB of all calls.
 - The compiled code of the plugins is in the directory `nle/wasmtime` of the
@@ -1216,7 +1248,7 @@ format that you pick:
 | ------ | ---- | --- |
 | Beta recording | `.json` or `.json.gz` | The editor writes it. `beta play` plays it, and the editor opens it again. |
 | Web page | `.html` | `beta export web`, with a theme and an option to compress the embedded recording. |
-| MP4 video or GIF | `.mp4` or `.gif` | `beta export video`, with a theme, the frame rate (FPS), the resolution (`WIDTHxHEIGHT`), and an option to optimize for the web. An empty field leaves the value to `beta`. |
+| MP4 video or GIF | `.mp4` or `.gif` | The editor draws each frame, and FFmpeg encodes it. The settings are a theme, the frame rate (FPS), the resolution (`WIDTHxHEIGHT`), and an option to optimize for the web. An empty FPS field gives 60, and an empty resolution gives the size of the recording. |
 
 To export:
 
@@ -1235,18 +1267,26 @@ Open Recording, Add Recording and Export are disabled while a dialog, a load,
 or an export runs. Thus a recording cannot open or go onto the timeline during
 an export, and an export cannot start during an open or an add.
 
-For a web page or a video, the editor writes the rendered recording to a
-temporary file and runs `beta export` on it. The editor deletes the temporary
-file when `beta` stops. During a video export, the bar shows the frame count
-and the percentage that `beta` reports, for example `frame 31 of 300 (10%)`.
-FFmpeg can need more time after the last frame. When the export ends, the bar
-shows the path of the file. If the export fails, the error banner shows the
-reason. A long reason scrolls in the banner, and the scroll starts at its end.
+For a web page, the editor writes the rendered recording to a temporary file and
+runs `beta export web` on it. The editor deletes the temporary file when `beta`
+stops.
 
-A video export needs a `beta` that knows the option
-[`--progress json`](../beta/README.md#the-report-for-a-program). If the
-installed `beta` is older, the last line of the error banner is the command that
-installs the newest one.
+For a video, the editor draws the frames in its own process, with the crate
+`termvideo`. `beta export video` uses the same crate, thus the two videos look
+the same. The [renderers](#renderers) of the project then draw on each frame.
+During the export, the bar shows the frame count and the percentage, for example
+`frame 31 of 300 (10%)`. FFmpeg can need more time after the last frame. A video
+export needs no `beta`, but it needs FFmpeg. If the editor does not find
+`ffmpeg`, the error banner gives the command that installs it. FFmpeg writes to
+a hidden temporary file in the folder of the video, and the file gets its name
+only after a complete export. If the editor stops during an export, that
+temporary file (`.tmp….mp4` or `.tmp….gif`) can stay, and you can delete it. The
+export fails when a frame has a larger area than FFmpeg can open, which is about
+268 million pixels.
+
+When an export ends, the bar shows the path of the file. If the export fails, the
+error banner shows the reason. A long reason scrolls in the banner, and the
+scroll starts at its end.
 
 In code, `Editor::export` writes the render of the present state of the
 project, and reports each stage through an `ExportProgress` callback. Its doc
@@ -1254,12 +1294,11 @@ comment states when the export uses the render that the editor keeps.
 `Editor::save_recording` writes the rendered recording only.
 
 The crate also has functions that list the recordings in a directory, and
-export a recording file through the `beta` CLI as a video or a web player.
+export a recording file through the `beta` CLI as a web player.
 
-The export runs `beta` with the PATH of the app, then
+The editor looks for `beta` and `ffmpeg` in the PATH of the app, then in
 `$CARGO_HOME/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 A macOS app that starts from Finder or the Dock gets only the system PATH.
-`beta` runs `ffmpeg` through the same PATH.
 
 To run it from a checkout, install the Dioxus CLI (`cargo install dioxus-cli`)
 and `portplz`, then run:

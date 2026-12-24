@@ -26,8 +26,9 @@
 //! charts of 1 to 3 hosts to a WLED LED matrix of 64x64 pixels, one band for each
 //! host. With no `--host`, it shows this host. With `--host`, it shows only those
 //! hosts, each one through its own `ssh` child, unless `--local` adds this host as
-//! the top band. The mode uses no AppKit, starts no status item, and holds no
-//! lock.
+//! the top band. With `--wide`, it shows one host, and the CPU chart is above the
+//! memory chart. Each chart is then as wide as the matrix, and it shows 62 samples
+//! and not 30. The mode uses no AppKit, starts no status item, and holds no lock.
 //!
 //! On Linux, only `--sample`, `--stream`, and `--matrix` work. The first two
 //! print the same JSON lines as on macOS, so a Mac shows a Linux host with no
@@ -46,9 +47,11 @@
 //!   readings that one column of each chart shows.
 //! - [`history`] — the ring buffer of the last samples. It allocates once.
 //! - [`chart`] — the layout and the colors of the two charts, drawn into an
-//!   RGBA pixel buffer, for the menu bar and for an LED matrix.
+//!   RGBA pixel buffer, for the menu bar and for an LED matrix. The charts are
+//!   side by side, or one above the other.
 //! - [`font`] — the bitmap font of the name on an LED matrix.
-//! - [`matrix`] — the frame of an LED matrix, with one band for each host.
+//! - [`matrix`] — the frame of an LED matrix, with one band for each host, or
+//!   with one wide band.
 //! - [`ddp`] — the packets that carry one frame to an LED matrix.
 //! - [`selection`] — the hosts that the flags select, in the order of the bands,
 //!   and the refusal of flags that a matrix cannot show.

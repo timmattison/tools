@@ -336,6 +336,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
+- `workit` - the path in the `workit audit` command that an error prints, when
+  the directory of the run does not hold the root manifest
 
 ## GitHub REST Through `gh`
 
@@ -357,6 +359,8 @@ Take the crate with `ghrest.workspace = true`.
 - `GithubRepo::from_remote_url(url, extra_host)` - the host, the owner, and the
   name of a GitHub remote, or `None`. The caller passes `GH_HOST` as
   `extra_host`.
+- `owner_and_name(url)` - `owner/name` of a remote on any host, or `None`. Use
+  it only to name a repository in text.
 - `PullNumber` - the number of a pull request. It displays as `#547`.
 - `parse_response(text)` - the status, the headers, and the body of a
   `gh api -i` reply. Read the status line, not the exit status: `gh` exits 1
@@ -372,6 +376,7 @@ Take the crate with `ghrest.workspace = true`.
 - `cwt` - the repository of `origin`, and the numbers of its pull requests
 - `gsw` - the pull-request indicator of the watch header
 - `ha` - every `gh api -i` reply, and its `ETag` cache
+- `workit` - the name of each repository in the report of `workit audit`
 
 ### Known Exception
 
@@ -929,11 +934,14 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 
 - `report` gets each step as a `Progress`. The crate writes nothing to stdout,
   and it denies `clippy::print_stdout`. The caller writes the text of its report.
-- `hook` gets each `Frame` after its draw and before FFmpeg gets it: the pixels,
-  the terminal, and the time. It can change each pixel, but not the size of the
-  frame. With `None`, the export calls no hook.
-- An error of the hook stops the export, and the caller gets that error. After an
-  error or a panic, no FFmpeg process stays.
+- `hook` gets each `Frame` after its draw and before FFmpeg gets it: the
+  `Canvas`, the place of the terminal on it, the terminal, and the time. The hook
+  owns the canvas, and it gives the canvas back. It can change each pixel, but not
+  the size of the frame. With `None`, the export calls no hook.
+- `Canvas` reads and writes pixels, fills an area, and draws text with the fonts
+  of the crate. Each function clips to the frame.
+- An error of the hook stops the export, and the caller gets that error, thus it
+  can `downcast` it. After an error or a panic, no FFmpeg process stays.
 - `termvideo::annotation` holds the rules of an annotation that a video and
   `beta play` share.
 
@@ -958,6 +966,9 @@ A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 ### Tools Currently Using termvideo
 
 - `beta` - `beta export video`, with no hook, and the annotations of `beta play`
+- `nle` - the MP4 and GIF export, with a hook that gives each frame to the
+  renderers of the project
+- `nle-plugins` - the `Canvas`, which is the resource `frame` of a renderer plugin
 
 ## Stop Signals
 
@@ -1237,7 +1248,7 @@ file.
 ### Crates Currently Using testwait
 
 `beta`, `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
-`httpfile`, `ic`, `krt`, `lg`, `msgs`, `op-cache`, `popstop`, `prgz`,
+`httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`, `popstop`, `prgz`,
 `repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `termvideo`,
 `thermal-watch`, `wb`, `wdid`, `wn`.
 

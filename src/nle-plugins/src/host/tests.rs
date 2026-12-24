@@ -11,18 +11,32 @@ use super::*;
 use crate::abi::{Analysis, Event, EventKind, Mark, Metric};
 use crate::{AnalyzerPlugin, CallError, CallFailure};
 
+mod renderer;
+
 /// The WIT package. The file with the `package` line is first.
-const WIT: [&str; 6] = [
+const WIT: [&str; 8] = [
     include_str!("../../wit/types.wit"),
     include_str!("../../wit/log.wit"),
     include_str!("../../wit/filter.wit"),
     include_str!("../../wit/in-place-filter.wit"),
     include_str!("../../wit/span-filter.wit"),
     include_str!("../../wit/analyzer.wit"),
+    include_str!("../../wit/canvas.wit"),
+    include_str!("../../wit/renderer.wit"),
 ];
 
 /// The WIT package of the first version of the plugin API.
 const FIRST_WIT: &str = include_str!("nle-plugin-0.1.0.wit");
+
+/// The WIT package of each older version of the plugin API, with the types of
+/// the plugins that the version has.
+const OLDER_WIT: [(&str, &[&str]); 2] = [
+    (FIRST_WIT, &["filter", "in-place-filter", "span-filter"]),
+    (
+        include_str!("nle-plugin-0.1.1.wit"),
+        &["filter", "in-place-filter", "span-filter", "analyzer"],
+    ),
+];
 
 /// The version of `FIRST_WIT`.
 const FIRST_VERSION: Version = Version::new(0, 1, 0);
@@ -204,30 +218,39 @@ fn a_filter_of_the_first_api_version_loads_and_answers() {
     assert_eq!(lines, ["old"]);
 }
 
-#[test]
-fn a_plugin_of_the_first_api_version_loads_in_each_form() {
-    for form in ["filter", "in-place-filter", "span-filter"] {
-        let (resolve, world) = world_of(FIRST_WIT, &format!("{form}-plugin"));
-        let module = wit_component::dummy_module(
-            &resolve,
-            world,
-            ManglingAndAbi::Legacy(LiftLowerAbi::Sync),
-        );
-        let component = encoded(&resolve, world, module);
-        if let Err(error) = Fixture::new(form, &component).load(LIMITS) {
-            panic!("{form}: {error}");
-        }
-    }
+/// The component of a plugin of `plugin_type` for the WIT package `wit`. Its
+/// functions trap.
+fn dummy(wit: &str, plugin_type: &str) -> Vec<u8> {
+    let (resolve, world) = world_of(wit, &format!("{plugin_type}-plugin"));
+    let abi = ManglingAndAbi::Legacy(LiftLowerAbi::Sync);
+    let module = wit_component::dummy_module(&resolve, world, abi);
+    encoded(&resolve, world, module)
 }
 
-/// The host knows 0.1.1 and the earlier versions with the same minor number. A
+#[test]
+fn a_plugin_of_each_older_api_version_loads_in_each_form() {
+    for (patch, (wit, plugin_types)) in OLDER_WIT.into_iter().enumerate() {
+        let version = format!("0.1.{patch}");
+        assert!(wit.contains(&format!("package nle:plugin@{version};")));
+        for plugin_type in plugin_types {
+            let component = dummy(wit, plugin_type);
+            if let Err(error) = Fixture::new(plugin_type, &component).load(LIMITS) {
+                panic!("{plugin_type} {version}: {error}");
+            }
+        }
+    }
+    // Each patch version before the version of the host has its package here.
+    assert_eq!(API_VERSION.patch, OLDER_WIT.len() as u64);
+}
+
+/// The host knows 0.1.2 and the earlier versions with the same minor number. A
 /// newer patch can have functions that this host does not give. By the rule of
-/// cargo, 0.0.9 is not compatible with 0.1.1.
+/// cargo, 0.0.9 is not compatible with 0.1.2.
 #[test]
 fn a_component_of_an_unknown_api_version_does_not_load() {
-    assert_eq!(API_VERSION, Version::new(0, 1, 1));
+    assert_eq!(API_VERSION, Version::new(0, 1, 2));
     let known = format!("@{API_VERSION}");
-    for version in ["0.0.9", "0.2.0", "0.1.2", "1.0.0"] {
+    for version in ["0.0.9", "0.2.0", "0.1.3", "1.0.0"] {
         let edit = |text: &str| text.replace(&known, &format!("@{version}"));
         let component = component(
             &edit(&WIT.concat()),
@@ -236,7 +259,7 @@ fn a_component_of_an_unknown_api_version_does_not_load() {
         );
         let error = Fixture::new("filter", &component).load_error();
         assert!(error.contains(version), "{error}");
-        assert!(error.contains("knows version 0.1.1"), "{error}");
+        assert!(error.contains("knows version 0.1.2"), "{error}");
     }
 }
 
@@ -301,18 +324,6 @@ fn a_component_with_another_type_of_the_log_does_not_load() {
     assert!(error.contains("`write` has the wrong type"), "{error}");
     assert!(
         error.contains(&format!("the WIT files of version {API_VERSION}")),
-        "{error}"
-    );
-}
-
-#[test]
-fn a_renderer_does_not_load() {
-    let error = Fixture::new("renderer", b"").load_error();
-    assert!(
-        error.contains(
-            "it has the type `renderer`, and this editor runs only filters and analyzers. Update \
-             the editor."
-        ),
         "{error}"
     );
 }

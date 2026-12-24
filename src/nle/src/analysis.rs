@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::pipeline::Mark;
-use crate::plugins::directory::{plugin_of, KIND_PREFIX};
+use crate::plugins::directory::not_loaded;
 use crate::types::{AppliedAnalyzer, Event, FilterKind, FilterOptions};
 
 #[cfg(test)]
@@ -94,25 +94,10 @@ impl AnalyzerRegistry {
                 let run = self
                     .analyzers
                     .get(&analyzer.kind)
-                    .ok_or_else(|| not_loaded(&analyzer.kind))?;
+                    .ok_or_else(|| not_loaded(&analyzer.kind, "analyzer"))?;
                 run(events, &analyzer.options).and_then(checked)
             })
             .collect()
-    }
-}
-
-/// The reason for an analyzer whose `kind` is not in the registry.
-fn not_loaded(kind: &FilterKind) -> String {
-    match plugin_of(kind) {
-        Some(name) => format!(
-            "no analyzer plugin `{name}` is loaded. Put its folder into the plugins directory and \
-             start the editor again, or remove the analyzer."
-        ),
-        None => format!(
-            "the kind `{}` names no plugin, because it has no prefix `{KIND_PREFIX}`. Remove the \
-             analyzer. If its plugin is loaded, add it again.",
-            kind.as_str()
-        ),
     }
 }
 

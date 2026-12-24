@@ -181,6 +181,8 @@ can be at most 65535 px high. From 159 columns, the limit is lower, because
 FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
 columns. Without `--resolution`, an export whose bands make the frame higher
 than its limit fails, and the error names the highest annotation and the limit.
+An export also fails when its frame has a larger area than FFmpeg can open,
+which is about 268 million pixels, with or without `--resolution`.
 
 ### The report for a program
 

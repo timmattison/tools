@@ -7848,6 +7848,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "modtree"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8105,10 +8115,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termstate",
+ "termvideo",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
  "unicode-width",
+ "which",
 ]
 
 [[package]]
@@ -8141,6 +8154,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nle-example-renderer"
+version = "0.1.0"
+dependencies = [
+ "nle-plugin-guest",
+]
+
+[[package]]
 name = "nle-example-span-filter"
 version = "0.1.0"
 dependencies = [
@@ -8158,13 +8178,17 @@ dependencies = [
 name = "nle-plugins"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bytes",
  "childenv",
  "dirs",
+ "gitscratch",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "termstate",
+ "termvideo",
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",
@@ -15701,11 +15725,21 @@ name = "workit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brush-parser",
  "buildinfo",
  "childenv",
  "clap",
+ "comfy-table",
+ "ghrest",
+ "ignore",
+ "modtree",
+ "pulldown-cmark",
  "regex",
+ "serde",
+ "serde_json",
+ "shellquote",
  "tempfile",
+ "toml 0.8.23",
  "toml_edit 0.22.27",
  "walkdir",
 ]

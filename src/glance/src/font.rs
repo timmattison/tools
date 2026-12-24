@@ -136,7 +136,7 @@ pub fn label(name: &str, width: u32, height: u32) -> Glyphs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chart::{render, Appearance, Geometry, Pixmap, TRANSPARENT, USER};
+    use crate::chart::{render, Appearance, Geometry, Layout, Pixmap, TRANSPARENT, USER};
     use crate::connection::Destination;
     use crate::cpu::{CpuShare, Ticks};
     use crate::history::History;
@@ -179,11 +179,15 @@ mod tests {
 
     /// The pixels that the name changes on empty charts, as columns and rows.
     fn ink(name: &str, height: u32) -> BTreeSet<(u32, u32)> {
-        let empty = charts(height, &[]);
-        let painted = paint(name, &empty);
-        (0..height)
-            .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
-            .filter(|&(x, y)| painted.pixel(x, y) != empty.pixel(x, y))
+        ink_on(name, &charts(height, &[]))
+    }
+
+    /// The pixels that the name changes on `plain`, as columns and rows.
+    fn ink_on(name: &str, plain: &Pixmap) -> BTreeSet<(u32, u32)> {
+        let painted = paint(name, plain);
+        (0..plain.height())
+            .flat_map(|y| (0..plain.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| painted.pixel(x, y) != plain.pixel(x, y))
             .collect()
     }
 
@@ -279,6 +283,23 @@ mod tests {
         let mut shapes: Vec<Shape> = LONGEST.chars().take(14).map(shape).collect();
         shapes.push(ELLIPSIS);
         assert_eq!(ink(&name, HEIGHT), pixels_of(&shapes, 2));
+    }
+
+    /// The wide image has 62 pixels between the outer frames, and 16 glyphs need
+    /// 63. So the longest name is the same as on the other images: 1 pixel stays
+    /// empty on the left of its 59 pixels, and 2 on the right.
+    #[test]
+    fn a_wide_image_holds_a_name_of_15_characters_and_not_one_of_16() {
+        let geometry = Geometry::new(32, NonZeroU16::new(62).unwrap(), 1).unwrap();
+        let geometry = geometry.with_layout(Layout::Wide);
+        let empty = History::new(geometry.columns());
+        let wide = render(&empty, geometry, Appearance::Dark);
+
+        let mut shapes: Vec<Shape> = LONGEST.chars().map(shape).collect();
+        assert_eq!(ink_on(LONGEST, &wide), pixels_of(&shapes, 2));
+        shapes[14] = ELLIPSIS;
+        let longer = format!("{LONGEST}2");
+        assert_eq!(ink_on(&longer, &wide), pixels_of(&shapes, 2));
     }
 
     /// One glyph is 3 of the 61 pixels, so it has 29 pixels on each side.

@@ -11,6 +11,7 @@ use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 use super::{load_folder, LoadedPlugin, PluginWork};
 use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
+use crate::renderers::RendererRegistry;
 use crate::types::FilterKind;
 
 #[cfg(test)]
@@ -69,6 +70,18 @@ impl InstalledPlugins {
         registry
     }
 
+    /// A registry with each renderer plugin under its [`kind`].
+    #[must_use]
+    pub fn renderers(&self) -> RendererRegistry {
+        let mut registry = RendererRegistry::new();
+        for plugin in &self.loaded {
+            if let PluginWork::Renderer(renderer) = &plugin.work {
+                registry.register(kind(plugin.manifest.name()), Arc::clone(renderer));
+            }
+        }
+        registry
+    }
+
     /// Adds a folder that did not load.
     fn fail(&mut self, folder: PathBuf, reason: String) {
         self.failed.push(FailedFolder { folder, reason });
@@ -85,27 +98,44 @@ pub fn path() -> Option<PathBuf> {
     })
 }
 
-/// The kind of the filter or of the analyzer of the plugin `name`: `plugin:<name>`.
+/// The kind of the filter, of the analyzer, or of the renderer of the plugin
+/// `name`: `plugin:<name>`.
 #[must_use]
 pub fn kind(name: &PluginName) -> FilterKind {
     FilterKind::new(format!("{KIND_PREFIX}{name}"))
 }
 
-/// The name of the plugin of a filter or of an analyzer of the kind `kind`, or
-/// `None` for a kind with no prefix `plugin:`, as a built-in filter has. No
-/// plugin with this name has to be there.
+/// The name of the plugin of a filter, of an analyzer, or of a renderer of the
+/// kind `kind`, or `None` for a kind with no prefix `plugin:`, as a built-in
+/// filter has. No plugin with this name has to be there.
 #[must_use]
 pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)
 }
 
-/// The name that the window shows for an analyzer of the kind `kind`: the name of
-/// its plugin, or the complete kind when the kind has no prefix `plugin:`. No
-/// built-in analyzer exists, thus such an analyzer always fails, and the window
-/// must show it.
+/// The name that the window shows for an analyzer or a renderer of the kind
+/// `kind`: the name of its plugin, or the complete kind when the kind has no
+/// prefix `plugin:`. No built-in analyzer and no built-in renderer exists, thus
+/// one with such a kind always fails, and the window must show it.
 #[must_use]
-pub fn analyzer_name(kind: &FilterKind) -> &str {
+pub fn shown_name(kind: &FilterKind) -> &str {
     plugin_of(kind).unwrap_or(kind.as_str())
+}
+
+/// The reason for an analyzer or a renderer whose `kind` is not in the registry,
+/// and the next step. `role` is the word for it: "analyzer" or "renderer".
+pub(crate) fn not_loaded(kind: &FilterKind, role: &str) -> String {
+    match plugin_of(kind) {
+        Some(name) => format!(
+            "no {role} plugin `{name}` is loaded. Put its folder into the plugins directory and \
+             start the editor again, or remove the {role}."
+        ),
+        None => format!(
+            "the kind `{}` names no plugin, because it has no prefix `{KIND_PREFIX}`. Remove the \
+             {role}. If its plugin is loaded, add it again.",
+            kind.as_str()
+        ),
+    }
 }
 
 /// Loads each plugin folder in `directory`. Each call of a plugin gets
