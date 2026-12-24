@@ -2,14 +2,15 @@
 #![warn(clippy::pedantic)]
 //! The `--version` line of the binary.
 
-/// True when `text` is `<hash>, <state>` with a 7 digit hex hash or `unknown`,
-/// and a state of `clean`, `dirty`, or `unknown`.
+/// True when `text` is `<hash>, <state>` with a 7 digit hex hash, `dev`, or
+/// `unknown`, and a state of `clean`, `dirty`, or `unknown`. Only a release build
+/// names its commit, and each other build gives `dev`.
 fn is_build_info(text: &str) -> bool {
     let Some((hash, state)) = text.split_once(", ") else {
         return false;
     };
-    let hash_ok =
-        hash == "unknown" || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit()));
+    let hash_ok = matches!(hash, "dev" | "unknown")
+        || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit()));
     hash_ok && matches!(state, "clean" | "dirty" | "unknown")
 }
 
@@ -41,7 +42,12 @@ fn build_information_check_refuses_bad_text() {
     ] {
         assert!(!is_build_info(bad), "{bad:?}");
     }
-    for good in ["abc1234, clean", "0123456, dirty", "unknown, unknown"] {
+    for good in [
+        "abc1234, clean",
+        "0123456, dirty",
+        "unknown, unknown",
+        "dev, unknown",
+    ] {
         assert!(is_build_info(good), "{good:?}");
     }
 }

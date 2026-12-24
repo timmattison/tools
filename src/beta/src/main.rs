@@ -252,6 +252,7 @@ mod annotation;
 mod export;
 mod player;
 mod recorder;
+mod screen;
 
 #[cfg(test)]
 mod test;
@@ -265,7 +266,12 @@ async fn main() -> Result<()> {
             output,
             command,
             compress,
-        } => recorder::record(output, command, compress).await,
+        } => {
+            if let Some(signal) = recorder::record(output, command, compress).await? {
+                std::process::exit(stopsignals::exit_status(signal));
+            }
+            Ok(())
+        }
         Commands::Play {
             file,
             speed,

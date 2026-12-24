@@ -58,18 +58,60 @@ Record with compression:
 beta record --compress -o session.json.gz
 ```
 
-Record with custom stop hotkey:
-```bash
-# Note: Custom hotkeys are no longer supported to preserve terminal functionality
-# Use Ctrl-C to stop recording
-```
-
 #### Stopping Recording
 
-To stop recording, use:
-- `Ctrl-C` - Standard interrupt signal
-- Type `exit` in the shell to end the session normally
+To stop the recording, end the recorded program. In a shell, type `exit` or
+press `Ctrl-D`. `beta` then saves the recording and exits with the status 0.
 
+`beta` has no key of its own that stops a recording, because each key goes to
+the recorded program. `Ctrl-C` thus interrupts the recorded program, and the
+recording continues.
+
+A signal also stops the recording. `beta` ends the recorded program, saves the
+recording, and exits with 128 plus the number of the signal:
+
+| Signal | Source | Exit status |
+| --- | --- | --- |
+| SIGHUP | A closed terminal window, a dropped SSH session, or a killed tmux pane | 129 |
+| SIGINT | `kill -INT` from a different terminal | 130 |
+| SIGTERM | `kill` from a different terminal | 143 |
+
+`beta` ends the recorded program as a closed terminal does: it sends SIGHUP to
+the program, to the command in the foreground, and to each background job, also
+a job that the shell disowned. After 3 seconds, `beta` sends SIGKILL only to
+what still runs of the program or of the foreground command. A background job of
+an interactive shell thus continues if it ignores SIGHUP, for example with
+`nohup`. A script has no job control, so its background jobs are in the process
+group of the script. Thus the SIGKILL ends such a job too, also with `nohup`. A
+process with a session of its own, for example from `setsid`, gets no signal.
+
+After the recorded program ends, or after a stop signal, `beta` waits at most
+2 seconds for the terminal to show the last output. The recording holds all of
+that output.
+
+If the parent of `beta` set one of these signals to ignore, that signal has no
+effect. When such a run ignores SIGHUP and its terminal closes, the recording
+continues until the recorded program ends.
+
+A program at its prompt or a program that reads lines then gets the end of its
+input, again each second. Thus a shell ends after its command. A line that you
+typed but did not submit does not run.
+
+If you type an unfinished here-document during a command of `bash` or `zsh`, the
+shell does not run it on Linux. On macOS, `bash` can run such a here-document.
+With `zsh` on macOS, the recording can continue until a signal stops `beta`.
+
+A command of an interactive shell that reads single keys, for example an editor
+or a second shell, gets no key, because a key can change or interrupt its work.
+The recording then continues until that command ends, or until a signal stops
+`beta`.
+
+A script has no job control, so `beta` cannot tell its command from a shell at
+its prompt. A command of a script that reads single keys, for example `ffmpeg`,
+gets a `Ctrl-D` each second. It also gets a `Ctrl-C`, which can stop the script,
+in two cases: a key came at a time when the script read single keys, or you did
+not submit the last line that you typed. The answer of the terminal to a query,
+for example for the cursor position, also counts as a key.
 
 ### Playing Back a Recording
 
@@ -347,20 +389,19 @@ beta export video demo.json -o demo.mp4 --font ~/fonts/SourceCodePro-Regular.ttf
 
 - Uses pseudo-terminals (PTY) to capture all terminal I/O
 - **Transparent byte-level recording** - no interpretation of escape sequences
-- **Signal handling** for graceful recording termination (Ctrl-C)
+- **Signal handling**: SIGHUP, SIGINT, and SIGTERM save the recording before `beta` exits
 - **Thread-based I/O** for reliable data capture and storage
 - Preserves all ANSI escape sequences and terminal control codes exactly
 - Records terminal dimensions for accurate playback
 - Direct stdin/stdout to PTY forwarding for zero interference
 - Async playback engine for smooth performance
-- **Automatic recording save** on shell exit or interruption
+- **Automatic recording save** on shell exit, a closed terminal, or a stop signal
 
 ## Recording Controls
 
-- **Stop recording**: Press `Ctrl-C` to stop recording and save the session
-- **Shell exit**: Type `exit` in the shell to end the session normally
-- **Interactive programs**: All keyboard input and escape sequences pass through transparently
-- **Recovery**: Recording is automatically saved even if the shell exits unexpectedly
+- **Stop recording**: Type `exit` in the shell, or end the recorded program
+- **Interactive programs**: All keyboard input, `Ctrl-C` included, and escape sequences pass through transparently
+- **Recovery**: `beta` saves the recording when the shell exits unexpectedly, when the terminal closes, and when SIGINT or SIGTERM stops `beta` (see [Stopping Recording](#stopping-recording))
 
 ## Limitations
 

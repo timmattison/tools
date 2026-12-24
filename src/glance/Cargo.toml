@@ -79,6 +79,7 @@ objc2-foundation = { workspace = true, features = [
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-core-foundation = { workspace = true, features = ["CFRunLoop", "CFString"] }

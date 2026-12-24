@@ -1,8 +1,15 @@
-//! Build script that captures git information at compile time.
+//! Build script that gives the library the stamp of the build.
 //!
 //! Sets environment variables for use by the library:
-//! - `BUILD_GIT_HASH`: Short git commit hash (7 chars) or "unknown"
+//! - `BUILD_GIT_HASH`: the short git commit hash (7 chars), "unknown", or "dev"
 //! - `BUILD_GIT_DIRTY`: "dirty", "clean", or "unknown"
+//!
+//! Only a release build names its commit. The output of this script is an input
+//! of each crate that depends on `buildinfo`, thus a commit in that output makes
+//! cargo compile most of the workspace again after each commit. A dev build and
+//! a test build get the fixed stamp "dev", and they watch no file of git.
+//! `docs/build-cache.md` holds the rule and the cost of the release stamp.
+//! `src/repo-guards/tests/build_scripts.rs` holds the tests of both stamps.
 //!
 //! The git directory is discovered dynamically using `git rev-parse --git-dir`,
 //! which works correctly in both regular repositories and git worktrees.
@@ -14,7 +21,40 @@ use std::path::PathBuf;
 #[path = "src/rerun.rs"]
 mod rerun;
 
+/// The variable that cargo sets to `release` for the release profile and for
+/// each profile that inherits from it, and to `debug` for each other profile.
+const PROFILE_ENV: &str = "PROFILE";
+
+/// The value of [`PROFILE_ENV`] for a build that a person installs.
+const RELEASE_PROFILE: &str = "release";
+
+/// The hash of a build that is not a release build.
+const DEV_HASH: &str = "dev";
+
+/// A field that this script does not read, or that git does not give.
+const UNKNOWN: &str = "unknown";
+
 fn main() {
+    let profile = std::env::var(PROFILE_ENV).expect("cargo sets PROFILE for each build script");
+    let (git_hash, git_dirty) = if profile == RELEASE_PROFILE {
+        watch_git();
+        (get_git_hash(), get_git_dirty())
+    } else {
+        // With no `rerun-if-changed` line, cargo watches each file of the
+        // package. This script reads no file, thus it watches only itself.
+        println!("cargo:rerun-if-changed=build.rs");
+        (Some(DEV_HASH.to_string()), None)
+    };
+
+    let git_hash = git_hash.unwrap_or_else(|| UNKNOWN.to_string());
+    let git_dirty = git_dirty.unwrap_or_else(|| UNKNOWN.to_string());
+    println!("cargo:rustc-env=BUILD_GIT_HASH={git_hash}");
+    println!("cargo:rustc-env=BUILD_GIT_DIRTY={git_dirty}");
+}
+
+/// Tells cargo which git files to watch, so a new commit (including a moved
+/// branch) forces this script to rerun and recapture the hash.
+fn watch_git() {
     // Dynamically find the git directory (works in worktrees too)
     if let Some(git_dir) = get_git_dir() {
         // Branch refs live in the common dir, which differs from `git_dir` in a
@@ -22,18 +62,10 @@ fn main() {
         let git_common_dir = get_git_common_dir().unwrap_or_else(|| git_dir.clone());
         let head_contents = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
 
-        // Tell Cargo which git files to watch so a new commit (including a moved
-        // branch) forces this script to rerun and recapture the hash.
         for path in rerun::rerun_if_changed_paths(&git_dir, &git_common_dir, &head_contents) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
-
-    let git_hash = get_git_hash().unwrap_or_else(|| "unknown".to_string());
-    let git_dirty = get_git_dirty().unwrap_or_else(|| "unknown".to_string());
-
-    println!("cargo:rustc-env=BUILD_GIT_HASH={git_hash}");
-    println!("cargo:rustc-env=BUILD_GIT_DIRTY={git_dirty}");
 }
 
 fn get_git_hash() -> Option<String> {

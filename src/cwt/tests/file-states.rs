@@ -326,7 +326,7 @@ fn a_status_that_does_not_answer_in_time_shows_status_unknown_and_ends_the_run()
 
     assert!(output.status.success(), "{}", support::combined(&output));
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(60),
+        started.elapsed() < testwait::EVENT_BOUND,
         "the run took {:?}",
         started.elapsed()
     );

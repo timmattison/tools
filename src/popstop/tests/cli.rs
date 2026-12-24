@@ -39,10 +39,16 @@ use popstop::handshake::Handshake;
 use popstop::lock::{acquire, current_holder, HolderRecord, Mode, StartTime, StateDir};
 use popstop::message::{did_not_report_within, stale_record, start_time_text};
 use popstop::process::start_time;
+use stopsignals::testing::start_with_dispositions;
 
 /// The time after which a copy stops by itself, as `--exit-after` takes it.
-/// A test ends long before, and this value is the backstop.
-const EXIT_AFTER_SECONDS: &str = "60";
+/// A test ends long before, and this value is the backstop. It is longer than
+/// the waits of one test together, thus no copy ends by itself in a wait.
+const EXIT_AFTER_SECONDS: &str = "600";
+
+/// The time limit of a copy that must outlive a signal. The usual start of a
+/// copy takes about a tenth of this time.
+const SHORT_TIME_LIMIT: Duration = Duration::from_secs(3);
 
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
@@ -73,24 +79,24 @@ const PROGRAM_NAME: &str = "popstop";
 /// much larger, because a build machine that runs many tests together starts
 /// a process slowly, and a bound that measures the machine makes a test that
 /// fails for a reason that is not the code.
-const LINE_TIMEOUT: Duration = Duration::from_secs(60);
+const LINE_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The longest time that a test waits for a copy to end.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
+const EXIT_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The time between two looks at a copy that ends.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The time in which a process that got a signal ends.
+/// The quiet time in which a process that got no signal must not end.
 ///
 /// A test that must show that no signal went out looks again for this time
 /// before it decides, because the end of a process comes a moment after the
 /// signal.
-const A_SIGNAL_ARRIVES_WITHIN: Duration = Duration::from_secs(1);
+const QUIET_WITHOUT_A_SIGNAL: Duration = Duration::from_secs(1);
 
 /// The longest time that a test waits for the system to give a copy to the
 /// process that adopts a process whose parent ended.
-const ADOPTION_BOUND: Duration = Duration::from_secs(10);
+const ADOPTION_BOUND: Duration = testwait::EVENT_BOUND;
 
 /// The process ID of the process that adopts a process whose parent ended.
 const ADOPTS_THE_ORPHANS: u32 = 1;
@@ -115,10 +121,43 @@ const NO_IDLE_SLEEP_LINE: &str = "popstop: this Mac does not idle sleep while po
 /// The line that tells the user how to stop a foreground copy.
 const PRESS_CTRL_C_LINE: &str = "popstop: press Ctrl-C to stop";
 
+/// What popstop writes when the parent of a copy set `SIGTERM` to ignore.
+const SIGTERM_IGNORED_LINES: &str = "\
+popstop: the process that started this copy set SIGTERM to ignore, so this copy did not start
+popstop: popstop --stop sends SIGTERM, thus it cannot stop a copy that ignores SIGTERM
+popstop: start popstop from a process that does not ignore SIGTERM. In a shell script, remove this \
+command: trap '' TERM
+";
+
 /// The working directory of a background copy. No volume can unmount while
 /// a process holds a directory on it, and the root directory is on no volume
 /// that a user unmounts.
 const ROOT_DIRECTORY: &str = "/";
+
+/// Gives the command that starts the built popstop, as a terminal starts it.
+fn popstop() -> Command {
+    popstop_that_ignores(&[])
+}
+
+/// Gives the command that starts the built popstop with each signal of
+/// `ignored` set to ignore. An `ignored` of `&[SIGHUP]` models `nohup`.
+fn popstop_that_ignores(ignored: &[libc::c_int]) -> Command {
+    start_of(env!("CARGO_BIN_EXE_popstop"), ignored)
+}
+
+/// Gives the command that starts `program`, which is popstop or a shell that
+/// becomes popstop, with each signal of `ignored` set to ignore and each other
+/// stop signal at its default action.
+///
+/// A signal that the parent set to ignore changes what a copy does. `cargo
+/// test` under `nohup`, or in the background of a shell script, gives such a
+/// signal to each child. Thus each start of this file states the dispositions
+/// here, and no test measures the test run in place of popstop.
+fn start_of(program: impl AsRef<OsStr>, ignored: &[libc::c_int]) -> Command {
+    let mut command = childenv::fixture_command(program);
+    start_with_dispositions(&mut command, ignored);
+    command
+}
 
 /// A copy of popstop that a test started.
 ///
@@ -148,7 +187,7 @@ impl Drop for Copy<'_> {
     /// stop gets `SIGKILL` after it, because a test must leave no copy that
     /// plays.
     fn drop(&mut self) {
-        let _ = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+        let _ = popstop()
             .arg("--stop")
             .arg("--state-dir")
             .arg(&self.dir)
@@ -165,7 +204,18 @@ impl<'turn> Copy<'turn> {
     /// Starts a copy of popstop with the state directory `dir`, and with the
     /// arguments `arguments` after it, in the turn `turn`.
     fn start(turn: &'turn DeviceTurn, dir: &Path, arguments: &[&str]) -> Self {
-        let mut child = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+        Self::start_that_ignores(turn, &[], dir, arguments)
+    }
+
+    /// Starts a copy of popstop as [`Copy::start`] does, with each signal of
+    /// `ignored` set to ignore.
+    fn start_that_ignores(
+        turn: &'turn DeviceTurn,
+        ignored: &[libc::c_int],
+        dir: &Path,
+        arguments: &[&str],
+    ) -> Self {
+        let mut child = popstop_that_ignores(ignored)
             .arg("--state-dir")
             .arg(dir)
             .args(arguments)
@@ -308,7 +358,7 @@ struct BackgroundStart<'turn> {
 
 impl Drop for BackgroundStart<'_> {
     fn drop(&mut self) {
-        let _ = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+        let _ = popstop()
             .arg("--stop")
             .arg("--state-dir")
             .arg(&self.dir)
@@ -344,7 +394,7 @@ impl<'turn> BackgroundStart<'turn> {
     /// The command runs in `working_dir` when it is given, and in the working
     /// directory of this test when it is not.
     fn make_from(turn: &'turn DeviceTurn, working_dir: Option<&Path>, state_dir: &Path) -> Self {
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"));
+        let mut command = popstop();
         if let Some(working_dir) = working_dir {
             command.current_dir(working_dir);
         }
@@ -373,7 +423,7 @@ impl<'turn> BackgroundStart<'turn> {
         handshake_bound: Option<Duration>,
     ) -> Self {
         let start = Self::spawn(
-            &mut childenv::fixture_command(&late.program),
+            &mut start_of(&late.program, &[]),
             &late.dir,
             handshake_bound,
         );
@@ -520,6 +570,15 @@ impl LateCopy {
     }
 }
 
+/// Gives the line that names the command that stops the copy in the state
+/// directory `dir`.
+fn stop_hint_line(dir: &Path) -> String {
+    format!(
+        "popstop: to stop the copy that runs, use this command: popstop --stop --state-dir '{}'",
+        dir.display()
+    )
+}
+
 /// Reads the three lines of a background start, and gives the name of the
 /// device that the first line names.
 ///
@@ -541,13 +600,9 @@ fn device_of_the_background_lines(report: &str, pid: u32, dir: &Path) -> String 
         .to_owned();
     assert!(!device.trim().is_empty(), "the first line names no device");
     assert_eq!(lines.next(), Some(NO_IDLE_SLEEP_LINE));
-    let hint = format!(
-        "popstop: to stop the copy that runs, use this command: popstop --stop --state-dir '{}'",
-        dir.display()
-    );
     assert_eq!(
         lines.next(),
-        Some(hint.as_str()),
+        Some(stop_hint_line(dir).as_str()),
         "story 16: the start says how to stop the copy that it made"
     );
     assert_eq!(
@@ -658,7 +713,7 @@ fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
 /// The arguments of these runs end before popstop takes a lock or opens a
 /// device, thus the run needs no state directory.
 fn ask(arguments: &[&str]) -> (ExitStatus, String) {
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"))
+    let output = popstop()
         .args(arguments)
         .stdin(Stdio::null())
         .output()
@@ -682,7 +737,7 @@ fn ask_in(
     dir: &Path,
     arguments: &[impl AsRef<OsStr>],
 ) -> (ExitStatus, String, String) {
-    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"));
+    let mut command = popstop();
     command.arg("--state-dir").arg(dir).args(arguments);
     outcome_of(&mut command)
 }
@@ -699,7 +754,7 @@ fn ask_from(
     working_dir: &Path,
     arguments: &[impl AsRef<OsStr>],
 ) -> (ExitStatus, String, String) {
-    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_popstop"));
+    let mut command = popstop();
     command.current_dir(working_dir).args(arguments);
     outcome_of(&mut command)
 }
@@ -761,14 +816,14 @@ impl Bystander {
         self.0.try_wait().expect("look at the process").is_none()
     }
 
-    /// Looks at the process for [`A_SIGNAL_ARRIVES_WITHIN`], and tells
+    /// Looks at the process for [`QUIET_WITHOUT_A_SIGNAL`], and tells
     /// whether it still runs at the end. The look ends early when the process
     /// ends.
     ///
     /// A signal that went to the process ends it in that time, thus a test
     /// that must show that no signal went out asks this.
     fn still_runs_after_a_signal_can_arrive(&mut self) -> bool {
-        let deadline = Instant::now() + A_SIGNAL_ARRIVES_WITHIN;
+        let deadline = Instant::now() + QUIET_WITHOUT_A_SIGNAL;
         while self.still_runs() && Instant::now() < deadline {
             thread::sleep(POLL_INTERVAL);
         }
@@ -799,9 +854,15 @@ fn write_the_record(dir: &Path, record: &HolderRecord) {
     fs::write(StateDir::new(dir.to_path_buf()).lock_path(), line).expect("write the lock file");
 }
 
-/// Reads the three lines of a foreground start, and gives the name of the
-/// device that the first line names.
+/// Reads the three lines of a foreground start that Ctrl-C stops, and gives the
+/// name of the device that the first line names.
 fn device_of_the_ready_lines(copy: &mut Copy<'_>) -> String {
+    device_of_the_ready_lines_with(copy, PRESS_CTRL_C_LINE)
+}
+
+/// Reads the three lines of a foreground start, and gives the name of the
+/// device that the first line names. The third line must be `way_to_stop`.
+fn device_of_the_ready_lines_with(copy: &mut Copy<'_>, way_to_stop: &str) -> String {
     let first = copy.next_line();
     let opening = "popstop: \"";
     let pid = copy.pid();
@@ -815,7 +876,7 @@ fn device_of_the_ready_lines(copy: &mut Copy<'_>) -> String {
         .to_owned();
     assert!(!device.trim().is_empty(), "the first line names no device");
     assert_eq!(copy.next_line(), NO_IDLE_SLEEP_LINE);
-    assert_eq!(copy.next_line(), PRESS_CTRL_C_LINE);
+    assert_eq!(copy.next_line(), way_to_stop);
     device
 }
 
@@ -1217,7 +1278,7 @@ fn a_relative_state_directory_in_a_working_directory_that_is_gone_is_an_error() 
     // popstop. The working directory of popstop then has no path, thus a
     // relative state directory names no directory. A status opens no device
     // and takes no lock, thus it needs no time limit.
-    let mut command = childenv::fixture_command("/bin/sh");
+    let mut command = start_of("/bin/sh", &[]);
     command
         .arg("-c")
         .arg(r#"cd -- "$1" && rmdir -- "$1" && exec "$2" --state-dir state --status"#)
@@ -1432,6 +1493,150 @@ fn a_hangup_stops_a_foreground_copy() {
 #[test]
 fn a_termination_signal_stops_a_foreground_copy() {
     a_signal_stops_a_foreground_copy(SIGTERM);
+}
+
+/// Starts a foreground copy from a parent that set `signal` to ignore, waits
+/// until the copy plays, and sends `signal` to it. The copy must play on until
+/// its time limit.
+///
+/// `way_to_stop` gets the state directory of the copy, and gives the third line
+/// that the copy must write.
+///
+/// Both ends of a copy give the same status, thus the time tells them apart.
+/// The clock starts before the copy does, so a copy that its time limit stopped
+/// always ran for that limit, on a machine of any speed. A machine that needs
+/// the whole limit for the start alone gives no proof, but no failure either.
+fn a_signal_that_the_parent_ignores_stops_no_copy(
+    signal: libc::c_int,
+    way_to_stop: impl FnOnce(&Path) -> String,
+) {
+    let turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let limit = SHORT_TIME_LIMIT.as_secs().to_string();
+    let start = Instant::now();
+    let mut copy = Copy::start_that_ignores(&turn, &[signal], &dir, &["--exit-after", &limit]);
+    device_of_the_ready_lines_with(&mut copy, &way_to_stop(&dir));
+
+    copy.send(signal);
+    let (status, stderr) = copy.finish();
+    let ran = start.elapsed();
+
+    assert!(
+        ran >= SHORT_TIME_LIMIT,
+        "the signal {signal} stopped the copy after {ran:?}, and its time limit is \
+         {SHORT_TIME_LIMIT:?}"
+    );
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "a copy that reaches its time limit stops with success: {status}. Its stderr:\n{stderr}"
+    );
+    assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
+    assert_eq!(holder(&dir), None, "the copy released the lock");
+}
+
+#[test]
+fn a_hangup_does_not_stop_a_foreground_copy_that_nohup_protects() {
+    a_signal_that_the_parent_ignores_stops_no_copy(SIGHUP, |_| PRESS_CTRL_C_LINE.to_owned());
+}
+
+#[test]
+fn a_ctrl_c_does_not_stop_a_foreground_copy_whose_parent_ignores_sigint() {
+    // A shell with no job control sets SIGINT to ignore for `popstop &`.
+    a_signal_that_the_parent_ignores_stops_no_copy(SIGINT, stop_hint_line);
+}
+
+/// Starts popstop with `arguments` from a parent that set `SIGTERM` to ignore.
+/// The copy must refuse to start, and the user must read the cause.
+///
+/// `popstop --stop` sends `SIGTERM`, thus it cannot stop a copy that keeps
+/// that signal ignored. The arguments give the copy a time limit, which is the
+/// backstop of a copy that starts.
+fn a_copy_that_no_stop_can_reach_refuses_to_start(arguments: &[impl AsRef<OsStr>]) {
+    let _turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let mut command = popstop_that_ignores(&[SIGTERM]);
+    command.arg("--state-dir").arg(&dir).args(arguments);
+
+    let (status, report, errors) = outcome_of(&mut command);
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a copy that no stop can reach is an error: {status}. Its stdout:\n{report}\nIts \
+         stderr:\n{errors}"
+    );
+    assert_eq!(
+        errors, SIGTERM_IGNORED_LINES,
+        "the refusal names the cause and the next step"
+    );
+    assert_eq!(
+        report, "",
+        "a problem goes to stderr, thus a script that reads stdout sees nothing"
+    );
+    assert!(
+        !dir.exists(),
+        "a start that refuses made the state directory {}, thus it opened a log",
+        dir.display()
+    );
+    assert_eq!(holder(&dir), None, "a copy that refused holds no lock");
+}
+
+#[test]
+fn a_foreground_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
+    a_copy_that_no_stop_can_reach_refuses_to_start(&["--exit-after", "1"]);
+}
+
+#[test]
+fn a_background_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
+    a_copy_that_no_stop_can_reach_refuses_to_start(&background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+}
+
+#[test]
+fn a_background_start_that_no_stop_can_reach_leaves_the_log_of_the_copy_that_runs_alone() {
+    let turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let log = StateDir::new(dir.clone()).log_path();
+    let first = BackgroundStart::make(&turn, &dir);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "the first background start worked: {}. Its stderr:\n{}",
+        first.status,
+        first.errors
+    );
+    let record = holder(&dir).expect("the first copy holds the lock");
+    let before = fs::read_to_string(&log).expect("read the log");
+
+    let mut command = popstop_that_ignores(&[SIGTERM]);
+    command
+        .arg("--state-dir")
+        .arg(&dir)
+        .args(background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+    let (status, _, errors) = outcome_of(&mut command);
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a copy that no stop can reach is an error: {status}. Its stderr:\n{errors}"
+    );
+    assert_eq!(
+        errors, SIGTERM_IGNORED_LINES,
+        "the refusal names the cause and the next step"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).expect("read the log"),
+        before,
+        "the start that refused wrote into the log of the copy that runs"
+    );
+    assert_eq!(
+        holder(&dir),
+        Some(record),
+        "the copy that runs still holds the lock"
+    );
 }
 
 #[test]
@@ -1725,7 +1930,8 @@ fn the_version_names_the_build_that_runs() {
         .split_once(", ")
         .unwrap_or_else(|| panic!("the version shows no state of the tree: {version:?}"));
     assert!(
-        hash == "unknown" || hash.chars().all(|letter| letter.is_ascii_hexdigit()),
+        // Only a release build names its commit. Each other build gives `dev`.
+        matches!(hash, "dev" | "unknown") || hash.chars().all(|letter| letter.is_ascii_hexdigit()),
         "the version shows the commit {hash:?}, which is no commit hash"
     );
     assert!(

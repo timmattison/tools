@@ -1,9 +1,10 @@
-//! The fixture of a mutation test of a clippy ban.
+//! The fixture of a mutation test of a clippy ban, and the cargo that builds a
+//! fixture.
 //!
-//! A test gives stand-in packages and module files. [`run_clippy`] writes a
-//! small workspace on disk, runs the real clippy on it, and gives the ban
-//! diagnostics. Each module file holds one syntactic form, so a diagnostic maps
-//! to one form by the name of its file.
+//! A test of a ban gives stand-in packages and module files. [`run_clippy`]
+//! writes a small workspace on disk, runs the real clippy on it, and gives the
+//! ban diagnostics. Each module file holds one syntactic form, so a diagnostic
+//! maps to one form by the name of its file.
 //!
 //! The fixture reads the real `clippy.toml` of this repository. [`run_clippy`]
 //! sets `CLIPPY_CONF_DIR` to the repository root, so no copy of the file can
@@ -27,6 +28,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -70,8 +72,20 @@ pub fn quiet_files(forms: &[Form]) -> BTreeSet<&'static str> {
         .collect()
 }
 
+/// The root directory of this repository. The function reads the variable at run
+/// time, because `env!` puts the path of the checkout into the test binary, and
+/// a build cache then cannot share that binary between worktrees.
+pub fn repository_root() -> PathBuf {
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    Path::new(&package)
+        .join("../..")
+        .canonicalize()
+        .expect("resolve the repository root")
+}
+
 /// Writes `text` to the file `relative` of the fixture.
-fn write(root: &Path, relative: &str, text: &str) {
+pub fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().expect("a fixture path has a parent"))
         .expect("create the fixture directory");
@@ -125,6 +139,33 @@ fn build_fixture(temp: &TempDir, packages: &[Package], forms: &[Form]) -> PathBu
     root
 }
 
+/// A cargo that runs in `directory` and builds into `target`. It gets no build
+/// setting from the environment of the test run, thus a flag, a target or a
+/// profile that a caller of `cargo test` sets does not change the fixture.
+pub fn isolated_cargo(directory: &Path, target: &Path) -> Command {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = childenv::fixture_command(cargo);
+    for (name, _) in std::env::vars_os() {
+        if is_build_setting(&name.to_string_lossy()) {
+            command.env_remove(name);
+        }
+    }
+    command
+        .current_dir(directory)
+        .env("CARGO_TARGET_DIR", target);
+    command
+}
+
+/// True when `name` is a variable that changes how cargo builds. Cargo reads
+/// each key of its config from a variable that starts with `CARGO_`.
+/// `CARGO_HOME` is a location and not a setting.
+fn is_build_setting(name: &str) -> bool {
+    name != "CARGO_HOME"
+        && ["CARGO_", "RUSTC", "RUSTDOC", "RUSTFLAGS"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 /// Runs clippy on a workspace whose one member holds `forms` and depends on
 /// `packages`. Gives each ban diagnostic as a pair of the module file name and
 /// the lint code.
@@ -136,13 +177,8 @@ fn build_fixture(temp: &TempDir, packages: &[Package], forms: &[Form]) -> PathBu
 pub fn run_clippy(packages: &[Package], forms: &[Form]) -> BTreeSet<(String, String)> {
     let temp = TempDir::new().expect("create the temporary directory");
     let root = build_fixture(&temp, packages, forms);
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("resolve the repository root");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
 
-    let output = childenv::fixture_command(cargo)
+    let output = isolated_cargo(&root, &temp.path().join("target"))
         .args([
             "clippy",
             "--offline",
@@ -151,17 +187,7 @@ pub fn run_clippy(packages: &[Package], forms: &[Form]) -> BTreeSet<(String, Str
             "-p",
             "user",
         ])
-        .current_dir(&root)
-        .env("CLIPPY_CONF_DIR", &repository)
-        .env("CARGO_TARGET_DIR", temp.path().join("target"))
-        .env_remove("RUSTFLAGS")
-        .env_remove("RUSTDOCFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_TARGET")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
-        .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
+        .env("CLIPPY_CONF_DIR", repository_root())
         .output()
         .expect("start cargo clippy");
 

@@ -18,6 +18,7 @@ thiserror.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 signal-hook.workspace = true
+stopsignals.workspace = true
 objc2-audio-toolbox = { workspace = true, features = [
     "AUComponent",
     "AudioComponent",
@@ -33,7 +34,10 @@ objc2-core-foundation = { workspace = true, features = ["CFString"] }
 # `write_executable` writes the script of a late copy. On Linux, a script that
 # the test process held open for writing gives ETXTBSY at its run.
 gitscratch = { workspace = true, features = ["testing"] }
+# Starts each copy of `tests/cli.rs` with a known state of each stop signal.
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

@@ -792,6 +792,11 @@ impl FilterRegistry {
         self.filters.insert(kind, Registered::Cut(Arc::new(filter)));
     }
 
+    /// The kind of each filter, in the order of the kinds.
+    pub fn kinds(&self) -> impl Iterator<Item = &FilterKind> {
+        self.filters.keys()
+    }
+
     /// Whether a filter is registered under `kind`.
     #[must_use]
     pub fn contains(&self, kind: &FilterKind) -> bool {

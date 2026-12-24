@@ -113,7 +113,7 @@ if [ "$context" = @local ]; then
     esac
 fi
 if [ -f "$dir/hang-$context" ]; then
-    exec sleep 30
+    exec sleep 120
 fi
 if [ -f "$dir/down-$context" ]; then
     cat "$dir/down-$context" >&2

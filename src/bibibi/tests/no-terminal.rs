@@ -20,7 +20,7 @@ use support::{add_test_commit_with, bibibi_command, linear_history, snapshot};
 use tempfile::TempDir;
 
 /// The ceiling on the wait for `bibibi`, so a stopped child fails the test.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = testwait::EVENT_BOUND;
 
 /// How often the wait looks again.
 const POLL: Duration = Duration::from_millis(10);

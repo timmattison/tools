@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Longest time one run of the binary may take.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = testwait::EVENT_BOUND;
 /// Time between two checks of the child.
 const POLL: Duration = Duration::from_millis(50);
 

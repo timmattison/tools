@@ -86,8 +86,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install the pinned Rust toolchain
-        # With no argument, rustup installs the toolchain and the components
-        # that rust-toolchain.toml names.
+        # With no argument, rustup installs the toolchain, the components, and
+        # the target that rust-toolchain.toml names.
         run: |
           rustup --version
           rustup toolchain install

@@ -2,7 +2,7 @@
 //!
 //! No test depends on how fast the machine is. A test starts a playback that is
 //! paused, or it waits for a text or for the end of the run. Each wait has a
-//! deadline.
+//! time limit.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -13,10 +13,7 @@ use childenv::InheritedGitEnvironment;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tempfile::TempDir;
 use termstate::{ColorSource, TerminalState, TerminalTheme};
-
-/// The longest time that a wait takes. It is much longer than a run takes, also
-/// on a busy machine.
-const DEADLINE: Duration = Duration::from_secs(30);
+use testwait::EVENT_BOUND;
 
 /// The time between two reads of the state that a wait waits for.
 const POLL: Duration = Duration::from_millis(10);
@@ -174,7 +171,7 @@ impl Run {
         let start = Instant::now();
         while self.rows() != expected {
             assert!(
-                start.elapsed() < DEADLINE,
+                start.elapsed() < EVENT_BOUND,
                 "the rows {expected:?} did not come. The screen shows {:?}",
                 self.rows()
             );
@@ -187,7 +184,7 @@ impl Run {
         let start = Instant::now();
         while !is_there(&self.text()) {
             assert!(
-                start.elapsed() < DEADLINE,
+                start.elapsed() < EVENT_BOUND,
                 "{what} did not come. The terminal got {:?}",
                 self.text()
             );

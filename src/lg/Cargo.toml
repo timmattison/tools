@@ -20,6 +20,7 @@ unicode-width.workspace = true
 # Writes the copy of the lg binary that a test runs, through a child process,
 # so that no fork of the test binary holds a write descriptor of the copy.
 gitscratch = { workspace = true, features = ["testing"] }
+testwait.workspace = true
 
 [lints]
 workspace = true

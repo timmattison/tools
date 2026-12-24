@@ -343,7 +343,8 @@ pub(crate) fn typed_options(
         .map(|option| {
             let key = option.key.as_str();
             let value = match project.get(key) {
-                Some(value) => check_value(&option.option_type, value)
+                Some(value) => option
+                    .check(value)
                     .map_err(|problem| refuse(key, problem))?,
                 None => option.default_value.clone(),
             };
@@ -460,6 +461,19 @@ pub enum OptionValue {
     Choice(String),
 }
 
+/// The value as a project writes it, thus [`DeclaredOption::check`] gives the
+/// typed value back.
+impl From<OptionValue> for Value {
+    fn from(value: OptionValue) -> Self {
+        match value {
+            OptionValue::Number(number) => number.into(),
+            OptionValue::Integer(number) => number.into(),
+            OptionValue::Boolean(value) => value.into(),
+            OptionValue::Text(text) | OptionValue::Choice(text) => text.into(),
+        }
+    }
+}
+
 /// The typed value of one declared option. It agrees with `option-entry` of
 /// the WIT of the design.
 #[derive(Debug, Clone, PartialEq)]
@@ -509,5 +523,19 @@ impl DeclaredOption {
     #[must_use]
     pub fn default_value(&self) -> &OptionValue {
         &self.default_value
+    }
+
+    /// The typed value of `value`, by the rule of
+    /// [`Manifest::typed_options`](crate::Manifest::typed_options). A form thus
+    /// refuses exactly the values that fail a call.
+    ///
+    /// # Errors
+    ///
+    /// Gives the fact and then the next step when `value` breaks the type or a
+    /// limit of the option, for example "is 11, which is above the maximum 10.
+    /// Write 10 or a smaller number." The text has no subject, thus the caller
+    /// writes one before it.
+    pub fn check(&self, value: &Value) -> Result<OptionValue, String> {
+        check_value(&self.option_type, value)
     }
 }
