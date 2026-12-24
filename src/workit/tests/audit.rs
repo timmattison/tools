@@ -765,7 +765,6 @@ fn a_script_of_package_json_is_read() {
         "npm run check --silent\n",
         "yarn check\n",
         "bun run check\n",
-        "cd web && pnpm check\n",
     ] {
         assert_hook(
             hook,

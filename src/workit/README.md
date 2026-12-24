@@ -100,6 +100,12 @@ if a branch of the script runs. A script in a different language, for example Ty
 `pre-commit-not-read`, and so does a script that the audit cannot find. A shell or an interpreter whose script
 comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 
+The audit follows `cd`, `pushd` and subshells to find the `package.json` of a script. It does not follow an
+assignment such as `d=web`. When the directory of a script comes from a variable, the audit gives
+`pre-commit-not-read`, for example for `cd "$d" && pnpm test` or `pnpm --dir "$d" run check`. It does the
+same after `cd -`, `popd`, or a `cd` to a directory that does not exist. The audit knows the value of
+`git rev-parse --show-toplevel`, of `dirname "$0"`, and of `$PWD` or `$(pwd)`.
+
 A command whose name comes from a variable, for example `$RUNNER test`, gets `pre-commit-not-read`. The path,
 the options and the toolchain of a `cargo` command can come from a variable. If no literal subcommand follows,
 for example in `cargo "$@"`, the audit gives `pre-commit-not-read`.

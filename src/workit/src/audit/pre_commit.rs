@@ -14,6 +14,8 @@
 //!   `sh "$SCRIPT"`.
 //! - A command whose name comes from a variable, for example `$RUNNER test`.
 //! - A shell that reads its commands from a pipe or a file.
+//! - A script of a `package.json` in a directory that the audit does not know,
+//!   for example after `cd "$d"`.
 //! - Code of a different language, in an argument or on the standard input.
 //!
 //! # Shell text that a command runs
@@ -107,6 +109,28 @@ const TRAP: &str = "trap";
 /// expansion with an unknown value.
 const SUBSTITUTION_CODE: &str = "$_";
 
+/// The builtins that change the current directory to the word after them.
+const CHANGE_DIRECTORY: [&str; 2] = ["cd", "pushd"];
+
+/// The builtin that goes to a directory of a stack. The audit does not hold
+/// that stack.
+const POP_DIRECTORY: &str = "popd";
+
+/// The command whose output is the top directory of the repository.
+const TOP_DIRECTORY_COMMAND: &str = "git rev-parse --show-toplevel";
+
+/// The command that gives the directory of a path.
+const DIRECTORY_NAME_COMMAND: &str = "dirname";
+
+/// The words that hold the path of the script that runs.
+const SCRIPT_PATHS: [&str; 3] = ["$0", "${0}", "BASH_SOURCE"];
+
+/// The words whose value is the current directory.
+const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
+
+/// The word that starts a `case` command.
+const CASE: &str = "case";
+
 /// The operator of a here-string.
 const HERE_STRING: &str = "<<<";
 
@@ -182,7 +206,7 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         slow: BTreeMap::new(),
         not_read: BTreeMap::new(),
     };
-    reader.shell_file(&hook, top);
+    reader.shell_file(&hook, Some(top));
 
     let finding = |package: String, rule: Rule, count: usize, details: BTreeSet<String>| Finding {
         manifest: None,
@@ -315,8 +339,19 @@ struct Context {
     file: String,
     /// The directory of the file.
     directory: PathBuf,
-    /// The current directory of the next command.
-    current: PathBuf,
+    /// The current directory of the next command. `None` when the audit does
+    /// not know it.
+    current: Option<PathBuf>,
+}
+
+impl Context {
+    /// The same place, with the current directory `current`.
+    fn in_directory(&self, current: Option<PathBuf>) -> Self {
+        Self {
+            current,
+            ..self.clone()
+        }
+    }
 }
 
 /// The state of the walk from the hook to each script that it starts.
@@ -353,7 +388,7 @@ impl Reader<'_> {
     }
 
     /// Reads the shell script `path`, which starts in the directory `current`.
-    fn shell_file(&mut self, path: &Path, current: &Path) {
+    fn shell_file(&mut self, path: &Path, current: Option<&Path>) {
         if !self.seen.insert((path.to_path_buf(), String::new())) {
             return;
         }
@@ -366,7 +401,7 @@ impl Reader<'_> {
                     &mut Context {
                         file,
                         directory,
-                        current: current.to_path_buf(),
+                        current: current.map(Path::to_path_buf),
                     },
                 );
             }
@@ -399,6 +434,8 @@ impl Reader<'_> {
         let mut is_here_string = false;
         // Where the last word ends, when it is a number.
         let mut number_end = None;
+        // The current directory outside each open `(`.
+        let mut outer_directories = Vec::new();
         let mut tokens = tokens.iter();
         while let Some(token) = tokens.next() {
             match token {
@@ -408,8 +445,21 @@ impl Reader<'_> {
                     }
                 }
                 Token::Operator(operator, _) if SEPARATORS.contains(&operator.as_str()) => {
-                    self.command(&words, &input, context);
                     let operator = operator.as_str();
+                    // The words of a `case` pattern are not a command.
+                    if !is_pattern {
+                        self.command(&words, &input, context);
+                    }
+                    // A pattern can have parentheses, and they are no subshell.
+                    match operator {
+                        "(" if !is_pattern => outer_directories.push(context.current.clone()),
+                        ")" if !is_pattern => {
+                            if let Some(directory) = outer_directories.pop() {
+                                context.current = directory;
+                            }
+                        }
+                        _ => {}
+                    }
                     let continues_pipe =
                         is_piped && words.is_empty() && PIPE_CONTINUATIONS.contains(&operator);
                     if !continues_pipe {
@@ -447,7 +497,12 @@ impl Reader<'_> {
                         let is_number = raw.bytes().all(|byte| byte.is_ascii_digit());
                         number_end = is_number.then_some(span.end.index);
                         match raw.as_str() {
-                            "in" => is_pattern |= words.iter().any(|word| word.raw == "case"),
+                            // `case` as an argument of a program starts no pattern.
+                            "in" => {
+                                is_pattern |= command_words(&words)
+                                    .first()
+                                    .is_some_and(|word| word.raw == CASE);
+                            }
                             "esac" => is_pattern = false,
                             _ => {}
                         }
@@ -570,17 +625,21 @@ impl Reader<'_> {
 
     /// Reads one simple command.
     fn command(&mut self, words: &[Word], input: &Input, context: &mut Context) {
-        let start = words
-            .iter()
-            .position(|word| !RESERVED_WORDS.contains(&word.raw.as_str()))
-            .unwrap_or(words.len());
-        let words = words.get(start..).unwrap_or_default();
-        let Some(first) = words.first() else { return };
+        let words = command_words(words);
+        let Some((first, arguments)) = words.split_first() else {
+            return;
+        };
 
-        if first.is_one_of(&["cd"]) {
-            if let Some(directory) = words.get(1).and_then(|to| self.directory(to, context)) {
-                context.current = directory;
-            }
+        if first.is_one_of(&CHANGE_DIRECTORY) {
+            // `cd -` and `cd` with no target go to a directory of a variable.
+            context.current = arguments
+                .iter()
+                .find(|word| !word.is_option())
+                .and_then(|target| self.directory(target, context));
+            return;
+        }
+        if first.is_one_of(&[POP_DIRECTORY]) {
+            context.current = None;
             return;
         }
         if !first.is_one_of(&TEXT_PROGRAMS) {
@@ -774,7 +833,7 @@ impl Reader<'_> {
         };
         let file = self.relative(path);
         match is_shell {
-            Ok(true) => self.shell_file(path, &context.current),
+            Ok(true) => self.shell_file(path, context.current.as_deref()),
             Ok(false) => self.refuse(&file, "it is not a shell script"),
             Err(error) => self.refuse(&file, error.to_string()),
         }
@@ -812,8 +871,8 @@ impl Reader<'_> {
                         words = words.get(1..).unwrap_or_default();
                         named
                     });
-                    if let Some(named) = named.and_then(|named| self.directory(named, context)) {
-                        directory = named;
+                    if let Some(named) = named {
+                        directory = self.directory(named, context);
                     }
                 }
                 "--filter" | "-F" | "--workspace" => {
@@ -824,7 +883,10 @@ impl Reader<'_> {
                 }
                 "-r" | "--recursive" | "--workspaces" => selects_packages = true,
                 "run" | "run-script" => {}
-                "exec" | "dlx" | "x" => return self.start(words, None, input, context),
+                "exec" | "dlx" | "x" => {
+                    let context = context.in_directory(directory);
+                    return self.start(words, None, input, &context);
+                }
                 _ if word.is_option() => {}
                 _ => break word,
             }
@@ -849,9 +911,16 @@ impl Reader<'_> {
         if script.names_a_script() {
             // `bun checks.ts` runs the file.
             let words = std::slice::from_ref(script);
-            return self.start(words, Some(Interpreter::Other), input, context);
+            let context = context.in_directory(directory);
+            return self.start(words, Some(Interpreter::Other), input, &context);
         }
-        self.package_script(&directory, name);
+        match directory {
+            Some(directory) => self.package_script(&directory, name),
+            None => self.refuse(
+                &context.file,
+                format!("`{command}` runs in a directory that the audit does not know"),
+            ),
+        }
     }
 
     /// Reads the script `name` of the nearest `package.json` at or above
@@ -888,19 +957,32 @@ impl Reader<'_> {
                     &mut Context {
                         file: file.clone(),
                         directory: directory.to_path_buf(),
-                        current: directory.to_path_buf(),
+                        current: Some(directory.to_path_buf()),
                     },
                 );
             }
         }
     }
 
-    /// The directory that `word` names. A word that is only an expansion is
-    /// almost always the top directory, for example `$(git rev-parse
-    /// --show-toplevel)`. `None` when no such directory exists.
+    /// The directory that `word` names, or `None` when the audit does not know
+    /// it. A word that is only an expansion is known when it is the top
+    /// directory, the directory of the script, or the current directory. Each
+    /// other word is known only when such a directory exists.
     fn directory(&self, word: &Word, context: &Context) -> Option<PathBuf> {
         if word.has_expansion && word.text.is_empty() {
-            return Some(self.top.to_path_buf());
+            let raw = word.raw.as_str();
+            if raw.contains(TOP_DIRECTORY_COMMAND) {
+                return Some(self.top.to_path_buf());
+            }
+            if raw.contains(DIRECTORY_NAME_COMMAND)
+                && SCRIPT_PATHS.iter().any(|path| raw.contains(path))
+            {
+                return Some(context.directory.clone());
+            }
+            if CURRENT_DIRECTORY_WORDS.contains(&raw.trim_matches('"')) {
+                return context.current.clone();
+            }
+            return None;
         }
         self.candidates(word, context)
             .into_iter()
@@ -935,23 +1017,37 @@ impl Reader<'_> {
     /// Each path that `word` can mean and that exists, the most probable one
     /// first. The value of an expansion is not known, thus the text after it
     /// starts at the directory of the script, at the current directory, or at
-    /// the top directory.
+    /// the top directory. A literal relative path means nothing when the
+    /// current directory is not known.
     fn candidates(&self, word: &Word, context: &Context) -> Vec<PathBuf> {
-        let bases: &[&Path] = if word.has_expansion {
-            &[&context.directory, &context.current, self.top]
-        } else {
-            &[&context.current, self.top]
-        };
+        let current = context.current.as_deref();
         let text = if word.has_expansion {
             word.text.trim_start_matches('/')
         } else {
             word.text.as_str()
         };
+        let bases = if word.has_expansion {
+            [Some(context.directory.as_path()), current, Some(self.top)]
+        } else if current.is_some() || Path::new(text).is_absolute() {
+            [current, Some(self.top), None]
+        } else {
+            [None; 3]
+        };
         bases
-            .iter()
+            .into_iter()
+            .flatten()
             .filter_map(|base| base.join(text).canonicalize().ok())
             .collect()
     }
+}
+
+/// The words of a command, from its first word that is not a reserved word.
+fn command_words(words: &[Word]) -> &[Word] {
+    let start = words
+        .iter()
+        .position(|word| !RESERVED_WORDS.contains(&word.raw.as_str()))
+        .unwrap_or(words.len());
+    words.get(start..).unwrap_or_default()
 }
 
 /// The reason for a script that is not there.
