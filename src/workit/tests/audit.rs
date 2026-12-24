@@ -490,6 +490,66 @@ fn an_error_for_members_does_not_touch_a_different_repository_below() {
 }
 
 #[test]
+fn each_argument_with_members_of_a_workspace_above_gets_an_error_that_names_the_root() {
+    let fixture = Fixture::clean()
+        .write(
+            "repo/Cargo.toml",
+            &ROOT_MANIFEST.replace("[\"a\"]", "[\"a\", \"b\"]"),
+        )
+        .write("repo/b/Cargo.toml", &PACKAGE.replace("\"a\"", "\"b\""))
+        .write("repo/b/src/lib.rs", "");
+    let root = fixture.root.join(REPOSITORY).display().to_string();
+
+    let run = fixture.run(&["audit", "repo/a", "repo/b", "repo/b"]);
+    assert_eq!(run.code, Some(2), "{}{}", run.stdout, run.stderr);
+    let errors: Vec<_> = run
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 2, "{}", run.stderr);
+    for (error, directory) in errors.iter().zip(["repo/a", "repo/b"]) {
+        assert!(error.contains(directory), "{directory}: {error}");
+        assert!(error.contains(&root), "{directory}: {error}");
+    }
+}
+
+#[test]
+fn each_repository_with_a_member_of_a_workspace_above_is_not_complete() {
+    let own = format!(
+        "{}\n[workspace]\n\n[profile.dev]\ndebug = \"line-tables-only\"\n",
+        PACKAGE.replace("\"a\"", "\"own\"")
+    );
+    let mut fixture = Fixture::empty().write(
+        "repo/Cargo.toml",
+        "[workspace]\nmembers = [\"sub/r1/m1\", \"sub/r2/m2\"]\n\
+         exclude = [\"sub/r1/own\", \"sub/r2/own\"]\nresolver = \"2\"\n",
+    );
+    for (repository, member) in [("r1", "m1"), ("r2", "m2")] {
+        let directory = format!("repo/sub/{repository}");
+        fixture = fixture
+            .write(
+                &format!("{directory}/{member}/Cargo.toml"),
+                &PACKAGE.replace("\"a\"", &format!("\"{member}\"")),
+            )
+            .write(&format!("{directory}/{member}/src/lib.rs"), "")
+            .write(&format!("{directory}/own/Cargo.toml"), &own)
+            .write(&format!("{directory}/own/src/lib.rs"), "")
+            .git(&directory, &["init", "--quiet"]);
+    }
+
+    let run = fixture.run(&["audit", "repo/sub"]);
+    assert_one_error_that_names_the_root(&run, &fixture.root.join(REPOSITORY));
+    assert_eq!(
+        run.stdout.matches("not complete").count(),
+        2,
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("clean"), "{}", run.stdout);
+}
+
+#[test]
 fn an_audit_with_no_directory_or_with_a_scan_option_is_a_usage_error() {
     let fixture = Fixture::clean();
     for args in [&["audit"][..], &["--dry-run", "audit", REPOSITORY][..]] {
