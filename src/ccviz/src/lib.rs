@@ -3,6 +3,7 @@
 //!
 //! - [`reader`] finds the transcripts and reads their entries. Each view of
 //!   `ccviz` uses it.
+//! - [`table`] puts the entries into layers and buckets.
 
 // Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
 #![deny(unsafe_code)]
@@ -10,3 +11,4 @@
 #![warn(clippy::indexing_slicing)]
 
 pub mod reader;
+pub mod table;
