@@ -39,6 +39,13 @@ fn zoomed_frame() -> Frame {
     zoomed
 }
 
+/// The window of a project of 60.2 seconds in 1,180 pixels. The smallest block
+/// at this zoom is 23.999999999999993 px wide in doubles, a rounding error
+/// below `MIN_TRIM_WIDTH`.
+fn uneven_frame() -> Frame {
+    View::default().frame(Extent::new(60.2, 1180.0))
+}
+
 /// A time in seconds.
 fn seconds(value: f64) -> Seconds {
     Seconds::new(value).expect("a valid time")
@@ -1044,6 +1051,41 @@ fn a_block_has_trim_handles_from_the_minimum_trim_width() {
     assert!(has_handles(500.0));
     assert!(!has_handles(0.0));
     assert!(!has_handles(f64::NAN));
+}
+
+#[test]
+fn a_clip_whose_start_a_trim_leaves_at_the_minimum_width_keeps_its_handles() {
+    let project = arranged(vec![vec![clip(1, 0.2, 60.0)]]);
+    let window = uneven_frame();
+    let pointer = Point {
+        x: window.x_of(60.2),
+        y: PRESS_Y,
+    };
+    let drag = press_at_edge(&project, Grip::Start, window).follow(pointer, window, &project, 0.0);
+    let edit = drag.drop_edit(&project).expect("an edit that is good");
+    let Some(Edit::TrimClipStart {
+        in_point,
+        timeline_offset,
+        ..
+    }) = edit
+    else {
+        panic!("one trim of the start expected: {edit:?}");
+    };
+    let after = placed(in_point.get(), 60.0, timeline_offset.get());
+    let grip_at = |x: f64| {
+        ClipDrag::press_at(
+            &after,
+            ClipId(1),
+            Point { x, y: PRESS_Y },
+            window,
+            DragKind::Move,
+        )
+        .expect(ON_A_TRACK)
+        .grip()
+    };
+    let left = window.x_of(timeline_offset.get());
+    assert_eq!(grip_at(left + 1.0), Grip::Start);
+    assert_eq!(grip_at(left + MIN_TRIM_WIDTH - 1.0), Grip::End);
 }
 
 #[test]

@@ -554,6 +554,25 @@ fn a_bar_has_a_handle_from_the_minimum_trim_width() {
 }
 
 #[test]
+fn a_bar_that_a_drag_leaves_at_the_minimum_width_keeps_its_handle() {
+    let project = with_annotation(arranged(vec![vec![clip(1, 0.2, 60.0)]]), 10.0, 5.0);
+    let window = uneven_frame();
+    let press = press_at_x(&project, window.x_of(15.0), window);
+    assert_eq!(press.grip(), Grip::End);
+    let pointer = Point {
+        x: window.x_of(0.0),
+        y: BAR_Y,
+    };
+    let drag = press.follow(pointer, window, &project, 0.0);
+    let (start, duration) = dropped(drag, &project);
+    let after = with_times(&project, start, duration);
+    assert!(has_handle(&after, window), "a duration of {duration}");
+    let marker = after.annotations.first().expect("an annotation");
+    let right = window.x_of(Span::of(marker).end());
+    assert_eq!(press_at_x(&after, right - 1.0, window).grip(), Grip::End);
+}
+
+#[test]
 fn a_bar_with_less_than_the_minimum_width_in_the_timeline_has_no_handle() {
     // The bar is 5 s long, but only 1 s of it is in the timeline.
     assert!(!has_handle(&full_timeline(59.0, 5.0), frame()));
