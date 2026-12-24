@@ -194,7 +194,7 @@ pub fn resolve_links(path: &Path) -> PathBuf {
 
 /// Removes each `.` of `path`, and each `..` with the component before it. A
 /// `..` at the root does nothing. The function reads no file system.
-fn normalize(path: &Path) -> PathBuf {
+pub(super) fn normalize(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in path.components() {
         match component {

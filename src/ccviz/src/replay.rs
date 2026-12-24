@@ -1,6 +1,7 @@
 //! The subcommand `ccviz replay`.
 
 use std::io::{self, Write as _};
+use std::iter;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
@@ -190,5 +191,11 @@ fn project_at(directory: &Path) -> Result<Project, ReplayError> {
         source,
     })?;
     let real = project::resolve_links(&absolute);
-    Ok(Project::new([real, absolute]))
+    // As text, `link/..` is the directory that holds the link. For the file
+    // system, it is the directory that holds the target of the link.
+    let as_text = project::normalize(&absolute);
+    let is_same = project::resolve_links(&as_text) == project::normalize(&real);
+    Ok(Project::new(
+        iter::once(real).chain(is_same.then_some(as_text)),
+    ))
 }
