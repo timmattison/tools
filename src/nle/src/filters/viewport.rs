@@ -59,12 +59,12 @@
 //!   writes one output event that gives the full screen back and sets the
 //!   state of the terminal to the state of the emulator, in this order: the
 //!   cells that differ, the scrolling region (DECSTBM), the autowrap mode
-//!   (mode 7), the pen (one SGR), the saved cursor position (a CUP, then
-//!   `ESC 7`), the pending wrap (the cell at the cursor again, when the
+//!   (mode 7), the look of the cursor (DECSCUSR, then OSC 12, each part that
+//!   is not the default), the pen (one SGR), the saved cursor position (a CUP,
+//!   then `ESC 7`), the pending wrap (the cell at the cursor again, when the
 //!   emulator has a wrap pending), the character sets of G0 and G1 and the
 //!   selected one (each part that is not the default), the cursor (a CUP, then
-//!   mode 25),
-//!   and last the start of the escape sequence that is open at the end of the
+//!   mode 25), and last the start of the escape sequence that is open at the end of the
 //!   range. The cursor gets a CUP only when no wrap is pending, because a CUP
 //!   ends a pending wrap. Thus an event after the range that finishes the
 //!   sequence finishes it in the real terminal too. A range that is open has

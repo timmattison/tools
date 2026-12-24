@@ -145,17 +145,19 @@ sets the state of the terminal back to the state of the emulator:
 1. The cells that differ from the full screen.
 2. The scrolling region, with DECSTBM.
 3. The autowrap mode (mode 7): `CSI ? 7 h` or `CSI ? 7 l`.
-4. The pen, with one SGR.
-5. The saved cursor position: CUP to it, then `ESC 7`.
-6. The pending wrap, when the emulator has one: the cell at the cursor again,
+4. The look of the cursor: a DECSCUSR for the shape and the blink, and OSC
+   12 for the color. Each part that is the default gets no bytes.
+5. The pen, with one SGR.
+6. The saved cursor position: CUP to it, then `ESC 7`.
+7. The pending wrap, when the emulator has one: the cell at the cursor again,
    with its look. Then the real terminal holds the pending wrap too.
-7. The character sets of G0 and G1 and the selected one: each part that is not
+8. The character sets of G0 and G1 and the selected one: each part that is not
    the default.
-8. The cursor position, with CUP, but not when a wrap is pending, because a
+9. The cursor position, with CUP, but not when a wrap is pending, because a
    CUP ends a pending wrap. Then the visibility, with mode 25.
-9. The start of the escape sequence that is open at the end of the range.
-   Thus an event after the range that finishes the sequence finishes it in
-   the real terminal too.
+10. The start of the escape sequence that is open at the end of the range.
+    Thus an event after the range that finishes the sequence finishes it in
+    the real terminal too.
 
 The end of a range can split the ST of an OSC: the ESC is in the range, and
 the backslash is after it. The terminal runs the OSC at the ESC. Thus the

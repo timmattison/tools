@@ -182,8 +182,9 @@ timeline:
   and the scroll region, clears the screen, and moves the cursor home, so no
   output of one clip stays under the next clip. It also leaves the alternate
   screen, resets origin mode, selects G0 with the ASCII character set in G0
-  and G1, and shows the cursor, so the next clip gets none of these modes of
-  the earlier clip. The cut resets no other mode, for example autowrap.
+  and G1, shows the cursor, and gives the cursor its default shape, blink, and
+  color back. Thus the next clip gets none of these modes of the earlier clip.
+  The cut resets no other mode, for example autowrap.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
@@ -203,9 +204,10 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the character sets, the cursor, and an escape sequence that the source left
-  open. An event at the in point is the first event of the clip. In a padded
-  terminal, the repaint covers only the rows and the columns of the clip.
+  the character sets, the cursor with its shape, blink, and color, and an
+  escape sequence that the source left open. An event at the in point is the
+  first event of the clip. In a padded terminal, the repaint covers only the
+  rows and the columns of the clip.
 - The transition of a clip is the transition at the cut that starts it. The
   default is a hard cut. A fade is the other choice, and the first clip that
   plays has no cut. See [Fade transitions](#fade-transitions).
@@ -910,7 +912,8 @@ default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
 each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
 of the palette (OSC 104) and of the shape and the blink of the cursor
 (`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
-color of the cursor stays, as in xterm. The design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+color of the cursor stays, as in xterm. The design is in
+`specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
 region over time cannot go into escape sequences, thus it waits for the export
 of edited recordings (issue #158).
 

@@ -25,6 +25,8 @@
 //! key or value fails the render.
 
 use serde::Deserialize;
+use termstate::paint::cursor_style;
+use termstate::CursorShape;
 
 use super::splice::{SequenceEditor, Splicer, ST};
 use crate::ansi::Sequence;
@@ -141,7 +143,7 @@ enum Visibility {
     Smart,
 }
 
-/// A shape of the cursor.
+/// A shape of the cursor, in the form of the project file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Shape {
@@ -150,27 +152,27 @@ enum Shape {
     Bar,
 }
 
-/// The shape and the blink of a DECSCUSR value (`CSI Ps SP q`). By the
-/// VT520 manual, 0 and 1 are a blinking block, 2 a steady block, 3 and 4 an
-/// underline, 5 and 6 a bar. An odd value blinks.
-fn style_parts(style: u16) -> (Shape, bool) {
-    match style {
-        0 | 1 => (Shape::Block, true),
-        2 => (Shape::Block, false),
-        3 => (Shape::Underline, true),
-        4 => (Shape::Underline, false),
-        5 => (Shape::Bar, true),
-        _ => (Shape::Bar, false),
+impl From<Shape> for CursorShape {
+    fn from(shape: Shape) -> Self {
+        match shape {
+            Shape::Block => CursorShape::Block,
+            Shape::Underline => CursorShape::Underline,
+            Shape::Bar => CursorShape::Bar,
+        }
     }
 }
 
-/// The DECSCUSR value of `shape` with `blink`.
-fn style_value(shape: Shape, blink: bool) -> u16 {
-    let steady = u16::from(!blink);
-    match shape {
-        Shape::Block => 1 + steady,
-        Shape::Underline => 3 + steady,
-        Shape::Bar => 5 + steady,
+/// The shape and the blink of a DECSCUSR value (`CSI Ps SP q`). By the
+/// VT520 manual, 0 and 1 are a blinking block, 2 a steady block, 3 and 4 an
+/// underline, 5 and 6 a bar. An odd value blinks.
+fn style_parts(style: u16) -> (CursorShape, bool) {
+    match style {
+        0 | 1 => (CursorShape::Block, true),
+        2 => (CursorShape::Block, false),
+        3 => (CursorShape::Underline, true),
+        4 => (CursorShape::Underline, false),
+        5 => (CursorShape::Bar, true),
+        _ => (CursorShape::Bar, false),
     }
 }
 
@@ -224,7 +226,7 @@ enum Show {
 #[derive(Debug, Clone, PartialEq)]
 struct Cursor {
     show: Show,
-    shape: Option<Shape>,
+    shape: Option<CursorShape>,
     blink: Option<bool>,
     color: Option<String>,
 }
@@ -252,7 +254,7 @@ impl TryFrom<CursorFile> for Cursor {
         };
         Ok(Self {
             show,
-            shape: file.shape,
+            shape: file.shape.map(CursorShape::from),
             blink: file.blink,
             color: file.color.map(|color| color.0),
         })
@@ -426,7 +428,7 @@ impl<'a> CursorEditor<'a> {
                         if let Some(blink) = change {
                             self.shown_style = self
                                 .shown_style
-                                .map(|style| style_value(style_parts(style).0, blink));
+                                .map(|style| cursor_style(style_parts(style).0, blink));
                         }
                     }
                 }
@@ -543,7 +545,7 @@ impl<'a> CursorEditor<'a> {
             Target::Recording => Some(self.recording.style),
             Target::Wanted => {
                 let shape = style_parts(self.recording.style).0;
-                Some(style_value(
+                Some(cursor_style(
                     self.cursor.shape.unwrap_or(shape),
                     self.cursor.blink.unwrap_or(self.recording.blink()),
                 ))
