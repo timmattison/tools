@@ -14,20 +14,95 @@ use crate::chart::{Glyphs, FRAME_POINTS};
 /// The width of each glyph, in pixels.
 const GLYPH_WIDTH: u32 = 3;
 /// The height of each glyph, in pixels.
-const GLYPH_HEIGHT: usize = 5;
+const GLYPH_HEIGHT: u32 = 5;
+
+/// The width of the empty column between two glyphs, in pixels.
+const GAP: u32 = 1;
+/// The number of pixels from the left edge of one glyph to the left edge of the
+/// next one.
+const ADVANCE: u32 = GLYPH_WIDTH + GAP;
+/// The top row of the name. One empty row divides the name from the frame.
+/// Without it, the top bar of a `T` joins the frame.
+const TOP: u32 = FRAME_POINTS + 1;
 
 /// The rows of one glyph, from the top. In each row, bit 2 is the left column,
 /// and bit 0 is the right column.
-type Shape = [u8; GLYPH_HEIGHT];
+type Shape = [u8; GLYPH_HEIGHT as usize];
 
 /// The shape of a character that the font does not have: a full box.
-const BOX: Shape = [0b111; GLYPH_HEIGHT];
+const BOX: Shape = [0b111; GLYPH_HEIGHT as usize];
 /// The shape at the end of a name that is too long: two dots.
 const ELLIPSIS: Shape = [0b000, 0b000, 0b000, 0b000, 0b101];
 
-/// The shape of a character.
-fn shape(_character: char) -> Shape {
-    BOX
+/// The shape of a character. The two cases of a letter have one shape, and a
+/// character that the font does not have is a [`BOX`].
+///
+/// The digits have square corners and the letters have cut corners. Thus `0`
+/// and `O`, `5` and `S`, and `8` and `B` are different.
+const fn shape(character: char) -> Shape {
+    match character.to_ascii_uppercase() {
+        'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
+        'B' => [0b110, 0b101, 0b110, 0b101, 0b110],
+        'C' => [0b011, 0b100, 0b100, 0b100, 0b011],
+        'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
+        'E' => [0b111, 0b100, 0b110, 0b100, 0b111],
+        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        'G' => [0b011, 0b100, 0b101, 0b101, 0b011],
+        'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'J' => [0b001, 0b001, 0b001, 0b101, 0b010],
+        'K' => [0b101, 0b101, 0b110, 0b101, 0b101],
+        'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
+        'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
+        'N' => [0b110, 0b101, 0b101, 0b101, 0b101],
+        'O' => [0b010, 0b101, 0b101, 0b101, 0b010],
+        'P' => [0b110, 0b101, 0b110, 0b100, 0b100],
+        'Q' => [0b010, 0b101, 0b101, 0b111, 0b011],
+        'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
+        'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
+        'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        'W' => [0b101, 0b101, 0b111, 0b111, 0b101],
+        'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        'Y' => [0b101, 0b101, 0b010, 0b010, 0b010],
+        'Z' => [0b111, 0b001, 0b010, 0b100, 0b111],
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b001, 0b001, 0b001],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        '-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        '_' => [0b000, 0b000, 0b000, 0b000, 0b111],
+        '@' => [0b010, 0b101, 0b111, 0b100, 0b011],
+        _ => BOX,
+    }
+}
+
+/// Whether `shape` has ink in its column `x` and its row `y`.
+fn has_ink(shape: Shape, x: u32, y: u32) -> bool {
+    let row = usize::try_from(y).ok().and_then(|y| shape.get(y));
+    row.is_some_and(|row| x < GLYPH_WIDTH && (row >> (GLYPH_WIDTH - 1 - x)) & 1 == 1)
+}
+
+/// The shapes of `name` that fit into `room` pixels. A name that does not fit
+/// loses its end, and its last shape is the [`ELLIPSIS`].
+fn shapes_that_fit(name: &str, room: u32) -> Vec<Shape> {
+    // The last glyph needs no gap after it.
+    let most = usize::try_from((room + GAP) / ADVANCE).unwrap_or(usize::MAX);
+    let mut shapes: Vec<Shape> = name.chars().take(most).map(shape).collect();
+    if name.chars().nth(most).is_some() {
+        if let Some(last) = shapes.last_mut() {
+            *last = ELLIPSIS;
+        }
+    }
+    shapes
 }
 
 /// Gives the glyphs of `name` for an image of `width` by `height` pixels that
@@ -37,8 +112,25 @@ fn shape(_character: char) -> Shape {
 /// from the top frame. A name that is too long for the image ends in an
 /// ellipsis. An image that is too low for the name gets no glyphs.
 #[must_use]
-pub fn label(_name: &str, width: u32, height: u32) -> Glyphs {
-    Glyphs::bitmap(width, height, |_, _| false)
+pub fn label(name: &str, width: u32, height: u32) -> Glyphs {
+    let room = width.saturating_sub(2 * FRAME_POINTS);
+    let shapes = if height < TOP + GLYPH_HEIGHT + FRAME_POINTS {
+        Vec::new()
+    } else {
+        shapes_that_fit(name, room)
+    };
+    let count = u32::try_from(shapes.len()).unwrap_or(u32::MAX);
+    let name_width = (count * ADVANCE).saturating_sub(GAP);
+    let left = FRAME_POINTS + (room - name_width) / 2;
+    Glyphs::bitmap(width, height, |x, y| {
+        let (Some(x), Some(y)) = (x.checked_sub(left), y.checked_sub(TOP)) else {
+            return false;
+        };
+        usize::try_from(x / ADVANCE)
+            .ok()
+            .and_then(|index| shapes.get(index))
+            .is_some_and(|shape| has_ink(*shape, x % ADVANCE, y))
+    })
 }
 
 #[cfg(test)]
