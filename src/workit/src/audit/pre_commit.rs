@@ -8,7 +8,7 @@
 //!
 //! These get the finding `pre-commit-not-read`, and they are never "clean":
 //!
-//! - A script in a different language.
+//! - A script in a different language, or one that the shell parser refuses.
 //! - A command that names a script that the audit cannot find.
 //! - A shell or an interpreter whose script comes from a variable, for example
 //!   `sh "$SCRIPT"`.
@@ -31,7 +31,7 @@
 //!
 //! Such a program can run the words after it, for example `setsid`. The audit
 //! goes on from the first of these words that starts commands, or that is a
-//! script of the repository. A program of `READERS` or of `TEXT_PROGRAMS`
+//! script of the repository. A program of `READERS`, `LINTERS` or `TEXT_PROGRAMS`
 //! reads such a word as data, and it stops the search.
 //!
 //! # The script of a package manager
@@ -39,13 +39,14 @@
 //! It is the first word that the nearest `package.json` has as a script. With no
 //! such word, the words are a program of a dependency with its arguments.
 //!
-//! # Tokens, not the syntax tree
+//! # The syntax tree
 //!
-//! The audit splits the tokens of the shell tokenizer into simple commands. It
-//! does not ask if a branch runs or if a function is called, thus one rule
-//! reads each part of a script. The walk of `wdid` answers a different
-//! question. It counts a word only when it is sure, and it drops
-//! `"$(dirname "$0")/checks.sh"`, which this module must follow.
+//! `walk` reads the syntax tree of each shell text, and gives each simple
+//! command to this module. It does not ask if a branch runs or if a function is
+//! called, thus the audit reads each command of the text.
+//!
+//! A function runs its arguments when a command of its body gives them to a
+//! program that can run them. The audit then reads the arguments of each call.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
@@ -68,11 +69,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use brush_parser::word::{self, TildeExpr, WordPiece, WordPieceWithSource};
-use brush_parser::{tokenize_str, ParserOptions, Token};
 use serde_json::Value;
 
 use super::{Finding, Rule};
+
+mod walk;
 
 /// The hook, relative to the top directory of the repository.
 const HOOK: &str = ".husky/pre-commit";
@@ -123,10 +124,6 @@ const EVAL: &str = "eval";
 /// The builtin that runs its first argument as shell text at a signal.
 const TRAP: &str = "trap";
 
-/// The text that stands in `Word::code` for a command substitution. It is an
-/// expansion with an unknown value.
-const SUBSTITUTION_CODE: &str = "$_";
-
 /// The builtins that change the current directory to the word after them.
 const CHANGE_DIRECTORY: [&str; 2] = ["cd", "pushd"];
 
@@ -150,54 +147,13 @@ const SCRIPT_DIRECTORY_WORDS: [&str; 5] = [
 /// The expansions whose value is the current directory.
 const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 
-/// The word that starts a `case` command.
-const CASE: &str = "case";
-
-/// The operator of a here-string.
-const HERE_STRING: &str = "<<<";
-
-/// The operator that reads the standard input from a file.
-const INPUT_REDIRECT: &str = "<";
-
-/// The operators that give the next command the output of this one.
-const PIPES: [&str; 2] = ["|", "|&"];
-
-/// The separators that can follow a pipe before its command starts.
-const PIPE_CONTINUATIONS: [&str; 2] = ["\n", "("];
-
-/// The operators that end a branch of `case`. A pattern comes after them.
-const CASE_BRANCH_ENDS: [&str; 3] = [";;", ";&", ";;&"];
-
-/// The words that can come before a command in the grammar of the shell.
-const RESERVED_WORDS: [&str; 13] = [
-    "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "esac", "!", "{", "}",
-];
-
-/// The operators that end a simple command. Each other operator is a redirect,
-/// and the word after it is a file.
-const SEPARATORS: [&str; 12] = [
-    "\n", ";", "&", "&&", "|", "||", "|&", "(", ")", ";;", ";&", ";;&",
-];
-
-/// The operators that start a here-document. The tokenizer gives the tag, the
-/// body, and the end tag as the next three words.
-const HERE_DOCUMENTS: [&str; 2] = ["<<", "<<-"];
-
-/// A tag with one of these characters stops each expansion in the body.
-const TAG_QUOTES: [char; 3] = ['\'', '"', '\\'];
-
 /// The arguments of a function. The reader reads them where the hook calls the
 /// function.
 const ALL_ARGUMENTS: &str = "\"$@\"";
 
-/// The other spellings of all the arguments of a function.
-const OTHER_ARGUMENT_WORDS: [&str; 3] = ["$@", "\"$*\"", "$*"];
-
-/// The start of a part of the arguments, for example `"${@:2}"`.
-const ARGUMENT_SLICE: &str = "\"${@";
-
-/// The word that can start the definition of a function.
-const FUNCTION: &str = "function";
+/// The start of each spelling of the arguments, or of a part of them, for
+/// example `"${@:2}"`. The quote before it does not count.
+const ARGUMENTS: [&str; 4] = ["$@", "$*", "${@", "${*"];
 
 /// The programs that run the command in their arguments.
 const WRAPPERS: [&str; 16] = [
@@ -207,43 +163,15 @@ const WRAPPERS: [&str; 16] = [
 
 /// The programs that read a file as data, and do not run it. A program that is
 /// missing here gives a wrong finding, and never a wrong "clean".
-const READERS: [&str; 35] = [
-    "[",
-    "[[",
-    "test",
-    "case",
-    "for",
-    "select",
-    "which",
-    "type",
-    "hash",
-    "git",
-    "shellcheck",
-    "shfmt",
-    "eslint",
-    "prettier",
-    "biome",
-    "cat",
-    "head",
-    "tail",
-    "sed",
-    "awk",
-    "wc",
-    "diff",
-    "cmp",
-    "ls",
-    "rm",
-    "cp",
-    "mv",
-    "ln",
-    "chmod",
-    "touch",
-    "mkdir",
-    "basename",
-    "dirname",
-    "realpath",
-    "readlink",
+const READERS: [&str; 26] = [
+    "[", "test", "which", "type", "hash", "git", "cat", "head", "tail", "sed", "awk", "wc", "diff",
+    "cmp", "ls", "rm", "cp", "mv", "ln", "chmod", "touch", "mkdir", "basename", "dirname",
+    "realpath", "readlink",
 ];
+
+/// The programs that check a file or change its format. They read a file as
+/// `READERS` do.
+const LINTERS: [&str; 5] = ["shellcheck", "shfmt", "eslint", "prettier", "biome"];
 
 const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", ".", "source"];
 
@@ -303,6 +231,7 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         top,
         seen: BTreeSet::new(),
         functions: BTreeSet::new(),
+        runs_arguments: false,
         slow: BTreeMap::new(),
         not_read: BTreeMap::new(),
     };
@@ -343,6 +272,8 @@ struct Word {
     /// The text after quote removal, with each expansion as the script spells
     /// it. A shell reads this text when the word is its script.
     code: String,
+    /// True for `NAME=value` and `NAME+=value`.
+    is_assignment: bool,
 }
 
 /// What a command gets on its standard input.
@@ -356,6 +287,17 @@ enum Input {
 }
 
 impl Word {
+    /// A word whose text is all of `raw`.
+    fn plain(raw: &str) -> Self {
+        Self {
+            raw: raw.to_owned(),
+            text: raw.to_owned(),
+            has_expansion: false,
+            code: raw.to_owned(),
+            is_assignment: false,
+        }
+    }
+
     /// The text of the word, when the script states all of it.
     fn literal(&self) -> Option<&str> {
         (!self.has_expansion).then_some(self.text.as_str())
@@ -388,11 +330,11 @@ impl Word {
         self.text.starts_with('-') && !self.has_expansion
     }
 
-    /// Whether the word is `NAME=value`.
-    fn is_assignment(&self) -> bool {
-        self.raw.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+    /// Whether the word is the arguments of the function or of the script that
+    /// holds it, or a part of them.
+    fn is_arguments(&self) -> bool {
+        let raw = self.raw.trim_start_matches('"');
+        ARGUMENTS.iter().any(|arguments| raw.starts_with(arguments))
     }
 
     /// Whether the word is a number or a duration, for example the `5m` of
@@ -478,6 +420,9 @@ struct Reader<'a> {
     seen: BTreeSet<(PathBuf, String)>,
     /// Each shell function that runs its arguments.
     functions: BTreeSet<String>,
+    /// True when a command that the walk read since the start of the function
+    /// can run the arguments of the function.
+    runs_arguments: bool,
     /// The slow commands of each file.
     slow: BTreeMap<String, Vec<String>>,
     /// Why the audit did not read a file, or a command of it.
@@ -525,216 +470,8 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads each command of the shell text `text`.
-    fn text(&mut self, text: &str, context: &mut Context) {
-        let tokens = match tokenize_str(text) {
-            Ok(tokens) => tokens,
-            Err(error) => return self.refuse(&context.file, format!("shell syntax: {error}")),
-        };
-        // A script can call a function above its definition.
-        self.functions.extend(wrapper_functions(&tokens));
-
-        let mut words: Vec<Word> = Vec::new();
-        let mut input = Input::Inherited;
-        let mut is_piped = false;
-        // In a `case` pattern, `|` is not a pipe.
-        let mut is_pattern = false;
-        let mut is_redirect = false;
-        let mut is_here_string = false;
-        // Where the last word ends, when it is a number.
-        let mut number_end = None;
-        // The current directory outside each open `(`.
-        let mut outer_directories = Vec::new();
-        let mut tokens = tokens.iter();
-        while let Some(token) = tokens.next() {
-            match token {
-                Token::Operator(operator, _) if HERE_DOCUMENTS.contains(&operator.as_str()) => {
-                    if let Some(body) = self.here_document(&mut tokens, context) {
-                        input = Input::Text(body);
-                    }
-                }
-                Token::Operator(operator, _) if SEPARATORS.contains(&operator.as_str()) => {
-                    let operator = operator.as_str();
-                    // The words of a `case` pattern are not a command.
-                    if !is_pattern {
-                        self.command(&words, &input, context);
-                    }
-                    // A pattern can have parentheses, and they are no subshell.
-                    match operator {
-                        "(" if !is_pattern => outer_directories.push(context.current.clone()),
-                        ")" if !is_pattern => {
-                            if let Some(directory) = outer_directories.pop() {
-                                context.current = directory;
-                            }
-                        }
-                        _ => {}
-                    }
-                    let continues_pipe =
-                        is_piped && words.is_empty() && PIPE_CONTINUATIONS.contains(&operator);
-                    if !continues_pipe {
-                        is_piped = !is_pattern && PIPES.contains(&operator);
-                        input = if is_piped {
-                            Input::Unknown
-                        } else {
-                            Input::Inherited
-                        };
-                    }
-                    is_pattern =
-                        CASE_BRANCH_ENDS.contains(&operator) || (is_pattern && operator != ")");
-                    words.clear();
-                    is_redirect = false;
-                    is_here_string = false;
-                }
-                Token::Operator(operator, span) => {
-                    // The number of `2>` is a part of the redirect.
-                    if number_end.take() == Some(span.start.index) {
-                        words.pop();
-                    }
-                    is_redirect = true;
-                    is_here_string = operator == HERE_STRING;
-                    if operator == INPUT_REDIRECT {
-                        input = Input::Unknown;
-                    }
-                }
-                Token::Word(raw, span) => {
-                    let word = self.word(raw, context);
-                    if std::mem::take(&mut is_redirect) {
-                        if std::mem::take(&mut is_here_string) {
-                            input = Input::Text(word.code);
-                        }
-                    } else {
-                        let is_number = raw.bytes().all(|byte| byte.is_ascii_digit());
-                        number_end = is_number.then_some(span.end.index);
-                        match raw.as_str() {
-                            // `case` as an argument of a program starts no pattern.
-                            "in" => {
-                                is_pattern |= command_words(&words)
-                                    .first()
-                                    .is_some_and(|word| word.raw == CASE);
-                            }
-                            "esac" => is_pattern = false,
-                            _ => {}
-                        }
-                        words.push(word);
-                    }
-                }
-            }
-        }
-        self.command(&words, &input, context);
-    }
-
-    /// Reads the command substitutions of a here-document, and gives the text
-    /// that its command reads. `tokens` starts at its tag. `None` when the
-    /// body does not parse.
-    fn here_document<'t>(
-        &mut self,
-        tokens: &mut impl Iterator<Item = &'t Token>,
-        context: &Context,
-    ) -> Option<String> {
-        let (Some(Token::Word(tag, _)), Some(Token::Word(body, _)), Some(_end_tag)) =
-            (tokens.next(), tokens.next(), tokens.next())
-        else {
-            self.refuse(&context.file, "shell syntax: a here-document with no body");
-            return None;
-        };
-        if tag.contains(TAG_QUOTES) {
-            return Some(body.clone());
-        }
-        match word::parse_heredoc(body, &ParserOptions::default()) {
-            Ok(pieces) => {
-                let mut word = Word {
-                    raw: body.clone(),
-                    text: String::new(),
-                    has_expansion: false,
-                    code: String::new(),
-                };
-                self.pieces(&pieces, body, &mut word, context);
-                Some(word.code)
-            }
-            Err(error) => {
-                self.refuse(&context.file, format!("shell syntax: {error}"));
-                None
-            }
-        }
-    }
-
-    /// Reads one word, and each command substitution in it.
-    fn word(&mut self, raw: &str, context: &Context) -> Word {
-        let mut word = Word {
-            raw: raw.to_owned(),
-            text: String::new(),
-            has_expansion: false,
-            code: String::new(),
-        };
-        match word::parse(raw, &ParserOptions::default()) {
-            Ok(pieces) => self.pieces(&pieces, raw, &mut word, context),
-            Err(error) => {
-                word.has_expansion = true;
-                self.refuse(&context.file, format!("shell syntax: {error}"));
-            }
-        }
-        word
-    }
-
-    /// Adds the pieces of a word to `word`. `raw` is the source that the
-    /// offsets of the pieces point into.
-    fn pieces(
-        &mut self,
-        pieces: &[WordPieceWithSource],
-        raw: &str,
-        word: &mut Word,
-        context: &Context,
-    ) {
-        for WordPieceWithSource {
-            piece,
-            start_index,
-            end_index,
-        } in pieces
-        {
-            match piece {
-                WordPiece::Text(text)
-                | WordPiece::SingleQuotedText(text)
-                | WordPiece::AnsiCQuotedText(text) => {
-                    word.text.push_str(text);
-                    word.code.push_str(text);
-                }
-                WordPiece::EscapeSequence(escape) => {
-                    let text = escape.strip_prefix('\\').unwrap_or(escape);
-                    word.text.push_str(text);
-                    word.code.push_str(text);
-                }
-                WordPiece::DoubleQuotedSequence(inner)
-                | WordPiece::GettextDoubleQuotedSequence(inner) => {
-                    self.pieces(inner, raw, word, context);
-                }
-                WordPiece::TildeExpansion(TildeExpr::Home) => {
-                    word.text.push('~');
-                    word.code.push('~');
-                }
-                WordPiece::CommandSubstitution(text)
-                | WordPiece::BackquotedCommandSubstitution(text) => {
-                    self.text(text, &mut context.clone());
-                    word.text.clear();
-                    word.has_expansion = true;
-                    word.code.push_str(SUBSTITUTION_CODE);
-                }
-                WordPiece::TildeExpansion(_)
-                | WordPiece::ParameterExpansion(_)
-                | WordPiece::ArithmeticExpression(_) => {
-                    word.text.clear();
-                    word.has_expansion = true;
-                    match raw.get(*start_index..*end_index) {
-                        Some(source) => word.code.push_str(source),
-                        None => self.refuse(&context.file, "shell syntax: a lost expansion"),
-                    }
-                }
-            }
-        }
-    }
-
     /// Reads one simple command.
     fn command(&mut self, words: &[Word], input: &Input, context: &mut Context) {
-        let words = command_words(words);
         let Some((first, arguments)) = words.split_first() else {
             return;
         };
@@ -792,7 +529,7 @@ impl Reader<'_> {
         let mut is_after_runner = false;
         for (index, word) in words.iter().enumerate() {
             let rest = words.get(index + 1..).unwrap_or_default();
-            if word.is_assignment() || (index > 0 && word.is_number()) {
+            if word.is_assignment || (index > 0 && word.is_number()) {
                 is_after_option = false;
                 continue;
             }
@@ -834,12 +571,14 @@ impl Reader<'_> {
             let is_function = word
                 .literal()
                 .is_some_and(|name| self.functions.contains(name));
+            if interpreter.is_none() && word.is_arguments() {
+                self.runs_arguments = true;
+            }
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
             let is_command = interpreter.is_none() && !is_after_option;
             if is_unknown && is_command && word.raw != ALL_ARGUMENTS {
-                let command: Vec<_> = words.iter().map(|word| word.raw.as_str()).collect();
-                let command = command.join(" ");
+                let command = spelled(words);
                 self.refuse(
                     &context.file,
                     format!("the name of the program in `{command}` comes from a variable"),
@@ -948,6 +687,9 @@ impl Reader<'_> {
             if self.only_reads(word, context) {
                 return;
             }
+            if word.is_arguments() {
+                self.runs_arguments = true;
+            }
             let is_launcher = word.is_one_of(&WRAPPERS)
                 || (word.is_one_of(&SHELLS) && !word.is_one_of(&SOURCE_BUILTINS))
                 || word.is_one_of(&OTHER_INTERPRETERS)
@@ -962,7 +704,9 @@ impl Reader<'_> {
     /// Whether the program of `word` reads a file as data. A script of the
     /// repository can have the same name, thus a path must point outside.
     fn only_reads(&self, word: &Word, context: &Context) -> bool {
-        (word.is_one_of(&READERS) || word.is_one_of(&TEXT_PROGRAMS))
+        [&READERS[..], &LINTERS, &TEXT_PROGRAMS]
+            .iter()
+            .any(|names| word.is_one_of(names))
             && (!word.text.contains('/') || matches!(self.place(word, context), Place::Outside))
     }
 
@@ -1015,12 +759,7 @@ impl Reader<'_> {
             };
             match option {
                 _ if DIRECTORY_OPTIONS.contains(&option) => {
-                    let value = value.map(|value| Word {
-                        raw: value.to_owned(),
-                        text: value.to_owned(),
-                        has_expansion: false,
-                        code: value.to_owned(),
-                    });
+                    let value = value.map(Word::plain);
                     let named = value.as_ref().or_else(|| {
                         let named = words.first();
                         words = words.get(1..).unwrap_or_default();
@@ -1244,20 +983,6 @@ impl Reader<'_> {
     }
 }
 
-/// The words of a command, from its first word that is not a reserved word.
-/// `function name {` is not a part of the command that follows it.
-fn command_words(words: &[Word]) -> &[Word] {
-    let start = words
-        .iter()
-        .position(|word| !RESERVED_WORDS.contains(&word.raw.as_str()))
-        .unwrap_or(words.len());
-    let words = words.get(start..).unwrap_or_default();
-    match words {
-        [keyword, _name, body @ ..] if keyword.raw == FUNCTION => command_words(body),
-        _ => words,
-    }
-}
-
 /// Whether `word`, which comes after the name of the script, can select a
 /// different package. It can also be an argument of the script, and the audit
 /// does not know which.
@@ -1279,98 +1004,6 @@ fn selects_after_script(manager: &Word, word: &Word) -> bool {
     .any(|options| options.contains(&option))
 }
 
-/// The names of the shell functions in `tokens` that run their arguments.
-fn wrapper_functions(tokens: &[Token]) -> impl Iterator<Item = String> + '_ {
-    (0..tokens.len()).filter_map(|start| {
-        let (name, body) = match tokens.get(start..)? {
-            [Token::Word(keyword, _), Token::Word(name, _), rest @ ..] if keyword == FUNCTION => {
-                (name, after_parentheses(rest).unwrap_or(rest))
-            }
-            [Token::Word(name, _), rest @ ..] => (name, after_parentheses(rest)?),
-            _ => return None,
-        };
-        runs_its_arguments(body).then(|| name.clone())
-    })
-}
-
-/// The tokens after the `()` at the start of `tokens`.
-fn after_parentheses(tokens: &[Token]) -> Option<&[Token]> {
-    match tokens {
-        [Token::Operator(open, _), Token::Operator(close, _), rest @ ..]
-            if open == "(" && close == ")" =>
-        {
-            Some(rest)
-        }
-        _ => None,
-    }
-}
-
-/// Whether a command of the function body at the start of `tokens` runs the
-/// arguments of the function.
-fn runs_its_arguments(tokens: &[Token]) -> bool {
-    let mut tokens = tokens
-        .iter()
-        .skip_while(|token| matches!(token, Token::Operator(operator, _) if operator == "\n"))
-        .peekable();
-    let is_brace = match tokens.peek() {
-        Some(Token::Word(word, _)) if word == "{" => true,
-        Some(Token::Operator(operator, _)) if operator == "(" => false,
-        _ => return false,
-    };
-    let mut depth = 0_usize;
-    let mut command: Vec<&str> = Vec::new();
-    for token in tokens {
-        match token {
-            Token::Word(raw, _) => {
-                // `}` as an argument of a program closes no body.
-                if is_brace && command.iter().all(|word| RESERVED_WORDS.contains(word)) {
-                    match raw.as_str() {
-                        "{" => depth += 1,
-                        "}" => depth = depth.saturating_sub(1),
-                        _ => {}
-                    }
-                }
-                command.push(raw);
-            }
-            Token::Operator(operator, _) => {
-                if SEPARATORS.contains(&operator.as_str()) {
-                    if passes_arguments(&command) {
-                        return true;
-                    }
-                    command.clear();
-                }
-                match operator.as_str() {
-                    "(" if !is_brace => depth += 1,
-                    ")" if !is_brace => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-            }
-        }
-        if depth == 0 {
-            break;
-        }
-    }
-    passes_arguments(&command)
-}
-
-/// Whether the simple command of the raw words `command` gives the arguments of
-/// its function to a program that can run them.
-fn passes_arguments(command: &[&str]) -> bool {
-    let mut words = command
-        .iter()
-        .skip_while(|word| RESERVED_WORDS.contains(word))
-        .peekable();
-    let is_text = words
-        .peek()
-        .is_some_and(|program| TEXT_PROGRAMS.contains(program));
-    !is_text
-        && words.any(|word| {
-            *word == ALL_ARGUMENTS
-                || OTHER_ARGUMENT_WORDS.contains(word)
-                || word.starts_with(ARGUMENT_SLICE)
-        })
-}
-
 /// The raw word with no quotes, no `--` and no `2>/dev/null`, and with one
 /// space between its parts. None of these changes the value of an expansion.
 fn normalized(raw: &str) -> String {
@@ -1380,6 +1013,12 @@ fn normalized(raw: &str) -> String {
         .join(" ")
         .replace(" 2>/dev/null", "")
         .replace(" -- ", " ")
+}
+
+/// The command `words` as the script spells it.
+fn spelled(words: &[Word]) -> String {
+    let words: Vec<_> = words.iter().map(|word| word.raw.as_str()).collect();
+    words.join(" ")
 }
 
 /// The reason for a script that is not there.
@@ -1395,6 +1034,7 @@ fn no_file(word: &Word) -> String {
 fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
     let mut words = words;
     while let [word, rest @ ..] = words {
+        let command = words;
         words = rest;
         if !word.is_one_of(&[CARGO]) {
             continue;
@@ -1418,9 +1058,7 @@ fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
                 return Ok(Some(format!("cargo {}", subcommand.text)));
             }
             None if rest.iter().any(|argument| argument.has_expansion) => {
-                let command = std::iter::once(word).chain(rest);
-                let command: Vec<_> = command.map(|word| word.raw.as_str()).collect();
-                return Err(command.join(" "));
+                return Err(spelled(command));
             }
             _ => {}
         }

@@ -109,8 +109,8 @@ if a branch of the script runs. A script in a different language, for example Ty
 `pre-commit-not-read`, and so does a script that the audit cannot find. A shell or an interpreter whose script
 comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 
-A shell function runs the command in its arguments only when its body gives `"$@"` or `"$*"` to a program.
-The programs `echo`, `printf` and `grep` read the arguments as text.
+A shell function runs the command in its arguments only when its body gives `"$@"`, `"$*"`, or a part of them
+to a program that can run them. A program that only reads them, for example `echo`, `grep` or `git`, cannot.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
 the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. An option
@@ -134,6 +134,7 @@ The audit then reads only its command substitutions, and none if the tag has a q
 
 These also get `pre-commit-not-read`:
 
+- A script that the shell parser of the audit refuses, for example a script with `select`.
 - A shell that reads its commands from a pipe or a file, for example `curl ... | sh` or `sh < checks`.
 - Code of a different language in an argument (`-e`, `-p`, `-c`, `-m`, `--eval`, `--print`, or a group
   such as `-pe`).
