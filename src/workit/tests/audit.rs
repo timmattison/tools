@@ -1825,6 +1825,9 @@ fn sources_that_call_each_other_are_read_again() {
         // `d` uses the outcome of `c` again in the middle of the read of `a`.
         "a() { \"$@\" || c \"$@\" || d \"$@\"; }\nc() { a \"$@\"; }\nd() { c \"$@\"; }\n\
          a cargo fmt\nd cargo test\n",
+        // `c` depends on `b`, and `b` then depends on `a`.
+        "a() { b echo; d echo; \"$@\"; }\nb() { \"$@\"; c \"$@\"; a \"$@\"; }\nc() { b \"$@\"; }\n\
+         d() { c \"$@\"; }\na cargo fmt\nd cargo test\n",
         // The two that call each other are in the middle of the read of `a`.
         "a() { b echo; c \"$@\"; }\nb() { \"$@\"; c \"$@\"; }\nc() { b \"$@\"; }\na cargo test\n",
     ] {
