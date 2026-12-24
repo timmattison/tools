@@ -37,6 +37,11 @@ const MAX_PACKET_SIZE: usize = 10 * 1024;
 /// that hangs blocks every commit of this repository.
 pub const STEP_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
+/// The packet identifier of a message that the client must acknowledge.
+///
+/// MQTT does not permit the identifier zero.
+const PUBLISH_PKID: u16 = 1;
+
 /// The header that names the subprotocol of a WebSocket.
 const SUBPROTOCOL_HEADER: &str = "Sec-WebSocket-Protocol";
 
@@ -223,6 +228,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Broker<S> {
             payload.to_vec(),
         )))
         .await;
+    }
+
+    /// Sends one message to the client, and waits for its PUBACK.
+    ///
+    /// The message has the quality of service "at least once". `rumqttc`
+    /// flushes the PUBACK before it gives the message to the session. Thus,
+    /// after this call, the next step of the session is the print of this
+    /// message.
+    pub async fn publish_acknowledged(&mut self, topic: &str, payload: &[u8]) {
+        let mut publish = Publish::new(topic, QoS::AtLeastOnce, payload.to_vec());
+        publish.pkid = PUBLISH_PKID;
+        self.write_packet(&Packet::Publish(publish)).await;
+
+        match self.read_packet().await {
+            Packet::PubAck(ack) if ack.pkid == PUBLISH_PKID => (),
+            other => panic!("the client sent {other:?} where a PUBACK belongs"),
+        }
     }
 
     /// Reads the DISCONNECT of a clean shutdown.

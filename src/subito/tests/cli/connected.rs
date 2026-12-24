@@ -14,6 +14,8 @@ use crate::broker::{accept_stream, listening, Broker, STEP_TIMEOUT};
 use rcgen::CertifiedKey;
 use rumqttc::QoS;
 use std::ffi::c_int;
+use std::io::{ErrorKind, PipeReader, PipeWriter, Write};
+use std::os::fd::AsRawFd;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use stopsignals::testing::start_with_dispositions;
@@ -50,6 +52,9 @@ const ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
 /// vectors. It opens no account.
 const SECRET_ACCESS_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
 
+/// The size of each large write that fills a pipe.
+const FILL_CHUNK: usize = 4096;
+
 /// A run of the binary whose subscription the broker granted.
 ///
 /// A drop kills the binary, also when an assertion failed.
@@ -57,7 +62,9 @@ pub struct Connected {
     child: Child,
     /// The broker at the other end of the session.
     pub broker: Broker<TlsStream<TcpStream>>,
-    messages: BufReader<ChildStdout>,
+    /// The standard output of the run. A run that writes to a pipe of the test
+    /// has none.
+    messages: Option<BufReader<ChildStdout>>,
     reports: BufReader<ChildStderr>,
     /// Holds the certificate, and is the home directory of the run.
     _home: TempDir,
@@ -69,6 +76,12 @@ impl Connected {
     /// The run starts with each signal of `ignored` set to ignore, and with
     /// each other stop signal at its default action.
     pub async fn start(ignored: &[c_int]) -> Self {
+        Self::start_with_stdout(ignored, Stdio::piped()).await
+    }
+
+    /// Does the same as [`Connected::start`], and gives the run `stdout` as its
+    /// standard output.
+    pub async fn start_with_stdout(ignored: &[c_int], stdout: Stdio) -> Self {
         let home = TempDir::new().expect("the test could not make a directory");
         let (acceptor, certificate) = tls_server();
         let certificate_file = home.path().join("broker.pem");
@@ -91,14 +104,14 @@ impl Connected {
             .env("AWS_ACCESS_KEY_ID", ACCESS_KEY_ID)
             .env("AWS_SECRET_ACCESS_KEY", SECRET_ACCESS_KEY)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped());
         start_with_dispositions(&mut command, ignored);
         let mut child = tokio::process::Command::from(command)
             .kill_on_drop(true)
             .spawn()
             .expect("the test could not start subito");
-        let messages = BufReader::new(child.stdout.take().expect("the stdout of subito"));
+        let messages = child.stdout.take().map(BufReader::new);
         let mut reports = BufReader::new(child.stderr.take().expect("the stderr of subito"));
 
         let stream = tokio::select! {
@@ -142,7 +155,8 @@ impl Connected {
             format!("Message: {payload}\n"),
             "\n".to_string(),
         ] {
-            assert_eq!(next_line(&mut self.messages).await, expected);
+            let messages = self.messages.as_mut().expect("the stdout of subito");
+            assert_eq!(next_line(messages).await, expected);
         }
     }
 
@@ -174,6 +188,49 @@ impl Connected {
 
         (status, reported)
     }
+}
+
+/// Makes a pipe that takes no more bytes.
+///
+/// A write to this pipe blocks until the reader reads. The test keeps the
+/// reader until the run ends, because a pipe with no reader refuses each write.
+pub fn full_pipe() -> (PipeReader, PipeWriter) {
+    let (reader, mut writer) = std::io::pipe().expect("the test could not make a pipe");
+
+    set_nonblocking(&writer, true);
+    // The single bytes fill the space that is too small for a large write.
+    for chunk in [&[0; FILL_CHUNK][..], &[0; 1][..]] {
+        loop {
+            match writer.write(chunk) {
+                Ok(_) => (),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the test could not fill the pipe: {error}"),
+            }
+        }
+    }
+    // The child shares this flag, and it must block at a write.
+    set_nonblocking(&writer, false);
+
+    (reader, writer)
+}
+
+/// Sets or clears `O_NONBLOCK` on the write end of a pipe.
+fn set_nonblocking(writer: &PipeWriter, nonblocking: bool) {
+    let descriptor = writer.as_raw_fd();
+    // SAFETY: `fcntl` with `F_GETFL` reads the flags of a descriptor and
+    // touches no memory. `writer` holds the descriptor open.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    assert_ne!(flags, -1, "the test could not read the flags of the pipe");
+
+    let flags = if nonblocking {
+        flags | libc::O_NONBLOCK
+    } else {
+        flags & !libc::O_NONBLOCK
+    };
+    // SAFETY: `fcntl` with `F_SETFL` takes an integer and touches no memory.
+    // `writer` holds the descriptor open.
+    let set = unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) };
+    assert_ne!(set, -1, "the test could not set the flags of the pipe");
 }
 
 /// Makes a TLS server with a new certificate for [`BROKER_HOST`], and gives the

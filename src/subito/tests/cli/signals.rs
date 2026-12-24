@@ -7,8 +7,9 @@
 //! No test here can run in the process of the test, because a signal goes to a
 //! whole process.
 
-use crate::connected::Connected;
+use crate::connected::{full_pipe, Connected};
 use std::ffi::c_int;
+use std::process::Stdio;
 
 /// The count of the messages that prove that a run outlived a signal.
 ///
@@ -61,6 +62,22 @@ async fn a_termination_sends_a_disconnect_and_ends_the_run() {
 #[tokio::test]
 async fn an_interrupt_sends_a_disconnect_and_ends_the_run() {
     assert_signal_ends_the_session(libc::SIGINT).await;
+}
+
+/// A pager that shows an early page reads nothing more, and the pipe to it
+/// becomes full.
+#[tokio::test]
+async fn a_termination_ends_a_run_whose_output_pipe_is_full() {
+    let (reader, writer) = full_pipe();
+    let mut run = Connected::start_with_stdout(&[], Stdio::from(writer)).await;
+    run.broker
+        .publish_acknowledged("sensors/kitchen", b"21")
+        .await;
+
+    run.signal(libc::SIGTERM);
+
+    assert_clean_end(run).await;
+    drop(reader);
 }
 
 /// `nohup` starts its child with SIGHUP set to ignore.
