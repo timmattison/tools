@@ -187,13 +187,41 @@ struct ShortenedGap {
 }
 
 /// The gaps that pause removal with `options` shortens in `events`, in time
-/// order. `events` are in time order.
-fn shortened_gaps(_events: &[Event], _options: &PauseRemoval) -> Vec<ShortenedGap> {
-    Vec::new()
+/// order: each gap between two events that is longer than the threshold. Such
+/// a gap becomes `max_pause` long. `events` are in time order.
+///
+/// This function is the one place that holds the rule. `remove_pauses` moves
+/// the events by its answer, so what reads the gaps agrees with the render.
+fn shortened_gaps(events: &[Event], options: &PauseRemoval) -> Vec<ShortenedGap> {
+    // The time that the gaps so far lost, and the position of the last one.
+    let mut removed = 0.0;
+    let mut earliest = f64::NEG_INFINITY;
+    events
+        .windows(2)
+        .filter_map(|pair| {
+            let [before, after] = pair else {
+                return None;
+            };
+            let gap = after.time - before.time;
+            (gap > options.threshold).then(|| {
+                // A rounding error must not put a gap before the gap that was
+                // ahead of it.
+                let position = (before.time - removed).max(earliest);
+                let lost = gap - options.max_pause;
+                removed += lost;
+                earliest = position;
+                ShortenedGap {
+                    start: before.time,
+                    end: after.time,
+                    position,
+                    lost,
+                }
+            })
+        })
+        .collect()
 }
 
-/// Shorten each gap between two events of `span` that is longer than the
-/// threshold to the max pause.
+/// Shorten each gap of `span` that `shortened_gaps` finds to the max pause.
 ///
 /// The gaps are measured in time order. The first event keeps its time, and
 /// each later event moves earlier by the time that the gaps before it lost.
@@ -211,39 +239,39 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
     } = span;
     // A stable sort: events at one time keep their order.
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let mut removed = 0.0;
+    let gaps = shortened_gaps(&events, options);
     // The old and the new time of each event, in time order.
     let mut moves = Vec::with_capacity(events.len());
-    // The old and the new time of the event before.
-    let mut previous: Option<(f64, f64)> = None;
-    let mut knots = Vec::new();
+    let mut knots = Vec::with_capacity(gaps.len() * 2);
+    // The time that the gaps before the event lost, and the position of the
+    // last one.
+    let mut removed = 0.0;
+    let mut earliest = f64::NEG_INFINITY;
+    let mut ahead = gaps.iter().peekable();
     for event in &mut events {
         let old = event.time;
-        let new = match previous {
-            None => old,
-            Some((previous_old, previous_new)) => {
-                let gap = old - previous_old;
-                let shortened = gap > options.threshold;
-                if shortened {
-                    removed += gap - options.max_pause;
-                }
-                // A rounding error must not put an event before the event
-                // that was ahead of it.
-                let new = (old - removed).max(previous_new);
-                if shortened {
-                    knots.push(Knot::new(previous_old, previous_new));
-                    knots.push(Knot::new(old, new));
-                }
-                new
-            }
-        };
+        // The first event at the end of a gap passes that gap. Two gaps never
+        // end at one time, because each one is longer than zero.
+        let passed = ahead.next_if(|gap| gap.end <= old);
+        if let Some(gap) = passed {
+            removed += gap.lost;
+            earliest = gap.position;
+        }
+        // A rounding error must not put an event before the start of the gap
+        // that was ahead of it.
+        let new = (old - removed).max(earliest);
+        if let Some(gap) = passed {
+            knots.push(Knot::new(gap.start, gap.position));
+            knots.push(Knot::new(old, new));
+        }
         event.time = new;
-        previous = Some((old, new));
         moves.push((old, new));
     }
     // The time after the last event, added to its new time. It is never
     // below zero, so the new length is never below the new last time.
-    let length = previous.map_or(length, |(old, new)| (length - old) + new);
+    let length = moves
+        .last()
+        .map_or(length, |&(old, new)| (length - old) + new);
     let marks = marks
         .into_iter()
         .map(|mark| Mark {
