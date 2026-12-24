@@ -477,16 +477,30 @@ mod tests {
         assert_eq!(times, json!([0, 0, 5_000, 10_000, 20_000, 20_000]));
     }
 
-    /// Runs all scripts of the page under `node` with a document that counts the
-    /// calls of the canvas, and gives what `actions` prints.
+    /// Runs all scripts of the page under `node` with a document that records the
+    /// texts, the arcs, the path points, and the strokes of the canvas, and gives
+    /// what `actions` prints. An arc and a stroke keep their style and alpha
+    /// value. The canvas of the map and the canvas of the screen share one
+    /// record. Each color of the page is the name of its CSS property.
     fn run_page(page: &str, actions: &str) -> String {
         const DOCUMENT: &str = r#"
-            const texts = [], arcs = [], points = [];
+            const texts = [], arcs = [], points = [], strokes = [];
+            let path = [];
             const context = new Proxy({}, {
                 get: (own, name) => own[name] ?? ((...values) => {
                     if (name === "fillText") texts.push(values[0]);
-                    if (name === "arc") arcs.push(values.slice(0, 3));
-                    if (name === "moveTo" || name === "lineTo") points.push(values);
+                    if (name === "arc") {
+                        const [x, y, radius] = values;
+                        arcs.push({ x, y, radius, style: own.fillStyle, alpha: own.globalAlpha });
+                    }
+                    if (name === "beginPath") path = [];
+                    if (name === "moveTo" || name === "lineTo") {
+                        points.push(values);
+                        path.push(values);
+                    }
+                    if (name === "stroke") {
+                        strokes.push({ points: [...path], style: own.strokeStyle, alpha: own.globalAlpha });
+                    }
                     if (name === "measureText") return { width: 7 * values[0].length };
                     if (values.some(Number.isNaN)) throw new Error(`${name} gets ${values}`);
                 }),
@@ -669,5 +683,138 @@ mod tests {
         );
 
         assert_eq!(output.lines().collect::<Vec<_>>(), ["000 250", "true"]);
+    }
+
+    /// A session changes one file, and its subagent reads a different file at the
+    /// same time. The play time of the two events is 1000 ms.
+    fn change_and_read() -> Vec<Activity> {
+        let mut read = activity(0, SESSION, "docs/a.md", FileEventKind::Read);
+        read.actor.subagent = Some(Subagent(Some(AGENT.into())));
+        vec![
+            activity(0, SESSION, "src/main.rs", FileEventKind::Change),
+            read,
+        ]
+    }
+
+    /// The arcs and the strokes of the page at each play time of `times`.
+    fn frames(page: &str, times: &[u64]) -> Vec<Value> {
+        let output = run_page(
+            page,
+            &format!(
+                "click();
+                console.log(JSON.stringify({}.map((time) => {{
+                    arcs.length = strokes.length = 0;
+                    scrub(time);
+                    return {{ arcs: [...arcs], strokes: [...strokes] }};
+                }})));",
+                json!(times)
+            ),
+        );
+        serde_json::from_str(&output).expect("JSON")
+    }
+
+    /// The dots of `frame` that have the color `style`.
+    fn dots<'a>(frame: &'a Value, style: &str) -> Vec<&'a Value> {
+        let arcs = frame["arcs"].as_array().expect("the arcs");
+        arcs.iter().filter(|arc| arc["style"] == style).collect()
+    }
+
+    /// The one dot of `frame` that has the color `style`.
+    fn dot<'a>(frame: &'a Value, style: &str) -> &'a Value {
+        match dots(frame, style)[..] {
+            [dot] => dot,
+            _ => panic!("not one {style} dot in {frame}"),
+        }
+    }
+
+    /// The dots of the session and of its subagent. The page draws the actors in
+    /// the order of the data.
+    fn actor_dots<'a>(page: &str, frame: &'a Value) -> (&'a Value, &'a Value) {
+        let data = data(page);
+        let subagents: Vec<_> = (0..2)
+            .map(|actor| data["actors"][actor]["subagent"] == true)
+            .collect();
+        match (&subagents[..], &dots(frame, "--text")[..]) {
+            ([false, true], &[session, subagent]) | ([true, false], &[subagent, session]) => {
+                (session, subagent)
+            }
+            _ => panic!("not one session and one subagent in {frame}"),
+        }
+    }
+
+    fn number(value: &Value) -> f64 {
+        value.as_f64().expect("a number")
+    }
+
+    #[test]
+    fn the_dot_of_a_file_has_the_color_of_its_event_and_is_at_the_place_of_the_file() {
+        let page = page(&change_and_read());
+        let frame = &frames(&page, &[1_300])[0];
+        let data = data(&page);
+        let node = |name: &str| {
+            let nodes = data["nodes"].as_array().expect("the nodes");
+            nodes
+                .iter()
+                .find(|node| node["name"] == name)
+                .expect("a node")
+        };
+
+        let (changed, read) = (dot(frame, "--change"), dot(frame, "--read"));
+
+        // The screen only moves the tree and makes it larger, thus the way from
+        // one dot to the other has the direction of the way between the files.
+        let way = |from: &Value, to: &Value, axis: &str| number(&to[axis]) - number(&from[axis]);
+        let [across, down] = ["x", "y"].map(|axis| {
+            (
+                way(read, changed, axis),
+                way(node("a.md"), node("main.rs"), axis),
+            )
+        });
+        let along = across.0 * across.1 + down.0 * down.1;
+        let aside = across.0 * down.1 - down.0 * across.1;
+        assert!(along > 0.0 && aside.abs() < along * 1e-3, "{frame}");
+    }
+
+    #[test]
+    fn the_dot_of_a_subagent_is_smaller_than_the_dot_of_a_session() {
+        let page = page(&change_and_read());
+        let frame = &frames(&page, &[1_300])[0];
+
+        let (session, subagent) = actor_dots(&page, frame);
+
+        assert!(
+            number(&subagent["radius"]) < number(&session["radius"]),
+            "{frame}"
+        );
+    }
+
+    #[test]
+    fn a_line_in_the_color_of_the_event_goes_from_each_actor_to_its_file() {
+        let page = page(&change_and_read());
+        let frame = &frames(&page, &[1_300])[0];
+        let (session, subagent) = actor_dots(&page, frame);
+        let strokes = frame["strokes"].as_array().expect("the strokes");
+
+        for (actor, style) in [(session, "--change"), (subagent, "--read")] {
+            let file = dot(frame, style);
+            let line = json!([[actor["x"], actor["y"]], [file["x"], file["y"]]]);
+            assert!(
+                strokes
+                    .iter()
+                    .any(|stroke| stroke["style"] == style && stroke["points"] == line),
+                "no {style} line {line} in {frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dot_of_a_file_fades_and_then_leaves_the_screen() {
+        let frames = frames(&page(&change_and_read()), &[1_300, 1_900, 2_600]);
+
+        for style in ["--change", "--read"] {
+            let [early, late] = [0, 1].map(|index| number(&dot(&frames[index], style)["alpha"]));
+            assert!(late < early, "{style}: {early} and then {late}");
+            assert!(dots(&frames[2], style).is_empty(), "{}", frames[2]);
+        }
     }
 }
