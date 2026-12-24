@@ -133,6 +133,12 @@ const REPLACEMENT_BYTES: u64 = REPLACEMENT.len() as u64;
 /// What `prcp` says when it keeps such a file.
 const DIFFERENT_FILE: &str = "now holds a different file";
 
+/// The name of the second source file. See [`Setup::second_file`].
+const SECOND_FILE: &str = "second.bin";
+
+/// What the second source file holds.
+const SECOND_CONTENT: &[u8] = b"the content of the second file";
+
 /// The mode of the source file. `prcp` gives it to the destination as the last
 /// step of the copy.
 const SOURCE_MODE: u32 = 0o640;
@@ -474,6 +480,10 @@ struct Setup<'a> {
     /// Standard output is a pipe that is full and that nobody reads.
     full_stdout: bool,
     destination: Destination,
+    /// The run also copies a second file, thus the destination argument is a
+    /// directory. Only the first file has an old destination, thus only one
+    /// overwrite question comes.
+    second_file: bool,
 }
 
 impl Default for Setup<'_> {
@@ -485,11 +495,13 @@ impl Default for Setup<'_> {
             worker_threads: None,
             full_stdout: false,
             destination: Destination::File,
+            second_file: false,
         }
     }
 }
 
-/// A copy of one file over an old file.
+/// A copy of one file over an old file. See [`Setup::second_file`] for a run
+/// that copies one more file.
 struct HeldCopy {
     _temp: TempDir,
     /// The end that reads a full standard output. A close of it ends the block.
@@ -513,7 +525,13 @@ impl HeldCopy {
         // `prcp` names a file by its canonical path, and `/var` of macOS is a link.
         let root = temp.path().canonicalize().unwrap();
         let source = root.join("source.bin");
-        let destination = root.join("destination.bin");
+        let copies = root.join("copies");
+        let destination = if setup.second_file {
+            fs::create_dir(&copies).unwrap();
+            copies.join("source.bin")
+        } else {
+            root.join("destination.bin")
+        };
         let old_file = match setup.destination {
             Destination::File | Destination::Fifo => destination.clone(),
             Destination::Link => root.join("real.bin"),
@@ -533,7 +551,14 @@ impl HeldCopy {
         }
 
         let mut arguments = setup.flags.to_vec();
-        arguments.extend([&source, &destination].map(|path| path.to_str().unwrap()));
+        let second = root.join(SECOND_FILE);
+        let paths = if setup.second_file {
+            fs::write(&second, SECOND_CONTENT).unwrap();
+            vec![&source, &second, &copies]
+        } else {
+            vec![&source, &destination]
+        };
+        arguments.extend(paths.iter().map(|path| path.to_str().unwrap()));
         let answers = root.join("answers");
         let pid_file = root.join("pid");
         let mut command = match setup.streams {
@@ -758,6 +783,19 @@ impl HeldCopy {
         });
     }
 
+    /// Decline the cancel at [`CANCEL_QUESTION`], and wait until the copy
+    /// continues.
+    fn decline_the_cancel(&mut self) {
+        // prcp reads nothing at the question, so these bytes arrive only after a no.
+        self.feed(FIRST_PART);
+        let copied = self.content.get(..self.fed).unwrap();
+        let destination = &self.destination;
+        self.run
+            .type_until(ENTER, "the copy must continue after a no", |_| {
+                fs::read(destination).is_ok_and(|bytes| bytes == copied)
+            });
+    }
+
     /// Give single bytes to `prcp` until `is_done` says yes. `what` names the
     /// event. `prcp` looks at a cancel request each time that it gets a part of
     /// the source.
@@ -808,6 +846,16 @@ impl HeldCopy {
             fs::read(&self.source).unwrap(),
             self.content,
             "the source must stay"
+        );
+    }
+
+    /// Assert that the [`leader`] found its terminal in line mode after the end
+    /// of `prcp`. Call this after the end of the run.
+    fn assert_line_mode_at_the_end(&self) {
+        let text = self.run.text();
+        assert!(
+            text.contains(LEFT_IN_LINE_MODE) && !text.contains(LEFT_IN_RAW_MODE),
+            "the shell of the user must get its terminal back. prcp wrote: {text}"
         );
     }
 
@@ -1076,11 +1124,7 @@ fn a_terminate_signal_gives_the_terminal_back() {
     copy.run.send(libc::SIGTERM);
 
     copy.assert_final_stop(TERMINATE_STATUS);
-    let text = copy.run.text();
-    assert!(
-        text.contains(LEFT_IN_LINE_MODE) && !text.contains(LEFT_IN_RAW_MODE),
-        "the shell of the user must get its terminal back. prcp wrote: {text}"
-    );
+    copy.assert_line_mode_at_the_end();
 }
 
 // This test also passes without the final stop. It fails after a plain
@@ -1332,17 +1376,38 @@ fn an_interrupt_that_the_person_declines_does_not_stop_the_copy() {
     });
     copy.cancel();
 
-    // prcp reads nothing at the question, so these bytes arrive only after a no.
-    copy.feed(FIRST_PART);
-    let copied = copy.content.get(..copy.fed).unwrap();
-    let destination = &copy.destination;
-    copy.run
-        .type_until(ENTER, "the copy must continue after a no", |_| {
-            fs::read(destination).is_ok_and(|bytes| bytes == copied)
-        });
+    copy.decline_the_cancel();
+    // The pause key of a copy of one file needs raw mode.
+    assert!(
+        is_in_raw_mode(copy.run.terminal.as_ref().unwrap()),
+        "the copy must get its raw mode back. prcp wrote: {}",
+        copy.run.text()
+    );
     copy.feed_the_rest();
 
     copy.assert_complete();
+}
+
+// A run of more than one file starts in line mode, and no guard gives the
+// terminal back after the question.
+#[test]
+fn a_declined_cancel_of_two_files_gives_the_terminal_back() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        streams: Streams::LeaderJob,
+        second_file: true,
+        ..Setup::default()
+    });
+    copy.cancel();
+
+    copy.decline_the_cancel();
+    copy.feed_the_rest();
+
+    copy.assert_complete();
+    copy.assert_line_mode_at_the_end();
+    assert_eq!(
+        fs::read(copy.destination.with_file_name(SECOND_FILE)).unwrap(),
+        SECOND_CONTENT
+    );
 }
 
 #[test]
