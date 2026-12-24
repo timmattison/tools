@@ -1638,6 +1638,30 @@ fn an_entry_of_a_repository_with_a_directory_that_the_walk_cannot_read_is_a_note
 }
 
 #[test]
+fn a_member_in_a_nested_repository_that_cannot_be_read_makes_the_audit_not_complete() {
+    let fixture = Fixture::clean()
+        .write(
+            "repo/Cargo.toml",
+            &ROOT_MANIFEST.replace("[\"a\"]", "[\"a\", \"vendor/tool\"]"),
+        )
+        .write(
+            "repo/vendor/tool/Cargo.toml",
+            &PACKAGE.replace("\"a\"", "\"tool\""),
+        )
+        .write("repo/vendor/tool/src/main.rs", "mod gone;\nfn main() {}\n")
+        .git(REPOSITORY, &["init", "--quiet"])
+        .git("repo/vendor/tool", &["init", "--quiet"])
+        .write("allow.toml", &entry("repo", "tool", "bin-harness"));
+
+    let run = fixture.run(&["audit", "--allow", "allow.toml", REPOSITORY]);
+    assert!(run.stdout.contains("not complete"), "{}", run.stdout);
+    assert!(!run.stdout.contains("clean"), "{}", run.stdout);
+    // The entry can be correct for the binary that the audit did not read.
+    assert!(!run.stdout.contains("stale-allow"), "{}", run.stdout);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+}
+
+#[test]
 fn a_remote_that_cannot_be_read_does_not_touch_a_repository_below() {
     let fixture = Fixture::empty()
         .write("outer/Cargo.toml", ROOT_MANIFEST)
