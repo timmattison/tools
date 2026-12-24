@@ -147,17 +147,21 @@ impl Fixture {
         self
     }
 
-    /// Runs `workit` in the tree.
-    fn run(&self, args: &[&str]) -> Run {
+    /// The command that runs `workit` in the tree.
+    fn command(&self, args: &[&str]) -> Command {
         let mut command: Command = childenv::fixture_command(env!("CARGO_BIN_EXE_workit"));
-        let output = command
+        command
             .args(args)
             .current_dir(&self.root)
             .env("CARGO_TERM_COLOR", "always")
             .env("FORCE_COLOR", "1")
-            .env("CLICOLOR_FORCE", "1")
-            .output()
-            .expect("workit starts");
+            .env("CLICOLOR_FORCE", "1");
+        command
+    }
+
+    /// Runs `workit` in the tree.
+    fn run(&self, args: &[&str]) -> Run {
+        let output = self.command(args).output().expect("workit starts");
         Run {
             code: output.status.code(),
             stdout: String::from_utf8(output.stdout).expect("the output is UTF-8"),
@@ -355,6 +359,23 @@ fn an_error_of_cargo_gives_a_next_step_that_is_correct_for_each_cause() {
         "{}",
         run.stderr
     );
+}
+
+#[test]
+fn a_reader_that_closes_the_output_does_not_hide_an_error() {
+    let fixture = Fixture::clean().write("repo/broken/Cargo.toml", "[workspace");
+    // The reader is gone before the run starts, thus each write fails.
+    let (reader, writer) = std::io::pipe().expect("a pipe is made");
+    drop(reader);
+    let output = fixture
+        .command(&["audit", REPOSITORY])
+        .stdout(writer)
+        .output()
+        .expect("workit starts");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("repo/broken/Cargo.toml"), "{stderr:?}");
 }
 
 #[test]
