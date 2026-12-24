@@ -7,7 +7,8 @@ files, also the files of the subagents, and writes one HTML page. Each picture i
 
 ```bash
 cargo install --git https://github.com/timmattison/tools ccviz
-ccviz stream
+ccviz stream    # the activity of all projects over time
+ccviz replay    # the sessions of this repository, as they move through its files
 ```
 
 ## ccviz stream
@@ -75,7 +76,72 @@ The page is one file. It holds inline SVG, CSS, and JavaScript, and it asks the 
   is above 36, the colors start again. Two layers of one color can then touch and look like one layer,
   where each layer between them is 0.
 
-### When something is wrong
+## ccviz replay
+
+`ccviz replay` draws an animation of the sessions of one project, as [Gource](https://gource.io) does it
+for the authors of a repository. The tree of the files grows on the screen, and each session moves to
+the files that it reads and changes.
+
+```bash
+ccviz replay                                   # the repository that holds the current directory
+ccviz replay --project ~/code/tools            # a different project
+ccviz replay --since 2026-12-20 --duration 60  # the last days, in 1 minute
+```
+
+The command prints the path of the page on standard output. It does not open a browser.
+
+### The options of replay
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--project <DIR>` | the repository that holds the current directory | The project. It can be a directory that is gone. A worktree counts as its repository. |
+| `--duration <SECONDS>` | `120` | The longest play time. |
+| `--max-gap <SECONDS>` | `60` | The longest gap between two events, in seconds of real time. |
+| `--max-events <N>` | `50000` | The most events on the page. |
+| `--since <DATE>` | the first event | The first day of the range (`YYYY-MM-DD`, local, inclusive). |
+| `--until <DATE>` | the last event | The last day of the range (`YYYY-MM-DD`, local, inclusive). |
+| `--projects-dir <DIR>` | `~/.claude/projects` | The directory that holds the transcripts. |
+| `-o`, `--output <FILE>` | `ccviz-replay.html` | The page to write. The default is in the current directory. The command replaces a file that exists. |
+
+### What the replay shows
+
+- **The events.** Each call of `Read` is a read. Each call of `Edit`, `Write`, `MultiEdit`, or
+  `NotebookEdit` is a change. A copy of a session repeats the ID of a call, thus each ID counts one time.
+  The replay does not show the files that a shell command reads or changes.
+- **The sessions.** A session belongs to the project when its working directory is the project or is
+  below it. Each session is one large dot, and each of its subagents is one small dot.
+- **The worktrees.** `<repository>-worktrees/<name>/` and `<repository>/.claude/worktrees/<name>/` count
+  as the repository itself, also when the worktree is gone. Thus a file has one place in the tree for all
+  worktrees.
+- **The files outside the project.** They are below one node, `(outside)`, and only their names show. Two
+  such files with the same name are one dot.
+
+### The play time
+
+Most of the real time has no event. Thus the replay does not run at one constant speed:
+
+1. It cuts each gap between two events to `--max-gap`.
+2. If the sum of the gaps is then longer than `--duration`, it makes all gaps smaller by the same factor.
+   It never goes slower than the real time, thus a short history ends before `--duration`.
+
+When there are more events than `--max-events`, the replay keeps each change first, and then an even
+sample of the reads. If the changes alone are too many, it keeps an even sample of the changes. The
+command says how many events it left out.
+
+### The page of the replay
+
+The page is one file, and it asks the network for nothing. It has a play and pause button, a speed
+control, and a scrub bar. It also shows the local date and time of what is on the screen.
+
+- **The tree.** The root of the project is in the center. Each directory is inside the angle of its
+  parent, and the angle is in proportion to the count of the files.
+- **The colors.** A file appears at its first event. It gets bright at each event, blue for a read and
+  orange for a change, and then it fades.
+- **Privacy.** The page holds the name of the project, the paths of the files below the project, times,
+  and the first 8 characters of each session ID. It never holds the text of a prompt, of an answer, or
+  of a file. It holds only the name of a file outside the project, and never its directory.
+
+## When something is wrong
 
 A file or a line that `ccviz` cannot read never stops a run. The closing line on standard error gives
 the counts:
@@ -87,11 +153,16 @@ files read: 19,828, files not readable: 0, entries used: 1,348,821, lines skippe
 A skipped line is not a JSON object, or its `timestamp` is not a time. A line of a different type is
 not in this count.
 
-These cases stop the run with status 1 and a message that gives the next step: a projects directory
-that does not exist, a range that holds no entry, a range of more than 10,000 buckets, and a page that
-cannot be written. A usage error has status 2.
+These cases stop the run with status 1 and a message that gives the next step:
 
-### Speed
+- a projects directory that does not exist, and a page that cannot be written
+- `ccviz stream`: a range that holds no entry, and a range of more than 10,000 buckets
+- `ccviz replay`: a project with no event in the range, and no `--project` in a directory that is in no
+  git repository
+
+A usage error has status 2.
+
+## Speed
 
 `ccviz` reads the files on one thread for each processor. On 2026-12-24, on a Linux machine with 32
 processors, it read 19,828 files (21 GB) in 1.5 s to 2.6 s from the file cache of the system. `jq`

@@ -8,8 +8,10 @@
 //! - [`table`] puts the entries into layers and buckets.
 //! - [`layout`] gives the place of each layer.
 //! - [`page`] gives the HTML page.
-//! - [`stream`] is the subcommand that puts these parts together.
-//! - [`replay`] is the subcommand `ccviz replay`.
+//! - [`stream`] is the subcommand `ccviz stream`, which puts the three parts
+//!   before it together.
+//! - [`replay`] is the subcommand `ccviz replay`. Its modules select the events
+//!   of a project, and give the tree, the play time, and the page.
 
 // Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
 #![deny(unsafe_code)]

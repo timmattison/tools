@@ -106,7 +106,8 @@ const realTimeAt = (events, time) => {
   const screen = stage.getContext("2d");
   const ground = map.getContext("2d");
   const styles = getComputedStyle(document.documentElement);
-  const color = (name) => styles.getPropertyValue(`--${name}`).trim();
+  const colors = Object.fromEntries(["edge", "file", "text", "muted", "read", "change"].map(
+    (name) => [name, styles.getPropertyValue(`--${name}`).trim()]));
 
   // The time in which a file fades after an event, in milliseconds of play time.
   const GLOW = 1500;
@@ -206,14 +207,14 @@ const realTimeAt = (events, time) => {
       }
     }
     ground.globalAlpha = 1;
-    ground.strokeStyle = color("edge");
+    ground.strokeStyle = colors.edge;
     ground.stroke();
     for (; dotCount < events.length && events[dotCount].time <= time; dotCount += 1) {
-      dot(ground, place(nodes[events[dotCount].node]), 1.75, color("file"), 1);
+      dot(ground, place(nodes[events[dotCount].node]), 1.75, colors.file, 1);
     }
     for (const [name, at] of names) {
       if (claim(mapBoxes, ground, name, at)) {
-        write(ground, name, at, color("muted"), 1);
+        write(ground, name, at, colors.muted, 1);
       }
     }
   };
@@ -226,10 +227,9 @@ const realTimeAt = (events, time) => {
 
     // The current event of each actor whose file did not fade.
     const current = new Map();
-    for (let index = lastAt(events, time - GLOW) + 1; index <= lastAt(events, time); index += 1) {
-      const event = events[index];
+    for (const event of events.slice(lastAt(events, time - GLOW) + 1, lastAt(events, time) + 1)) {
       const strength = 1 - (time - event.time) / GLOW;
-      dot(screen, place(nodes[event.node]), 2 + 4 * strength, color(event.kind), strength);
+      dot(screen, place(nodes[event.node]), 2 + 4 * strength, colors[event.kind], strength);
       current.set(event.actor, { event, strength });
     }
 
@@ -251,20 +251,20 @@ const realTimeAt = (events, time) => {
         const file = nodes[glow.event.node];
         const end = place(file);
         screen.globalAlpha = Math.min(alpha, glow.strength);
-        screen.strokeStyle = color(glow.event.kind);
+        screen.strokeStyle = colors[glow.event.kind];
         screen.beginPath();
         screen.moveTo(at.x, at.y);
         screen.lineTo(end.x, end.y);
         screen.stroke();
-        names.push([file.name, { x: end.x + 8, y: end.y + 4 }, color("muted"), Math.min(alpha, glow.strength)]);
+        names.push([file.name, { x: end.x + 8, y: end.y + 4 }, colors.muted, Math.min(alpha, glow.strength)]);
       }
-      dot(screen, at, subagent ? 3 : 6, color("text"), alpha);
+      dot(screen, at, subagent ? 3 : 6, colors.text, alpha);
       if (!subagent) {
         // The label is on the side of the dot that is away from the file.
         const offset = at.x < center.x ? -9 - screen.measureText(label).width : 9;
         const start = { x: at.x + offset, y: at.y + 4 };
         boxes.push(boxOf(screen, label, start));
-        write(screen, label, start, color("text"), alpha);
+        write(screen, label, start, colors.text, alpha);
       }
     });
     for (const [name, at, style, alpha] of names) {
