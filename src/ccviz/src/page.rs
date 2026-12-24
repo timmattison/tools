@@ -35,16 +35,23 @@ const LABEL_Y: f64 = HEIGHT - 10.0;
 
 /// The colors of the layers, from the lowest layer to the highest.
 ///
-/// Two neighbors are easy to tell apart on the dark background, also with a
-/// color vision deficiency, and so are the last color and the first. Thus the
-/// colors can start again after the last one. Two layers of one color can then
-/// touch where each layer between them is 0, thus [`render`] divides the layers
-/// with a line. The colors were computed: the smallest distance of two neighbors
-/// in `OKLab` (times 100) is 27.8, and 14.5 for a deuteranope. The smallest
-/// distance of any two colors is 15.1.
-const PALETTE: [&str; 12] = [
+/// The first 12 colors are the easiest to tell apart, thus a page with the
+/// default `--top` has only these. The colors 13 to 24 and 25 to 36 have the
+/// hues of the first 12 with a different lightness. After the last color, the
+/// colors start again.
+///
+/// The colors were computed for the dark background. The smallest distance of
+/// two neighbors in `OKLab` (times 100) is 19.8, and 11.4 with a color vision
+/// deficiency (protanopia or deuteranopia). The last color and the first are
+/// neighbors too. The smallest distance of any two colors is 8.1. In the first
+/// 12 colors, these distances are 27.8, 14.5, and 15.1. The contrast of each
+/// color with the background is 3:1 or more.
+const PALETTE: [&str; 36] = [
     "#b775fe", "#11b3a4", "#f17119", "#0a7ca6", "#cc2631", "#6159e1", "#93690d", "#2aa1fe",
-    "#ab37ab", "#aa9f18", "#f25ba8", "#0f9b23",
+    "#ab37ab", "#aa9f18", "#f25ba8", "#0f9b23", "#852def", "#1c7269", "#fcd6b6", "#7ca4c0",
+    "#fdae95", "#8f83b8", "#ffd403", "#b9dcfe", "#f82ef9", "#e3f799", "#a24e76", "#a7fb0f",
+    "#686194", "#81ffe3", "#a24b38", "#5eddfe", "#bf7f7a", "#a0bcff", "#de9b52", "#1264fe",
+    "#d59dbf", "#5e6b1f", "#fdb8e8", "#8cc376",
 ];
 /// The color of the layer that holds the rest.
 const REST_COLOR: &str = "#7d7d7d";
@@ -117,9 +124,6 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
         Bucket::Day => ("day", ""),
         Bucket::Week => ("week", "week of "),
     };
-    // More named layers than colors: a color occurs two times.
-    let named = table.layers().iter().filter(|layer| !layer.is_rest);
-    let divided = named.count() > PALETTE.len();
     let mut environment = Environment::new();
     environment.add_template(TEMPLATE_NAME, TEMPLATE)?;
     Ok(environment.get_template(TEMPLATE_NAME)?.render(context! {
@@ -138,7 +142,6 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
         ticks => month_ticks(*first, *last),
         bands,
         legend,
-        divided,
     })?)
 }
 
@@ -515,7 +518,7 @@ mod tests {
     fn distance(left: &str, right: &str) -> f64 {
         // The L, a, and b of a color of the form `#rrggbb`.
         let lab = |color: &str| -> [f64; 3] {
-            let [r, g, b] = [1..3, 3..5, 5..7].map(|range| {
+            let [red, green, blue] = [1..3, 3..5, 5..7].map(|range| {
                 let channel = color.get(range).expect("two digits");
                 let c = f64::from(u8::from_str_radix(channel, 16).expect("a hex number")) / 255.0;
                 if c <= 0.04045 {
@@ -524,13 +527,16 @@ mod tests {
                     ((c + 0.055) / 1.055).powf(2.4)
                 }
             });
-            let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
-            let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
-            let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+            let long =
+                (0.412_221_470_8 * red + 0.536_332_536_3 * green + 0.051_445_992_9 * blue).cbrt();
+            let medium =
+                (0.211_903_498_2 * red + 0.680_699_545_1 * green + 0.107_396_956_6 * blue).cbrt();
+            let short =
+                (0.088_302_461_9 * red + 0.281_718_837_6 * green + 0.629_978_700_5 * blue).cbrt();
             [
-                0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
-                1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
-                0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+                0.210_454_255_3 * long + 0.793_617_785_0 * medium - 0.004_072_046_8 * short,
+                1.977_998_495_1 * long - 2.428_592_205_0 * medium + 0.450_593_709_9 * short,
+                0.025_904_037_1 * long + 0.782_771_766_2 * medium - 0.808_675_766_0 * short,
             ]
         };
         let squares: f64 = lab(left)
@@ -554,7 +560,10 @@ mod tests {
                 assert!(distance(left, right) >= 8.0, "{left} and {right}");
             }
         }
-        let named: Vec<&str> = colors.into_iter().filter(|color| *color != REST_COLOR).collect();
+        let named: Vec<&str> = colors
+            .into_iter()
+            .filter(|color| *color != REST_COLOR)
+            .collect();
         assert_eq!(named.len(), 36);
         // The colors start again after the last one.
         for (left, right) in named.iter().zip(named.iter().cycle().skip(1)) {

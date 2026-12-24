@@ -70,9 +70,10 @@ The page is one file. It holds inline SVG, CSS, and JavaScript, and it asks the 
   the edges smallest. The layers with the earliest peak are in the middle. An edge is a smooth curve
   that never goes past its data. A layer with the value 0 at two buckets has no thickness between
   them.
-- **The colors.** The page has 12 colors, and gray for `other`. When `--top` is above 12, the colors
-  start again, and a thin dark line divides the layers. Thus two layers side by side never look like
-  one layer.
+- **The colors.** The page has 36 colors, and gray for `other`. The first 12 are the easiest to tell
+  apart, and the other 24 are lighter and darker forms of them. When `--top` is above 36, the colors
+  start again. Two layers of one color can then touch and look like one layer, where each layer
+  between them is 0.
 
 ### When something is wrong
 

@@ -17,7 +17,6 @@ text { fill: var(--muted); font-size: 15px; text-anchor: middle; }
 path, li { transition: opacity 0.12s; }
 .active path { opacity: 0.25; }
 .active path.on { opacity: 1; }
-.divided path { stroke: var(--surface); stroke-width: 1px; vector-effect: non-scaling-stroke; pointer-events: fill; }
 ul { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 16px 0 0; padding: 0; list-style: none; }
 li { display: flex; align-items: center; gap: 8px; cursor: default; }
 li i { width: 12px; height: 12px; border-radius: 3px; }
@@ -34,7 +33,7 @@ li span { color: var(--muted); font-variant-numeric: tabular-nums; }
 <h1>{{ title }}</h1>
 <p>{{ range }}</p>
 <div class="scroll">
-<svg {% if divided %}class="divided" {% endif %}viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="{{ title }}" data-width="{{ width }}" data-plot-left="{{ plot_left }}" data-plot-width="{{ plot_width }}" data-buckets="{{ buckets }}" data-bucket-prefix="{{ bucket_prefix }}" data-unit="{{ unit }}">
+<svg viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="{{ title }}" data-width="{{ width }}" data-plot-left="{{ plot_left }}" data-plot-width="{{ plot_width }}" data-buckets="{{ buckets }}" data-bucket-prefix="{{ bucket_prefix }}" data-unit="{{ unit }}">
 {%- for tick in ticks %}
 <line x1="{{ tick.x }}" x2="{{ tick.x }}" y1="{{ plot_top }}" y2="{{ plot_bottom }}"/>
 <text x="{{ tick.x }}" y="{{ label_y }}">{{ tick.label }}</text>
