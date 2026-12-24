@@ -25,8 +25,9 @@
 //! `Edit::ReorderClip` for a reorder, `Edit::TrimClip` for the end, and
 //! `Edit::TrimClipStart` for the start. Thus one undo puts the clip back.
 //!
-//! A drag holds only the press and what it changes, and it reads the clip from
-//! the project at each use. Thus an undo during the drag stays.
+//! A move drag and a trim hold only the press and what they change, and they
+//! read the clip from the project at each use. Thus an undo during a move or a
+//! trim stays.
 //!
 //! The rules come from
 //! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
@@ -681,13 +682,13 @@ impl ClipDrag {
     /// gives one `Edit::TrimClipStart`, each calculated from the times that
     /// `project` holds now. For a reorder drag, it is one `Edit::ReorderClip`
     /// to the index of the insertion. Each is one edit, so one undo puts the
-    /// clip back. The answer is `None` while the press is a click, for a drag
-    /// that leaves the gripped edge at its time and on its track at the press,
-    /// and for a drag that gives the clip what `project` holds now, because an
-    /// edit that changes nothing clears the redo. Two times are the same when
-    /// they differ by no more than the rounding error of the arithmetic
-    /// (`ROUNDING`). For a reorder drag, it is also `None` when the drag marks
-    /// no insertion.
+    /// clip back. The answer is `None` while the press is a click. For a move
+    /// or a trim, it is also `None` when the drag leaves the gripped edge at its
+    /// time and on its track at the press, and when it gives the clip what
+    /// `project` holds now, because an edit that changes nothing clears the
+    /// redo. Two times are the same when they differ by no more than the
+    /// rounding error of the arithmetic (`ROUNDING`). For a reorder drag, it is
+    /// also `None` when the drag marks no insertion.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when a move or a trim finds no clip in
