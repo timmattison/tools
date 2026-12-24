@@ -479,6 +479,45 @@ mod tests {
     }
 
     #[test]
+    fn a_line_divides_the_layers_when_a_color_occurs_two_times() {
+        for (count, divided) in [(12, false), (13, true)] {
+            let names: Vec<String> = (0..count).map(|index| format!("layer {index}")).collect();
+            // Each layer has its own bucket. The last layer is in the first one too.
+            let values: Vec<Vec<u64>> = (0..count)
+                .map(|layer| {
+                    (0..count)
+                        .map(|bucket| {
+                            u64::from(bucket == layer || (layer == count - 1 && bucket == 0))
+                        })
+                        .collect()
+                })
+                .collect();
+            let rest = vec![1; count];
+            let mut layers: Vec<(&str, &[u64])> = names
+                .iter()
+                .zip(&values)
+                .map(|(name, values)| (name.as_str(), values.as_slice()))
+                .collect();
+            layers.push((REST_NAME, &rest));
+
+            let page = page(&table(&layers));
+            let colors = attributes(&page, "path", "fill");
+            let different: std::collections::HashSet<&str> = colors.iter().copied().collect();
+
+            assert_eq!(colors.len(), count + 1);
+            assert_eq!(different.len() < colors.len(), divided, "{colors:?}");
+            let classes: &[&str] = if divided { &["divided"] } else { &[] };
+            assert_eq!(attributes(&page, "svg", "class"), classes, "{count} layers");
+            if divided {
+                assert!(
+                    page.contains(".divided path { stroke: var(--surface);"),
+                    "{page}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_layer_name_is_in_the_page_only_in_its_escaped_form() {
         let page = page(&table(&[
             (r#"<script>alert(1)</script>&""#, &[1, 2]),
