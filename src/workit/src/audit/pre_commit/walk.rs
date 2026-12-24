@@ -334,7 +334,7 @@ impl Reader<'_> {
     }
 
     /// Reads one word, and each command substitution in it.
-    fn word(&mut self, raw: &str, context: &Context) -> Word {
+    pub(super) fn word(&mut self, raw: &str, context: &Context) -> Word {
         let pieces = word::parse(raw, &ParserOptions::default());
         self.expanded(raw, pieces, context)
     }
@@ -350,7 +350,6 @@ impl Reader<'_> {
             text: String::new(),
             code: String::new(),
             child_code: String::new(),
-            directory: context.directory.clone(),
             ..Word::plain(raw)
         };
         match pieces {

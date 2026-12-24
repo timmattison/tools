@@ -114,12 +114,14 @@ The words after a shell function, a script, or the text of `sh -c` can be a comm
 gives `"$@"`, `"$*"`, or the words from one of them on, for example `"${@:2}"`, to a program that can run them. A
 program that only reads them, for example `echo`, `grep` or `git`, cannot. A different part of the words as the
 name of a program, for example `"${@:1:1}"`, gives `pre-commit-not-read`. A package manager puts such words at
-the end of the script. The audit also reads the words that the function, the script or the text puts after
-these words, for example the `test` of `run() { "$@" test; }` with `run cargo`.
-These words can start the same function again, for example in `run() { "$@" run; }`. When such calls do not
-end, the audit gives `pre-commit-not-read`.
-Such a command counts one time for each call, and the finding names the file with the call.
-It keeps the input that the function, the script or the text gives it, for example a here-document.
+the end of the script. The command counts one time for each call, and the finding names the file with the call.
+
+These words must be the end of the command, for example in `nice "$@"`. If the function, the script or the text
+gives a different part of the command, the call gets `pre-commit-not-read`. This is true for `run cargo` with
+`run() { "$@" test; }`, for `run web check` with `run() { pnpm --dir "$@"; }`, and for `"$@"` with a pipe or a
+here-document. For `cargo run "$@"`, it is true only when the call gives a `--`. A fast hook with such a function
+also gets this finding. Put the full command in the call, or accept the finding with `--allow`.
+
 The audit follows `shift` and `shift 2`, and it does not read the words that they remove. When it does not know
 if a `shift` runs, for example in a branch of `if` or after `&&`, the words after the function give
 `pre-commit-not-read`. They do so also when `shift` can remove a word such as `$CMD` or `"${CMD[@]}"`, which is
@@ -129,8 +131,7 @@ With no quotes around `$@` or `$*`, also in the text of `eval`, the shell reads 
 holds a space or an operator, for example in `run "cargo test"`, then gives `pre-commit-not-read`.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
-the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The words of
-a call can name the script, for example in `run() { pnpm --dir "$@"; }` with `run web check`. The short
+the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The short
 names of `npm test`, for example `npm t` and `npm it`, mean the script `test`. An option
 that selects a different package gives `pre-commit-not-read`, also after the name of the script.
 
@@ -171,8 +172,6 @@ that only reads files, for example `shellcheck`, `git` or `grep`, stops this sea
 After `cargo`, the search starts at the first `--`, for example in `cargo run -- ./scripts/checks.sh`. A word
 before it can be the name of a crate, for example `cargo clippy -p node`, thus the audit does not see the script
 in `cargo run ./scripts/checks.sh`.
-The call can give this `--`, for example `xtask -- ./scripts/checks.sh` with
-`xtask() { cargo run -p xtask "$@"; }`.
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
 `lint-staged`. It sees a script behind an unknown program only when the script is there. It also does not see a command

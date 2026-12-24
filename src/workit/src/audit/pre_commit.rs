@@ -14,8 +14,8 @@
 //!   `sh "$SCRIPT"`.
 //! - A command whose name comes from a variable, for example `$RUNNER test`.
 //! - A shell that reads its commands from a pipe or a file.
-//! - A call that starts itself again and again, for example `run` with
-//!   `run() { "$@" run; }`.
+//! - The words of a call that are only a part of a command, for example `cargo`
+//!   in `run cargo` with `run() { "$@" test; }`.
 //! - A script of a `package.json` in a directory that the audit does not know,
 //!   for example after `cd "$d"`.
 //! - Code of a different language, in an argument or on the standard input.
@@ -40,15 +40,12 @@
 //! too, but not when the word directly after it is `cargo`.
 //!
 //! For `cargo`, the search starts after `--`. A word before it can be the name of
-//! a crate, for example `cargo clippy -p node`. The arguments of a source can
-//! hold this `--`, for example in `cargo run "$@"`. The search of each call then
-//! goes on from the `--` of its own words.
+//! a crate, for example `cargo clippy -p node`.
 //!
 //! # The script of a package manager
 //!
 //! It is the first word that the nearest `package.json` has as a script. With no
-//! such word, the words are a program of a dependency with its arguments. When the
-//! arguments of the source can name the script, only a call reads the command.
+//! such word, the words are a program of a dependency with its arguments.
 //!
 //! # The syntax tree
 //!
@@ -60,15 +57,6 @@
 //! directory of the call. It reads a function with no call from the directory of
 //! its definition.
 //!
-//! A function, a script and the text of `sh -c` run their arguments when one of
-//! their commands gives them to a program that can run them. Each call then reads
-//! the full command, in the directory of that command. It is the wrappers before
-//! the arguments, the words of the call, and the words after the arguments, for
-//! example the `test` of `"$@" test`, with the input that the source gives it. The
-//! words that `shift` removed are not a part of it. The source itself does not
-//! read this command, thus it counts one time for each call. A source with no
-//! call has no arguments.
-//!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
 //! and no backslash.
@@ -76,6 +64,24 @@
 //! A `cargo` command can hold expansions. The first literal word that is not an
 //! option is its subcommand. With no such word, the subcommand is not known.
 //! After one of `CARGO_RUNNERS`, the subcommand is a later word.
+//!
+//! # The arguments of a source
+//!
+//! A source is a function, a script, or the text of `sh -c`. The audit reads the
+//! words of a call only when the arguments end a command of the source, for
+//! example in `nice "$@"` or `mytool "$@"`, and the source gives no input to that
+//! command. It reads them in the directory of that command, without the words that
+//! `shift` removed.
+//!
+//! In each other command that can run them, the words are only a part of the
+//! command, for example in `"$@" test`, in `pnpm --dir "$@"`, or in `"$@"` with a
+//! here-document. After `cargo`, this is true only when the call gives a `--`. The
+//! call then gets `pre-commit-not-read`, also when the full command is fast. The
+//! audit does not put the two parts together, because each form needs one more
+//! rule of the shell.
+//!
+//! The arguments can be empty, thus the source reads its own words of such a
+//! command. A source with no call has no arguments.
 //!
 //! # What the audit does not see
 //!
@@ -85,8 +91,7 @@
 //!   a script only when it is there, because the word can be an output file.
 //! - A command behind an unknown program whose name comes from a variable, for
 //!   example `setsid $RUNNER test`.
-//! - The same two behind a call of a function or a script from its own text,
-//!   and the words that this text puts after its arguments.
+//! - The same two behind a call of a function or a script from its own text.
 //! - A command or a script in the words of `cargo` before `--`, for example
 //!   `cargo run ./checks.sh`.
 //! - A `cd` that does not run, because the command before its `&&` failed. The
@@ -103,7 +108,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::{Finding, Rule};
-use walk::{Function, SUBSTITUTION_CODE};
+use walk::Function;
 
 mod walk;
 
@@ -177,14 +182,12 @@ const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 /// The quotes that can be around a word.
 const QUOTES: [char; 2] = ['"', '\''];
 
-/// The word that stands for the words that a package manager puts at the end of
-/// a script.
+/// All of the arguments of a source, each one as a word.
 const ALL_ARGUMENTS: &str = "\"$@\"";
 
-/// The highest number of calls that are in the words of each other, for example
-/// two in `run run cargo fmt`. With more calls, the audit takes them as calls
-/// that do not end.
-const MAX_CALLS: usize = 8;
+/// The word after which each word is an argument of the program that `cargo` or a
+/// package manager runs.
+const SEPARATOR: &str = "--";
 
 /// The start of each spelling of the arguments, or of a part of them, for
 /// example `"${@:2}"`. The quote before it does not count.
@@ -281,22 +284,10 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         arguments: BTreeSet::new(),
         not_read: BTreeMap::new(),
     };
-    let outcome = reader.script(&hook, Some(Interpreter::Shell), Some(top.to_path_buf()));
-    // The hook and a function with no call have no arguments. Their commands
-    // with the arguments are read here.
-    let source = Source {
-        file: reader.relative(&hook),
-        part: String::new(),
-    };
-    let directory = hook.parent().unwrap_or(top);
-    let context = Context::new(source, directory, Some(top.to_path_buf()));
-    reader.arguments(outcome, &[], &Input::Inherited, &context);
+    reader.script(&hook, Some(Interpreter::Shell), Some(top.to_path_buf()));
     // The audit does not ask if a command calls a function.
     while let Some(function) = reader.uncalled() {
-        let outcome = reader.function(&function, function.current.clone());
-        let source = function.source.clone();
-        let context = Context::new(source, &function.directory, function.current.clone());
-        reader.arguments(outcome, &[], &Input::Inherited, &context);
+        reader.function(&function, function.current.clone());
     }
 
     let finding = |package: String, rule: Rule, count: usize, details: BTreeSet<String>| Finding {
@@ -346,13 +337,10 @@ struct Word {
     child_code: String,
     /// True for `NAME=value` and `NAME+=value`.
     is_assignment: bool,
-    /// The directory of the file that spells the word. A call can read the word
-    /// in a different file.
-    directory: PathBuf,
 }
 
 /// What a command gets on its standard input.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq)]
 enum Input {
     /// The input of the hook. A shell reads no command from it.
     Inherited,
@@ -360,16 +348,6 @@ enum Input {
     Text(String),
     /// A pipe or a file.
     Unknown,
-}
-
-impl Input {
-    /// The input of a command whose source has the input `outer`.
-    fn inside(self, outer: &Self) -> Self {
-        match self {
-            Self::Inherited => outer.clone(),
-            Self::Text(_) | Self::Unknown => self,
-        }
-    }
 }
 
 impl Word {
@@ -382,19 +360,7 @@ impl Word {
             code: raw.to_owned(),
             child_code: raw.to_owned(),
             is_assignment: false,
-            directory: PathBuf::new(),
         }
-    }
-
-    /// The word in a command of a different source, which has other arguments.
-    /// Nobody there can take it as the arguments of that source.
-    fn outside(&self) -> Self {
-        let mut word = self.clone();
-        if self.is_arguments() {
-            SUBSTITUTION_CODE.clone_into(&mut word.raw);
-        }
-        word.code.clone_from(&self.child_code);
-        word
     }
 
     /// Adds literal text.
@@ -472,6 +438,11 @@ impl Word {
             return None;
         }
         first.parse::<usize>().ok()?.checked_sub(1)
+    }
+
+    /// Whether the word is a `--`, or holds one when the shell splits it.
+    fn holds_separator(&self) -> bool {
+        self.code.split_whitespace().any(|part| part == SEPARATOR)
     }
 
     /// Whether a shell that reads the word again can find more than one word, or
@@ -573,15 +544,16 @@ struct Reading {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Way {
     /// It runs them, for example `exec "$@"`. The words are the wrappers before
-    /// them, for example `nice`, with no options and no values. For a package
-    /// manager whose script the arguments name, they are all of the words before
-    /// the arguments.
+    /// them, for example `nice`, with no options and no values.
     Run(Vec<Word>),
     /// It gives them to a program that the audit does not know, for example
     /// `mytool "$@"`.
     Behind,
-    /// It gives them to `cargo` before a `--`, thus they can hold the first `--`.
-    Cargo,
+    /// It can run them, but they are only a part of the command, for example
+    /// `"$@" test`. The audit does not read such a command.
+    Part,
+    /// The same, but only when they hold a `--`, for example `cargo run "$@"`.
+    Separator,
 }
 
 /// How a command uses the arguments of its source.
@@ -598,11 +570,6 @@ struct Use {
     is_wrapped: bool,
     /// The current directory of the command.
     current: Option<PathBuf>,
-    /// The input that the source gives to the command.
-    input: Input,
-    /// The words of the command after the arguments, when the arguments start at
-    /// a known one. Else it is empty, and the source reads these words.
-    after: Vec<Word>,
 }
 
 /// Each use of the arguments of a source. With no use, the arguments are data.
@@ -638,8 +605,6 @@ struct Context {
     /// True when a program runs the next command, thus the command cannot be a
     /// shell function.
     is_wrapped: bool,
-    /// The number of the calls whose words hold the next command.
-    calls: usize,
 }
 
 impl Context {
@@ -654,7 +619,6 @@ impl Context {
             shifted: Some(0),
             is_split: false,
             is_wrapped: false,
-            calls: 0,
         }
     }
 
@@ -726,8 +690,6 @@ impl Reader<'_> {
                 is_split: false,
                 is_wrapped: false,
                 current: context.current.clone(),
-                input: Input::Inherited,
-                after: Vec::new(),
             }]),
             shifted: Some(0),
         };
@@ -755,10 +717,9 @@ impl Reader<'_> {
     }
 
     /// Reads `words`, the arguments of a source with the outcome `outcome`, at
-    /// each place where the source uses them, with the other words of the command
-    /// there. Gives the current directory after the source. `context` is that of
-    /// the command with the words. The words can hold a call of the same source,
-    /// thus `MAX_CALLS` ends the walk.
+    /// each place where the source runs them. Gives the current directory after
+    /// the source. `context` is that of the command with the words. The words can
+    /// hold a call of the same source, but that call has fewer words.
     fn arguments(
         &mut self,
         outcome: Outcome,
@@ -773,21 +734,16 @@ impl Reader<'_> {
             is_split,
             is_wrapped,
             current,
-            input: own_input,
-            after,
         } in outcome.arguments
         {
-            let input = &own_input.inside(input);
             let mut context = context.in_directory(current.clone());
-            // Cargo runs only the words after a `--`, thus the other words do not
-            // count.
-            let can_hold_separator = |word: &Word| {
-                word.is_arguments() || word.code.split_whitespace().any(|part| part == "--")
-            };
-            if way == Way::Cargo && !words.iter().any(can_hold_separator) {
+            let after = after_shift(words, first);
+            let kept = after.map_or(words, |(words, _)| words);
+            let can_hold_separator = |word: &Word| word.is_arguments() || word.holds_separator();
+            if way == Way::Separator && !kept.iter().any(can_hold_separator) {
                 continue;
             }
-            let Some((words, left)) = after_shift(words, first) else {
+            let Some((words, left)) = after else {
                 let command = spelled(words);
                 let reason =
                     format!("the audit does not know which words of `{command}` a `shift` removes");
@@ -803,24 +759,13 @@ impl Reader<'_> {
                 self.refuse(&context.source.file, reason);
                 continue;
             }
-            let wrappers = match &way {
-                Way::Run(wrappers) => wrappers.as_slice(),
-                Way::Behind | Way::Cargo => &[],
-            };
-            let words = wrappers.iter().chain(words).cloned().chain(after);
-            let words: Vec<_> = words.collect();
-            let words = words.as_slice();
-            context.calls += 1;
-            if context.calls > MAX_CALLS {
-                let reason = format!("the calls in `{}` do not end", spelled(words));
-                self.refuse(&context.source.file, reason);
-                continue;
-            }
             match way {
-                Way::Run(_) => self.start(words, None, input, &mut context),
+                Way::Run(wrappers) => {
+                    let words: Vec<_> = wrappers.iter().chain(words).cloned().collect();
+                    self.start(&words, None, input, &mut context);
+                }
                 Way::Behind => self.behind(words, input, &context),
-                // The source read the subcommand, thus these words are not one.
-                Way::Cargo => self.behind_cargo(words, input, &context),
+                Way::Part | Way::Separator => self.part(words, &way, &context),
             }
             // One of the words is a `cd`.
             if context.current != current {
@@ -828,6 +773,24 @@ impl Reader<'_> {
             }
         }
         end
+    }
+
+    /// Refuses `words`, which a source uses in the way `way`, `Way::Part` or
+    /// `Way::Separator`. When the caller gives only its own arguments, the call of
+    /// the caller gets the refusal.
+    fn part(&mut self, words: &[Word], way: &Way, context: &Context) {
+        let is_part =
+            |word: &Word| !word.is_arguments() && (*way == Way::Part || word.holds_separator());
+        if words.iter().any(is_part) {
+            let reason = format!(
+                "`{}` is only a part of a command, and a function or a script gives the other part",
+                spelled(words)
+            );
+            return self.refuse(&context.source.file, reason);
+        }
+        for word in words.iter().filter(|word| word.is_arguments()) {
+            self.use_arguments(word, way.clone(), context);
+        }
     }
 
     /// Reads `text`, which a shell reads as its script with the arguments `words`.
@@ -890,26 +853,14 @@ impl Reader<'_> {
         context.current = self.arguments(outcome, words, input, context);
     }
 
-    /// Keeps the use of the arguments by `word`, a word of them. `rest` are the
-    /// words after it.
-    fn use_arguments(
-        &mut self,
-        word: &Word,
-        rest: &[Word],
-        way: Way,
-        input: &Input,
-        context: &Context,
-    ) {
-        let first = word.arguments_from();
-        let after = first.map_or(&[][..], |_| rest);
+    /// Keeps the use of the arguments by `word`, a word of them.
+    fn use_arguments(&mut self, word: &Word, way: Way, context: &Context) {
         self.arguments.insert(Use {
             way,
-            first: sum(context.shifted, first),
+            first: sum(context.shifted, word.arguments_from()),
             is_split: context.is_split || !word.is_quoted(),
             is_wrapped: context.is_wrapped,
             current: context.current.clone(),
-            input: input.clone(),
-            after: after.iter().map(Word::outside).collect(),
         });
     }
 
@@ -982,18 +933,12 @@ impl Reader<'_> {
                 if let Place::File(path) = self.place(word, context) {
                     let outcome = self.script(&path, interpreter, context.current.clone());
                     let is_sourced = SOURCE_BUILTINS.contains(&name);
-                    // With no words, a sourced file has the arguments of its caller,
-                    // and a call of the caller reads its uses.
+                    // With no words, a sourced file has the arguments of its caller.
                     if is_sourced && rest.is_empty() {
-                        let uses = outcome.arguments.iter().cloned();
-                        self.arguments.extend(uses.map(|mut used| {
-                            used.first = sum(context.shifted, used.first);
-                            used.is_split |= context.is_split;
-                            used.input = used.input.inside(input);
-                            used
-                        }));
-                        context.shifted = sum(context.shifted, outcome.shifted);
-                        context.current = outcome.end;
+                        let shifted = sum(context.shifted, outcome.shifted);
+                        let words = [self.word(ALL_ARGUMENTS, context)];
+                        context.current = self.arguments(outcome, &words, input, context);
+                        context.shifted = shifted;
                         return;
                     }
                     let end = self.arguments(outcome, rest, input, context);
@@ -1033,19 +978,20 @@ impl Reader<'_> {
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
             let is_command = interpreter.is_none() && !is_after_option;
-            let is_known = word.arguments_from().is_some();
-            if is_unknown && is_command && !is_known {
+            if is_unknown && is_command && word.arguments_from().is_none() {
                 let command = spelled(words);
                 self.refuse(
                     &context.source.file,
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
             } else if interpreter.is_none() && word.is_arguments() {
-                self.use_arguments(word, rest, Way::Run(wrappers.clone()), input, context);
-                // Only a call knows the full command.
-                if is_known {
-                    break;
-                }
+                let is_end = rest.is_empty() && *input == Input::Inherited;
+                let way = if is_end {
+                    Way::Run(wrappers.clone())
+                } else {
+                    Way::Part
+                };
+                self.use_arguments(word, way, context);
             }
             if interpreter.is_some() && is_unknown {
                 if !std::mem::take(&mut is_after_option) {
@@ -1066,7 +1012,13 @@ impl Reader<'_> {
             // `run --`. A word before it can be a crate, for example `-p node`.
             if interpreter.is_none() && word.is_one_of(&[CARGO]) {
                 self.cargo(words.get(index..).unwrap_or_default(), context);
-                return self.behind_cargo(rest, input, context);
+                let mut parts = rest.splitn(2, |word| word.code == SEPARATOR);
+                let mut own = parts.next().unwrap_or_default().iter();
+                // The arguments before the `--` can hold an earlier one.
+                if let Some(word) = own.find(|word| word.is_arguments()) {
+                    self.use_arguments(word, Way::Separator, context);
+                }
+                return self.behind(parts.next().unwrap_or_default(), input, context);
             }
             if builtin == Some(EVAL) {
                 let code: Vec<_> = rest.iter().map(|word| word.code.as_str()).collect();
@@ -1082,9 +1034,9 @@ impl Reader<'_> {
             is_after_runner |= word.is_one_of(&SUBCOMMAND_RUNNERS);
             let is_run = is_after_runner && word.literal() == Some("run");
             let is_wrapper = word.is_one_of(&WRAPPERS);
-            // With no quotes, an unknown name can be empty. Then the next word is
-            // the command.
-            is_wrapped |= is_wrapper || (is_unknown && word.is_quoted());
+            // With no quotes, an unknown name can be empty, and so can the
+            // arguments. Then the next word is the command.
+            is_wrapped |= is_wrapper || (is_unknown && word.is_quoted() && !word.is_arguments());
             if is_wrapper || is_run {
                 wrappers.push(word.clone());
             }
@@ -1107,8 +1059,7 @@ impl Reader<'_> {
                 continue;
             }
             if word.is_one_of(&PACKAGE_MANAGERS) {
-                wrappers.push(word.clone());
-                return self.package_manager(wrappers, word, rest, input, context);
+                return self.package_manager(word, rest, input, context);
             }
 
             let from_word = words.get(index..).unwrap_or_default();
@@ -1191,18 +1142,6 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads `words`, which come after the word of cargo. Cargo can run the words
-    /// after `--`. The arguments before it can hold an earlier `--`, thus it
-    /// keeps a use of them.
-    fn behind_cargo(&mut self, words: &[Word], input: &Input, context: &Context) {
-        let mut parts = words.splitn(2, |word| word.code == "--");
-        let mut own = parts.next().unwrap_or_default().iter();
-        if let Some(word) = own.find(|word| word.is_arguments()) {
-            self.use_arguments(word, own.as_slice(), Way::Cargo, input, context);
-        }
-        self.behind(parts.next().unwrap_or_default(), input, context);
-    }
-
     /// Reads `words`, which come after a program that the audit does not know.
     /// Such a program can run them.
     fn behind(&mut self, words: &[Word], input: &Input, context: &Context) {
@@ -1212,12 +1151,9 @@ impl Reader<'_> {
                 return;
             }
             if word.is_arguments() {
-                let rest = from_word.get(1..).unwrap_or_default();
-                self.use_arguments(word, rest, Way::Behind, input, context);
-                // Only a call knows the full command.
-                if word.arguments_from().is_some() {
-                    return;
-                }
+                let is_end = from_word.len() == 1 && *input == Input::Inherited;
+                let way = if is_end { Way::Behind } else { Way::Part };
+                self.use_arguments(word, way, context);
             }
             let is_launcher = word.is_one_of(&[CARGO])
                 || word.is_one_of(&WRAPPERS)
@@ -1291,10 +1227,9 @@ impl Reader<'_> {
 
     /// Reads the script of a `package.json` that a package manager runs, or the
     /// program of a dependency when no word names a script. `words` are the
-    /// words after the name of the manager, and `before` are the others.
+    /// words after the name of the manager.
     fn package_manager(
         &mut self,
-        before: Vec<Word>,
         manager: &Word,
         words: &[Word],
         input: &Input,
@@ -1309,8 +1244,7 @@ impl Reader<'_> {
         let (from_script, script) = loop {
             let from_script = words;
             let [word, rest @ ..] = words else {
-                self.script_in_arguments(before, all, input, context);
-                return;
+                return self.name_in_arguments(all, &[], context);
             };
             words = rest;
             let (option, value) = match word.text.split_once('=') {
@@ -1345,20 +1279,19 @@ impl Reader<'_> {
                 _ if SELECT_OPTIONS.contains(&option) => selects_packages = true,
                 "run" | "run-script" => has_test_commands = false,
                 "exec" | "dlx" | "x" => {
+                    self.name_in_arguments(all, words, context);
                     let mut context = context.in_directory(directory);
                     context.is_wrapped = true;
                     return self.start(words, None, input, &mut context);
                 }
-                _ if word.is_option() => {}
+                _ if word.is_option() || word.is_arguments() => {}
                 _ => break (from_script, word),
             }
         };
+        self.name_in_arguments(all, from_script, context);
 
         let command = format!("{} {}", manager.raw, script.raw);
         let Some(name) = script.literal() else {
-            if self.script_in_arguments(before, all, input, context) {
-                return;
-            }
             let reason = format!("`{command}` has no fixed script name");
             return self.refuse(&context.source.file, reason);
         };
@@ -1366,7 +1299,7 @@ impl Reader<'_> {
             return;
         }
         // After `--`, each word is an argument of the script.
-        let is_own = |word: &&Word| word.code != "--";
+        let is_own = |word: &&Word| word.code != SEPARATOR;
         let own = from_script.iter().take_while(is_own);
         if selects_packages || own.clone().any(|word| selects_after_script(manager, word)) {
             let reason = format!("`{command}` runs a script of a different package");
@@ -1405,10 +1338,8 @@ impl Reader<'_> {
             None => {
                 // The first word can be the value of the option before it.
                 let previous = all.iter().rev().nth(from_script.len());
-                if previous.is_some_and(Word::is_option)
-                    && self.script_in_arguments(before, all, input, context)
-                {
-                    return;
+                if previous.is_some_and(Word::is_option) {
+                    self.name_in_arguments(all, &[], context);
                 }
                 // The words are a program of a dependency, with its arguments.
                 let mut context = context.in_directory(Some(directory));
@@ -1418,23 +1349,14 @@ impl Reader<'_> {
         }
     }
 
-    /// Keeps the use of the arguments in `words`, when they hold the arguments.
-    /// Only a call then knows the script. `before` and `words` are the command.
-    fn script_in_arguments(
-        &mut self,
-        mut before: Vec<Word>,
-        words: &[Word],
-        input: &Input,
-        context: &Context,
-    ) -> bool {
-        let is_known = |word: &Word| word.arguments_from().is_some();
-        let place = words.iter().position(is_known);
-        let Some((others, [word, rest @ ..])) = place.map(|place| words.split_at(place)) else {
-            return false;
-        };
-        before.extend(others.iter().map(Word::outside));
-        self.use_arguments(word, rest, Way::Run(before), input, context);
-        true
+    /// Keeps a use of the arguments when one of `words`, the words of a package
+    /// manager, is the arguments. The last ones of `words`, `rest`, do not count.
+    /// The arguments can then name the directory, the package or the script.
+    fn name_in_arguments(&mut self, words: &[Word], rest: &[Word], context: &Context) {
+        let mut before = words.iter().rev().skip(rest.len());
+        if let Some(word) = before.find(|word| word.is_arguments()) {
+            self.use_arguments(word, Way::Part, context);
+        }
     }
 
     /// The nearest `package.json` at or above `directory`. `Err` holds its path
@@ -1503,7 +1425,7 @@ impl Reader<'_> {
                 let base = if TOP_DIRECTORY_WORDS.contains(&expansion) {
                     Some(Some(self.top))
                 } else if SCRIPT_DIRECTORY_WORDS.contains(&expansion) {
-                    Some(Some(word.directory.as_path()))
+                    Some(Some(context.directory.as_path()))
                 } else if CURRENT_DIRECTORY_WORDS.contains(&expansion) {
                     Some(context.current.as_deref())
                 } else {
@@ -1563,7 +1485,7 @@ impl Reader<'_> {
             word.text.as_str()
         };
         let bases = if word.has_expansion {
-            [Some(word.directory.as_path()), current, Some(self.top)]
+            [Some(context.directory.as_path()), current, Some(self.top)]
         } else if current.is_some() || Path::new(text).is_absolute() {
             [current, Some(self.top), None]
         } else {
