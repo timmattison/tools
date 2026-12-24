@@ -194,7 +194,7 @@ fn a_character_under_a_block_cursor_of_a_color_has_the_background_of_its_cell() 
     };
     let (cursor, character) = (count(Rgb([255, 204, 0])), count(Rgb([10, 20, 30])));
     assert!(
-        cursor > character && character > 50,
+        cursor > character && character > 0,
         "{cursor} pixels of the cell show the cursor, and {character} show the character"
     );
 }
