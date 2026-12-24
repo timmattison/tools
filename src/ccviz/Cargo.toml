@@ -28,8 +28,8 @@ walkdir.workspace = true
 
 [dev-dependencies]
 chrono-tz.workspace = true
-# The pseudo-terminal of the test of the progress bar, and the writer of the fake
-# sculta.
+# The pseudo-terminal of the test of the progress bar, the fixture repositories of
+# the tests of the replay, and the writer of the fake sculta.
 gitscratch = { workspace = true, features = ["testing"] }
 runlimit.workspace = true
 # Takes the color codes out of the usage errors and the help of clap.
