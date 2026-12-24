@@ -1448,6 +1448,50 @@ fn on_two_tracks(in_point: f64, out_point: f64, start: f64, track: usize) -> Edi
     arranged(tracks)
 }
 
+/// Drags the edge that `grip` holds, of the first clip of `pressed`, to `time`
+/// seconds. Then an undo gives the project `undone`, and the release moves the
+/// pointer to the same place again. The answer is the failure text for `case`
+/// when the drop is refused, or when the block before the release or the block
+/// at the release is not the result of the drop. Else it is `None`.
+fn drop_disagrees(
+    case: &str,
+    pressed: &EditProject,
+    undone: &EditProject,
+    grip: Grip,
+    time: f64,
+) -> Option<String> {
+    let [_, start, end] = held_block(pressed);
+    let edge = if grip == Grip::End { end } else { start };
+    let drag = press_grip(pressed, 1, grip, frame().x_of(edge), PRESS_Y);
+    let away = moved_to(drag, pressed, edge + 8.0);
+    let before = moved_to(away, pressed, time);
+    let still = shown_block(before, undone);
+    let released = moved_to(before, undone, time);
+    let at_release = shown_block(released, undone);
+    let mut editor =
+        crate::editor::Editor::new(undone.clone(), Arc::new(crate::filters::registry()))
+            .expect("an editor");
+    let applied = released
+        .drop_edit(undone)
+        .and_then(|edit| edit.map_or(Ok(()), |edit| editor.apply(edit).map(drop)));
+    if let Err(error) = applied {
+        return Some(format!("{case}: the drop is refused: {error}"));
+    }
+    let result = held_block(editor.project());
+    let agrees = |shown: [f64; 3]| {
+        shown
+            .iter()
+            .zip(result)
+            .all(|(shown, held)| (shown - held).abs() <= TOLERANCE)
+    };
+    (!(agrees(still) && agrees(at_release))).then(|| {
+        format!(
+            "{case}: shown before the release {still:?}, \
+             shown at the release {at_release:?}, result {result:?}"
+        )
+    })
+}
+
 #[test]
 fn the_drop_after_an_undo_puts_the_clip_where_the_drag_shows_it() {
     // The name of each undo, the project of the press, and the project after
@@ -1480,40 +1524,14 @@ fn the_drop_after_an_undo_puts_the_clip_where_the_drag_shows_it() {
             for distance in [-4.0, 0.0, 2.0] {
                 let [_, start, end] = held_block(pressed);
                 let edge = if grip == Grip::End { end } else { start };
-                let drag = press_grip(pressed, 1, grip, frame().x_of(edge), PRESS_Y);
-                let away = moved_to(drag, pressed, edge + 8.0);
-                let before = moved_to(away, pressed, edge + distance);
-                // The undo occurs here, and then the release moves the pointer
-                // to the same place again.
-                let still = shown_block(before, undone);
-                let released = moved_to(before, undone, edge + distance);
-                let at_release = shown_block(released, undone);
                 let case = format!("{name}, {grip:?}, {distance} s");
-                let mut editor = crate::editor::Editor::new(
-                    undone.clone(),
-                    Arc::new(crate::filters::registry()),
-                )
-                .expect("an editor");
-                let applied = released
-                    .drop_edit(undone)
-                    .and_then(|edit| edit.map_or(Ok(()), |edit| editor.apply(edit).map(drop)));
-                if let Err(error) = applied {
-                    failures.push(format!("{case}: the drop is refused: {error}"));
-                    continue;
-                }
-                let result = held_block(editor.project());
-                let agrees = |shown: [f64; 3]| {
-                    shown
-                        .iter()
-                        .zip(result)
-                        .all(|(shown, held)| (shown - held).abs() <= TOLERANCE)
-                };
-                if !(agrees(still) && agrees(at_release)) {
-                    failures.push(format!(
-                        "{case}: shown before the release {still:?}, \
-                         shown at the release {at_release:?}, result {result:?}"
-                    ));
-                }
+                failures.extend(drop_disagrees(
+                    &case,
+                    pressed,
+                    undone,
+                    grip,
+                    edge + distance,
+                ));
             }
         }
     }
@@ -1521,6 +1539,114 @@ fn the_drop_after_an_undo_puts_the_clip_where_the_drag_shows_it() {
         failures.is_empty(),
         "the drag and its drop do not agree:\n{}",
         failures.join("\n")
+    );
+}
+
+/// Two tracks. Track 1 holds clip 1, `length` seconds long, at 5 s. Track 2
+/// holds clip 2, 5 s long, at `other` seconds.
+fn with_a_target(length: f64, other: f64) -> EditProject {
+    arranged(vec![vec![clip(1, 5.0, length)], vec![clip(2, other, 5.0)]])
+}
+
+#[test]
+fn the_drop_after_an_undo_that_changes_a_snap_puts_the_clip_where_the_drag_shows_it() {
+    // The name of each undo, the project of the press, the project after the
+    // undo, the grip, the time of the pointer, the time of the gripped edge
+    // before the undo, and its time after the undo.
+    let cases = [
+        (
+            "a longer clip leaves a snap",
+            with_a_target(8.0, 30.0),
+            with_a_target(10.0, 30.0),
+            Grip::Body,
+            21.7,
+            22.0,
+            21.7,
+        ),
+        (
+            "a longer clip comes to a snap",
+            with_a_target(8.0, 30.0),
+            with_a_target(10.0, 30.0),
+            Grip::Body,
+            19.7,
+            19.7,
+            20.0,
+        ),
+        (
+            "a longer clip changes the snap",
+            with_a_target(8.0, 30.0),
+            with_a_target(8.8, 30.0),
+            Grip::Body,
+            21.6,
+            22.0,
+            21.2,
+        ),
+        (
+            "a move of the target of a move",
+            with_a_target(8.0, 30.0),
+            with_a_target(8.0, 40.0),
+            Grip::Body,
+            21.7,
+            22.0,
+            21.7,
+        ),
+        (
+            "a move of the target of a trim of the end",
+            with_a_target(8.0, 16.0),
+            with_a_target(8.0, 40.0),
+            Grip::End,
+            15.7,
+            16.0,
+            15.7,
+        ),
+        (
+            "a move of the target of a trim of the start",
+            with_a_target(8.0, 7.0),
+            with_a_target(8.0, 40.0),
+            Grip::Start,
+            6.7,
+            7.0,
+            6.7,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, pressed, undone, grip, time, shown, after) in &cases {
+        let index = if *grip == Grip::End { 2 } else { 1 };
+        let [_, start, end] = held_block(pressed);
+        let edge = if *grip == Grip::End { end } else { start };
+        let drag = press_grip(pressed, 1, *grip, frame().x_of(edge), PRESS_Y);
+        let before = moved_to(drag, pressed, *time);
+        assert_close(shown_block(before, pressed)[index], *shown);
+        let released = moved_to(before, undone, *time);
+        assert_close(shown_block(released, undone)[index], *after);
+        failures.extend(drop_disagrees(name, pressed, undone, *grip, *time));
+    }
+    assert!(
+        failures.is_empty(),
+        "the drag and its drop do not agree:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn a_move_to_a_track_that_an_undo_removes_puts_the_clip_on_the_last_track() {
+    let pressed = arranged(vec![vec![clip(1, 5.0, 8.0)], Vec::new()]);
+    let undone = arranged(vec![vec![clip(1, 5.0, 8.0)]]);
+    let drag = press(&pressed, 1, frame().x_of(5.0), PRESS_Y);
+    let down = moved(drag, &pressed, frame().x_of(12.0), PRESS_Y + TRACK_HEIGHT);
+    assert_eq!(placement(down, &pressed).track, 1);
+
+    let place = placement(down, &undone);
+
+    assert_eq!(place.track, 0);
+    assert_close(place.start, 12.0);
+    assert_eq!(
+        down.drop_edit(&undone).expect("an edit"),
+        Some(Edit::MoveClip {
+            id: ClipId(1),
+            track: TrackId(1),
+            timeline_offset: seconds(12.0),
+        })
     );
 }
 
