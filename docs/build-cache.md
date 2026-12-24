@@ -10,10 +10,11 @@ The output of a build script is such an input. Thus a package has no build scrip
 
 A compile-time read of a path of the checkout, for example `env!("CARGO_MANIFEST_DIR")`, is such an input too. One entry permits [two variables in integration tests](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
 
-A C object must hold no path of the checkout. The debug info and `__FILE__` can put such a path into it. No crate of this workspace has such an object now, and [the proof](#c-objects-of-the-bundled-crates) gives the counts. Do the proof again when you add a crate that compiles C code, or change the version of one. If its objects miss, do these two steps:
+A C object must hold no path of the checkout. The debug info and `__FILE__` can put such a path into it. No crate of this workspace has such an object now, and [the proof](#c-objects-of-the-bundled-crates) gives the counts. Do the proof again when you add a crate that compiles C code, or change the version of one. If its objects miss, do these steps in sequence:
 
-1. Add the crate to `BUNDLED_C_CRATES` in `src/repo-guards/src/bundled_c.rs`.
-2. Add `debug = false` below `[profile.dev.package.<name>]` in the root `Cargo.toml`.
+1. Remove the path of the debug info. Add the crate to `BUNDLED_C_CRATES` in `src/repo-guards/src/bundled_c.rs`, and add `debug = false` below `[profile.dev.package.<name>]` in the root `Cargo.toml`.
+2. Do the proof again. If the objects still miss, remove the path of `__FILE__`. Set `CFLAGS` and `CXXFLAGS` to `-D__FILE__=__FILE_NAME__` in the `[env]` section of `.cargo/config.toml`. The name `__FILE_NAME__` needs GCC 12 or Clang 9.
+3. Do the proof again. If the objects still miss, get a decision from Tim, and add an entry below [Recorded exceptions](#recorded-exceptions). Its guard entry is the entry of the crate in `BUNDLED_C_CRATES`.
 
 When a build misses the cache, read the exceptions and [the other misses](#misses-with-a-different-cause) first. A miss that this file does not name is a defect. Make an issue for it.
 
