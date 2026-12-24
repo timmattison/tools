@@ -907,8 +907,8 @@ code in `nle` drifts, and a video of `nle` then differs from a video of `beta`.
 
 ### Usage
 
-Take the crate with `termvideo.workspace = true`. `export_video` is the one
-entrance:
+Take the crate with `termvideo.workspace = true`, and `termstate.workspace = true`
+for the theme and the terminal of a frame. `export_video` is the one entrance:
 
 ```rust
 let source = termvideo::Source { columns, rows, duration, events, chapters, annotations };
@@ -916,7 +916,7 @@ let settings = termvideo::Settings {
     output,
     fps: 30,
     resolution: None,
-    theme: TerminalTheme::dracula(),
+    theme: termstate::TerminalTheme::dracula(),
     optimize_web: false,
     font: None,
     ffmpeg: Path::new("ffmpeg"),
