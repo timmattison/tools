@@ -43,6 +43,7 @@ fn assert_no_test(case: &str, files: &[(&str, &str)]) {
 fn each_form_of_a_test_in_the_root_file_is_a_test() {
     for source in [
         TEST,
+        "#!/usr/bin/env run-cargo-script\n#[test] fn works() {}",
         "#[cfg(test)] mod tests { #[test] fn works() {} }",
         "#[tokio::test] async fn works() {}",
         "#[tokio::test(flavor = \"current_thread\")] async fn works() {}",
