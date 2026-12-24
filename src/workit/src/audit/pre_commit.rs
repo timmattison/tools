@@ -412,9 +412,13 @@ impl Word {
     }
 
     /// Whether the word can be a number of arguments other than one, for example
-    /// `$CMD` or `"${CMD[@]}"`.
+    /// `$CMD`, `"$@"` or `"${CMD[@]}"`. `"$*"` is exactly one.
     fn can_be_many(&self) -> bool {
-        (self.has_expansion && !self.raw.starts_with('"')) || self.raw.contains("[@]")
+        let is_split = self.has_expansion && !self.raw.starts_with('"');
+        is_split
+            || ["$@", "${@", "[@]"]
+                .iter()
+                .any(|many| self.raw.contains(many))
     }
 
     /// Whether the word is a number or a duration, for example the `5m` of
@@ -1379,11 +1383,12 @@ fn sum(first: Option<usize>, second: Option<usize>) -> Option<usize> {
 /// arguments of the caller. `None` when the audit does not know which words go.
 fn after_shift(mut words: &[Word], mut first: Option<usize>) -> Option<(&[Word], Option<usize>)> {
     while let [word, rest @ ..] = words {
-        if first == Some(0) || word.is_arguments() {
+        if first == Some(0) {
             break;
         }
         if word.can_be_many() {
-            return None;
+            word.arguments_from()?;
+            break;
         }
         first = Some(first?.checked_sub(1)?);
         words = rest;
