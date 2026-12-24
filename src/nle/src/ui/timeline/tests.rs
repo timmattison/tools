@@ -950,11 +950,19 @@ fn fit_frame() -> Frame {
     View::default().frame(start_extent())
 }
 
+/// The row of `marker` in `frame`, on the timeline of the fixture, with no
+/// drag.
+fn bar_row(marker: &AnnotationMarker, frame: Frame) -> Option<AnnotationRow> {
+    let document = Document::open(loaded(), Arc::new(crate::filters::registry()));
+    let ends = BarEnds::of(document.expect("a document").editor.project());
+    AnnotationRow::of(marker, ends, frame, None)
+}
+
 #[test]
 fn an_annotation_row_has_the_place_and_the_width_of_its_time_span() {
-    let row = AnnotationRow::of(&annotation_marker(10.0, 5.0, "Build\nmore"), fit_frame())
+    let row = bar_row(&annotation_marker(10.0, 5.0, "Build\nmore"), fit_frame())
         .expect("a marker in the window");
-    assert_eq!((row.key, row.x, row.width), (1, 200.0, 100.0));
+    assert_eq!((row.id, row.x, row.width), (AnnotationId(1), 200.0, 100.0));
     assert_eq!(row.label, "Build");
     assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
 }
@@ -962,7 +970,7 @@ fn an_annotation_row_has_the_place_and_the_width_of_its_time_span() {
 #[test]
 fn the_label_of_an_annotation_row_is_its_first_line_that_is_not_blank() {
     let marker = annotation_marker(10.0, 5.0, "\n  \n  Build  \nmore");
-    let row = AnnotationRow::of(&marker, fit_frame()).expect("a marker in the window");
+    let row = bar_row(&marker, fit_frame()).expect("a marker in the window");
     assert_eq!(row.label, "Build");
     assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
 }
@@ -971,10 +979,10 @@ fn the_label_of_an_annotation_row_is_its_first_line_that_is_not_blank() {
 fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let frame = fit_frame();
     // It ends after the right edge: 1,100 px to 1,200 px.
-    let row = AnnotationRow::of(&annotation_marker(55.0, 10.0, "A"), frame).expect("a row");
+    let row = bar_row(&annotation_marker(55.0, 10.0, "A"), frame).expect("a row");
     assert_eq!((row.x, row.width), (1100.0, 100.0));
     // A very short annotation.
-    let row = AnnotationRow::of(&annotation_marker(10.0, 0.01, "A"), frame).expect("a row");
+    let row = bar_row(&annotation_marker(10.0, 0.01, "A"), frame).expect("a row");
     assert_eq!((row.x, row.width), (200.0, 2.0));
     // A zoomed window that starts after 4 s crosses the left edge.
     let zoomed = View::default()
@@ -983,7 +991,7 @@ fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let left = zoomed.time_at(0.0);
     assert!(left > 4.0, "{left}");
     let marker = annotation_marker(left - 4.0, 5.0, "A");
-    let row = AnnotationRow::of(&marker, zoomed).expect("a row");
+    let row = bar_row(&marker, zoomed).expect("a row");
     assert_eq!(row.x, 0.0);
     assert!(
         (row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6,
@@ -999,9 +1007,9 @@ fn an_annotation_row_is_none_for_a_marker_outside_the_window() {
         .frame(start_extent());
     let left = zoomed.time_at(0.0);
     let before = annotation_marker(0.0, left - 1.0, "A");
-    assert!(AnnotationRow::of(&before, zoomed).is_none());
+    assert!(bar_row(&before, zoomed).is_none());
     let after = annotation_marker(zoomed.time_at(zoomed.width()) + 1.0, 2.0, "A");
-    assert!(AnnotationRow::of(&after, zoomed).is_none());
+    assert!(bar_row(&after, zoomed).is_none());
 }
 
 #[test]

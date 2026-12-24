@@ -1,6 +1,11 @@
-//! The drag of a clip on the timeline: the move that tells a drag from a
-//! click, the place that the pointer gives the clip, and the edit of the
-//! drop. The functions are pure, so a test needs no webview.
+//! The drag of a clip and of the bar of an annotation on the timeline: the
+//! move that tells a drag from a click, the place that the pointer gives the
+//! clip or the annotation, and the edit of the drop. The functions are pure, so
+//! a test needs no webview.
+//!
+//! `Drag` is the drag that the view holds: a `ClipDrag`, or an
+//! `AnnotationDrag`, whose rules are in `annotation`. The rest of this text is
+//! about the drag of a clip.
 //!
 //! A press is on a part of the block of the clip (`Grip`). A drag of the body
 //! moves the clip, and a drag of the handle at an edge trims that edge. Both
@@ -24,6 +29,7 @@
 //! the end of another clip.
 
 use super::{whole_millisecond, whole_number, Frame};
+use crate::annotation::AnnotationId;
 use crate::editor::Edit;
 use crate::error::NleError;
 use crate::types::{Clip, ClipId, EditProject, Seconds};
@@ -32,21 +38,23 @@ mod annotation;
 pub use annotation::{AnnotationDrag, BarEnds, Span};
 
 /// The distance in pixels that the pointer moves from the press before a
-/// press on a clip starts a drag. A shorter move is a click, and it moves
-/// nothing. Remotion Studio starts a trim after the same distance.
+/// press on a clip or on the bar of an annotation starts a drag. A shorter move
+/// is a click, and it moves nothing. Remotion Studio starts a trim after the same distance.
 pub const DRAG_THRESHOLD: f64 = 4.0;
-/// The distance in pixels within which an edge of a moved clip snaps to a
-/// target. Remotion Studio snaps within the same distance.
+/// The distance in pixels within which an edge of a moved clip or of a moved
+/// bar snaps to a target. Remotion Studio snaps within the same distance.
 pub const SNAP_DISTANCE: f64 = 10.0;
 /// The height of one track of the view, in pixels. The view gives each track
 /// this height, so a vertical move of the pointer counts in tracks.
 pub const TRACK_HEIGHT: f64 = 40.0;
 
-/// The width in pixels of the trim handle at each edge of the block of a clip.
+/// The width in pixels of the trim handle at each edge of the block of a clip,
+/// and of the handle at the right edge of the bar of an annotation.
 pub const HANDLE_WIDTH: f64 = 8.0;
 /// The narrowest block, in pixels, that has trim handles: a handle at each
 /// edge, and the width of one handle between them for a press that moves the
 /// clip. A trim stops at this width, thus a trimmed block keeps its handles.
+/// The bar of an annotation has the same smallest width.
 pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
 
 /// The largest difference, in seconds, between two times that a drop takes as
@@ -54,14 +62,18 @@ pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
 /// it is far below the millisecond of the grid.
 const ROUNDING: f64 = 1e-9;
 
-/// The part of the block of a clip that a press is on.
+/// The part of the block of a clip, or of the bar of an annotation, that a
+/// press is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grip {
-    /// The body of the block. A drag moves the clip.
+    /// The body of the block or of the bar. A drag moves the clip or the
+    /// annotation.
     Body,
-    /// The handle at the left edge. A drag trims the start of the clip.
+    /// The handle at the left edge. A drag trims the start of the clip. The
+    /// bar of an annotation has no such handle.
     Start,
-    /// The handle at the right edge. A drag trims the end of the clip.
+    /// The handle at the right edge. A drag trims the end of the clip, or
+    /// changes the duration of the annotation.
     End,
 }
 
@@ -650,6 +662,101 @@ impl ClipDrag {
                 out_point: Seconds::new(trim.out_point)?,
             },
         }))
+    }
+}
+
+/// What a press of the pointer on the timeline can drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// The clip whose block the press is on.
+    Clip(ClipId),
+    /// The annotation whose bar the press is on.
+    Annotation(AnnotationId),
+}
+
+/// A press of the pointer on a clip or on the bar of an annotation, and the
+/// drag that it starts. The view holds one such drag at a time, and it gives
+/// each drag the same moves, the same ways to stop, and one edit at the drop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Drag {
+    /// The press is on the block of a clip.
+    Clip(ClipDrag),
+    /// The press is on the bar of an annotation.
+    Annotation(AnnotationDrag),
+}
+
+impl Drag {
+    /// The press of the pointer at `pointer` on `target` of `project`, in the
+    /// window of `frame`. `kind` tells what a drag of the body of a clip does,
+    /// and an annotation does not read it. The answer is `None` when no track
+    /// of the project holds the clip, and when the project does not have the
+    /// annotation.
+    #[must_use]
+    pub fn press_at(
+        project: &EditProject,
+        target: Target,
+        pointer: Point,
+        frame: Frame,
+        kind: DragKind,
+    ) -> Option<Self> {
+        match target {
+            Target::Clip(clip) => {
+                ClipDrag::press_at(project, clip, pointer, frame, kind).map(Self::Clip)
+            }
+            Target::Annotation(annotation) => {
+                AnnotationDrag::press_at(project, annotation, pointer, frame).map(Self::Annotation)
+            }
+        }
+    }
+
+    /// The drag of a clip, or `None` for the drag of an annotation.
+    #[must_use]
+    pub fn clip(self) -> Option<ClipDrag> {
+        match self {
+            Self::Clip(drag) => Some(drag),
+            Self::Annotation(_) => None,
+        }
+    }
+
+    /// The drag of an annotation, or `None` for the drag of a clip.
+    #[must_use]
+    pub fn annotation(self) -> Option<AnnotationDrag> {
+        match self {
+            Self::Clip(_) => None,
+            Self::Annotation(drag) => Some(drag),
+        }
+    }
+
+    /// The drag after a move of the pointer to `pointer`, in the window of
+    /// `frame`, on `project`, with the playhead at `playhead` seconds. See
+    /// `ClipDrag::follow` and `AnnotationDrag::follow`.
+    #[must_use]
+    pub fn follow(
+        self,
+        pointer: Point,
+        frame: Frame,
+        project: &EditProject,
+        playhead: f64,
+    ) -> Self {
+        match self {
+            Self::Clip(drag) => Self::Clip(drag.follow(pointer, frame, project, playhead)),
+            Self::Annotation(drag) => {
+                Self::Annotation(drag.follow(pointer, frame, project, playhead))
+            }
+        }
+    }
+
+    /// The one edit of a drop on `project`, or `None` for a drop that changes
+    /// nothing. See `ClipDrag::drop_edit` and `AnnotationDrag::drop_edit`.
+    ///
+    /// # Errors
+    /// Returns the errors of `ClipDrag::drop_edit` and
+    /// `AnnotationDrag::drop_edit`.
+    pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
+        match self {
+            Self::Clip(drag) => drag.drop_edit(project),
+            Self::Annotation(drag) => drag.drop_edit(project),
+        }
     }
 }
 

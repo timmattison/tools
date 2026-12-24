@@ -83,8 +83,9 @@ const AFTER_THE_END: &str = "after the end";
 const EDIT_LABEL: &str = "Edit";
 /// The text of the button that removes an annotation.
 const REMOVE_LABEL: &str = "Remove";
-/// The start of the message for an annotation change that failed.
-const FAILED_PREFIX: &str = "Failed to change the annotations";
+/// The start of the message for an annotation change that failed, in this panel
+/// and on the timeline.
+pub(super) const FAILED_PREFIX: &str = "Failed to change the annotations";
 /// The duration of a new annotation, in the text of the field.
 const DEFAULT_DURATION: &str = "3";
 /// The reason for a duration of 0.
