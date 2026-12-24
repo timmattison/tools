@@ -455,3 +455,63 @@ async fn limits_that_cannot_be_saved_do_not_apply() {
     assert!(!page.contains(LOADING), "no load starts: {page}");
     assert!(page.contains(&name("time-dilation")), "{page}");
 }
+
+/// The Remove of a plugin filter applies also when the project does not render
+/// after it. Two pauses past the new end must not hold each other in the
+/// project.
+#[tokio::test]
+async fn each_pause_past_the_end_goes_away_after_the_remove_of_a_plugin_filter() {
+    let home = Home::new(&[]);
+    let mut window = window_with_recording(&fakes_with_recording().plugins(home.store())).await;
+    window.note_open_buttons();
+    window.plugins_loaded().await;
+    // The plugin loads after the open of the recording, thus the newest render
+    // made only the controls of the plugin.
+    install_in(SPAN_FORM, &home.plugins().join("dilation"));
+    window.apply_limits(["1024", "10", "300"]);
+    window.plugins_loaded().await;
+    // The inputs of the form: the plugin menu, Start, End, and Speed.
+    let inputs = window.newest_listeners_of("input");
+    let [_, _, _, speed] = inputs[..] else {
+        panic!("the form made the inputs {inputs:?}")
+    };
+    // The Show Log button, then Add Filter.
+    let [_, add] = window.newest[..] else {
+        panic!("the plugin made the buttons {:?}", window.newest)
+    };
+    window.type_into(speed, "0.5");
+    window.click(add);
+    // A row makes its Remove button first, then Edit.
+    let [remove_filter, _] = window.newest[..] else {
+        panic!("the row made the buttons {:?}", window.newest)
+    };
+    window.add_pause(55.0).await;
+    window.add_pause(50.0).await;
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:50.0", "1"), ("0:55.0", "1")])
+    );
+
+    window.click(remove_filter);
+    window.settle().await;
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+    assert!(page.contains(preview::PREVIEW_FAILED_PREFIX), "{page}");
+
+    // The next row takes the place of a removed row, and its button too.
+    let remove = window.remove_button();
+    for left in [1, 0] {
+        window.click(remove);
+        let page = window.html();
+        assert!(!page.contains("role=\"alert\""), "{page}");
+        // The first field is the field for the next pause.
+        assert_eq!(pause_fields(&window).len(), 1 + left, "{page}");
+    }
+    window.settle().await;
+    let page = window.html();
+    assert!(!page.contains(preview::PREVIEW_FAILED_PREFIX), "{page}");
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(pause_fields(&window).len(), 2, "{}", window.html());
+}
