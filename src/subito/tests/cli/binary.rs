@@ -3,9 +3,9 @@
 //! Every child process starts from an environment this file scrubbed. A
 //! leaked `AWS_PROFILE`, `AWS_ACCESS_KEY_ID` or `AWS_REGION` points a run at a
 //! live account, and a leaked `GIT_DIR` or `GIT_INDEX_FILE` points a child at
-//! a repository that is not this one. [`subito`] is the one function that
-//! builds the command, and every test goes through it, so no test can forget
-//! the scrub.
+//! a repository that is not this one. A leaked `SSL_CERT_DIR` changes the
+//! certificates that a run trusts. [`subito`] is the one function that builds
+//! the command, and every test goes through it, so no test can forget the scrub.
 
 use std::ffi::OsString;
 use std::process::Command;
@@ -17,14 +17,15 @@ use std::process::Command;
 /// about. `AWS_` covers the region, the profile, the keys, the session token
 /// and the paths of the configuration files of the AWS SDK. `GIT_` covers the
 /// variables that a git hook exports, which point git at the repository the
-/// hook runs in, whatever directory a child starts from.
-const SCRUBBED_PREFIXES: [&str; 2] = ["AWS_", "GIT_"];
+/// hook runs in, whatever directory a child starts from. `SSL_` covers the
+/// variables that name the root certificates of a TLS connection.
+const SCRUBBED_PREFIXES: [&str; 3] = ["AWS_", "GIT_", "SSL_"];
 
 /// Builds a command that runs the binary with a scrubbed environment.
 ///
 /// This is the one entrance of the tests to the binary. Every test goes
-/// through it, so no call site can forget to take the AWS and git variables
-/// out of the environment of the child.
+/// through it, so no call site can forget to take the AWS, git and SSL
+/// variables out of the environment of the child.
 pub fn subito() -> Command {
     let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_subito"));
 
@@ -64,9 +65,9 @@ where
 }
 
 #[test]
-fn the_scrub_takes_every_aws_and_git_name_and_leaves_every_other_one() {
-    // The last two names of each list are the ones a prefix match without the
-    // underscore would get wrong. `AWSOME` and `GITHUB_TOKEN` start with the
+fn the_scrub_takes_every_name_of_its_prefixes_and_leaves_every_other_one() {
+    // The last three names of the second list are the ones a prefix match
+    // without the underscore would get wrong. Each of them starts with the
     // letters and not with the prefix, and a scrub that took them would take
     // variables a child needs.
     let goes = [
@@ -83,6 +84,8 @@ fn the_scrub_takes_every_aws_and_git_name_and_leaves_every_other_one() {
         "GIT_INDEX_FILE",
         "GIT_WORK_TREE",
         "GIT_AUTHOR_NAME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
         "git_dir",
     ];
     let stays = [
@@ -94,6 +97,7 @@ fn the_scrub_takes_every_aws_and_git_name_and_leaves_every_other_one() {
         "MY_AWS_REGION",
         "AWSOME",
         "GITHUB_TOKEN",
+        "SSLKEYLOGFILE",
     ];
 
     let kept: Vec<&str> = goes
@@ -104,12 +108,12 @@ fn the_scrub_takes_every_aws_and_git_name_and_leaves_every_other_one() {
     assert_eq!(
         kept,
         Vec::<&str>::new(),
-        "the scrub takes every AWS and git variable, and it kept these"
+        "the scrub takes every AWS, git and SSL variable, and it kept these"
     );
     assert_eq!(
         scrubbed_names(stays),
         Vec::<OsString>::new(),
-        "the scrub leaves every name that is not an AWS or a git variable"
+        "the scrub leaves every name that is not an AWS, a git or an SSL variable"
     );
 }
 
