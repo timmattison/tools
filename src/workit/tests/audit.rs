@@ -625,6 +625,8 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "output=\"$(cargo test 2>&1)\"\n",
         "echo `cargo build`\n",
         "bash -c 'cargo test'\n",
+        "cat <<EOF\n$(cargo test)\nEOF\n",
+        "cat <<'EOF'\ntext\nEOF\ncargo test\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
     }
@@ -646,6 +648,10 @@ fn a_hook_with_fast_checks_is_clean() {
         ". \"$HOME/.nvm/nvm.sh\"\n",
         ". \"$(dirname -- \"$0\")/_/husky.sh\"\n",
         "shellcheck scripts/fast.sh\n",
+        "cat <<EOF\ndon't skip\nEOF\n",
+        "cat <<'EOF'\nrun `cargo test` first\nEOF\ncargo fmt --check\n",
+        "cat <<-EOF\n\tdon't skip\n\tEOF\n",
+        "cat <<\\EOF\n$(cargo test)\nEOF\n",
     ] {
         assert_hook(hook, &[("scripts/fast.sh", "cargo test\n")], &[]);
     }
@@ -774,6 +780,24 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         &[("package.json", "{")],
         &[("package.json", NOT_READ, 1)],
     );
+}
+
+#[test]
+fn a_detail_holds_no_line_break() {
+    // A lone backquote does not parse, and the parser text holds the whole body.
+    let hook = "cat <<EOF\nfirst line\na lone ` mark\nEOF\n";
+    let run = with_hook(hook, &[]).audit();
+    assert_eq!(
+        run.findings(),
+        [(HOOK.to_owned(), NOT_READ.to_owned(), 1)],
+        "{}",
+        run.stdout
+    );
+    let document = run.json();
+    let detail = document["repositories"][0]["findings"][0]["detail"]
+        .as_str()
+        .expect("a detail");
+    assert!(!detail.contains('\n'), "{detail:?}");
 }
 
 #[cfg(unix)]
