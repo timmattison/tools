@@ -9,6 +9,11 @@ use glance::connection::{
 };
 use glance::host::HostName;
 use glance::interval::Interval;
+use glance::live::LiveHost;
+use glance::matrix::{Bands, COLUMNS};
+use glance::reader::Reader;
+use glance::sample::Sample;
+use glance::text::{parse_line, StreamLine};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -491,4 +496,109 @@ fn a_stop_of_the_feed_kills_and_reaps_the_child() {
         "",
         "the child {pid} still exists"
     );
+}
+
+/// The reason that the fake of the host that fails gives.
+const REFUSED: &str = "ssh: connect to host alpha port 22: Connection refused";
+
+/// One line of `glance --stream` on the host `host`, with `percent` of the
+/// memory in use.
+fn stream_line(host: &str, percent: u8) -> String {
+    format!(
+        "{{\"host\":\"{host}\",\"user\":0.25,\"system\":0.25,\"idle\":0.5,\
+         \"pressure_level\":\"normal\",\"pressure_level_raw\":1,\"pressure_percent\":{percent}}}"
+    )
+}
+
+/// The sample that [`stream_line`] holds.
+fn sample_of(percent: u8) -> Sample {
+    match parse_line(&stream_line("x", percent)) {
+        Ok(StreamLine::Sample { sample, .. }) => sample,
+        other => panic!("not a sample: {other:?}"),
+    }
+}
+
+/// The script line that prints `line`.
+fn print(line: &str) -> String {
+    format!("printf '%s\\n' {}", shellquote::shell_quote(line))
+}
+
+/// The script lines that wait until the test makes the file `path`. The wait has
+/// a limit, so a script that outlives its test ends by itself.
+fn wait_for_file(path: &Path) -> String {
+    format!(
+        "turns=0\nwhile [ ! -e {} ] && [ $turns -lt 6000 ]; do\n  sleep 0.1\n  turns=$((turns + 1))\ndone",
+        quoted(path)
+    )
+}
+
+/// The second host `destination`, whose connections `program` starts.
+fn live_host(program: &Path, destination: &str, naming: HostNaming) -> LiveHost<Reader> {
+    let remote = Remote {
+        destination: destination.parse().expect("a destination"),
+        naming,
+        ..remote()
+    };
+    LiveHost::remote(program, remote, interval(), COLUMNS.into())
+}
+
+/// Updates each host again and again until `done` is true for the hosts. The
+/// time of the updates does not move, so no connection starts again.
+fn update_until(hosts: &mut Bands<LiveHost<Reader>>, done: impl Fn(&[&LiveHost<Reader>]) -> bool) {
+    let now = Instant::now();
+    let deadline = now + EVENT_WAIT;
+    while !done(&hosts.iter().collect::<Vec<_>>()) {
+        assert!(Instant::now() < deadline, "no end of the wait: {hosts:?}");
+        std::thread::sleep(POLL_PAUSE);
+        for host in hosts.iter_mut() {
+            host.update(now);
+        }
+    }
+}
+
+/// The first host gives one sample and fails. The second host gives its last
+/// sample after that failure.
+#[test]
+fn one_host_fails_and_the_other_host_continues() {
+    let scratch = Scratch::new();
+    let failure_is_seen = scratch.path("failure-is-seen");
+    let fails = scratch.script(
+        "ssh-fails",
+        &format!(
+            "{}\n{} >&2\nexit 255",
+            print(&stream_line("alpha-name", 90)),
+            print(REFUSED)
+        ),
+    );
+    let works = scratch.script(
+        "ssh-works",
+        &format!(
+            "{}\n{}\n{}\n{}\nexec sleep {}",
+            print(&stream_line("beta-name", 10)),
+            print(&stream_line("beta-name", 20)),
+            wait_for_file(&failure_is_seen),
+            print(&stream_line("beta-name", 30)),
+            testwait::PARTNER_LIFE.as_secs()
+        ),
+    );
+    let mut hosts = Bands::new(vec![
+        live_host(&fails, "alpha", HostNaming::Destination),
+        live_host(&works, "beta", HostNaming::Reported),
+    ])
+    .expect("two bands");
+
+    update_until(&mut hosts, |hosts| hosts[0].view().error().is_some());
+    fs::write(&failure_is_seen, "").expect("the file is made");
+    update_until(&mut hosts, |hosts| hosts[1].view().history().len() >= THREE);
+
+    let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
+    let expected = [&[90][..], &[10, 20, 30]].map(|host| host.iter().map(|&p| sample_of(p)));
+    assert_eq!(
+        samples,
+        Bands::new(expected.map(Iterator::collect).to_vec()).expect("two bands")
+    );
+    let errors = hosts.map(|host| host.view().error());
+    assert_eq!(errors, Bands::new(vec![Some(REFUSED), None]).unwrap());
+    let names = hosts.map(|host| host.origin().host);
+    assert_eq!(names, Bands::new(vec!["alpha", "beta-name"]).unwrap());
 }
