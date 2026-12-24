@@ -391,8 +391,8 @@ pub(super) fn TimelineView(
         }
     };
     // The drop of `done`: its one edit goes to the engine, and the banner
-    // shows the reason of a refusal. A click and a drop at the place of the
-    // press apply nothing.
+    // shows the reason of a refusal. A click and a drop that changes nothing
+    // apply nothing.
     let drop_drag = move |done: Drag| {
         let outcome = loaded
             .peek()

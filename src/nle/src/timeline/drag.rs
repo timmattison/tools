@@ -593,8 +593,11 @@ impl ClipDrag {
     /// one undo puts the clip back. The answer is `None` while the press is a
     /// click, and for a placement on the track of the press, or a trim, that
     /// changes no time of the clip by more than the rounding error of the
-    /// arithmetic (`ROUNDING`). For a reorder drag, it is also `None` when the
-    /// drag marks no insertion.
+    /// arithmetic (`ROUNDING`). It is also `None` for a move or a trim that
+    /// gives the clip what `project` holds now. An undo during the drag can
+    /// cause this case, and an edit that changes nothing clears the redo of
+    /// that undo. For a reorder drag, it is also `None` when the drag marks no
+    /// insertion.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project has no track at the
@@ -607,10 +610,47 @@ impl ClipDrag {
                 index: place.index,
             }));
         }
-        match self.change {
-            None => Ok(None),
-            Some(Change::Move(placement)) => self.move_edit(placement, project),
-            Some(Change::Trim(trim)) => self.trim_edit(trim),
+        let edit = match self.change {
+            None => None,
+            Some(Change::Move(placement)) => self.move_edit(placement, project)?,
+            Some(Change::Trim(trim)) => self.trim_edit(trim)?,
+        };
+        Ok(edit.filter(|edit| !self.is_held(edit, project)))
+    }
+
+    /// Whether the clip of the drag in `project` already holds each value that
+    /// `edit` writes, within `ROUNDING` for a time. It compares no other value
+    /// of the clip. The answer is `false` when `project` does not have the
+    /// clip, thus the engine refuses the edit, and for an edit that no move
+    /// and no trim gives.
+    fn is_held(&self, edit: &Edit, project: &EditProject) -> bool {
+        let Some(clip) = project.clips.iter().find(|clip| clip.id == self.clip) else {
+            return false;
+        };
+        let holds = |held: Seconds, written: Seconds| same_time(held.get(), written.get());
+        match edit {
+            Edit::MoveClip {
+                track,
+                timeline_offset,
+                ..
+            } => {
+                holds(clip.timeline_offset, *timeline_offset)
+                    && project
+                        .timeline
+                        .iter()
+                        .any(|held| held.id == *track && held.clips.contains(&self.clip))
+            }
+            Edit::TrimClip {
+                in_point,
+                out_point,
+                ..
+            } => holds(clip.in_point, *in_point) && holds(clip.out_point, *out_point),
+            Edit::TrimClipStart {
+                in_point,
+                timeline_offset,
+                ..
+            } => holds(clip.in_point, *in_point) && holds(clip.timeline_offset, *timeline_offset),
+            _ => false,
         }
     }
 
