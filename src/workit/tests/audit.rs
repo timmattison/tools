@@ -293,14 +293,20 @@ fn a_json_run_prints_one_document_and_nothing_else() {
 
 #[test]
 fn a_manifest_that_does_not_parse_is_an_error_and_never_clean() {
-    for path in ["repo/Cargo.toml", "repo/a/Cargo.toml"] {
+    // Cargo names a member relative to the root of the workspace.
+    for (path, named) in [
+        ("repo/Cargo.toml", "repo/Cargo.toml"),
+        ("repo/a/Cargo.toml", "a/Cargo.toml"),
+    ] {
         let run = Fixture::clean()
             .write(path, "[package\n")
             .run(&["audit", REPOSITORY]);
         assert_eq!(run.code, Some(2), "{path}: {}", run.stdout);
         assert!(!run.stdout.contains("clean"), "{path}: {}", run.stdout);
-        assert!(run.stderr.contains(path), "{path}: {}", run.stderr);
-        assert_eq!(run.stderr.matches("error:").count(), 1, "{}", run.stderr);
+        assert!(run.stderr.contains(named), "{path}: {}", run.stderr);
+        // One fault gives one error, also when it is in the root manifest.
+        let errors = run.stderr.lines().filter(|line| line.starts_with("error:"));
+        assert_eq!(errors.count(), 1, "{path}: {}", run.stderr);
     }
 }
 

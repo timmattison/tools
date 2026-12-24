@@ -1,0 +1,111 @@
+//! Puts the workspaces of a run into their repositories, and names each one.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::discover::Workspace;
+use super::{Finding, Problem};
+use crate::Checkout;
+
+/// One repository, or one workspace that is in no repository.
+pub struct Repository {
+    /// `owner/repo` of the remote `origin`. With no such remote, the name of the
+    /// directory.
+    pub name: String,
+    /// The top directory.
+    pub path: PathBuf,
+    /// The workspaces, sorted by path.
+    pub workspaces: Vec<Workspace>,
+    pub findings: Vec<Finding>,
+    /// False when the audit could not read a part of the repository.
+    pub complete: bool,
+}
+
+impl Repository {
+    /// Whether `path` is in this repository, and not in a different one below
+    /// its top directory.
+    pub fn holds(&self, path: &Path) -> bool {
+        path.starts_with(&self.path) && top_of(path).is_none_or(|top| self.path.starts_with(top))
+    }
+
+    /// The path `path` relative to the top directory, with `/` between its
+    /// parts.
+    pub fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+}
+
+/// The top directory of the checkout that holds `path`: the nearest directory
+/// with a `.git`. `None` when no checkout holds it.
+fn top_of(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|directory| Checkout::at(directory).is_some())
+        .map(Path::to_path_buf)
+}
+
+/// Puts each workspace into its repository. The result is sorted by path.
+pub fn group(workspaces: Vec<Workspace>, problems: &mut Vec<Problem>) -> Vec<Repository> {
+    let mut tops: BTreeMap<PathBuf, Vec<Workspace>> = BTreeMap::new();
+    for workspace in workspaces {
+        let top = top_of(&workspace.root).unwrap_or_else(|| workspace.root.clone());
+        tops.entry(top).or_default().push(workspace);
+    }
+
+    let mut repositories = Vec::new();
+    for (path, workspaces) in tops {
+        let origin = origin(&path).unwrap_or_else(|fault| {
+            problems.push(Problem {
+                path: path.clone(),
+                message: format!(
+                    "cannot read the remote `origin` of {}: {fault}. Correct the cause, and then \
+                     run the audit again.",
+                    path.display()
+                ),
+            });
+            None
+        });
+        let directory = || {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        };
+        repositories.push(Repository {
+            name: origin.unwrap_or_else(directory),
+            path,
+            workspaces,
+            findings: Vec::new(),
+            complete: true,
+        });
+    }
+    repositories
+}
+
+/// `owner/repo` of the remote `origin` of the checkout at `top`. `None` when
+/// the directory is in no checkout, when the checkout has no `origin`, and when
+/// the URL of `origin` names no owner, as a local path does.
+///
+/// # Errors
+///
+/// Gives the fault when git does not start or refuses the repository.
+fn origin(top: &Path) -> Result<Option<String>, String> {
+    if Checkout::at(top).is_none() {
+        return Ok(None);
+    }
+    let output = childenv::command("git")
+        .args(["config", "--get", "remote.origin.url"])
+        .current_dir(top)
+        .output()
+        .map_err(|error| format!("cannot start git: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(ghrest::owner_and_name(
+            String::from_utf8_lossy(&output.stdout).trim(),
+        )),
+        // Git exits with 1 when the key has no value.
+        Some(1) => Ok(None),
+        _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+    }
+}

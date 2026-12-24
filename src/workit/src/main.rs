@@ -1,16 +1,22 @@
+mod audit;
+
 use anyhow::{Context, Result};
 use buildinfo::version_string;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use toml_edit::{Array, DocumentMut, Item, Table};
 use walkdir::WalkDir;
 
 #[derive(Parser, Debug)]
-#[command(version = version_string!(), about = "Find all Cargo.toml files and add them to a workspace", long_about = None)]
+#[command(version = version_string!(), about = "Find all Cargo.toml files and add them to a workspace", long_about = None, args_conflicts_with_subcommands = true)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     #[arg(
         short,
         long,
@@ -48,6 +54,17 @@ struct Args {
 
     #[arg(long, help = "Disable default exclusions (target, node_modules)")]
     no_default_excludes: bool,
+}
+
+/// The jobs of `workit` other than the manifest that a run with no subcommand
+/// writes.
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Report each Cargo workspace below a directory that breaks a Rust build rule
+    ///
+    /// The exit code is 0 with no finding, 1 with a finding, and 2 for a usage
+    /// error or for a file that the audit cannot read.
+    Audit(audit::Options),
 }
 
 fn get_default_excludes() -> Vec<String> {
@@ -801,9 +818,22 @@ fn create_or_update_workspace(
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args = Args::parse();
+    if let Some(Command::Audit(options)) = &args.command {
+        return Ok(audit::run(options));
+    }
+    write_workspace_manifest(args)?;
+    Ok(ExitCode::SUCCESS)
+}
 
+/// Finds each package below the search path, and writes the manifest that lists
+/// them. This is the job of a run with no subcommand.
+///
+/// # Errors
+///
+/// Answers each refusal of the scan and of the write.
+fn write_workspace_manifest(args: Args) -> Result<()> {
     // The manifest lands beside the tree that was scanned unless the run named
     // a file of its own. It used to land in the directory the run was started
     // from whatever tree it read, so `workit --path <elsewhere>` rewrote the
