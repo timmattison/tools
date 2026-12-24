@@ -6,6 +6,6 @@
   "entry": "./plugin.wasm",
   "options": {
     "text": { "type": "string", "default": "Recorded with beta", "label": "Caption" },
-    "opacity": { "type": "number", "default": 0.6, "min": 0, "max": 1, "label": "Opacity of the bar", "description": "0 shows no bar, and 1 hides what is below it" }
+    "opacity": { "type": "number", "default": 0.6, "min": 0, "max": 1, "label": "Opacity of the bar", "help": "0 shows no bar, and 1 hides what is below it" }
   }
 }

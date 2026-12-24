@@ -73,7 +73,13 @@ impl InstalledPlugins {
     /// A registry with each renderer plugin under its [`kind`].
     #[must_use]
     pub fn renderers(&self) -> RendererRegistry {
-        RendererRegistry::new()
+        let mut registry = RendererRegistry::new();
+        for plugin in &self.loaded {
+            if let PluginWork::Renderer(renderer) = &plugin.work {
+                registry.register(kind(plugin.manifest.name()), Arc::clone(renderer));
+            }
+        }
+        registry
     }
 
     /// Adds a folder that did not load.
@@ -92,15 +98,16 @@ pub fn path() -> Option<PathBuf> {
     })
 }
 
-/// The kind of the filter or of the analyzer of the plugin `name`: `plugin:<name>`.
+/// The kind of the filter, of the analyzer, or of the renderer of the plugin
+/// `name`: `plugin:<name>`.
 #[must_use]
 pub fn kind(name: &PluginName) -> FilterKind {
     FilterKind::new(format!("{KIND_PREFIX}{name}"))
 }
 
-/// The name of the plugin of a filter or of an analyzer of the kind `kind`, or
-/// `None` for a kind with no prefix `plugin:`, as a built-in filter has. No
-/// plugin with this name has to be there.
+/// The name of the plugin of a filter, of an analyzer, or of a renderer of the
+/// kind `kind`, or `None` for a kind with no prefix `plugin:`, as a built-in
+/// filter has. No plugin with this name has to be there.
 #[must_use]
 pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)
@@ -113,6 +120,22 @@ pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
 #[must_use]
 pub fn analyzer_name(kind: &FilterKind) -> &str {
     plugin_of(kind).unwrap_or(kind.as_str())
+}
+
+/// The reason for an analyzer or a renderer whose `kind` is not in the registry,
+/// and the next step. `role` is the word for it: "analyzer" or "renderer".
+pub(crate) fn not_loaded(kind: &FilterKind, role: &str) -> String {
+    match plugin_of(kind) {
+        Some(name) => format!(
+            "no {role} plugin `{name}` is loaded. Put its folder into the plugins directory and \
+             start the editor again, or remove the {role}."
+        ),
+        None => format!(
+            "the kind `{}` names no plugin, because it has no prefix `{KIND_PREFIX}`. Remove the \
+             {role}. If its plugin is loaded, add it again.",
+            kind.as_str()
+        ),
+    }
 }
 
 /// Loads each plugin folder in `directory`. Each call of a plugin gets

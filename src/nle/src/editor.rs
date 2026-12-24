@@ -1028,14 +1028,16 @@ impl Editor {
     /// the preview. When that theme changes no keystroke HUD filter and the
     /// editor keeps the render of the state, the export writes the kept render
     /// with no copy. Else the export renders a copy of the state on a blocking
-    /// thread. The future borrows nothing from the editor. It reports
-    /// `ExportProgress::Rendering` first, then the stages of
+    /// thread. The renderers of the project draw on each frame of a video, and no
+    /// other export takes them. The future borrows nothing from the editor. It
+    /// reports `ExportProgress::Rendering` first, then the stages of
     /// `export::export_recording`.
     ///
     /// # Errors
-    /// The future gives the errors of `FilterRegistry::render` and of
-    /// `export::export_recording`, and `NleError::TaskError` when the render
-    /// panics.
+    /// The future gives the errors of `RendererRegistry::prepare` before the first
+    /// stage, thus the file at the output path stays. It also gives the errors of
+    /// `FilterRegistry::render` and of `export::export_recording`, and
+    /// `NleError::TaskError` when the render panics.
     pub fn export(
         &self,
         request: ExportRequest,
@@ -1063,7 +1065,13 @@ impl Editor {
             ),
         };
         let filters = Arc::clone(&self.filters);
+        let renderers = if request.target.takes_renderers() {
+            self.renderers.prepare(&self.project.renderers)
+        } else {
+            Ok(PreparedRenderers::default())
+        };
         async move {
+            let renderers = renderers?;
             progress(ExportProgress::Rendering);
             let recording = match kept {
                 Some(kept) => kept,
@@ -1072,14 +1080,8 @@ impl Editor {
                         .await?
                 }
             };
-            crate::export::export_recording_with(
-                recording,
-                PreparedRenderers::default(),
-                request,
-                progress,
-                machine,
-            )
-            .await
+            crate::export::export_recording_with(recording, renderers, request, progress, machine)
+                .await
         }
     }
 

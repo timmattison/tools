@@ -101,6 +101,12 @@ fn write(
     progress(ExportProgress::Writing);
 
     let events: Vec<_> = recording.events.iter().map(video_event).collect();
+    let input: Vec<_> = recording
+        .events
+        .iter()
+        .filter(|event| event.event_type == EventType::Input)
+        .cloned()
+        .collect();
     let chapters: Vec<_> = recording
         .chapters
         .iter()
@@ -139,7 +145,7 @@ fn write(
             // Nobody reads this error, because the future is gone.
             return Err(NleError::ExportError("the editor stopped the export".to_owned()).into());
         }
-        Ok(renderers.draw(frame, &[])?)
+        Ok(renderers.draw(frame, &input)?)
     };
     termvideo::export_video(&source, &settings, &mut report, Some(&mut hook))
         .map(drop)

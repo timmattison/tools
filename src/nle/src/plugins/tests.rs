@@ -520,8 +520,8 @@ fn the_screen_and_the_context_of_a_frame_cross_the_boundary() {
         lines,
         [
             r#"0 s, 2 x 1, "a ", cursor Some((1, 0)), left 80, input []"#,
-            r#"0.25 s, 2 x 1, "a ", cursor Some((1, 0)), left 80, input ["0.25 Input é"]"#,
-            r#"0.5 s, 2 x 1, "ab", cursor Some((1, 0)), left 80, input ["0.25 Input é"]"#,
+            r#"0.25 s, 2 x 1, "a ", cursor Some((1, 0)), left 80, input ["0.25 EventKind::Input é"]"#,
+            r#"0.5 s, 2 x 1, "ab", cursor Some((1, 0)), left 80, input ["0.25 EventKind::Input é"]"#,
             r#"0.75 s, 2 x 1, "ab", cursor Some((1, 0)), left 80, input []"#,
         ]
     );

@@ -1,5 +1,5 @@
-//! The plugins: it makes a filter of the pipeline, or an analyzer, from a plugin
-//! folder.
+//! The plugins: it makes a filter of the pipeline, an analyzer, or a renderer from
+//! a plugin folder.
 //!
 //! The crate `nle-plugins` reads the manifest and runs the component. This
 //! module changes the types of the editor into the types of the plugin API, and
@@ -16,7 +16,7 @@ use crate::pipeline::{
     FilterFn, FilterRegistry, InPlaceFilterFn, Knot, Mark, RegionView, Span, SpanContext,
     SpanFilterFn,
 };
-use crate::renderers::{FrameView, RendererFn};
+use crate::renderers::{recent_input, FrameView, RendererFn};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 pub mod directory;
@@ -114,17 +114,30 @@ fn load_folder(
 /// The function that calls `plugin`.
 fn work(plugin: Plugin) -> PluginWork {
     PluginWork::Filter(match plugin {
-        Plugin::Renderer(_) => {
-            return PluginWork::Renderer(Arc::new(|_: &FilterOptions| {
-                Ok(Box::new(|canvas, _: &FrameView<'_>| Ok(canvas)))
-            }))
-        }
         Plugin::Analyzer(plugin) => {
             return PluginWork::Analyzer(Arc::new(move |events, options| {
                 plugin
                     .analyze(&to_plugin(events), options.as_object())
                     .map(Into::into)
                     .map_err(|error| error.to_string())
+            }))
+        }
+        Plugin::Renderer(plugin) => {
+            return PluginWork::Renderer(Arc::new(move |options: &FilterOptions| {
+                let renderer = plugin
+                    .prepare(options.as_object())
+                    .map_err(|error| error.to_string())?;
+                Ok(Box::new(move |canvas, view: &FrameView<'_>| {
+                    let recent = recent_input(view.input, view.time, renderer.lookback_seconds());
+                    let context = abi::RenderContext {
+                        time: view.time,
+                        grid: view.grid,
+                        recent_input: to_plugin(recent),
+                    };
+                    renderer
+                        .render(canvas, view.screen, &context)
+                        .map_err(|error| error.to_string())
+                }))
             }))
         }
         Plugin::Filter(plugin) => PluginFilter::Events(Arc::new(move |events, options| {

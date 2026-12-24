@@ -13,6 +13,7 @@ use nle_plugins::abi;
 use termvideo::{Canvas, Frame};
 
 use crate::error::NleError;
+use crate::plugins::directory::not_loaded;
 use crate::types::{AppliedRenderer, Event, FilterKind, FilterOptions};
 
 #[cfg(test)]
@@ -75,8 +76,23 @@ impl RendererRegistry {
     /// one, or when a renderer refuses its options. The error names the renderer
     /// and gives the next step.
     pub fn prepare(&self, applied: &[AppliedRenderer]) -> Result<PreparedRenderers, NleError> {
-        let _ = applied;
-        Ok(PreparedRenderers::default())
+        let renderers = applied
+            .iter()
+            .map(|AppliedRenderer { kind, options }| {
+                let renderer = self
+                    .renderers
+                    .get(kind)
+                    .ok_or_else(|| NleError::RenderError(not_loaded(kind, "renderer")))?;
+                let draw = renderer(options).map_err(|message| {
+                    NleError::RenderError(format!(
+                        "renderer \"{}\" failed: {message}",
+                        kind.as_str()
+                    ))
+                })?;
+                Ok((kind.clone(), draw))
+            })
+            .collect::<Result<_, NleError>>()?;
+        Ok(PreparedRenderers { renderers })
     }
 }
 
@@ -94,8 +110,32 @@ impl PreparedRenderers {
     /// Returns `NleError::RenderError` when a renderer fails. The error names the
     /// renderer and the time of the frame.
     pub(crate) fn draw(&self, frame: Frame<'_>, input: &[Event]) -> Result<Canvas, NleError> {
-        let _ = (input, &self.renderers);
-        Ok(frame.canvas)
+        let Frame {
+            mut canvas,
+            grid,
+            terminal,
+            time,
+        } = frame;
+        // The screen of a frame has a cost, thus a video with no renderer does not
+        // make it.
+        if self.renderers.is_empty() {
+            return Ok(canvas);
+        }
+        let view = FrameView {
+            screen: &terminal.into(),
+            grid: grid.into(),
+            time,
+            input,
+        };
+        for (kind, draw) in &self.renderers {
+            canvas = draw(canvas, &view).map_err(|message| {
+                NleError::RenderError(format!(
+                    "renderer \"{}\" failed on the frame at {time:.2} s: {message}",
+                    kind.as_str()
+                ))
+            })?;
+        }
+        Ok(canvas)
     }
 }
 
@@ -104,6 +144,7 @@ impl PreparedRenderers {
 /// `input` is in the order of its time.
 #[must_use]
 pub fn recent_input(input: &[Event], time: f64, seconds: f64) -> &[Event] {
-    let _ = (time, seconds);
-    input
+    let start = input.partition_point(|event| event.time <= time - seconds);
+    let end = input.partition_point(|event| event.time <= time);
+    input.get(start..end).unwrap_or_default()
 }
