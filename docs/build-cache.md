@@ -123,14 +123,14 @@ The seven listed crates are `aws-lc-sys`, `ring`, `libsqlite3-sys`, `zstd-sys`, 
 | `flag_check.c`, the probe that `cc` does for a compiler flag | 2 hits, 44 `unconsulted` | 22 hits, 2 misses, 22 `unconsulted` |
 | files of `aws-lc-sys` with `-include<path>` | 78 bypassed | 78 bypassed |
 
+The other 36 bypassed calls compile no file of a library. 31 of them are probes of the C compiler or the linker, and 5 are probes that a build script does with rustc.
+
 The 10 misses of the last row of the first table are not files of a library:
 
 - 8 are the Rust crates `cranelift_assembler_x64`, `cranelift_codegen`, `cranelift_frontend`, `cranelift_native`, `wasmtime_internal_component_macro`, `wasmtime_internal_cranelift`, `wasmtime_internal_unwinder` and `wasmtime`. They have the causes that [the section above](#misses-with-a-different-cause) gives for `cranelift` and `wasmtime`.
 - 2 are compilations of `flag_check.c`. `mbx` gives no cause for them. They took 0.05 s and 0.17 s, and a usual second worktree does not run them.
 
 A second pair of these two builds, on 2026-12-24, gave the same counts and the same 10 misses.
-
-The other 36 bypassed calls compile no file of a library. 31 of them are probes of the C compiler or the linker, and 5 are probes that a build script does with rustc.
 
 - **No object holds the path of the checkout.** `mbx` writes `${target}` and `${cargo_registry}` in place of the two directories. A search for the path of the worktree and for the path of the target directory in all objects of the first worktree found nothing.
 - **Line tables and full debug info give the same C flags.** Cargo sets `DEBUG=true` for the build script in the two cases, and `cc` then gives `-g -gdwarf-4`. Thus the proof is also true for full debug info.
