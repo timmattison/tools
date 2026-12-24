@@ -2,6 +2,7 @@
 //! that belong to it.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -191,26 +192,22 @@ fn normalize(path: &Path) -> PathBuf {
 ///
 /// A worktree is `X-worktrees/<name>`, or `.claude/worktrees/<name>`.
 fn without_outer_worktree(path: &Path) -> Option<PathBuf> {
-    let components: Vec<Component<'_>> = path.components().collect();
-    let mut before = PathBuf::new();
-    for (index, component) in components.iter().enumerate() {
-        let rest = components.get(index..)?;
-        if starts_with_claude_worktree(&rest.iter().collect::<PathBuf>()) {
-            before.extend(rest.iter().skip(3));
-            return Some(before);
-        }
-        let repository = component
-            .as_os_str()
-            .to_str()
-            .and_then(repository_of_worktrees_dir);
-        if let Some(repository) = repository.filter(|_| rest.len() > 1) {
-            before.push(repository);
-            before.extend(rest.iter().skip(2));
-            return Some(before);
-        }
-        before.push(component);
-    }
-    None
+    let names: Vec<&OsStr> = path.components().map(Component::as_os_str).collect();
+    let (before, repository, after) =
+        (0..names.len()).find_map(|index| match names.split_at_checked(index)? {
+            (before, [claude, worktrees, _, after @ ..])
+                if *claude == CLAUDE_DIR && *worktrees == CLAUDE_WORKTREES_DIR =>
+            {
+                Some((before, None, after))
+            }
+            (before, [directory, _, after @ ..]) => {
+                let repository = repository_of_worktrees_dir(directory.to_str()?)?;
+                Some((before, Some(OsStr::new(repository)), after))
+            }
+            _ => None,
+        })?;
+    let names = before.iter().copied().chain(repository);
+    Some(names.chain(after.iter().copied()).collect())
 }
 
 /// Whether `path` starts with `.claude/worktrees/<name>`.
