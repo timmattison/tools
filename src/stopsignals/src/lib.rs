@@ -30,37 +30,50 @@
 //!
 //! | The tool | Function |
 //! | --- | --- |
-//! | reads the signals in a thread of its own | [`iterator`] |
+//! | reads the signals in a thread of its own | [`read_in_thread`] |
+//! | does the same, and must end that thread before the process ends | [`iterator`] |
 //! | reads a flag in its loop | [`register_flag`] |
 //! | reads a flag, and can block for a long time | [`register_flag_then_exit`] |
-//! | waits in a future (feature `tokio`) | `first_stop_signal` |
+//! | does the same, and makes an output file | [`register_flag_then_exit_with_partial_file`] |
+//! | waits in a future for one signal (feature `tokio`) | `first_stop_signal` |
+//! | waits in a future for each signal (feature `tokio`) | `StopSignals` |
 //!
 //! A tool that did not complete its work because of a signal exits with
-//! [`exit_status`]. A tool for which a stop is the normal end exits 0.
+//! [`exit_status`]. `prgz` is the exception: a run that the first signal stops
+//! is a failed run and exits 1, and only a second signal gives this status. A
+//! tool for which a stop is the normal end exits 0.
 //!
 //! # A platform with no Unix signals
 //!
-//! There [`signals_to_read`] is empty, [`iterator`] gives `None`, and the two
-//! flag functions register nothing. `first_stop_signal` waits for Ctrl-C. Thus a
-//! call site needs no `cfg`.
+//! There [`signals_to_read`] is empty, [`iterator`] gives `None`, and the
+//! three flag functions register nothing. `first_stop_signal` and `StopSignals`
+//! wait for Ctrl-C. Thus a call site needs no `cfg`.
 //!
 //! # The ban
 //!
-//! The `clippy.toml` beside the workspace manifest bans the functions of
-//! `signal-hook` and of `tokio` that register a signal, so a tool that goes
-//! around this crate fails the build. This crate holds the calls that the ban
-//! permits.
+//! The `clippy.toml` beside the workspace manifest bans the usual functions of
+//! `signal-hook` and of `tokio` that register a signal. It also bans
+//! [`iterator`], because a tool that calls it and then starts a thread has the
+//! wrong start order. [`read_in_thread`] holds the correct one. A site that
+//! needs a banned call states its reason with an `#[expect]`. The section Stop
+//! Signals of `CLAUDE.md` lists what the ban does not see.
 
 use std::ffi::c_int;
 use std::io;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
+use std::thread;
 
 #[cfg(unix)]
 pub use signal_hook::iterator::Signals;
 
+mod partial;
 #[cfg(all(unix, feature = "testing"))]
 pub mod testing;
+
+pub use partial::PartialFile;
 
 /// The iterator over the stop signals on a platform with no Unix signals. No
 /// value of it exists, because [`iterator`] gives `None` there. The type lets a
@@ -172,6 +185,10 @@ pub fn signals_to_read() -> Vec<c_int> {
 /// because `signal-hook` keeps its handler until the process ends. Such a signal
 /// then has no effect. Thus a tool keeps the [`Signals`] for its whole run.
 ///
+/// Clippy refuses a call of this function. A tool that must end its thread
+/// before the process ends states that reason with an `#[expect]` at its call
+/// site.
+///
 /// # Errors
 ///
 /// Returns the error of the system when a signal cannot be registered.
@@ -193,6 +210,58 @@ pub fn iterator() -> io::Result<Option<Signals>> {
     {
         Ok(None)
     }
+}
+
+/// Reads the signals of [`signals_to_read`] in a thread named `name`, and
+/// calls `on_signal` with each one that arrives, in order, until the process
+/// ends.
+///
+/// The function returns after the registration, thus a signal that arrives after
+/// the return is always read.
+///
+/// No thread starts when [`signals_to_read`] is empty: the parent set every stop
+/// signal to ignore, or the platform has no Unix signals.
+///
+/// The thread starts before the registration, and it does the registration
+/// itself. Thus a failed start leaves each signal with its default action. This
+/// order is necessary, because a drop of the registration does not give a signal
+/// back to that action. A registration before a failed start thus swallows each
+/// signal.
+///
+/// # Errors
+///
+/// Returns the error of the system when the thread cannot start, or when a
+/// signal cannot be registered. Returns an error too when the thread ends before
+/// the registration.
+///
+/// # Panics
+///
+/// Panics when `name` holds a NUL byte.
+pub fn read_in_thread(name: &str, on_signal: impl FnMut(c_int) + Send + 'static) -> io::Result<()> {
+    if signals_to_read().is_empty() {
+        return Ok(());
+    }
+    let (registered, registration) = mpsc::channel();
+    thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "read_in_thread registers on the thread that reads, which is the order that the ban protects"
+            )]
+            let (result, signals) = match iterator() {
+                Ok(signals) => (Ok(()), signals),
+                Err(error) => (Err(error), None),
+            };
+            // A failed send has no receiver to tell, thus nothing to do.
+            let _ = registered.send(result);
+            if let Some(mut signals) = signals {
+                signals.forever().for_each(on_signal);
+            }
+        })?;
+    registration
+        .recv()
+        .map_err(|_| io::Error::other("the signal thread ended before it registered the signals"))?
 }
 
 /// Makes each signal of [`signals_to_read`] set `flag`.
@@ -222,13 +291,47 @@ pub fn register_flag(flag: &Arc<AtomicBool>) -> io::Result<()> {
 ///
 /// Returns the error of the system when a signal cannot be registered.
 pub fn register_flag_then_exit(flag: &Arc<AtomicBool>) -> io::Result<()> {
+    set_flag_then_exit(flag, None)
+}
+
+/// Does the same as [`register_flag_then_exit`], but a second SIGHUP removes
+/// `partial` before it ends the process.
+///
+/// A closed terminal can send SIGHUP two times to a run in the foreground, less
+/// than 2 ms apart. The person did not ask for the immediate end, and cannot see
+/// the file that stays. Thus the second SIGHUP calls [`PartialFile::remove`],
+/// and then it ends the process with its [`exit_status`]. The first signal can
+/// be any stop signal.
+///
+/// A second SIGINT or SIGTERM ends the process with no cleanup, as
+/// [`register_flag_then_exit`] says.
+///
+/// # Errors
+///
+/// Returns the error of the system when a signal cannot be registered.
+pub fn register_flag_then_exit_with_partial_file(
+    flag: &Arc<AtomicBool>,
+    partial: &PartialFile,
+) -> io::Result<()> {
+    set_flag_then_exit(flag, Some(partial))
+}
+
+/// Registers the two actions of each signal of [`signals_to_read`]: the first
+/// signal sets `flag`, and a second one ends the process. A second SIGHUP
+/// removes `partial` first, when there is one.
+fn set_flag_then_exit(flag: &Arc<AtomicBool>, partial: Option<&PartialFile>) -> io::Result<()> {
     for signal in signals_to_read() {
         // The actions of one signal run in the order of their registration, so
         // the exit must register before the action that sets the flag. On the
         // first signal, the flag is false, thus the exit does nothing and the
         // second action sets the flag. On a second signal, the flag is true,
         // thus the exit ends the process.
-        exit_when_set_on(signal, flag)?;
+        match partial {
+            Some(partial) if signal == SIGHUP => {
+                remove_and_exit_when_set_on(signal, flag, partial)?;
+            }
+            _ => exit_when_set_on(signal, flag)?,
+        }
         set_flag_on(signal, flag)?;
     }
     Ok(())
@@ -270,6 +373,139 @@ fn exit_when_set_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes `signal` remove `partial` and then end the process with its
+/// [`exit_status`], when `flag` is already set.
+///
+/// One action does both, so no other signal comes between a removal that saw a
+/// clear flag and an exit that sees a set one.
+#[cfg(unix)]
+fn remove_and_exit_when_set_on(
+    signal: c_int,
+    flag: &Arc<AtomicBool>,
+    partial: &PartialFile,
+) -> io::Result<()> {
+    let status = exit_status(signal);
+    let flag = Arc::clone(flag);
+    let partial = partial.clone();
+    let action = move || {
+        if flag.load(Ordering::SeqCst) {
+            partial.remove();
+            signal_hook::low_level::exit(status);
+        }
+    };
+    // SAFETY: the action is async-signal-safe and cannot panic. It reads and
+    // writes atomics, and it calls `unlink` and `_exit`, which POSIX lists as
+    // async-signal-safe. `signal-hook` never drops the action, thus no memory is
+    // released in the handler.
+    unsafe { signal_hook::low_level::register(signal, action) }.map(drop)
+}
+
+/// Registers nothing. [`signals_to_read`] is empty on this platform, thus no
+/// caller gives a signal.
+#[cfg(not(unix))]
+fn remove_and_exit_when_set_on(
+    _signal: c_int,
+    _flag: &Arc<AtomicBool>,
+    _partial: &PartialFile,
+) -> io::Result<()> {
+    Ok(())
+}
+
+/// The registered signals of [`signals_to_read`], for a tool that obeys each
+/// one that arrives.
+///
+/// The tool keeps one value for its whole run, and calls [`Self::recv`] again
+/// for each signal. A signal that arrives between two calls, or at the same time
+/// as a different one, stays for a later call. Two arrivals of one signal before
+/// a call can give it only one time.
+///
+/// A drop of the value does not give a signal back to its default action,
+/// because `tokio` keeps each handler until the process ends.
+#[cfg(all(unix, feature = "tokio"))]
+#[derive(Debug)]
+pub struct StopSignals {
+    /// One stream for each signal, in the order of [`STOP_SIGNALS`].
+    streams: Vec<(c_int, tokio::signal::unix::Signal)>,
+}
+
+#[cfg(all(unix, feature = "tokio"))]
+impl StopSignals {
+    /// Registers each signal of [`signals_to_read`] at the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when a signal cannot be registered.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a `tokio` runtime that drives signals.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "stopsignals is the one entrance to this call"
+    )]
+    pub fn register() -> io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        let streams = signals_to_read()
+            .into_iter()
+            .map(|number| Ok((number, signal(SignalKind::from_raw(number))?)))
+            .collect::<io::Result<_>>()?;
+        Ok(Self { streams })
+    }
+
+    /// Waits for the next signal, and gives its number. When more than one
+    /// signal is ready, the order of [`STOP_SIGNALS`] applies.
+    ///
+    /// When the parent set every stop signal to ignore, the wait never ends. A
+    /// drop of the future loses no signal.
+    pub async fn recv(&mut self) -> c_int {
+        // With no stream, each poll is pending, thus the wait never ends. The
+        // poll stops at the first ready stream, so each later one keeps its signal.
+        std::future::poll_fn(|context| {
+            for (number, stream) in &mut self.streams {
+                if stream.poll_recv(context).is_ready() {
+                    return std::task::Poll::Ready(*number);
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+}
+
+/// Ctrl-C, on a platform with no Unix signals, for a tool that obeys each one
+/// that arrives.
+#[cfg(all(not(unix), feature = "tokio"))]
+#[derive(Debug)]
+pub struct StopSignals {
+    /// The stream of Ctrl-C.
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+#[cfg(all(not(unix), feature = "tokio"))]
+impl StopSignals {
+    /// Registers the handler of Ctrl-C at the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system when the handler cannot be registered.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a `tokio` runtime that drives signals.
+    pub fn register() -> io::Result<Self> {
+        Ok(Self {
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+        })
+    }
+
+    /// Waits for the next Ctrl-C, and gives the number of SIGINT.
+    pub async fn recv(&mut self) -> c_int {
+        self.ctrl_c.recv().await;
+        SIGINT
+    }
+}
+
 /// Waits for the first signal of [`signals_to_read`], and gives its number.
 ///
 /// The future registers the signals at its first poll, not at the call. A
@@ -289,28 +525,8 @@ fn exit_when_set_on(_signal: c_int, _flag: &Arc<AtomicBool>) -> io::Result<()> {
 ///
 /// Panics when it is polled outside a `tokio` runtime that drives signals.
 #[cfg(all(unix, feature = "tokio"))]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "stopsignals is the one entrance to this call"
-)]
 pub async fn first_stop_signal() -> io::Result<c_int> {
-    use std::task::Poll;
-    use tokio::signal::unix::{signal, SignalKind};
-
-    let mut streams = Vec::new();
-    for number in signals_to_read() {
-        streams.push((number, signal(SignalKind::from_raw(number))?));
-    }
-    // With no stream, each poll is pending, thus the wait never ends.
-    Ok(std::future::poll_fn(|context| {
-        for (number, stream) in &mut streams {
-            if stream.poll_recv(context).is_ready() {
-                return Poll::Ready(*number);
-            }
-        }
-        Poll::Pending
-    })
-    .await)
+    Ok(StopSignals::register()?.recv().await)
 }
 
 /// Waits for Ctrl-C, and gives the number of SIGINT.
@@ -319,13 +535,8 @@ pub async fn first_stop_signal() -> io::Result<c_int> {
 ///
 /// Returns the error of the system when the handler cannot be registered.
 #[cfg(all(not(unix), feature = "tokio"))]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "stopsignals is the one entrance to this call"
-)]
 pub async fn first_stop_signal() -> io::Result<c_int> {
-    tokio::signal::ctrl_c().await?;
-    Ok(SIGINT)
+    Ok(StopSignals::register()?.recv().await)
 }
 
 #[cfg(test)]

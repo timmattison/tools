@@ -23,5 +23,13 @@ unicode-width.workspace = true
 chrono.workspace = true
 proctree.workspace = true
 
+[dev-dependencies]
+# The tests write the fake `lsof` with
+# `gitscratch::testing::executable::write_executable`, because a stub that
+# `std::fs::write` writes can fail to run with ETXTBSY on Linux.
+gitscratch = { workspace = true, features = ["testing"] }
+# The tests give each run its own temporary directory, so parallel runs never collide.
+tempfile.workspace = true
+
 [lints]
 workspace = true

@@ -55,9 +55,10 @@ const BLACK: (u8, u8, u8) = (0, 0, 0);
 /// - The colors of the screen are resolved before the first frame, and again
 ///   only for a frame that feeds an event, because only a feed changes them.
 ///   The other frames mix the colors that they have.
-/// - The first frame starts with a reset of origin mode and of insert mode and
-///   with the selection of the ASCII set, because the emulator models none of
-///   them and the paint uses absolute positions. The cursor is hidden.
+/// - The first frame starts with a reset of origin mode and of insert mode,
+///   because the emulator models neither one and the paint uses absolute
+///   positions. It also selects the ASCII set, because the paint writes the
+///   characters of the cells as they are. The cursor is hidden.
 ///
 /// # Errors
 /// Returns `NleError::RenderError` with the id of `clip` when the emulator

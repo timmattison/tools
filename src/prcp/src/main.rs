@@ -6,19 +6,28 @@
 #![warn(clippy::cast_possible_truncation)] // Warn on lossy casts (e.g., f64 to u64)
 #![warn(clippy::cast_sign_loss)] // Warn when casting signed to unsigned
 #![warn(clippy::cast_precision_loss)] // Warn when casting to float loses precision
+#![deny(clippy::print_stdout)] // println! panics on a closed terminal; use output::out_line!
+#![deny(clippy::print_stderr)] // eprintln! panics on a closed terminal; use output::err_line!
 
+mod final_stop;
+mod key_turn;
 mod landing;
 mod move_gate;
 mod node_identity;
+mod output;
 mod plan;
+mod terminal;
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::Parser;
 use colored::Colorize;
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyModifiers};
+use final_stop::{FinalStop, NO_SOURCE_REMOVED_AFTER_STOP};
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
+use key_turn::KeyTurn;
 use move_gate::{FileStamp, RunLedger, Verification};
+use output::{err_line, err_text, out_line};
 use plan::{CopyPlan, EntryKind};
 use termbar::{ProgressStyleBuilder, TerminalWidthWatcher};
 // Blake3 imported via blake3 crate (no Digest trait needed)
@@ -55,35 +64,40 @@ fn create_uninit_buffer(size: usize) -> Vec<u8> {
 }
 
 /// RAII guard for terminal raw mode state management.
-/// Ensures raw mode is properly restored even if an error occurs.
-struct RawModeGuard {
+/// Ensures raw mode is properly restored even if an error occurs. A run in the
+/// background leaves the terminal as it is.
+struct RawModeGuard<'a> {
     was_enabled: bool,
     currently_raw: bool,
+    /// Refuses raw mode after a final stop gave the terminal back.
+    final_stop: &'a FinalStop,
 }
 
-impl RawModeGuard {
+impl<'a> RawModeGuard<'a> {
     /// Create a new guard and enable raw mode if possible
-    fn new() -> Self {
-        let was_enabled = crossterm::terminal::enable_raw_mode().is_ok();
+    fn new(final_stop: &'a FinalStop) -> Self {
+        let was_enabled = final_stop.enable_raw_mode();
         Self {
             was_enabled,
             currently_raw: was_enabled,
+            final_stop,
         }
     }
 
     /// Create a disabled guard that never enables raw mode.
     /// Used for multi-file copies where raw mode breaks MultiProgress.
-    fn disabled() -> Self {
+    fn disabled(final_stop: &'a FinalStop) -> Self {
         Self {
             was_enabled: false,
             currently_raw: false,
+            final_stop,
         }
     }
 
     /// Temporarily disable raw mode for user input (returns true if was enabled)
     fn disable_temporarily(&mut self) -> bool {
         if self.currently_raw {
-            let _ = crossterm::terminal::disable_raw_mode();
+            terminal::leave_raw_mode();
             self.currently_raw = false;
             true
         } else {
@@ -94,16 +108,16 @@ impl RawModeGuard {
     /// Re-enable raw mode if it was previously enabled
     fn restore(&mut self) {
         if self.was_enabled && !self.currently_raw {
-            let _ = crossterm::terminal::enable_raw_mode();
+            self.final_stop.enable_raw_mode();
             self.currently_raw = true;
         }
     }
 }
 
-impl Drop for RawModeGuard {
+impl Drop for RawModeGuard<'_> {
     fn drop(&mut self) {
         if self.currently_raw {
-            let _ = crossterm::terminal::disable_raw_mode();
+            terminal::leave_raw_mode();
         }
     }
 }
@@ -112,20 +126,27 @@ impl Drop for RawModeGuard {
 /// Ensures the destination file is properly closed and removed if the copy fails.
 /// This handles all error paths consistently, including Ctrl+C cancellation,
 /// I/O errors, and any other failures during the copy operation.
+/// The [`FinalStop`] holds the path, so each removal takes the same file.
 struct PartialFileGuard<'a> {
-    destination: &'a Path,
-    file: Option<File>,
+    final_stop: &'a FinalStop,
+    file: Option<Arc<File>>,
     defused: bool,
 }
 
 impl<'a> PartialFileGuard<'a> {
-    /// Create a new guard that will clean up the destination file on drop unless defused.
-    fn new(destination: &'a Path, file: File) -> Self {
-        Self {
-            destination,
+    /// Create the destination file, and a guard that will clean it up on drop unless defused.
+    ///
+    /// # Errors
+    /// Returns an error if the destination file cannot be created.
+    fn create(destination: &Path, final_stop: &'a FinalStop) -> Result<Self> {
+        let file = final_stop
+            .create_destination(destination)
+            .context("Failed to create destination file")?;
+        Ok(Self {
+            final_stop,
             file: Some(file),
             defused: false,
-        }
+        })
     }
 
     /// Get a mutable reference to the underlying file for I/O operations.
@@ -136,7 +157,7 @@ impl<'a> PartialFileGuard<'a> {
         clippy::expect_used,
         reason = "invariant: file is always Some until defuse()"
     )]
-    fn file_mut(&mut self) -> &mut File {
+    fn file_mut(&mut self) -> &mut Arc<File> {
         self.file
             .as_mut()
             .expect("PartialFileGuard: file already consumed")
@@ -144,6 +165,7 @@ impl<'a> PartialFileGuard<'a> {
 
     /// Defuse the guard and return the file for final operations.
     /// After calling this, the guard will NOT clean up the destination file on drop.
+    /// A final stop still removes the file, until the watch of the caller ends.
     /// Returns the file so the caller can perform final flush/sync operations.
     ///
     /// # Panics
@@ -152,7 +174,7 @@ impl<'a> PartialFileGuard<'a> {
         clippy::expect_used,
         reason = "invariant: file is always Some until defuse()"
     )]
-    fn defuse(mut self) -> File {
+    fn defuse(mut self) -> Arc<File> {
         self.defused = true;
         self.file
             .take()
@@ -163,10 +185,54 @@ impl<'a> PartialFileGuard<'a> {
 impl Drop for PartialFileGuard<'_> {
     fn drop(&mut self) {
         if !self.defused {
-            // Close the file handle first (important for Windows compatibility)
+            // Let go of the file first. On Windows, this closes it before the removal.
             drop(self.file.take());
-            // Now remove the partial file - ignore errors since we're already in cleanup
-            let _ = fs::remove_file(self.destination);
+            if let Some(cleanup) = self.final_stop.remove_unfinished() {
+                err_line!("{cleanup}");
+            }
+        }
+    }
+}
+
+/// What a step of the run needs before it makes a file or asks a question.
+struct RunControl {
+    /// Gives the keys to a question, so that the key listener does not read them.
+    keys: Arc<KeyTurn>,
+    /// The stop on SIGHUP or SIGTERM, which no question can decline.
+    final_stop: Arc<FinalStop>,
+}
+
+/// The longest wait for the end of the key listener. A listener with a terminal
+/// ends in one of its waits for a key, which is 150 ms.
+const KEY_LISTENER_LIMIT: Duration = Duration::from_secs(1);
+
+/// Wait for the end of the key listener, for at most [`KEY_LISTENER_LIMIT`].
+///
+/// The listener lets go of the other end of `ended` when it ends. It never ends
+/// after its terminal closed, because the read of `crossterm` then never
+/// returns. The run goes on without it, and the end of the process ends it.
+async fn wait_for_key_listener(ended: oneshot::Receiver<()>) {
+    let _ = tokio::time::timeout(KEY_LISTENER_LIMIT, ended).await;
+}
+
+/// Obey each stop signal until the run ends.
+///
+/// SIGINT sets `shutdown`, the cancel request that a question can confirm. Each
+/// other stop signal is a final stop, see [`FinalStop::stop`].
+///
+/// One registration serves the whole run, so no signal is lost between two
+/// waits, or when two signals arrive at the same time.
+async fn obey_stop_signals(
+    mut signals: stopsignals::StopSignals,
+    shutdown: Arc<AtomicBool>,
+    final_stop: Arc<FinalStop>,
+) {
+    loop {
+        let signal = signals.recv().await;
+        if signal == libc::SIGINT {
+            shutdown.store(true, Ordering::SeqCst);
+        } else {
+            final_stop.stop(signal);
         }
     }
 }
@@ -384,7 +450,7 @@ fn resolve_sources(patterns: &[PathBuf], literal: bool, recursive: bool) -> Resu
                         } else if path.is_dir() {
                             // Without --recursive, a move would leave the directory behind
                             // and say nothing. Warn so the user sees it.
-                            eprintln!(
+                            err_line!(
                                 "Warning: Skipping directory '{}' ({RECURSIVE_HINT})",
                                 path.display()
                             );
@@ -427,7 +493,7 @@ fn resolve_sources(patterns: &[PathBuf], literal: bool, recursive: bool) -> Resu
 
     // Warn about glob errors even if we found some files
     if !glob_errors.is_empty() {
-        eprintln!(
+        err_line!(
             "Warning: Some paths could not be accessed during glob expansion:\n  {}",
             glob_errors.join("\n  ")
         );
@@ -446,12 +512,11 @@ const SKIP_WARNING_TAIL: &str = "prcp copies only files, directories, and symlin
 const WALK_ERROR_HEADLINE: &str =
     "Cannot read part of the source tree (use --continue-on-error to copy the rest):";
 
-/// The message for a `--rm` run that stopped before the end of the plan.
-const NO_SOURCE_REMOVED_AFTER_STOP: &str =
-    "No source was removed, because the run stopped before the end.";
-
 /// The failure text for a destination that exists and that prcp did not overwrite.
 const SKIPPED_DESTINATION_EXISTS: &str = "Skipped (destination exists)";
+
+/// What a run says when a person cancels a copy.
+const COPY_CANCELLED: &str = "Copy cancelled by user";
 
 /// The start of the failure text for a symlink that prcp could not recreate.
 const SYMLINK_FAILURE: &str = "Failed to create symlink";
@@ -515,8 +580,8 @@ fn copy_symlink(target: &Path, link: &Path) -> Result<()> {
 fn confirm_overwrite(
     dest: &Path,
     args: &Args,
-    raw_mode_guard: &mut RawModeGuard,
-    input_active: &AtomicBool,
+    raw_mode_guard: &mut RawModeGuard<'_>,
+    keys: &KeyTurn,
 ) -> Result<bool> {
     if args.yes {
         return Ok(true);
@@ -525,10 +590,13 @@ fn confirm_overwrite(
         return Ok(false);
     }
 
-    // Pause key listener while prompting
-    input_active.store(true, Ordering::SeqCst);
+    raw_mode_guard.final_stop.wait_if_stopping();
 
-    eprint!(
+    // The key listener must not read the answer. The guard gives the keys back
+    // on each exit.
+    let _keys = keys.take();
+
+    err_text!(
         "\nDestination '{}' already exists. Overwrite? (y/N): ",
         dest.display()
     );
@@ -540,12 +608,15 @@ fn confirm_overwrite(
     let mut input = String::new();
     io::stdin().read_line(&mut input)?;
 
-    // Re-enable raw mode and resume key listener
+    // Re-enable raw mode
     raw_mode_guard.restore();
-    input_active.store(false, Ordering::SeqCst);
 
     Ok(input.trim().eq_ignore_ascii_case("y"))
 }
+
+/// The longest time that a question waits for the key listener. A listener whose
+/// terminal closed never leaves `crossterm`.
+const LISTENER_LIMIT: Duration = Duration::from_secs(5);
 
 /// The question that lets a person stop the run before the first copy.
 const CONTINUE_QUESTION: &str = "Continue? (y/N): ";
@@ -606,7 +677,7 @@ async fn main() -> Result<()> {
 
     // Tell the user about each node that the plan skips, before any copy starts
     for skipped in plan.skipped() {
-        eprintln!(
+        err_line!(
             "Warning: Skipping '{}' ({}): {SKIP_WARNING_TAIL}",
             skipped.path.display(),
             skipped.reason
@@ -632,76 +703,70 @@ async fn main() -> Result<()> {
         landing::Action::Copy
     };
     if let Some(preview) = landing::describe(&plan, action) {
-        eprint!("{preview}");
+        err_text!("{preview}");
         if !args.yes
             && io::stdin().is_terminal()
             && !ask_to_continue(&mut io::stdin().lock(), &mut io::stderr())?
         {
-            println!("{OPERATION_CANCELLED}");
+            out_line!("{OPERATION_CANCELLED}");
             return Ok(());
         }
     }
 
     // Warn about potentially dangerous combination
     if args.rm && args.continue_on_error && total_files > 1 && !args.yes {
-        eprintln!("Warning: Using --rm with --continue-on-error may result in partial moves.");
-        eprintln!("Some source files may be deleted while others remain if errors occur.");
+        err_line!("Warning: Using --rm with --continue-on-error may result in partial moves.");
+        err_line!("Some source files may be deleted while others remain if errors occur.");
         if !ask_to_continue(&mut io::stdin().lock(), &mut io::stderr())? {
-            println!("{OPERATION_CANCELLED}");
+            out_line!("{OPERATION_CANCELLED}");
             return Ok(());
         }
     }
 
-    // Set up shutdown flag (can be reset if user declines cancellation)
-    let shutdown = Arc::new(AtomicBool::new(false));
-
     // Set up key listener done flag (only set when operation is truly complete)
     let key_listener_done = Arc::new(AtomicBool::new(false));
 
-    // Set up input active flag (pauses key listener while prompting user)
-    let input_active = Arc::new(AtomicBool::new(false));
+    // The key listener and each question take turns to read the keys.
+    let keys = Arc::new(KeyTurn::new(LISTENER_LIMIT));
 
     // Set up pause/resume handling
     let paused = Arc::new(AtomicBool::new(false));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let shutdown_key_listener = shutdown.clone();
     let done_key_listener = key_listener_done.clone();
-    let input_active_key_listener = input_active.clone();
+    let keys_key_listener = keys.clone();
 
     // Set up terminal width watcher for dynamic resize handling.
     // Uses the termbar library for consistent width detection and SIGWINCH handling.
     let term_width_watcher = TerminalWidthWatcher::new();
     let term_width_rx = term_width_watcher.receiver();
 
-    // Spawn SIGINT signal handler as backup to key listener
-    // This ensures graceful shutdown even if raw mode isn't capturing Ctrl+C
-    // (e.g., when spawned threads interfere with terminal handling)
-    //
-    // Uses tokio::select! to race between Ctrl+C and a periodic check of the done flag.
-    // This prevents the task from blocking indefinitely on ctrl_c().await when the
-    // operation completes normally (which would cause a hang when awaiting this task).
-    let shutdown_signal = shutdown.clone();
-    let done_signal = key_listener_done.clone();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "moves to stopsignals in issue #662"
-    )]
-    let signal_task = task::spawn(async move {
-        loop {
-            tokio::select! {
-                result = tokio::signal::ctrl_c() => {
-                    if result.is_ok() {
-                        shutdown_signal.store(true, Ordering::SeqCst);
-                    }
-                }
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    if done_signal.load(Ordering::SeqCst) {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    // Read the stop signals from here on. The registration comes before the first copy, so
+    // each copy has its cleanup. SIGINT is the backup of the key listener, for example when
+    // raw mode does not capture Ctrl+C. The task runs until the process ends, because a
+    // SIGHUP or a SIGTERM must also stop the final check.
+    let final_stop = Arc::new(FinalStop::new(action).context(
+        "Cannot start the threads that clean up after a stop signal. Stop some other programs, \
+         or increase the process limit (ulimit -u), and run prcp again",
+    )?);
+    // The cancel request. A person who declines the cancel resets it.
+    let shutdown = final_stop.cancel_request();
+    let shutdown_key_listener = shutdown.clone();
+    let stop_signals = stopsignals::StopSignals::register()
+        .context("Cannot register the stop signals, so prcp cannot clean up after one")?;
+    // The main thread makes the copy, so it can wait for a stalled mount. A signal must then
+    // go to a different thread.
+    final_stop::leave_stop_signals_to_other_threads().context(
+        "Cannot block the stop signals on the main thread, so prcp cannot clean up after one",
+    )?;
+    task::spawn(obey_stop_signals(
+        stop_signals,
+        shutdown.clone(),
+        final_stop.clone(),
+    ));
+    let control = RunControl {
+        keys: keys.clone(),
+        final_stop: final_stop.clone(),
+    };
 
     // Spawn SIGWINCH signal handler for terminal resize (Unix only).
     // This catches resize events even when raw mode is disabled (multi-file mode).
@@ -709,55 +774,57 @@ async fn main() -> Result<()> {
     // fire; watch channels handle duplicate updates gracefully.
     //
     // Uses channel-based shutdown for clean termination without polling overhead.
-    // Wrapped in Option because we may consume it in an early exit path.
     let (resize_shutdown_tx, resize_shutdown_rx) = oneshot::channel();
-    let mut resize_shutdown_tx = Some(resize_shutdown_tx);
     let resize_task = term_width_watcher.spawn_sigwinch_handler_with_shutdown(resize_shutdown_rx);
 
     // Clone sender for key_task to handle crossterm Event::Resize
     let term_width_tx_key = term_width_watcher.sender().clone();
 
-    // Spawn key listener task
-    let key_task = task::spawn(async move {
+    // Start the key listener. It blocks in each wait for a key, so it has a thread of its own
+    // and does not keep a worker thread from the task that reads the stop signals.
+    let (key_listener_alive, key_listener_ended) = oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        // The drop of this end tells the run that the listener ended.
+        let _alive = key_listener_alive;
         loop {
             // Only exit when operation is truly complete (not just when user pressed Ctrl+C)
             if done_key_listener.load(Ordering::SeqCst) {
                 break;
             }
 
-            // Skip event reading while user is being prompted for input
-            // This prevents the key listener from consuming keystrokes meant for stdin
-            if input_active_key_listener.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
-            }
-
             // Poll with 150ms timeout to balance CPU usage and key responsiveness.
             // This provides acceptable latency for Ctrl+C and pause toggle while
             // still reducing idle CPU consumption compared to shorter intervals.
             // Handles both key events (pause/cancel) and resize events (terminal width).
-            if event::poll(Duration::from_millis(150)).unwrap_or(false) {
-                if let Ok(event) = event::read() {
-                    match event {
-                        Event::Key(key_event) => match key_event.code {
-                            KeyCode::Char(' ') => {
-                                let _ = tx.send(());
-                            }
-                            KeyCode::Char('c')
-                                if key_event.modifiers.contains(KeyModifiers::CONTROL) =>
-                            {
-                                // Just set the flag, don't break - user may decline cancellation
-                                shutdown_key_listener.store(true, Ordering::SeqCst);
-                            }
-                            _ => {}
-                        },
-                        Event::Resize(width, _) => {
-                            // Update terminal width for progress bar resizing
-                            let _ = term_width_tx_key.send(width);
-                        }
-                        _ => {}
+            // A question has the keys while it is open. They are not for the listener then.
+            let Some(next) =
+                keys_key_listener.listen(|| terminal::next_event(Duration::from_millis(150)))
+            else {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            match next {
+                Ok(Some(Event::Key(key_event))) => match key_event.code {
+                    KeyCode::Char(' ') => {
+                        let _ = tx.send(());
                     }
+                    KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+                        // Just set the flag, don't break - user may decline cancellation
+                        shutdown_key_listener.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                },
+                Ok(Some(Event::Resize(width, _))) => {
+                    // Update terminal width for progress bar resizing
+                    let _ = term_width_tx_key.send(width);
                 }
+                Ok(_) => {}
+                // In the background, the keys are for a different program.
+                Err(terminal::NoEvents::NotUsable) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                // The terminal gives no keys, and a new read gives the error again.
+                Err(terminal::NoEvents::Failed) => break,
             }
         }
     });
@@ -767,9 +834,9 @@ async fn main() -> Result<()> {
     // because \n doesn't include \r in raw mode, causing progress bars to scroll.
     // For multi-file copies, Ctrl+C still works via terminal SIGINT.
     let mut raw_mode_guard = if plan.is_single_file() {
-        RawModeGuard::new()
+        RawModeGuard::new(&final_stop)
     } else {
-        RawModeGuard::disabled()
+        RawModeGuard::disabled(&final_stop)
     };
 
     // Set up multi-progress display
@@ -844,7 +911,7 @@ async fn main() -> Result<()> {
     for (index, entry) in plan.entries().iter().enumerate() {
         // Check for shutdown
         if shutdown.load(Ordering::SeqCst) {
-            eprintln!("\nCopy cancelled by user");
+            early_exit_error = Some(COPY_CANCELLED.to_string());
             stopped_early = true;
             break;
         }
@@ -893,7 +960,7 @@ async fn main() -> Result<()> {
         if let EntryKind::Symlink { target } = &entry.kind {
             let dest = &entry.destination;
             if fs::symlink_metadata(dest).is_ok() {
-                if !confirm_overwrite(dest, &args, &mut raw_mode_guard, &input_active)? {
+                if !confirm_overwrite(dest, &args, &mut raw_mode_guard, &keys)? {
                     if args.skip_existing {
                         skipped_existing.push(entry.source.clone());
                         ledger.record_existing_kept(index);
@@ -971,7 +1038,7 @@ async fn main() -> Result<()> {
         // Check if destination exists
         if dest_path.exists() {
             let should_overwrite =
-                confirm_overwrite(&dest_path, &args, &mut raw_mode_guard, &input_active)?;
+                confirm_overwrite(&dest_path, &args, &mut raw_mode_guard, &keys)?;
 
             if !should_overwrite {
                 // When --skip-existing is used, track as skipped (not a failure)
@@ -997,7 +1064,7 @@ async fn main() -> Result<()> {
                     }
                     continue;
                 } else {
-                    println!("Copy cancelled");
+                    out_line!("Copy cancelled");
                     stopped_early = true;
                     break;
                 }
@@ -1043,7 +1110,9 @@ async fn main() -> Result<()> {
             ),
         );
 
-        // Perform the copy
+        // Perform the copy. A final stop removes the destination file until its check has a
+        // result, because a file that no check proved looks like a complete one.
+        let destination_watch = final_stop.watch_destination();
         let result = copy_with_progress(
             source,
             &dest_path,
@@ -1051,7 +1120,7 @@ async fn main() -> Result<()> {
             &filename,
             paused.clone(),
             shutdown.clone(),
-            input_active.clone(),
+            &control,
             &mut rx,
             &term_width_rx,
             args.buffer_size,
@@ -1088,7 +1157,7 @@ async fn main() -> Result<()> {
                         &copy_result.source_hash,
                         &multi,
                         &shutdown,
-                        &input_active,
+                        &control,
                         &term_width_rx,
                         args.buffer_size,
                     ) {
@@ -1114,10 +1183,8 @@ async fn main() -> Result<()> {
                         }
                         Err(VerifyError::Cancelled) => {
                             // User already confirmed cancellation via prompt inside verify_destination
-                            if let Err(e) = fs::remove_file(&dest_path) {
-                                eprintln!("Warning: Failed to remove destination file: {}", e);
-                            } else {
-                                eprintln!("Destination file deleted.");
+                            if let Some(cleanup) = final_stop.remove_unfinished() {
+                                err_line!("{cleanup}");
                             }
                             // Reduce batch total since verify won't complete
                             if let Some(ref pb) = batch_pb {
@@ -1138,7 +1205,7 @@ async fn main() -> Result<()> {
                             }
                         }
                         Err(VerifyError::Failed(error_msg)) => {
-                            eprintln!("\n{}", error_msg);
+                            err_line!("\n{}", error_msg);
                             // Reduce batch total since verify failed
                             if let Some(ref pb) = batch_pb {
                                 current_total_batch_bytes =
@@ -1173,6 +1240,10 @@ async fn main() -> Result<()> {
                         pb.set_message(format!("({}/{})", completed_files, total_files));
                     }
                 }
+
+                // The watch holds a handle of the destination. End it before the record, because
+                // the last close of a file can change the modification time that the record keeps.
+                drop(destination_watch);
 
                 // Record the copy and how the loop proved it. The final check compares the
                 // record with the tree, and a move removes a source only after a Blake3 check.
@@ -1236,27 +1307,26 @@ async fn main() -> Result<()> {
                         pb.set_length(current_total_batch_bytes);
                     }
                 } else {
-                    // Clean up and bail (raw mode cleaned up by RawModeGuard on drop)
-                    key_listener_done.store(true, Ordering::SeqCst);
-                    drop(resize_shutdown_tx.take()); // Signal resize task to exit
-                    drop(raw_mode_guard); // Explicitly drop to restore terminal before cleanup
-                    if let Some(ref pb) = batch_pb {
-                        pb.finish_and_clear();
-                    }
-                    let _ = key_task.await;
-                    let _ = signal_task.await;
-                    let _ = resize_task.await;
-                    anyhow::bail!("Failed to copy '{}': {}", source.display(), e);
+                    early_exit_error = Some(format!(
+                        "Failed to copy '{}': {}",
+                        source.display(),
+                        error_msg
+                    ));
+                    stopped_early = true;
+                    break;
                 }
             }
         }
     }
 
+    // No entry comes after the last one, so the loop does not see a cancel of its copy.
+    stopped_early |= final_stop.cancels_the_move();
+
     // Set the directory permissions last, so a read-only source directory does not
     // stop the copy of its contents. A run that stopped early leaves them as they are.
     if !stopped_early {
         for (path, error) in plan.apply_directory_permissions() {
-            eprintln!(
+            err_line!(
                 "Warning: Cannot set the permissions of '{}': {}",
                 path.display(),
                 error
@@ -1264,9 +1334,9 @@ async fn main() -> Result<()> {
         }
     }
 
-    // Signal key listener and signal handler to exit (operation complete)
+    // Signal key listener to exit (operation complete)
     key_listener_done.store(true, Ordering::SeqCst);
-    drop(resize_shutdown_tx.take()); // Signal resize task to exit
+    drop(resize_shutdown_tx); // Signal resize task to exit
 
     // Restore terminal state (drop the guard to disable raw mode)
     drop(raw_mode_guard);
@@ -1277,34 +1347,48 @@ async fn main() -> Result<()> {
     }
 
     // Wait for background tasks to finish
-    let _ = key_task.await;
-    let _ = signal_task.await;
+    wait_for_key_listener(key_listener_ended).await;
     let _ = resize_task.await;
 
     // Final check: walk the source and the destination again, and report each change
     // that prcp did not make. With --rm, the gate then removes the originals of each
     // source that passed. A run that stopped early checks nothing and removes nothing.
+    // A SIGHUP or a SIGTERM during the check ends the process with no source removed. One
+    // during the removal waits for its end, so no source is left in two parts. A cancel
+    // during the check of a move also removes no source.
     let mut run_report = None;
-    if stopped_early {
-        if args.rm {
-            eprintln!("{NO_SOURCE_REMOVED_AFTER_STOP}");
-        }
-    } else {
-        let report = ledger.finish();
-        for line in report.error_lines() {
-            eprintln!("{line}");
-        }
-        if !args.quiet && !report.removed.is_empty() {
-            println!(
+    let checked = (!stopped_early).then(|| ledger.check());
+    let removal = checked
+        .as_ref()
+        .and_then(|checked| final_stop.start_removal(checked));
+    if let (Some(checked), Some(removal)) = (checked, removal) {
+        let report = checked.finish(&removal);
+        let errors = report.error_lines();
+        let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
+            format!(
                 "Moved {} source(s): removed the originals after verification.",
                 report.removed.len()
-            );
+            )
+        });
+        removal.end(&[errors.as_slice(), moved.as_slice()].concat());
+        for line in &errors {
+            err_line!("{line}");
+        }
+        if let Some(line) = moved {
+            out_line!("{line}");
         }
         run_report = Some(report);
+    } else if args.rm {
+        if final_stop.cancels_the_move() {
+            early_exit_error.get_or_insert_with(|| COPY_CANCELLED.to_string());
+        }
+        err_line!("{NO_SOURCE_REMOVED_AFTER_STOP}");
     }
 
-    // Check for early exit error (set during verification cancellation)
+    // An early exit error is a cancel or a fatal error that stopped the run. The
+    // failures that came before it still go to the person.
     if let Some(error_msg) = early_exit_error {
+        report_failures(&failures);
         anyhow::bail!("{}", error_msg);
     }
 
@@ -1321,7 +1405,7 @@ async fn main() -> Result<()> {
             if !args.no_verify && total_verify_duration > Duration::ZERO {
                 let verify_speed = format_speed(total_bytes_copied, total_verify_duration);
                 let verify_time = format_duration(total_verify_duration);
-                println!(
+                out_line!(
                     "\n{} Copied {} of {} files ({}, copy: {} @ {}, verify: {} @ {})",
                     "Summary:".bold(),
                     successful_copies,
@@ -1334,7 +1418,7 @@ async fn main() -> Result<()> {
                 );
             } else {
                 // Either --no-verify was used, or all verifications failed
-                println!(
+                out_line!(
                     "\n{} Copied {} of {} files ({}, {} @ {})",
                     "Summary:".bold(),
                     successful_copies,
@@ -1346,13 +1430,13 @@ async fn main() -> Result<()> {
             }
         } else {
             // All copies failed - show summary without timing stats
-            println!("\n{} Copied 0 of {} files", "Summary:".bold(), total_files);
+            out_line!("\n{} Copied 0 of {} files", "Summary:".bold(), total_files);
         }
     }
 
     // Report skipped files (when using --skip-existing)
     if !skipped_existing.is_empty() {
-        println!(
+        out_line!(
             "\nSkipped {} file(s) (already exist):",
             skipped_existing.len()
         );
@@ -1361,16 +1445,12 @@ async fn main() -> Result<()> {
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
-            println!("  {}", filename);
+            out_line!("  {}", filename);
         }
     }
 
-    // Report failures
+    report_failures(&failures);
     if !failures.is_empty() {
-        eprintln!("\nFailures ({}):", failures.len());
-        for (path, error) in &failures {
-            eprintln!("  {}: {}", path.display(), error);
-        }
         anyhow::bail!("{} file(s) failed to copy", failures.len());
     }
 
@@ -1380,6 +1460,18 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Print the list of the sources that failed, each with its error. Print nothing
+/// when the list is empty.
+fn report_failures(failures: &[(PathBuf, String)]) {
+    if failures.is_empty() {
+        return;
+    }
+    err_line!("\nFailures ({}):", failures.len());
+    for (path, error) in failures {
+        err_line!("  {}: {}", path.display(), error);
+    }
 }
 
 /// A Blake3 hash value.
@@ -1456,10 +1548,10 @@ enum CopyMessage {
 /// Calculate Blake3 hash of a file with optional progress indicator, cancellation, and resize support.
 ///
 /// If `shutdown` is provided and becomes true during calculation, the behavior depends
-/// on whether `input_active` is also provided:
-/// - With `input_active`: Prompts user to confirm cancellation. If declined, resets
+/// on whether `control` is also provided:
+/// - With `control`: Prompts user to confirm cancellation. If declined, resets
 ///   shutdown flag and resumes hashing from current position (state preserved).
-/// - Without `input_active`: Returns error immediately for caller to handle.
+/// - Without `control`: Returns error immediately for caller to handle.
 ///
 /// If `term_width_rx` and `filename` are provided, the progress bar style will be
 /// updated when the terminal is resized.
@@ -1467,7 +1559,7 @@ fn calculate_file_hash(
     path: &Path,
     pb: Option<&ProgressBar>,
     shutdown: Option<&Arc<AtomicBool>>,
-    input_active: Option<&Arc<AtomicBool>>,
+    control: Option<&RunControl>,
     term_width_rx: Option<&watch::Receiver<u16>>,
     filename: Option<&str>,
     buffer_size: usize,
@@ -1497,9 +1589,9 @@ fn calculate_file_hash(
         // Check for cancellation before each read (keep responsive)
         if let Some(shutdown_flag) = shutdown {
             if shutdown_flag.load(Ordering::SeqCst) {
-                // If we have input_active, prompt user (verification case with resume support)
-                if let Some(input_flag) = input_active {
-                    if prompt_cancel_verification(path, input_flag) {
+                // If we have control, prompt user (verification case with resume support)
+                if let Some(control) = control {
+                    if prompt_cancel_verification(path, control) {
                         // User confirmed cancellation
                         anyhow::bail!("Verification cancelled by user");
                     }
@@ -1509,7 +1601,7 @@ fn calculate_file_hash(
                         progress.set_message("Resuming...");
                     }
                 } else {
-                    // No input_active = just bail (copy hashing case)
+                    // No control = just bail (copy hashing case)
                     anyhow::bail!("Verification cancelled by user");
                 }
             }
@@ -1646,7 +1738,7 @@ fn verify_destination(
     expected_hash: &Blake3Hash,
     multi: &MultiProgress,
     shutdown: &Arc<AtomicBool>,
-    input_active: &Arc<AtomicBool>,
+    control: &RunControl,
     term_width_rx: &watch::Receiver<u16>,
     buffer_size: usize,
 ) -> Result<VerifyResult, VerifyError> {
@@ -1675,7 +1767,7 @@ fn verify_destination(
         destination,
         Some(&pb),
         Some(shutdown),
-        Some(input_active),
+        Some(control),
         Some(term_width_rx),
         Some(&filename),
         buffer_size,
@@ -1708,110 +1800,122 @@ fn verify_destination(
 
 /// Prompt user to confirm copy cancellation.
 ///
-/// Returns true if user confirms cancellation, false to continue.
-/// Uses crossterm event reading to capture Ctrl+C as a key event (not SIGINT).
-/// Pressing Ctrl+C at this prompt is treated as confirmation to cancel.
-fn prompt_cancel_copy(destination: &Path, input_active: &Arc<AtomicBool>) -> bool {
-    // Pause key listener while we handle input ourselves
-    input_active.store(true, Ordering::SeqCst);
-
-    // Disable raw mode temporarily to print prompt with proper line handling
-    let _ = crossterm::terminal::disable_raw_mode();
-    eprint!(
-        "\nCancel copy? Partial file '{}' will be deleted. (y/N): ",
-        destination.display()
-    );
-    let _ = io::stderr().flush();
-
-    // Re-enable raw mode to capture Ctrl+C as key event (not SIGINT)
-    let _ = crossterm::terminal::enable_raw_mode();
-
-    // Read user response using crossterm events
-    let confirmed = read_yes_no_with_ctrlc();
-
-    // Resume key listener
-    input_active.store(false, Ordering::SeqCst);
-
-    confirmed
+/// Returns true when the run cancels, false to continue. See
+/// [`confirm_cancel`].
+fn prompt_cancel_copy(destination: &Path, control: &RunControl) -> bool {
+    confirm_cancel(
+        &format!(
+            "\nCancel copy? Partial file '{}' will be deleted. (y/N): ",
+            destination.display()
+        ),
+        control,
+    )
 }
 
 /// Prompt user to confirm verification cancellation.
 ///
-/// Returns true if user confirms cancellation, false to continue/resume.
-/// Uses crossterm event reading to capture Ctrl+C as a key event (not SIGINT).
-/// Pressing Ctrl+C at this prompt is treated as confirmation to cancel.
-fn prompt_cancel_verification(destination: &Path, input_active: &Arc<AtomicBool>) -> bool {
-    // Pause key listener while we handle input ourselves
-    input_active.store(true, Ordering::SeqCst);
+/// Returns true when the run cancels, false to continue. See
+/// [`confirm_cancel`].
+fn prompt_cancel_verification(destination: &Path, control: &RunControl) -> bool {
+    confirm_cancel(
+        &format!(
+            "\nCancel verification? File '{}' will be deleted. (y/N): ",
+            destination.display()
+        ),
+        control,
+    )
+}
+
+/// Ask `question`, and tell whether the run cancels.
+///
+/// A run that cannot use its terminal cancels and asks nothing, because nobody
+/// can answer. Uses crossterm event reading to capture Ctrl+C as a key event
+/// (not SIGINT). Pressing Ctrl+C at the question confirms the cancel.
+///
+/// A cancel leaves raw mode, so each later line starts at the left edge. A run
+/// that continues gets back the mode of the terminal that the question found.
+fn confirm_cancel(question: &str, control: &RunControl) -> bool {
+    control.final_stop.wait_if_stopping();
+    if !terminal::is_usable() {
+        return true;
+    }
+
+    // The key listener must not read the answer.
+    let _keys = control.keys.take();
+
+    // A run of more than one file, and a run that started in the background,
+    // are in line mode here.
+    let was_raw = terminal::is_raw();
 
     // Disable raw mode temporarily to print prompt with proper line handling
-    let _ = crossterm::terminal::disable_raw_mode();
-    eprint!(
-        "\nCancel verification? File '{}' will be deleted. (y/N): ",
-        destination.display()
-    );
+    terminal::leave_raw_mode();
+    err_text!("{question}");
     let _ = io::stderr().flush();
 
     // Re-enable raw mode to capture Ctrl+C as key event (not SIGINT)
-    let _ = crossterm::terminal::enable_raw_mode();
+    control.final_stop.enable_raw_mode();
 
     // Read user response using crossterm events
-    let confirmed = read_yes_no_with_ctrlc();
-
-    // Resume key listener
-    input_active.store(false, Ordering::SeqCst);
-
-    confirmed
+    let cancels = read_yes_no_with_ctrlc(&control.final_stop);
+    if cancels || !was_raw {
+        terminal::leave_raw_mode();
+    }
+    cancels
 }
 
 /// Read a yes/no response using crossterm events.
 /// Returns true for 'y'/'Y' or Ctrl+C, false for any other input followed by Enter.
-fn read_yes_no_with_ctrlc() -> bool {
+/// Also returns true when the terminal gives no more events, for example after
+/// the run goes to the background.
+fn read_yes_no_with_ctrlc(final_stop: &FinalStop) -> bool {
     let mut input = String::new();
 
     loop {
-        if event::poll(Duration::from_millis(100)).unwrap_or(false) {
-            if let Ok(Event::Key(key_event)) = event::read() {
-                // Only process key press events, not release events
-                if key_event.kind != crossterm::event::KeyEventKind::Press {
-                    continue;
-                }
+        let key_event = match terminal::next_event(Duration::from_millis(100)) {
+            Ok(Some(Event::Key(key_event))) => key_event,
+            Ok(_) => continue,
+            // Nobody can answer the question now.
+            Err(_) => return true,
+        };
 
-                match key_event.code {
-                    KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                        // Ctrl+C means "yes, cancel"
-                        // Print newline for clean output
-                        let _ = crossterm::terminal::disable_raw_mode();
-                        eprintln!();
-                        let _ = crossterm::terminal::enable_raw_mode();
-                        return true;
-                    }
-                    KeyCode::Enter => {
-                        // Print newline for clean output
-                        let _ = crossterm::terminal::disable_raw_mode();
-                        eprintln!();
-                        let _ = crossterm::terminal::enable_raw_mode();
-                        // Check if input was "y" or "Y"
-                        return input.trim().eq_ignore_ascii_case("y");
-                    }
-                    KeyCode::Char(c) => {
-                        input.push(c);
-                        // Echo the character
-                        let _ = crossterm::terminal::disable_raw_mode();
-                        eprint!("{}", c);
-                        let _ = io::stderr().flush();
-                        let _ = crossterm::terminal::enable_raw_mode();
-                    }
-                    KeyCode::Backspace if input.pop().is_some() => {
-                        // Erase character from display
-                        let _ = crossterm::terminal::disable_raw_mode();
-                        eprint!("\x08 \x08"); // backspace, space, backspace
-                        let _ = io::stderr().flush();
-                        let _ = crossterm::terminal::enable_raw_mode();
-                    }
-                    _ => {}
-                }
+        // Only process key press events, not release events
+        if key_event.kind != crossterm::event::KeyEventKind::Press {
+            continue;
+        }
+
+        match key_event.code {
+            KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+                // Ctrl+C means "yes, cancel"
+                // Print newline for clean output
+                terminal::leave_raw_mode();
+                err_line!();
+                final_stop.enable_raw_mode();
+                return true;
             }
+            KeyCode::Enter => {
+                // Print newline for clean output
+                terminal::leave_raw_mode();
+                err_line!();
+                final_stop.enable_raw_mode();
+                // Check if input was "y" or "Y"
+                return input.trim().eq_ignore_ascii_case("y");
+            }
+            KeyCode::Char(c) => {
+                input.push(c);
+                // Echo the character
+                terminal::leave_raw_mode();
+                err_text!("{}", c);
+                let _ = io::stderr().flush();
+                final_stop.enable_raw_mode();
+            }
+            KeyCode::Backspace if input.pop().is_some() => {
+                // Erase character from display
+                terminal::leave_raw_mode();
+                err_text!("\x08 \x08"); // backspace, space, backspace
+                let _ = io::stderr().flush();
+                final_stop.enable_raw_mode();
+            }
+            _ => {}
         }
     }
 }
@@ -1970,7 +2074,7 @@ async fn copy_with_progress(
     filename: &str,
     paused: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
-    input_active: Arc<AtomicBool>,
+    control: &RunControl,
     rx: &mut mpsc::UnboundedReceiver<()>,
     term_width_rx: &watch::Receiver<u16>,
     buffer_size: usize,
@@ -1985,7 +2089,7 @@ async fn copy_with_progress(
             filename,
             paused,
             shutdown,
-            input_active,
+            control,
             rx,
             term_width_rx,
             buffer_size,
@@ -1999,7 +2103,7 @@ async fn copy_with_progress(
             filename,
             paused,
             shutdown,
-            input_active,
+            control,
             rx,
             term_width_rx,
             buffer_size,
@@ -2024,7 +2128,7 @@ async fn copy_sequential(
     filename: &str,
     paused: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
-    input_active: Arc<AtomicBool>,
+    control: &RunControl,
     rx: &mut mpsc::UnboundedReceiver<()>,
     term_width_rx: &watch::Receiver<u16>,
     buffer_size: usize,
@@ -2041,14 +2145,12 @@ async fn copy_sequential(
     // Hint sequential read pattern for source file
     hint_sequential_io(&src_file);
 
-    let dst_file = File::create(destination).context("Failed to create destination file")?;
-
-    // Preallocate space to reduce fragmentation and improve write performance
-    try_preallocate(&dst_file, file_size);
-
     // Use RAII guard to ensure partial file cleanup on any error path
     // (Ctrl+C, I/O errors, etc.). The guard is defused on successful completion.
-    let mut guard = PartialFileGuard::new(destination, dst_file);
+    let mut guard = PartialFileGuard::create(destination, &control.final_stop)?;
+
+    // Preallocate space to reduce fragmentation and improve write performance
+    try_preallocate(guard.file_mut(), file_size);
 
     let mut buffer = create_uninit_buffer(buffer_size);
     let mut total_bytes = 0_u64;
@@ -2069,10 +2171,8 @@ async fn copy_sequential(
     loop {
         // Check for shutdown - prompt user for confirmation (keep responsive)
         if shutdown.load(Ordering::SeqCst) {
-            if prompt_cancel_copy(destination, &input_active) {
-                return Err(anyhow::anyhow!(
-                    "Copy cancelled by user (partial destination file deleted)"
-                ));
+            if prompt_cancel_copy(destination, control) {
+                return Err(anyhow::anyhow!(COPY_CANCELLED));
             }
             // User declined cancellation - reset flag and continue
             shutdown.store(false, Ordering::SeqCst);
@@ -2101,10 +2201,8 @@ async fn copy_sequential(
 
             // Check for shutdown while paused - prompt user for confirmation
             if shutdown.load(Ordering::SeqCst) {
-                if prompt_cancel_copy(destination, &input_active) {
-                    return Err(anyhow::anyhow!(
-                        "Copy cancelled by user (partial destination file deleted)"
-                    ));
+                if prompt_cancel_copy(destination, control) {
+                    return Err(anyhow::anyhow!(COPY_CANCELLED));
                 }
                 // User declined cancellation - reset flag and continue
                 shutdown.store(false, Ordering::SeqCst);
@@ -2177,7 +2275,7 @@ async fn copy_sequential(
     let metadata = fs::metadata(source)?;
     fs::set_permissions(destination, metadata.permissions())?;
 
-    // Explicitly close the destination file before verification can occur
+    // Let go of the file. On Unix, the watch of the destination can keep it open until its end.
     drop(dst_file);
 
     // Finalize the hash
@@ -2221,7 +2319,7 @@ async fn copy_parallel(
     filename: &str,
     paused: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
-    input_active: Arc<AtomicBool>,
+    control: &RunControl,
     rx: &mut mpsc::UnboundedReceiver<()>,
     term_width_rx: &watch::Receiver<u16>,
     buffer_size: usize,
@@ -2241,14 +2339,11 @@ async fn copy_parallel(
     // Hint sequential read pattern for source file
     hint_sequential_io(&src_file);
 
-    // Create destination file
-    let dst_file = File::create(destination).context("Failed to create destination file")?;
+    // Create destination file. The RAII guard ensures partial file cleanup on any error path
+    let mut guard = PartialFileGuard::create(destination, &control.final_stop)?;
 
     // Preallocate space to reduce fragmentation and improve write performance
-    try_preallocate(&dst_file, file_size);
-
-    // Use RAII guard to ensure partial file cleanup on any error path
-    let mut guard = PartialFileGuard::new(destination, dst_file);
+    try_preallocate(guard.file_mut(), file_size);
 
     // Bounded channel for reader → writer communication
     let (data_tx, data_rx) = std::sync::mpsc::sync_channel::<CopyMessage>(PARALLEL_CHANNEL_DEPTH);
@@ -2339,15 +2434,13 @@ async fn copy_parallel(
 
         // Check for shutdown - prompt user for confirmation
         if shutdown.load(Ordering::SeqCst) {
-            if prompt_cancel_copy(destination, &input_active) {
+            if prompt_cancel_copy(destination, control) {
                 // User confirmed cancellation
                 // Per issue #86: unpause reader so it can exit, then drop receiver
                 paused.store(false, Ordering::SeqCst);
                 drop(data_rx);
                 // Don't block waiting for reader - it will exit on its own
-                return Err(anyhow::anyhow!(
-                    "Copy cancelled by user (partial destination file deleted)"
-                ));
+                return Err(anyhow::anyhow!(COPY_CANCELLED));
             }
             // User declined cancellation - reset flag and continue
             shutdown.store(false, Ordering::SeqCst);
@@ -2366,12 +2459,10 @@ async fn copy_parallel(
 
             // Check for shutdown while paused
             if shutdown.load(Ordering::SeqCst) {
-                if prompt_cancel_copy(destination, &input_active) {
+                if prompt_cancel_copy(destination, control) {
                     paused.store(false, Ordering::SeqCst);
                     drop(data_rx);
-                    return Err(anyhow::anyhow!(
-                        "Copy cancelled by user (partial destination file deleted)"
-                    ));
+                    return Err(anyhow::anyhow!(COPY_CANCELLED));
                 }
                 shutdown.store(false, Ordering::SeqCst);
             }
@@ -2471,7 +2562,7 @@ async fn copy_parallel(
     let metadata = fs::metadata(source)?;
     fs::set_permissions(destination, metadata.permissions())?;
 
-    // Explicitly close the destination file
+    // Let go of the file. On Unix, the watch of the destination can keep it open until its end.
     drop(dst_file);
 
     // Finalize the hash

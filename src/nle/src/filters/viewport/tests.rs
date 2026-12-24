@@ -1055,7 +1055,9 @@ fn assert_screen(
 /// start and the end of the range, check the replay of the rendered recording
 /// against the replay of the original. Inside the range it must show the
 /// masked screen. At the start of the range and after it, it must show the
-/// screen of the original, the cursor included, with no mask.
+/// screen of the original, the cursor included, with no mask. Outside the
+/// range it must also have the default colors that OSC 10 and OSC 11 gave the
+/// original.
 ///
 /// Returns the rendered recording.
 fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &Shape) -> Recording {
@@ -1098,6 +1100,16 @@ fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &S
         let mask: Option<(&[usize], &[usize])> =
             inside.then_some((rows.as_slice(), columns.as_slice()));
         assert_screen(&reference, &output, mask, &label);
+        if !inside {
+            assert_eq!(
+                (output.foreground_override(), output.background_override()),
+                (
+                    reference.foreground_override(),
+                    reference.background_override()
+                ),
+                "{label}: the default colors of the text and the background"
+            );
+        }
     }
     feed_events_until(&rendered.events, &mut next_rendered, &mut output, f64::MAX);
     assert_eq!(next_rendered, rendered.events.len());
@@ -1215,6 +1227,39 @@ fn a_range_keeps_the_line_drawing_set_before_it_and_gives_it_back() {
 #[test]
 fn a_range_gives_the_line_drawing_set_back_when_the_range_turns_it_on() {
     let stream = [(1.0, "ab"), (4.0, "\x1b(0lqk\r\n"), (7.0, "\x1b[3;1Hmqj")];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_gives_the_set_of_g1_back_when_the_range_designates_it() {
+    // The program selects G1 with SO after the range, thus the restore must
+    // give the designation of G1, although no cell shows it.
+    let stream = [(1.0, "ab"), (4.0, "\x1b)0"), (7.0, "\x1b[3;1H\x0emqj\x0fq")];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_that_starts_with_g1_selected_repaints_ascii_text_as_ascii() {
+    let stream = [
+        (1.0, "\r\nquick\x1b)0\x0e"),
+        (4.0, "\x1b[1S"),
+        (7.0, "\x0fdone \x0eqq"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_that_starts_in_an_open_sequence_with_g1_selected_still_selects_g0() {
+    // The OSC is open at the start of the range. The terminal drops an SI that
+    // comes before an ESC.
+    let stream = [
+        (1.0, "ab\x0e\x1b]0;ti"),
+        (4.0, "tle\x07\x1b)0\x0f"),
+        (7.0, "\x1b[3;1Hlqk"),
+    ];
 
     assert_range_property_each_shape(&stream, 3.0, 6.0);
 }
@@ -1447,13 +1492,13 @@ fn an_osc_that_the_end_of_a_range_splits_is_finished_after_the_range() {
 #[test]
 fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_after_the_range() {
     for stream in [
-        // An ESC inside a control sequence starts a new one (Step::Restarted).
+        // An ESC inside a control sequence starts a new one.
         [
             (1.0, "before\r\n"),
             (4.0, "inside\x1b[3\x1b["),
             (7.0, "31mred after"),
         ],
-        // An ESC that does not start an ST ends an OSC (Step::EscapeBreak).
+        // An ESC that does not start an ST ends an OSC.
         [
             (1.0, "before\r\n"),
             (4.0, "inside\x1b]2;ti\x1b["),
@@ -1474,6 +1519,104 @@ fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_afte
     ] {
         assert_range_property_each_shape(&stream, 3.0, 6.0);
     }
+}
+
+#[test]
+fn a_default_color_that_the_end_of_a_range_splits_is_set_after_the_range() {
+    for stream in [
+        // The end of the range splits the ST of an OSC. The emulator runs the
+        // OSC at the ESC.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000\x1b"),
+            (7.0, "\\after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]10;#00ff00\x1b"),
+            (7.0, "\\after"),
+        ],
+        // The ESC starts a control sequence, and not an ST.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000\x1b"),
+            (7.0, "[31mred after"),
+        ],
+        // The end of the range splits the text of the OSC. The color must not
+        // change before the rest of the text comes.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000"),
+            (7.0, "\x1b\\after"),
+        ],
+    ] {
+        assert_range_property_each_shape(&stream, 3.0, 6.0);
+    }
+}
+
+#[test]
+fn text_after_an_8_bit_introducer_shows_one_time_at_the_end_of_a_range() {
+    // The emulator opens no sequence at an 8-bit introducer, thus it prints the
+    // characters after it.
+    for stream in [
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{9b}3"),
+            (7.0, "1mred after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{9d}2;ti"),
+            (7.0, "tle\x07after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{90}q"),
+            (7.0, "text\x1b\\after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b[3\u{9b}"),
+            (7.0, "1mred after"),
+        ],
+    ] {
+        assert_range_property_each_shape(&stream, 3.0, 6.0);
+    }
+}
+
+#[test]
+fn a_shift_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
+    // The ESC ends the OSC and starts a new sequence. The terminal runs the SI
+    // and the SO inside that sequence, thus G1 stays selected.
+    let stream = [
+        (1.0, "ab\x1b)0\x0e"),
+        (4.0, "\x1b]0;ti\x1b\x0f\x0e"),
+        (7.0, "[3;1Hqqq"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_line_feed_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
+    let stream = [
+        (1.0, "before\r\n"),
+        (4.0, "inside\x1b]0;ti\x1b\n"),
+        (7.0, "[31mred after"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_backspace_after_the_esc_that_ends_a_string_runs_one_time_at_the_end_of_a_range() {
+    let stream = [
+        (1.0, "before\r\n"),
+        (4.0, "inside\x1bPtext\x1b\x08"),
+        (7.0, "[31mred after"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
 }
 
 // Tests of the reset of the palette.

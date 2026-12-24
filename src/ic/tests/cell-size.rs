@@ -112,7 +112,7 @@ const ATTRIBUTES_ANSWER: &[u8] = b"\x1b[?62;4c";
 /// A run that works spends almost none of this. The budget is here for a run
 /// that asks nothing at all, and it is generous because a loaded machine starts
 /// a process late.
-const QUESTION_BUDGET: Duration = Duration::from_secs(10);
+const QUESTION_BUDGET: Duration = testwait::EVENT_BOUND;
 
 /// One answer of a terminal, and the picture that `ic` must draw for it.
 struct Case {

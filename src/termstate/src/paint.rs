@@ -1,46 +1,51 @@
-//! The writer of the repaint module: a model of the output terminal and the
-//! escape sequences that bring it to a target screen.
+//! The model of an output terminal, and the escape sequences that bring that
+//! terminal to a target screen.
+//!
+//! The [`Writer`] writes only the cells that differ from its model. Each color
+//! goes out in the form of its [`ColorSource`], thus a default color stays the
+//! default color of the output terminal. `nle` writes the events of a recording
+//! with it, and `beta play` draws a recording that has annotations with it.
 
-use termstate::ColorSource;
+use crate::{Cell, ColorSource, TerminalState, WIDE_CONTINUATION};
 use unicode_width::UnicodeWidthChar;
 
 /// How a cell looks: its two color sources and its attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct Look {
+pub struct Look {
     /// The source of the foreground color.
-    pub(crate) fg: ColorSource,
+    pub fg: ColorSource,
     /// The source of the background color.
-    pub(crate) bg: ColorSource,
+    pub bg: ColorSource,
     /// Whether the character is bold.
-    pub(crate) bold: bool,
+    pub bold: bool,
     /// Whether the character is italic.
-    pub(crate) italic: bool,
+    pub italic: bool,
     /// Whether the character is underlined.
-    pub(crate) underline: bool,
+    pub underline: bool,
     /// Whether the character is dim.
-    pub(crate) dim: bool,
+    pub dim: bool,
     /// Whether the character is blinking.
-    pub(crate) blink: bool,
+    pub blink: bool,
     /// Whether the character is in reverse video.
-    pub(crate) reverse: bool,
+    pub reverse: bool,
     /// Whether the character is hidden.
-    pub(crate) hidden: bool,
+    pub hidden: bool,
     /// Whether the character is struck through.
-    pub(crate) strikethrough: bool,
+    pub strikethrough: bool,
 }
 
 /// One cell of a screen: a character and its look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Glyph {
+pub struct Glyph {
     /// The character of the cell.
-    pub(crate) ch: char,
+    pub ch: char,
     /// How the cell looks.
-    pub(crate) look: Look,
+    pub look: Look,
 }
 
 impl Glyph {
     /// The blank glyph: a space with the default colors and no attribute.
-    pub(crate) const BLANK: Glyph = Glyph {
+    pub const BLANK: Glyph = Glyph {
         ch: ' ',
         look: Look {
             fg: ColorSource::Default,
@@ -57,9 +62,37 @@ impl Glyph {
     };
 }
 
+/// The glyph that an emulator cell shows.
+pub fn glyph_of(cell: &Cell) -> Glyph {
+    Glyph {
+        ch: cell.ch,
+        look: Look {
+            fg: cell.fg_source,
+            bg: cell.bg_source,
+            bold: cell.bold,
+            italic: cell.italic,
+            underline: cell.underline,
+            dim: cell.dim,
+            blink: cell.blink,
+            reverse: cell.reverse,
+            hidden: cell.hidden,
+            strikethrough: cell.strikethrough,
+        },
+    }
+}
+
+/// The glyphs of the whole grid of `terminal`, in row order.
+pub fn full_target(terminal: &TerminalState) -> Vec<Glyph> {
+    terminal
+        .get_grid()
+        .iter()
+        .flat_map(|cells| cells.iter().map(glyph_of))
+        .collect()
+}
+
 /// The model of the output terminal.
 #[derive(Debug)]
-pub(crate) struct Writer {
+pub struct Writer {
     width: usize,
     grid: Vec<Glyph>,
     /// The pen of the output terminal, or `None` when it is not known.
@@ -71,7 +104,7 @@ pub(crate) struct Writer {
 impl Writer {
     /// A new terminal of `width` by `height` cells: blank, with the default
     /// pen, and the cursor at the top left and shown.
-    pub(crate) fn blank(width: usize, height: usize) -> Self {
+    pub fn blank(width: usize, height: usize) -> Self {
         Self {
             width,
             grid: vec![Glyph::BLANK; width.saturating_mul(height)],
@@ -87,7 +120,7 @@ impl Writer {
     /// place of the cursor are unknown, thus the first write gets a full SGR
     /// and a CUP. The output terminal can hold an attribute that the emulator
     /// does not model. The full SGR starts with `CSI 0`, which removes it.
-    pub(crate) fn from_screen(width: usize, cells: Vec<Glyph>, cursor_shown: bool) -> Self {
+    pub fn from_screen(width: usize, cells: Vec<Glyph>, cursor_shown: bool) -> Self {
         Self {
             width,
             grid: cells,
@@ -105,7 +138,7 @@ impl Writer {
     /// the cursor is not on gets a CUP, and a cell with a new look gets one
     /// SGR. The paint then updates the model. It is `paint_cells`, then the
     /// cursor step.
-    pub(crate) fn paint(&mut self, target: &[Glyph], cursor: Option<(usize, usize)>) -> String {
+    pub fn paint(&mut self, target: &[Glyph], cursor: Option<(usize, usize)>) -> String {
         let mut bytes = String::new();
         self.paint_cells(target, &mut bytes);
         self.paint_cursor(cursor, &mut bytes);
@@ -116,7 +149,7 @@ impl Writer {
     /// and update the model. `target` holds the cells in row order.
     ///
     /// It calls `paint_row` for each row of `target`.
-    pub(crate) fn paint_cells(&mut self, target: &[Glyph], bytes: &mut String) {
+    pub fn paint_cells(&mut self, target: &[Glyph], bytes: &mut String) {
         let width = self.width.max(1);
         for (y, row) in target.chunks(width).enumerate() {
             self.paint_row(y, row, bytes);
@@ -131,7 +164,7 @@ impl Writer {
     /// no other half into a space, because a real terminal shows no such half.
     /// It writes a wide character with its two cells together, and it writes
     /// nothing for the continuation glyph.
-    pub(crate) fn paint_row(&mut self, y: usize, row: &[Glyph], bytes: &mut String) {
+    pub fn paint_row(&mut self, y: usize, row: &[Glyph], bytes: &mut String) {
         let width = self.width.max(1);
         let base = y.saturating_mul(width);
         let want = normalized(row, width);
@@ -143,7 +176,7 @@ impl Writer {
             let is_pair = is_wide(&glyph)
                 && want
                     .get(index + 1)
-                    .is_some_and(|next| next.ch == termstate::WIDE_CONTINUATION);
+                    .is_some_and(|next| next.ch == WIDE_CONTINUATION);
             let cells = if is_pair { 2 } else { 1 };
             let differs = (0..cells)
                 .any(|offset| self.grid.get(base + index + offset) != want.get(index + offset));
@@ -177,7 +210,7 @@ impl Writer {
     /// The write gives the real terminal a pending wrap when the cell is in
     /// the last column. The pen goes back to the pen before the write. The
     /// model does not know the place of the cursor after it.
-    pub(crate) fn rewrite(&mut self, x: usize, y: usize, glyph: Glyph, bytes: &mut String) {
+    pub fn rewrite(&mut self, x: usize, y: usize, glyph: Glyph, bytes: &mut String) {
         push_cup(bytes, x, y);
         let pen = self.pen;
         if pen != Some(glyph.look) {
@@ -195,7 +228,7 @@ impl Writer {
     /// Write to `bytes` the sequences that bring the cursor to `cursor`, a
     /// `(column, row)` place or `None` for a hidden cursor, and update the
     /// model.
-    pub(crate) fn paint_cursor(&mut self, cursor: Option<(usize, usize)>, bytes: &mut String) {
+    pub fn paint_cursor(&mut self, cursor: Option<(usize, usize)>, bytes: &mut String) {
         match cursor {
             Some((x, y)) => {
                 if self.cursor != Some((x, y)) {
@@ -217,15 +250,15 @@ impl Writer {
     }
 
     /// Set the pen of the model to `look`, for a caller that wrote its SGR.
-    pub(crate) fn set_pen(&mut self, look: Look) {
+    pub fn set_pen(&mut self, look: Look) {
         self.pen = Some(look);
     }
 }
 
 /// The sequence that shows the cursor.
-pub(crate) const SHOW_CURSOR: &str = "\x1b[?25h";
+pub const SHOW_CURSOR: &str = "\x1b[?25h";
 /// The sequence that hides the cursor.
-pub(crate) const HIDE_CURSOR: &str = "\x1b[?25l";
+pub const HIDE_CURSOR: &str = "\x1b[?25l";
 
 /// Write the CUP to the cell at column `x` and row `y`, counted from 0.
 fn push_cup(bytes: &mut String, x: usize, y: usize) {
@@ -233,12 +266,12 @@ fn push_cup(bytes: &mut String, x: usize, y: usize) {
 }
 
 /// The CUP to the cell at column `x` and row `y`, counted from 0.
-pub(crate) fn cup(x: usize, y: usize) -> String {
+pub fn cup(x: usize, y: usize) -> String {
     format!("\x1b[{};{}H", y.saturating_add(1), x.saturating_add(1))
 }
 
 /// The SGR that sets exactly `look`: it resets the pen first.
-pub(crate) fn sgr(look: &Look) -> String {
+pub fn sgr(look: &Look) -> String {
     let mut bytes = String::from("\x1b[0");
     if look.bold {
         bytes.push_str(";1");
@@ -322,9 +355,8 @@ fn normalized(target: &[Glyph], width: usize) -> Vec<Glyph> {
         .enumerate()
         .map(|(index, glyph)| {
             let in_row = |other: usize| other / width == index / width;
-            let is_continuation = |other: Option<&Glyph>| {
-                other.is_some_and(|other| other.ch == termstate::WIDE_CONTINUATION)
-            };
+            let is_continuation =
+                |other: Option<&Glyph>| other.is_some_and(|other| other.ch == WIDE_CONTINUATION);
             if is_wide(glyph) {
                 let next = index.checked_add(1).filter(|next| in_row(*next));
                 if is_continuation(next.and_then(|next| target.get(next))) {
@@ -332,7 +364,7 @@ fn normalized(target: &[Glyph], width: usize) -> Vec<Glyph> {
                 } else {
                     space(glyph)
                 }
-            } else if glyph.ch == termstate::WIDE_CONTINUATION {
+            } else if glyph.ch == WIDE_CONTINUATION {
                 let previous = index.checked_sub(1).filter(|previous| in_row(*previous));
                 if previous
                     .and_then(|previous| target.get(previous))
@@ -348,3 +380,6 @@ fn normalized(target: &[Glyph], width: usize) -> Vec<Glyph> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

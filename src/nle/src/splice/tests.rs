@@ -187,6 +187,39 @@ fn a_padded_terminal_keeps_the_repaint_in_the_rows_and_the_columns_of_the_clip()
     }
 }
 
+/// The text of row `row` of `terminal`, without the blanks at its end.
+fn row_text(terminal: &TerminalState, row: usize) -> String {
+    let text: String = terminal.get_grid()[row]
+        .iter()
+        .map(|cell| cell.ch)
+        .collect();
+    text.trim_end().to_string()
+}
+
+#[test]
+fn a_trimmed_clip_keeps_the_sets_of_g0_and_g1_of_its_source_at_the_in_point() {
+    // The source selects the line drawing set of G1 before the in point, then
+    // selects G0 and G1 again after it.
+    let source = recording(
+        20,
+        5,
+        vec![
+            output(0.5, "\x1b)0\x0e"),
+            output(3.0, "\x0ftext"),
+            output(3.5, "\r\n\x0elqk"),
+        ],
+        4.0,
+    );
+    let project = project_of(vec![clip(1, source, 2.5, 0.0)]);
+
+    let actual = rendered_screen(&project, 1.0);
+
+    assert_eq!(
+        [row_text(&actual, 0), row_text(&actual, 1)],
+        ["text", "┌─┐"]
+    );
+}
+
 // Tests of the fade at a cut (rule 12).
 
 /// The fade of `duration` seconds to `target` in `theme`.
@@ -430,6 +463,17 @@ fn a_fade_longer_than_the_earlier_clip_takes_the_whole_part_of_that_clip() {
         (ColorSource::Rgb(200, 100, 50), ColorSource::Rgb(20, 40, 60))
     );
     assert!(frames[29].0 < 1.0);
+}
+
+#[test]
+fn a_fade_of_a_clip_with_g1_selected_paints_ascii_text_as_ascii() {
+    let a = recording(4, 2, vec![output(0.0, "\x1b)0text\x0e")], 2.0);
+    let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+    let project = faded_project(a, fade_of(0.5, FadeTarget::Black, PreviewTheme::Auto), b);
+
+    let (_, frames) = frames_in(&project, 1.5, 2.0);
+
+    assert_eq!(row_text(&frames[0].1, 0), "text");
 }
 
 #[test]

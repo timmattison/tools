@@ -53,7 +53,8 @@ fn assert_usage_error(output: &Output, invocation: &str) {
 }
 
 /// `--version` reports the package version plus the git build it came from, so
-/// a bug report names an exact binary.
+/// a bug report names an exact binary. Only a release build names its commit, and
+/// each other build gives `(dev, unknown)`.
 #[test]
 fn version_reports_the_build_it_came_from() {
     let output = run_swt_outside_a_repository(&["--version"]);
@@ -64,7 +65,7 @@ fn version_reports_the_build_it_came_from() {
         "swt --version failed: {}",
         support::stderr(&output)
     );
-    let pattern = Regex::new(r"^swt \d+\.\d+\.\d+ \(.+, (clean|dirty)\)$")
+    let pattern = Regex::new(r"^swt \d+\.\d+\.\d+ \((.+, (clean|dirty)|dev, unknown)\)$")
         .expect("version pattern should compile");
     assert!(
         pattern.is_match(stdout.trim()),

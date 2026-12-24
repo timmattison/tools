@@ -14,6 +14,7 @@ Copy files with a beautiful progress bar: `prcp <source>... <destination>`
 - Elapsed time, ETA, and completion percentage
 - Pause/resume with spacebar
 - Ctrl+C to cancel cleanly with proper terminal cleanup
+- A closed terminal, a dropped SSH session, or a `kill` removes the partial file (see below for the limits)
 - 16MB buffer size for efficient copying
 - Preserves file permissions
 - Wildcard/glob support (e.g., `prcp *.txt backup/`)
@@ -143,6 +144,31 @@ A move refuses, before the first copy, two sources that overlap. A source that i
 one case, and a source given twice is the other. `prcp` names both paths and the fix: give only the outer directory,
 or give the source once. A `**` glob with `-R` can give such sources without you typing them. A copy (no `--rm`) does
 not refuse them.
+
+**Signals**
+
+- **Ctrl+C (SIGINT)** is a cancel request. While `prcp` copies or verifies a file, it asks you to confirm the
+  cancel, and it continues when you say no. A run that cannot use a terminal (no terminal, or in the background)
+  cannot ask, so it cancels at once. When the request comes between two entries, for example during a copy of many
+  symlinks or directories, `prcp` asks nothing and cancels. A canceled run exits with 1.
+  - A move (`--rm`) also cancels with no question after its last entry, until the removal of the originals starts.
+    During the final check, the run ends when the check ends. A canceled move removes no source, and it says so.
+    After the removal starts, Ctrl+C has no effect.
+  - A copy whose last entry is done ignores Ctrl+C and completes.
+- **SIGHUP and SIGTERM** are a final stop. A closed terminal and a dropped SSH session send SIGHUP, and `kill` sends
+  SIGTERM. `prcp` asks nothing. It removes the destination file that it copies or verifies at that moment, and it
+  exits with 129 (SIGHUP) or 143 (SIGTERM). The files that it completed before stay.
+- **When the file system does not answer** (for example a stalled mount, or a FIFO with no reader), a final stop waits
+  for about 1 second. Then `prcp` says that an incomplete file can stay, and it exits with the same status. This
+  limit does not apply after a move starts to remove its originals. `prcp` then waits until that removal ends. A
+  stalled FUSE mount, for example `sshfs`, can hold the process until its server answers, also after `kill -9`.
+- **A cancel and a final stop remove only the file that `prcp` opened.** For a destination that is a symlink, `prcp`
+  removes the file and keeps the link. It keeps a different file that replaced its own file, and it says so.
+- **A move (`--rm`)** that gets one of these two signals before the removal of the originals removes no source, also
+  during the final check. After the removal starts, `prcp` finishes it first. The exit status is the same.
+- **`nohup prcp ... &`** keeps its run when the terminal closes, because `prcp` leaves a signal that its parent
+  ignores alone. A run in the background also does not change the terminal or read its keys, so the system does not
+  suspend it. The pause key has no effect there.
 
 **Want a `prmv` shorthand?**
 

@@ -10,7 +10,10 @@ use super::layout::{
     TEXT_SIZE,
 };
 use super::video::FontManager;
-use crate::{Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition};
+use crate::annotation::{
+    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines,
+};
+use crate::{Annotation, AnnotationPosition, AnnotationStyle};
 
 /// The space to the left and to the right of the text, in units of the
 /// annotation text size, as in the CSS of the web export.
@@ -18,9 +21,6 @@ const PADDING_X: f64 = 0.6;
 
 /// The space above and below the text, in units of the annotation text size.
 const PADDING_Y: f64 = 0.2;
-
-/// The number of columns from one tab stop to the next.
-const TAB_STOP: usize = 8;
 
 /// The limits of the font scale, as in the web export.
 const FONT_SCALES: (f64, f64) = (0.25, 4.0);
@@ -50,21 +50,16 @@ pub struct AnnotationLayer {
 impl AnnotationLayer {
     /// The layer of `annotations` for a terminal of `columns` and `rows`.
     ///
-    /// Like the web export, it skips an annotation whose start is below 0 or
-    /// whose duration is not above 0, and an overlay annotation goes over the
-    /// annotations of the bands.
+    /// [`in_draw_order`] gives the annotations that show, and their order.
     pub fn new(annotations: &[Annotation], columns: u16, rows: u16) -> Self {
-        let mut items: Vec<Item> = annotations
-            .iter()
-            .filter(|note| note.start >= 0.0 && note.duration > 0.0)
-            .map(|note| Item {
-                annotation: note.clone(),
-                text: TextBox::new(note, columns, rows),
+        let items = in_draw_order(annotations)
+            .into_iter()
+            .map(|annotation| Item {
+                text: TextBox::new(&annotation, columns, rows),
+                annotation,
                 image: None,
             })
             .collect();
-        // The sort is stable, thus a later annotation stays over an earlier one.
-        items.sort_by_key(|item| matches!(item.text.place, Place::Cell { .. }));
         Self { items }
     }
 
@@ -180,10 +175,9 @@ struct TextBox {
 impl TextBox {
     /// Lays out the text of `annotation` for a terminal of `columns` and `rows`.
     ///
-    /// A cell outside the terminal gives the last column or the last row. The
-    /// text wraps at the right edge of the terminal. When the longest word does
-    /// not fit there, the text wraps at the width of that word, but at most at
-    /// the right edge of the frame.
+    /// A cell outside the terminal gives the last column or the last row.
+    /// [`wrapped_lines`] wraps the text at the right edge of the terminal, or
+    /// at most at the right edge of the frame.
     fn new(annotation: &Annotation, columns: u16, rows: u16) -> Self {
         let place = match annotation.position {
             AnnotationPosition::Above => Place::Above,
@@ -197,16 +191,14 @@ impl TextBox {
         let font_scale = annotation.style.font_scale.clamp(smallest, largest);
         let padding = 2.0 * PADDING_X * TEXT_SIZE;
 
-        let text: Vec<Vec<String>> = annotation.text.lines().map(units).collect();
-        let longest_word = text.iter().flatten().map(|unit| columns_of(unit)).max();
         let columns_in =
             |width: f64| whole_columns((width / font_scale - padding) / f64::from(CELL_WIDTH));
         let (to_terminal_edge, to_frame_edge) = place.free_widths(columns);
-        let limit = longest_word
-            .unwrap_or(0)
-            .min(columns_in(to_frame_edge))
-            .max(columns_in(to_terminal_edge));
-        let lines: Vec<String> = text.iter().flat_map(|line| wrap(line, limit)).collect();
+        let lines = wrapped_lines(
+            &annotation.text,
+            columns_in(to_terminal_edge),
+            columns_in(to_frame_edge),
+        );
 
         let widest = lines.iter().map(|line| columns_of(line)).max().unwrap_or(0);
         let width = widest as f64 * f64::from(CELL_WIDTH) + padding;
@@ -282,123 +274,6 @@ impl TextBox {
     }
 }
 
-/// The opacity of `annotation` at `time`, from 0 to 1.
-///
-/// The rule is the rule of `annotationOpacity` in the web export: 0 outside
-/// the time of the annotation, 1 for an instant transition, and a ramp at each
-/// end for a fade. Each ramp lasts at most half the duration, thus each
-/// annotation reaches full opacity.
-fn opacity(annotation: &Annotation, time: f64) -> f64 {
-    let end = annotation.start + annotation.duration;
-    if !(annotation.start..end).contains(&time) {
-        return 0.0;
-    }
-    let AnnotationTransition::Fade { seconds } = annotation.transition else {
-        return 1.0;
-    };
-    let ramp = seconds.min(annotation.duration / 2.0);
-    if ramp <= 0.0 {
-        return 1.0;
-    }
-    ((time - annotation.start) / ramp)
-        .min((end - time) / ramp)
-        .min(1.0)
-}
-
-/// Splits one line of text into the units that a wrap keeps together: a space,
-/// a wide character, or a word of other characters. As in a browser, a word
-/// also ends after a hyphen, by the rule of [`breaks_after_hyphen`].
-///
-/// A tab becomes the spaces up to the next tab stop. Each other control
-/// character and each character with no width, for example a combining accent,
-/// is not in a unit, because the terminal of the video does not show it either.
-fn units(line: &str) -> Vec<String> {
-    let mut units: Vec<String> = Vec::new();
-    let mut columns = 0;
-    let mut in_word = false;
-    for ch in line.chars() {
-        if ch == '\t' {
-            let spaces = TAB_STOP - columns % TAB_STOP;
-            units.extend(std::iter::repeat_n(String::from(' '), spaces));
-            columns += spaces;
-            in_word = false;
-            continue;
-        }
-        let width = ch.width().unwrap_or(0);
-        if width == 0 {
-            continue;
-        }
-        let is_word = width == 1 && ch != ' ';
-        match units.last_mut() {
-            Some(word) if in_word && is_word && !breaks_after_hyphen(word, ch) => word.push(ch),
-            _ => units.push(String::from(ch)),
-        }
-        in_word = is_word;
-        columns += width;
-    }
-    units
-}
-
-/// Tells if a line can end between `word` and `next`, the character directly
-/// after it: after one hyphen between a letter or a digit and a letter. Thus
-/// `--release`, `-5`, and `2026-12-22` stay whole.
-fn breaks_after_hyphen(word: &str, next: char) -> bool {
-    let before = word.strip_suffix('-');
-    next.is_alphabetic() && before.is_some_and(|text| text.ends_with(char::is_alphanumeric))
-}
-
-/// Puts the `units` of one line of text into lines of at most `limit` columns.
-///
-/// A line ends between two units. A unit that is wider than `limit` breaks
-/// between its characters, and each line holds at least one character. As in
-/// CSS, the spaces at a line end that the wrap makes are not in the line.
-fn wrap(units: &[String], limit: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for unit in units {
-        if unit == " " {
-            if used < limit {
-                line.push(' ');
-                used += 1;
-            }
-            continue;
-        }
-        let pieces: Vec<String> = if columns_of(unit) > limit {
-            unit.chars().map(String::from).collect()
-        } else {
-            vec![unit.clone()]
-        };
-        for piece in pieces {
-            let width = columns_of(&piece);
-            if used > 0 && used + width > limit {
-                let full = std::mem::take(&mut line);
-                lines.push(full.trim_end_matches(' ').to_string());
-                used = 0;
-            }
-            line.push_str(&piece);
-            used += width;
-        }
-    }
-    lines.push(line);
-    lines
-}
-
-/// The number of terminal columns of `text`.
-fn columns_of(text: &str) -> usize {
-    text.chars().filter_map(UnicodeWidthChar::width).sum()
-}
-
-/// Reads a color in the form `#rrggbb`. Another form gives `None`.
-fn parse_color(text: &str) -> Option<(u8, u8, u8)> {
-    let digits = text.strip_prefix('#')?;
-    if digits.len() != 6 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
-    Some((red, green, blue))
-}
-
 /// The part of the pixel at `(x, y)` that a box with round corners covers,
 /// from 0 to 1. The box has `width` and `height` pixels, and it starts at
 /// `(0, 0)`. The `radius` of its corners is at most half its shorter side.
@@ -456,16 +331,6 @@ fn max_frame_height(width: u32) -> u32 {
 )]
 fn whole_columns(columns: f64) -> usize {
     columns.floor() as usize
-}
-
-/// Rounds a color value to a channel.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the float cast saturates, and a blend of two channels is from 0 to 255"
-)]
-fn to_channel(value: f64) -> u8 {
-    value.round() as u8
 }
 
 #[cfg(test)]

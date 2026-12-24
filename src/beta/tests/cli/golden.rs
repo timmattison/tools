@@ -8,7 +8,7 @@
 //! To write the golden files again from the current output, run:
 //!
 //! ```text
-//! BETA_GOLDEN_UPDATE=1 cargo test -p beta --test export golden
+//! BETA_GOLDEN_UPDATE=1 cargo test -p beta --test cli golden
 //! ```
 
 use std::path::PathBuf;

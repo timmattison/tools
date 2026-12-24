@@ -34,11 +34,12 @@ const HELPER_TEST_NAME: &str = "lock_kill_helper_holds_the_lock_until_killed";
 const LOCKED_MARKER: &str = "POPSTOP-HELPER-LOCKED";
 
 /// The longest time the helper lives. `SIGKILL` ends it long before, and the
-/// bound makes sure that a helper nobody kills does not live on.
-const HELPER_LIFETIME: Duration = Duration::from_secs(60);
+/// bound makes sure that a helper nobody kills does not live on. It is longer
+/// than [`LOCKED_TIMEOUT`], thus the helper holds the lock while the test waits.
+const HELPER_LIFETIME: Duration = Duration::from_secs(600);
 
 /// The longest time the test waits for the helper to hold the lock.
-const LOCKED_TIMEOUT: Duration = Duration::from_secs(30);
+const LOCKED_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The number of `SIGKILL`. POSIX sets it to 9.
 const SIGKILL: i32 = 9;

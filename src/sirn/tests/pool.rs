@@ -33,7 +33,7 @@ use tempfile::TempDir;
 const WORKERS: usize = 3;
 
 /// Bounds every HTTP read below.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// The size of the file that a client hangs up on: far more than the socket
 /// buffers hold, so the server is still writing when the client leaves.

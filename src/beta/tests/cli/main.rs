@@ -1,7 +1,8 @@
-//! The integration tests of `beta export`, in one test binary.
+//! The integration tests of `beta`, in one test binary.
 //!
 //! Each test runs the real `beta` binary. The tests of the video export put a
-//! fake `ffmpeg` on the `PATH`, which keeps the raw frames that it gets.
+//! fake `ffmpeg` on the `PATH`, which keeps the raw frames that it gets. The
+//! tests of `beta play` and `beta record` run it on a pseudo-terminal.
 
 #![deny(unsafe_code)]
 #![allow(
@@ -12,5 +13,8 @@
 
 mod annotations;
 mod golden;
+mod play;
+mod record;
 mod support;
+mod terminal;
 mod video;

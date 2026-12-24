@@ -30,9 +30,9 @@
 //! read failed, because it did not try one.
 //!
 //! `wl` does not take [`PortStatus::Free`] from `listeners` on Windows.
-//! `listeners` 0.2.1 turns a failed `GetExtendedTcpTable` read into an empty
-//! list. It also drops a row whose process the Toolhelp snapshot cannot name.
-//! So its silence does not prove a port free.
+//! `listeners` 0.6.1 turns a failed `GetExtendedTcpTable` read into an empty
+//! list. It also drops a row whose process it cannot name. So its silence does
+//! not prove a port free.
 //!
 //! A reader of `GetExtendedTcpTable` (`iphlpapi.h`) here closes the gap.
 //! Nobody has written it.
