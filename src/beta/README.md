@@ -193,6 +193,10 @@ A video shows the cursor that the recording sets:
 | `CSI ? 12 h`, `CSI ? 12 l` | A blinking cursor, or a steady one. The shape stays. |
 | `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
 
+For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
+and a color name of X11 with no number in it, for example `orange`. Another
+value changes nothing.
+
 A recording with none of these sequences has a steady block. A reset of the
 terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block, and it
 keeps the color, as in xterm.

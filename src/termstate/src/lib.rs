@@ -31,6 +31,7 @@
 //! layout, and the ffmpeg pipe. The module [`paint`] writes cells to a real
 //! terminal as escape sequences.
 
+mod color_names;
 pub mod paint;
 
 use anyhow::Result;
@@ -1970,18 +1971,7 @@ impl TerminalState {
                 }
             }
         } else {
-            // Named colors - basic support
-            match spec.to_lowercase().as_str() {
-                "black" => return Some((0, 0, 0)),
-                "red" => return Some((255, 0, 0)),
-                "green" => return Some((0, 255, 0)),
-                "yellow" => return Some((255, 255, 0)),
-                "blue" => return Some((0, 0, 255)),
-                "magenta" => return Some((255, 0, 255)),
-                "cyan" => return Some((0, 255, 255)),
-                "white" => return Some((255, 255, 255)),
-                _ => {}
-            }
+            return color_names::named_color(spec);
         }
 
         None
