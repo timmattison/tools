@@ -92,6 +92,9 @@
 //! - A command behind an unknown program whose name comes from a variable, for
 //!   example `setsid $RUNNER test`.
 //! - The same two behind a call of a function or a script from its own text.
+//! - A command that only such a call runs, because a `shift` comes before the call,
+//!   for example `run test pnpm check` when `run` removes the `test`, calls itself,
+//!   and then runs `"$@"`.
 //! - A command or a script in the words of `cargo` before `--`, for example
 //!   `cargo run ./checks.sh`.
 //! - A `cd` that does not run, because the command before its `&&` failed. The
@@ -554,6 +557,9 @@ enum Way {
     Part,
     /// The same, but only when they hold a `--`, for example `cargo run "$@"`.
     Separator,
+    /// The audit does not know it, because it is in the middle of the read of the
+    /// source. Only a call of the source in its own text gets this way.
+    NotKnown,
 }
 
 /// How a command uses the arguments of its source.
@@ -680,12 +686,11 @@ impl Reader<'_> {
             return reading.outcome.clone();
         }
         let context = Context::new(source, directory, start);
-        // A source that starts itself gets this outcome. Nobody knows yet if the
-        // source runs its arguments.
+        // A source that starts itself gets this outcome.
         self.reading(&context).outcome = Outcome {
             end: context.current.clone(),
             arguments: Uses::from([Use {
-                way: Way::Behind,
+                way: Way::NotKnown,
                 first: Some(0),
                 is_split: false,
                 is_wrapped: false,
@@ -766,6 +771,7 @@ impl Reader<'_> {
                 }
                 Way::Behind => self.behind(words, input, &context),
                 Way::Part | Way::Separator => self.part(words, &way, &context),
+                Way::NotKnown => self.own_call(words, input, &context),
             }
             // One of the words is a `cd`.
             if context.current != current {
@@ -791,6 +797,16 @@ impl Reader<'_> {
         for word in words.iter().filter(|word| word.is_arguments()) {
             self.use_arguments(word, way.clone(), context);
         }
+    }
+
+    /// Reads `words`, which a source gives to itself. The source can run them, but
+    /// it already keeps each use that runs its arguments. Thus the arguments in
+    /// `words` give no such use again, and only a part of a command counts.
+    fn own_call(&mut self, words: &[Word], input: &Input, context: &Context) {
+        let known = self.arguments.clone();
+        self.behind(words, input, context);
+        self.arguments
+            .retain(|used| known.contains(used) || matches!(used.way, Way::Part | Way::Separator));
     }
 
     /// Reads `text`, which a shell reads as its script with the arguments `words`.

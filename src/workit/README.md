@@ -177,6 +177,8 @@ The audit does not see a slow command that a program starts from its own config,
 `lint-staged`. It sees a script behind an unknown program only when the script is there. It also does not see a command
 behind such a program whose name comes from a variable, for example `setsid $RUNNER test`. It reads the body
 of a loop one time, from the directory before the loop, thus it does not see a `cd` of the turn before.
+When a function calls itself after a `shift`, the audit does not see a command that only this call runs. An
+example is `run test pnpm check`, when `run` removes the `test`, calls itself, and then runs `"$@"`.
 
 ### Accepted findings
 
