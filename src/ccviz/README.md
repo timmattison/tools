@@ -235,9 +235,10 @@ These cases stop the run with status 1 and a message that gives the next step:
 - `ccviz stream`: a range that holds no entry, and a range of more than 10,000 buckets
 - `ccviz replay`: a project with no event in the range, and no `--project` in a directory that is in no
   git repository
-- `ccviz skyline`: a year with no entry, a `sculta` that cannot be started, and a `sculta` that fails. When
-  `sculta` fails, the message shows the first 10 lines of its error. It also gives the path of the script,
-  which stays in the temporary directory, and the command that you can run again
+- `ccviz skyline`: a year with no entry, or with no token for `--measure tokens`, a `sculta` that cannot be
+  started, and a `sculta` that fails. When `sculta` fails, the message shows the first 10 lines of its error.
+  It also gives the path of the script, which stays in the temporary directory, and the command that you can
+  run again
 
 A usage error has status 2.
 
