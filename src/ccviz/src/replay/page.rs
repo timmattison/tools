@@ -479,16 +479,20 @@ mod tests {
 
     /// Runs all scripts of the page under `node` with a document that records the
     /// texts, the arcs, the path points, and the strokes of the canvas, and gives
-    /// what `actions` prints. An arc and a stroke keep their style and alpha
-    /// value. The canvas of the map and the canvas of the screen share one
+    /// what `actions` prints. Each character has a width of 7 px. An arc and a
+    /// stroke keep their style and alpha value. The canvas of the map and the canvas of the screen share one
     /// record. Each color of the page is the name of its CSS property.
     fn run_page(page: &str, actions: &str) -> String {
         const DOCUMENT: &str = r#"
-            const texts = [], arcs = [], points = [], strokes = [];
+            const texts = [], written = [], arcs = [], points = [], strokes = [];
             let path = [];
             const context = new Proxy({}, {
                 get: (own, name) => own[name] ?? ((...values) => {
-                    if (name === "fillText") texts.push(values[0]);
+                    if (name === "fillText") {
+                        const [text, left] = values;
+                        texts.push(text);
+                        written.push({ text, left, right: left + 7 * text.length });
+                    }
                     if (name === "arc") {
                         const [x, y, radius] = values;
                         arcs.push({ x, y, radius, style: own.fillStyle, alpha: own.globalAlpha });
@@ -717,6 +721,32 @@ mod tests {
         );
 
         assert_eq!(output.trim(), "a000 m");
+    }
+
+    #[test]
+    fn each_name_is_inside_a_narrow_window() {
+        // One file in each direction, and each one has the session of its number.
+        let activities: Vec<_> = (0..8)
+            .map(|index| {
+                let path = format!("a-long-directory-{index}/a-long-file-name-{index}");
+                activity(0, &format!("session{index}"), &path, FileEventKind::Read)
+            })
+            .collect();
+
+        let output = run_page(
+            &page(&activities),
+            r#"
+            click();
+            scrub(1500);
+            innerWidth = 400;
+            texts.length = written.length = 0;
+            handlers.resize();
+            console.log(written.filter(({ left, right }) => left < 0 || right > 400).map(({ text }) => text).join(" "));
+            console.log(["a-long-directory-0", "a-long-file-name-0"].every((name) => texts.includes(name)));
+            "#,
+        );
+
+        assert_eq!(output.lines().collect::<Vec<_>>(), ["", "true"]);
     }
 
     /// A session changes one file, and its subagent reads a different file at the
