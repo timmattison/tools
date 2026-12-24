@@ -336,7 +336,7 @@ fn metadata(directory: &Path) -> Result<Metadata, String> {
     let manifest = directory.join(MANIFEST);
     if !output.status.success() {
         return Err(format!(
-            "cargo cannot load {}. Correct the manifest that cargo names, and then run the audit \
+            "cargo cannot load {}. Correct the cause that cargo gives, and then run the audit \
              again. Cargo says:\n    {}",
             manifest.display(),
             String::from_utf8_lossy(&output.stderr)
