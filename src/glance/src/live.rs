@@ -10,9 +10,13 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Instant;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::connection::SSH_PROGRAM;
 use crate::connection::{Feed, Remote};
 use crate::host::HostName;
 use crate::interval::Interval;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::reader::Reader;
 use crate::sample::Reading;
 use crate::text::Origin;
 use crate::view::{KernelInput, RemoteInput, View};
@@ -97,7 +101,16 @@ impl<K: Kernel> LiveHost<K> {
     ///
     /// This host gives one read of the kernel. A second host gives each event of
     /// its connection, and a connection that is due at the time `now` starts.
-    pub fn update(&mut self, _now: Instant) {}
+    pub fn update(&mut self, now: Instant) {
+        match &mut self.source {
+            Source::Kernel { kernel, input } => input.apply(kernel.read(), &mut self.view),
+            Source::Remote { feed, input } => {
+                for event in feed.poll(now) {
+                    input.apply(event, &mut self.view);
+                }
+            }
+        }
+    }
 
     /// The samples and the last error of the host.
     #[must_use]
@@ -121,6 +134,23 @@ impl<K: Kernel> LiveHost<K> {
     pub fn stop(&mut self) {
         if let Source::Remote { feed, .. } = &mut self.source {
             feed.stop();
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl LiveHost<Reader> {
+    /// The second host `remote` through `ssh`, or this host when `remote` is
+    /// `None`. The view holds `capacity` samples.
+    #[must_use]
+    pub fn open(
+        remote: Option<Remote>,
+        interval: Interval,
+        capacity: NonZeroUsize,
+    ) -> LiveHost<Reader> {
+        match remote {
+            Some(remote) => LiveHost::remote(SSH_PROGRAM, remote, interval, capacity),
+            None => LiveHost::local(Reader::new(), capacity),
         }
     }
 }
