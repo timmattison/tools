@@ -12,6 +12,8 @@ const ALL_CORES_PERCENT: u32 = 100;
 /// The part of the cores, on each side of their number, in which the load is near
 /// that number, as a percentage.
 const BAND_PERCENT: u32 = 5;
+/// The text of a load has two decimals, so it is a whole number of hundredths.
+const HUNDREDTHS: f64 = 100.0;
 
 /// The 1-minute load average of a host, and the number of its logical CPUs that
 /// are online.
@@ -61,18 +63,18 @@ impl Load {
         self.cores
     }
 
-    /// Compares the load with the number of cores.
+    /// Compares the load, with the two decimals that its text shows, with the number
+    /// of cores. Thus the color of the text agrees with the number in it.
     #[must_use]
     pub fn level(self) -> LoadLevel {
-        // The product is a whole number that an f64 holds, so each limit is the
-        // f64 that is nearest to its decimal value. The parse of a decimal text
-        // gives that same f64.
-        let limit = |percent: u32| {
-            f64::from(self.cores.get()) * f64::from(percent) / f64::from(ALL_CORES_PERCENT)
-        };
-        if self.average < limit(ALL_CORES_PERCENT - BAND_PERCENT) {
+        // Each value is a whole number of hundredths that an f64 holds, and 1% of the
+        // cores is one hundredth for each core. A tie goes to the even number, as in
+        // the text.
+        let load = (self.average * HUNDREDTHS).round_ties_even();
+        let limit = |percent: u32| f64::from(self.cores.get()) * f64::from(percent);
+        if load < limit(ALL_CORES_PERCENT - BAND_PERCENT) {
             LoadLevel::Below
-        } else if self.average <= limit(ALL_CORES_PERCENT + BAND_PERCENT) {
+        } else if load <= limit(ALL_CORES_PERCENT + BAND_PERCENT) {
             LoadLevel::Near
         } else {
             LoadLevel::Above

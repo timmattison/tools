@@ -14,7 +14,7 @@ Show two small charts in the macOS menu bar: the share of the CPU time that the 
 - **The right chart is the memory pressure.** The height of each column is the memory in use as a percentage, and its color is the pressure level of that sample: green for normal, orange for warn, and red for critical. A level that `glance` does not know is gray, never green.
 - **Each chart is as high as the menu bar**, inside a thin frame, and the two charts share one border. Thus a low load is easy to see: on a menu bar of 22 points, each chart has 20 rows, and a CPU share of 10% fills 2 of them.
 - **The charts show the last 32 samples.** At the default interval, that is the last 32 seconds. The newest column is at the right edge, so a short spike stays visible after it ends.
-- **The 1-minute load average is in small text in the upper left corner of the CPU chart**, with two decimals, for example `3.42`, as `uptime` gives it. A CPU chart that is full does not tell how much work waits for a CPU, but the load does. The color compares the load with the number of cores (the logical CPUs that are online) of the same host. These are the limits for a host with 20 cores:
+- **The 1-minute load average is in small text in the upper left corner of the CPU chart**, with two decimals, for example `3.42`, as `uptime` gives it. A CPU chart that is full does not tell how much work waits for a CPU, but the load does. The color compares the load, with the two decimals that the text shows, with the number of cores (the logical CPUs that are online) of the same host. These are the limits for a host with 20 cores:
 
   | Load | Color | With 20 cores |
   | --- | --- | --- |
