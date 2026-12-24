@@ -7845,6 +7845,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "modtree"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15712,11 +15722,21 @@ name = "workit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brush-parser",
  "buildinfo",
  "childenv",
  "clap",
+ "comfy-table",
+ "ghrest",
+ "ignore",
+ "modtree",
+ "pulldown-cmark",
  "regex",
+ "serde",
+ "serde_json",
+ "shellquote",
  "tempfile",
+ "toml 0.8.23",
  "toml_edit 0.22.27",
  "walkdir",
 ]
