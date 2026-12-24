@@ -471,6 +471,71 @@ fn a_helper_module_under_tests_is_read() {
 }
 
 #[test]
+fn a_test_module_that_no_module_root_holds_is_read() {
+    // Cargo compiles a module file wherever its declaration points. A
+    // subdirectory with no `mod.rs` and no `main.rs` looks like data, thus only
+    // the declaration tells that a file of it is Rust.
+    let removal = "pub fn run(command: &mut std::process::Command) {\n    \
+                   command.env_remove(\"GIT_DIR\");\n}\n";
+    let ws = workspace("pub fn nothing() {}\n");
+    let member = ws.path().join("src").join("one");
+    write(
+        &member,
+        "tests/cli.rs",
+        "mod support;\n#[path = \"shared/device-turn.rs\"]\nmod device_turn;\n\
+         mod unix { mod pty; }\n\
+         #[cfg_attr(unix, path = \"shared/os.rs\")]\n\
+         #[cfg_attr(windows, path = \"shared/os-windows.rs\")]\n\
+         mod os;\n",
+    );
+    write(&member, "tests/shared/device-turn.rs", removal);
+    write(
+        &member,
+        "tests/support.rs",
+        "pub mod pty;\nmod unix { pub mod tty; }\n",
+    );
+    write(&member, "tests/support/pty.rs", removal);
+    write(&member, "tests/support/unix/tty.rs", removal);
+    write(&member, "tests/unix/pty.rs", removal);
+    write(&member, "tests/shared/os.rs", removal);
+    write(&member, "tests/shared/os-windows.rs", removal);
+
+    let report = git_env_sweep::audit(ws.path()).expect("the audit reaches a verdict");
+    let offenders: Vec<&Path> = report.offenders().iter().map(|o| o.path()).collect();
+    assert_eq!(
+        offenders,
+        [
+            Path::new("src/one/tests/shared/device-turn.rs"),
+            Path::new("src/one/tests/shared/os-windows.rs"),
+            Path::new("src/one/tests/shared/os.rs"),
+            Path::new("src/one/tests/support/pty.rs"),
+            Path::new("src/one/tests/support/unix/tty.rs"),
+            Path::new("src/one/tests/unix/pty.rs"),
+        ],
+        "{report}"
+    );
+}
+
+#[test]
+fn a_cfg_attr_of_a_module_that_does_not_parse_refuses() {
+    // The walk cannot know which file this declaration names, thus it must not
+    // give a verdict.
+    let ws = workspace("pub fn nothing() {}\n");
+    write(
+        &ws.path().join("src/one"),
+        "tests/cli.rs",
+        "#[cfg_attr(unix, path = )]\nmod os;\n",
+    );
+
+    let error = git_env_sweep::audit(ws.path()).expect_err("the audit refuses");
+
+    assert!(
+        matches!(error, GitEnvSweepError::ParseSource { .. }),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_data_directory_under_tests_is_not_read() {
     // `src/cdva/tests/fixtures/rust` is this shape: Rust that a tool reads as
     // input, two files of which are invalid on purpose. Reading it as source

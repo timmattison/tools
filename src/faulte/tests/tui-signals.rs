@@ -34,10 +34,10 @@ const PS: &str = "/bin/ps";
 const TOP: &str = "top";
 
 /// How long a wait lasts. It bounds a hang. No test asserts a duration.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = testwait::EVENT_BOUND;
 
 /// The pause between two looks at the screen.
-const GLANCE: Duration = Duration::from_millis(20);
+const POLL: Duration = Duration::from_millis(20);
 
 /// The last word of the line of keys. The view draws that line last, and only
 /// after it registered its signals.
@@ -72,14 +72,14 @@ struct View {
 }
 
 /// Waits for output of the terminal `descriptor` for the time of one
-/// [`GLANCE`], and tells whether a read gives an answer now.
+/// [`POLL`], and tells whether a read gives an answer now.
 fn has_output(descriptor: c_int) -> bool {
     let mut record = libc::pollfd {
         fd: descriptor,
         events: libc::POLLIN,
         revents: 0,
     };
-    let millis = c_int::try_from(GLANCE.as_millis()).expect("a short time");
+    let millis = c_int::try_from(POLL.as_millis()).expect("a short time");
     // SAFETY: `record` is one valid, writable `pollfd` for the call.
     unsafe { libc::poll(&raw mut record, 1, millis) != 0 }
 }
@@ -189,7 +189,7 @@ impl View {
                 "the screen must show {text:?}, and it showed {:?}",
                 self.shown()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 
@@ -256,7 +256,7 @@ impl View {
                 return HeldTop::new(pid);
             }
             assert!(Instant::now() < deadline, "faulte must start top");
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 
@@ -280,7 +280,7 @@ impl View {
             if let Some(status) = self.child.try_wait().expect("read the state of faulte") {
                 self.reaped = true;
                 while !self.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    thread::sleep(GLANCE);
+                    thread::sleep(POLL);
                 }
                 return status.exit_code();
             }
@@ -289,7 +289,7 @@ impl View {
                 "faulte must end, and the screen showed {:?}",
                 self.shown()
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
     }
 }
@@ -334,7 +334,7 @@ impl HeldTop {
                 "top (process {}) outlived the view whose terminal closed",
                 self.pid
             );
-            thread::sleep(GLANCE);
+            thread::sleep(POLL);
         }
         self.gone = true;
     }

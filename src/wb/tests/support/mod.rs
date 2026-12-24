@@ -53,8 +53,9 @@ pub const IDLE_HELPER: &str = "support::helper_idle";
 
 /// The deadline of a helper when a test gives none. Each helper also stops
 /// at the end of file on its standard input, which comes first in a test
-/// that passes.
-pub const DEFAULT_HELPER_DEADLINE: Duration = Duration::from_secs(30);
+/// that passes. The deadline is longer than the waits of one test together, so
+/// a helper does not end while a test waits for an event of it.
+pub const DEFAULT_HELPER_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The count of each name that this process made, so that two names of one
 /// test process differ.
@@ -283,7 +284,7 @@ pub fn start_helper(program: &Path, helper: &str, deadline: Duration) -> Running
 
 /// The time that a test waits for an event of a child. A loaded machine can
 /// delay one.
-pub const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const EVENT_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// What the wait of a child reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

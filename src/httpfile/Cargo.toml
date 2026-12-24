@@ -10,6 +10,7 @@ tiny_http.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

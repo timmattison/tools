@@ -37,6 +37,7 @@ gitscratch = { workspace = true, features = ["testing"] }
 # Starts each copy of `tests/cli.rs` with a known state of each stop signal.
 stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

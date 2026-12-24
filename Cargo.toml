@@ -141,8 +141,10 @@ uuid = { version = "1", features = ["v4", "v5"] }
 sysinfo = "0.36"
 libc = "0.2"
 signal-hook = "0.3"
+# Safe calls of the system for a crate that permits no unsafe code.
+rustix = "1.1"
 which = "8.0"
-listeners = "0.2"
+listeners = "0.6"
 get_if_addrs = "0.5"
 
 # Memory mapping
@@ -321,7 +323,23 @@ termsize = { path = "src/termsize" }
 termstate = { path = "src/termstate" }
 termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
+testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
+
+# The debug info of a dev build and of a test build
+#
+# Cargo gives full debug info to each crate but a proc macro or a build script by
+# default, and each binary and each test binary holds a copy of it. Line tables
+# are sufficient for a backtrace that gives the file and the line. The setting
+# also applies to the dependencies. `repo_guards::dev_profile` refuses a higher
+# level.
+#
+# A debugger shows no variables with line tables. To debug one crate, change the
+# profile of one command:
+#
+#     cargo build --config 'profile.dev.package.<name>.debug="full"'
+[profile.dev]
+debug = "line-tables-only"
 
 [workspace.lints.rust]
 # Require explicit handling of must-use values

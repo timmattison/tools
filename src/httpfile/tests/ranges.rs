@@ -21,9 +21,9 @@ use tempfile::TempDir;
 /// How long a client waits for a response before treating it as hung.
 ///
 /// A response that advertises a `Content-Length` it never delivers never
-/// reaches EOF; this bounds that wait so a bug fails the test promptly instead
-/// of hanging the whole suite forever.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// reaches EOF; this bounds that wait so a bug fails the test instead of
+/// hanging the whole suite forever.
+const READ_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
 /// Starts a server on an ephemeral loopback port that answers every request by
 /// streaming `file` through [`httpfile::serve_file`].

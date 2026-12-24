@@ -451,13 +451,17 @@ mod tests {
         assert!(matches!(start_time(init), Ok(Some(_))));
     }
 
+    /// The life of a [`Sleeper`]. It is longer than each wait of a test, so the
+    /// child still runs at the end of the wait.
+    const SLEEP_SECONDS: &str = "600";
+
     /// A child that sleeps. The drop kills and reaps it on every path.
     struct Sleeper(std::process::Child);
 
     impl Sleeper {
         fn start() -> Self {
             let child = childenv::fixture_command("sleep")
-                .arg("30")
+                .arg(SLEEP_SECONDS)
                 .stdin(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
@@ -532,10 +536,24 @@ mod tests {
         assert_eq!(uid_of(pid).unwrap(), None);
     }
 
+    /// On Linux, `spawn` can return before the kernel writes the new command
+    /// name of the child. Until then, the child has the name of the test thread.
+    /// Thus the test reads the name until it is the name of the program. The
+    /// bound only catches a hang.
     #[test]
     fn the_command_name_of_a_child_is_the_name_of_its_program() {
+        use std::time::{Duration, Instant};
+
         let child = Sleeper::start();
-        assert_eq!(command_name(child.pid()).unwrap().as_deref(), Some("sleep"));
+        let bound = Instant::now() + Duration::from_secs(60);
+        loop {
+            let name = command_name(child.pid()).unwrap();
+            if name.as_deref() == Some("sleep") {
+                break;
+            }
+            assert!(Instant::now() < bound, "the last name was {name:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Linux cuts the name to 15 bytes, thus the name is the start of the

@@ -34,6 +34,8 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
 use std::rc::Rc;
+#[cfg(unix)]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The identifier of the run that every test round belongs to.
@@ -184,6 +186,8 @@ impl Keys for FakeKeys {
     fn presses(&mut self) -> Vec<Command> {
         self.turns.pop_front().unwrap_or_default()
     }
+
+    fn release(&mut self) {}
 }
 
 /// A sink that lets a second run append a whole record after every write of
@@ -265,6 +269,22 @@ impl<W: Write> Write for SecondRunBetweenWrites<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.first.flush()
     }
+}
+
+/// Holds back each fork of this test process that a test of a terminal makes.
+///
+/// A fork copies each open file, and the copy stands until the child runs its
+/// program. A test that closes its terminal in that time closes one copy of
+/// two, and no hangup goes out. `openpty` also marks its files as closed at an
+/// `exec` in a second step, so a fork between the two steps keeps a copy for the
+/// whole life of the child. A test therefore holds this lock while it starts a
+/// child, opens a terminal, or closes one.
+#[cfg(unix)]
+pub(crate) fn hold_the_forks() -> MutexGuard<'static, ()> {
+    /// The one lock of this test process.
+    static FORKS: Mutex<()> = Mutex::new(());
+    // The lock guards no value, so the panic of a test leaves nothing broken.
+    FORKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A clock that a test moves by hand.

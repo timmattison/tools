@@ -10,14 +10,19 @@ colored.workspace = true
 flate2.workspace = true
 indicatif.workspace = true
 num-format.workspace = true
-signal-hook.workspace = true
+stopsignals.workspace = true
 termbar.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
+# Closes the terminal of a run, through `testing::pty`.
+gitscratch = { workspace = true, features = ["testing"] }
+libc.workspace = true
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true
