@@ -746,6 +746,27 @@ fn a_build_script_with_no_recorded_exception_is_a_finding() {
 }
 
 #[test]
+fn the_fix_of_a_build_script_gives_the_form_of_a_record() {
+    let form = "### `<package>`: <reason>";
+    let fixture = Fixture::clean().write("repo/a/build.rs", "fn main() {}\n");
+    let run = fixture.run(&["audit", REPOSITORY]);
+    assert!(run.stdout.contains(form), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("## Recorded exceptions"),
+        "{}",
+        run.stdout
+    );
+
+    // The audit accepts a record of that form.
+    let record = form
+        .replace("<package>", "a")
+        .replace("<reason>", "a stamp");
+    fixture
+        .write("repo/docs/build-cache.md", &records(&record))
+        .assert_clean(&record);
+}
+
+#[test]
 fn a_member_that_cargo_builds_for_the_host_gets_the_build_override() {
     let low = "[profile.dev]\ndebug = 0\n[profile.dev.package.\"*\"]\ndebug = 0\n";
     let high = format!("{low}[profile.dev.build-override]\ndebug = true\n");
