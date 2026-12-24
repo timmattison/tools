@@ -1,6 +1,9 @@
 //! A plugin that tries to leave the sandbox. The option `probe` tells what it
 //! does. `src/nle/src/plugins/tests.rs` runs each probe.
 //!
+//! The component is a span filter and an analyzer. Its manifest gives the type
+//! `span-filter`, and a test of an analyzer installs it with the type `analyzer`.
+//!
 //! This crate is not an example. The crates `nle-example-*` are.
 
 use std::fmt::Display;
@@ -10,7 +13,10 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use guest::{log, Event, EventKind, OptionEntry, OptionValue, Span, SpanContext, SpanFilter};
+use guest::{
+    log, Analysis, Analyzer, Event, EventKind, Mark, Metric, OptionEntry, OptionValue, Span,
+    SpanContext, SpanFilter,
+};
 use wasip2::clocks::monotonic_clock;
 use wasip2::random::{insecure, insecure_seed, random};
 
@@ -26,7 +32,9 @@ impl SpanFilter for Conformance {
         options: Vec<OptionEntry>,
     ) -> Result<Span, String> {
         let argument = text(&options, "argument")?;
-        let lines = match text(&options, "probe")? {
+        let probe = text(&options, "probe")?;
+        failing_probe(probe, argument)?;
+        let lines = match probe {
             "echo" => return Ok(region),
             "write" => {
                 write_past_the_bound();
@@ -72,23 +80,6 @@ impl SpanFilter for Conformance {
                 "{:x}",
                 (black_box(0.0) / black_box(0.0_f64)).to_bits()
             )],
-            "error" => return Err(argument.to_owned()),
-            "trap" => panic!("the probe panics"),
-            "exit" => std::process::exit(3),
-            "loop" => loop {
-                black_box(());
-            },
-            "memory" => {
-                let mut blocks = Vec::new();
-                loop {
-                    blocks.push(vec![1_u8; MIB]);
-                    black_box(&blocks);
-                }
-            }
-            // The time goes into the function of the host, which uses no fuel.
-            "host-time" => loop {
-                black_box(random::get_random_bytes(64 * 1024 * 1024));
-            },
             probe => return Err(format!("no probe has the name `{probe}`")),
         };
         let events = lines
@@ -104,6 +95,59 @@ impl SpanFilter for Conformance {
 }
 
 guest::export_span_filter!(Conformance);
+
+impl Analyzer for Conformance {
+    /// The probe `echo` gives one mark for each event, with its time and its
+    /// text, and one metric with the argument as its unit.
+    fn analyze(events: Vec<Event>, options: Vec<OptionEntry>) -> Result<Analysis, String> {
+        let argument = text(&options, "argument")?;
+        let probe = text(&options, "probe")?;
+        failing_probe(probe, argument)?;
+        if probe != "echo" {
+            return Err(format!("no probe of an analyzer has the name `{probe}`"));
+        }
+        let marks: Vec<Mark> = events
+            .into_iter()
+            .map(|Event { time, data, .. }| Mark { time, label: data })
+            .collect();
+        let count = u32::try_from(marks.len()).map_err(|error| error.to_string())?;
+        Ok(Analysis {
+            marks,
+            metrics: vec![Metric {
+                name: "events".to_owned(),
+                value: f64::from(count),
+                unit: Some(argument.to_owned()),
+            }],
+        })
+    }
+}
+
+guest::export_analyzer!(Conformance);
+
+/// Runs the probe `name` when it is one of those that give no answer, for the
+/// filter and for the analyzer. It returns for each other name.
+fn failing_probe(name: &str, argument: &str) -> Result<(), String> {
+    match name {
+        "error" => Err(argument.to_owned()),
+        "trap" => panic!("the probe panics"),
+        "exit" => std::process::exit(3),
+        "loop" => loop {
+            black_box(());
+        },
+        "memory" => {
+            let mut blocks = Vec::new();
+            loop {
+                blocks.push(vec![1_u8; MIB]);
+                black_box(&blocks);
+            }
+        }
+        // The time goes into the function of the host, which uses no fuel.
+        "host-time" => loop {
+            black_box(random::get_random_bytes(64 * 1024 * 1024));
+        },
+        _ => Ok(()),
+    }
+}
 
 /// The value of the text option `key`.
 fn text<'a>(options: &'a [OptionEntry], key: &str) -> Result<&'a str, String> {

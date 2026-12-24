@@ -19,6 +19,13 @@ const SHOWN_LINE_CHARS: usize = 200;
 /// the limit of a log line.
 const SHOWN_ANSWER_CHARS: usize = 2000;
 
+/// The next step after the system gave no thread.
+const TRY_AGAIN: &str = " Try again.";
+
+/// The next step after a panic of the host.
+const EDITOR_BUG: &str =
+    " This is a bug in the editor, and its cause needs a debug session. No fix is known.";
+
 /// The reason why the editor refuses the manifest of a plugin.
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
@@ -152,39 +159,46 @@ pub enum CallFailure {
 }
 
 impl CallFailure {
-    /// The next step after a failed call. A text that is not empty starts with
-    /// one space. An answered error has none, because the plugin writes its own
-    /// step.
-    fn call_step(&self) -> &'static str {
+    /// The next step after a failed call of a plugin of the type `plugin_type`. A
+    /// text that is not empty starts with one space. An answered error has none,
+    /// because the plugin writes its own step. A shorter range is a step only for
+    /// a filter, because an analyzer reads the whole timeline.
+    fn call_step(&self, plugin_type: PluginType) -> &'static str {
+        let has_range = plugin_type.is_filter();
         match self {
             Self::Answer(_) => "",
             Self::Trap(_) => {
                 " The cause is a defect in the plugin. Read the log of the plugin for the message \
                  of a panic, and tell the author of the plugin."
             }
-            Self::Fuel { .. } => {
+            Self::Fuel { .. } if has_range => {
                 " It has a loop that does not end, or its region is too large. Apply it to a \
                  shorter range, or tell the author of the plugin."
             }
-            Self::Memory { .. } | Self::Data { .. } | Self::Deadline { .. } => {
+            Self::Fuel { .. } => {
+                " It has a loop that does not end, or the recording is too long for it. Increase \
+                 this limit of the plugins, or tell the author of the plugin."
+            }
+            Self::Memory { .. } | Self::Data { .. } | Self::Deadline { .. } if has_range => {
                 " Apply it to a shorter range, or tell the author of the plugin."
+            }
+            Self::Memory { .. } | Self::Data { .. } | Self::Deadline { .. } => {
+                " Increase this limit of the plugins, or tell the author of the plugin."
             }
             Self::Exit => " The cause is a defect in the plugin. Tell the author of the plugin.",
             Self::Runtime(_) => " Tell the author of the plugin.",
-            Self::Thread(_) => " Try again.",
-            Self::HostPanic => {
-                " This is a bug in the editor, and its cause needs a debug session. No fix is \
-                 known."
-            }
+            Self::Thread(_) => TRY_AGAIN,
+            Self::HostPanic => EDITOR_BUG,
         }
     }
 
     /// The next step after a failed load. It differs from the step of a call:
     /// at the load no range exists, and the error itself shows the log. A
-    /// failure of the editor or of the system keeps the step of a call.
+    /// failure of the editor or of the system has the same step in both.
     fn load_step(&self) -> &'static str {
         match self {
-            Self::Thread(_) | Self::HostPanic => self.call_step(),
+            Self::Thread(_) => TRY_AGAIN,
+            Self::HostPanic => EDITOR_BUG,
             Self::Answer(_)
             | Self::Trap(_)
             | Self::Fuel { .. }
@@ -204,12 +218,14 @@ pub enum CallError {
     #[error(transparent)]
     Options(#[from] OptionError),
     /// The call failed.
-    #[error("the plugin `{plugin}` {version} {failure}{}", failure.call_step())]
+    #[error("the plugin `{plugin}` {version} {failure}{}", failure.call_step(*plugin_type))]
     Call {
         /// The name of the plugin.
         plugin: PluginName,
         /// The version of the plugin.
         version: semver::Version,
+        /// The type of the plugin. Only a filter has a range.
+        plugin_type: PluginType,
         /// The cause.
         failure: CallFailure,
     },
@@ -220,7 +236,10 @@ pub enum CallError {
 #[derive(Debug, thiserror::Error)]
 pub enum LoadProblem {
     /// The editor has no host for the type of the plugin yet.
-    #[error("it has the type `{0}`, and this editor runs only filters. Update the editor.")]
+    #[error(
+        "it has the type `{0}`, and this editor runs only filters and analyzers. Update the \
+        editor."
+    )]
     Type(PluginType),
     /// The file of the component cannot be read.
     #[error("cannot read {}: {source}. Make sure that you can read the file.", path.display())]

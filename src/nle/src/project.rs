@@ -12,8 +12,8 @@ use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::error::NleError;
 use crate::json_file;
 use crate::types::{
-    AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Event, FilterRegion,
-    Recording, Seconds, TimelineTrack, TrackId, Transition,
+    AppliedAnalyzer, AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Event,
+    FilterRegion, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
 
 /// The form of a project in its file. Each source is written once, and each
@@ -28,6 +28,8 @@ pub(crate) struct ProjectFile {
     chapters: Vec<ChapterMarker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<AnnotationMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    analyzers: Vec<AppliedAnalyzer>,
 }
 
 /// A clip in the file of a project: `source` is an index in `ProjectFile::sources`.
@@ -73,6 +75,7 @@ impl From<EditProject> for ProjectFile {
             filters: project.filters,
             chapters: project.chapters,
             annotations: project.annotations,
+            analyzers: project.analyzers,
         }
     }
 }
@@ -108,6 +111,7 @@ impl TryFrom<ProjectFile> for EditProject {
             filters: file.filters,
             chapters: file.chapters,
             annotations: file.annotations,
+            analyzers: file.analyzers,
         })
     }
 }
@@ -165,6 +169,7 @@ impl EditProject {
             filters: Vec::new(),
             chapters,
             annotations,
+            analyzers: Vec::new(),
         };
         project.validate()?;
         Ok(project)

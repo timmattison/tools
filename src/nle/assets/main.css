@@ -789,6 +789,16 @@ h3 {
   margin: 0 0 0 8px;
 }
 
+/* The markers of one analyzer. A long list scrolls in its own box. */
+.analyzer-markers {
+  max-height: 200px;
+  margin: 4px 0 8px;
+  padding-left: 16px;
+  overflow: auto;
+  color: #a6adc8;
+  font-size: 12px;
+}
+
 /* One plugin, or one folder that did not load, in the Plugins section. */
 .plugin {
   padding: 6px 0;
@@ -832,7 +842,8 @@ h3 {
 }
 
 /* The strip of the marks under the timeline: one bar for the edited
-   recording, and one tick for each mark, in its place on the bar. */
+   recording, and one tick for each mark of a filter and for each marker of an
+   analyzer, in its place on the bar. */
 .mark-strip {
   position: relative;
   height: 12px;
@@ -849,6 +860,13 @@ h3 {
   margin-left: -1px;
   background: #f9e2af;
   border-radius: 1px;
+}
+
+/* A marker of an analyzer. The rule changes the color of the rule above, and it
+   leaves the top half of the strip to a mark of a filter at the same time. */
+.analyzer-mark {
+  top: 50%;
+  background: #94e2d5;
 }
 
 .mark-count {

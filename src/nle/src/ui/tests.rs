@@ -125,10 +125,11 @@ fn panels_root() -> Element {
     let selection = use_signal(|| None::<Selected>);
     let banner = use_signal(|| None::<String>);
     let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
+    let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, selection, banner }
-        PropertiesPanel { loaded, selection, rendered, plugins, on_result: |_| {} }
+        Timeline { loaded, rendered, analyses, transport, view, selection, banner }
+        PropertiesPanel { loaded, selection, rendered, plugins, analyses, on_result: |_| {} }
     }
 }
 
@@ -334,6 +335,8 @@ fn render_empty_app() -> String {
 const MAX_SETTLE_ROUNDS: usize = 50;
 /// The longest that one round of `settle` waits for work.
 const SETTLE_ROUND_TIMEOUT: Duration = Duration::from_millis(100);
+/// The text below an analyzer during a run.
+const ANALYZERS_RUN: &str = "The analyzers run now.";
 /// The text of the Open Recording button.
 const OPEN_LABEL: &str = "Open Recording";
 /// The text of the Add Recording button.
@@ -1303,8 +1306,16 @@ impl Window {
     }
 
     /// Runs the tasks of the app until they have no more work, and renders
-    /// after each round. Each wait has a bound.
+    /// after each round. Each wait has a bound. A run of the analyzers on its
+    /// thread gives no work until it ends, thus this wait can end before it.
+    ///
+    /// # Panics
+    /// When the analyzers run.
     async fn settle(&mut self) {
+        assert!(
+            !self.html().contains(ANALYZERS_RUN),
+            "`settle` does not wait for the end of a run of the analyzers"
+        );
         for _ in 0..MAX_SETTLE_ROUNDS {
             if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, self.dom.wait_for_work())
                 .await
@@ -3937,7 +3948,8 @@ async fn a_click_and_a_drag_on_the_timeline_move_the_preview() {
 async fn the_timeline_has_no_range_input_for_the_playhead() {
     let window = open_recording().await;
     let page = window.html();
-    // The stylesheet names the range inputs of the Plugin Filters panel.
+    // The stylesheet names the range inputs of the form that the Plugin Filters
+    // panel and the Analyzers panel share.
     let (_, page) = page.split_once("</style>").expect("the stylesheet");
     assert!(!page.contains("type=\"range\""), "{page}");
     assert!(!page.contains("class=\"playhead\""), "{page}");

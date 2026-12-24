@@ -1,23 +1,28 @@
-# Write a filter plugin for nle
+# Write a plugin for nle
 
 A plugin is a folder with two files: a manifest, `plugin.json`, and a WASM
 component. This guide tells you how to build, test, and install a filter plugin
-in Rust.
+or an analyzer plugin in Rust.
 
-**The plugin API has the version 0.1.0.** Below 1.0.0, a new version of the API
-can break your plugin. The editor refuses a plugin that it cannot run, and the
-error names both versions.
+- A **filter** changes the recording.
+- An **analyzer** reads the edited recording and changes nothing. It gives
+  marks, which show on the timeline, and metrics, which show in a panel.
+
+**The plugin API has the version 0.1.1.** A plugin for the version 0.1.0 still
+loads. Below 1.0.0, a new minor version of the API can break your plugin. The
+editor refuses a plugin that it cannot run, and the error names both versions.
 
 ## Select the form
 
-A filter plugin has one of three forms. The `type` of the manifest names the
-form.
+A filter plugin has one of three forms, and an analyzer plugin has one form. The
+`type` of the manifest names the form.
 
-| Your filter | `type` | Trait and macro | Example |
+| Your plugin | `type` | Trait and macro | Example |
 | --- | --- | --- | --- |
 | moves the events that it gets, and keeps their number | `filter` | `Filter`, `export_filter!` | [`nle-example-filter`](../nle-example-filter) |
 | changes, adds, or removes events, and moves nothing | `in-place-filter` | `InPlaceFilter`, `export_in_place_filter!` | [`nle-example-in-place-filter`](../nle-example-in-place-filter) |
 | changes the length of its region, for example its speed or a pause | `span-filter` | `SpanFilter`, `export_span_filter!` | [`nle-example-span-filter`](../nle-example-span-filter) |
+| reads the edited recording, and changes nothing | `analyzer` | `Analyzer`, `export_analyzer!` | [`nle-example-analyzer`](../nle-example-analyzer) |
 
 **Use the event form only if your filter answers as many events as it gets.**
 The editor moves everything after the region as far as the last event of the
@@ -56,7 +61,7 @@ each form.
    nle-plugin-guest = { git = "https://github.com/timmattison/tools" }
    ```
 
-3. Write the filter in `src/lib.rs`. Implement the trait of your form, and give
+3. Write the plugin in `src/lib.rs`. Implement the trait of your form, and give
    the type to the macro of your form.
 
    The plugin `hide-input` has the in-place form. It gets the events of its
@@ -139,6 +144,40 @@ each form.
    nle_plugin_guest::export_span_filter!(Hold);
    ```
 
+   An analyzer gets the events of the whole edited recording, after each filter
+   of the project. It answers marks and metrics. The marks use the times of
+   the events. The unit of a metric is text that the editor shows after the
+   value.
+
+   ```rust
+   use nle_plugin_guest::{Analysis, Analyzer, Event, EventKind, Mark, Metric, OptionEntry};
+
+   /// Marks each press of Enter, and counts them.
+   struct FindEnter;
+
+   impl Analyzer for FindEnter {
+       fn analyze(events: Vec<Event>, _options: Vec<OptionEntry>) -> Result<Analysis, String> {
+           let marks: Vec<Mark> = events
+               .iter()
+               .filter(|event| event.kind == EventKind::Input && event.data.contains('\r'))
+               .map(|event| Mark { time: event.time, label: "Enter".to_owned() })
+               .collect();
+           let metrics = vec![Metric {
+               name: "Presses of Enter".to_owned(),
+               value: marks.len() as f64,
+               unit: None,
+           }];
+           Ok(Analysis { marks, metrics })
+       }
+   }
+
+   nle_plugin_guest::export_analyzer!(FindEnter);
+   ```
+
+   The time of a mark must be finite and not below zero, and the value of a
+   metric must be finite. An analysis has at most 10,000 marks and at most
+   10,000 metrics.
+
 4. Build the component:
 
    ```sh
@@ -170,9 +209,10 @@ and its label:
 }
 ```
 
-The editor draws one widget for each option in its **Plugin Filters** panel, in
-the order of the manifest, with the `label` and the `help` text. The type and
-the extra fields select the widget:
+The editor draws one widget for each option, in the order of the manifest, with
+the `label` and the `help` text. The options of a filter show in the **Plugin
+Filters** panel, and the options of an analyzer show in the **Analyzers** panel.
+The type and the extra fields select the widget:
 
 | Type | Extra fields | Widget |
 | --- | --- | --- |
@@ -191,8 +231,8 @@ section "The manifest" of [the design][design] gives all of the rules.
 
 ## Test
 
-**Put the work of the filter in a function with no WASM in it.** `cargo test`
-then runs its unit tests on your machine, with no component. Each of the three
+**Put the work of the plugin in a function with no WASM in it.** `cargo test`
+then runs its unit tests on your machine, with no component. Each of the four
 examples does this.
 
 To test the component as the editor runs it, load the plugin folder with the
@@ -234,6 +274,9 @@ fn the_component_removes_the_input() {
 }
 ```
 
+For an analyzer, match `Plugin::Analyzer(analyzer)`, and call
+`analyzer.analyze(&events, &serde_json::Map::new())`.
+
 Make the folder, and then run the test:
 
 ```sh
@@ -258,8 +301,8 @@ mkdir -p ~/.local/share/nle/plugins
 cp -R dist/hide-input ~/.local/share/nle/plugins/
 ```
 
-A project names the filter by the kind `plugin:<name>`, for example
-`plugin:hide-input`.
+A project names the filter or the analyzer by the kind `plugin:<name>`, for
+example `plugin:hide-input`.
 
 Then start the editor again, because it does not watch the directory.
 The **Plugins** section of the properties panel shows each plugin that loaded,
@@ -267,10 +310,15 @@ and each folder that did not load with the reason. The editor ignores a folder
 whose name starts with `.`. Two folders with the same `name` in `plugin.json` do
 not load.
 
-To use the plugin, open a recording and select the plugin in the **Plugin
+To use a filter, open a recording and select the plugin in the **Plugin
 Filters** panel. Then set its options and click **Add Filter**. The editor runs
 the plugin at once. When the plugin answers an error, the error banner shows it,
 and the project does not change.
+
+To use an analyzer, select it in the **Analyzers** panel, set its options, and
+click **Add Analyzer**. The editor runs the analyzer after each render. The panel
+shows the metrics and the marks, and the strip under the tracks shows the
+marks.
 
 ## What a plugin can do
 
@@ -294,10 +342,12 @@ One call has these limits. The user can change them in the **Plugins** section:
 | Memory | 1 GiB | The sum of all memories and tables. The answer of the plugin has the same limit. |
 | Time | 5 minutes | It stops a call that spends its time in the functions of WASI. |
 
-A call that passes a limit fails the render. The error names the plugin, its
-version, and the limit. An `Err` answer and a panic also fail the render. The
-editor shows the text of an `Err` answer to the user, thus write in it what the
-user can do. The text can have more than one line. The editor shows its first
+A call of a filter that passes a limit fails the render. The error names the
+plugin, its version, and the limit. An `Err` answer and a panic also fail the
+render. The same failures of an analyzer do not fail the render: the
+**Analyzers** panel shows the error in the place of the analysis. The editor
+shows the text of an `Err` answer to the user, thus write in it what the user can
+do. The text can have more than one line. The editor shows its first
 2,000 characters, and it shows each other control character as U+FFFD.
 
 ## The log
@@ -321,9 +371,8 @@ panic.
 ## Other languages
 
 Each language that can make a component of WASI 0.2 can make a plugin. Build it
-for the world `filter-plugin`, `in-place-filter-plugin`, or
-`span-filter-plugin` of the files in [`wit/`](wit). These projects have the
-tools, and nobody did a test of a plugin in these languages:
+for the world `filter-plugin`, `in-place-filter-plugin`, `span-filter-plugin`, or
+`analyzer-plugin` of the files in [`wit/`](wit). These projects have the tools, and nobody did a test of a plugin in these languages:
 
 - [All languages of the component model](https://component-model.bytecodealliance.org/language-support.html)
 - [C and C++: `wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen)
