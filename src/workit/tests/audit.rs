@@ -1735,6 +1735,7 @@ fn a_command_that_calls_its_function_again_ends_the_audit() {
     for (hook, expected) in [
         ("lint() { \"$@\" lint; }\nlint pnpm\n", None),
         ("tsc() { \"$@\" tsc --noEmit; }\ntsc pnpm\n", None),
+        ("lint() { \"$@\" lint; }\nlint pnpm exec\n", None),
         ("lint() { \"$@\" lint; }\nlint \"$PM\"\n", Some(1)),
         (
             "build() { \"$@\" build; }\nbuild \"${CARGO:-cargo}\"\n",

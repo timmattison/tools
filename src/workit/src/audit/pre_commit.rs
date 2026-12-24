@@ -14,6 +14,8 @@
 //!   `sh "$SCRIPT"`.
 //! - A command whose name comes from a variable, for example `$RUNNER test`.
 //! - A shell that reads its commands from a pipe or a file.
+//! - A call that starts itself again and again, for example `run` with
+//!   `run() { "$@" run; }`.
 //! - A script of a `package.json` in a directory that the audit does not know,
 //!   for example after `cd "$d"`.
 //! - Code of a different language, in an argument or on the standard input.
@@ -170,6 +172,11 @@ const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 /// The word that stands for the words that a package manager puts at the end of
 /// a script.
 const ALL_ARGUMENTS: &str = "\"$@\"";
+
+/// The highest number of calls that are in the words of each other, for example
+/// two in `run run cargo fmt`. With more calls, the audit takes them as calls
+/// that do not end.
+const MAX_CALLS: usize = 8;
 
 /// The start of each spelling of the arguments, or of a part of them, for
 /// example `"${@:2}"`. The quote before it does not count.
@@ -570,6 +577,11 @@ struct Context {
     shifted: Option<usize>,
     /// True when the shell already split the arguments of the source.
     is_split: bool,
+    /// True when a program runs the next command, thus the command cannot be a
+    /// shell function.
+    is_wrapped: bool,
+    /// The number of the calls whose words hold the next command.
+    calls: usize,
 }
 
 impl Context {
@@ -637,6 +649,8 @@ impl Reader<'_> {
             start,
             shifted: Some(0),
             is_split: false,
+            is_wrapped: false,
+            calls: 0,
         };
         // A source that starts itself gets this outcome. Nobody knows yet if the
         // source runs its arguments.
@@ -665,6 +679,7 @@ impl Reader<'_> {
         let outer = std::mem::take(&mut self.arguments);
         context.shifted = Some(0);
         context.is_split = false;
+        context.is_wrapped = false;
         read(self, &mut context);
         Outcome {
             end: context.current,
@@ -675,7 +690,8 @@ impl Reader<'_> {
 
     /// Reads `words`, the arguments of a source with the outcome `outcome`, at
     /// each place where the source uses them. Gives the current directory after
-    /// the source. `context` is that of the command with the words.
+    /// the source. `context` is that of the command with the words. The words can
+    /// hold a call of the same source, thus `MAX_CALLS` ends the walk.
     fn arguments(
         &mut self,
         outcome: Outcome,
@@ -710,6 +726,12 @@ impl Reader<'_> {
             }
             let words: Vec<_> = words.iter().cloned().chain(after).collect();
             let words = words.as_slice();
+            context.calls += 1;
+            if context.calls > MAX_CALLS {
+                let reason = format!("the calls in `{}` do not end", spelled(words));
+                self.refuse(&context.source.file, reason);
+                continue;
+            }
             if is_run {
                 self.start(words, None, input, &mut context);
             } else {
@@ -808,8 +830,8 @@ impl Reader<'_> {
         let mut context = context;
         // The place of the child process that a wrapper starts.
         let mut child;
-        // No wrapper can run a shell function.
-        let mut is_wrapped = false;
+        // No program can run a shell function.
+        let mut is_wrapped = context.is_wrapped;
         let mut interpreter = interpreter;
         // The name of the interpreter, when a word of `words` is its name.
         let mut name = "";
@@ -955,7 +977,9 @@ impl Reader<'_> {
             is_after_runner |= word.is_one_of(&SUBCOMMAND_RUNNERS);
             let is_run = is_after_runner && word.literal() == Some("run");
             let is_wrapper = word.is_one_of(&WRAPPERS);
-            is_wrapped |= is_wrapper;
+            // With no quotes, an unknown name can be empty. Then the next word is
+            // the command.
+            is_wrapped |= is_wrapper || (is_unknown && word.raw.starts_with('"'));
             if is_wrapper && !word.is_one_of(&BUILTIN_WRAPPERS) {
                 child = context.clone();
                 context = &mut child;
@@ -1192,6 +1216,7 @@ impl Reader<'_> {
                 "run" | "run-script" => has_test_commands = false,
                 "exec" | "dlx" | "x" => {
                     let mut context = context.in_directory(directory);
+                    context.is_wrapped = true;
                     return self.start(words, None, input, &mut context);
                 }
                 _ if word.is_option() => {}
@@ -1245,9 +1270,9 @@ impl Reader<'_> {
                 self.package_script(manifest, name, words, input, context);
             }
             // The words are a program of a dependency, with its arguments.
-            // They are fewer than the words of this call, thus the walk ends.
             None => {
                 let mut context = context.in_directory(Some(directory));
+                context.is_wrapped = true;
                 self.start(from_script, None, input, &mut context);
             }
         }
