@@ -96,8 +96,8 @@ impl BarEnds {
 /// annotation with `span` that is before `end` seconds. It is zero or less for
 /// a bar that starts at `end` or later.
 fn width_until(end: f64, span: Span, frame: Frame) -> f64 {
-    // The difference of the start and the end has a rounding error, and the
-    // duration has none.
+    // The difference of the start and the end has a rounding error, thus the
+    // duration gives the width of a bar that ends before `end`.
     span.duration.min(end - span.start) * frame.pixels_per_second()
 }
 

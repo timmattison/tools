@@ -72,6 +72,11 @@ pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
 /// the same time. It holds the rounding error of the arithmetic of a drag, and
 /// it is far below the millisecond of the grid.
 const ROUNDING: f64 = 1e-9;
+/// The largest difference, in pixels, between the width of a block and
+/// `MIN_TRIM_WIDTH` that is a rounding error of the arithmetic of a drag. It is
+/// not below `ROUNDING` at the largest zoom (1000 px each second), and no
+/// person can see it.
+const WIDTH_ROUNDING: f64 = 1e-6;
 
 /// The part of the block of a clip, or of the bar of an annotation, that a
 /// press is on.
@@ -109,10 +114,12 @@ impl Grip {
 }
 
 /// Whether a block of `width` pixels has a trim handle at each edge: the
-/// width is `MIN_TRIM_WIDTH` or more. A width that is not a number has none.
+/// width is `MIN_TRIM_WIDTH` or more, or less than that by no more than
+/// `WIDTH_ROUNDING`. Thus a block that a trim leaves at the smallest width
+/// keeps its handles. A width that is not a number has none.
 #[must_use]
 pub fn has_handles(width: f64) -> bool {
-    width >= MIN_TRIM_WIDTH
+    width >= MIN_TRIM_WIDTH - WIDTH_ROUNDING
 }
 
 /// The clip of the track `track` of `project` whose block is at `x` pixels
