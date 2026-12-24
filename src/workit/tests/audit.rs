@@ -569,6 +569,33 @@ fn a_build_script_with_no_recorded_exception_is_a_finding() {
 }
 
 #[test]
+fn a_member_that_cargo_builds_for_the_host_gets_the_build_override() {
+    let low = "[profile.dev]\ndebug = 0\n[profile.dev.package.\"*\"]\ndebug = 0\n";
+    let high = format!("{low}[profile.dev.build-override]\ndebug = true\n");
+    // The package `a` is only a library.
+    assert_debug_info(&high, &[]);
+
+    let build_script = Fixture::clean()
+        .write("repo/a/build.rs", "fn main() {}\n")
+        .write("repo/docs/build-cache.md", &records("### `a`: a stamp"));
+    let proc_macro = Fixture::clean().write(
+        "repo/a/Cargo.toml",
+        &package_with("[lib]\nproc-macro = true\n"),
+    );
+    for (case, fixture) in [
+        ("a build script", build_script),
+        ("a proc macro", proc_macro),
+    ] {
+        let fixture = fixture.write("repo/Cargo.toml", &root_with(&high));
+        fixture.assert_finding(case, ("Cargo.toml", WORKSPACE, 1));
+        let own = format!("{high}[profile.dev.package.a]\ndebug = 0\n");
+        fixture
+            .write("repo/Cargo.toml", &root_with(&own))
+            .assert_clean("a section of its own");
+    }
+}
+
+#[test]
 fn a_build_script_has_its_record_at_the_top_of_the_repository() {
     Fixture::clean()
         .git(REPOSITORY, &["init", "--quiet"])
