@@ -356,10 +356,14 @@ is not below zero. Under it, each pause gets a row, in the order of their times:
 - An edit that makes the recording end before a pause is refused, for example a
   trim of the last clip, or the **Remove** of a slow speed. Remove the pause
   first.
+- The **Remove** of a plugin filter always applies, also when the recording then
+  ends before a pause. The preview then shows the error. Remove each pause past
+  the end, or click **Undo**.
 
 Under the four panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not
-render, and it shows the reason in the banner.
+render, and it shows the reason in the banner. When the recording does not
+render already, the **Remove** of a pause always applies.
 
 The redaction panel under the duration finds text on the whole timeline and
 replaces it, for example to remove API keys, tokens, hostnames, or user names
@@ -1094,7 +1098,8 @@ when the project has a plugin filter. To add a filter:
   project does not change.
 - Each plugin filter of the project has a row. **Edit** puts the filter in the
   form, and **Save Filter** changes it. **Cancel** ends the edit and changes
-  nothing. **Remove** removes the filter.
+  nothing. **Remove** removes the filter, also when the recording does not
+  render after it.
 - A filter whose plugin did not load has a row with only **Remove**.
 - Undo and Redo work for each change.
 

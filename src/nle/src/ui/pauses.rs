@@ -156,9 +156,7 @@ pub(super) fn PausesPanel(
                     }
                     button {
                         onclick: move |_| {
-                            let outcome = apply_pause_edit(loaded, |editor| {
-                                remove_pause(editor, mark.index)
-                            });
+                            let outcome = remove(loaded, mark.index);
                             report(on_result, REMOVE_PAUSE_FAILED_PREFIX, outcome);
                         },
                         {REMOVE_LABEL}
@@ -191,25 +189,52 @@ fn change_duration(
     text: &str,
 ) -> Result<(), String> {
     let duration = pause_duration(text)?;
-    apply_pause_edit(loaded, |editor| resize_pause(editor, index, duration))
+    let edit = pause_edit(loaded, |editor| resize_pause(editor, index, duration))?;
+    edit.map_or(Ok(()), |edit| edit_document(loaded, |_| Ok(edit)))
 }
 
-/// Applies the edit that `edit_of` gives for the editor of the open document,
-/// as one edit. With no open document, or no edit, nothing changes and the
-/// answer is `Ok`.
+/// Removes the pause at `index` in the filters of the project, as one edit.
+/// When the project renders, the engine refuses a removal after which the
+/// project does not render. When the project does not render already, the
+/// removal always applies. Else two pauses past the end of the recording hold
+/// each other in the project. With no open document, or no edit, nothing
+/// changes and the answer is `Ok`.
 ///
 /// # Errors
-/// Returns the reason when `edit_of` fails, and when the engine refuses the
-/// edit.
-fn apply_pause_edit(
-    loaded: Signal<Option<Document>>,
-    edit_of: impl FnOnce(&Editor) -> Result<Option<Edit>, NleError>,
-) -> Result<(), String> {
-    let edit = loaded
+/// Returns the reason when the edit cannot be made, and when the engine
+/// refuses the edit.
+fn remove(loaded: Signal<Option<Document>>, index: usize) -> Result<(), String> {
+    // Each `peek` guard ends with its statement, because the edit takes a
+    // write borrow.
+    let renders = loaded
         .peek()
         .as_ref()
-        .and_then(|open| edit_of(&open.editor).transpose());
-    edit.map_or(Ok(()), |edit| edit_document(loaded, |_| edit))
+        .is_some_and(|open| open.editor.rendered_stages().is_ok());
+    let Some(edit) = pause_edit(loaded, |editor| remove_pause(editor, index))? else {
+        return Ok(());
+    };
+    if renders {
+        edit_document(loaded, |_| Ok(edit))
+    } else {
+        super::chapters::edit_document(loaded, |_| edit)
+    }
+}
+
+/// The edit that `edit_of` gives for the editor of the open document. It
+/// applies nothing. It gives `None` with no open document, or when `edit_of`
+/// gives no edit.
+///
+/// # Errors
+/// Returns the reason when `edit_of` fails.
+fn pause_edit(
+    loaded: Signal<Option<Document>>,
+    edit_of: impl FnOnce(&Editor) -> Result<Option<Edit>, NleError>,
+) -> Result<Option<Edit>, String> {
+    loaded
+        .peek()
+        .as_ref()
+        .map_or(Ok(None), |open| edit_of(&open.editor))
+        .map_err(|failure| failure.to_string())
 }
 
 /// The duration of a pause that `text` gives, in seconds.
