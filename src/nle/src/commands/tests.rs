@@ -841,6 +841,31 @@ fn run_beta_reports_the_stderr_of_a_failed_beta() {
     assert!(text.contains("no-such-file"), "got {text}");
 }
 
+/// A `beta` that does not know an option, as a version before `--progress`.
+#[cfg(unix)]
+const OLD_BETA: &str = "#!/bin/sh\n\
+    echo \"error: unexpected argument '--progress' found\" >&2\n\
+    exit 2\n";
+
+#[cfg(unix)]
+#[test]
+fn run_beta_tells_how_to_replace_a_beta_that_refuses_an_option() {
+    const INSTALL: &str = "cargo install --git https://github.com/timmattison/tools beta";
+    for (script, has_install) in [(OLD_BETA, true), (FAILING_BETA, false)] {
+        let home = home_with_beta_script(script);
+        let args = vec!["--progress".to_string()];
+
+        let result = block_on(run_beta(&args, "out.mp4", finder_vars(&home), |_| {}));
+
+        let Err(NleError::ExportError(text)) = result else {
+            panic!("expected an ExportError, got {result:?}");
+        };
+        assert_eq!(text.contains(INSTALL), has_install, "got {text}");
+        // The words of `beta` stay in each message.
+        assert!(text.contains("--progress"), "got {text}");
+    }
+}
+
 /// A `beta` that prints one frame line, then waits for the marker file that
 /// its first argument names. It gives up after about 20 seconds.
 #[cfg(unix)]
