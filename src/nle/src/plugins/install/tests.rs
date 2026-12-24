@@ -334,20 +334,40 @@ fn a_component_never_replaces_the_manifest_or_the_record() {
     }
 }
 
-/// A file has the name of the new folder, thus the second rename fails.
+/// A file has the name that one of the two renames needs, thus that rename
+/// fails. The old copy stays, the error names the file, and the step of the
+/// error helps. A file in the place of a folder stops each user, also root, and
+/// a recovery does not delete it.
 #[test]
 fn a_failed_rename_puts_the_old_copy_back() {
-    let directory = Directory::new();
-    directory.install(&grid("1.0.0")).expect("an install");
-    let renamed = directory.path.join("renamed");
-    fs::rename(directory.path.join(GRID), renamed).expect("a new name");
-    fs::write(directory.path.join(GRID), "a file").expect("a file");
-    let before = directory.files();
-    let error = directory.install(&grid("2.0.0")).expect_err("a file");
-    assert!(matches!(error, InstallError::Write { .. }), "{error}");
-    assert!(error.to_string().contains(GRID), "{error}");
-    assert_eq!(directory.files(), before);
-    assert_eq!(directory.loaded(), only_grid("1.0.0"));
+    let aside = format!("{OLD_PREFIX}{GRID}");
+    // The new name of the installed folder, and the name of the file.
+    let cases = [
+        // The first rename.
+        (None, aside.as_str()),
+        // The second rename.
+        (Some("renamed"), GRID),
+    ];
+    for (renamed, name) in cases {
+        let directory = Directory::new();
+        directory.install(&grid("1.0.0")).expect("an install");
+        if let Some(renamed) = renamed {
+            let folder = directory.path.join(GRID);
+            fs::rename(folder, directory.path.join(renamed)).expect("a new name");
+        }
+        let file = directory.path.join(name);
+        fs::write(&file, "a file").expect("a file");
+        let before = directory.files();
+        let error = directory.install(&grid("2.0.0")).expect_err(name);
+        let step = format!("{}. Move or delete it", file.display());
+        assert!(error.to_string().contains(&step), "{error}");
+        assert_eq!(directory.files(), before, "{name}");
+        assert_eq!(directory.loaded(), only_grid("1.0.0"));
+
+        fs::remove_file(&file).expect("the step of the error");
+        directory.install(&grid("2.0.0")).expect("an update");
+        assert_eq!(directory.loaded(), only_grid("2.0.0"));
+    }
 }
 
 #[test]
