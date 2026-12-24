@@ -13,13 +13,20 @@
 //! Each sample is one point wide. The [`Geometry`] holds the layout and the
 //! number of columns inside the frame of each chart: 32 in the status item. A
 //! chart shows that number of the newest samples, with the newest at the right
-//! edge. The label rows lie at the top of the interior of the image. So the name
-//! of the host crosses the two charts when they are side by side, and only the
-//! CPU chart when it is above the memory chart. The shell gets the glyphs of the
-//! name from AppKit, the matrix gets them from [`crate::font`], and
-//! [`Pixmap::paint_label`] paints them. Where the name crosses a column or a
-//! frame, its ink is black or white, whichever contrasts more with the pixel
-//! behind it.
+//! edge.
+//!
+//! Two rows of text lie at the top of the interior ([`Geometry::text_areas`]). The
+//! load average of the host is at the left edge of the top row, inside the CPU
+//! chart. The label, which is the name of the host, is in the row below. It crosses
+//! the two charts when they are side by side, and only the CPU chart when it is
+//! above the memory chart. The shell gets the glyphs of the two texts from AppKit,
+//! and the matrix gets them from [`crate::font`].
+//!
+//! - [`Pixmap::paint_label`] paints the name. Where the name crosses a column or a
+//!   frame, its ink is black or white, whichever contrasts more with the pixel
+//!   behind it.
+//! - [`Pixmap::paint_load`] paints the load in green, yellow, or red. Where a column
+//!   is behind the load, the text is black on a box in that color.
 //!
 //! The drawing is pure arithmetic on a plain buffer, so a test reads each
 //! pixel and AppKit only has to show the bytes.
@@ -29,6 +36,7 @@
 
 use std::fmt;
 use std::num::{NonZeroU16, NonZeroUsize};
+use std::ops::Range;
 
 use crate::history::History;
 use crate::load::LoadLevel;
@@ -56,6 +64,19 @@ pub const UNKNOWN: Rgba = [142, 142, 147, 255];
 /// The color of a load that is near the number of cores. It is yellow. The colors
 /// of the other two levels are [`NORMAL`] and [`CRITICAL`].
 pub const LOAD_NEAR: Rgba = [255, 204, 0, 255];
+
+/// The color of the load text on a light bar when the load is below the number of
+/// cores. It is a dark green. [`NORMAL`] is too weak for text on a light bar, and so
+/// are the colors of the other two levels.
+const LOAD_BELOW_ON_LIGHT: Rgba = [36, 138, 61, 255];
+/// The color of the load text on a light bar when the load is near the number of
+/// cores. It is a dark yellow.
+const LOAD_NEAR_ON_LIGHT: Rgba = [178, 134, 0, 255];
+/// The color of the load text on a light bar when the load is above the number of
+/// cores. It is a dark red.
+const LOAD_ABOVE_ON_LIGHT: Rgba = [215, 0, 21, 255];
+/// The color of the load text on a box. It is black.
+const LOAD_ON_BOX: Rgba = [0, 0, 0, 255];
 
 /// The label color in the light appearance. It is black at 85%.
 const LABEL_LIGHT: Rgba = [0, 0, 0, 217];
@@ -360,16 +381,22 @@ impl Geometry {
     #[must_use]
     pub fn text_areas(self) -> Option<TextAreas> {
         let height = self.text_line_points?;
-        Some(TextAreas {
-            load: None,
-            name: TextArea {
-                left: FRAME_POINTS,
-                top: FRAME_POINTS,
-                width: self.image_width_points() - 2 * FRAME_POINTS,
-                height,
-                alignment: Alignment::Center,
-            },
-        })
+        let top_row = TextArea {
+            left: FRAME_POINTS + LOAD_MARGIN_POINTS,
+            top: FRAME_POINTS,
+            width: u32::from(self.columns.get()).saturating_sub(2 * LOAD_MARGIN_POINTS),
+            height,
+            alignment: Alignment::Left,
+        };
+        let load = (height <= self.interior_height_points() / 2).then_some(top_row);
+        let name = TextArea {
+            left: FRAME_POINTS,
+            top: load.map_or(FRAME_POINTS, |load| load.top + load.height),
+            width: self.image_width_points() - 2 * FRAME_POINTS,
+            height,
+            alignment: Alignment::Center,
+        };
+        Some(TextAreas { load, name })
     }
 
     /// The height of each chart in points. Side by side, it is also the height of
@@ -576,6 +603,16 @@ impl Pixmap {
     /// Paints the glyphs of the load text, whose place is `area`, in the colors of
     /// `level` on the bar of `appearance`.
     ///
+    /// Over an empty pixel, the glyphs have the color of the level. Where a CPU
+    /// column is behind the text, the pixel shows a box in the color of the level,
+    /// and the glyphs on the box are black. So the color also shows when columns
+    /// cover all of the text. The box is the rectangle of the ink with a margin of
+    /// one point. It stays inside the row of the load and inside the frame.
+    ///
+    /// The alpha of a pixel tells whether a column is behind the text. The ink rule
+    /// of [`Pixmap::paint_label`] cannot tell it: on a light bar, that ink is black
+    /// over a column and over an empty pixel.
+    ///
     /// # Errors
     ///
     /// Returns [`SizeMismatch`] when the glyphs are not the size of the image
@@ -583,11 +620,66 @@ impl Pixmap {
     pub fn paint_load(
         &mut self,
         glyphs: &Glyphs,
-        _level: LoadLevel,
-        _appearance: Appearance,
-        _area: TextArea,
+        level: LoadLevel,
+        appearance: Appearance,
+        area: TextArea,
     ) -> Result<(), SizeMismatch> {
-        self.refuse_other_size(glyphs)
+        self.refuse_other_size(glyphs)?;
+        let Some((columns, rows)) = self.load_box(glyphs, area) else {
+            return Ok(());
+        };
+        for y in rows {
+            for x in columns.clone() {
+                let covered = |ink: Appearance| glyphs.coverage(ink).at(x, y);
+                let [.., alpha] = self.pixel(x, y);
+                let color = if alpha == 0 {
+                    let text = load_text_color(level, appearance);
+                    blend(text, covered(appearance), TRANSPARENT)
+                } else {
+                    let black = covered(Appearance::Light);
+                    blend(LOAD_ON_BOX, black, load_box_color(level))
+                };
+                self.fill(x, y, 1, 1, color);
+            }
+        }
+        Ok(())
+    }
+
+    /// The columns and the rows of the box of the load text, in pixels: the rectangle
+    /// of the ink of `glyphs` in `area`, with its margin. It is `None` when the area
+    /// has no ink.
+    ///
+    /// The margin on the left and on the right of `area` is inside the frame. The
+    /// rows of the box stay in the rows of `area`, because the frame is above them
+    /// and the row of the name is below them.
+    fn load_box(&self, glyphs: &Glyphs, area: TextArea) -> Option<(Range<u32>, Range<u32>)> {
+        let margin = LOAD_MARGIN_POINTS * self.scale;
+        let left = (area.left * self.scale).saturating_sub(margin);
+        let right = ((area.left + area.width) * self.scale + margin).min(self.width);
+        let top = area.top * self.scale;
+        let bottom = ((area.top + area.height) * self.scale).min(self.height);
+
+        let mut ink = (top..bottom)
+            .flat_map(|y| (left..right).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                [Appearance::Light, Appearance::Dark]
+                    .into_iter()
+                    .any(|ink| glyphs.coverage(ink).at(x, y) > 0)
+            });
+        let (x, y) = ink.next()?;
+        let (columns, rows) = ink.fold((x..x + 1, y..y + 1), |(columns, rows), (x, y)| {
+            (
+                columns.start.min(x)..columns.end.max(x + 1),
+                rows.start.min(y)..rows.end.max(y + 1),
+            )
+        });
+        let with_margin = |ink: Range<u32>, first: u32, end: u32| {
+            ink.start.saturating_sub(margin).max(first)..(ink.end + margin).min(end)
+        };
+        Some((
+            with_margin(columns, left, right),
+            with_margin(rows, top, bottom),
+        ))
     }
 
     /// Refuses glyphs that are not the size of the image in pixels.
@@ -604,7 +696,7 @@ impl Pixmap {
     }
 }
 
-/// How much the glyphs of the label cover each pixel of an image, from 0 for
+/// How much the glyphs of a text cover each pixel of an image, from 0 for
 /// none to 255 for all. Row 0 is at the top. Rows have no padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coverage {
@@ -627,16 +719,29 @@ impl Coverage {
             values,
         })
     }
+
+    /// The coverage of the pixel in the column `x` and the row `y`. It is 0 outside
+    /// of the image.
+    fn at(&self, x: u32, y: u32) -> u8 {
+        if x >= self.width {
+            return 0;
+        }
+        usize::try_from(u64::from(y) * u64::from(self.width) + u64::from(x))
+            .ok()
+            .and_then(|index| self.values.get(index).copied())
+            .unwrap_or(0)
+    }
 }
 
-/// The glyphs of the label: how much they cover each pixel in the label color
+/// The glyphs of a text: how much they cover each pixel in the label color
 /// of each appearance. They come from AppKit, or from a
 /// [bitmap font](Glyphs::bitmap).
 ///
 /// AppKit draws white text a little bolder than black text, so the same text
 /// covers more of each pixel in white, the label color of the dark
 /// appearance. [`Pixmap::paint_label`] takes the coverage of the ink that it
-/// paints, so each ink looks as AppKit draws it.
+/// paints, so each ink looks as AppKit draws it. [`Pixmap::paint_load`] takes the
+/// coverage in black for its dark inks, and in white for its light ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glyphs {
     /// The coverage in the label color of the light appearance.
@@ -813,13 +918,23 @@ fn level_color(level: Level) -> Rgba {
 }
 
 /// The color of the box of the load text at a level.
-fn load_box_color(_level: LoadLevel) -> Rgba {
-    TRANSPARENT
+fn load_box_color(level: LoadLevel) -> Rgba {
+    match level {
+        LoadLevel::Below => NORMAL,
+        LoadLevel::Near => LOAD_NEAR,
+        LoadLevel::Above => CRITICAL,
+    }
 }
 
-/// The color of the load text over an empty pixel, on the bar of `appearance`.
-fn load_text_color(_level: LoadLevel, _appearance: Appearance) -> Rgba {
-    TRANSPARENT
+/// The color of the load text over an empty pixel, on the bar of `appearance`. On a
+/// dark bar, it is the color of the box.
+fn load_text_color(level: LoadLevel, appearance: Appearance) -> Rgba {
+    match (appearance, level) {
+        (Appearance::Dark, level) => load_box_color(level),
+        (Appearance::Light, LoadLevel::Below) => LOAD_BELOW_ON_LIGHT,
+        (Appearance::Light, LoadLevel::Near) => LOAD_NEAR_ON_LIGHT,
+        (Appearance::Light, LoadLevel::Above) => LOAD_ABOVE_ON_LIGHT,
+    }
 }
 
 /// The number of rows of the memory column: `round(percent * rows / 100)`.
@@ -839,7 +954,8 @@ fn memory_rows(percent_in_use: u8, rows: u32) -> u32 {
 /// column. A column that has no sample yet stays empty. The capacity of the
 /// history does not change the width of the image.
 ///
-/// The function draws no text. The label rows stay empty for the shell.
+/// The function draws no text. The caller paints it into the rows of
+/// `Geometry::text_areas`.
 #[must_use]
 pub fn render(history: &History<Sample>, geometry: Geometry, appearance: Appearance) -> Pixmap {
     render_with_frame(history, geometry, appearance.frame())
