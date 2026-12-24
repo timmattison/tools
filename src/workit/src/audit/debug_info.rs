@@ -184,7 +184,11 @@ fn effective(
 }
 
 /// Reads and parses the manifest at `path`.
-fn read_manifest(path: &Path) -> Result<Table, String> {
+///
+/// # Errors
+///
+/// Gives the fault when the manifest cannot be read or parsed.
+pub fn read_manifest(path: &Path) -> Result<Table, String> {
     fs::read_to_string(path)
         .map_err(|error| error.to_string())?
         .parse()

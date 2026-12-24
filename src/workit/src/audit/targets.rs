@@ -2,6 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use toml::{Table, Value};
+
+use super::debug_info::read_manifest;
 use super::discover::{Package, Target, BUILD_SCRIPT};
 use super::{Finding, Problem, Rule};
 
@@ -39,7 +42,10 @@ pub fn findings(
     if bins.len() > 1 {
         found.push((Rule::ManyBins, names(&bins)));
     }
-    found.push((Rule::BinHarness, names(&without_a_test(&bins, problems))));
+    found.push((
+        Rule::BinHarness,
+        names(&without_a_test(package, &bins, problems)),
+    ));
     found.push((Rule::UnusedCrateType, archive_types(package)));
     if !recorded.contains(&package.name) {
         // Cargo gives each build script the same name, thus the finding names
@@ -70,11 +76,21 @@ fn names(targets: &[&Target]) -> Vec<String> {
     targets.iter().map(|target| target.name.clone()).collect()
 }
 
-/// The binaries that get a test harness, and that have no test in their whole
-/// module tree. A source file that the audit cannot read is a problem.
-fn without_a_test<'a>(bins: &[&'a Target], problems: &mut Vec<Problem>) -> Vec<&'a Target> {
+/// The binaries of `package` that get a test harness, and that have no test in
+/// their whole module tree. A source file that the audit cannot read is a
+/// problem.
+fn without_a_test<'a>(
+    package: &Package,
+    bins: &[&'a Target],
+    problems: &mut Vec<Problem>,
+) -> Vec<&'a Target> {
+    // `cargo test` runs the main function of a binary with its own harness.
+    let own_harness = own_harness(package, problems);
     let mut without = Vec::new();
-    for bin in bins.iter().filter(|bin| bin.test) {
+    for bin in bins
+        .iter()
+        .filter(|bin| bin.test && !own_harness.contains(&bin.name))
+    {
         match modtree::holds_test(&bin.src_path) {
             Ok(true) => {}
             Ok(false) => without.push(*bin),
@@ -89,6 +105,29 @@ fn without_a_test<'a>(bins: &[&'a Target], problems: &mut Vec<Problem>) -> Vec<&
         }
     }
     without
+}
+
+/// The name of each binary of `package` with `harness = false`, which
+/// `cargo metadata` does not give.
+fn own_harness(package: &Package, problems: &mut Vec<Problem>) -> BTreeSet<String> {
+    let path = &package.manifest_path;
+    let manifest = read_manifest(path).unwrap_or_else(|fault| {
+        problems.push(Problem {
+            path: path.clone(),
+            message: format!(
+                "cannot read the binaries of {}: {fault}. Correct the manifest, and then run the \
+                 audit again.",
+                path.display()
+            ),
+        });
+        Table::new()
+    });
+    let bins = manifest.get("bin").and_then(Value::as_array);
+    bins.into_iter()
+        .flatten()
+        .filter(|bin| bin.get("harness").and_then(Value::as_bool) == Some(false))
+        .filter_map(|bin| bin.get("name")?.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Each crate type of the library of `package` that writes an archive or a

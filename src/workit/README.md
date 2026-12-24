@@ -49,7 +49,7 @@
 ## workit audit
 
 `workit audit <directory>...` reports each Cargo workspace below a directory that breaks a rule for small and
-cacheable Rust builds. It reads `cargo metadata`, the root manifest, the source of each binary, and the
+cacheable Rust builds. It reads `cargo metadata`, the manifests, the source of each binary, and the
 pre-commit hook. It builds nothing, and it changes nothing.
 
 ```console
@@ -71,7 +71,7 @@ Fixes:
 | `debug-info-dependencies` | A dev build or a test build gives a dependency more than `line-tables-only` | The settings that cause it |
 | `debug-info-workspace` | The same, for a crate of the workspace | The settings that cause it |
 | `test-targets` | A package has more than one target of kind `test` | The targets |
-| `bin-harness` | A binary has `test = true`, and no file of its module tree holds a test | The binaries |
+| `bin-harness` | A binary has `test = true` and the harness of cargo, and no file of its module tree holds a test | The binaries |
 | `unused-crate-type` | A library declares `staticlib` or `cdylib` | The crate types |
 | `many-bins` | A package has more than one binary | The binaries |
 | `build-script` | A package has a build script, and no heading below `## Recorded exceptions` of `docs/build-cache.md` names the package | The build scripts |

@@ -64,7 +64,7 @@ struct Metadata {
 pub struct Package {
     pub name: String,
     pub version: String,
-    manifest_path: PathBuf,
+    pub manifest_path: PathBuf,
     pub targets: Vec<Target>,
 }
 

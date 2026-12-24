@@ -2,8 +2,8 @@
 //!
 //! The rules keep a Rust build small and keep it in the build cache. They are
 //! in `~/.claude/RUST-BUILD-WRITES.md`, `~/.claude/RUST-BUILD-CACHE.md` and
-//! `~/.claude/CHECK-STAGES.md`. The audit reads `cargo metadata`, the root
-//! manifest, the source of each binary, and the pre-commit hook. It builds
+//! `~/.claude/CHECK-STAGES.md`. The audit reads `cargo metadata`, the
+//! manifests, the source of each binary, and the pre-commit hook. It builds
 //! nothing and changes nothing.
 //!
 //! # Fail closed
