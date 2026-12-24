@@ -76,8 +76,9 @@ pub enum InstallError {
     },
     /// The request gave no complete answer.
     #[error(
-        "cannot get {url}: {reason}. Make sure that the URL is correct and that this computer \
-         has a connection to the server. Then try again."
+        "cannot get {url}: {reason}. Make sure that the URL is correct, that this computer \
+         has a connection to the server, and that the certificate of the server is from a \
+         public authority. Then try again."
     )]
     Request {
         /// The URL of the request.

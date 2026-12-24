@@ -1396,6 +1396,9 @@ The slice settled these points:
   install, the editor loads all plugins again, thus each log starts empty.
 - The editor waits 60 s for a connection and for each next part of an answer. A
   download has no limit for its full time, because the user can cancel it.
+- The editor trusts only the public root certificates that are part of the
+  program. Thus it reads a certificate in the same way on each platform, and it
+  refuses a certificate from a private authority.
 - The confirmation shows the facts of the editor before the texts of the author,
   and each of those texts on one line with escapes, by the rules of
   [load from a URL](#load-from-a-url).

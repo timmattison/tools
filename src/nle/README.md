@@ -1253,6 +1253,9 @@ it loads all plugins again, thus each log starts empty.
 
 - **The URL must be on `https`**, and so must the target of each redirect. It
   must name a `plugin.json`, and it must hold no user name and no password.
+- The editor trusts only the public root certificates that are part of the
+  program. It refuses a server with a certificate from a private authority, for
+  example a company proxy that opens each `https` connection.
 - The manifest has at most 64 KiB, and the component has at most 64 MiB. The
   editor stops the download at the limit.
 - **To update a plugin, install it again from the same URL.** The editor never

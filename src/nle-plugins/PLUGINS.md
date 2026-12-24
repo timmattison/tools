@@ -385,7 +385,9 @@ A user can install your plugin from a URL, in the **Plugins** section of the
 editor. To publish a plugin, put its two files on a server:
 
 1. Put `plugin.json` and the component on `https`. The editor refuses `http`,
-   also as the target of a redirect. A static server is sufficient.
+   also as the target of a redirect. A static server is sufficient. The
+   certificate of the server must be from a public authority, because the editor
+   trusts no private one.
 2. Keep the place of the component that `entry` gives. The editor reads the
    component relative to the URL of `plugin.json`. For the URL
    `https://example.com/hide-input/plugin.json` and the entry `./plugin.wasm`, it
