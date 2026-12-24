@@ -234,6 +234,7 @@ fn only_a_gap_above_the_threshold_is_a_shortened_gap() {
                 end: 7.0,
                 position: 3.0,
                 lost: 3.0,
+                removed: 3.0,
             },
             // The gap before it lost 3 s, so this gap starts 3 s earlier.
             ShortenedGap {
@@ -241,6 +242,7 @@ fn only_a_gap_above_the_threshold_is_a_shortened_gap() {
                 end: 12.5,
                 position: 4.0,
                 lost: 4.5,
+                removed: 7.5,
             },
         ]
     );
@@ -257,6 +259,7 @@ fn a_max_pause_of_zero_takes_the_whole_gap() {
             end: 5.0,
             position: 1.0,
             lost: 4.0,
+            removed: 4.0,
         }]
     );
 }

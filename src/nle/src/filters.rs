@@ -187,6 +187,8 @@ struct ShortenedGap {
     position: f64,
     /// The time that the gap loses.
     lost: f64,
+    /// The time that this gap and the shortened gaps before it lose.
+    removed: f64,
 }
 
 impl ShortenedGap {
@@ -230,6 +232,7 @@ fn shortened_gaps(events: &[Event], options: &PauseRemoval) -> Vec<ShortenedGap>
                     end: after.time,
                     position,
                     lost,
+                    removed: 0.0,
                 }
             })
         })
