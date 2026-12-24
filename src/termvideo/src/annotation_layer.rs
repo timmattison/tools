@@ -4,7 +4,8 @@
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 
 use super::layout::{
-    pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH, TEXT_SIZE,
+    max_opened_height, pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
+    TEXT_SIZE,
 };
 use super::text::draw_line;
 use super::video::FontManager;
@@ -28,13 +29,6 @@ const CORNER_RADII: (f64, f64) = (0.0, 2.0);
 
 /// The largest frame height that an MP4 and a GIF can store, in pixels.
 const MAX_FRAME_HEIGHT: u32 = 65_535;
-
-/// The largest area of a picture that FFmpeg opens, in pixels. FFmpeg adds
-/// [`AREA_PADDING`] to the width and to the height before it multiplies them.
-const MAX_PADDED_AREA: u32 = i32::MAX.unsigned_abs() / 8;
-
-/// See [`MAX_PADDED_AREA`].
-const AREA_PADDING: u32 = 128;
 
 /// The annotations of one video.
 ///
@@ -308,8 +302,7 @@ fn blend(frame: &mut RgbImage, image: &RgbaImage, (left, top): (u32, u32), opaci
 
 /// The largest height of a frame of `width` pixels in an MP4 and in a GIF.
 fn max_frame_height(width: u32) -> u32 {
-    let padded_height = MAX_PADDED_AREA / width.saturating_add(AREA_PADDING);
-    MAX_FRAME_HEIGHT.min(padded_height.saturating_sub(AREA_PADDING))
+    MAX_FRAME_HEIGHT.min(max_opened_height(width))
 }
 
 /// The number of whole columns in a width of `columns` columns.

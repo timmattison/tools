@@ -288,6 +288,7 @@ pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<Canvas> + 'a;
 ///
 /// - Without a resolution, the annotations make the frame higher than an MP4 or
 ///   a GIF can have.
+/// - The frame has a larger area than FFmpeg can open.
 /// - The export cannot create or write the chapters file.
 /// - The font file is not a font, or the system has no font.
 /// - FFmpeg does not start, or it fails.
@@ -314,6 +315,7 @@ pub fn export_video(
     if settings.resolution.is_none() {
         annotations.check_frame_height(&layout)?;
     }
+    layout.check_frame_area()?;
 
     let holds_chapters = !is_gif(settings.output);
     let chapters = if holds_chapters {

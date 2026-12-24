@@ -37,6 +37,13 @@ const CURSOR_LINE: u32 = SCALE;
 /// The space above and below the annotation box of a band, in pixels.
 const BAND_GAP: f64 = 5.0 * SCALE as f64;
 
+/// The largest area of a picture that FFmpeg opens, in pixels. FFmpeg adds
+/// [`AREA_PADDING`] to the width and to the height before it multiplies them.
+const MAX_PADDED_AREA: u32 = i32::MAX.unsigned_abs() / 8;
+
+/// See [`MAX_PADDED_AREA`].
+const AREA_PADDING: u32 = 128;
+
 /// The place of an annotation box in a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -151,6 +158,21 @@ impl FrameLayout {
     /// The height of a frame with no band, at the natural size.
     pub fn height_without_bands(&self) -> u32 {
         terminal_frame_height(self.rows)
+    }
+
+    /// Refuses a frame that has a larger area than FFmpeg can open. The process
+    /// cannot get the memory for a much larger frame, and an allocation that
+    /// fails stops the process.
+    pub fn check_frame_area(&self) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        if height <= max_opened_height(width) {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "The frame of the video is {width} x {height} px, and FFmpeg can open at most about \
+             {} million pixels. Set a smaller resolution, for example 1920x1080.",
+            MAX_PADDED_AREA / 1_000_000
+        )
     }
 
     /// The size of each part, as a multiple of its natural size.
@@ -268,6 +290,13 @@ impl FrameLayout {
     }
 }
 
+/// The largest height of a frame of `width` pixels that FFmpeg opens. It is 0
+/// when FFmpeg opens no frame of that width.
+pub fn max_opened_height(width: u32) -> u32 {
+    let padded_height = MAX_PADDED_AREA / width.saturating_add(AREA_PADDING);
+    padded_height.saturating_sub(AREA_PADDING)
+}
+
 /// The height of the terminal of `rows` and of its margins.
 fn terminal_frame_height(rows: u16) -> u32 {
     u32::from(rows) * CELL_HEIGHT + MARGINS
@@ -311,4 +340,24 @@ pub fn text_scale(size: f64) -> PxScale {
 /// each frame.
 pub fn pixel_coord(offset: u32) -> i32 {
     i32::try_from(offset).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bands, FrameLayout};
+
+    #[test]
+    fn a_frame_can_have_at_most_the_area_that_ffmpeg_opens() {
+        // (200 + 128) * (818272 + 128) is at most 268435455, and one more row is
+        // above it. The check allocates no frame.
+        let bands = Bands {
+            above: 0.0,
+            below: 0.0,
+        };
+        let passes = |height| {
+            let layout = FrameLayout::new(2, 1, bands, Some((200, height)));
+            layout.check_frame_area().is_ok()
+        };
+        assert_eq!([passes(818_272), passes(818_273)], [true, false]);
+    }
 }
