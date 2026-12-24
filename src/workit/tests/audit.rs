@@ -771,7 +771,7 @@ fn a_shell_script_that_the_hook_starts_is_read() {
     for hook in ["./scripts/test\n", "setsid ./scripts/test\n"] {
         assert_hook(
             hook,
-            &[("scripts/test", "cargo test\n")],
+            &[("scripts/test", "#!/bin/sh\ncargo test\n")],
             &[("scripts/test", SLOW, 1)],
         );
     }

@@ -25,6 +25,13 @@
 //! expansion in such a text stays as the script spells it, thus a command
 //! name that comes from a variable is not read.
 //!
+//! # A program that the audit does not know
+//!
+//! Such a program can run the words after it, for example `setsid`. The audit
+//! goes on from the first of these words that starts commands, or that is a
+//! script of the repository. A program of `READERS` or of `TEXT_PROGRAMS`
+//! reads such a word as data, and it stops the search.
+//!
 //! # Tokens, not the syntax tree
 //!
 //! The audit splits the tokens of the shell tokenizer into simple commands. It
@@ -44,6 +51,10 @@
 //!
 //! - A slow command that a program starts from its own config, for example
 //!   `make`, `just` or `lint-staged`.
+//! - A script behind an unknown program that is not there. The audit sees such
+//!   a script only when it is there, because the word can be an output file.
+//! - A command behind an unknown program whose name comes from a variable, for
+//!   example `setsid $RUNNER test`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -187,7 +198,50 @@ const WRAPPERS: [&str; 16] = [
     "xargs", "npx", "pnpx", "bunx", "uv", "deno",
 ];
 
+/// The programs that read a file as data, and do not run it. A program that is
+/// missing here gives a wrong finding, and never a wrong "clean".
+const READERS: [&str; 35] = [
+    "[",
+    "[[",
+    "test",
+    "case",
+    "for",
+    "select",
+    "which",
+    "type",
+    "hash",
+    "git",
+    "shellcheck",
+    "shfmt",
+    "eslint",
+    "prettier",
+    "biome",
+    "cat",
+    "head",
+    "tail",
+    "sed",
+    "awk",
+    "wc",
+    "diff",
+    "cmp",
+    "ls",
+    "rm",
+    "cp",
+    "mv",
+    "ln",
+    "chmod",
+    "touch",
+    "mkdir",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+];
+
 const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", ".", "source"];
+
+/// The shells that are builtins of a shell. No other program can run them.
+const SOURCE_BUILTINS: [&str; 2] = [".", "source"];
 const OTHER_INTERPRETERS: [&str; 7] = [
     "node", "tsx", "ts-node", "python", "python3", "ruby", "perl",
 ];
@@ -792,9 +846,16 @@ impl Reader<'_> {
                 return self.package_manager(word, rest, input, context);
             }
 
+            if interpreter.is_none() && self.only_reads(word, context) {
+                return;
+            }
+
             if word.text.contains('/') || interpreter.is_some() || word.names_a_script() {
                 match self.place(word, context) {
                     Place::File(path) => return self.script(&path, interpreter, context),
+                    Place::Outside if interpreter.is_none() => {
+                        return self.behind(rest, input, context);
+                    }
                     Place::Outside => return,
                     Place::Missing if !is_after_option || word.names_a_script() => {
                         return self.refuse(&context.file, no_file(word));
@@ -807,7 +868,7 @@ impl Reader<'_> {
                 }
             }
             if !std::mem::take(&mut is_after_option) {
-                return;
+                return self.behind(rest, input, context);
             }
         }
         // No word gave a script or a program, thus a shell reads its input.
@@ -829,6 +890,43 @@ impl Reader<'_> {
                 self.refuse(&context.file, reason);
             }
         }
+    }
+
+    /// Reads `words`, which come after a program that the audit does not know.
+    /// Such a program can run them.
+    fn behind(&mut self, words: &[Word], input: &Input, context: &Context) {
+        for (index, word) in words.iter().enumerate() {
+            if self.only_reads(word, context) {
+                return;
+            }
+            let is_launcher = word.is_one_of(&WRAPPERS)
+                || (word.is_one_of(&SHELLS) && !word.is_one_of(&SOURCE_BUILTINS))
+                || word.is_one_of(&OTHER_INTERPRETERS)
+                || word.is_one_of(&PACKAGE_MANAGERS);
+            if is_launcher || self.is_program_file(word, context) {
+                let words = words.get(index..).unwrap_or_default();
+                return self.start(words, None, input, context);
+            }
+        }
+    }
+
+    /// Whether the program of `word` reads a file as data. A script of the
+    /// repository can have the same name, thus a path must point outside.
+    fn only_reads(&self, word: &Word, context: &Context) -> bool {
+        (word.is_one_of(&READERS) || word.is_one_of(&TEXT_PROGRAMS))
+            && (!word.text.contains('/') || matches!(self.place(word, context), Place::Outside))
+    }
+
+    /// Whether `word` is the path of a program of the repository.
+    fn is_program_file(&self, word: &Word, context: &Context) -> bool {
+        if !word.text.contains('/') {
+            return false;
+        }
+        let Place::File(path) = self.place(word, context) else {
+            return false;
+        };
+        extension(&path).is_some_and(|extension| SHELL_EXTENSIONS.contains(&extension))
+            || has_interpreter_line(&path)
     }
 
     /// Reads the script `path`, when it is a shell script.
@@ -1234,6 +1332,16 @@ fn is_shell_script(path: &Path) -> io::Result<bool> {
             .filter_map(|word| word.rsplit('/').next())
             .any(|name| SHELLS.contains(&name)),
         None => extension.is_none(),
+    })
+}
+
+/// Whether the first line of the file at `path` names an interpreter. The
+/// `#![` of a Rust file does not. A file that the audit cannot open counts,
+/// thus it gets a refusal.
+fn has_interpreter_line(path: &Path) -> bool {
+    fs::read(path).map_or(true, |text| {
+        text.strip_prefix(b"#!")
+            .is_some_and(|program| program.trim_ascii_start().starts_with(b"/"))
     })
 }
 

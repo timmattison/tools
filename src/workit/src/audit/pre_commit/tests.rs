@@ -75,6 +75,18 @@ const FAST_COMMANDS: [&str; 10] = [
     "test -x ./scripts/checks.sh",
 ];
 
+/// The starts with a program that the audit does not know.
+const UNKNOWN_PROGRAM_STARTS: [&str; 2] = ["setsid {}", "stdbuf -oL {}"];
+
+/// The commands that the audit does not see behind such a program. It goes on
+/// only from a word that starts commands, or that is a script that is there.
+const UNSEEN_BEHIND_UNKNOWN_PROGRAM: [&str; 4] = [
+    "$RUNNER test",
+    "./scripts/gone",
+    "$SCRIPTS/gone",
+    "./scripts/ci-$NAME.sh",
+];
+
 /// The hooks with a fast command that correctly get a finding. The audit does
 /// not know the directory after `cd $DIR`, thus it cannot read the script there.
 const UNKNOWN_DIRECTORY_HOOKS: [&str; 2] = [
@@ -138,16 +150,15 @@ fn no_form_of_a_slow_command_is_clean() {
         for command in COMMANDS.iter().filter(|one| !GAP_COMMANDS.contains(one)) {
             let hook = hook(start, command);
             if fixture.is_clean(&hook) {
-                clean.push(format!("{hook:?}"));
+                clean.push(hook);
             }
         }
     }
-    assert!(
-        clean.is_empty(),
-        "{} hooks are clean:\n{}",
-        clean.len(),
-        clean.join("\n")
-    );
+    let limit: Vec<_> = UNKNOWN_PROGRAM_STARTS
+        .iter()
+        .flat_map(|start| UNSEEN_BEHIND_UNKNOWN_PROGRAM.map(|command| hook(start, command)))
+        .collect();
+    assert_eq!(clean, limit);
 }
 
 #[test]
