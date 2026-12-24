@@ -4710,6 +4710,26 @@ fn the_label_of_a_redaction_is_above_the_label_of_a_size_change() {
     assert_eq!(z_index(".redaction-mark"), None);
 }
 
+/// The bar of an annotation takes the press that starts its drag. A drag that
+/// starts on selected text starts a drag of the browser, which cancels the
+/// pointer, thus nobody can select the text of a bar.
+#[test]
+fn the_bar_of_an_annotation_takes_the_pointer_and_its_text_is_not_selectable() {
+    let bar = rule_body(".annotation-mark");
+    assert!(!bar.contains("pointer-events: none;"), "{bar}");
+    for declaration in [
+        "cursor: grab;",
+        "-webkit-user-select: none;",
+        "user-select: none;",
+    ] {
+        assert!(bar.contains(declaration), "{declaration} in {bar}");
+    }
+    let handle = rule_body(".annotation-mark-handle");
+    for declaration in ["position: absolute;", "cursor: ew-resize;"] {
+        assert!(handle.contains(declaration), "{declaration} in {handle}");
+    }
+}
+
 /// The selectors of the rules of the style sheet, in source order.
 fn style_selectors() -> Vec<&'static str> {
     STYLE

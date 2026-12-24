@@ -3502,3 +3502,283 @@ fn a_press_on_the_label_with_the_pause_tool_only_adds_a_pause() {
     assert_eq!(page.selection(), None);
     assert_eq!(first_clip_start(&page.project()), 0.0);
 }
+
+/// The height in the window of a press on the bar of an annotation.
+const BAR_Y: f64 = 190.0;
+
+/// The edit that adds the annotation "Build" from `start` for `duration`
+/// seconds.
+fn add_annotation(start: f64, duration: f64) -> Edit {
+    Edit::AddAnnotation {
+        annotation: annotation_marker(start, duration, "Build"),
+    }
+}
+
+/// A page of a document whose editor applied `edits` and then added the
+/// annotation "Build" from 10 s for 5 s, and the bar of that annotation: 200 px
+/// to 300 px. The bar must have a `pointerdown` listener, because Dioxus drops
+/// an event for an element with no listener.
+fn page_with_a_bar(mut edits: Vec<Edit>) -> (Page, ElementId) {
+    edits.push(add_annotation(10.0, 5.0));
+    let page = Page::open(edits);
+    // Dioxus creates the dynamic nodes of the view from the last to the first,
+    // and the bars come after the tracks in the view.
+    let [bar, _clip] = page.pointer_targets()[..] else {
+        panic!(
+            "the bar of the annotation takes no press: {:?}",
+            page.pointer_targets()
+        );
+    };
+    (page, bar)
+}
+
+/// The start and the duration of the first annotation of `project`.
+fn first_span(project: &EditProject) -> (f64, f64) {
+    let marker = project.annotations.first().expect("an annotation");
+    (marker.start.get(), marker.duration.get())
+}
+
+/// The bar of an annotation on the page, with the class `class`, from `x` for
+/// `width` pixels.
+fn bar_tag(class: &str, x: f64, width: f64) -> String {
+    format!("class=\"{class}\" style=\"left: {x}px; width: {width}px;\"")
+}
+
+#[test]
+fn a_drop_of_a_bar_moves_the_annotation_with_one_edit_and_one_undo_puts_it_back() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    page.show_banner("An earlier edit failed");
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    page.drop_at(380.0, BAR_Y);
+
+    // 140 px at 20 px each second.
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
+    let html = page.html();
+    let tag = bar_tag("annotation-mark", 340.0, 100.0);
+    assert!(html.contains(&tag), "{html}");
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    // The one edit that is left adds the annotation.
+    assert_eq!(page.undo_all(), 1, "the drop was more than one edit");
+}
+
+#[test]
+fn a_drag_of_a_bar_changes_only_the_bar() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    let clip = page.pointer_targets()[1];
+    page.press_clip(bar, 240.0, BAR_Y);
+    let tiles = TILE_RENDERS.with(Cell::get);
+
+    page.drag_clip_to(380.0, BAR_Y);
+
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(bar, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id != clip), "{changed:?}");
+    assert_eq!(TILE_RENDERS.with(Cell::get), tiles);
+    assert_eq!(page.project(), before);
+    let html = page.html();
+    let tag = bar_tag("annotation-mark annotation-mark-dragged", 340.0, 100.0);
+    assert!(html.contains(&tag), "{html}");
+    // The text of the bar gives the times of the drag.
+    assert!(
+        html.contains("Annotation Build from 0:17.0 to 0:22.0"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_drop_of_the_right_edge_of_a_bar_changes_the_duration_and_one_undo_puts_it_back() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+
+    page.press_clip(bar, 296.0, BAR_Y);
+    page.drag_clip_to(396.0, BAR_Y);
+    let html = page.html();
+    let tag = bar_tag("annotation-mark annotation-mark-resized", 200.0, 200.0);
+    assert!(html.contains(&tag), "{html}");
+    assert_eq!(page.project(), before);
+    page.drop_at(396.0, BAR_Y);
+
+    assert_eq!(first_span(&page.project()), (10.0, 10.0));
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert_eq!(page.undo_all(), 1, "the drop was more than one edit");
+}
+
+#[test]
+fn a_click_on_a_bar_changes_nothing() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    page.set_rate(Rate::FORWARD);
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(243.0, BAR_Y);
+    page.drop_at(243.0, BAR_Y);
+
+    assert_eq!(page.project(), before);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_drag_of_a_bar_that_does_not_end_with_a_release_changes_nothing() {
+    /// Ends the drag in a way that is not a release.
+    type Stop = fn(&mut Page);
+    let stops: [(&str, Stop); 3] = [
+        ("Escape", |page| {
+            let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+            assert_prevented(&event);
+        }),
+        ("a cancel of the pointer", |page| {
+            let view = page.view();
+            page.pointer_at("pointercancel", view, (380.0, BAR_Y), 0, 0);
+        }),
+        ("a move with no held button", |page| {
+            let view = page.view();
+            page.pointer_at("pointermove", view, (390.0, BAR_Y), 0, 0);
+        }),
+    ];
+    for (name, stop) in stops {
+        let (mut page, bar) = page_with_a_bar(Vec::new());
+        let before = page.project();
+        page.press_clip(bar, 240.0, BAR_Y);
+        page.drag_clip_to(380.0, BAR_Y);
+
+        stop(&mut page);
+
+        let html = page.html();
+        let tag = bar_tag("annotation-mark", 200.0, 100.0);
+        assert!(html.contains(&tag), "{name}: {html}");
+        page.drag_clip_to(500.0, BAR_Y);
+        page.drop_at(500.0, BAR_Y);
+        assert_eq!(page.project(), before, "{name}");
+    }
+}
+
+#[test]
+fn a_press_of_another_button_on_a_bar_starts_no_drag() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    let view = page.view();
+
+    page.pointer_at("pointerdown", bar, (240.0, BAR_Y), 2, 2);
+    page.pointer_at("pointermove", view, (380.0, BAR_Y), 2, 0);
+    page.pointer_at("pointerup", view, (380.0, BAR_Y), 0, 2);
+
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn a_press_on_a_bar_with_the_pause_tool_only_adds_a_pause() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    page.click_pause_tool();
+
+    page.press_at(bar, x_at(12.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    let project = page.project();
+    assert_eq!(project.filters, vec![pause_filter(12.0, 1.0)]);
+    assert_eq!(project.annotations, before.annotations);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_drop_of_a_bar_applies_when_the_project_does_not_render() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render. The annotation panel applies its edits then too.
+    let (mut page, bar) = page_with_a_bar(vec![first_ten_seconds_at(1e-320)]);
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    page.drop_at(380.0, BAR_Y);
+
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_drop_of_a_bar_whose_annotation_went_away_shows_why() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    // The undo removes the annotation during the drag.
+    assert!(page.undo());
+
+    page.drop_at(380.0, BAR_Y);
+
+    let message = page.banner().expect("a banner");
+    assert!(
+        message.starts_with("Failed to change the annotations: "),
+        "{message}"
+    );
+    assert!(message.contains("annotation 1 does not exist"), "{message}");
+}
+
+/// The handle at the right edge of the bar of an annotation, `right` pixels
+/// from the right edge of the part of the bar in the window.
+fn bar_handle_tag(right: f64) -> String {
+    format!("class=\"annotation-mark-handle\" style=\"right: {right}px; width: {HANDLE_WIDTH}px;\"")
+}
+
+#[test]
+fn a_bar_shows_a_handle_at_its_right_edge() {
+    let (page, _) = page_with_a_bar(Vec::new());
+    let html = page.html();
+    assert!(html.contains(&bar_handle_tag(0.0)), "{html}");
+}
+
+#[test]
+fn a_narrow_bar_and_a_bar_with_its_right_edge_outside_the_window_show_no_handle() {
+    let handle = "annotation-mark-handle";
+    // 1 s is 20 px, less than `MIN_TRIM_WIDTH`.
+    let html = Page::open(vec![add_annotation(10.0, 1.0)]).html();
+    assert!(html.contains("annotation-mark"), "{html}");
+    assert!(!html.contains(handle), "{html}");
+
+    // The zoom shows 5 s to 55 s of the project.
+    let mut page = Page::open(vec![add_annotation(10.0, 48.0)]);
+    let html = page.html();
+    assert!(html.contains(handle), "{html}");
+    page.key("+", Modifiers::empty());
+    let html = page.html();
+    assert!(html.contains("annotation-mark"), "{html}");
+    assert!(!html.contains(handle), "{html}");
+}
+
+#[test]
+fn the_handle_of_a_bar_stays_while_the_drag_makes_the_bar_as_narrow_as_it_can_be() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    page.press_clip(bar, 296.0, BAR_Y);
+    page.drag_clip_to(0.0, BAR_Y);
+    let html = page.html();
+    assert!(html.contains(&bar_handle_tag(0.0)), "{html}");
+}
+
+#[test]
+fn a_drag_of_a_bar_uses_the_zoom_and_the_scroll_of_the_view() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    page.key("+", Modifiers::empty());
+    let frame = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    assert!(frame.start() > 0.0, "{frame:?}");
+
+    page.press_clip(bar, frame.x_of(12.0), BAR_Y);
+    page.drag_clip_to(frame.x_of(19.0), BAR_Y);
+    page.drop_at(frame.x_of(19.0), BAR_Y);
+
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+}
