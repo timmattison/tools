@@ -69,10 +69,17 @@ impl View {
         self.error.as_ref()
     }
 
-    /// The load that the charts show, or `None` when they show no load text.
+    /// The load that the charts show: the load of the newest sample.
+    ///
+    /// It is `None` before the first sample, and when the newest sample has no load.
+    /// It is also `None` while the view holds an error, because the load of an older
+    /// sample looks current.
     #[must_use]
     pub fn load(&self) -> Option<Load> {
-        self.history.newest().and_then(|sample| sample.load)
+        if self.error.is_some() {
+            return None;
+        }
+        self.history.newest()?.load
     }
 
     fn push_sample(&mut self, sample: Sample) {
