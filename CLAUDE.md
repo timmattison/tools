@@ -1042,6 +1042,7 @@ A site that registers a different signal states its exemption with
 
 ### Tools Currently Using stopsignals
 
+- `beta` - the end of `beta record`, through `iterator`, and the exit status
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
@@ -1058,7 +1059,6 @@ A site that registers a different signal states its exemption with
 Each of these sites carries an `#[expect]` that names its issue. Remove the line
 here when the tool moves.
 
-- `beta` - issue #659
 - `bibibi` - issue #663
 - `subito` - issue #664
 
@@ -1166,7 +1166,7 @@ crate takes `testwait` as a dev-dependency.
 
 ## Version Information
 
-All tools in this repository **must** display version information including git hash and dirty status when `--version` or `-V` is used.
+All tools in this repository **must** display version information when `--version` or `-V` is used. A release build gives the git hash and the dirty status. Each other build gives the fixed stamp `(dev, unknown)`.
 
 ### Why
 
@@ -1182,7 +1182,25 @@ Consistent version information helps with:
 toolname 0.1.0 (abc1234, clean)
 toolname 0.1.0 (abc1234, dirty)
 toolname 0.1.0 (unknown, unknown)  # when git unavailable
+toolname 0.1.0 (dev, unknown)      # dev and test builds
 ```
+
+### Only a Release Build Names Its Commit
+
+`cargo install` makes a release build, thus an installed tool names its commit.
+A dev build and a test build do not, because the stamp is an input of each crate
+that depends on `buildinfo`. When the stamp held the commit, each commit made
+cargo compile 91 crates again, and no build cache could share them between
+worktrees. See [docs/build-cache.md](docs/build-cache.md) for the rule and for
+the cost of the release stamp.
+
+The build script of `buildinfo` reads the profile from `PROFILE`, which cargo
+sets to `release` for the release profile and for each profile that inherits
+from it. `src/repo-guards/tests/build_scripts.rs` builds both stamps in a
+fixture repository.
+
+A test that reads a version line accepts `dev` as the hash, and it never
+compares the line with the commit of the checkout.
 
 ### Rust Tools
 
@@ -1201,8 +1219,8 @@ struct Cli {
 
 The `version_string!()` macro captures at compile time:
 - Package version from Cargo.toml
-- Git commit hash (7 characters)
-- Dirty/clean status
+- Git commit hash (7 characters), or `dev` in a build that is not a release build
+- Dirty/clean status, or `unknown` in a build that is not a release build
 
 For tools without clap, add a manual check:
 
@@ -1319,6 +1337,50 @@ cargo build --config 'profile.dev.package.<name>.debug="full"'
   a small fixture with the `[profile]` section of the root manifest, and the
   backtrace of a panic must give the file and the line in a dependency and in a
   workspace crate. Thus `debug = 0` fails.
+
+## Build Cache
+
+An input of a compilation **must not** name the commit, the branch, or the checkout.
+A package thus has no build script, unless `docs/build-cache.md` holds a
+recorded exception for it.
+
+### Why
+
+The output of a build script is an input of each target of its package, and of
+each crate above it. The build script of `buildinfo` wrote the commit into its
+output, and 91 packages depend on `buildinfo`. Each commit thus made cargo
+compile and link those packages again, and a build cache could not share them
+between worktrees (issue #968).
+
+### Usage
+
+- **Write no build script**, if the package can work without one.
+- **If a package cannot work without one, get a decision from Tim.** Then add the
+  package to `ALLOWED_BUILD_SCRIPTS`, and add its record to
+  [docs/build-cache.md](docs/build-cache.md), below `## Recorded exceptions`:
+  the reason, the measured cost, the limit, and the decision.
+- **When a build misses the cache, read that file first.** It names each known
+  miss and its cause, and it gives the steps of the measurement.
+
+`buildinfo` and `msgs` are the two exceptions for a build script. `buildinfo`
+stamps the commit of a release build only, as
+[Version Information](#version-information) says.
+
+One more exception permits an integration test to read `CARGO_BIN_EXE_<name>` and
+`CARGO_TARGET_TMPDIR` with `env!`:
+[the record](docs/build-cache.md#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
+It does not include `CARGO_MANIFEST_DIR`.
+
+### Guards Enforcing This
+
+- `repo_guards::build_scripts` (`src/repo-guards/src/build_scripts.rs`) — each
+  build script of a workspace member has an entry in `ALLOWED_BUILD_SCRIPTS`,
+  each entry has a build script, and each entry has its record in
+  `docs/build-cache.md`. The guard reads `cargo metadata`, so a script with a
+  different file name is found too. It does not read the output of a script.
+- `src/repo-guards/tests/build_scripts.rs` also builds `buildinfo` in a fixture
+  repository, at two commits and in two checkouts. The output of the build script
+  must be the same in a dev build, and a release build must name the commit.
 
 ## Tool Indexes
 
@@ -1845,11 +1907,12 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
-     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.cargo/audit.toml`,
-     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
-     `test.sh`, and each file in a `specs` or `plans` directory. Thus a change to
-     Rust code also needs the tests of `repo-guards`.
+     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
+     each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
+     `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
+     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, and each file
+     in a `specs` or `plans` directory. Thus a change to Rust code also needs the
+     tests of `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or

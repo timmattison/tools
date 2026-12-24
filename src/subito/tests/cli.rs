@@ -53,6 +53,10 @@ const CLEAN_STATE: &str = "clean";
 /// The word a version line carries when the build holds a local change.
 const DIRTY_STATE: &str = "dirty";
 
+/// The build facts of a build that is not a release build. Only a release build
+/// names its commit.
+const DEV_BUILD: &str = "dev, unknown";
+
 /// Builds a command that runs the binary with a scrubbed environment.
 ///
 /// This is the one entrance of this file to the binary. Every test goes
@@ -112,8 +116,8 @@ fn run(arguments: &[&str]) -> (Option<i32>, String, String) {
 
 /// Reads the shape of a version line, and says what is wrong with it.
 ///
-/// The line is `subito <version> (<hash>, <state>)`. The hash changes with
-/// every commit, so this function reads the shape and never a literal. A test
+/// The line is `subito <version> (<hash>, <state>)`. The hash of a release build
+/// changes with every commit, so this function reads the shape and never a literal. A test
 /// that held the literal would fail on the next commit, and a test that only
 /// looked for the name of the tool would pass for a line that names no build
 /// at all.
@@ -140,6 +144,10 @@ fn check_version_line(line: &str) -> Result<(), String> {
             .any(|part| part.is_empty() || !part.chars().all(|digit| digit.is_ascii_digit()))
     {
         return Err(format!("the version {version:?} is not three numbers"));
+    }
+
+    if inside == DEV_BUILD {
+        return Ok(());
     }
 
     if hash.len() != SHORT_HASH_LENGTH

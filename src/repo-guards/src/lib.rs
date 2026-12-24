@@ -18,6 +18,7 @@
 // intra-doc link inside those headers.
 pub mod alternate_screen;
 pub mod arboard_wall;
+pub mod build_scripts;
 mod cargo;
 pub mod clippy_superset;
 pub mod dev_profile;
@@ -30,3 +31,5 @@ pub mod tool_index;
 pub mod trippy_wall;
 pub mod wait_bounds;
 pub mod workspace_lints;
+
+pub use cargo::MetadataError;
