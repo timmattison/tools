@@ -854,6 +854,51 @@ async fn a_policy_that_denies_every_topic_is_never_tried_again() {
 }
 
 #[tokio::test]
+async fn a_closed_message_sink_is_never_tried_again() {
+    let (listener, port) = listening().await;
+    let topics = vec!["sensors/#".to_string()];
+    let (mut messages, printed) = recording();
+    // This is the pipe of a `head` that ended.
+    drop(printed);
+    let (mut reports, _reported) = recording();
+
+    let session = run_forever_with(
+        move || async move { Ok(options_for(port)) },
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        never(),
+        quick_backoff(),
+    );
+
+    let script = async {
+        let mut broker = Broker::accept(&listener).await;
+        broker.accept_connection().await;
+
+        let subscribe = broker.read_subscribe().await;
+        broker.grant(subscribe.pkid, QoS::AtMostOnce).await;
+        broker.publish("sensors/kitchen", b"21").await;
+        broker.read_nothing_more().await;
+
+        // A sink that refused one line refuses every line after it, so another
+        // attempt only loses the next message in the same way.
+        no_second_connection(&listener).await;
+    };
+
+    let result = together(session, script).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(SessionError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe
+        ),
+        "a closed message sink ends the run and says so: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_interrupt_ends_the_wait_between_two_attempts() {
     let (listener, port) = listening().await;
     let topics = vec!["sensors/#".to_string()];
