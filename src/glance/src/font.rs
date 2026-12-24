@@ -1,0 +1,228 @@
+//! The bitmap font of the name on an LED matrix.
+//!
+//! The status item gets the glyphs of its name from AppKit. A matrix has one
+//! pixel for each point, and it can run on a host with no AppKit. So this module
+//! holds its own font: each glyph is 3 pixels wide and 5 pixels high, with one
+//! empty column between two glyphs. The two cases of a letter have one shape.
+//!
+//! [`label`] places a name on an image of two charts and gives its glyphs.
+//! [`Pixmap::paint_label`](crate::chart::Pixmap::paint_label) then chooses the
+//! ink of each pixel, as it does in the menu bar.
+
+use crate::chart::{Glyphs, FRAME_POINTS};
+
+/// The width of each glyph, in pixels.
+const GLYPH_WIDTH: u32 = 3;
+/// The height of each glyph, in pixels.
+const GLYPH_HEIGHT: usize = 5;
+
+/// The rows of one glyph, from the top. In each row, bit 2 is the left column,
+/// and bit 0 is the right column.
+type Shape = [u8; GLYPH_HEIGHT];
+
+/// The shape of a character that the font does not have: a full box.
+const BOX: Shape = [0b111; GLYPH_HEIGHT];
+/// The shape at the end of a name that is too long: two dots.
+const ELLIPSIS: Shape = [0b000, 0b000, 0b000, 0b000, 0b101];
+
+/// The shape of a character.
+fn shape(_character: char) -> Shape {
+    BOX
+}
+
+/// Gives the glyphs of `name` for an image of `width` by `height` pixels that
+/// has a frame of one pixel on each side.
+///
+/// The name is centered between the outer frames, and one empty row divides it
+/// from the top frame. A name that is too long for the image ends in an
+/// ellipsis. An image that is too low for the name gets no glyphs.
+#[must_use]
+pub fn label(_name: &str, width: u32, height: u32) -> Glyphs {
+    Glyphs::bitmap(width, height, |_, _| false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chart::{render, Appearance, Geometry, Pixmap, TRANSPARENT, USER};
+    use crate::connection::Destination;
+    use crate::cpu::{CpuShare, Ticks};
+    use crate::history::History;
+    use crate::pressure::Pressure;
+    use crate::sample::Sample;
+    use std::collections::{BTreeSet, HashMap};
+    use std::num::NonZeroU16;
+
+    /// The width of the image of the matrix: two charts of 30 columns.
+    const WIDTH: u32 = 63;
+    /// The height of the lowest band of the matrix.
+    const HEIGHT: u32 = 21;
+    /// The number of pixels from one glyph to the next one.
+    const STEP: usize = 4;
+    /// The top row of the name: below the frame and one empty row.
+    const TOP: u32 = 2;
+    /// The marks that the font has.
+    const MARKS: [char; 4] = ['.', '-', '_', '@'];
+    /// The host name that must fit: 15 characters.
+    const LONGEST: &str = "M4-Pro-Mac-Mini";
+
+    /// The charts of `samples` with no name.
+    fn charts(height: u32, samples: &[Sample]) -> Pixmap {
+        let columns = NonZeroU16::new(30).unwrap();
+        let geometry = Geometry::new(height, columns, 1).unwrap();
+        let mut history = History::new(geometry.columns());
+        for sample in samples {
+            history.push(*sample);
+        }
+        render(&history, geometry, Appearance::Dark)
+    }
+
+    fn paint(name: &str, on: &Pixmap) -> Pixmap {
+        let mut painted = on.clone();
+        painted
+            .paint_label(&label(name, on.width(), on.height()), Appearance::Dark)
+            .expect("the glyphs have the size of the image");
+        painted
+    }
+
+    /// The pixels that the name changes on empty charts, as columns and rows.
+    fn ink(name: &str, height: u32) -> BTreeSet<(u32, u32)> {
+        let empty = charts(height, &[]);
+        let painted = paint(name, &empty);
+        (0..height)
+            .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+            .filter(|&(x, y)| painted.pixel(x, y) != empty.pixel(x, y))
+            .collect()
+    }
+
+    /// The pixels of `shapes` when the first one starts at the column `left`.
+    fn pixels_of(shapes: &[Shape], left: u32) -> BTreeSet<(u32, u32)> {
+        let mut pixels = BTreeSet::new();
+        for (start, rows) in (left..).step_by(STEP).zip(shapes) {
+            for (y, row) in (TOP..).zip(rows) {
+                for (x, bit) in (start..).zip([0b100, 0b010, 0b001]) {
+                    if row & bit != 0 {
+                        pixels.insert((x, y));
+                    }
+                }
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn each_byte_that_a_lock_file_name_keeps_has_a_glyph() {
+        let kept: Vec<u8> = (0..=u8::MAX)
+            .filter(|byte| Destination::lock_file_keeps(*byte))
+            .collect();
+        assert_eq!(kept.len(), 26 + 10 + MARKS.len());
+        for byte in kept {
+            let character = char::from(byte);
+            assert_ne!(shape(character), BOX, "{character:?}");
+        }
+    }
+
+    #[test]
+    fn no_two_letters_digits_or_marks_have_the_same_glyph() {
+        let mut seen = HashMap::from([(BOX, "the box".to_owned())]);
+        seen.insert(ELLIPSIS, "the ellipsis".to_owned());
+        for character in ('a'..='z').chain('0'..='9').chain(MARKS) {
+            if let Some(other) = seen.insert(shape(character), character.to_string()) {
+                panic!("{character:?} has the glyph of {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_glyph_has_ink_only_in_its_three_columns() {
+        for character in ('a'..='z').chain('0'..='9').chain(MARKS) {
+            let rows = shape(character);
+            assert!(rows.iter().any(|row| *row != 0), "{character:?} is empty");
+            assert!(rows.iter().all(|row| *row <= 0b111), "{character:?}");
+        }
+    }
+
+    #[test]
+    fn the_two_cases_of_a_letter_have_one_glyph() {
+        for letter in 'a'..='z' {
+            assert_eq!(shape(letter), shape(letter.to_ascii_uppercase()));
+            assert_ne!(shape(letter), BOX, "{letter:?}");
+        }
+    }
+
+    #[test]
+    fn a_character_that_the_font_does_not_have_shows_as_a_box() {
+        for character in [' ', '%', '/', 'é', '日', '🎉', '\u{FFFD}'] {
+            assert_eq!(shape(character), BOX, "{character:?}");
+        }
+        // One box for each character, not one for each byte.
+        assert_eq!(ink("日本", HEIGHT), pixels_of(&[BOX; 2], 28));
+    }
+
+    /// 15 glyphs are 59 pixels wide, so 1 of the 61 pixels between the outer
+    /// frames stays empty on each side.
+    #[test]
+    fn a_name_of_15_characters_has_no_ellipsis() {
+        assert_eq!(LONGEST.chars().count(), 15);
+        let shapes: Vec<Shape> = LONGEST.chars().map(shape).collect();
+        assert_eq!(ink(LONGEST, HEIGHT), pixels_of(&shapes, 2));
+    }
+
+    #[test]
+    fn a_name_of_16_characters_ends_in_the_ellipsis() {
+        let name = format!("{LONGEST}2");
+        let mut shapes: Vec<Shape> = LONGEST.chars().take(14).map(shape).collect();
+        shapes.push(ELLIPSIS);
+        assert_eq!(ink(&name, HEIGHT), pixels_of(&shapes, 2));
+    }
+
+    /// One glyph is 3 of the 61 pixels, so it has 29 pixels on each side.
+    #[test]
+    fn a_short_name_is_centered_between_the_outer_frames() {
+        assert_eq!(ink("m", HEIGHT), pixels_of(&[shape('m')], 1 + 29));
+        let shapes: Vec<Shape> = "m1-ts".chars().map(shape).collect();
+        assert_eq!(ink("m1-ts", HEIGHT), pixels_of(&shapes, 1 + 21));
+    }
+
+    #[test]
+    fn the_name_never_goes_outside_the_outer_frames() {
+        for height in [3, 7, 8, HEIGHT, 32, 64] {
+            for length in 0..=40 {
+                let name = "8".repeat(length);
+                for (x, y) in ink(&name, height) {
+                    let inside = (1..WIDTH - 1).contains(&x) && (1..height - 1).contains(&y);
+                    assert!(inside, "{length} characters, height {height}: ({x}, {y})");
+                }
+            }
+        }
+        assert!(!ink("8", 8).is_empty(), "a height of 8 holds the name");
+        assert!(ink("8", 7).is_empty(), "a height of 7 is too low");
+        assert!(ink("", HEIGHT).is_empty(), "an empty name has no glyph");
+    }
+
+    /// The left half of the name crosses full columns, and the right half
+    /// crosses empty pixels.
+    #[test]
+    fn the_name_is_black_over_a_column_and_white_over_an_empty_pixel() {
+        let full_cpu_and_no_memory = Sample {
+            cpu: CpuShare::between(
+                Ticks::default(),
+                Ticks {
+                    user: 100,
+                    ..Ticks::default()
+                },
+            ),
+            pressure: Pressure::from_raw(1, 100),
+        };
+        let plain = charts(HEIGHT, &[full_cpu_and_no_memory; 30]);
+        let painted = paint(LONGEST, &plain);
+        // The first glyph is an M: ink at the left, over the CPU columns.
+        assert_eq!(plain.pixel(2, TOP), USER);
+        let [red, green, blue, alpha] = painted.pixel(2, TOP);
+        assert_eq!(alpha, u8::MAX);
+        assert!(red < 40 && green < 40 && blue < 40, "{red} {green} {blue}");
+        // The last glyph is an I: ink in its top row, over the empty chart.
+        assert_eq!(plain.pixel(58, TOP), TRANSPARENT);
+        assert_eq!(painted.pixel(58, TOP), Appearance::Dark.label());
+    }
+}

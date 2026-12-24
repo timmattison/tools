@@ -88,6 +88,7 @@ pub mod connection;
 pub mod cpu;
 pub mod ddp;
 pub mod flags;
+pub mod font;
 pub mod history;
 pub mod host;
 #[cfg(target_os = "macos")]
