@@ -688,6 +688,37 @@ mod tests {
         assert_eq!(output.lines().collect::<Vec<_>>(), ["000 250", "true"]);
     }
 
+    #[test]
+    fn a_file_name_does_not_cover_the_name_of_a_directory() {
+        // The file `z100` is just above the directory `m`, and the file `a000` is
+        // on the other side of the ring.
+        let mut activities: Vec<_> = (0..200)
+            .map(|index| {
+                if index < 100 {
+                    format!("a{index:03}")
+                } else {
+                    format!("z{index:03}")
+                }
+            })
+            .chain(["m/x".to_owned()])
+            .map(|path| activity(0, SESSION, &path, FileEventKind::Read))
+            .collect();
+        activities.push(activity(10, SESSION, "z100", FileEventKind::Read));
+        activities.push(activity(10, OTHER_SESSION, "a000", FileEventKind::Read));
+
+        let output = run_page(
+            &page(&activities),
+            r#"
+            click();
+            texts.length = 0;
+            scrub(11000);
+            console.log(texts.filter((text) => /^(m|[az][0-9]{3})$/.test(text)).sort().join(" "));
+            "#,
+        );
+
+        assert_eq!(output.trim(), "a000 m");
+    }
+
     /// A session changes one file, and its subagent reads a different file at the
     /// same time. The play time of the two events is 1000 ms.
     fn change_and_read() -> Vec<Activity> {
