@@ -2,7 +2,7 @@
 
 use crate::error::NleError;
 use crate::preview::PreviewTheme;
-use crate::types::{Fade, FadeTarget, Seconds, Transition};
+use crate::types::{AppliedAnalyzer, Fade, FadeTarget, Seconds, Transition};
 
 #[test]
 fn seconds_refuses_a_time_that_is_not_finite_or_is_below_zero() {
@@ -183,6 +183,7 @@ fn valid_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -389,6 +390,7 @@ fn two_clip_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -749,6 +751,35 @@ fn validate_refuses_a_duplicate_id_a_zero_duration_and_a_bad_content() {
     project.validate().unwrap();
 }
 
+/// The file of a project from before the analyzers has no key for them.
+#[test]
+fn analyzers_survive_a_save_and_a_load_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("analyzers.json");
+    let mut project = valid_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"analyzers\""), "{text}");
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+
+    let analyzer = |name: &str, options| AppliedAnalyzer {
+        kind: FilterKind::new(name),
+        options,
+    };
+    project.analyzers = vec![
+        analyzer(
+            "plugin:pauses",
+            FilterOptions::new()
+                .with("seconds", 2.5)
+                .with("label", "日本語 🎉"),
+        ),
+        analyzer("plugin:not-installed", FilterOptions::new()),
+    ];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+}
+
 #[test]
 fn next_annotation_id_and_annotations_in_order() {
     let mut project = valid_project();
@@ -885,6 +916,7 @@ fn under_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -922,6 +954,7 @@ fn one_clip_project(clip: Clip) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 

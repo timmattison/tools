@@ -5,9 +5,14 @@ use std::fs;
 
 use tempfile::TempDir;
 
-use super::super::fixtures::{host, install_in, CONFORMANCE, EVENT_FORM, IN_PLACE_FORM, SPAN_FORM};
+use super::super::fixtures::{
+    host, install_conformance_analyzer_in, install_in, ANALYZER, CONFORMANCE, EVENT_FORM,
+    IN_PLACE_FORM, SPAN_FORM,
+};
 use super::*;
-use crate::types::{AppliedFilter, Event, EventType, FilterOptions, FilterRegion, Seconds};
+use crate::types::{
+    AppliedAnalyzer, AppliedFilter, Event, EventType, FilterOptions, FilterRegion, Seconds,
+};
 
 /// A plugins directory, with one folder for each pair of a folder name and an
 /// example plugin.
@@ -111,6 +116,51 @@ fn each_plugin_registers_under_its_kind_with_the_function_of_its_form() {
     );
 }
 
+/// The component of the conformance plugin is a filter too, but the type in its
+/// manifest decides.
+#[test]
+fn an_analyzer_registers_under_its_kind_and_is_no_filter() {
+    let directory = directory(&[("grid", EVENT_FORM), ("pauses", ANALYZER)]);
+    install_conformance_analyzer_in(&directory.path().join("probe"));
+    let plugins = load_all(&directory);
+    assert_eq!(
+        names(&plugins),
+        ["snap-to-grid", "find-pauses", "conformance"]
+    );
+
+    let filters: Vec<String> = plugins
+        .registry()
+        .kinds()
+        .map(|kind| kind.as_str().to_owned())
+        .filter(|kind| kind.contains(':'))
+        .collect();
+    assert_eq!(filters, ["plugin:snap-to-grid"]);
+
+    let applied = ["find-pauses", "snap-to-grid", "conformance"].map(|name| AppliedAnalyzer {
+        kind: FilterKind::new(format!("plugin:{name}")),
+        options: FilterOptions::new(),
+    });
+    let events = [1.0, 4.0].map(|time| Event {
+        time,
+        event_type: EventType::Output,
+        data: "x".to_owned(),
+    });
+    let [pauses, grid, conformance] = &plugins.analyzers().run(&events, &applied)[..] else {
+        panic!("each analyzer has one outcome");
+    };
+    let pauses = pauses.as_ref().expect("the example answers");
+    assert_eq!(pauses.marks.len(), 1, "{pauses:?}");
+    let reason = grid.as_ref().expect_err("a filter is no analyzer");
+    assert!(
+        reason.contains("no analyzer plugin `snap-to-grid`"),
+        "{reason}"
+    );
+    let echo = conformance
+        .as_ref()
+        .expect("the conformance plugin answers");
+    assert_eq!(echo.marks.len(), 2, "{echo:?}");
+}
+
 #[test]
 fn a_plugin_never_takes_the_place_of_a_built_in_filter() {
     let built_in = crate::filters::registry();
@@ -147,7 +197,7 @@ fn write_broken(folder: &Path, name: &str, plugin_type: &str) {
 fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
     let directory = directory(&[("a-good", EVENT_FORM), ("z-good", SPAN_FORM)]);
     let folder = |name: &str| directory.path().join(name);
-    write_broken(&folder("analyzer"), "counter", "analyzer");
+    write_broken(&folder("renderer"), "key-overlay", "renderer");
     write_broken(&folder("component"), "broken", "filter");
     fs::create_dir(folder("empty")).expect("an empty folder");
     write_broken(&folder("no-component"), "lost", "filter");
@@ -159,10 +209,10 @@ fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
     assert_eq!(names(&plugins), ["snap-to-grid", "time-dilation"]);
     let failures = failures(&plugins);
     let expected = [
-        ("analyzer", "the type `analyzer`"),
         ("component", "is not a usable WASM component"),
         ("empty", "Make sure that the plugin folder holds"),
         ("no-component", "Put the component at that path"),
+        ("renderer", "the type `renderer`"),
         ("typo", "`nam`"),
     ];
     assert_eq!(failures.len(), expected.len(), "{failures:?}");

@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod annotation;
 mod ansi;
 pub mod commands;

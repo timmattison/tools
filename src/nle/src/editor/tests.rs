@@ -52,6 +52,7 @@ fn project() -> EditProject {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -436,6 +437,7 @@ fn three_clip_editor() -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -735,6 +737,88 @@ fn replace_filter_replaces_at_a_valid_index_and_fails_past_the_end() {
     assert_eq!(filter_names(editor.project()), vec!["b"]);
 }
 
+fn analyzer(name: &str) -> AppliedAnalyzer {
+    AppliedAnalyzer {
+        kind: FilterKind::new(name),
+        options: FilterOptions::new(),
+    }
+}
+
+/// The names of the analyzers of the project of `editor`.
+fn analyzer_names(editor: &Editor) -> Vec<&str> {
+    let analyzers = editor.project().analyzers.iter();
+    analyzers.map(|analyzer| analyzer.kind.as_str()).collect()
+}
+
+#[test]
+fn the_edits_of_the_analyzers_change_their_list_and_each_one_is_one_undo_step() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    for name in ["a", "b"] {
+        let analyzer = analyzer(name);
+        editor.apply(Edit::AddAnalyzer { analyzer }).unwrap();
+    }
+    assert_eq!(analyzer_names(&editor), ["a", "b"]);
+    editor
+        .apply(Edit::ReplaceAnalyzer {
+            index: 1,
+            analyzer: analyzer("c"),
+        })
+        .unwrap();
+    assert_eq!(analyzer_names(&editor), ["a", "c"]);
+    editor.apply(Edit::RemoveAnalyzer { index: 0 }).unwrap();
+    assert_eq!(analyzer_names(&editor), ["c"]);
+
+    for names in [&["a", "c"][..], &["a", "b"], &["a"], &[]] {
+        assert!(editor.undo());
+        assert_eq!(analyzer_names(&editor), names);
+    }
+    for names in [&["a"][..], &["a", "b"], &["a", "c"], &["c"]] {
+        assert!(editor.redo().unwrap());
+        assert_eq!(analyzer_names(&editor), names);
+    }
+}
+
+/// A render can take many seconds, and an analyzer changes nothing in it. Thus
+/// an edit of an analyzer, its undo, and its redo keep the render of the project.
+#[test]
+fn an_edit_of_an_analyzer_keeps_the_render() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let render = editor.render().unwrap();
+    let same = |editor: &Editor| Arc::ptr_eq(&editor.render().unwrap(), &render);
+
+    for edit in [
+        Edit::AddAnalyzer {
+            analyzer: analyzer("a"),
+        },
+        Edit::ReplaceAnalyzer {
+            index: 0,
+            analyzer: analyzer("b"),
+        },
+        Edit::RemoveAnalyzer { index: 0 },
+    ] {
+        editor.apply(edit.clone()).unwrap();
+        assert!(same(&editor), "{edit:?}");
+        assert!(editor.undo());
+        assert!(same(&editor), "the undo of {edit:?}");
+        assert!(editor.redo().unwrap());
+        assert!(same(&editor), "the redo of {edit:?}");
+    }
+
+    let id = TrackId(99);
+    editor.apply(Edit::AddTrack { id }).unwrap();
+    assert!(!same(&editor), "a different edit makes the render again");
+}
+
+#[test]
+fn an_edit_of_an_analyzer_past_the_end_fails() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    assert_edit_error(editor.apply(Edit::RemoveAnalyzer { index: 0 }));
+    assert_edit_error(editor.apply(Edit::ReplaceAnalyzer {
+        index: 0,
+        analyzer: analyzer("a"),
+    }));
+}
+
 #[test]
 fn add_filter_with_a_backwards_range_fails_as_an_invalid_project() {
     let mut editor = editor();
@@ -909,6 +993,7 @@ fn edits_renders_and_undo_never_change_the_source() {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
     let mut editor = Editor::new(project, registry()).unwrap();
 
@@ -1635,6 +1720,69 @@ fn render_in_with_no_hud_gives_the_kept_render_with_no_second_render() {
     assert_eq!(render_count(&renders), 1);
 }
 
+/// The preview uses `render_in`. A theme that is not the theme of a HUD filter
+/// renders a copy of the project, and an analyzer changes nothing in that copy.
+#[test]
+fn an_edit_of_an_analyzer_keeps_the_render_in_a_theme() {
+    let theme = crate::export::Theme::Dracula;
+    let mut editor = hud_editor(None);
+    let themed = editor.render_in(theme).unwrap();
+    assert_ne!(
+        themed,
+        editor.render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    let same = |editor: &Editor| Arc::ptr_eq(&editor.render_in(theme).unwrap(), &themed);
+
+    let analyzer = analyzer("a");
+    editor.apply(Edit::AddAnalyzer { analyzer }).unwrap();
+    assert!(same(&editor), "the edit");
+    assert!(editor.undo());
+    assert!(same(&editor), "the undo");
+    assert!(editor.redo().unwrap());
+    assert!(same(&editor), "the redo");
+}
+
+/// A kept render in a theme must be the render of the present state, of the
+/// present filters, and of the theme of the call.
+#[test]
+fn the_render_in_a_theme_is_never_an_old_one() {
+    use crate::export::Theme;
+
+    let mut editor = hud_editor(None);
+    for theme in [Theme::Dracula, Theme::Monokai, Theme::Dracula] {
+        assert_eq!(
+            editor.render_in(theme).unwrap(),
+            hud_editor(Some(theme.as_str())).render().unwrap(),
+            "{theme:?}"
+        );
+    }
+
+    let themed = |editor: &Editor| editor.render_in(Theme::Dracula).unwrap();
+    let fresh = |editor: &Editor| {
+        let project = editor.project().clone();
+        themed(&Editor::new(project, Arc::new(crate::filters::registry())).unwrap())
+    };
+    let assert_new = |editor: &Editor, old: &Arc<Recording>, step: &str| {
+        let new = themed(editor);
+        assert!(!Arc::ptr_eq(&new, old), "{step}");
+        assert_eq!(new, fresh(editor), "{step}");
+        new
+    };
+
+    let mut old = themed(&editor);
+    editor.apply(dilation(2.0, 2.0)).unwrap();
+    old = assert_new(&editor, &old, "the edit");
+    assert!(editor.undo());
+    old = assert_new(&editor, &old, "the undo");
+    assert!(editor.redo().unwrap());
+    old = assert_new(&editor, &old, "the redo");
+    editor.apply_renderable(dilation(2.0, 4.0)).unwrap();
+    old = assert_new(&editor, &old, "the edit with a render");
+    editor.set_filters(Arc::new(crate::filters::registry()));
+    assert_new(&editor, &old, "the new filters");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the_export_theme() {
@@ -1874,6 +2022,7 @@ fn editor_with_clips(clips: Vec<Clip>) -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -1890,6 +2039,7 @@ fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -2147,6 +2297,7 @@ fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
             label: "Ten".to_string(),
         }],
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
     Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
 }
@@ -2241,6 +2392,7 @@ fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
             filters: vec![],
             chapters: Vec::new(),
             annotations: Vec::new(),
+            analyzers: Vec::new(),
         };
         let times: Vec<f64> = (1..=GRID_END_MS)
             .map(|ms| start + f64::from(ms) / 1000.0)

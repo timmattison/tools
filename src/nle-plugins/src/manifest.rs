@@ -217,6 +217,15 @@ impl PluginType {
             })
     }
 
+    /// Whether the plugin is a filter, in one of its three forms.
+    #[must_use]
+    pub fn is_filter(self) -> bool {
+        match self {
+            Self::Filter | Self::InPlaceFilter | Self::SpanFilter => true,
+            Self::Analyzer | Self::Renderer => false,
+        }
+    }
+
     /// The name of the type, as the manifest writes it.
     #[must_use]
     pub fn as_str(self) -> &'static str {

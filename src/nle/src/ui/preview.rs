@@ -76,8 +76,9 @@ pub(super) fn render_of(document: &Option<Document>, theme: PreviewTheme) -> Ren
     })
 }
 
-/// The render of the document in the theme of the preview. It renders again
-/// when the document or the theme changes.
+/// The render of the document in the theme of the preview. It reads
+/// `Editor::render_in` again when the document or the theme changes. The editor
+/// renders again only when it keeps no render for that state and theme.
 pub(super) fn use_rendered(
     loaded: Signal<Option<Document>>,
     theme: Signal<PreviewTheme>,
