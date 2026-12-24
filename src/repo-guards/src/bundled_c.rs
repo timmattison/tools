@@ -20,6 +20,9 @@
 use std::fmt;
 
 use thiserror::Error;
+use toml::{Table, Value};
+
+use crate::dev_profile::{table, DEBUG, DEV, PROFILES};
 
 /// The crates whose C objects a build cache cannot share when they have debug
 /// info. The list is empty, because each C object of this workspace is shared
@@ -68,7 +71,32 @@ pub enum Violation {
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::NotSet { package } => write!(
+                f,
+                "`{package}` compiles C code, and its debug info keeps the objects out of the \
+                 build cache of other worktrees\n  \
+                 Fix: add this section to the root Cargo.toml:\n\n    \
+                 [profile.{DEV}.package.{package}]\n    {DEBUG} = false"
+            ),
+            Self::DebugInfo {
+                package,
+                profile,
+                value,
+            } => write!(
+                f,
+                "`{package}` compiles C code, and the root Cargo.toml gives it debug info: \
+                 profile.{profile}.package.{package}.{DEBUG} = {value}\n  \
+                 Fix: write `{DEBUG} = false` there. Line tables also keep the objects out of the \
+                 build cache of other worktrees."
+            ),
+            Self::Stale { package } => write!(
+                f,
+                "`{package}` is in BUNDLED_C_CRATES, but Cargo.lock does not hold it\n  \
+                 Fix: remove the entry from src/repo-guards/src/bundled_c.rs, and remove the \
+                 section of the crate from the root Cargo.toml."
+            ),
+        }
     }
 }
 
@@ -80,9 +108,63 @@ impl fmt::Display for Violation {
 /// Returns an error when one of the two texts is not TOML, and when `lock` names
 /// no package. An error is never a clean result.
 pub fn violations(
-    _manifest: &str,
-    _lock: &str,
-    _listed: &[&str],
+    manifest: &str,
+    lock: &str,
+    listed: &[&str],
 ) -> Result<Vec<Violation>, BundledCError> {
-    Ok(Vec::new())
+    let manifest: Table = manifest.parse().map_err(BundledCError::Manifest)?;
+    let lock: Table = lock.parse().map_err(BundledCError::Lock)?;
+    let locked: Vec<&str> = lock
+        .get("package")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|package| package.get("name")?.as_str())
+        .collect();
+    if locked.is_empty() {
+        return Err(BundledCError::NoPackages);
+    }
+
+    let mut found = Vec::new();
+    for &package in listed {
+        if !locked.contains(&package) {
+            found.push(Violation::Stale {
+                package: package.to_owned(),
+            });
+            continue;
+        }
+        if debug_setting(&manifest, DEV, package).is_none() {
+            found.push(Violation::NotSet {
+                package: package.to_owned(),
+            });
+        }
+        for profile in PROFILES {
+            if let Some(value) =
+                debug_setting(&manifest, profile, package).filter(|value| !is_off(value))
+            {
+                found.push(Violation::DebugInfo {
+                    package: package.to_owned(),
+                    profile: profile.to_owned(),
+                    value: value.to_string(),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The `debug` setting that `profile` of `manifest` gives to `package` by name.
+fn debug_setting<'a>(manifest: &'a Table, profile: &str, package: &str) -> Option<&'a Value> {
+    let profile = table(table(manifest, "profile")?, profile)?;
+    table(table(profile, "package")?, package)?.get(DEBUG)
+}
+
+/// True when `debug` gives no debug info.
+fn is_off(debug: &Value) -> bool {
+    match debug {
+        Value::Boolean(on) => !on,
+        Value::Integer(level) => *level == 0,
+        Value::String(name) => name == "none",
+        _ => false,
+    }
 }
