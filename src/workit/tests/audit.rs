@@ -562,3 +562,199 @@ fn a_build_script_has_its_record_at_the_top_of_the_repository() {
         .write("repo/docs/build-cache.md", &records("### `a`: a stamp"))
         .assert_clean("a workspace below the top");
 }
+
+/// The path of the hook, relative to the repository.
+const HOOK: &str = ".husky/pre-commit";
+
+/// The baseline with the hook `hook` and the files `files` of the repository.
+fn with_hook(hook: &str, files: &[(&str, &str)]) -> Fixture {
+    files.iter().fold(
+        Fixture::clean().write("repo/.husky/pre-commit", hook),
+        |fixture, (path, content)| fixture.write(&format!("{REPOSITORY}/{path}"), content),
+    )
+}
+
+/// Asserts the findings of a hook.
+fn assert_hook(hook: &str, files: &[(&str, &str)], expected: &[(&str, &str, u64)]) {
+    let run = with_hook(hook, files).audit();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(file, finding, count)| ((*file).to_owned(), (*finding).to_owned(), *count))
+        .collect();
+    assert_eq!(run.findings(), expected, "{hook}: {}", run.stdout);
+    let code = i32::from(!expected.is_empty());
+    assert_eq!(run.code, Some(code), "{hook}: {}", run.stdout);
+}
+
+const SLOW: &str = "slow-pre-commit";
+const NOT_READ: &str = "pre-commit-not-read";
+
+#[test]
+fn a_hook_that_tests_or_builds_is_a_finding() {
+    for hook in [
+        "cargo test\n",
+        "cargo t\n",
+        "cargo build --workspace\n",
+        "cargo b\n",
+        "cargo nextest run\n",
+        "cargo +nightly --locked test\n",
+        "cargo --color never test\n",
+        "~/.cargo/bin/cargo test\n",
+        "set -e\ncargo fmt --check && cargo test\n",
+        "if true; then cargo test; fi\n",
+        "FOO=1 env -u BAR timeout 60 cargo test\n",
+        "without_git_environment cargo test\n",
+        "checks() {\n  cargo test\n}\nchecks\n",
+        "output=\"$(cargo test 2>&1)\"\n",
+        "echo `cargo build`\n",
+        "bash -c 'cargo test'\n",
+    ] {
+        assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
+    }
+    assert_hook("cargo build\ncargo test\n", &[], &[(HOOK, SLOW, 2)]);
+}
+
+#[test]
+fn a_hook_with_fast_checks_is_clean() {
+    for hook in [
+        "",
+        "#!/usr/bin/env sh\nset -eu\ncargo fmt --all -- --check\ncargo clippy -- -D warnings\n",
+        "# cargo test\n",
+        "echo \"running cargo test\"\n",
+        "echo running cargo test\n",
+        "cargo run --bin test\n",
+        "command -v cargo-machete >/dev/null || exit 1\n",
+        "git diff --cached --name-only | grep -E '\\.rs$'\n",
+        "pnpm install\npnpm exec eslint .\n",
+        ". \"$HOME/.nvm/nvm.sh\"\n",
+        ". \"$(dirname -- \"$0\")/_/husky.sh\"\n",
+        "shellcheck scripts/fast.sh\n",
+    ] {
+        assert_hook(hook, &[("scripts/fast.sh", "cargo test\n")], &[]);
+    }
+}
+
+#[test]
+fn a_shell_script_that_the_hook_starts_is_read() {
+    let script = [("scripts/checks.sh", "#!/usr/bin/env bash\ncargo test\n")];
+    for hook in [
+        "./scripts/checks.sh --skip-audit\n",
+        "scripts/checks.sh\n",
+        "bash scripts/checks.sh\n",
+        "bash -eu scripts/checks.sh\n",
+        ". scripts/checks.sh\n",
+        "source ./scripts/checks.sh\n",
+        "exec ./scripts/checks.sh\n",
+        "\"$(dirname \"$0\")/../scripts/checks.sh\"\n",
+        "\"$(git rev-parse --show-toplevel)/scripts/checks.sh\"\n",
+        "root=\"$(pwd)\"\n\"$root/scripts/checks.sh\"\n",
+        "cd scripts && ./checks.sh\n",
+        "run() { \"$@\"; }\nrun ./scripts/checks.sh\n",
+    ] {
+        assert_hook(hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
+    }
+    // A script with no extension has its language in its first line.
+    assert_hook(
+        "./checks\n",
+        &[("checks", "#!/bin/sh\ncargo build\n")],
+        &[("checks", SLOW, 1)],
+    );
+    // A script that starts itself ends the walk.
+    assert_hook(
+        "./a.sh\n",
+        &[("a.sh", "./b.sh\n"), ("b.sh", "./a.sh\ncargo test\n")],
+        &[("b.sh", SLOW, 1)],
+    );
+}
+
+#[test]
+fn a_script_of_package_json_is_read() {
+    let package = |script: &str| format!("{{\"scripts\": {{\"check\": \"{script}\"}}}}");
+    for hook in [
+        "pnpm check\n",
+        "pnpm run check\n",
+        "npm run check --silent\n",
+        "yarn check\n",
+        "bun run check\n",
+        "cd web && pnpm check\n",
+    ] {
+        assert_hook(
+            hook,
+            &[("package.json", &package("tsc && cargo test"))],
+            &[("package.json", SLOW, 1)],
+        );
+    }
+    assert_hook("pnpm check\n", &[("package.json", &package("tsc"))], &[]);
+    for hook in [
+        "pnpm --dir web check\n",
+        "pnpm -C web run check\n",
+        "cd web && pnpm check\n",
+    ] {
+        assert_hook(
+            hook,
+            &[("web/package.json", &package("cargo test"))],
+            &[("web/package.json", SLOW, 1)],
+        );
+    }
+    // npm, pnpm and yarn run `precheck` before `check`.
+    assert_hook(
+        "pnpm check\n",
+        &[
+            (
+                "package.json",
+                "{\"scripts\": {\"check\": \"tsc\", \"precheck\": \"./slow.sh\"}}",
+            ),
+            ("slow.sh", "cargo test\n"),
+        ],
+        &[("slow.sh", SLOW, 1)],
+    );
+}
+
+#[test]
+fn a_script_that_is_not_shell_is_not_read_and_never_clean() {
+    let script = [("scripts/checks.ts", "run('cargo test');\n")];
+    for hook in [
+        "./scripts/checks.ts\n",
+        "node scripts/checks.ts\n",
+        "npx tsx scripts/checks.ts\n",
+        "pnpm exec tsx scripts/checks.ts --all\n",
+        "node --import tsx scripts/checks.ts\n",
+        "bun scripts/checks.ts\n",
+    ] {
+        assert_hook(hook, &script, &[("scripts/checks.ts", NOT_READ, 1)]);
+    }
+    assert_hook(
+        "pnpm check\n",
+        &[
+            (
+                "package.json",
+                "{\"scripts\": {\"check\": \"node checks.js\"}}",
+            ),
+            ("checks.js", ""),
+        ],
+        &[("checks.js", NOT_READ, 1)],
+    );
+    assert_hook(
+        "./checks\n",
+        &[("checks", "#!/usr/bin/env node\n")],
+        &[("checks", NOT_READ, 1)],
+    );
+}
+
+#[test]
+fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
+    for hook in [
+        "echo 'an open quote\n",
+        "./scripts/gone.sh\n",
+        "\"$SCRIPTS/gone.sh\"\n",
+        "pnpm --filter web check\n",
+        "pnpm -r run check\n",
+    ] {
+        assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+    assert_hook(
+        "pnpm check\n",
+        &[("package.json", "{")],
+        &[("package.json", NOT_READ, 1)],
+    );
+}
