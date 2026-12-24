@@ -704,10 +704,17 @@ fn a_hook_with_fast_checks_is_clean() {
          if staged_path_matches '\\.rs$|(^|/)Cargo\\.(toml|lock)$'; then\n    cargo fmt --check\nfi\n",
         "step() { echo \"== $1\"; }\nstep \"see docs/build.sh\"\n",
         "log() { echo \"$@\"; }\nlog \"scripts/gone.sh is slow\"\n",
+        "sudo -E shellcheck scripts/fast.sh\n",
+        "nice -n 5 shellcheck scripts/fast.sh\n",
+        "git ls-files | xargs grep -l x scripts/fast.sh\n",
+        "cargo fmt -- --check\n",
+        "mytool --output out/report.txt\n",
+        "mytool ./src/lib.rs\n",
     ] {
         let files = [
             ("scripts/fast.sh", "cargo test\n"),
             ("scripts/clean.sh", "cargo fmt --check\n"),
+            ("src/lib.rs", "#![deny(unsafe_code)]\n"),
         ];
         assert_hook(hook, &files, &[]);
     }
@@ -733,6 +740,12 @@ fn a_shell_script_that_the_hook_starts_is_read() {
         "(cd web && true)\n./scripts/checks.sh\n",
         "function run { \"$@\"; }\nrun ./scripts/checks.sh\n",
         "function run\n{\n  \"$@\"\n}\nrun ./scripts/checks.sh\n",
+        "setsid ./scripts/checks.sh\n",
+        "stdbuf -oL ./scripts/checks.sh\n",
+        "/usr/bin/setsid ./scripts/checks.sh\n",
+        "mise exec -- bash scripts/checks.sh\n",
+        "find . -name x -exec ./scripts/checks.sh {} \\;\n",
+        "cargo run -- ./scripts/checks.sh\n",
     ] {
         assert_hook(hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
     }
@@ -754,6 +767,20 @@ fn a_shell_script_that_the_hook_starts_is_read() {
             &[("scripts/run", SLOW, 1)],
         );
     }
+    // A script can have the name of a program that only reads files.
+    for hook in ["./scripts/test\n", "setsid ./scripts/test\n"] {
+        assert_hook(
+            hook,
+            &[("scripts/test", "cargo test\n")],
+            &[("scripts/test", SLOW, 1)],
+        );
+    }
+    // A script with no extension, behind a program that the audit does not know.
+    assert_hook(
+        "setsid ./checks\n",
+        &[("checks", "#! /bin/sh\ncargo build\n")],
+        &[("checks", SLOW, 1)],
+    );
     // A script that starts itself ends the walk.
     assert_hook(
         "./a.sh\n",

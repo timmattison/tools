@@ -1,7 +1,7 @@
 //! A hook that reaches a slow command, or a command that the reader cannot
-//! follow, gets a finding. The test crosses each form with each spelling,
-//! because a form that the reader does not know is reported clean with no
-//! message.
+//! follow, gets a finding. A hook with only fast commands gets none. The tests
+//! cross each form with each spelling, because a form that the reader does not
+//! know gives a wrong result with no message.
 
 use std::fs;
 
@@ -57,22 +57,41 @@ const COMMANDS: [&str; 20] = [
     "pnpm --reporter silent check",
 ];
 
-/// The starts that the reader does not follow today. A later change removes
-/// each entry. Do not add an entry.
-const GAP_STARTS: &[&str] = &["setsid {}", "stdbuf -oL {}"];
-
 /// The commands that the reader does not follow today. A later change removes
 /// each entry. Do not add an entry.
 const GAP_COMMANDS: &[&str] = &["yarn workspace web test", "pnpm --reporter silent check"];
 
-/// The script and the packages that the commands name.
-const FILES: [(&str, &str); 3] = [
+/// Commands that run nothing slow.
+const FAST_COMMANDS: [&str; 10] = [
+    "cargo fmt --check",
+    "cargo clippy --all-targets",
+    "git diff --cached --name-only",
+    "git add scripts/checks.sh",
+    "shellcheck scripts/checks.sh",
+    "./scripts/fast.sh",
+    "pnpm exec eslint scripts/checks.sh",
+    "pnpm lint",
+    "command -v bash",
+    "test -x ./scripts/checks.sh",
+];
+
+/// The hooks with a fast command that correctly get a finding. The audit does
+/// not know the directory after `cd $DIR`, thus it cannot read the script there.
+const UNKNOWN_DIRECTORY_HOOKS: [&str; 2] = [
+    "sh -c \"cd $DIR && ./scripts/fast.sh\"\n",
+    "sh -c \"cd $DIR && pnpm lint\"\n",
+];
+
+/// The scripts and the packages that the commands name.
+const FILES: [(&str, &str); 4] = [
     ("scripts/checks.sh", "cargo test\n"),
+    ("scripts/fast.sh", "cargo fmt --check\n"),
     ("package.json", PACKAGE),
     ("web/package.json", PACKAGE),
 ];
 
-const PACKAGE: &str = r#"{"scripts": {"check": "cargo test", "test": "cargo test"}}"#;
+const PACKAGE: &str =
+    r#"{"scripts": {"check": "cargo test", "test": "cargo test", "lint": "eslint ."}}"#;
 
 /// A repository with the files that the commands name.
 struct Fixture(TempDir);
@@ -115,7 +134,7 @@ fn hook(start: &str, command: &str) -> String {
 fn no_form_of_a_slow_command_is_clean() {
     let fixture = Fixture::new();
     let mut clean = Vec::new();
-    for start in STARTS.iter().filter(|start| !GAP_STARTS.contains(start)) {
+    for start in STARTS {
         for command in COMMANDS.iter().filter(|one| !GAP_COMMANDS.contains(one)) {
             let hook = hook(start, command);
             if fixture.is_clean(&hook) {
@@ -132,20 +151,29 @@ fn no_form_of_a_slow_command_is_clean() {
 }
 
 #[test]
+fn no_form_of_a_fast_command_is_a_finding() {
+    let fixture = Fixture::new();
+    let mut findings = Vec::new();
+    for start in STARTS {
+        for command in FAST_COMMANDS {
+            let hook = hook(start, command);
+            if !fixture.is_clean(&hook) {
+                findings.push(hook);
+            }
+        }
+    }
+    assert_eq!(findings, UNKNOWN_DIRECTORY_HOOKS);
+}
+
+#[test]
 fn each_known_gap_is_a_gap() {
     let fixture = Fixture::new();
-    let followed_starts = GAP_STARTS.iter().filter(|start| {
-        !COMMANDS
-            .iter()
-            .filter(|one| !GAP_COMMANDS.contains(one))
-            .any(|command| fixture.is_clean(&hook(start, command)))
-    });
-    let followed_commands = GAP_COMMANDS
+    let followed: Vec<_> = GAP_COMMANDS
         .iter()
-        .filter(|command| !fixture.is_clean(&hook(PLACE, command)));
-    let followed: Vec<_> = followed_starts.chain(followed_commands).collect();
+        .filter(|command| !fixture.is_clean(&hook(PLACE, command)))
+        .collect();
     assert!(
         followed.is_empty(),
-        "remove these entries from the gap lists: {followed:?}"
+        "remove these entries from the gap list: {followed:?}"
     );
 }
