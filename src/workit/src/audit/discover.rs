@@ -63,6 +63,7 @@ struct Metadata {
 #[derive(Deserialize)]
 pub struct Package {
     pub name: String,
+    pub version: String,
     manifest_path: PathBuf,
     pub targets: Vec<Target>,
 }

@@ -4,6 +4,7 @@
 //! The audit follows the rules of cargo for the `debug` setting of one package:
 //!
 //! 1. A section with the name of the package, `[profile.dev.package.<name>]`.
+//!    If the section also gives a version, the version must match the package.
 //! 2. For a package that is not a member, `[profile.dev.package."*"]`.
 //! 3. For a build script and a proc macro, `[profile.dev.build-override]`.
 //! 4. `[profile.dev]`.
@@ -52,7 +53,7 @@ struct Profile {
     /// For each package that is not a member.
     dependencies: Option<Setting>,
     /// For each package that a section names.
-    named: BTreeMap<String, Setting>,
+    named: BTreeMap<Spec, Setting>,
 }
 
 impl Profile {
@@ -62,33 +63,33 @@ impl Profile {
             return Self::default();
         };
         let path = format!("profile.{name}");
-        let mut named: BTreeMap<String, Setting> = BTreeMap::new();
+        let mut named: BTreeMap<Spec, Setting> = BTreeMap::new();
         for (spec, settings) in table(section, "package").into_iter().flatten() {
             let path = format!("{path}.package.\"{spec}\"");
             let Some(setting) = settings.as_table().and_then(|all| setting(all, &path)) else {
                 continue;
             };
-            // Two specs can name two versions of one package. The high setting
+            // Two specs can name one version of one package. The high setting
             // is the one to report.
-            let name = package_name(spec).to_owned();
-            if setting.is_high || !named.contains_key(&name) {
-                named.insert(name, setting);
+            let spec = Spec::parse(spec);
+            if setting.is_high || !named.contains_key(&spec) {
+                named.insert(spec, setting);
             }
         }
         Self {
             base: setting(section, &path),
             build_override: table(section, "build-override")
                 .and_then(|settings| setting(settings, &format!("{path}.build-override"))),
-            dependencies: named.remove(EACH_DEPENDENCY),
+            dependencies: named.remove(&Spec::parse(EACH_DEPENDENCY)),
             named,
         }
     }
 
     /// Takes each setting from `parent` that this profile does not have.
     fn inherit(mut self, parent: &Self) -> Self {
-        for (name, setting) in &parent.named {
+        for (spec, setting) in &parent.named {
             self.named
-                .entry(name.clone())
+                .entry(spec.clone())
                 .or_insert_with(|| setting.clone());
         }
         Self {
@@ -162,7 +163,7 @@ fn effective(
     let of_members = |setting: Setting| (manifest.to_owned(), Rule::DebugInfoWorkspace, setting);
     let mut inheriting = members
         .iter()
-        .filter(|member| !profile.named.contains_key(&member.name))
+        .filter(|member| !profile.named.keys().any(|spec| spec.matches(member)))
         .peekable();
     if inheriting.peek().is_some() {
         settings.push(of_members(base));
@@ -171,13 +172,13 @@ fn effective(
         settings.extend(profile.build_override.clone().map(of_members));
     }
 
-    settings.extend(profile.named.iter().map(|(name, setting)| {
-        let rule = if members.iter().any(|member| member.name == *name) {
+    settings.extend(profile.named.iter().map(|(spec, setting)| {
+        let rule = if members.iter().any(|member| spec.matches(member)) {
             Rule::DebugInfoWorkspace
         } else {
             Rule::DebugInfoDependencies
         };
-        (name.clone(), rule, setting.clone())
+        (spec.name.clone(), rule, setting.clone())
     }));
     settings
 }
@@ -211,21 +212,60 @@ fn setting(section: &Table, path: &str) -> Option<Setting> {
     })
 }
 
-/// The name of the package in a package ID spec: `name`, `name@version`,
-/// `name:version`, or a URL with one of them after a `#`. A URL with only a
-/// version after the `#`, or with nothing, has the name in its last segment.
-fn package_name(spec: &str) -> &str {
-    let is_name = |text: &&str| !text.starts_with(|first: char| first.is_ascii_digit());
-    let (url, fragment) = match spec.split_once('#') {
-        Some((url, fragment)) => (url, Some(fragment).filter(is_name)),
-        None if spec.contains("://") => (spec, None),
-        None => ("", Some(spec)),
-    };
-    match fragment {
-        Some(fragment) => fragment.split(['@', ':']).next().unwrap_or(fragment),
-        None => {
-            let path = url.split('?').next().unwrap_or(url).trim_end_matches('/');
-            path.rsplit('/').next().unwrap_or(path)
+/// A version with no build metadata, which no spec needs.
+fn without_build(version: &str) -> &str {
+    version
+        .split_once('+')
+        .map_or(version, |(version, _)| version)
+}
+
+/// The package that the spec of a section names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Spec {
+    name: String,
+    /// Absent when the spec is for each version.
+    version: Option<String>,
+}
+
+impl Spec {
+    /// Reads a package ID spec: `name`, `name@version`, `name:version`, or a URL
+    /// with one of them after a `#`. A URL with only a version after the `#`, or
+    /// with nothing, has the name in its last segment.
+    fn parse(spec: &str) -> Self {
+        let is_version = |text: &str| text.starts_with(|first: char| first.is_ascii_digit());
+        let (url, fragment) = match spec.split_once('#') {
+            Some((url, fragment)) => (url, Some(fragment)),
+            None if spec.contains("://") => (spec, None),
+            None => ("", Some(spec)),
+        };
+        let (name, version) = match fragment {
+            Some(fragment) if !is_version(fragment) => match fragment.split_once(['@', ':']) {
+                Some((name, version)) => (name, Some(version)),
+                None => (fragment, None),
+            },
+            version => {
+                let path = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+                (path.rsplit('/').next().unwrap_or(path), version)
+            }
+        };
+        Self {
+            name: name.to_owned(),
+            version: version.map(str::to_owned),
         }
+    }
+
+    /// Whether the spec is for `package`. A partial version, for example `0.1`,
+    /// is for each release below it, but not for a pre-release.
+    fn matches(&self, package: &Package) -> bool {
+        self.name == package.name
+            && self.version.as_deref().is_none_or(|wanted| {
+                let wanted = without_build(wanted);
+                let actual = without_build(&package.version);
+                wanted == actual
+                    || (!actual.contains('-')
+                        && actual
+                            .strip_prefix(wanted)
+                            .is_some_and(|rest| rest.starts_with('.')))
+            })
     }
 }
