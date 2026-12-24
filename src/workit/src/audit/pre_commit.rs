@@ -58,11 +58,12 @@
 //! its definition.
 //!
 //! A function, a script and the text of `sh -c` run their arguments when one of
-//! their commands gives them to a program that can run them. The audit then reads
-//! the words after the name of the source, in the directory of that command,
-//! without the words that `shift` removed before it. The audit then also reads
-//! the words that the source puts after its arguments, for example the `test` of
-//! `"$@" test`.
+//! their commands gives them to a program that can run them. Each call then reads
+//! the full command, in the directory of that command. It is the wrappers before
+//! the arguments, the words of the call, and the words after the arguments, for
+//! example the `test` of `"$@" test`. The words that `shift` removed are not a
+//! part of it. The source itself does not read this command, thus it counts one
+//! time. A source with no call has no arguments.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
@@ -276,10 +277,22 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         arguments: BTreeSet::new(),
         not_read: BTreeMap::new(),
     };
-    reader.script(&hook, Some(Interpreter::Shell), Some(top.to_path_buf()));
+    let outcome = reader.script(&hook, Some(Interpreter::Shell), Some(top.to_path_buf()));
+    // The hook and a function with no call have no arguments. Their commands
+    // with the arguments are read here.
+    let source = Source {
+        file: reader.relative(&hook),
+        part: String::new(),
+    };
+    let directory = hook.parent().unwrap_or(top);
+    let context = Context::new(source, directory, Some(top.to_path_buf()));
+    reader.arguments(outcome, &[], &Input::Inherited, &context);
     // The audit does not ask if a command calls a function.
     while let Some(function) = reader.uncalled() {
-        reader.function(&function, function.current.clone());
+        let outcome = reader.function(&function, function.current.clone());
+        let source = function.source.clone();
+        let context = Context::new(source, &function.directory, function.current.clone());
+        reader.arguments(outcome, &[], &Input::Inherited, &context);
     }
 
     let finding = |package: String, rule: Rule, count: usize, details: BTreeSet<String>| Finding {
@@ -541,12 +554,21 @@ struct Reading {
     outcome: Outcome,
 }
 
+/// What a command does with the arguments of its source.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Way {
+    /// It runs them, for example `exec "$@"`. The words are the wrappers before
+    /// them, for example `nice`, with no options and no values.
+    Run(Vec<Word>),
+    /// It gives them to a program that the audit does not know, for example
+    /// `mytool "$@"`.
+    Behind,
+}
+
 /// How a command uses the arguments of its source.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Use {
-    /// True when it runs them, for example `exec "$@"`. False when it gives them
-    /// to a program that the audit does not know, for example `mytool "$@"`.
-    is_run: bool,
+    way: Way,
     /// The number of the arguments that `shift` removed before the command.
     /// `None` when the audit does not know it.
     first: Option<usize>,
@@ -555,7 +577,8 @@ struct Use {
     is_split: bool,
     /// The current directory of the command.
     current: Option<PathBuf>,
-    /// The words of the command after the arguments.
+    /// The words of the command after the arguments, when the arguments start at
+    /// a known one. Else it is empty, and the source reads these words.
     after: Vec<Word>,
 }
 
@@ -597,6 +620,21 @@ struct Context {
 }
 
 impl Context {
+    /// The start of `source`, whose file is in `directory`, in the directory
+    /// `start`.
+    fn new(source: Source, directory: &Path, start: Option<PathBuf>) -> Self {
+        Self {
+            source,
+            directory: directory.to_path_buf(),
+            current: start.clone(),
+            start,
+            shifted: Some(0),
+            is_split: false,
+            is_wrapped: false,
+            calls: 0,
+        }
+    }
+
     /// The same place, with the current directory `current`.
     fn in_directory(&self, current: Option<PathBuf>) -> Self {
         Self {
@@ -654,22 +692,13 @@ impl Reader<'_> {
         if let Some(reading) = readings.get(&start) {
             return reading.outcome.clone();
         }
-        let context = Context {
-            source,
-            directory: directory.to_path_buf(),
-            current: start.clone(),
-            start,
-            shifted: Some(0),
-            is_split: false,
-            is_wrapped: false,
-            calls: 0,
-        };
+        let context = Context::new(source, directory, start);
         // A source that starts itself gets this outcome. Nobody knows yet if the
         // source runs its arguments.
         self.reading(&context).outcome = Outcome {
             end: context.current.clone(),
             arguments: Uses::from([Use {
-                is_run: false,
+                way: Way::Behind,
                 first: Some(0),
                 is_split: false,
                 current: context.current.clone(),
@@ -701,9 +730,10 @@ impl Reader<'_> {
     }
 
     /// Reads `words`, the arguments of a source with the outcome `outcome`, at
-    /// each place where the source uses them. Gives the current directory after
-    /// the source. `context` is that of the command with the words. The words can
-    /// hold a call of the same source, thus `MAX_CALLS` ends the walk.
+    /// each place where the source uses them, with the other words of the command
+    /// there. Gives the current directory after the source. `context` is that of
+    /// the command with the words. The words can hold a call of the same source,
+    /// thus `MAX_CALLS` ends the walk.
     fn arguments(
         &mut self,
         outcome: Outcome,
@@ -713,7 +743,7 @@ impl Reader<'_> {
     ) -> Option<PathBuf> {
         let mut end = outcome.end;
         for Use {
-            is_run,
+            way,
             first,
             is_split,
             current,
@@ -736,7 +766,12 @@ impl Reader<'_> {
                 self.refuse(&context.source.file, reason);
                 continue;
             }
-            let words: Vec<_> = words.iter().cloned().chain(after).collect();
+            let wrappers = match &way {
+                Way::Run(wrappers) => wrappers.as_slice(),
+                Way::Behind => &[],
+            };
+            let words = wrappers.iter().chain(words).cloned().chain(after);
+            let words: Vec<_> = words.collect();
             let words = words.as_slice();
             context.calls += 1;
             if context.calls > MAX_CALLS {
@@ -744,10 +779,9 @@ impl Reader<'_> {
                 self.refuse(&context.source.file, reason);
                 continue;
             }
-            if is_run {
-                self.start(words, None, input, &mut context);
-            } else {
-                self.behind(words, input, &context);
+            match way {
+                Way::Run(_) => self.start(words, None, input, &mut context),
+                Way::Behind => self.behind(words, input, &context),
             }
             // One of the words is a `cd`.
             if context.current != current {
@@ -819,13 +853,15 @@ impl Reader<'_> {
 
     /// Keeps the use of the arguments by `word`, a word of them. `rest` are the
     /// words after it.
-    fn use_arguments(&mut self, word: &Word, rest: &[Word], is_run: bool, context: &Context) {
+    fn use_arguments(&mut self, word: &Word, rest: &[Word], way: Way, context: &Context) {
+        let first = word.arguments_from();
+        let after = first.map_or(&[][..], |_| rest);
         self.arguments.insert(Use {
-            is_run,
-            first: sum(context.shifted, word.arguments_from()),
+            way,
+            first: sum(context.shifted, first),
             is_split: context.is_split || !word.is_quoted(),
             current: context.current.clone(),
-            after: rest.iter().map(Word::outside).collect(),
+            after: after.iter().map(Word::outside).collect(),
         });
     }
 
@@ -852,6 +888,8 @@ impl Reader<'_> {
         // A missing word after an option, which can be the value of the option.
         let mut missing = None;
         let mut is_after_runner = false;
+        // The wrappers, which a call puts before the arguments.
+        let mut wrappers = Vec::new();
         // The arguments of a script on the standard input.
         let mut parameters: &[Word] = &[];
         for (index, word) in words.iter().enumerate() {
@@ -896,7 +934,8 @@ impl Reader<'_> {
                 if let Place::File(path) = self.place(word, context) {
                     let outcome = self.script(&path, interpreter, context.current.clone());
                     let is_sourced = SOURCE_BUILTINS.contains(&name);
-                    // With no words, a sourced file has the arguments of its caller.
+                    // With no words, a sourced file has the arguments of its caller,
+                    // and a call of the caller reads its uses.
                     if is_sourced && rest.is_empty() {
                         let uses = outcome.arguments.iter().cloned();
                         self.arguments.extend(uses.map(|mut used| {
@@ -905,6 +944,8 @@ impl Reader<'_> {
                             used
                         }));
                         context.shifted = sum(context.shifted, outcome.shifted);
+                        context.current = outcome.end;
+                        return;
                     }
                     let end = self.arguments(outcome, rest, input, context);
                     if is_sourced {
@@ -951,7 +992,11 @@ impl Reader<'_> {
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
             } else if interpreter.is_none() && word.is_arguments() {
-                self.use_arguments(word, rest, true, context);
+                self.use_arguments(word, rest, Way::Run(wrappers.clone()), context);
+                // Only a call knows the full command.
+                if is_known {
+                    break;
+                }
             }
             if interpreter.is_some() && is_unknown {
                 if !std::mem::take(&mut is_after_option) {
@@ -992,6 +1037,9 @@ impl Reader<'_> {
             // With no quotes, an unknown name can be empty. Then the next word is
             // the command.
             is_wrapped |= is_wrapper || (is_unknown && word.is_quoted());
+            if is_wrapper || is_run {
+                wrappers.push(word.clone());
+            }
             if is_wrapper && !word.is_one_of(&BUILTIN_WRAPPERS) {
                 child = context.clone();
                 context = &mut child;
@@ -1104,7 +1152,11 @@ impl Reader<'_> {
             }
             if word.is_arguments() {
                 let rest = from_word.get(1..).unwrap_or_default();
-                self.use_arguments(word, rest, false, context);
+                self.use_arguments(word, rest, Way::Behind, context);
+                // Only a call knows the full command.
+                if word.arguments_from().is_some() {
+                    return;
+                }
             }
             let is_launcher = word.is_one_of(&[CARGO])
                 || word.is_one_of(&WRAPPERS)
@@ -1339,9 +1391,8 @@ impl Reader<'_> {
             let start = Some(manifest.directory.clone());
             let read = |reader: &mut Self, context: &mut Context| reader.text(&text, context);
             let outcome = self.source(Source { file, part }, &manifest.directory, start, read);
-            if has_command {
-                self.arguments(outcome, words, input, context);
-            }
+            let words = if has_command { words } else { &[] };
+            self.arguments(outcome, words, input, context);
         }
     }
 

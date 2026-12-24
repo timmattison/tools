@@ -31,7 +31,7 @@ pub(super) struct Function {
     pub(super) source: Source,
     body: ast::FunctionBody,
     /// The directory of the file with the definition.
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     /// The current directory at the definition.
     pub(super) current: Option<PathBuf>,
 }
