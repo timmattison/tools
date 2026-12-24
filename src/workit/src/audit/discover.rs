@@ -124,7 +124,9 @@ pub fn directories(named: &[PathBuf], problems: &mut Vec<Problem>) -> Vec<Direct
 }
 
 /// Each workspace whose root manifest is below one of `directories`, sorted by
-/// path. A directory with no workspace is a problem.
+/// path. A directory with no workspace is a problem. A workspace with a member
+/// below a directory, and with its root above it, is a problem too, also when
+/// the directory holds a different workspace.
 pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec<Workspace> {
     let mut packages = BTreeSet::new();
     for directory in directories {
@@ -136,9 +138,9 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
     let mut members: BTreeSet<PathBuf> = BTreeSet::new();
     // The directories of the manifests that cargo refused.
     let mut refused: Vec<PathBuf> = Vec::new();
-    // The workspaces that hold a manifest below a directory, and whose root is
-    // not below one.
-    let mut outside: BTreeSet<PathBuf> = BTreeSet::new();
+    // The root of each workspace that has a member below a directory, and whose
+    // root is not below one, with the directory of its first member.
+    let mut outside: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
 
     // A directory sorts before the directories in it, thus the root of a
     // workspace comes before its members, and cargo runs one time for them.
@@ -164,7 +166,7 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
                 );
                 let root = metadata.workspace_root;
                 if !directories.iter().any(|directory| directory.holds(&root)) {
-                    outside.insert(root);
+                    outside.entry(root).or_insert(package);
                     continue;
                 }
                 let mut packages = metadata.packages;
@@ -181,6 +183,20 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
         }
     }
 
+    // The path is the member, thus the problem does not touch a different
+    // repository between the root and the member.
+    for (root, member) in outside {
+        if let Some(directory) = directories
+            .iter()
+            .find(|directory| directory.holds(&member))
+        {
+            problems.push(Problem {
+                message: root_above(directory, &root),
+                path: member,
+            });
+        }
+    }
+
     for directory in directories {
         if found.keys().any(|root| directory.holds(root))
             || problems
@@ -191,28 +207,31 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
         }
         problems.push(Problem {
             path: directory.path.clone(),
-            message: no_workspace(directory, &outside),
+            message: no_workspace(directory),
         });
     }
     found.into_values().collect()
 }
 
-/// The message for a directory with no workspace. `outside` holds the root of
-/// each workspace that has a member below a directory of the run.
-fn no_workspace(directory: &Directory, outside: &BTreeSet<PathBuf>) -> String {
-    let named = directory.named.display();
-    match outside.iter().find(|root| directory.path.starts_with(root)) {
-        Some(root) => format!(
-            "{named} holds members of a workspace, but not its root manifest. Audit the full \
-             workspace: workit audit {}",
-            shell_quote(&root.to_string_lossy())
-        ),
-        None => format!(
-            "{named} holds no Cargo workspace. Give a directory that holds a {MANIFEST}. The \
-             audit does not read a hidden directory, a linked worktree, a `target` or \
-             `node_modules` directory, or a directory that .gitignore excludes."
-        ),
-    }
+/// The message for a directory that holds members of the workspace at `root`,
+/// which is above it.
+fn root_above(directory: &Directory, root: &Path) -> String {
+    format!(
+        "{} holds members of a workspace, but not its root manifest. Audit the full \
+         workspace: workit audit {}",
+        directory.named.display(),
+        shell_quote(&root.to_string_lossy())
+    )
+}
+
+/// The message for a directory with no workspace.
+fn no_workspace(directory: &Directory) -> String {
+    format!(
+        "{} holds no Cargo workspace. Give a directory that holds a {MANIFEST}. The audit does \
+         not read a hidden directory, a linked worktree, a `target` or `node_modules` directory, \
+         or a directory that .gitignore excludes.",
+        directory.named.display()
+    )
 }
 
 /// Adds each directory with a manifest at or below `root` to `packages`.

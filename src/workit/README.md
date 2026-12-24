@@ -160,10 +160,14 @@ the entry is not stale.
 | --- | --- |
 | 0 | No finding |
 | 1 | A finding |
-| 2 | A usage error, a directory with no Cargo workspace, or a file or a directory that the audit cannot read or parse |
+| 2 | A usage error, a directory with no Cargo workspace, a directory that holds members of a workspace but not its root manifest, or a file or a directory that the audit cannot read or parse |
 
 A repository with a file or a directory that the audit cannot read is never "clean". This is also true for an
 error for a directory above the repository. The error says what to do.
+
+A directory can hold members of a workspace whose root manifest is above it. This is an error, also when the
+directory holds a different workspace. The error names the root. The repository of the members is not
+complete.
 
 ### JSON
 
@@ -196,5 +200,5 @@ error for a directory above the repository. The error says what to do.
 ```
 
 `complete` is `false` when the audit could not read a part of the repository, or had an error for a
-directory above it. `accepted` is the number of the findings that `--allow` removed. `manifest` is the root manifest of the workspace, and it is `null` for a
+directory in it or above it. `accepted` is the number of the findings that `--allow` removed. `manifest` is the root manifest of the workspace, and it is `null` for a
 finding about the hook or about an entry of `--allow`.
