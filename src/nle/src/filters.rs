@@ -21,6 +21,7 @@ mod splice;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use crate::format::format_duration;
 use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
 use crate::types::{
     AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion, Seconds,
@@ -33,7 +34,9 @@ use crate::types::{
 /// `max_pause` must not be greater than `threshold`. A gap that crosses the
 /// start or the end of the region stays, and so does the time after the last
 /// event. A mark of an earlier filter keeps its place in its gap in
-/// proportion, so a mark in a shortened gap shrinks with it.
+/// proportion, so a mark in a shortened gap shrinks with it. The filter puts a
+/// mark at the start of each gap that it shortens, and the label of the mark
+/// gives the time that the gap lost.
 pub const PAUSE_REMOVAL: &str = "pause-removal";
 
 /// The kind of the filter that puts a pause into the timeline.
@@ -186,12 +189,24 @@ struct ShortenedGap {
     lost: f64,
 }
 
+impl ShortenedGap {
+    /// The mark at the start of the gap after the filter. Its label gives the
+    /// time that the gap lost.
+    fn mark(&self) -> Mark {
+        Mark {
+            time: self.position,
+            label: format!("Pause shortened by {}", format_duration(self.lost)),
+        }
+    }
+}
+
 /// The gaps that pause removal with `options` shortens in `events`, in time
 /// order: each gap between two events that is longer than the threshold. Such
 /// a gap becomes `max_pause` long. `events` are in time order.
 ///
 /// This function is the one place that holds the rule. `remove_pauses` moves
-/// the events by its answer, so what reads the gaps agrees with the render.
+/// the events and makes its marks from its answer, so the marks and the render
+/// agree.
 fn shortened_gaps(events: &[Event], options: &PauseRemoval) -> Vec<ShortenedGap> {
     // The time that the gaps so far lost, and the position of the last one.
     let mut removed = 0.0;
@@ -226,10 +241,11 @@ fn shortened_gaps(events: &[Event], options: &PauseRemoval) -> Vec<ShortenedGap>
 /// The gaps are measured in time order. The first event keeps its time, and
 /// each later event moves earlier by the time that the gaps before it lost.
 /// The answer keeps the time from the last event to the end of the region, so
-/// the region gets shorter by the time that the gaps lost. Each mark moves by
-/// `moved_time`. The two events of each shortened gap are the knots of the
-/// time map, so a time in that gap shrinks with it, and a time in a gap that
-/// stays keeps its distance from the events around it.
+/// the region gets shorter by the time that the gaps lost. Each mark of an
+/// earlier filter moves by `moved_time`, and each shortened gap adds its own
+/// mark (see `ShortenedGap::mark`). The two events of each shortened gap are
+/// the knots of the time map, so a time in that gap shrinks with it, and a time
+/// in a gap that stays keeps its distance from the events around it.
 fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
     let Span {
         mut events,
@@ -278,6 +294,7 @@ fn remove_pauses(span: Span, options: &PauseRemoval) -> Span {
             time: moved_time(mark.time, &moves),
             ..mark
         })
+        .chain(gaps.iter().map(ShortenedGap::mark))
         .collect();
     Span {
         knots,
