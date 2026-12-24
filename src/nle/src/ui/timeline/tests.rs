@@ -3735,6 +3735,57 @@ fn a_drop_of_a_bar_whose_annotation_went_away_shows_why() {
     assert!(message.contains("annotation 1 does not exist"), "{message}");
 }
 
+/// A page of a document whose editor added the annotation "Build" from `start`
+/// for `duration` seconds, and then changed it to `new_start` and
+/// `new_duration`, so that one undo changes its times back. The second value is
+/// the bar of the annotation.
+fn page_with_a_changed_bar(
+    (start, duration): (f64, f64),
+    (new_start, new_duration): (f64, f64),
+) -> (Page, ElementId) {
+    let page = Page::open(vec![
+        add_annotation(start, duration),
+        Edit::UpdateAnnotation {
+            annotation: annotation_marker(new_start, new_duration, "Build"),
+        },
+    ]);
+    let [bar, _clip] = page.pointer_targets()[..] else {
+        panic!(
+            "the bar of the annotation takes no press: {:?}",
+            page.pointer_targets()
+        );
+    };
+    (page, bar)
+}
+
+#[test]
+fn an_undo_of_the_duration_during_a_move_of_a_bar_stays() {
+    let (mut page, bar) = page_with_a_changed_bar((10.0, 5.0), (10.0, 10.0));
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    let tag = bar_tag("annotation-mark annotation-mark-dragged", 340.0, 100.0);
+    assert!(html.contains(&tag), "{html}");
+    page.drop_at(380.0, BAR_Y);
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+}
+
+#[test]
+fn an_undo_of_the_start_during_a_drag_of_the_right_edge_stays() {
+    let (mut page, bar) = page_with_a_changed_bar((8.0, 5.0), (10.0, 5.0));
+    page.press_clip(bar, 296.0, BAR_Y);
+    page.drag_clip_to(396.0, BAR_Y);
+
+    assert!(page.undo());
+
+    page.drop_at(396.0, BAR_Y);
+    // The edge stays under the pointer, at 20 s.
+    assert_eq!(first_span(&page.project()), (8.0, 12.0));
+}
+
 /// The handle at the right edge of the bar of an annotation, `right` pixels
 /// from the right edge of the part of the bar in the window.
 fn bar_handle_tag(right: f64) -> String {

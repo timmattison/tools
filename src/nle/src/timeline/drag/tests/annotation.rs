@@ -246,6 +246,51 @@ fn a_drop_keeps_a_change_of_the_content_during_the_drag() {
     assert_close(start, 17.0);
 }
 
+/// A copy of `project` whose first annotation is from `start` for `duration`
+/// seconds, as an undo during a drag can leave it.
+fn with_times(project: &EditProject, start: f64, duration: f64) -> EditProject {
+    let mut changed = project.clone();
+    let marker = changed.annotations.first_mut().expect("an annotation");
+    marker.start = seconds(start);
+    marker.duration = seconds(duration);
+    changed
+}
+
+#[test]
+fn a_drop_keeps_a_change_of_the_other_time_during_the_drag() {
+    let project = full_timeline(10.0, 5.0);
+
+    let drag = to_time(press_bar(&project, 12.0), &project, 19.0);
+    let changed = with_times(&project, 10.0, 8.0);
+    assert_eq!(dropped(drag, &changed), (17.0, 8.0), "a move");
+
+    let drag = to_time(press_bar(&project, 15.0), &project, 22.0);
+    let changed = with_times(&project, 8.0, 5.0);
+    assert_eq!(dropped(drag, &changed), (8.0, 12.0), "a drag of the handle");
+}
+
+#[test]
+fn a_move_after_a_change_of_the_other_time_uses_that_time() {
+    let project = full_timeline(10.0, 5.0);
+
+    let changed = with_times(&project, 10.0, 8.0);
+    let drag = to_time(press_bar(&project, 12.0), &changed, 500.0);
+    assert_eq!(dropped(drag, &changed), (52.0, 8.0), "a move");
+
+    let changed = with_times(&project, 8.0, 5.0);
+    let drag = to_time(press_bar(&project, 15.0), &changed, 22.0);
+    assert_eq!(dropped(drag, &changed), (8.0, 14.0), "a drag of the handle");
+
+    // The start is now after the edge that the drag holds.
+    let changed = with_times(&project, 20.0, 5.0);
+    let drag = to_time(press_bar(&project, 15.0), &changed, 17.0);
+    assert_eq!(
+        dropped(drag, &changed),
+        (20.0, MIN_TRIM_WIDTH / 20.0),
+        "a handle before the start"
+    );
+}
+
 #[test]
 fn a_drop_of_an_annotation_is_one_undo() {
     let project = full_timeline(10.0, 5.0);
@@ -456,6 +501,18 @@ fn a_bar_that_starts_after_the_clips_that_play_has_no_handle() {
         let drag = to_time(press, &project, start + 6.0);
         assert_eq!(dropped(drag, &project), (7.0, 5.0));
     }
+}
+
+#[test]
+fn a_drag_of_the_right_edge_changes_nothing_when_the_annotation_now_starts_after_the_clips_that_play(
+) {
+    let project = cut_short(5.0, 5.0);
+    let press = press_bar(&project, 10.0);
+    assert_eq!(press.grip(), Grip::End);
+    let drag = to_time(press, &project, 9.0);
+    let changed = with_times(&project, 30.0, 5.0);
+    let drag = to_time(drag, &changed, 8.5);
+    assert_eq!(drag.drop_edit(&changed).expect("no error"), None);
 }
 
 /// Each case of a bar that passes the end of the clips that play: the project,
