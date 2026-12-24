@@ -1,5 +1,5 @@
-//! The video export of `beta`, as a library: it draws the frames of a terminal
-//! recording and encodes them into an MP4 or a GIF with FFmpeg.
+//! The video export that `beta` and `nle` share: it draws the frames of a
+//! terminal recording and encodes them into an MP4 or a GIF with FFmpeg.
 //!
 //! [`export_video`] is the one entrance. It takes a [`Source`], which is what
 //! the video shows, and the [`Settings`], which say how it looks. The crate
