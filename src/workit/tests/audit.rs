@@ -905,6 +905,8 @@ fn a_package_script_is_read_in_the_directory_of_the_command() {
         "cd \"$(git rev-parse --show-toplevel)\" && pnpm check\n",
         "cd web && cd \"$(git rev-parse --show-toplevel)\" && pnpm check\n",
         "cd web && cd \"$(dirname \"$0\")\" && pnpm check\n",
+        "cd \"$(dirname -- \"$0\")/..\" && pnpm check\n",
+        "cd \"$(git rev-parse --show-toplevel 2>/dev/null)\" && pnpm check\n",
     ] {
         assert_hook(hook, &TWO_DIRECTORIES, &[]);
     }
@@ -923,6 +925,8 @@ fn a_package_script_is_read_in_the_directory_of_the_command() {
         "cd web && cd \"$(pwd)\" && pnpm check\n",
         "cd -P web && pnpm check\n",
         "pushd web && pnpm check\n",
+        "cd \"$(dirname \"$0\")/../web\" && pnpm check\n",
+        "cd \"$(git rev-parse --show-toplevel)/web\" && pnpm check\n",
     ] {
         assert_hook(hook, &TWO_DIRECTORIES, &[("web/package.json", SLOW, 1)]);
     }
@@ -944,6 +948,10 @@ fn a_command_in_an_unknown_directory_is_not_read_and_never_clean() {
         "pushd web && popd && pnpm check\n",
         "cd gone && pnpm check\n",
         "cd \"$d\" && ./checks.sh\n",
+        "cd \"$(cd \"$(dirname \"$0\")/../web\" && pwd)\" && pnpm check\n",
+        "cd \"$(cd \"$(git rev-parse --show-toplevel)/web\" && pwd)\" && pnpm check\n",
+        "cd \"$d/\" && pnpm check\n",
+        "cd \"$d/..\" && pnpm check\n",
     ] {
         assert_hook(hook, &TWO_DIRECTORIES, &[(HOOK, NOT_READ, 1)]);
     }
