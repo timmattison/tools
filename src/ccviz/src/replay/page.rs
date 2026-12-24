@@ -3,9 +3,10 @@
 //! [`render`] gives one self-contained page. Its script does no layout. It moves
 //! each actor between two keyframes, and it draws.
 //!
-//! The types with `Serialize` in this module are all that the page gets. They
-//! hold the names below the project, times, and [`LABEL_LENGTH`] characters of
-//! each session ID. Thus the page holds no text of a session.
+//! The page gets the name of the project and the types with `Serialize` in this
+//! module. They hold the names below the project, the names of the files outside
+//! it, times, and [`LABEL_LENGTH`] characters of each session ID. Thus the page
+//! holds no text of a session.
 
 use minijinja::{context, Environment};
 use serde::Serialize;

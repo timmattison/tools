@@ -38,8 +38,10 @@ enum View {
     /// Draws an animation of the sessions of one project, as one HTML file
     ///
     /// Each session moves through the files that it reads and changes. The page
-    /// holds the paths of the files below the project, times, and the start of
-    /// each session ID, and it never holds the text of a session.
+    /// holds the name of the project, the paths of the files below it, times,
+    /// and the start of each session ID. It also holds the names of the files
+    /// outside the project, but not their directories. It never holds the text
+    /// of a session.
     Replay(ReplayArgs),
 }
 
