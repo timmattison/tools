@@ -600,6 +600,7 @@ mod tests {
             const clock = ids.clock.textContent;
             console.log(shown(22000));
             console.log(shown(500));
+            console.log(shown(11500));
             console.log(clock === new Date(Date.UTC(2026, 11, 24, 12, 0, 10, 500)).toLocaleString());
             handlers.resize();
             console.log(arcs.length > 0);
@@ -613,6 +614,8 @@ mod tests {
                 // The map holds `src` already, thus only `docs` is new.
                 "docs 0a1b2c3d a.md",
                 "0a1b2c3d",
+                // The map was clear at 500, thus it gets the name `src` again.
+                "src 0a1b2c3d 日本語のセッショ main.rs",
                 "true",
                 "true",
             ]
