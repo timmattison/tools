@@ -456,10 +456,13 @@ body,
 }
 
 /* The place of an event that a redaction changed: a line over the rows of the
-   tracks. It scrolls with them, thus its label stays over the first track. Its
-   label is under the label of a size change, which is 14 px high. Two marks can
-   be 8 px apart (MERGE_DISTANCE in src/timeline/redaction.rs), thus the label
-   starts at the line, and the label of the next mark covers only the count.
+   tracks. It scrolls with them, thus its label stays over the first track. The
+   label of a size change does not scroll, thus the two labels can meet. The
+   label of the redaction is then on top. Its z-index is on the label and not on
+   the mark, because a z-index of the mark holds the label at that level. Two
+   marks can be 8 px apart (MERGE_DISTANCE in src/timeline/redaction.rs), thus
+   the label starts at the line, and the label of the next mark covers only the
+   count.
    The mark goes to the right edge of the rows. A label that does not fit there
    moves to the left of its line and ends at that edge. */
 .redaction-mark {
@@ -467,7 +470,6 @@ body,
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 3;
   display: flex;
   align-items: flex-start;
   justify-content: flex-end;
@@ -476,6 +478,7 @@ body,
 }
 
 .redaction-mark-label {
+  z-index: 4;
   flex: none;
   margin-top: 15px;
   margin-right: auto;
