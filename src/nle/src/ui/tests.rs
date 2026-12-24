@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::format::format_recorded;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
+use crate::types::{AppliedRenderer, Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
 use dioxus_core::{AttributeValue, ElementId, Mutation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -390,8 +390,10 @@ struct FakeExport {
 struct ExportCall {
     request: ExportRequest,
     render: Recording,
+    /// The renderers of the project of the editor.
+    renderers: Vec<AppliedRenderer>,
     /// The debug text of the editor. It names the kind of each filter that the
-    /// editor can render.
+    /// editor can render, and of each renderer that it can run.
     editor: String,
 }
 
@@ -543,6 +545,7 @@ impl Fakes {
                 script.exports.push(ExportCall {
                     request,
                     render,
+                    renderers: editor.project().renderers.clone(),
                     editor: format!("{editor:?}"),
                 });
                 let fake = script
