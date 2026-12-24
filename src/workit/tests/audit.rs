@@ -1507,6 +1507,87 @@ fn a_cd_in_a_branch_makes_the_directory_after_it_unknown() {
 }
 
 #[test]
+fn the_words_after_a_script_that_runs_its_arguments_are_read() {
+    let checks = ("scripts/checks.sh", "cargo test\n");
+    for script in ["exec \"$@\"\n", "main() { \"$@\"; }\nmain \"$@\"\n"] {
+        let files = [
+            ("scripts/with-env.sh", script),
+            ("package.json", SLOW_PACKAGE),
+            checks,
+        ];
+        for (hook, expected) in [
+            (
+                "./scripts/with-env.sh pnpm check\n",
+                ("package.json", SLOW, 1),
+            ),
+            (
+                "./scripts/with-env.sh ./scripts/checks.sh\n",
+                (checks.0, SLOW, 1),
+            ),
+            (
+                "bash scripts/with-env.sh ./scripts/gone\n",
+                (HOOK, NOT_READ, 1),
+            ),
+        ] {
+            assert_hook(hook, &files, &[expected]);
+        }
+    }
+    let package = r#"{"scripts": {"with-env": "dotenv -e .env --"}}"#;
+    for hook in [
+        "sh -c '\"$@\"' x ./scripts/checks.sh\n",
+        "bash -s ./scripts/checks.sh <<'EOF'\nexec \"$@\"\nEOF\n",
+        "pnpm with-env ./scripts/checks.sh\n",
+    ] {
+        assert_hook(
+            hook,
+            &[("package.json", package), checks],
+            &[(checks.0, SLOW, 1)],
+        );
+    }
+    // The first word can be a count, which the function removes.
+    assert_hook(
+        "retry() { shift; \"$@\"; }\nretry 3 ./scripts/gone\n",
+        &[],
+        &[(HOOK, NOT_READ, 1)],
+    );
+    // The words run where the script runs them.
+    assert_hook(
+        "in_web() { (cd web && \"$@\"); }\nin_web pnpm check\n",
+        &TWO_DIRECTORIES,
+        &[("web/package.json", SLOW, 1)],
+    );
+    assert_hook(
+        "run() { \"$@\"; }\nrun cd web\npnpm check\n",
+        &TWO_DIRECTORIES,
+        &[(HOOK, NOT_READ, 1)],
+    );
+}
+
+#[test]
+fn the_words_after_a_script_that_does_not_run_them_are_data() {
+    let package = r#"{"scripts": {"lint": "eslint"}}"#;
+    let to_unknown = "mytool \"$@\"\n";
+    for (hook, script) in [
+        ("./scripts/lint.sh \"$file\" src/gone/x\n", to_unknown),
+        ("./scripts/lint.sh scripts/slow.sh\n", "eslint \"$@\"\n"),
+        ("sh -c 'mytool \"$@\"' _ \"$file\"\n", ""),
+        ("lint() { mytool \"$@\"; }\nlint \"$file\"\n", ""),
+        (
+            "retry() { \"$@\" || retry \"$@\"; }\nretry pnpm lint\npnpm lint\n",
+            "",
+        ),
+        ("pnpm lint scripts/slow.sh\n", ""),
+    ] {
+        let files = [
+            ("package.json", package),
+            ("scripts/lint.sh", script),
+            ("scripts/slow.sh", "cargo test\n"),
+        ];
+        assert_hook(hook, &files, &[]);
+    }
+}
+
+#[test]
 fn a_command_that_selects_a_different_package_is_not_read_and_never_clean() {
     for hook in [
         "yarn workspace web check\n",
