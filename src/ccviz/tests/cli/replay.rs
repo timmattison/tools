@@ -334,6 +334,28 @@ fn a_project_and_a_file_behind_a_symbolic_link_are_the_same_project() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn the_parent_of_a_symbolic_link_is_the_parent_of_its_target() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let root = directory.path().canonicalize().expect("the directory");
+    let [home, project] = [root.join("home"), root.join("data/project")];
+    fs::create_dir_all(project.join("sub")).expect("the project");
+    fs::create_dir(&home).expect("the home");
+    std::os::unix::fs::symlink(project.join("sub"), home.join("link")).expect("the link");
+    let fixture = fixture(&[
+        call("12:00:00", &home, "Read", "private.md"),
+        call("12:00:01", &project, "Read", "a.rs"),
+    ]);
+
+    let data = data(
+        &fixture,
+        replay(&fixture, &["--project"]).arg(home.join("link/..")),
+    );
+
+    assert_eq!(files(&data), ["a.rs"]);
+}
+
 #[test]
 fn a_directory_in_no_repository_names_the_option_for_the_project() {
     let fixture = project_fixture();
