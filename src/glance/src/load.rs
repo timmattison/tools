@@ -138,6 +138,21 @@ mod tests {
         }
     }
 
+    /// macOS gives a multiple of 1/2048, which has more decimals than the text. The
+    /// second and the third load are on the outer side of a limit that their text shows.
+    #[test]
+    fn the_level_agrees_with_the_two_decimals_of_the_text() {
+        for (parts, text, level) in [
+            (38_901.0, "18.99", LoadLevel::Below),
+            (38_911.0, "19.00", LoadLevel::Near),
+            (43_009.0, "21.00", LoadLevel::Near),
+            (43_019.0, "21.01", LoadLevel::Above),
+        ] {
+            let load = load(parts / 2048.0, 20);
+            assert_eq!((load.to_string().as_str(), load.level()), (text, level));
+        }
+    }
+
     #[test]
     fn the_same_load_has_the_level_of_the_cores_of_its_own_host() {
         assert_eq!(load(8.0, 4).level(), LoadLevel::Above);
