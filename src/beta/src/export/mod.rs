@@ -1,11 +1,8 @@
 use crate::ExportFormat;
 use anyhow::Result;
 
-mod annotations;
-mod layout;
 pub mod progress;
-pub mod tmux;
-pub mod video;
+mod video_command;
 pub mod web;
 
 pub async fn handle_export(format: ExportFormat) -> Result<()> {
@@ -26,7 +23,7 @@ pub async fn handle_export(format: ExportFormat) -> Result<()> {
             font,
             progress,
         } => {
-            video::export_video(
+            video_command::export_video(
                 input,
                 output,
                 fps,

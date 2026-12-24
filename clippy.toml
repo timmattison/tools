@@ -101,7 +101,7 @@ disallowed-methods = [
     # The clipboard of the machine has one entrance, the crate `sysclip`. It
     # holds the one dependency on `arboard`. A tool that opens `arboard` by itself
     # skips the shims of mosh-rs and skips the order rule that `sysclip` keeps.
-    # `repo_guards::arboard_wall` keeps every other member from depending on
+    # `repo_guards::dependency_wall` keeps every other member from depending on
     # `arboard` at all. This ban covers the spellings that remain, so a call or a
     # type fails the build at its own site. `sysclip` states its exemption with
     # an `#[expect]` and a reason at its sites. The matching type ban is in
