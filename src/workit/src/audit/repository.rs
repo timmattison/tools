@@ -103,7 +103,9 @@ fn origin(top: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let output = childenv::command("git")
-        .args(["config", "--get", "remote.origin.url"])
+        // `get-url` applies the `insteadOf` rewrites, thus it gives the URL that
+        // git uses.
+        .args(["remote", "get-url", "origin"])
         .current_dir(top)
         .output()
         .map_err(|error| format!("cannot start git: {error}"))?;
@@ -111,8 +113,8 @@ fn origin(top: &Path) -> Result<Option<String>, String> {
         Some(0) => Ok(ghrest::owner_and_name(
             String::from_utf8_lossy(&output.stdout).trim(),
         )),
-        // Git exits with 1 when the key has no value.
-        Some(1) => Ok(None),
+        // Git exits with 2 when the checkout has no such remote.
+        Some(2) => Ok(None),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
     }
 }
