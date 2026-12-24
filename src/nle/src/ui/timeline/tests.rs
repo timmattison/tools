@@ -206,22 +206,10 @@ impl Page {
         }
     }
 
-    /// The element that gets a press on the label of the one mark of a
-    /// redaction. It is the label when the label has a `pointerdown` listener,
-    /// else the view, because the browser sends a press to the nearest
-    /// ancestor with a listener. Dioxus drops an event for an element with no
-    /// listener, thus the harness does this step.
-    fn redaction_label_target(&self) -> ElementId {
-        let label = self.redaction_label();
-        if self.with("pointerdown").contains(&label) {
-            label
-        } else {
-            self.view()
-        }
-    }
-
     /// The label of the one mark of a redaction: the element whose `title`
-    /// starts with `REDACTION_TITLE_START`.
+    /// starts with `REDACTION_TITLE_START`. It must have a `pointerdown`
+    /// listener, because Dioxus drops an event for an element with no listener,
+    /// and a test that expects no change then passes with no handler.
     fn redaction_label(&self) -> ElementId {
         let labels: Vec<ElementId> = self
             .titles
@@ -232,6 +220,8 @@ impl Page {
         let [label] = labels[..] else {
             panic!("one label of a redaction expected: {labels:?}")
         };
+        let targets = self.with("pointerdown");
+        assert!(targets.contains(&label), "the label takes no press");
         label
     }
 
@@ -458,7 +448,8 @@ impl Page {
 
     /// The elements other than the view, the scroll container, and the rows
     /// with a pointer down listener, in creation order: the labels of the
-    /// chapters, then the blocks of the clips. Dioxus creates the dynamic
+    /// chapters, then the blocks of the clips, and also the labels of the
+    /// redactions on a page that has them. Dioxus creates the dynamic
     /// nodes of the view from the last to the first, and the chapters come
     /// after the tracks in the view.
     fn pointer_targets(&self) -> Vec<ElementId> {
@@ -3333,13 +3324,13 @@ const REDACTION_TITLE_START: &str = "Redaction at";
 const LABEL_Y: f64 = 45.0;
 
 /// A page of a document whose editor applied `edits` and then a redaction of
-/// the one event at 20 s, and the target of a press on the label of its mark.
+/// the one event at 20 s, and the label of its mark.
 fn page_with_a_redaction_label(mut edits: Vec<Edit>) -> (Page, ElementId) {
     edits.push(redaction_edit(0, "x", "y", 20.0, 20.5));
     let page = Page::open(edits);
     let html = page.html();
     assert_eq!(redaction_mark_count(&html), 1, "{html}");
-    let label = page.redaction_label_target();
+    let label = page.redaction_label();
     (page, label)
 }
 

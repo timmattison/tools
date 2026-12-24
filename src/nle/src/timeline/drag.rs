@@ -89,6 +89,27 @@ pub fn has_handles(width: f64) -> bool {
     width >= MIN_TRIM_WIDTH
 }
 
+/// The clip of the track `track` of `project` whose block is at `x` pixels
+/// from the left edge of the window of `frame`. `track` is the index of the
+/// track in the timeline of the project, from 0. A block holds its first
+/// pixel, but not the pixel after its end. Where the blocks of two clips
+/// overlap, the answer is the last one in the play order of the track, because
+/// the view draws that block on top. The answer is `None` when no block of the
+/// track is at `x`, and when the project has no such track.
+#[must_use]
+pub fn clip_at(project: &EditProject, track: usize, x: f64, frame: Frame) -> Option<ClipId> {
+    let time = frame.time_at(x);
+    project
+        .timeline
+        .get(track)?
+        .clips
+        .iter()
+        .rev()
+        .filter_map(|id| project.clips.iter().find(|clip| clip.id == *id))
+        .find(|clip| clip.timeline_offset.get() <= time && time < clip.timeline_end())
+        .map(|clip| clip.id)
+}
+
 /// The range of the source that a trim gives its clip, and the start of the
 /// clip on the timeline, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]

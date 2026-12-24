@@ -39,11 +39,11 @@ use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, has_handles, key_action, pause_marks, redaction_marks, ruler_ticks, size_marks,
-    tile_width, visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent,
-    Frame, Grip, KeyAction, PauseMark, Point, RedactionMark, RegionDrag, Selected, Selection,
-    SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH,
-    TRACK_HEIGHT, ZOOM_STEP,
+    clip_at, density_path, has_handles, key_action, pause_marks, redaction_marks, ruler_ticks,
+    size_marks, tile_width, visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind,
+    EventCache, Extent, Frame, Grip, KeyAction, PauseMark, Point, RedactionMark, RegionDrag,
+    Selected, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH,
+    TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -178,9 +178,10 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// the primary button on the area of the ruler and the tracks adds a pause at
 /// the time under the pointer, with one edit (see `PauseTool::place`), and the
 /// tool stays on. The press moves no playhead, selects nothing, and starts no
-/// drag. The press handlers of the block of a clip and of the label of a
-/// chapter do no work, so their press goes on. The rows of the tracks take a
-/// press on an empty area of a track and on a clip. The view takes a press on
+/// drag. The press handlers of the block of a clip, of the label of a
+/// redaction over a clip, and of the label of a chapter do no work, so their
+/// press goes on. The rows of the tracks take a press on an empty area of a
+/// track, on a clip, and on the label of a redaction. The view takes a press on
 /// the ruler and on a chapter label. A press on the scrollbar of the tracks
 /// adds no pause. No element covers the tracks, so the wheel scrolls them. The
 /// keys work as before. A pause that does not apply shows
@@ -203,7 +204,11 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// `crate::editor::Editor::rendered_redactions`). Events that are near each
 /// other at the present zoom share one mark, and its text gives their count
 /// (see `crate::timeline::redaction_marks`). A project that does not render
-/// shows no such mark.
+/// shows no such mark. The marks are in the rows of the tracks, thus they
+/// scroll with the tracks, and each label lies over the first track. A press
+/// on a label does what a press on the first track at that place does: with a
+/// clip there (see `crate::timeline::clip_at`), it is a press on that clip,
+/// and with no clip, it is a press on the empty area.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -370,6 +375,35 @@ pub(super) fn TimelineView(
             Grip::Start | Grip::End => TRIM_FAILED_PREFIX,
         };
         show_outcome(banner, prefix, edit_document(loaded, |_| edit));
+    };
+    // The press on the clip `clip`, on its block or on a label over it. A
+    // press on a clip is for the clip, not for the playhead. A press of the
+    // primary button can start a drag. With the pause tool on, the press does
+    // no work here and goes on.
+    let press_clip = move |event: &Event<PointerData>, clip: ClipId| {
+        if pause_tool.is_on() {
+            return;
+        }
+        event.stop_propagation();
+        if event.trigger_button() != Some(MouseButton::Primary) {
+            return;
+        }
+        let pointer = pointer_at(event.client_coordinates());
+        // Alt, or Option on macOS, picks the kind of the drag for its whole
+        // length.
+        let kind = if event.modifiers().contains(Modifiers::ALT) {
+            DragKind::Reorder
+        } else {
+            DragKind::Move
+        };
+        let press = loaded.peek().as_ref().and_then(|open| {
+            ClipDrag::press_at(open.editor.project(), clip, pointer, current_frame(), kind)
+        });
+        if press.is_some() {
+            let mut drag = drag;
+            drag.set(press);
+            capture_pointer(event.pointer_id());
+        }
     };
     // A key that moves the playhead also moves the window to it.
     let reveal_playhead = move || follow_playhead(view, transport, duration, *width.peek());
@@ -714,40 +748,7 @@ pub(super) fn TimelineView(
                                         class: block.class,
                                         style: "{block.style}",
                                         title: "{block.title}",
-                                        // A press on a clip is for the clip, not
-                                        // for the playhead. A press of the
-                                        // primary button can start a drag.
-                                        onpointerdown: move |event| {
-                                            if pause_tool.is_on() {
-                                                return;
-                                            }
-                                            event.stop_propagation();
-                                            if event.trigger_button() != Some(MouseButton::Primary) {
-                                                return;
-                                            }
-                                            let pointer = pointer_at(event.client_coordinates());
-                                            // Alt, or Option on macOS, picks the
-                                            // kind of the drag for its whole
-                                            // length.
-                                            let kind = if event.modifiers().contains(Modifiers::ALT) {
-                                                DragKind::Reorder
-                                            } else {
-                                                DragKind::Move
-                                            };
-                                            let press = loaded.peek().as_ref().and_then(|open| {
-                                                ClipDrag::press_at(
-                                                    open.editor.project(),
-                                                    block.id,
-                                                    pointer,
-                                                    current_frame(),
-                                                    kind,
-                                                )
-                                            });
-                                            if press.is_some() {
-                                                drag.set(press);
-                                                capture_pointer(event.pointer_id());
-                                            }
-                                        },
+                                        onpointerdown: move |event| press_clip(&event, block.id),
                                         if block.handles {
                                             div {
                                                 class: START_HANDLE_CLASS,
@@ -778,6 +779,35 @@ pub(super) fn TimelineView(
                                 if let Some(left) = row.insertion {
                                     div { class: INSERTION_CLASS, style: "left: {left}px;" }
                                 }
+                            }
+                        }
+                    }
+                    // The marks are in the rows, thus they scroll with the
+                    // tracks, and each label stays over the first track. A
+                    // scroll moves the first mark of the window, so the key is
+                    // the position in the list.
+                    for (index, row) in redactions.into_iter().enumerate() {
+                        div {
+                            key: "{index}",
+                            class: "redaction-mark",
+                            style: "left: {row.x}px;",
+                            span {
+                                class: "redaction-mark-label",
+                                title: "{row.description}",
+                                aria_label: "{row.description}",
+                                // The label lies over the first track, so its
+                                // press is for the clip at that place. With no
+                                // clip there, the press goes on to the rows.
+                                onpointerdown: move |event| {
+                                    let x = pointer_at(event.client_coordinates()).x;
+                                    let under = loaded.peek().as_ref().and_then(|open| {
+                                        clip_at(open.editor.project(), 0, x, current_frame())
+                                    });
+                                    if let Some(clip) = under {
+                                        press_clip(&event, clip);
+                                    }
+                                },
+                                "{row.label}"
                             }
                         }
                     }
@@ -829,21 +859,6 @@ pub(super) fn TimelineView(
                     style: "left: {row.x}px; width: {row.width}px;",
                     span {
                         class: "annotation-mark-label",
-                        title: "{row.description}",
-                        aria_label: "{row.description}",
-                        "{row.label}"
-                    }
-                }
-            }
-            // A scroll moves the first mark of the window, so the key is the
-            // position in the list.
-            for (index, row) in redactions.into_iter().enumerate() {
-                div {
-                    key: "{index}",
-                    class: "redaction-mark",
-                    style: "left: {row.x}px;",
-                    span {
-                        class: "redaction-mark-label",
                         title: "{row.description}",
                         aria_label: "{row.description}",
                         "{row.label}"

@@ -237,6 +237,7 @@ body,
 /* The rows fill the area of the tracks. Thus a press below the last track
    gets to them, and a press on the scrollbar gets to .timeline-tracks. */
 .timeline-rows {
+  position: relative;
   min-height: 100%;
 }
 
@@ -454,14 +455,14 @@ body,
   pointer-events: auto;
 }
 
-/* The place of an event that a redaction changed: a line over the tracks, 25 px
-   under the top for the ruler. Its label is under the label of a size change,
-   which is 14 px high. Two marks can be 8 px apart (MERGE_DISTANCE in
-   src/timeline/redaction.rs), thus the label starts at the line, and the label
-   of the next mark covers only the count. */
+/* The place of an event that a redaction changed: a line over the rows of the
+   tracks. It scrolls with them, thus its label stays over the first track. Its
+   label is under the label of a size change, which is 14 px high. Two marks can
+   be 8 px apart (MERGE_DISTANCE in src/timeline/redaction.rs), thus the label
+   starts at the line, and the label of the next mark covers only the count. */
 .redaction-mark {
   position: absolute;
-  top: 25px;
+  top: 0;
   bottom: 0;
   z-index: 3;
   border-left: 1px solid #cba6f7;
@@ -479,6 +480,10 @@ body,
   font-size: 10px;
   white-space: nowrap;
   pointer-events: auto;
+  /* A drag that starts on selected text starts a drag of the browser, which
+     cancels the pointer. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* The selection: a translucent box from the top of the tracks to the bottom

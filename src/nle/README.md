@@ -413,6 +413,9 @@ filters:
 - Redactions that are near each other share one mark. A mark holds each one that
   is less than 8 px after its first one at the present zoom, and it shows their
   count next to the block. Zoom in to divide it.
+- A click or a drag on the block of a mark works on the clip under it, the
+  same as a click or a drag on that clip. With no clip there, it works as on an
+  empty area of the track.
 - Put the pointer on the block to see the time, or the count and the first and
   the last time. An event that two redactions changed counts two times.
 - A redaction can come after a filter that cuts time. The mark of an event at the
