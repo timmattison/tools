@@ -7,7 +7,8 @@
 //! A path comes from a transcript, thus it can have any count of components.
 //! For this reason no function here uses recursion.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::f64::consts::TAU;
 
 /// The distance between a node and its parent, from the center.
 pub const RING: f64 = 100.0;
@@ -52,19 +53,104 @@ impl<'a> Tree<'a> {
     /// of the paths and a repeat of a path have no effect.
     #[must_use]
     pub fn new(paths: impl IntoIterator<Item = &'a str>) -> Self {
-        let _ = paths.into_iter().count();
-        Self {
+        let paths: BTreeSet<&'a str> = paths.into_iter().collect();
+        let mut tree = Self {
             nodes: vec![Node {
                 name: "",
                 parent: None,
                 sector: Sector {
                     start: 0.0,
-                    end: std::f64::consts::TAU,
+                    end: TAU,
                 },
                 x: 0.0,
                 y: 0.0,
             }],
             children: HashMap::new(),
+        };
+        let ends: Vec<usize> = paths.into_iter().map(|path| tree.add(path)).collect();
+        tree.place(&ends);
+        tree
+    }
+
+    /// Adds each node of `path` that is not in the tree yet. Gives the node of
+    /// the path.
+    fn add(&mut self, path: &'a str) -> usize {
+        components(path).fold(Self::ROOT, |parent, name| {
+            let next = self.nodes.len();
+            let index = *self.children.entry((parent, name)).or_insert(next);
+            if index == next {
+                // `place` sets the sector and the position.
+                self.nodes.push(Node {
+                    name,
+                    parent: Some(parent),
+                    sector: Sector {
+                        start: 0.0,
+                        end: 0.0,
+                    },
+                    x: 0.0,
+                    y: 0.0,
+                });
+            }
+            index
+        })
+    }
+
+    /// Gives each node its sector and its position. `ends` holds the node of
+    /// each path.
+    fn place(&mut self, ends: &[usize]) {
+        // The count of the paths at or below each node.
+        let mut weights = vec![0_usize; self.nodes.len()];
+        for &end in ends {
+            if let Some(weight) = weights.get_mut(end) {
+                *weight += 1;
+            }
+        }
+        // The sum of the weights of the children of each node. A child is after
+        // its parent, thus its weight is complete when the loop gets to it.
+        let mut totals = vec![0_usize; self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate().rev() {
+            let (Some(parent), Some(&weight)) = (node.parent, weights.get(index)) else {
+                continue;
+            };
+            if let (Some(above), Some(total)) = (weights.get_mut(parent), totals.get_mut(parent)) {
+                *above += weight;
+                *total += weight;
+            }
+        }
+        // The sum of the weights of the children that have their sector.
+        let mut used = vec![0_usize; self.nodes.len()];
+        let mut depths = vec![0_usize; self.nodes.len()];
+        for index in 1..self.nodes.len() {
+            let Some((above, [node, ..])) = self.nodes.split_at_mut_checked(index) else {
+                continue;
+            };
+            let Some(parent) = node.parent else {
+                continue;
+            };
+            let (Some(outer), Some(&weight), Some(&total), Some(before), Some(&depth)) = (
+                above.get(parent),
+                weights.get(index),
+                totals.get(parent),
+                used.get_mut(parent),
+                depths.get(parent),
+            ) else {
+                continue;
+            };
+            let Sector { start, end } = outer.sector;
+            // Each angle comes from the integer sums, thus no error adds up.
+            let angle = |sum: usize| start + (end - start) * count(sum) / count(total);
+            node.sector = Sector {
+                start: angle(*before),
+                end: angle(*before + weight),
+            };
+            *before += weight;
+            let middle = f64::midpoint(node.sector.start, node.sector.end);
+            let radius = RING * count(depth + 1);
+            node.x = radius * middle.cos();
+            node.y = radius * middle.sin();
+            if let Some(own) = depths.get_mut(index) {
+                *own = depth + 1;
+            }
         }
     }
 
@@ -78,16 +164,28 @@ impl<'a> Tree<'a> {
     /// does not hold the path.
     #[must_use]
     pub fn node_of(&self, path: &str) -> Option<usize> {
-        let _ = (path, &self.children);
-        None
+        // The keys can have the shorter life of `path` for this search.
+        let children: &HashMap<(usize, &str), usize> = &self.children;
+        components(path).try_fold(Self::ROOT, |parent, name| {
+            children.get(&(parent, name)).copied()
+        })
     }
+}
+
+/// The components of `path`, with no empty one.
+fn components(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/').filter(|name| !name.is_empty())
+}
+
+/// A count as a float.
+fn count(value: usize) -> f64 {
+    u32::try_from(value).map_or(f64::INFINITY, f64::from)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{BTreeSet, HashSet};
-    use std::f64::consts::TAU;
+    use std::collections::HashSet;
 
     const TOLERANCE: f64 = 1e-9;
 
@@ -184,7 +282,7 @@ mod tests {
     fn each_node_is_inside_its_parent_and_siblings_fill_it_with_no_overlap() {
         let tree = Tree::new(SAMPLE);
 
-        assert_eq!(tree.nodes().len(), 12);
+        assert_eq!(tree.nodes().len(), 13);
         assert_layout(&tree);
     }
 
