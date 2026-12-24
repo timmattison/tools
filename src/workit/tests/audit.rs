@@ -1694,6 +1694,7 @@ fn eval_reads_the_arguments_of_its_function() {
     // The shell splits such a word, or reads it as shell text.
     for hook in [
         "run() { $@; }\nrun \"cargo test\"\n",
+        "run() { setsid $@; }\nrun \"cargo test\"\n",
         "run() { eval \"$*\"; }\nrun \"cd web && cargo test\"\n",
         "step() { $@; }\nmain() { step \"$@\"; }\nmain \"cargo test\"\n",
         "run() { eval \"$*\"; }\nrun echo ';' cargo test\n",
@@ -1724,6 +1725,7 @@ fn the_words_after_a_shift_that_can_run_or_not_are_not_read() {
         "run() { test \"$1\" = -q && shift; \"$@\"; }",
         "run() { while test \"$1\" = -q; do shift; done; \"$@\"; }",
         "run() { shift \"$n\"; \"$@\"; }",
+        "run() { [ $# -gt 2 ] && shift; setsid \"$@\"; }",
     ] {
         let hook = format!("{function}\nrun cargo fmt\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
