@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use rcgen::CertifiedKey;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
@@ -30,7 +31,8 @@ pub(crate) enum Reply {
     NoEnd,
     /// A redirect to this URL.
     Redirect(String),
-    /// The request gets no answer.
+    /// The request gets no answer. `HttpsServer::silent` and
+    /// `HttpsServer::silence_ended` give its two events.
     Silence,
 }
 
@@ -39,6 +41,10 @@ pub(crate) enum Reply {
 struct State {
     replies: BTreeMap<String, Reply>,
     requests: Vec<String>,
+    /// A request of `Reply::Silence` arrived.
+    silent: Arc<Notify>,
+    /// The client closed the connection of such a request.
+    silence_ended: Arc<Notify>,
 }
 
 /// A server that runs until its drop. A path that it does not hold gives the
@@ -105,6 +111,18 @@ impl HttpsServer {
         self.state.lock().expect("the state").requests.clone()
     }
 
+    /// Waits until a request arrives that gets no answer.
+    pub(crate) async fn silent(&self) {
+        let event = Arc::clone(&self.state.lock().expect("the state").silent);
+        event.notified().await;
+    }
+
+    /// Waits until the client closes the connection of such a request.
+    pub(crate) async fn silence_ended(&self) {
+        let event = Arc::clone(&self.state.lock().expect("the state").silence_ended);
+        event.notified().await;
+    }
+
     /// A downloader that trusts this server, and that uses no proxy of the
     /// environment.
     pub(crate) fn downloader(&self) -> Downloader {
@@ -157,7 +175,17 @@ async fn answer(
                 .write_all(start("302 Found", &location).as_bytes())
                 .await?;
         }
-        Some(Reply::Silence) => std::future::pending().await,
+        Some(Reply::Silence) => {
+            let (silent, ended) = {
+                let state = state.lock().expect("the state");
+                (Arc::clone(&state.silent), Arc::clone(&state.silence_ended))
+            };
+            silent.notify_one();
+            // The client sends no more bytes, thus the read ends with the
+            // connection, also when it ends with an error.
+            let _ = stream.read(&mut [0]).await;
+            ended.notify_one();
+        }
         None => {
             stream
                 .write_all(start("404 Not Found", "Content-Length: 0\r\n").as_bytes())

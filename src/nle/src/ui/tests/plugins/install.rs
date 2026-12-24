@@ -213,7 +213,8 @@ async fn a_failed_download_shows_the_reason_and_writes_nothing() {
     }
 }
 
-/// The server never answers, thus only the button ends the download.
+/// The server never answers, thus only the button ends the download. The end of
+/// the connection proves that no download continues behind the window.
 #[tokio::test]
 async fn a_person_can_cancel_a_download() {
     let server = HttpsServer::start().await;
@@ -222,11 +223,16 @@ async fn a_person_can_cancel_a_download() {
     let mut window = home.open_with(&server);
     window.plugins_loaded().await;
     window.start_download(&server.url(MANIFEST));
+    let asked = window.until(server.silent(), PLUGIN_WORK_LIMIT).await;
+    asked.expect("the request of the manifest");
     let [cancel] = window.newest[..] else {
         panic!("the download made the buttons {:?}", window.newest)
     };
     window.click(cancel);
-    window.settle().await;
+    let closed = window
+        .until(server.silence_ended(), PLUGIN_WORK_LIMIT)
+        .await;
+    closed.expect("the end of the connection");
     window.assert_no_offer();
     assert!(!window.html().contains("role=\"alert\""));
     assert_eq!(home.plugin_names(), [""; 0]);
@@ -297,4 +303,43 @@ async fn an_install_waits_for_the_end_of_a_load() {
     window.gone(INSTALL_RUNS).await;
     window.plugins_loaded().await;
     assert!(window.html().contains(&name(GRID)), "{}", window.html());
+}
+
+/// The editor finds the problem before it asks the server.
+#[tokio::test]
+async fn a_system_with_no_data_directory_downloads_nothing() {
+    let server = grid_server("1.0.0").await;
+    let store = PluginStore::new(None, None, || panic!("no plugin needs the host"))
+        .with_downloader(server.downloader());
+    let mut window = Window::open(&Fakes::new().plugins(store));
+    window.plugins_loaded().await;
+    window.type_into(
+        window.listeners["input"][LIMIT_INPUTS],
+        &server.url(MANIFEST),
+    );
+    window.click(window.download_plugin_button());
+    window.gone(DOWNLOAD_RUNS).await;
+    window.settle().await;
+    let banner = window.banner();
+    assert!(banner.starts_with(INSTALL_FAILED), "{banner}");
+    assert!(banner.contains("Set the variable HOME"), "{banner}");
+    assert_eq!(server.requests(), [""; 0]);
+    window.assert_no_offer();
+}
+
+#[tokio::test]
+async fn a_panic_during_an_install_leaves_no_folder_and_the_form_works_again() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[]);
+    let store = PluginStore::new(Some(home.plugins()), None, || panic!("the host panics"))
+        .with_downloader(server.downloader());
+    let mut window = Window::open(&Fakes::new().plugins(store));
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    window.accept_plugin().await;
+    let banner = window.banner();
+    assert!(banner.starts_with(INSTALL_FAILED), "{banner}");
+    assert!(banner.contains("a bug in the editor"), "{banner}");
+    window.assert_no_offer();
+    assert_eq!(home.plugin_names(), [".nle-lock"]);
 }
