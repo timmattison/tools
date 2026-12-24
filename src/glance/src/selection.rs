@@ -1,8 +1,8 @@
 //! The hosts that one run shows, from the flags of the command line.
 //!
 //! The rules here are the rules about more than one flag that clap cannot state
-//! with a message of their own. Each message tells how many hosts a matrix can
-//! show.
+//! with a message of their own. Each message about the number of the hosts tells
+//! the limit, and each message tells what to do.
 
 use std::fmt;
 
@@ -16,6 +16,8 @@ pub struct Selection {
     pub matrix: bool,
     /// Whether the run has `--local`.
     pub local: bool,
+    /// Whether the run has `--wide`.
+    pub wide: bool,
     /// One second host for each `--host`, in the order of the command line.
     pub remotes: Vec<Remote>,
 }
@@ -25,6 +27,13 @@ pub struct Selection {
 pub enum SelectionError {
     /// `--local` has no `--matrix` or no `--host` beside it.
     LocalAlone,
+    /// `--wide` has no `--matrix` beside it.
+    WideWithoutMatrix,
+    /// The flags select more than one host, and the run has `--wide`.
+    WideWithMany {
+        /// The number of hosts that the flags select.
+        count: usize,
+    },
     /// `--host` occurs more than one time, and the run has no `--matrix`.
     ManyWithoutMatrix,
     /// One destination occurs more than one time.
@@ -44,6 +53,16 @@ impl fmt::Display for SelectionError {
                 "--local needs --matrix and --host, because it adds this host to the hosts of \
                  --host. The matrix shows from 1 to {MAX_BANDS} hosts. Give both flags, or \
                  remove --local"
+            ),
+            SelectionError::WideWithoutMatrix => write!(
+                f,
+                "--wide needs --matrix, because it changes the picture of the LED matrix. Give \
+                 --matrix <ADDRESS>, or remove --wide"
+            ),
+            SelectionError::WideWithMany { count } => write!(
+                f,
+                "--wide shows one host, and the flags select {count}. Each --host counts as one \
+                 host, and --local counts as one host. Remove --wide, or remove the other hosts"
             ),
             SelectionError::ManyWithoutMatrix => write!(
                 f,
@@ -123,6 +142,7 @@ mod tests {
         let selection = Selection {
             matrix,
             local,
+            wide: false,
             remotes: hosts.iter().map(|host| remote(host)).collect(),
         };
         let name = |host: &Option<Remote>| {
@@ -165,6 +185,7 @@ mod tests {
         let selection = Selection {
             matrix: true,
             local: true,
+            wide: false,
             remotes: vec![studio.clone()],
         };
         let expected = Bands::new(vec![None, Some(studio)]).unwrap();
@@ -194,6 +215,68 @@ mod tests {
             let refused = names(matrix, local, hosts);
             assert_eq!(refused, Err(expected), "{matrix} {local} {hosts:?}");
         }
+    }
+
+    /// The hosts that the flags select with `--wide`.
+    fn wide(
+        matrix: bool,
+        local: bool,
+        hosts: &[&str],
+    ) -> Result<Bands<Option<Remote>>, SelectionError> {
+        let selection = Selection {
+            matrix,
+            local,
+            wide: true,
+            remotes: hosts.iter().map(|host| remote(host)).collect(),
+        };
+        selection.hosts()
+    }
+
+    #[test]
+    fn wide_selects_one_wide_band_of_this_host_or_of_one_other_host() {
+        assert_eq!(wide(true, false, &[]), Ok(Bands::wide(None)));
+        let other = Bands::wide(Some(remote("b")));
+        assert_eq!(wide(true, false, &["b"]), Ok(other));
+    }
+
+    #[test]
+    fn wide_with_more_than_one_host_or_with_no_matrix_is_refused() {
+        let many = |count| SelectionError::WideWithMany { count };
+        let repeated = SelectionError::Repeated {
+            destination: "a".parse().unwrap(),
+        };
+        let cases: [(bool, bool, &[&str], SelectionError); 7] = [
+            (true, false, &["a", "b"], many(2)),
+            (true, true, &["a"], many(2)),
+            // The limit of `--wide` is lower than the limit of the matrix.
+            (true, true, &["a", "b", "c"], many(4)),
+            // With one `a`, the matrix can show this host.
+            (true, false, &["a", "a"], repeated),
+            (true, true, &[], SelectionError::LocalAlone),
+            (false, false, &[], SelectionError::WideWithoutMatrix),
+            (false, false, &["a"], SelectionError::WideWithoutMatrix),
+        ];
+        for (matrix, local, hosts, expected) in cases {
+            let refused = wide(matrix, local, hosts);
+            assert_eq!(refused, Err(expected), "{matrix} {local} {hosts:?}");
+        }
+    }
+
+    #[test]
+    fn each_refusal_of_wide_tells_the_problem_and_the_next_step() {
+        let many = SelectionError::WideWithMany { count: 3 }.to_string();
+        assert!(many.starts_with("--wide shows one host"), "{many}");
+        assert!(many.contains("the flags select 3"), "{many}");
+        assert!(
+            many.ends_with("Remove --wide, or remove the other hosts"),
+            "{many}"
+        );
+        let alone = SelectionError::WideWithoutMatrix.to_string();
+        assert!(alone.starts_with("--wide needs --matrix"), "{alone}");
+        assert!(
+            alone.ends_with("Give --matrix <ADDRESS>, or remove --wide"),
+            "{alone}"
+        );
     }
 
     /// Each refusal tells the limit of the matrix and what to do.

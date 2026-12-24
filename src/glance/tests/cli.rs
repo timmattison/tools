@@ -321,6 +321,16 @@ fn more_than_three_hosts_on_a_matrix_are_a_usage_error() {
     assert_usage_error(&args, "from 1 to 3 hosts, and 4 is not in that range");
 }
 
+#[test]
+fn wide_shows_only_one_host_on_a_matrix() {
+    let wide = ["--matrix", "127.0.0.1:1", "--wide", "--host", "a"];
+    for second in [["--host", "b"].as_slice(), &["--local"]] {
+        let args = [&wide[..], second].concat();
+        assert_usage_error(&args, "--wide shows one host, and the flags select 2");
+    }
+    assert_usage_error(&["--wide"], "--wide needs --matrix");
+}
+
 /// The flags of the first byte of a DDP packet.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const DDP_VERSION_1: u8 = 0x40;
@@ -401,14 +411,56 @@ fn a_matrix_gets_one_frame_for_each_interval() {
 
     // The bottom row of the memory chart. A host uses at least 1% of its
     // memory, so the newest column has a pixel there, at the right edge.
-    let bottom = |frame: &[u8]| -> Vec<[u8; 3]> {
-        let row = frame.as_chunks().0.chunks(PANEL_SIDE).nth(PANEL_SIDE - 2);
-        row.expect("the row above the frame").to_vec()
-    };
-    let (first, second) = (bottom(&first), bottom(&second));
-    assert_eq!(first[61], [0; 3], "a column in the first frame");
-    assert_ne!(second[61], [0; 3], "no column in the second frame");
-    assert_eq!(second[60], [0; 3], "two columns in the second frame");
+    assert_one_new_column(&first, &second, (61, PANEL_SIDE - 2));
+}
+
+/// Asserts that the chart whose newest column has its lowest pixel at `column` and
+/// `row` has no sample in the frame `first` and one sample in the frame `second`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn assert_one_new_column(first: &[u8], second: &[u8], (column, row): (usize, usize)) {
+    let pixels = |frame| rows_of(frame, row..row + 1).as_chunks::<3>().0.to_vec();
+    let (first, second) = (pixels(first), pixels(second));
+    assert_eq!(first[column], [0; 3], "a column in the first frame");
+    assert_ne!(second[column], [0; 3], "no column in the second frame");
+    assert_eq!(
+        second[column - 1],
+        [0; 3],
+        "two columns in the second frame"
+    );
+}
+
+/// With `--wide`, the CPU chart is in the rows 0 to 31, and the memory chart is in
+/// the rows 31 to 62. Each one is as wide as the panel.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_wide_matrix_shows_the_memory_chart_below_the_cpu_chart() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let (first, second, output) = two_frames(&["--wide"], &path);
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let reader = glance::reader::Reader::new();
+    let empty = Frame::draw(&Bands::wide(Band {
+        name: reader.host_name().as_str(),
+        history: &History::new(COLUMNS.into()),
+        failed: false,
+    }));
+    assert!(
+        first == empty.rgb(),
+        "the first frame is not two empty charts, one above the other"
+    );
+    for frame in [&first, &second] {
+        for border in [0, 31, 62] {
+            let row = rows_of(frame, border..border + 1);
+            let line = [FRAME_COLOR; PANEL_SIDE];
+            assert_eq!(row, line.as_flattened(), "the row {border}");
+        }
+        let last = rows_of(frame, PANEL_SIDE - 1..PANEL_SIDE);
+        assert!(last.iter().all(|byte| *byte == 0), "the last row has ink");
+    }
+
+    // The bottom row of the memory chart. A host that runs this test uses at least
+    // 2% of its memory, and 2% fills one of the 30 rows.
+    assert_one_new_column(&first, &second, (62, 61));
 }
 
 /// The bytes of a frame whose bands have a name, and maybe the failure mark, and
@@ -568,6 +620,19 @@ fn help_describes_the_matrix_and_the_platforms_of_each_mode() {
         "after N lines of --stream, or after N frames of --matrix",
         "--sample, --stream, and --matrix never stop a status item",
         "On Linux, only --sample, --stream, and --matrix work",
+    ] {
+        assert!(words.contains(expected), "{expected:?} is not in {words}");
+    }
+}
+
+#[test]
+fn help_describes_the_wide_picture_of_one_host() {
+    let words = help_words();
+    for expected in [
+        "--wide Put the CPU chart of one host above its memory chart",
+        "62 samples, not 30",
+        "this host, or the host of one --host",
+        "Needs --matrix.",
     ] {
         assert!(words.contains(expected), "{expected:?} is not in {words}");
     }
