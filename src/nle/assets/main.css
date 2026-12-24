@@ -464,7 +464,7 @@ body,
    the label starts at the line, and the label of the next mark covers only the
    count.
    The mark goes to the right edge of the rows. A label that does not fit there
-   moves to the left of its line and ends at that edge. */
+   ends at that edge, and it can cover the labels before it. */
 .redaction-mark {
   position: absolute;
   top: 0;
