@@ -19,10 +19,12 @@
 
 pub mod annotation;
 mod annotation_layer;
+mod canvas;
 mod layout;
 mod source;
 mod tmux;
 mod video;
 
+pub use canvas::{Area, Canvas, Color, TextStyle, MAX_TEXT_CHARS, MAX_TEXT_SIZE};
 pub use source::{Chapter, Event, EventType, Source};
 pub use video::{export_video, Frame, FrameHook, Progress, Resolution, Settings};
