@@ -191,8 +191,9 @@ impl FromStr for Resolution {
 /// How a video looks, and where it goes.
 #[derive(Debug, Clone)]
 pub struct Settings<'a> {
-    /// The path of the video. The ending `.gif` gives a GIF, and each other
-    /// name gives an MP4 with H.265.
+    /// The path of the video. The ending `.gif` gives a GIF. Each other name
+    /// gives H.265 in the container that FFmpeg picks for the ending, for example
+    /// `.mp4`. FFmpeg refuses a name with no ending.
     pub output: &'a Path,
     /// The number of frames for each second.
     pub fps: u32,
