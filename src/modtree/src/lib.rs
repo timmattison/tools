@@ -23,8 +23,9 @@
 //! An attribute whose name holds the text `test`, for example `#[gtest]`, counts
 //! as a test, also when nobody knows the attribute. A wrong "test" keeps one
 //! harness that nobody needs. A wrong "no test" tells a person to turn a test
-//! off. For the same reason, `mod $name;` and `#[path = $file]` in a macro count
-//! as a test: the walk does not expand the macro, thus it does not know the file.
+//! off. For the same reason, `mod $name;`, `mod $name { … }` and `#[path = $file]`
+//! in a macro count as a test: the walk does not expand the macro, thus it does
+//! not know the file.
 //! Each argument of `include!` that is not one string literal, for example a
 //! `concat!` call, counts as a test too.
 //!
@@ -254,9 +255,10 @@ impl Tree {
                     paths.extend(path_values(attribute.stream()));
                     after
                 }
-                // `mod $name;`: only an expansion of the macro gives the file.
-                [TokenTree::Ident(keyword), TokenTree::Punct(dollar), TokenTree::Ident(_), TokenTree::Punct(end), ..]
-                    if keyword == "mod" && dollar.as_char() == '$' && end.as_char() == ';' =>
+                // `mod $name`: only an expansion of the macro gives the file, or
+                // the directory of an inline module.
+                [TokenTree::Ident(keyword), TokenTree::Punct(dollar), ..]
+                    if keyword == "mod" && dollar.as_char() == '$' =>
                 {
                     return Ok(true);
                 }

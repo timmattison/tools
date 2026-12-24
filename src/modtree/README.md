@@ -12,8 +12,8 @@ the root file, and it follows each `mod` item to the file that rustc reads for i
 
 It does not evaluate a `cfg`, thus a module for a different platform is part of the tree.
 
-It does not expand a macro. If an argument of a macro names a module or its file (`mod $name;`), the answer is
-"test", because nobody knows the file. A wrong "test" is the safe side. Each argument of `include!` that is not
+It does not expand a macro. If an argument of a macro names a module (`mod $name;`, `mod $name { … }`) or its
+file, the answer is "test", because nobody knows the file. A wrong "test" is the safe side. Each argument of `include!` that is not
 one string literal, for example `concat!(env!("OUT_DIR"), "/x.rs")`, also counts as a test. `include_str!` and
 `include_bytes!` include no code.
 
