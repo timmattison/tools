@@ -2628,6 +2628,48 @@ fn the_color_of_the_cursor_is_the_color_of_the_last_osc_12_until_an_osc_112() {
     }
 }
 
+/// The color of the cursor after an `OSC 12` with `spec`, from a start at
+/// `#010203`.
+fn cursor_color_after_osc_12(spec: &str) -> Option<(u8, u8, u8)> {
+    feed_text(&format!("\x1b]12;#010203\x07\x1b]12;{spec}\x07"))
+        .cursor_look()
+        .color
+}
+
+#[test]
+fn a_cursor_color_can_be_a_color_name_of_x11() {
+    for (name, expected) in [
+        ("orange", (255, 165, 0)),
+        ("gray", (190, 190, 190)),
+        ("grey", (190, 190, 190)),
+        ("pink", (255, 192, 203)),
+        ("purple", (160, 32, 240)),
+        ("brown", (165, 42, 42)),
+        ("gold", (255, 215, 0)),
+        // The case and a space of the name have no effect, as in xterm.
+        ("LightBlue", (173, 216, 230)),
+        ("light blue", (173, 216, 230)),
+        ("DarkSlateGray", (47, 79, 79)),
+        ("black", (0, 0, 0)),
+        ("red", (255, 0, 0)),
+        ("green", (0, 255, 0)),
+        ("yellow", (255, 255, 0)),
+        ("blue", (0, 0, 255)),
+        ("magenta", (255, 0, 255)),
+        ("cyan", (0, 255, 255)),
+        ("white", (255, 255, 255)),
+    ] {
+        assert_eq!(cursor_color_after_osc_12(name), Some(expected), "{name:?}");
+    }
+}
+
+#[test]
+fn a_name_that_x11_does_not_know_keeps_the_color_of_the_cursor() {
+    for name in ["bogus", "日本語"] {
+        assert_eq!(cursor_color_after_osc_12(name), Some((1, 2, 3)), "{name:?}");
+    }
+}
+
 #[test]
 fn decstr_and_ris_give_a_steady_block_and_keep_the_color_of_the_cursor() {
     // ReallyReset in xterm's charproc.c sets the shape and the blink in both
