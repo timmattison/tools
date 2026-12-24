@@ -291,6 +291,12 @@ async fn a_server_with_no_trusted_certificate_is_refused() {
     assert!(matches!(error, InstallError::Request { .. }), "{error}");
     assert!(error.to_string().contains("certificate"), "{error}");
     assert_eq!(server.requests(), [""; 0]);
+    assert!(
+        error
+            .to_string()
+            .contains("the certificate of the server is from a public authority"),
+        "{error}"
+    );
 }
 
 /// The server never answers, thus a short time cannot fail this test on a slow
