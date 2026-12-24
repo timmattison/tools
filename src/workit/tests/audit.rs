@@ -1683,12 +1683,17 @@ fn eval_reads_the_arguments_of_its_function() {
         "run() { $@; }\nrun \"cargo test\"\n",
         "run() { eval \"$*\"; }\nrun \"cd web && cargo test\"\n",
         "step() { $@; }\nmain() { step \"$@\"; }\nmain \"cargo test\"\n",
-        "run() { $@; }\nrun \"cargo test $PWD/scripts/fast.sh\"\n",
         "run() { eval \"$*\"; }\nrun echo ';' cargo test\n",
         "run() { eval \"$@\"; }\nrun 'true;cargo' test\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
+    // The space can come before an expansion.
+    assert_hook(
+        "run() { $@; }\nrun \"cargo test $PWD/scripts/fast.sh\"\n",
+        &[("scripts/fast.sh", "cargo fmt\n")],
+        &[(HOOK, NOT_READ, 1)],
+    );
     for (body, call) in [
         ("eval \"$*\"", "run cargo fmt"),
         ("sh -c \"echo $*\"", "run cargo test"),
