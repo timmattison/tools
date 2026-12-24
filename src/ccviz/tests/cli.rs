@@ -311,11 +311,16 @@ fn a_store_with_no_entry_names_the_next_step() {
 
 #[test]
 fn a_range_that_is_too_large_names_the_next_step() {
-    let output = run(&mut Fixture::new().stream(&["--since", "0001-01-01"]));
+    for (bucket, can_use_weeks) in [("day", true), ("week", false)] {
+        let arguments = ["--since", "0001-01-01", "--bucket", bucket];
+        let output = run(&mut Fixture::new().stream(&arguments));
 
-    assert_eq!(output.status.code(), Some(1));
-    let message = message(&output);
-    assert!(message.contains("Make the range smaller"), "{message}");
+        assert_eq!(output.status.code(), Some(1));
+        let message = message(&output);
+        assert!(message.contains("Make the range smaller"), "{message}");
+        let has_advice = message.contains("--bucket week");
+        assert_eq!(has_advice, can_use_weeks, "{message}");
+    }
 }
 
 #[test]
