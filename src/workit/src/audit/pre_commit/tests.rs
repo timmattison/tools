@@ -47,7 +47,7 @@ const STARTS: [&str; 32] = [
 ];
 
 /// Each spelling of a command that is slow, or that the reader cannot follow.
-const COMMANDS: [&str; 20] = [
+const COMMANDS: [&str; 22] = [
     "cargo test",
     "$HOME/.cargo/bin/cargo test",
     "cargo $FLAGS test",
@@ -55,6 +55,8 @@ const COMMANDS: [&str; 20] = [
     "cargo --color=$COLOR test",
     "cargo $SUBCOMMAND",
     "$RUNNER test",
+    "'$RUNNER' test",
+    "cargo '$SUBCOMMAND'",
     "./scripts/checks.sh",
     "bash scripts/checks.sh",
     "$ROOT/scripts/checks.sh",
@@ -90,8 +92,9 @@ const UNKNOWN_PROGRAM_STARTS: [&str; 2] = ["setsid {}", "stdbuf -oL {}"];
 
 /// The commands that the audit does not see behind such a program. It goes on
 /// only from a word that starts commands, or that is a script that is there.
-const UNSEEN_BEHIND_UNKNOWN_PROGRAM: [&str; 4] = [
+const UNSEEN_BEHIND_UNKNOWN_PROGRAM: [&str; 5] = [
     "$RUNNER test",
+    "'$RUNNER' test",
     "./scripts/gone",
     "$SCRIPTS/gone",
     "./scripts/ci-$NAME.sh",
@@ -191,7 +194,9 @@ fn no_split_of_a_slow_command_is_clean() {
         }
     }
     // The limit of `UNSEEN_BEHIND_UNKNOWN_PROGRAM`.
-    assert_eq!(clean, ["run() { setsid \"$@\" test; }\nrun $RUNNER\n"]);
+    let limit = ["$RUNNER", "'$RUNNER'"];
+    let limit = limit.map(|head| format!("run() {{ setsid \"$@\" test; }}\nrun {head}\n"));
+    assert_eq!(clean, limit);
 }
 
 #[test]
