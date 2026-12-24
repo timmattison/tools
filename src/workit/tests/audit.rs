@@ -514,3 +514,51 @@ fn a_root_manifest_with_no_debug_setting_gives_both_findings() {
         ],
     );
 }
+
+/// A record file with `entry` in the section of the exceptions.
+fn records(entry: &str) -> String {
+    format!(
+        "# Build cache\n\n## Recorded exceptions\n\n{entry}\n\nText.\n\n## Measurements\n\nText.\n"
+    )
+}
+
+#[test]
+fn a_build_script_with_no_recorded_exception_is_a_finding() {
+    let script = Fixture::clean().write("repo/a/build.rs", "fn main() {}\n");
+    script.assert_finding("no record file", ("a", "build-script", 1));
+
+    let mut fixture = script;
+    for (case, text) in [
+        ("another package", records("### `b`: a stamp")),
+        ("a longer name", records("### `a-b`: a stamp")),
+        ("only the text names it", records("### `b`: a stamp\n\n`a`")),
+        (
+            "another section",
+            records("### `b`: a stamp").replace("## Measurements", "## Notes\n\n### `a`: a stamp"),
+        ),
+        ("a code block", records("```\n### `a`: a stamp\n```")),
+    ] {
+        fixture = fixture.write("repo/docs/build-cache.md", &text);
+        fixture.assert_finding(case, ("a", "build-script", 1));
+    }
+    for entry in [
+        "### `a`: a stamp",
+        "### a: a stamp",
+        "### `b` and `a`: a stamp",
+    ] {
+        fixture = fixture.write("repo/docs/build-cache.md", &records(entry));
+        fixture.assert_clean(entry);
+    }
+}
+
+#[test]
+fn a_build_script_has_its_record_at_the_top_of_the_repository() {
+    Fixture::clean()
+        .git(REPOSITORY, &["init", "--quiet"])
+        .write("repo/tools/Cargo.toml", ROOT_MANIFEST)
+        .write("repo/tools/a/Cargo.toml", PACKAGE)
+        .write("repo/tools/a/src/lib.rs", "")
+        .write("repo/tools/a/build.rs", "fn main() {}\n")
+        .write("repo/docs/build-cache.md", &records("### `a`: a stamp"))
+        .assert_clean("a workspace below the top");
+}
