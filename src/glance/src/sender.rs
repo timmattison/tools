@@ -621,16 +621,12 @@ mod tests {
             refusals: VecDeque::from([false, true, true, false]),
             ..Script::default()
         };
-        play(&mut script, "5", 2);
-        let expected = [
-            sent(0, false),
-            Event::Refused,
-            Event::Refused,
-            sent(0, false),
-            sent(0, false),
-            sent(1, false),
-        ];
+        play(&mut script, "15", 2);
+        let mut expected = vec![sent(0, false), Event::Refused, Event::Refused];
+        expected.extend(std::iter::repeat_n(sent(0, false), 12));
+        expected.push(sent(1, false));
         assert_eq!(script.sends(), expected);
+        assert_eq!(script.events.last(), Some(&sent(1, false)));
         assert_eq!(
             script.said(),
             [
@@ -644,12 +640,64 @@ mod tests {
 
     #[test]
     fn a_second_failure_says_its_line_again() {
+        let failure = || std::iter::once(true).chain(std::iter::repeat_n(false, 11));
         let mut script = Script {
-            reads: (0..4).map(|step| Ok(reading(step))).collect(),
-            refusals: VecDeque::from([true, false, true, false]),
+            reads: (0..24).map(|step| Ok(reading(step))).collect(),
+            refusals: failure().chain(failure()).collect(),
             ..Script::default()
         };
-        play(&mut script, "1", 4);
+        play(&mut script, "1", 24);
         assert_eq!(script.said().len(), 4, "{:?}", script.said());
+    }
+
+    /// A Mac with a matrix that has no power accepts the sends for 5 seconds,
+    /// then refuses them for 20 seconds, again and again.
+    #[test]
+    fn a_matrix_with_no_power_says_one_line_on_a_mac() {
+        let accepted = || std::iter::repeat_n(false, 5);
+        let refused = || std::iter::repeat_n(true, 20);
+        let mut script = Script {
+            reads: (0..55).map(|step| Ok(reading(step))).collect(),
+            refusals: accepted()
+                .chain(refused())
+                .chain(accepted())
+                .chain(refused())
+                .chain(accepted())
+                .collect(),
+            ..Script::default()
+        };
+        play(&mut script, "1", 55);
+        let said = script.said();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("cannot send to the matrix at 192.0.2.10:4048: "),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_of_the_sends_ends_after_10_seconds_of_sends_that_work() {
+        let said_after = |count: u32| {
+            let mut script = Script {
+                reads: (0..count).map(|step| Ok(reading(step))).collect(),
+                refusals: VecDeque::from([true]),
+                ..Script::default()
+            };
+            play(&mut script, "1", count.into());
+            script
+                .said()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        // The first send that works is at 1 s, so the proof is 9 s and then 10 s.
+        let before = said_after(11);
+        assert_eq!(before.len(), 1, "{before:?}");
+        let after = said_after(12);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert_eq!(
+            after[1],
+            "the send to the matrix at 192.0.2.10:4048 works again."
+        );
     }
 }
