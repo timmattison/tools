@@ -911,3 +911,63 @@ async fn an_interrupt_ends_the_wait_between_two_attempts() {
         "an interrupt ends the run and is not a failure: {result:?}"
     );
 }
+
+/// A sink that never takes a byte, as a pipe that nobody reads.
+struct Unread {
+    /// Tells the test that the session asked this sink to take its first bytes.
+    asked: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl AsyncWrite for Unread {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+        _buffer: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if let Some(asked) = self.asked.take() {
+            asked.send(()).ok();
+        }
+
+        Poll::Pending
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The interrupt of this test arrives while the report of a retry waits.
+#[tokio::test]
+async fn an_interrupt_ends_a_run_whose_reports_nobody_reads() {
+    let topics = vec!["sensors/#".to_string()];
+    let (mut messages, _printed) = recording();
+    let (asked, waits) = tokio::sync::oneshot::channel::<()>();
+    let mut reports = Unread { asked: Some(asked) };
+
+    let run = run_forever_with(
+        || async { Err(SessionError::connect("no credentials".into())) },
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        async move {
+            waits.await.ok();
+            Ok(())
+        },
+        Backoff::new(STEP_TIMEOUT, STEP_TIMEOUT),
+    );
+
+    let ended = tokio::time::timeout(STEP_TIMEOUT, run)
+        .await
+        .expect("the supervisor waited for its report and did not answer the interrupt");
+
+    assert!(ended.is_ok(), "the interrupt ends the run: {ended:?}");
+}
