@@ -124,7 +124,7 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
     environment.add_template(TEMPLATE_NAME, TEMPLATE)?;
     Ok(environment.get_template(TEMPLATE_NAME)?.render(context! {
         title => format!("Claude Code {unit} by {dimension}"),
-        range => format!("one bucket for each {bucket}, {first} to {last}"),
+        range => format!("one bucket for each {bucket}, {} to {}", table.days().start(), table.days().end()),
         width => WIDTH,
         height => HEIGHT,
         plot_left => PLOT_LEFT,
@@ -316,7 +316,10 @@ mod tests {
     /// The layer with the name [`REST_NAME`] is the rest.
     fn table_from(first: &str, days: usize, layers: &[(&str, &[u64])]) -> Table {
         let buckets = layers.first().map_or(0, |(_, values)| values.len());
+        // The range ends on the last day of the last bucket.
+        let end = (buckets * days).saturating_sub(1);
         Table::new(
+            day(first)..=day(first) + Days::new(end as u64),
             (0..)
                 .step_by(days)
                 .map(|offset| day(first) + Days::new(offset))

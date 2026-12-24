@@ -171,7 +171,10 @@ mod tests {
     fn table(values: &[&[u64]]) -> Table {
         let first = NaiveDate::from_ymd_opt(2026, 12, 1).expect("a date");
         let buckets = values.first().map_or(0, |row| row.len());
+        // A table with no bucket has a range of one day.
+        let last = first + Days::new(buckets.saturating_sub(1) as u64);
         Table::new(
+            first..=last,
             (0..)
                 .map(|day| first + Days::new(day))
                 .take(buckets)

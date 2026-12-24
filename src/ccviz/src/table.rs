@@ -6,6 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::hash_map::{Entry as Slot, HashMap};
 use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
 
 use chrono::{Datelike, Days, NaiveDate, TimeZone};
 use clap::ValueEnum;
@@ -137,20 +138,37 @@ impl Layer {
 /// thus each table obeys this rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
+    days: RangeInclusive<NaiveDate>,
     buckets: Vec<NaiveDate>,
     layers: Vec<Layer>,
 }
 
 impl Table {
-    /// Makes a table of the first day of each bucket and the layers.
+    /// Makes a table of the days of the range, the first day of each bucket, and
+    /// the layers.
     ///
     /// `None` when a layer does not have one value for each bucket.
     #[must_use]
-    pub fn new(buckets: Vec<NaiveDate>, layers: Vec<Layer>) -> Option<Self> {
+    pub fn new(
+        days: RangeInclusive<NaiveDate>,
+        buckets: Vec<NaiveDate>,
+        layers: Vec<Layer>,
+    ) -> Option<Self> {
         layers
             .iter()
             .all(|layer| layer.values.len() == buckets.len())
-            .then_some(Self { buckets, layers })
+            .then_some(Self {
+                days,
+                buckets,
+                layers,
+            })
+    }
+
+    /// The first and the last day of the range. The first bucket can start
+    /// before the first day, because a week starts on a Monday.
+    #[must_use]
+    pub fn days(&self) -> &RangeInclusive<NaiveDate> {
+        &self.days
     }
 
     /// The first day of each bucket, in the order of time.
@@ -250,6 +268,7 @@ pub fn aggregate<Tz: TimeZone>(
         })
         .collect();
     Ok(Table {
+        days: first..=last,
         buckets: (0..)
             .step_by(usize::try_from(query.bucket.days()).unwrap_or(1))
             .map_while(|days| start.checked_add_days(Days::new(days)))
@@ -777,9 +796,10 @@ mod tests {
             is_rest: false,
             values,
         };
-        let days = vec![day("2026-12-01"), day("2026-12-02")];
+        let range = day("2026-12-01")..=day("2026-12-02");
+        let buckets = vec![day("2026-12-01"), day("2026-12-02")];
 
-        assert!(Table::new(days.clone(), vec![layer(vec![1, 2])]).is_some());
-        assert_eq!(Table::new(days, vec![layer(vec![1])]), None);
+        assert!(Table::new(range.clone(), buckets.clone(), vec![layer(vec![1, 2])]).is_some());
+        assert_eq!(Table::new(range, buckets, vec![layer(vec![1])]), None);
     }
 }
