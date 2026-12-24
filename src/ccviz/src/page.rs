@@ -37,9 +37,11 @@ const LABEL_Y: f64 = HEIGHT - 10.0;
 ///
 /// Two neighbors are easy to tell apart on the dark background, also with a
 /// color vision deficiency, and so are the last color and the first. Thus the
-/// colors can start again after the last one. The colors were computed: the
-/// smallest distance of two neighbors in `OKLab` (times 100) is 27.8, and 14.5
-/// for a deuteranope. The smallest distance of any two colors is 15.1.
+/// colors can start again after the last one. Two layers of one color can then
+/// touch where each layer between them is 0, thus [`render`] divides the layers
+/// with a line. The colors were computed: the smallest distance of two neighbors
+/// in `OKLab` (times 100) is 27.8, and 14.5 for a deuteranope. The smallest
+/// distance of any two colors is 15.1.
 const PALETTE: [&str; 12] = [
     "#b775fe", "#11b3a4", "#f17119", "#0a7ca6", "#cc2631", "#6159e1", "#93690d", "#2aa1fe",
     "#ab37ab", "#aa9f18", "#f25ba8", "#0f9b23",
@@ -115,6 +117,9 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
         Bucket::Day => ("day", ""),
         Bucket::Week => ("week", "week of "),
     };
+    // More named layers than colors: a color occurs two times.
+    let named = table.layers().iter().filter(|layer| !layer.is_rest);
+    let divided = named.count() > PALETTE.len();
     let mut environment = Environment::new();
     environment.add_template(TEMPLATE_NAME, TEMPLATE)?;
     Ok(environment.get_template(TEMPLATE_NAME)?.render(context! {
@@ -133,6 +138,7 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
         ticks => month_ticks(*first, *last),
         bands,
         legend,
+        divided,
     })?)
 }
 
@@ -461,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn two_layers_side_by_side_never_have_the_same_color() {
+    fn two_neighbors_in_the_order_never_have_the_same_color() {
         let names: Vec<String> = (0..40).map(|index| format!("layer {index}")).collect();
         let mut layers: Vec<(&str, &[u64])> = names
             .iter()

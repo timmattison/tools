@@ -69,7 +69,8 @@ The page is one file. It holds inline SVG, CSS, and JavaScript, and it asks the 
   that never goes past its data. A layer with the value 0 at two buckets has no thickness between
   them.
 - **The colors.** The page has 12 colors, and gray for `other`. When `--top` is above 12, the colors
-  start again. Two layers side by side never have the same color.
+  start again, and a thin dark line divides the layers. Thus two layers side by side never look like
+  one layer.
 
 ### When something is wrong
 
