@@ -6,7 +6,9 @@
 //! The front of the model has the smallest `y`. A week goes along `x`, and
 //! Monday is the row at the back.
 
-use crate::skyline::grid::Grid;
+use std::fmt::{self, Write as _};
+
+use crate::skyline::grid::{Day, Grid, FULL_HEIGHT};
 
 /// The version of Sculta that the script is written for. The root
 /// `package.json` pins the same version for the tests.
@@ -16,6 +18,65 @@ pub const SCULTA_VERSION: &str = "0.5.0";
 pub const TITLE: &str = "Claude Code";
 /// The length of the base, in millimeters.
 pub const BASE_LENGTH: f64 = 160.0;
+/// The depth of the base, in millimeters. The room around the columns is then
+/// the same on each side in a year of 54 weeks.
+const BASE_DEPTH: f64 = 28.4;
+/// The height of the base, in millimeters.
+const BASE_HEIGHT: f64 = 10.0;
+/// The part of a column that is inside the base, in millimeters. A column that
+/// only touches the base can lose its contact when a number is rounded.
+const ROOT: f64 = 1.0;
+/// The distance between the centers of two columns, in millimeters.
+const PITCH: f64 = 2.8;
+/// The length of each side of a column, in millimeters. It is smaller than
+/// [`PITCH`], because two columns that share only an edge are not a solid.
+const SIDE: f64 = 2.4;
+/// The row in the middle of a week, which is a Thursday.
+const MIDDLE_WEEKDAY: f64 = 3.0;
+/// The height of the letters, in millimeters.
+const TEXT_HEIGHT: f64 = 6.0;
+/// The part of the text that is in front of the base, in millimeters. The same
+/// part is inside the base.
+const TEXT_RAISE: f64 = 0.8;
+
+const BASE_COLOR: Color = Color([0.16, 0.17, 0.19]);
+const TEXT_COLOR: Color = Color([0.95, 0.95, 0.95]);
+/// The color of a column with no height. The two ends have one hue, and the
+/// color between them is in proportion to the height.
+const LOW_COLOR: Color = Color([0.8, 0.89, 0.992]);
+/// The color of a column with the full height.
+const HIGH_COLOR: Color = Color([0.106, 0.392, 0.745]);
+
+/// The end of each script: the union of the parts, and the checks of the solid.
+const CLOSING_LINES: &str = r#"]
+skyline = _base | add(_text) | add(_days)
+assert grounded(skyline), "the model does not stand on the ground plane"
+assert connected(skyline), "the model is not one connected solid"
+"#;
+
+/// The red, the green, and the blue of an sRGB color, from 0 to 1.
+#[derive(Clone, Copy)]
+struct Color([f64; 3]);
+
+impl Color {
+    /// The color of a column of `height` millimeters.
+    fn of_height(height: f64) -> Self {
+        let part = height / FULL_HEIGHT;
+        let mut color = LOW_COLOR;
+        for (channel, high) in color.0.iter_mut().zip(HIGH_COLOR.0) {
+            *channel += (high - *channel) * part;
+        }
+        color
+    }
+}
+
+/// The color as a tuple of the script.
+impl fmt::Display for Color {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self([red, green, blue]) = self;
+        write!(f, "({red:.3}, {green:.3}, {blue:.3})")
+    }
+}
 
 /// Gives the script of the model of `grid`. The same grid always gives the same
 /// script, byte for byte.
@@ -26,8 +87,39 @@ pub const BASE_LENGTH: f64 = 160.0;
 /// stops with exit code 3 and writes no model.
 #[must_use]
 pub fn script(grid: &Grid) -> String {
-    let _ = grid;
-    String::new()
+    let year = grid.year().number();
+    let mut script = format!(
+        r#"# One year of Claude Code activity, from ccviz skyline, for Sculta {SCULTA_VERSION}.
+units("mm")
+base_top = {BASE_HEIGHT}
+root = {ROOT}
+_base = box({BASE_LENGTH}, {BASE_DEPTH}, base_top, z0=0) | mat("base", color={BASE_COLOR})
+_text = text3d("{TITLE} {year}", height={TEXT_HEIGHT}, depth={text_depth}) | rot(90, 0, 0) | align(x, center, 0) | align(z, center, base_top / 2) | align(y, max, {text_back:.3}) | mat("text", color={TEXT_COLOR})
+# One box for each day with a value. A week goes along x, and Monday is at the back.
+_days = [
+"#,
+        text_depth = 2.0 * TEXT_RAISE,
+        text_back = TEXT_RAISE - BASE_DEPTH / 2.0,
+    );
+    let middle_week = f64::from(grid.weeks().saturating_sub(1)) / 2.0;
+    for Day {
+        week,
+        weekday,
+        height,
+    } in grid.days()
+    {
+        // A write to a string cannot fail.
+        let _ = writeln!(
+            script,
+            "  box({SIDE}, {SIDE}, {height:.3} + root, at=({x:.3}, {y:.3}, 0), \
+             z0=base_top - root) | mat(\"day\", color={color}),",
+            x = (f64::from(*week) - middle_week) * PITCH,
+            y = (MIDDLE_WEEKDAY - f64::from(*weekday)) * PITCH,
+            color = Color::of_height(*height),
+        );
+    }
+    script.push_str(CLOSING_LINES);
+    script
 }
 
 #[cfg(test)]
