@@ -475,9 +475,7 @@ fn a_wide_matrix_shows_the_memory_chart_below_the_cpu_chart() {
     );
     for frame in [&first, &second] {
         for border in [0, 31, 62] {
-            let row = rows_of(frame, border..border + 1);
-            let line = [FRAME_COLOR; PANEL_SIDE];
-            assert_eq!(row, line.as_flattened(), "the row {border}");
+            assert_line(frame, border, PANEL_SIDE, FRAME_COLOR);
         }
         let last = rows_of(frame, PANEL_SIDE - 1..PANEL_SIDE);
         assert!(last.iter().all(|byte| *byte == 0), "the last row has ink");
@@ -557,14 +555,18 @@ fn rows_of(frame: &[u8], rows: std::ops::Range<usize>) -> &[u8] {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const BAND_ROWS: usize = 32;
 
-/// Asserts that the top row of the band that starts at the row `top` is a frame
-/// of `color`. The last column of the panel is always black.
+/// The number of columns of the picture when the charts are side by side.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_top_row(frame: &[u8], top: usize, color: [u8; 3]) {
-    let mut expected = [color; PANEL_SIDE];
-    expected[PANEL_SIDE - 1] = [0; 3];
-    let row = rows_of(frame, top..top + 1);
-    assert_eq!(row, expected.as_flattened(), "the row {top}");
+const SIDE_BY_SIDE_WIDTH: usize = PANEL_SIDE - 1;
+
+/// Asserts that the row `row` of a frame is a line of `color` in its first `width`
+/// columns, and black in the other columns.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn assert_line(frame: &[u8], row: usize, width: usize, color: [u8; 3]) {
+    let mut expected = [[0; 3]; PANEL_SIDE];
+    expected[..width].fill(color);
+    let pixels = rows_of(frame, row..row + 1);
+    assert_eq!(pixels, expected.as_flattened(), "the row {row}");
 }
 
 /// The frame color of a host that glance can read: white at 85% on black.
@@ -605,7 +607,7 @@ fn a_matrix_shows_two_hosts_in_two_bands() {
     let empty = empty_bands(&[("tim@beta", false), ("alpha", false)]);
     for frame in [&first, &second] {
         for top in [0, BAND_ROWS] {
-            assert_top_row(frame, top, FRAME_COLOR);
+            assert_line(frame, top, SIDE_BY_SIDE_WIDTH, FRAME_COLOR);
             let upper_half = top..top + BAND_ROWS / 2;
             assert!(
                 rows_of(frame, upper_half.clone()) == rows_of(&empty, upper_half),
@@ -627,8 +629,8 @@ fn local_puts_this_host_above_a_host_that_fails() {
     let empty = empty_bands(&[(reader.host_name().as_str(), false), ("alpha", true)]);
     assert!(first == empty, "the first frame is not this host and alpha");
     let [red, green, blue, _] = glance::chart::CRITICAL;
-    assert_top_row(&second, 0, FRAME_COLOR);
-    assert_top_row(&second, BAND_ROWS, [red, green, blue]);
+    assert_line(&second, 0, SIDE_BY_SIDE_WIDTH, FRAME_COLOR);
+    assert_line(&second, BAND_ROWS, SIDE_BY_SIDE_WIDTH, [red, green, blue]);
 
     let stderr = glyphs(&output.stderr);
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
