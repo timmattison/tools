@@ -1240,10 +1240,12 @@ In code, `nle_lib::plugins::directory::load` loads a plugins directory,
 
 1. In the **Plugins** section, write the URL of the `plugin.json` into **Plugin
    URL**, and click **Download Plugin**. **Cancel** stops the download.
-2. Read the facts of the plugin: the name, the version, the type, the
-   description, the options with their defaults, the size, the SHA-256 of the
-   component, and the URL. Compare the SHA-256 with the one that the author
-   publishes.
+2. Read the facts of the plugin: the name, the version, the type, the size, the
+   SHA-256 of the component, the URL, and then the description and the options
+   with their defaults. Compare the SHA-256 with the one that the author
+   publishes. The description and the options show on one line each, and a line
+   break, a different control character or a bidirectional control shows as an
+   escape, for example `\n`.
 3. Click **Install Plugin**, or click **Cancel** to refuse the plugin.
 
 The editor writes no file before you click **Install Plugin**. After an install,

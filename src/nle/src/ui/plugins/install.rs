@@ -161,7 +161,9 @@ pub(super) fn InstallForm(
     }
 }
 
-/// The facts of a plugin that waits for the consent of the person.
+/// The facts of a plugin that waits for the consent of the person. The person
+/// does not trust the author yet, thus the facts that the editor finds come
+/// before each text of the author, and [`one_line`] shows each of those texts.
 fn offer(download: &Download) -> Element {
     let manifest = download.manifest();
     let options = manifest.options();
@@ -174,20 +176,40 @@ fn offer(download: &Download) -> Element {
         div { class: "plugin", role: "status",
             span { class: "plugin-name", "{manifest.name()}" }
             span { class: "plugin-facts", "{manifest.version()}, {manifest.plugin_type()}" }
-            p { class: "plugin-text", "{manifest.description()}" }
+            for (label , value) in facts {
+                p { key: "{label}", class: "plugin-text", "{label}: {value}" }
+            }
+            p { class: "plugin-author-text", {one_line(manifest.description())} }
             if options.is_empty() {
                 p { {NO_OPTIONS} }
             } else {
                 p { {OPTIONS_HEADING} }
-                ul { class: "plugin-offer-options plugin-text",
+                ul { class: "plugin-offer-options plugin-author-text",
                     for option in options {
-                        li { key: "{option.key()}", "{option.label()}: {default_text(option)}" }
+                        li { key: "{option.key()}",
+                            {one_line(&format!("{}: {}", option.label(), default_text(option)))}
+                        }
                     }
                 }
             }
-            for (label , value) in facts {
-                p { key: "{label}", class: "plugin-text", "{label}: {value}" }
-            }
         }
     }
+}
+
+/// The `text` of an author on one line and in the order of its characters. Each
+/// control character, each line or paragraph separator (U+2028, U+2029), and
+/// each bidirectional control (U+202A thru U+202E, U+2066 thru U+2069) shows as
+/// its escape, for example `\n` or `\u{202e}`. Each other character stays.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control()
+            || matches!(character, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            line.extend(character.escape_default());
+        } else {
+            line.push(character);
+        }
+    }
+    line
 }

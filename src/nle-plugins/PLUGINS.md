@@ -409,6 +409,9 @@ These rules apply:
   editor writes the source of an installed plugin into `source.json`.
 - The editor loads the plugin with the limits of the user before it installs it.
   When the load fails, it installs nothing.
+- Before the install, the editor shows the description, each label and each
+  default on one line. A line break, a different control character and a
+  bidirectional control show as an escape, for example `\n`.
 
 To publish a new version, change the files at the same URL. The user then
 installs the plugin again from that URL, and the new copy replaces the old one.

@@ -936,6 +936,12 @@ h3 {
   white-space: pre-wrap;
 }
 
+/* The text of an author that the user does not trust yet. A run of spaces shows
+   as one space, thus spaces do not push a text to the next line. */
+.plugin-author-text {
+  overflow-wrap: anywhere;
+}
+
 .plugin-failure {
   color: #f38ba8;
   font-size: 12px;
