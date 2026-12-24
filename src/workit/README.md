@@ -100,6 +100,9 @@ if a branch of the script runs. A script in a different language, for example Ty
 `pre-commit-not-read`, and so does a script that the audit cannot find. A shell or an interpreter whose script
 comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 
+A shell function runs the command in its arguments only when its body gives `"$@"` or `"$*"` to a program.
+The programs `echo`, `printf` and `grep` read the arguments as text.
+
 The audit follows `cd`, `pushd` and subshells to find the `package.json` of a script. It does not follow an
 assignment such as `d=web`. When the directory of a script comes from a variable, the audit gives
 `pre-commit-not-read`, for example for `cd "$d" && pnpm test` or `pnpm --dir "$d" run check`. It does the

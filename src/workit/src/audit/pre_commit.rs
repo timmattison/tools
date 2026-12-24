@@ -172,6 +172,15 @@ const TAG_QUOTES: [char; 3] = ['\'', '"', '\\'];
 /// function.
 const ALL_ARGUMENTS: &str = "\"$@\"";
 
+/// The other spellings of all the arguments of a function.
+const OTHER_ARGUMENT_WORDS: [&str; 3] = ["$@", "\"$*\"", "$*"];
+
+/// The start of a part of the arguments, for example `"${@:2}"`.
+const ARGUMENT_SLICE: &str = "\"${@";
+
+/// The word that can start the definition of a function.
+const FUNCTION: &str = "function";
+
 /// The programs that run the command in their arguments.
 const WRAPPERS: [&str; 16] = [
     "env", "exec", "command", "builtin", "time", "timeout", "gtimeout", "nice", "nohup", "sudo",
@@ -364,7 +373,7 @@ struct Reader<'a> {
     /// Each file that the walk read, with the name of the script for a
     /// `package.json`.
     seen: BTreeSet<(PathBuf, String)>,
-    /// Each shell function. A function can run the command in its arguments.
+    /// Each shell function that runs its arguments.
     functions: BTreeSet<String>,
     /// The slow commands of each file.
     slow: BTreeMap<String, Vec<String>>,
@@ -419,15 +428,8 @@ impl Reader<'_> {
             Ok(tokens) => tokens,
             Err(error) => return self.refuse(&context.file, format!("shell syntax: {error}")),
         };
-        for window in tokens.windows(3) {
-            if let [Token::Word(name, _), Token::Operator(open, _), Token::Operator(close, _)] =
-                window
-            {
-                if open == "(" && close == ")" {
-                    self.functions.insert(name.clone());
-                }
-            }
-        }
+        // A script can call a function above its definition.
+        self.functions.extend(wrapper_functions(&tokens));
 
         let mut words: Vec<Word> = Vec::new();
         let mut input = Input::Inherited;
@@ -1055,12 +1057,109 @@ impl Reader<'_> {
 }
 
 /// The words of a command, from its first word that is not a reserved word.
+/// `function name {` is not a part of the command that follows it.
 fn command_words(words: &[Word]) -> &[Word] {
     let start = words
         .iter()
         .position(|word| !RESERVED_WORDS.contains(&word.raw.as_str()))
         .unwrap_or(words.len());
-    words.get(start..).unwrap_or_default()
+    let words = words.get(start..).unwrap_or_default();
+    match words {
+        [keyword, _name, body @ ..] if keyword.raw == FUNCTION => command_words(body),
+        _ => words,
+    }
+}
+
+/// The names of the shell functions in `tokens` that run their arguments.
+fn wrapper_functions(tokens: &[Token]) -> impl Iterator<Item = String> + '_ {
+    (0..tokens.len()).filter_map(|start| {
+        let (name, body) = match tokens.get(start..)? {
+            [Token::Word(keyword, _), Token::Word(name, _), rest @ ..] if keyword == FUNCTION => {
+                (name, after_parentheses(rest).unwrap_or(rest))
+            }
+            [Token::Word(name, _), rest @ ..] => (name, after_parentheses(rest)?),
+            _ => return None,
+        };
+        runs_its_arguments(body).then(|| name.clone())
+    })
+}
+
+/// The tokens after the `()` at the start of `tokens`.
+fn after_parentheses(tokens: &[Token]) -> Option<&[Token]> {
+    match tokens {
+        [Token::Operator(open, _), Token::Operator(close, _), rest @ ..]
+            if open == "(" && close == ")" =>
+        {
+            Some(rest)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a command of the function body at the start of `tokens` runs the
+/// arguments of the function.
+fn runs_its_arguments(tokens: &[Token]) -> bool {
+    let mut tokens = tokens
+        .iter()
+        .skip_while(|token| matches!(token, Token::Operator(operator, _) if operator == "\n"))
+        .peekable();
+    let is_brace = match tokens.peek() {
+        Some(Token::Word(word, _)) if word == "{" => true,
+        Some(Token::Operator(operator, _)) if operator == "(" => false,
+        _ => return false,
+    };
+    let mut depth = 0_usize;
+    let mut command: Vec<&str> = Vec::new();
+    for token in tokens {
+        match token {
+            Token::Word(raw, _) => {
+                // `}` as an argument of a program closes no body.
+                if is_brace && command.iter().all(|word| RESERVED_WORDS.contains(word)) {
+                    match raw.as_str() {
+                        "{" => depth += 1,
+                        "}" => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+                command.push(raw);
+            }
+            Token::Operator(operator, _) => {
+                if SEPARATORS.contains(&operator.as_str()) {
+                    if passes_arguments(&command) {
+                        return true;
+                    }
+                    command.clear();
+                }
+                match operator.as_str() {
+                    "(" if !is_brace => depth += 1,
+                    ")" if !is_brace => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+        }
+        if depth == 0 {
+            break;
+        }
+    }
+    passes_arguments(&command)
+}
+
+/// Whether the simple command of the raw words `command` gives the arguments of
+/// its function to a program that can run them.
+fn passes_arguments(command: &[&str]) -> bool {
+    let mut words = command
+        .iter()
+        .skip_while(|word| RESERVED_WORDS.contains(word))
+        .peekable();
+    let is_text = words
+        .peek()
+        .is_some_and(|program| TEXT_PROGRAMS.contains(program));
+    !is_text
+        && words.any(|word| {
+            *word == ALL_ARGUMENTS
+                || OTHER_ARGUMENT_WORDS.contains(word)
+                || word.starts_with(ARGUMENT_SLICE)
+        })
 }
 
 /// The raw word with no quotes, no `--` and no `2>/dev/null`, and with one

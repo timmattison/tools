@@ -59,10 +59,7 @@ const COMMANDS: [&str; 20] = [
 
 /// The starts that the reader does not follow today. A later change removes
 /// each entry. Do not add an entry.
-const GAP_STARTS: &[&str] = &[
-    "setsid {}",
-    "stdbuf -oL {}",
-];
+const GAP_STARTS: &[&str] = &["setsid {}", "stdbuf -oL {}"];
 
 /// The commands that the reader does not follow today. A later change removes
 /// each entry. Do not add an entry.
