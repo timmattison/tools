@@ -20,7 +20,7 @@ mod tests;
 
 /// The version of the WIT package `nle:plugin` in `wit/`, which is the version
 /// of the plugin API.
-pub const API_VERSION: Version = Version::new(0, 1, 1);
+pub const API_VERSION: Version = Version::new(0, 1, 2);
 
 /// The directory of the cache of compiled plugins, below the cache directory of
 /// the user.

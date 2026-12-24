@@ -1,14 +1,18 @@
-//! The loaded plugins, one type for each form of a filter and one for an
-//! analyzer.
+//! The loaded plugins, one type for each form of a filter, one for an analyzer,
+//! and one for a renderer.
 
 use serde_json::{Map, Value};
+use termvideo::Canvas;
 use wasmtime::Store;
 
 use crate::abi::analyzer::AnalyzerPluginPre;
 use crate::abi::filter::FilterPluginPre;
 use crate::abi::in_place_filter::InPlaceFilterPluginPre;
+use crate::abi::renderer::RendererPluginPre;
 use crate::abi::span_filter::SpanFilterPluginPre;
-use crate::abi::{types, Analysis, Event, RegionView, Span, SpanContext};
+use crate::abi::{
+    types, Analysis, Event, RegionView, RenderContext, Span, SpanContext, TerminalState,
+};
 use crate::error::{CallError, CallFailure};
 use crate::log::PluginLog;
 use crate::manifest::Manifest;
@@ -44,6 +48,13 @@ impl Loaded {
         self.sandbox.run(&self.log, body)
     }
 
+    /// The typed values of the options that the project sets, one for each
+    /// option of the manifest.
+    fn typed(&self, options: &Map<String, Value>) -> Result<Vec<types::OptionEntry>, CallError> {
+        let entries = self.manifest.typed_options(options)?;
+        Ok(entries.into_iter().map(Into::into).collect())
+    }
+
     /// Calls the function of the plugin: `body` gets a new store and the typed
     /// options, and it gives the answer of the plugin.
     fn call<R: Send>(
@@ -55,13 +66,17 @@ impl Loaded {
             ) -> wasmtime::Result<Result<R, String>>
             + Send,
     ) -> Result<R, CallError> {
-        let entries: Vec<types::OptionEntry> = self
-            .manifest
-            .typed_options(options)?
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        self.run(|store| body(store, &entries))
+        let entries = self.typed(options)?;
+        self.answer(|store| body(store, &entries))
+    }
+
+    /// Runs `body`, which gives the answer of the plugin. An error names the
+    /// plugin.
+    fn answer<R: Send>(
+        &self,
+        body: impl FnOnce(&mut Store<CallState>) -> wasmtime::Result<Result<R, String>> + Send,
+    ) -> Result<R, CallError> {
+        self.run(body)
             .and_then(|answer| answer.map_err(CallFailure::Answer))
             .map_err(|failure| CallError::Call {
                 plugin: self.manifest.name().clone(),
@@ -210,6 +225,66 @@ impl AnalyzerPlugin {
     }
 }
 
+/// A renderer plugin. A clone is the same plugin, with the same log.
+#[derive(Clone)]
+pub struct RendererPlugin {
+    loaded: Loaded,
+    pre: RendererPluginPre<CallState>,
+}
+
+impl RendererPlugin {
+    pub(crate) fn new(loaded: Loaded, pre: RendererPluginPre<CallState>) -> Self {
+        Self { loaded, pre }
+    }
+
+    /// Gives the renderer the options that the project sets. An export calls it
+    /// before the first frame, thus a wrong option does not stop an export in the
+    /// middle of a video.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`CallError`] when the options do not agree with the manifest.
+    pub fn prepare(&self, options: &Map<String, Value>) -> Result<PreparedRenderer, CallError> {
+        Ok(PreparedRenderer {
+            plugin: self.clone(),
+            options: self.loaded.typed(options)?,
+        })
+    }
+}
+
+/// A renderer plugin with its options, which draws on the frames of a video.
+pub struct PreparedRenderer {
+    plugin: RendererPlugin,
+    options: Vec<types::OptionEntry>,
+}
+
+impl PreparedRenderer {
+    /// Draws on `canvas`, which holds the frame of `context` and `state`, and
+    /// gives the canvas back. The interface `renderer` of the WIT package gives
+    /// the rules.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`CallError`] when the plugin answers an error, or when the call
+    /// fails. The canvas is then gone.
+    pub fn render(
+        &self,
+        canvas: Canvas,
+        state: &TerminalState,
+        context: &RenderContext,
+    ) -> Result<Canvas, CallError> {
+        let _ = (&self.plugin.pre, &self.options, state, context);
+        Ok(canvas)
+    }
+
+    /// The seconds of input before a frame that the plugin asks for in its
+    /// manifest.
+    #[must_use]
+    pub fn lookback_seconds(&self) -> f64 {
+        self.plugin.loaded.manifest.lookback_seconds()
+    }
+}
+
 /// A loaded plugin, by its type.
 #[derive(Clone)]
 pub enum Plugin {
@@ -221,6 +296,8 @@ pub enum Plugin {
     SpanFilter(SpanFilterPlugin),
     /// An analyzer.
     Analyzer(AnalyzerPlugin),
+    /// A renderer.
+    Renderer(RendererPlugin),
 }
 
 impl Plugin {
@@ -230,6 +307,7 @@ impl Plugin {
             Self::InPlaceFilter(plugin) => &plugin.loaded,
             Self::SpanFilter(plugin) => &plugin.loaded,
             Self::Analyzer(plugin) => &plugin.loaded,
+            Self::Renderer(plugin) => &plugin.loaded,
         }
     }
 

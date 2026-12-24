@@ -62,8 +62,8 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
@@ -76,8 +76,8 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
@@ -90,8 +90,8 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.2": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.2": crate::bindings::filter::nle::plugin::log,
             },
         });
     }

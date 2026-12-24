@@ -8131,13 +8131,17 @@ dependencies = [
 name = "nle-plugins"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bytes",
  "childenv",
  "dirs",
+ "gitscratch",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "termstate",
+ "termvideo",
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",

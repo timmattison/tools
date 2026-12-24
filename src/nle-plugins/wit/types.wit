@@ -1,6 +1,6 @@
 /// The contract between the NLE editor and its plugins. The design is in
 /// `specs/2026-11-26-nle-plugin-architecture-design.md`, section "The ABI".
-package nle:plugin@0.1.1;
+package nle:plugin@0.1.2;
 
 /// The records that more than one interface uses.
 interface types {
@@ -8,7 +8,8 @@ interface types {
     enum event-kind { output, input }
 
     /// One event. `time` is in seconds. A filter and an analyzer see times
-    /// relative to the start of their region.
+    /// relative to the start of their region. A renderer sees times on the
+    /// timeline.
     record event {
         time: f64,
         kind: event-kind,
