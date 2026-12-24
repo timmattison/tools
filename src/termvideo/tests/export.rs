@@ -380,3 +380,54 @@ fn the_error_of_an_ffmpeg_that_reads_no_frame_holds_its_stderr() {
         .to_string();
     assert_eq!(error, "FFmpeg failed: Unknown encoder 'libx265'\n");
 }
+
+/// One frame of each case is at least 1 GB, and one is 62 GB. An allocation that
+/// fails stops the process, thus the export must refuse such a frame.
+///
+/// The recording is 0 s long, thus it has no frame. A failed test thus does not
+/// fill the memory.
+#[test]
+fn a_frame_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
+    let below = [note(AnnotationPosition::Below)];
+    let huge = Resolution {
+        width: 192_000,
+        height: 108_000,
+    };
+    for (columns, rows, annotations, resolution, size) in [
+        (COLUMNS, ROWS, &[][..], Some(huge), "192000 x 108000"),
+        (1000, 1000, &[][..], None, "23320 x 53320"),
+        // A band of one line adds 112 px to the height.
+        (1000, 1000, &below[..], None, "23320 x 53432"),
+    ] {
+        let dir = TempDir::new().expect("temp dir");
+        let ffmpeg = dir.path().join("ffmpeg");
+        write_executable(&ffmpeg, KEEP_FRAMES).expect("write the fake ffmpeg");
+        let output = dir.path().join("out.mp4");
+        let source = Source {
+            columns,
+            rows,
+            duration: 0.0,
+            events: &[],
+            chapters: &[],
+            annotations,
+        };
+        let settings = Settings {
+            output: &output,
+            fps: FPS,
+            resolution,
+            theme: TerminalTheme::dracula(),
+            optimize_web: false,
+            font: Some(&font_path()),
+            ffmpeg: &ffmpeg,
+        };
+
+        let error = export_video(&source, &settings, &mut |_| {}, None)
+            .expect_err("the frame is too large")
+            .to_string();
+
+        for part in [size, "1920x1080"] {
+            assert!(error.contains(part), "{part:?} is not in {error:?}");
+        }
+        assert!(!output.exists(), "{size}: ffmpeg started");
+    }
+}
