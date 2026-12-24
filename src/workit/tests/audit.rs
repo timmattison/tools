@@ -412,3 +412,98 @@ fn a_directory_that_two_arguments_hold_is_audited_one_time() {
     assert_eq!(run.repositories(), [REPOSITORY]);
     assert_eq!(run.code, Some(0), "{}", run.stdout);
 }
+
+/// The root manifest of the baseline, with the profile sections `profiles`.
+fn root_with(profiles: &str) -> String {
+    format!("[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n\n{profiles}")
+}
+
+/// Asserts the findings of the profile sections `profiles`.
+fn assert_debug_info(profiles: &str, expected: &[(&str, &str, u64)]) {
+    let run = Fixture::clean()
+        .write("repo/Cargo.toml", &root_with(profiles))
+        .audit();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(package, finding, count)| ((*package).to_owned(), (*finding).to_owned(), *count))
+        .collect();
+    assert_eq!(run.findings(), expected, "{profiles}: {}", run.stdout);
+    let code = i32::from(!expected.is_empty());
+    assert_eq!(run.code, Some(code), "{profiles}: {}", run.stdout);
+}
+
+const DEPENDENCIES: &str = "debug-info-dependencies";
+const WORKSPACE: &str = "debug-info-workspace";
+
+#[test]
+fn full_debug_info_of_the_dependencies_is_a_finding_of_its_own() {
+    let lines = "debug = \"line-tables-only\"";
+    // The workspace crate has line tables in each case.
+    let workspace = format!("[profile.dev]\n{lines}\n");
+    assert_debug_info(&workspace, &[]);
+    for more in [
+        "[profile.dev.package.\"*\"]\ndebug = true\n",
+        "[profile.dev.build-override]\ndebug = 2\n",
+        "[profile.test.package.\"*\"]\ndebug = \"limited\"\n",
+    ] {
+        assert_debug_info(
+            &format!("{workspace}{more}"),
+            &[("Cargo.toml", DEPENDENCIES, 1)],
+        );
+    }
+    for spec in [
+        "serde",
+        "serde@1.0.0",
+        "serde:1.0.0",
+        "https://github.com/rust-lang/crates.io-index#serde@1.0.0",
+        "https://github.com/serde-rs/serde#1.0.0",
+    ] {
+        assert_debug_info(
+            &format!("{workspace}[profile.dev.package.\"{spec}\"]\ndebug = \"full\"\n"),
+            &[("serde", DEPENDENCIES, 1)],
+        );
+    }
+}
+
+#[test]
+fn full_debug_info_of_the_workspace_crates_is_a_finding_of_its_own() {
+    // The dependencies have line tables in each case.
+    let dependencies = "[profile.dev.package.\"*\"]\ndebug = \"line-tables-only\"\n";
+    assert_debug_info(dependencies, &[("Cargo.toml", WORKSPACE, 1)]);
+    for value in ["false", "0", "\"none\"", "\"line-directives-only\""] {
+        assert_debug_info(&format!("[profile.dev]\ndebug = {value}\n"), &[]);
+    }
+    for value in ["true", "1", "2", "\"limited\"", "\"full\""] {
+        assert_debug_info(
+            &format!("{dependencies}[profile.dev]\ndebug = {value}\n"),
+            &[("Cargo.toml", WORKSPACE, 1)],
+        );
+    }
+    assert_debug_info(
+        &format!("{dependencies}[profile.dev.package.a]\ndebug = 0\n"),
+        &[],
+    );
+    assert_debug_info(
+        &format!("{dependencies}[profile.dev]\ndebug = 0\n[profile.dev.package.a]\ndebug = true\n"),
+        &[("a", WORKSPACE, 1)],
+    );
+}
+
+#[test]
+fn a_root_manifest_with_no_debug_setting_gives_both_findings() {
+    assert_debug_info(
+        "",
+        &[
+            ("Cargo.toml", DEPENDENCIES, 1),
+            ("Cargo.toml", WORKSPACE, 1),
+        ],
+    );
+    // `cargo test` builds with the test profile, which inherits from dev.
+    assert_debug_info(
+        "[profile.dev]\ndebug = 0\n[profile.test]\ndebug = true\n",
+        &[
+            ("Cargo.toml", DEPENDENCIES, 1),
+            ("Cargo.toml", WORKSPACE, 1),
+        ],
+    );
+}
