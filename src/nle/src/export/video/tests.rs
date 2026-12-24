@@ -85,6 +85,15 @@ fn font() -> PathBuf {
     workspace_root().join("src/termvideo/tests/fixtures/fonts/SourceCodePro-Regular.ttf")
 }
 
+/// A fake `ffmpeg` that writes a part of a video to the file that its last
+/// argument names, and then fails, as an `ffmpeg` on a full disk.
+const STOPS_IN_THE_WRITE: &str = r#"#!/bin/sh
+for last in "$@"; do :; done
+cat > /dev/null
+printf 'part' > "$last"
+exit 1
+"#;
+
 /// A recording of 1 s on a terminal of 2 columns and 1 row, thus its frames are
 /// small. The terminal shows `a` from 0 s and `ab` from 0.5 s.
 pub(crate) fn recording() -> Recording {
@@ -175,6 +184,14 @@ fn written_args(output: &Path) -> Vec<String> {
     name.push(".args");
     let text = std::fs::read_to_string(name).unwrap();
     text.lines().map(ToOwned::to_owned).collect()
+}
+
+/// The name of each entry of `directory`.
+fn names_in(directory: &Path) -> Vec<OsString> {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect()
 }
 
 /// No `beta` is on the `PATH` of the test, thus the editor draws the frames.
@@ -394,6 +411,30 @@ fn a_failed_ffmpeg_gives_an_export_error_with_its_message() {
     );
 }
 
+/// The export gives FFmpeg no name that the user picked, thus a video that is
+/// not complete does not take the place of the old file.
+#[test]
+fn a_failed_export_keeps_the_old_file_and_leaves_no_other_file() {
+    let machine = FakeMachine::new(STOPS_IN_THE_WRITE);
+    let out = tempfile::tempdir().unwrap();
+    let output = out.path().join("out.mp4");
+    std::fs::write(&output, "old").unwrap();
+
+    let (result, _) = export(
+        recording(),
+        &output,
+        four_frames(Theme::Auto),
+        machine.machine(),
+    );
+
+    assert!(
+        matches!(result, Err(NleError::ExportError(_))),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
+    assert_eq!(names_in(out.path()), ["out.mp4"]);
+}
+
 #[test]
 fn ffmpeg_comes_from_the_path_and_an_absent_one_gives_the_next_step() {
     let machine = FakeMachine::that_keeps_frames();
@@ -475,8 +516,9 @@ fn a_video_export_writes_through_a_link_to_the_canonical_path() {
     assert!(link.is_symlink());
 }
 
-/// The window drops the export when it closes. The export then draws no more
-/// frames, and it stops FFmpeg.
+/// A drop of the export stops it before the next frame, for example when the
+/// window closes. The export then draws no more frames, it stops FFmpeg, and it
+/// leaves no file.
 #[tokio::test]
 async fn a_dropped_export_stops_before_the_next_frame() {
     let machine = FakeMachine::that_keeps_frames();
@@ -528,4 +570,5 @@ async fn a_dropped_export_stops_before_the_next_frame() {
         .await
         .expect("the export ends");
     assert_eq!(later, None, "the export drew more frames");
+    assert_eq!(names_in(out.path()), Vec::<OsString>::new());
 }
