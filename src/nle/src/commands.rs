@@ -413,8 +413,13 @@ fn read_error(error: std::io::Error) -> NleError {
     NleError::ExportError(format!("Failed to read the output of beta: {error}"))
 }
 
+/// The exit status of `beta` when it refuses its command line. `clap` sets it.
+const BETA_USAGE_ERROR: i32 = 2;
+
 /// Run the `beta` CLI with `args` as a child process.
-/// Returns `output_path` when `beta` succeeds.
+/// Returns `output_path` when `beta` succeeds. When `beta` fails, the error
+/// holds its stderr. When `beta` refuses its command line, the error also tells
+/// how to install the newest `beta`.
 ///
 /// `beta` runs with its stdout and stderr piped. The stdout is read line by
 /// line while `beta` runs, and each frame report goes to `on_progress` at
@@ -463,13 +468,20 @@ pub(crate) async fn run_beta(
         status.map_err(|e| NleError::ExportError(format!("Failed to wait for beta: {e}")))?;
 
     if status.success() {
-        Ok(output_path.to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&stderr);
-        Err(NleError::ExportError(format!(
-            "beta export failed: {stderr}"
-        )))
+        return Ok(output_path.to_string());
     }
+    let stderr = String::from_utf8_lossy(&stderr);
+    // The editor writes each option itself, thus the user cannot cause this.
+    let next_step = if status.code() == Some(BETA_USAGE_ERROR) {
+        "The installed beta refused an option of this editor, thus it is a different \
+         version. To install the newest one, run: \
+         cargo install --git https://github.com/timmattison/tools beta\n"
+    } else {
+        ""
+    };
+    Err(NleError::ExportError(format!(
+        "beta export failed: {next_step}{stderr}"
+    )))
 }
 
 /// Export a recording to video format by shelling out to the beta CLI.
