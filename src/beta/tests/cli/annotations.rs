@@ -4,7 +4,7 @@ use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 
 use crate::support::{
-    export, export_frames, BACKGROUND, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN,
+    export, export_frames, BACKGROUND, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN, THEME_TEXT,
 };
 
 /// The background color of each annotation of these tests.
@@ -15,9 +15,6 @@ const DARK: Rgb<u8> = Rgb([0x1e, 0x1e, 0x1e]);
 
 /// The background color of an annotation that is beside a yellow one.
 const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
-
-/// The text color of the theme `dracula`.
-const THEME_TEXT: Rgb<u8> = Rgb([248, 248, 242]);
 
 /// The number of columns of the terminal of each recording.
 const COLUMNS: u32 = 20;
