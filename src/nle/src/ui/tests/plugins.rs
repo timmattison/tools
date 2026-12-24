@@ -498,14 +498,20 @@ async fn each_pause_past_the_end_goes_away_after_the_remove_of_a_plugin_filter()
     assert!(!page.contains("role=\"alert\""), "{page}");
     assert!(page.contains(preview::PREVIEW_FAILED_PREFIX), "{page}");
 
+    // The render refuses the pause of the first row. Only that row is new, thus
+    // the newest render made only its Remove button.
+    let refused = ("Pause past the end, duration (s)".to_owned(), "1".to_owned());
+    let other = ("Pause, duration (s)".to_owned(), "1".to_owned());
+    assert_eq!(pause_fields(&window)[1..], [refused.clone(), other]);
+
     // The next row takes the place of a removed row, and its button too.
     let remove = window.remove_button();
-    for left in [1, 0] {
+    for rows in [vec![refused], vec![]] {
         window.click(remove);
         let page = window.html();
         assert!(!page.contains("role=\"alert\""), "{page}");
         // The first field is the field for the next pause.
-        assert_eq!(pause_fields(&window).len(), 1 + left, "{page}");
+        assert_eq!(pause_fields(&window)[1..], rows, "{page}");
     }
     window.settle().await;
     let page = window.html();
