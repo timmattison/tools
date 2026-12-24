@@ -449,12 +449,12 @@ fn a_matrix_gets_one_frame_for_each_interval() {
 }
 
 /// Asserts that the chart whose newest column has its lowest pixel at `column` and
-/// `row` has no sample in the frame `first` and one sample in the frame `later`.
+/// `row` has no sample in the frame `empty` and one sample in the frame `later`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_one_new_column(first: &[u8], later: &[u8], (column, row): (usize, usize)) {
+fn assert_one_new_column(empty: &[u8], later: &[u8], (column, row): (usize, usize)) {
     let pixels = |frame| rows_of(frame, row..row + 1).as_chunks::<3>().0.to_vec();
-    let (first, later) = (pixels(first), pixels(later));
-    assert_eq!(first[column], [0; 3], "a column in the first frame");
+    let (empty, later) = (pixels(empty), pixels(later));
+    assert_eq!(empty[column], [0; 3], "a column in the empty frame");
     assert_ne!(later[column], [0; 3], "no column in the later frame");
     assert_eq!(later[column - 1], [0; 3], "two columns in the later frame");
 }
@@ -503,31 +503,28 @@ const HALF_LOAD_LINE: &str = r#"{"host":"x","user":0.5,"system":0,"idle":0.5,"pr
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const FRAMES_OF_A_LONG_RUN: u64 = 4 * testwait::EVENT_BOUND.as_secs();
 
-/// The line of the fake `ssh` can arrive after many frames, so the test reads
-/// until a frame is different from the empty one.
+/// The line of the fake `ssh` can be in the first frame, or it can arrive after
+/// many frames. So the test reads until a frame is different from the empty one.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_wide_matrix_shows_the_sample_of_one_second_host_in_the_two_charts() {
     let (_bin, path) = fake_ssh(HALF_LOAD_LINE);
     let count = FRAMES_OF_A_LONG_RUN.to_string();
     let (socket, child) = start_glance(&["--wide", "--host", "alpha"], &path, &count);
-    let frames = receive_frame(&socket).and_then(|first| loop {
-        let frame = receive_frame(&socket)?;
-        if frame != first {
-            break Ok((first, frame));
+    let empty = empty_wide_frame("alpha");
+    let sampled = loop {
+        match receive_frame(&socket) {
+            Ok(frame) if frame == empty => {}
+            other => break other,
         }
-    });
+    };
     let output = end_group(child);
-    let (first, sampled) =
-        frames.unwrap_or_else(|error| panic!("no frame with a sample: {error}: {output:?}"));
+    let sampled =
+        sampled.unwrap_or_else(|error| panic!("no frame with a sample: {error}: {output:?}"));
     assert!(output.stderr.is_empty(), "{output:?}");
-    assert!(
-        first == empty_wide_frame("alpha"),
-        "the first frame is not the empty frame of alpha"
-    );
     // The bottom row of the CPU chart, then of the memory chart.
-    assert_one_new_column(&first, &sampled, (62, 30));
-    assert_one_new_column(&first, &sampled, (62, 61));
+    assert_one_new_column(&empty, &sampled, (62, 30));
+    assert_one_new_column(&empty, &sampled, (62, 61));
 }
 
 /// The bytes of a frame whose bands have a name, and maybe the failure mark, and
