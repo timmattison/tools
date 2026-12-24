@@ -124,7 +124,7 @@ sysinfo = "0.36"
 libc = "0.2"
 signal-hook = "0.3"
 which = "8.0"
-listeners = "0.2"
+listeners = "0.6.1"
 get_if_addrs = "0.5"
 
 # Memory mapping
