@@ -57,12 +57,8 @@ const COMMANDS: [&str; 20] = [
     "pnpm --reporter silent check",
 ];
 
-/// The commands that the reader does not follow today. A later change removes
-/// each entry. Do not add an entry.
-const GAP_COMMANDS: &[&str] = &["yarn workspace web test", "pnpm --reporter silent check"];
-
 /// Commands that run nothing slow.
-const FAST_COMMANDS: [&str; 10] = [
+const FAST_COMMANDS: [&str; 11] = [
     "cargo fmt --check",
     "cargo clippy --all-targets",
     "git diff --cached --name-only",
@@ -71,6 +67,7 @@ const FAST_COMMANDS: [&str; 10] = [
     "./scripts/fast.sh",
     "pnpm exec eslint scripts/checks.sh",
     "pnpm lint",
+    "pnpm tsc --noEmit",
     "command -v bash",
     "test -x ./scripts/checks.sh",
 ];
@@ -89,9 +86,10 @@ const UNSEEN_BEHIND_UNKNOWN_PROGRAM: [&str; 4] = [
 
 /// The hooks with a fast command that correctly get a finding. The audit does
 /// not know the directory after `cd $DIR`, thus it cannot read the script there.
-const UNKNOWN_DIRECTORY_HOOKS: [&str; 2] = [
+const UNKNOWN_DIRECTORY_HOOKS: [&str; 3] = [
     "sh -c \"cd $DIR && ./scripts/fast.sh\"\n",
     "sh -c \"cd $DIR && pnpm lint\"\n",
+    "sh -c \"cd $DIR && pnpm tsc --noEmit\"\n",
 ];
 
 /// The scripts and the packages that the commands name.
@@ -147,7 +145,7 @@ fn no_form_of_a_slow_command_is_clean() {
     let fixture = Fixture::new();
     let mut clean = Vec::new();
     for start in STARTS {
-        for command in COMMANDS.iter().filter(|one| !GAP_COMMANDS.contains(one)) {
+        for command in COMMANDS {
             let hook = hook(start, command);
             if fixture.is_clean(&hook) {
                 clean.push(hook);
@@ -174,17 +172,4 @@ fn no_form_of_a_fast_command_is_a_finding() {
         }
     }
     assert_eq!(findings, UNKNOWN_DIRECTORY_HOOKS);
-}
-
-#[test]
-fn each_known_gap_is_a_gap() {
-    let fixture = Fixture::new();
-    let followed: Vec<_> = GAP_COMMANDS
-        .iter()
-        .filter(|command| !fixture.is_clean(&hook(PLACE, command)))
-        .collect();
-    assert!(
-        followed.is_empty(),
-        "remove these entries from the gap list: {followed:?}"
-    );
 }

@@ -973,6 +973,66 @@ fn a_package_script_is_read_in_the_directory_of_the_command() {
 }
 
 #[test]
+fn a_command_that_selects_a_different_package_is_not_read_and_never_clean() {
+    for hook in [
+        "yarn workspace web check\n",
+        "yarn workspaces run check\n",
+        "npm run check -w web\n",
+        "npm run check --workspace=web\n",
+        "npm run check --prefix web\n",
+        "npm run check --prefix=\"$d\"\n",
+        "npm run gone --prefix web\n",
+        "npm -w web run check\n",
+        "pnpm check --filter web\n",
+    ] {
+        assert_hook(hook, &TWO_DIRECTORIES, &[(HOOK, NOT_READ, 1)]);
+    }
+}
+
+#[test]
+fn a_package_manager_names_its_script_after_its_options() {
+    assert_hook(
+        "pnpm --reporter silent check\n",
+        &[("package.json", SLOW_PACKAGE)],
+        &[("package.json", SLOW, 1)],
+    );
+    assert_hook(
+        "cd web && pnpm -w check\n",
+        &[
+            ("package.json", SLOW_PACKAGE),
+            ("web/package.json", FAST_PACKAGE),
+        ],
+        &[("package.json", SLOW, 1)],
+    );
+    assert_hook(
+        "pnpm -C web exec ./checks.sh\n",
+        &TWO_DIRECTORIES,
+        &[("web/checks.sh", SLOW, 1)],
+    );
+}
+
+#[test]
+fn a_program_of_a_dependency_is_read_with_its_arguments() {
+    let files = [
+        ("package.json", FAST_PACKAGE),
+        ("scripts/checks.ts", "run('cargo test');\n"),
+    ];
+    assert_hook(
+        "pnpm tsx scripts/checks.ts\n",
+        &files,
+        &[("scripts/checks.ts", NOT_READ, 1)],
+    );
+    for hook in [
+        "pnpm tsc --noEmit\n",
+        "pnpm vitest run -w\n",
+        "npm run check -- -w web\n",
+        "yarn eslint .\n",
+    ] {
+        assert_hook(hook, &files, &[]);
+    }
+}
+
+#[test]
 fn a_command_in_an_unknown_directory_is_not_read_and_never_clean() {
     for hook in [
         "d=web\ncd \"$d\" && pnpm check\n",
