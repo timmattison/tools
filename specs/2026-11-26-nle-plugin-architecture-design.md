@@ -889,7 +889,7 @@ Each plugin folder holds `plugin.json`. The example of the issue is valid:
 | `version` | yes | A semver version of the plugin itself. The editor shows it, and the errors name it. |
 | `type` | yes | `filter`, `in-place-filter`, `span-filter`, `analyzer`, or `renderer`. The component must export the interface of this type. |
 | `description` | yes | One line of text for the plugin list. It has a visible character, no line break, and no control character. |
-| `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, and a symbolic link that leaves the folder are refused. The path names a regular file. |
+| `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, a control character, a `:`, and a symbolic link that leaves the folder are refused. The path names a regular file. |
 | `options` | no | The options. An absent field is no options. |
 | `lookback` | no | Only for a renderer: the seconds of `recent-input`, a finite number that is not below zero. The default is 0. On each other type, the field is refused. |
 
@@ -965,7 +965,8 @@ fails the export to a video, and nothing else.
 ### The plugins directory
 
 The editor loads each folder in `<data dir>/nle/plugins/` when it starts,
-except a folder whose name starts with `.`.
+except a folder whose name starts with `.`. Before the load, it removes what
+[a crash of an install](#after-a-crash-of-an-install) left there.
 `<data dir>` is `dirs::data_dir()`: `~/Library/Application Support` on macOS
 and `$XDG_DATA_HOME` or `~/.local/share` on Linux. A plugin that fails to load
 does not stop the editor. The editor shows each failed folder with its reason.
@@ -1014,26 +1015,75 @@ them in `<config dir>/nle/settings.json`, and `<config dir>` is
 A URL installs a plugin. It does not run one from the network.
 
 1. The URL names a `plugin.json` on `https`. The editor refuses every other
-   scheme, also as the target of a redirect.
+   scheme, also as the target of a redirect. It also refuses a URL with a user
+   name or a password, because it writes the URL to a file and shows it.
 2. The editor downloads the manifest and the component that `entry` names,
    relative to the URL. It reads at most 64 KiB of the manifest and at most
    64 MiB of the component. At a limit, it stops the read and refuses the
    install, thus a body with no end does not fill the memory.
-3. The editor shows the name, the version, the type, the description, the
-   options, the size, the SHA-256 of the component, and the source URL.
+3. The editor shows the name, the version, the type, the size, the SHA-256 of
+   the component, the source URL, and then the description and the options with
+   their defaults. The download stays in memory until the user accepts.
 4. If the user accepts, the editor writes the folder into a temporary folder
-   of the plugins directory, whose name starts with `.`. Then it renames the
-   temporary folder into place in one step, and it loads the plugin. Thus a
-   crash in the middle of an install leaves no half folder that loads. A file
-   beside the manifest keeps the source URL and the SHA-256. If the user
-   refuses, the editor writes nothing.
+   of the plugins directory, `.nle-new-<random text>`. It loads the plugin from
+   there with the limits of the user (issue #813, decision D-813-2). If the load
+   fails, it refuses the install and deletes the temporary folder, and an old
+   copy stays. Else it renames the temporary folder to the `name` of the plugin
+   in one step, and it loads all plugins again. Thus a crash in the middle of an
+   install leaves no half folder that loads. The file `source.json` beside the
+   manifest keeps the source URL and the SHA-256. If the user refuses, the
+   editor writes nothing.
 5. An update is a new install from the same URL, with the same confirmation.
-   Before the rename, the editor renames the old folder to a name that starts
-   with `.`. After the rename, it deletes the old folder.
+   Before the rename, the editor renames the old folder to `.nle-old-<name>`.
+   After the rename, it deletes the old folder. If the rename fails, it puts the
+   old folder back. When a file or a folder has a name that a rename needs, the
+   error names it, and the user moves or deletes it.
+
+A plugin with the same `name` from a different source is not an update. A
+different source is a different URL, or a folder that a person put there. The
+editor refuses the install, and it names the installed folder and its source
+(issue #813, decision D-813-1). It refuses before it downloads the component.
 
 The sandbox is the security boundary, not the source of the plugin. The
 confirmation tells the user what they install, and the SHA-256 lets them
 compare it with the one that the author publishes.
+
+The user does not trust the author before the install, thus the confirmation
+obeys three rules:
+
+1. The size, the SHA-256 and the source, which the editor finds itself, come
+   before each text of the author: the description, and the label and the
+   default of each option. The name, the version and the type stay at the top,
+   because the parser limits their characters.
+2. Each text of the author shows with no line break of its own and in the order
+   of its characters. A long text wraps, and a border at the left of each of its
+   lines shows whose text it is. No fact of the editor has this border.
+   Each control character, U+2028, U+2029, and each bidirectional control
+   U+202A thru U+202E and U+2066 thru U+2069 shows as its escape, for example
+   `\n` or `\u{202e}`. Each other character stays, also the zero-width joiner of
+   an emoji and the marks U+200E and U+200F. A mark does no more than a letter
+   of a right-to-left script.
+3. The parser of the manifest does not change. A help text with line breaks is
+   correct in the settings panel. After the install, the editor shows the texts
+   as the author wrote them, because the user accepted the plugin.
+
+### After a crash of an install
+
+The next load of the plugins directory completes or removes what a crash left:
+
+| Folder or file | Its fate |
+| --- | --- |
+| `.nle-new-<random text>` | The load deletes it. |
+| `.nle-old-<name>`, and no folder `<name>` | The crash was between the two renames of an update. The load renames it to `<name>`, and the old copy loads. |
+| `.nle-old-<name>`, and a folder `<name>` | The new copy is in place. The load deletes the old copy. |
+| `.nle-lock` | It stays. |
+| Each other name that starts with `.` | It stays, because the editor did not make it. |
+
+An install and this work each hold a lock of the system on `.nle-lock`. Thus the
+start of a second editor does not delete the folders of an install that runs. The
+system releases the lock when a process ends, thus a crash does not keep it. A
+folder that the load cannot rename or delete shows in the list of the failed
+folders, with the next step.
 
 ### Hot reload
 
@@ -1065,6 +1115,7 @@ editor writes there, and that flow loads the plugin that it installs.
 | A renderer writes outside its frame | The frame resource is the only target, and each function clips to the frame. The conformance plugin tries each function with areas outside the frame, and a test compares each pixel. |
 | A plugin puts HTML or JavaScript into the webview | A plugin gets no access to the webview. The settings panel comes from the options schema. |
 | A URL serves a changed component | The install shows the SHA-256, the editor never downloads an update by itself, and the sandbox applies to the changed component too. |
+| A text of the manifest looks like a fact of the editor | The confirmation shows the facts of the editor first. Then it shows each text of the author with no line break of its own, with an escape for each control character and bidirectional control, and with a border at the left of each of its lines. |
 
 ## The open questions
 
@@ -1328,6 +1379,33 @@ The slice settled these points:
   body over each size limit, and an `entry` that leaves the folder.
 - A temporary folder that an install leaves behind does not load at the next
   start, and a test asserts it.
+
+The slice settled these points:
+
+- A plugin with the same `name` from a different source stays, and the editor
+  refuses the install (issue #813, decision D-813-1).
+- The editor loads the plugin from the temporary folder before the rename (issue
+  #813, decision D-813-2). Thus a plugin that does not load never replaces one
+  that does.
+- The component is relative to the URL that the user gave, also after a redirect
+  of the manifest. Each part of `entry` becomes one part of the path, thus an
+  `entry` cannot name a different server. The manifest refuses a control
+  character in `entry`, because a URL drops a tab and a line break, and `..` with
+  a tab then becomes `..`. The manifest also refuses a `:` on each platform.
+  Windows reads a part such as `C:` as a drive, and the component then leaves
+  the folder.
+- An `entry` that is `plugin.json` or `source.json` fails the install, because
+  the component must not replace the manifest that the user accepted.
+- An install and a load of the plugins do not run at the same time. After an
+  install, the editor loads all plugins again, thus each log starts empty.
+- The editor waits 60 s for a connection and for each next part of an answer. A
+  download has no limit for its full time, because the user can cancel it.
+- The editor trusts only the public root certificates that are part of the
+  program. Thus it reads a certificate in the same way on each platform, and it
+  refuses a certificate from a private authority.
+- The confirmation shows the facts of the editor before the texts of the author,
+  and each of those texts with escapes and with a border at the left, by the
+  rules of [load from a URL](#load-from-a-url).
 
 ### Slice 8: Hot reload of development plugins
 

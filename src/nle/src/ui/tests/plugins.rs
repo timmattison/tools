@@ -11,6 +11,7 @@ use crate::types::{FilterKind, FilterOptions};
 
 mod analyzers;
 mod filters;
+mod install;
 mod renderers;
 
 /// The text of the section while the plugins load.
@@ -138,7 +139,7 @@ impl Window {
 
     /// The text of the Memory, Work, and Time fields, read from the page.
     fn limit_texts(&self) -> [String; LIMIT_INPUTS] {
-        self.field_texts("<h3>Plugins</h3>", ">Apply Limits</button>")
+        self.field_texts(">Download Plugin</button>", ">Apply Limits</button>")
     }
 
     /// Fills the three fields and clicks Apply Limits.

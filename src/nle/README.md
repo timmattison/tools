@@ -1106,8 +1106,9 @@ At its start, the editor loads each folder of the plugins directory:
   `plugin:<name>`. When the plugin of a filter is absent, the render fails with
   an error that names the kind. An absent analyzer does not fail the render. An
   absent renderer fails only an MP4 or GIF export.
-- The editor does not watch the directory. After you add or change a plugin,
-  start the editor again.
+- The editor does not watch the directory. After you add or change a folder by
+  hand, start the editor again. [An install from a URL](#install-a-plugin-from-a-url)
+  needs no new start.
 
 ### Filter plugins
 
@@ -1203,6 +1204,7 @@ recording is open. It shows:
 - Each folder that did not load, with the reason. Such a folder stops neither
   the editor nor the other plugins. When folders have the same plugin name, none
   of them loads, and the reason names each of them.
+- The form for [an install from a URL](#install-a-plugin-from-a-url).
 - The limits of one call of a plugin. **Apply Limits** saves them in the
   settings file and loads the plugins again, thus each log starts empty.
 
@@ -1230,8 +1232,57 @@ The rules of each plugin:
   cache directory of the user. You can delete it. The next load then compiles
   the plugins again.
 
-In code, `nle_lib::plugins::directory::load` loads a plugins directory, and
-`nle_lib::plugins::load` loads one plugin folder.
+In code, `nle_lib::plugins::directory::load` loads a plugins directory,
+`nle_lib::plugins::load` loads one plugin folder, and
+`nle_lib::plugins::install` holds the download and the install.
+
+### Install a plugin from a URL
+
+1. In the **Plugins** section, write the URL of the `plugin.json` into **Plugin
+   URL**, and click **Download Plugin**. **Cancel** stops the download.
+2. Read the facts of the plugin: the name, the version, the type, the size, the
+   SHA-256 of the component, the URL, and then the description and the options
+   with their defaults. Compare the SHA-256 with the one that the author
+   publishes. The description and the options show with no line break of their
+   own, and a line break, a different control character or a bidirectional
+   control shows as an escape, for example `\n`. A long text wraps, and a border
+   at the left of each of its lines shows that it is the text of the author.
+3. Click **Install Plugin**, or click **Cancel** to refuse the plugin.
+
+The editor writes no file before you click **Install Plugin**. After an install,
+it loads all plugins again, thus each log starts empty.
+
+- **The URL must be on `https`**, and so must the target of each redirect. It
+  must name a `plugin.json`, and it must hold no user name and no password.
+- The editor trusts only the public root certificates that are part of the
+  program. It refuses a server with a certificate from a private authority, for
+  example a company proxy that opens each `https` connection.
+- The manifest has at most 64 KiB, and the component has at most 64 MiB. The
+  editor stops the download at the limit.
+- **To update a plugin, install it again from the same URL.** The editor never
+  looks for an update by itself. The new copy replaces the whole folder of the old
+  one, thus a file that you added to that folder goes away.
+- **A plugin with the same name from a different source stays.** The editor
+  refuses the install, and the error banner names the installed folder and its
+  source. This rule also applies to a folder that you put there by hand. To
+  replace that plugin, delete its folder first.
+- **The editor loads the downloaded plugin before it installs it.** When the
+  plugin does not load, the banner shows the reason. The editor then installs
+  nothing, and an old copy stays.
+- The file `source.json` in the plugin folder keeps the URL and the SHA-256. When
+  you delete that file, the editor cannot update the plugin.
+
+An install that a crash stops leaves no plugin that is not complete. The names of
+its folders start with `.`, and the next load of the plugins does this work:
+
+| Folder or file in the plugins directory | What the next load does |
+| --- | --- |
+| `.nle-new-<random text>`, the new copy during an install | It deletes the folder. |
+| `.nle-old-<name>`, the old copy during an update, with no folder of the new copy | It gives the folder its name `<name>` again, and it loads the old copy. |
+| `.nle-old-<name>`, with the new copy in the folder `<name>` | It deletes `.nle-old-<name>`, and it loads the new copy. |
+| `.nle-lock`, the lock that keeps two editors apart | Nothing. The file is empty, and it stays. |
+
+The editor does not change a different folder whose name starts with `.`.
 
 [The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
 install a plugin. The design is in

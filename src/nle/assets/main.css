@@ -936,9 +936,26 @@ h3 {
   white-space: pre-wrap;
 }
 
+/* The text of an author that the user does not trust yet. A long text wraps,
+   and the border shows whose text each line is: no fact of the editor has it. */
+.plugin-author-text {
+  overflow-wrap: anywhere;
+  padding-left: 8px;
+  border-left: 2px solid #6c7086;
+}
+
 .plugin-failure {
   color: #f38ba8;
   font-size: 12px;
+}
+
+/* The options of a plugin before its install. A manifest can declare many, thus a
+   long list scrolls in its own box, and the buttons stay near. */
+.plugin-offer-options {
+  max-height: 200px;
+  margin: 4px 0;
+  padding-left: 16px;
+  overflow: auto;
 }
 
 /* The reversed column puts the start of the scroll at the end of the text, thus

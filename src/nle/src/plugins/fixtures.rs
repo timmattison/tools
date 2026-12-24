@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 use nle_plugins::Host;
 use tempfile::TempDir;
 
+pub(crate) mod https;
+
 /// The plugin of each form, the analyzer, the renderer, and the plugin of the
 /// sandbox tests.
 pub(crate) const EVENT_FORM: &str = "nle-example-filter";
@@ -84,13 +86,30 @@ pub(crate) fn install(package: &str) -> TempDir {
 /// does not exist.
 pub(crate) fn install_in(package: &str, folder: &Path) {
     fs::create_dir_all(folder).expect("the plugin folder");
-    let manifest = workspace_root()
+    fs::copy(manifest_path(package), folder.join("plugin.json")).expect("the manifest");
+    fs::copy(component_path(package), folder.join("plugin.wasm")).expect("the component");
+}
+
+fn manifest_path(package: &str) -> PathBuf {
+    workspace_root()
         .join("src")
         .join(package)
-        .join("plugin.json");
-    fs::copy(manifest, folder.join("plugin.json")).expect("the manifest");
-    let component = components().join(format!("{}.wasm", package.replace('-', "_")));
-    fs::copy(component, folder.join("plugin.wasm")).expect("the component");
+        .join("plugin.json")
+}
+
+fn component_path(package: &str) -> PathBuf {
+    components().join(format!("{}.wasm", package.replace('-', "_")))
+}
+
+/// The manifest of the plugin of `package`.
+pub(crate) fn manifest_of(package: &str) -> serde_json::Value {
+    let text = fs::read_to_string(manifest_path(package)).expect("the manifest");
+    serde_json::from_str(&text).expect("the manifest")
+}
+
+/// The component of the plugin of `package`.
+pub(crate) fn component_of(package: &str) -> Vec<u8> {
+    fs::read(component_path(package)).expect("the component")
 }
 
 /// Installs the conformance plugin in `folder` as an analyzer.

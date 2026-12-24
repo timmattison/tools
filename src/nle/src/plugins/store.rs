@@ -6,15 +6,17 @@ use std::path::{Path, PathBuf};
 use nle_plugins::{Host, HostError};
 
 use super::directory::{self, InstalledPlugins};
+use super::install::{self, Download, Downloader, InstallError};
 use crate::error::NleError;
 use crate::settings::{PluginLimits, Settings};
 
 #[cfg(test)]
 mod tests;
 
-/// The reason why no plugin loads when the system names no data directory.
-const NO_DATA_DIRECTORY: &str = "the system names no data directory, thus the editor finds no \
-     plugin. Set the variable HOME, and start the editor again.";
+/// The reason why no plugin loads or installs when the system names no data
+/// directory.
+const NO_DATA_DIRECTORY: &str = "the system names no data directory, thus the editor has no \
+     plugins directory. Set the variable HOME, and start the editor again.";
 
 /// The reason why the settings are not saved when the system names no
 /// configuration directory.
@@ -32,6 +34,7 @@ pub struct PluginStore {
     directory: Option<PathBuf>,
     settings: Option<PathBuf>,
     host: HostFn,
+    downloader: Downloader,
 }
 
 impl PluginStore {
@@ -43,7 +46,15 @@ impl PluginStore {
             directory,
             settings,
             host,
+            downloader: Downloader::default(),
         }
+    }
+
+    /// This store with the client of a test server.
+    #[cfg(test)]
+    pub(crate) fn with_downloader(mut self, downloader: Downloader) -> Self {
+        self.downloader = downloader;
+        self
     }
 
     /// The store of the user who runs the editor.
@@ -82,6 +93,46 @@ impl PluginStore {
         }
     }
 
+    /// Downloads the plugin of the manifest at `url` into the memory, for the
+    /// consent of the person. It writes no file.
+    ///
+    /// # Errors
+    ///
+    /// Gives an [`InstallError`] when the download fails, when it breaks a rule,
+    /// or when the directory holds a plugin with this name from a different
+    /// source. The editor then downloads no component.
+    pub async fn download(&self, url: &str) -> Result<Download, InstallError> {
+        let directory = self.install_directory()?;
+        let offer = self.downloader.offer(url).await?;
+        let name = offer.manifest().name().clone();
+        let source = offer.source().clone();
+        blocking(move || install::check(&directory, &name, &source)).await?;
+        offer.component().await
+    }
+
+    /// Installs `download`, which the person accepted. The next [`Self::load`]
+    /// gives the plugin. The trial load of the plugin gets `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Gives the error of [`install::install`].
+    pub async fn install(
+        &self,
+        download: Download,
+        limits: PluginLimits,
+    ) -> Result<(), InstallError> {
+        let directory = self.install_directory()?;
+        let host = self.host;
+        blocking(move || install::install(&download, &directory, limits.into(), host)).await
+    }
+
+    /// The directory that an install writes to.
+    fn install_directory(&self) -> Result<PathBuf, InstallError> {
+        self.directory
+            .clone()
+            .ok_or(InstallError::NoDirectory(NO_DATA_DIRECTORY))
+    }
+
     /// Loads each plugin of the directory on a blocking thread, because the
     /// compile of a component takes time. Each call of a plugin gets `limits`.
     pub async fn load(&self, limits: PluginLimits) -> InstalledPlugins {
@@ -102,4 +153,14 @@ impl PluginStore {
             ))
             })
     }
+}
+
+/// Runs `work` of an install on a blocking thread, because it reads and writes
+/// files, and because it compiles a component.
+async fn blocking(
+    work: impl FnOnce() -> Result<(), InstallError> + Send + 'static,
+) -> Result<(), InstallError> {
+    crate::commands::run_blocking(move || Ok(work()))
+        .await
+        .unwrap_or_else(|error| Err(InstallError::Bug(error.to_string())))
 }
