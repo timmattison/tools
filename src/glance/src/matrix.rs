@@ -120,6 +120,16 @@ impl<T> Bands<T> {
         Ok(Bands { items, geometry })
     }
 
+    /// Takes the item of the one band of a wide frame: the CPU chart is above the
+    /// memory chart, and each chart is as wide as the panel.
+    #[must_use]
+    pub fn wide(item: T) -> Bands<T> {
+        Bands {
+            items: vec![item],
+            geometry: ONE_BAND,
+        }
+    }
+
     /// Makes one item from each item, in the same order.
     #[must_use]
     pub fn map<'a, U>(&'a self, make: impl FnMut(&'a T) -> U) -> Bands<U> {
@@ -212,9 +222,10 @@ fn draw_band(band: &Band<'_>, geometry: Geometry, area: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chart::{Pixmap, Rgba, CRITICAL};
+    use crate::chart::{Layout, Pixmap, Rgba, CRITICAL};
     use crate::cpu::{CpuShare, Ticks};
     use crate::pressure::Pressure;
+    use std::num::NonZeroUsize;
 
     /// The heights of the bands of 1, 2, and 3 hosts.
     const HEIGHTS: [(usize, u32); 3] = [(1, 64), (2, 32), (3, 21)];
@@ -225,10 +236,14 @@ mod tests {
     /// A pixel of the panel that shows nothing.
     const BLACK: Rgb = [0, 0, 0];
 
+    /// The number of samples that a wide band shows.
+    const WIDE_SAMPLES: u32 = 62;
+
     /// A history of `count` samples that are all different. `seed` makes the
-    /// histories of two hosts different.
+    /// histories of two hosts different. The history can hold the samples of a
+    /// wide band.
     fn history(seed: u32, count: u32) -> History<Sample> {
-        let mut history = History::new(COLUMNS.into());
+        let mut history = History::new(NonZeroUsize::new(62).unwrap());
         for step in 0..count {
             let user = (step * 7 + seed * 13) % 60;
             let system = (step * 3 + seed * 5) % 40;
@@ -389,6 +404,108 @@ mod tests {
             assert_frame(&frame, count, height, |band, x, y| {
                 on_black(images[band].pixel(x, y))
             });
+        }
+    }
+
+    /// The frame of one wide band.
+    fn wide_frame(name: &str, history: &History<Sample>, failed: bool) -> Frame {
+        Frame::draw(&Bands::wide(Band {
+            name,
+            history,
+            failed,
+        }))
+    }
+
+    /// Asserts that the last row of the panel is black, and that each other pixel
+    /// is the one that `expected` gives for the column and the row.
+    fn assert_wide_frame(frame: &Frame, expected: impl Fn(usize, usize) -> Rgb) {
+        assert_eq!(frame.rgb().len(), 64 * 64 * 3);
+        for y in 0..64 {
+            for x in 0..64 {
+                let color = if y < 63 { expected(x, y) } else { BLACK };
+                assert_eq!(pixel(frame, x, y), color, "({x}, {y})");
+            }
+        }
+    }
+
+    /// Whether a pixel of a wide band is on a border of a chart.
+    fn on_wide_border(x: usize, y: usize) -> bool {
+        [0, 63].contains(&x) || [0, 31, 62].contains(&y)
+    }
+
+    #[test]
+    fn a_wide_band_is_the_wide_image_of_the_charts_on_black() {
+        let history = history(0, WIDE_SAMPLES);
+        let geometry = Geometry::new(32, NonZeroU16::new(62).unwrap(), 1).unwrap();
+        let geometry = geometry.with_layout(Layout::Wide);
+        let image = chart::render(&history, geometry, Appearance::Dark);
+        assert_wide_frame(&wide_frame("", &history, false), |x, y| {
+            let [x, y] = [x, y].map(|side| u32::try_from(side).unwrap());
+            on_black(image.pixel(x, y))
+        });
+    }
+
+    #[test]
+    fn a_wide_band_with_no_sample_shows_two_empty_charts_one_above_the_other() {
+        // White at 85% on black.
+        let line = [217; 3];
+        assert_wide_frame(&wide_frame("", &history(0, 0), false), |x, y| {
+            if on_wide_border(x, y) {
+                line
+            } else {
+                BLACK
+            }
+        });
+    }
+
+    /// The columns and the rows of the pixels that are different in two frames.
+    fn differences(one: &Frame, other: &Frame) -> Vec<(usize, usize)> {
+        (0..64)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(one, x, y) != pixel(other, x, y))
+            .collect()
+    }
+
+    #[test]
+    fn a_wide_band_with_one_sample_has_ink_only_in_the_column_62() {
+        let empty = wide_frame("", &history(1, 0), false);
+        let ink = differences(&wide_frame("", &history(1, 1), false), &empty);
+        assert!(ink.iter().all(|&(x, _)| x == 62), "{ink:?}");
+        // The sample has a busy CPU and memory in use, so each chart has a column
+        // that stands on its bottom border.
+        assert!(ink.contains(&(62, 30)), "no CPU column: {ink:?}");
+        assert!(ink.contains(&(62, 61)), "no memory column: {ink:?}");
+    }
+
+    #[test]
+    fn a_wide_band_with_the_failure_mark_has_red_borders_and_the_same_columns() {
+        let [red, green, blue, _] = CRITICAL;
+        let history = history(2, WIDE_SAMPLES);
+        let plain = wide_frame("", &history, false);
+        assert_wide_frame(&wide_frame("", &history, true), |x, y| {
+            if on_wide_border(x, y) {
+                [red, green, blue]
+            } else {
+                pixel(&plain, x, y)
+            }
+        });
+    }
+
+    /// The name is only in the interior of the CPU chart, over empty charts and
+    /// over full ones.
+    #[test]
+    fn the_name_of_a_wide_band_changes_no_pixel_of_the_memory_chart() {
+        for samples in [0, WIDE_SAMPLES] {
+            let history = history(3, samples);
+            let plain = wide_frame("", &history, false);
+            for name in ["m1-ts", "M4-Pro-Mac-Mini", "M4-Pro-Mac-Mini2"] {
+                let ink = differences(&wide_frame(name, &history, false), &plain);
+                assert!(!ink.is_empty(), "{name} has no ink");
+                for (x, y) in ink {
+                    let inside = (1..=62).contains(&x) && (1..=30).contains(&y);
+                    assert!(inside, "{name}, {samples} samples: ({x}, {y})");
+                }
+            }
         }
     }
 
