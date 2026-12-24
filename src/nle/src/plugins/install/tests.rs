@@ -1,0 +1,362 @@
+//! The tests of the folders of an install. Each test has a plugins directory of
+//! its own, and no test uses the network.
+
+use std::collections::BTreeMap;
+
+use super::super::directory::{self, folder_name, InstalledPlugins};
+use super::super::fixtures::{component_of, host, install_in, manifest_of, EVENT_FORM, SPAN_FORM};
+use super::*;
+
+/// The URL of the plugin of each test.
+const URL: &str = "https://example.com/grid/plugin.json";
+/// The name of the plugin of `EVENT_FORM`, and of its folder after an install.
+const GRID: &str = "snap-to-grid";
+
+/// The example plugin `EVENT_FORM` at `version`, as a download from `url`.
+/// `change` changes its manifest.
+fn download_with(
+    url: &str,
+    version: &str,
+    component: Vec<u8>,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> Download {
+    let mut manifest = manifest_of(EVENT_FORM);
+    manifest["version"] = version.into();
+    change(&mut manifest);
+    let text = manifest.to_string();
+    let manifest = Manifest::parse(&text).expect("a valid manifest");
+    let source = PluginUrl::parse(url).expect("a URL");
+    Download::new(source, text, manifest, component)
+}
+
+fn grid(version: &str) -> Download {
+    download_with(URL, version, component_of(EVENT_FORM), |_| {})
+}
+
+/// A plugins directory that does not exist yet.
+struct Directory {
+    _home: TempDir,
+    path: PathBuf,
+}
+
+impl Directory {
+    fn new() -> Self {
+        let home = tempfile::tempdir().expect("a temporary folder");
+        let path = home.path().join("nle").join("plugins");
+        Self { _home: home, path }
+    }
+
+    fn install(&self, download: &Download) -> Result<(), InstallError> {
+        install(download, &self.path, Limits::default(), || Ok(host()))
+    }
+
+    /// What the next start of the editor loads.
+    fn load(&self) -> InstalledPlugins {
+        directory::load(&self.path, Limits::default(), || Ok(host()))
+    }
+
+    /// The name and the version of each plugin that the next start loads. Each
+    /// folder must load.
+    fn loaded(&self) -> Vec<(String, String)> {
+        let plugins = self.load();
+        assert_eq!(plugins.failed, []);
+        assert_eq!(plugins.problem, None);
+        plugins
+            .loaded
+            .iter()
+            .map(|plugin| {
+                let manifest = &plugin.manifest;
+                (manifest.name().to_string(), manifest.version().to_string())
+            })
+            .collect()
+    }
+
+    /// Each file below the directory with its content, and each empty folder.
+    /// The lock file is not in the list, because an install leaves it.
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn add(folder: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            let entries: Vec<PathBuf> = fs::read_dir(folder)
+                .expect("a folder")
+                .map(|entry| entry.expect("an entry").path())
+                .collect();
+            if entries.is_empty() {
+                files.insert(folder.to_path_buf(), Vec::new());
+            }
+            for path in entries {
+                if path.is_dir() {
+                    add(&path, files);
+                } else if folder_name(&path) != LOCK_FILE {
+                    files.insert(path.clone(), fs::read(&path).expect("a file"));
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        if self.path.exists() {
+            add(&self.path, &mut files);
+        }
+        files
+    }
+
+    /// The name of each file and folder in the directory, with no lock file.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.path)
+            .expect("the directory")
+            .map(|entry| folder_name(&entry.expect("an entry").path()))
+            .filter(|name| name != LOCK_FILE)
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// The one loaded plugin, `snap-to-grid` at `version`.
+fn only_grid(version: &str) -> Vec<(String, String)> {
+    vec![(GRID.to_owned(), version.to_owned())]
+}
+
+#[test]
+fn an_install_writes_the_plugin_and_its_source_and_nothing_else() {
+    let directory = Directory::new();
+    let download = grid("1.0.0");
+    directory.install(&download).expect("an install");
+
+    assert_eq!(directory.names(), [GRID]);
+    let folder = directory.path.join(GRID);
+    let mut files = directory.files();
+    let record = files.remove(&folder.join("source.json")).expect("a record");
+    let record: serde_json::Value = serde_json::from_slice(&record).expect("JSON");
+    assert_eq!(
+        record,
+        serde_json::json!({"url": URL, "sha256": download.sha256()})
+    );
+    let expected = [
+        (
+            folder.join("plugin.json"),
+            download.manifest_text().as_bytes().to_vec(),
+        ),
+        (folder.join("plugin.wasm"), component_of(EVENT_FORM)),
+    ];
+    assert_eq!(files, BTreeMap::from(expected));
+    assert_eq!(directory.loaded(), only_grid("1.0.0"));
+}
+
+#[test]
+fn a_component_in_a_folder_of_the_plugin_installs() {
+    let directory = Directory::new();
+    let download = download_with(URL, "1.0.0", component_of(EVENT_FORM), |manifest| {
+        manifest["entry"] = "./dist/日本/grid.wasm".into();
+    });
+    directory.install(&download).expect("an install");
+    assert!(directory
+        .path
+        .join(GRID)
+        .join("dist/日本/grid.wasm")
+        .is_file());
+    assert_eq!(directory.loaded(), only_grid("1.0.0"));
+}
+
+/// A person can give the folder of an installed plugin a different name. An
+/// update then finds the folder by the name of the plugin.
+#[test]
+fn an_update_from_the_same_url_replaces_the_old_copy() {
+    for renamed in [None, Some("My Grid 日本語")] {
+        let directory = Directory::new();
+        install_in(SPAN_FORM, &directory.path.join("dilation"));
+        directory.install(&grid("1.0.0")).expect("an install");
+        let mut folder = directory.path.join(GRID);
+        if let Some(name) = renamed {
+            fs::rename(&folder, directory.path.join(name)).expect("a new name");
+            folder = directory.path.join(name);
+        }
+        fs::write(folder.join("old.txt"), "old").expect("a file of the old copy");
+
+        let update = grid("2.0.0");
+        check(&directory.path, update.manifest().name(), update.source()).expect("an update");
+        directory.install(&update).expect("an update");
+        assert_eq!(directory.names(), ["dilation", GRID]);
+        assert!(!directory.path.join(GRID).join("old.txt").exists());
+        let versions = directory.loaded();
+        assert_eq!(versions[1..], only_grid("2.0.0"), "{versions:?}");
+    }
+}
+
+/// Decision D-813-1.
+#[test]
+fn a_plugin_from_a_different_source_stays_and_the_error_names_it() {
+    type Prepare = fn(&Directory);
+    let cases: [(&str, Option<&str>, Prepare); 5] = [
+        ("by-hand", None, |directory| {
+            install_in(EVENT_FORM, &directory.path.join("by-hand"));
+        }),
+        (
+            GRID,
+            Some("https://example.org/grid/plugin.json"),
+            |directory| {
+                let other = download_with(
+                    "https://example.org/grid/plugin.json",
+                    "1.0.0",
+                    component_of(EVENT_FORM),
+                    |_| {},
+                );
+                directory.install(&other).expect("an install");
+            },
+        ),
+        // The folder of the install is there, and it holds something else.
+        (GRID, None, |directory| {
+            install_in(SPAN_FORM, &directory.path.join(GRID));
+        }),
+        (GRID, None, |directory| {
+            fs::create_dir_all(directory.path.join(GRID)).expect("an empty folder");
+        }),
+        // One of the two folders is from the same URL.
+        ("copy", None, |directory| {
+            directory.install(&grid("1.0.0")).expect("an install");
+            install_in(EVENT_FORM, &directory.path.join("copy"));
+        }),
+    ];
+    for (folder, url, prepare) in cases {
+        let directory = Directory::new();
+        prepare(&directory);
+        let before = directory.files();
+        let update = grid("2.0.0");
+        for error in [
+            check(&directory.path, update.manifest().name(), update.source()),
+            directory.install(&update),
+        ] {
+            let error = error.expect_err(folder);
+            let text = error.to_string();
+            let InstallError::Occupied {
+                folder: named,
+                source_url,
+                ..
+            } = error
+            else {
+                panic!("{folder}: {text}");
+            };
+            assert_eq!(named, directory.path.join(folder));
+            assert_eq!(source_url.as_deref(), url);
+            assert!(text.contains(&named.display().to_string()), "{text}");
+            let source = url.unwrap_or("a person put it there");
+            assert!(text.contains(source), "{text}");
+        }
+        assert_eq!(directory.files(), before, "{folder}");
+    }
+}
+
+/// Two copies of one folder do not load, and an update of one of them does not
+/// help.
+#[test]
+fn two_copies_from_the_same_url_stay() {
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    let copy = directory.path.join("copy");
+    fs::create_dir(&copy).expect("a folder");
+    for file in ["plugin.json", "plugin.wasm", "source.json"] {
+        fs::copy(directory.path.join(GRID).join(file), copy.join(file)).expect("a copy");
+    }
+    let before = directory.files();
+    let error = directory.install(&grid("2.0.0")).expect_err("two copies");
+    assert!(matches!(error, InstallError::Occupied { .. }), "{error}");
+    assert_eq!(directory.files(), before);
+}
+
+#[test]
+fn a_plugin_with_a_different_name_does_not_stop_an_install() {
+    let directory = Directory::new();
+    install_in(SPAN_FORM, &directory.path.join("dilation"));
+    fs::create_dir(directory.path.join("空")).expect("a folder with no manifest");
+    let download = grid("1.0.0");
+    check(
+        &directory.path,
+        download.manifest().name(),
+        download.source(),
+    )
+    .expect("no conflict");
+    directory.install(&download).expect("an install");
+    assert_eq!(directory.names(), ["dilation", GRID, "空"]);
+}
+
+/// Decision D-813-2.
+#[test]
+fn a_plugin_that_does_not_load_installs_nothing_and_keeps_the_old_copy() {
+    let broken = || download_with(URL, "2.0.0", b"not a component".to_vec(), |_| {});
+    let wrong_type = || {
+        download_with(URL, "2.0.0", component_of(EVENT_FORM), |manifest| {
+            manifest["type"] = "analyzer".into();
+        })
+    };
+    for (download, text) in [
+        (broken(), "is not a usable WASM component"),
+        (wrong_type(), "does not export the interface"),
+    ] {
+        for installed in [false, true] {
+            let directory = Directory::new();
+            if installed {
+                directory.install(&grid("1.0.0")).expect("an install");
+            }
+            let before = directory.files();
+            let error = directory.install(&download).expect_err(text);
+            assert!(matches!(error, InstallError::Load(_)), "{error}");
+            assert!(error.to_string().contains(text), "{error}");
+            assert_eq!(directory.names(), vec![GRID; usize::from(installed)]);
+            if installed {
+                assert_eq!(directory.files(), before);
+                assert_eq!(directory.loaded(), only_grid("1.0.0"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_host_that_does_not_start_installs_nothing() {
+    let directory = Directory::new();
+    let host = HostError::Runtime("no 日本語".to_owned());
+    let error = install(&grid("1.0.0"), &directory.path, Limits::default(), || {
+        Err(&host)
+    })
+    .expect_err("no host");
+    assert!(error.to_string().contains(&host.to_string()), "{error}");
+    assert_eq!(directory.names(), [""; 0]);
+}
+
+/// The server decides the bytes of the component. Without this rule, they take
+/// the place of the manifest that the person accepted.
+#[test]
+fn a_component_never_replaces_the_manifest_or_the_record() {
+    for name in ["plugin.json", "source.json", "./plugin.json"] {
+        let directory = Directory::new();
+        let download = download_with(URL, "1.0.0", b"{}".to_vec(), |manifest| {
+            manifest["entry"] = name.into();
+        });
+        let error = directory.install(&download).expect_err(name);
+        assert!(matches!(error, InstallError::Entry { .. }), "{error}");
+        assert_eq!(directory.names(), [""; 0]);
+    }
+}
+
+/// A file has the name of the new folder, thus the second rename fails.
+#[test]
+fn a_failed_rename_puts_the_old_copy_back() {
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    let renamed = directory.path.join("renamed");
+    fs::rename(directory.path.join(GRID), renamed).expect("a new name");
+    fs::write(directory.path.join(GRID), "a file").expect("a file");
+    let before = directory.files();
+    let error = directory.install(&grid("2.0.0")).expect_err("a file");
+    assert!(matches!(error, InstallError::Write { .. }), "{error}");
+    assert!(error.to_string().contains(GRID), "{error}");
+    assert_eq!(directory.files(), before);
+    assert_eq!(directory.loaded(), only_grid("1.0.0"));
+}
+
+#[test]
+fn a_directory_that_cannot_be_written_gives_its_path() {
+    let directory = Directory::new();
+    let parent = directory.path.parent().expect("a parent");
+    fs::write(parent, "a file").expect("a file in the place of the parent");
+    let error = directory.install(&grid("1.0.0")).expect_err("no directory");
+    assert!(matches!(error, InstallError::Write { .. }), "{error}");
+    let path = directory.path.display().to_string();
+    assert!(error.to_string().contains(&path), "{error}");
+}

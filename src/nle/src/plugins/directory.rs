@@ -197,7 +197,7 @@ pub fn load<'h>(
 
 /// The plugin folders in `directory`, in the order of their names. A broken
 /// link counts as a folder, thus the user sees why it does not load.
-fn plugin_folders(directory: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn plugin_folders(directory: &Path) -> io::Result<Vec<PathBuf>> {
     let mut folders = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;

@@ -4,10 +4,46 @@
 //!    component. The two stay in memory.
 //! 2. The window shows the facts of the [`Download`]. When the person refuses,
 //!    the download goes away, and no file exists.
+//! 3. [`install`] writes the plugin into a new folder whose name starts with
+//!    [`NEW_PREFIX`], and it loads the plugin from there. When a step fails, it
+//!    deletes that folder.
+//! 4. For an update, it renames the old folder to [`OLD_PREFIX`] and the name of
+//!    the plugin. Then it renames the new folder into place, and it deletes the
+//!    old one.
+//!
+//! A crash can leave a folder of step 3 or step 4. The next load of the plugins
+//! directory calls [`recover`], which puts the old folder back when no new one is
+//! in its place, and which deletes each other rest. [`Lock`] keeps the two apart,
+//! also in two editors.
+
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use nle_plugins::{Host, HostError, Limits, Manifest, PluginFolder, PluginName};
+use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
+
+use super::directory::{plugin_folders, FailedFolder};
 
 mod download;
+#[cfg(test)]
+mod tests;
 
-pub use download::{Download, Downloader, Offer, MAX_COMPONENT_BYTES};
+pub use download::{Download, Downloader, Offer, PluginUrl, MAX_COMPONENT_BYTES};
+
+/// The file beside the manifest that keeps the source of an installed plugin.
+const RECORD_FILE: &str = "source.json";
+
+/// The start of the name of the folder that an install writes.
+const NEW_PREFIX: &str = ".nle-new-";
+
+/// The start of the name of the old folder during an update. The name of the
+/// plugin comes after it.
+const OLD_PREFIX: &str = ".nle-old-";
+
+/// The file that an install and a recovery lock.
+const LOCK_FILE: &str = ".nle-lock";
 
 /// The reason why the editor does not install a plugin: the fact, and then the
 /// next step.
@@ -79,4 +115,121 @@ pub enum InstallError {
         /// One or more sentences.
         reason: String,
     },
+    /// The plugins directory holds a plugin with this name from a different
+    /// source.
+    #[error(
+        "the plugin `{name}` is installed already in the folder {}, {}. An install \
+         replaces only the one copy of a plugin that came from the same URL. Delete that folder, \
+         and install the plugin again.",
+        folder.display(),
+        source_text(.source_url.as_deref())
+    )]
+    Occupied {
+        /// The name of the plugin.
+        name: PluginName,
+        /// The folder of the installed plugin.
+        folder: PathBuf,
+        /// The URL of the installed plugin, or `None` when no install wrote the
+        /// folder.
+        source_url: Option<String>,
+    },
+    /// The component has the name of a file that the install writes.
+    #[error(
+        "the component of the plugin has the name of a different file of the plugin folder: \
+         {name:?}. Tell the author of the plugin to give the component a different name."
+    )]
+    Entry {
+        /// The path of the component in the folder.
+        name: String,
+    },
+    /// The plugin does not load. The old copy of it stays.
+    #[error(
+        "the downloaded plugin does not load, thus the editor deleted its files and installed \
+         nothing: {0}"
+    )]
+    Load(String),
+    /// A different install runs.
+    #[error("a different editor installs a plugin now. Wait for its end, and try again.")]
+    Busy,
+    /// A file or a folder of the plugins directory gave an error.
+    #[error(
+        "the install cannot use {}: {source}. Make sure that you can read and write the plugins \
+         directory and that the disk has space. Then try again.",
+        path.display()
+    )]
+    Write {
+        /// The file or the folder.
+        path: PathBuf,
+        /// The error of the operating system.
+        source: io::Error,
+    },
+    /// The system names no data directory.
+    #[error("{0}")]
+    NoDirectory(&'static str),
+    /// A panic of the editor.
+    #[error(
+        "{0}. This is a bug in the editor, and its cause needs a debug session. No fix is known."
+    )]
+    Bug(String),
+}
+
+/// The source of an installed plugin, for the text of an error.
+fn source_text(url: Option<&str>) -> String {
+    url.map_or_else(
+        || "and that folder names no URL, thus a person put it there".to_owned(),
+        |url| format!("and it came from {url}"),
+    )
+}
+
+/// The content of [`RECORD_FILE`].
+#[derive(Serialize, Deserialize)]
+struct Record {
+    /// The URL of the manifest.
+    url: String,
+    /// The SHA-256 of the component.
+    sha256: String,
+}
+
+/// Makes sure that [`install`] can put the plugin `name` of `source` into
+/// `directory`. The editor calls it before it downloads the component.
+///
+/// # Errors
+///
+/// Gives [`InstallError::Occupied`] when the directory holds a plugin with this
+/// name from a different source, and [`InstallError::Write`] when it cannot be
+/// read.
+pub fn check(directory: &Path, name: &PluginName, source: &PluginUrl) -> Result<(), InstallError> {
+    let _ = (directory, name, source);
+    Ok(())
+}
+
+/// Installs `download` in `directory`, or updates the plugin that came from the
+/// same URL. The caller has the consent of the person. Each call of the plugin
+/// during its trial load gets `limits`.
+///
+/// # Errors
+///
+/// Gives an [`InstallError`] when a plugin with this name has a different source,
+/// when the new plugin does not load, or when a file cannot be written. The
+/// directory then holds the same plugins as before.
+pub fn install<'h>(
+    download: &Download,
+    directory: &Path,
+    limits: Limits,
+    host: impl FnOnce() -> Result<&'h Host, &'h HostError>,
+) -> Result<(), InstallError> {
+    let _ = (download, directory, limits, host);
+    Ok(())
+}
+
+/// Removes what a crash of an install left in `directory`, and gives each folder
+/// that it cannot move or delete. When the crash was between the two renames of
+/// an update, the old copy of the plugin goes back into its place.
+///
+/// It changes only the folders whose names start with [`NEW_PREFIX`] or
+/// [`OLD_PREFIX`]. It does nothing while an install runs, because the folders of
+/// that install are then in use.
+pub(super) fn recover(directory: &Path) -> Vec<FailedFolder> {
+    let _ = directory;
+    Vec::new()
 }

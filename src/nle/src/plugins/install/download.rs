@@ -38,7 +38,7 @@ pub struct PluginUrl(Url);
 impl PluginUrl {
     /// Reads the text that a person wrote. A fragment goes away, because no
     /// server gets it.
-    fn parse(text: &str) -> Result<Self, InstallError> {
+    pub(super) fn parse(text: &str) -> Result<Self, InstallError> {
         let text = text.trim();
         let refuse = |problem: String| {
             Err(InstallError::Url {
@@ -267,13 +267,12 @@ impl Offer {
     pub async fn component(self) -> Result<Download, InstallError> {
         let url = self.source.component(&self.manifest);
         let component = get(&self.client, &url, MAX_COMPONENT_BYTES).await?;
-        Ok(Download {
-            sha256: format!("{:x}", Sha256::digest(&component)),
-            source: self.source,
-            text: self.text,
-            manifest: self.manifest,
+        Ok(Download::new(
+            self.source,
+            self.text,
+            self.manifest,
             component,
-        })
+        ))
     }
 }
 
@@ -288,6 +287,22 @@ pub struct Download {
 }
 
 impl Download {
+    /// The plugin of `source`, whose `manifest` is the manifest of `text`.
+    pub(super) fn new(
+        source: PluginUrl,
+        text: String,
+        manifest: Manifest,
+        component: Vec<u8>,
+    ) -> Self {
+        Self {
+            sha256: format!("{:x}", Sha256::digest(&component)),
+            source,
+            text,
+            manifest,
+            component,
+        }
+    }
+
     /// The URL of the manifest.
     #[must_use]
     pub fn source(&self) -> &PluginUrl {
