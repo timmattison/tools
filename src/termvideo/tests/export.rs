@@ -17,7 +17,7 @@ use termstate::TerminalTheme;
 use termvideo::annotation::{
     Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
 };
-use termvideo::{export_video, Event, EventType, FrameHook, Settings, Source};
+use termvideo::{export_video, Event, EventType, Frame, FrameHook, Settings, Source};
 
 /// The size of the terminal of each test.
 const COLUMNS: u16 = 2;
@@ -56,6 +56,15 @@ fn endless_ffmpeg() -> String {
         testwait::PARTNER_LIFE.as_secs()
     )
 }
+
+/// A fake `ffmpeg` that writes 1 MiB to its stderr before it reads a frame, which
+/// is more than a pipe holds. It reads each frame, and then it fails.
+const FULL_STDERR: &str = "#!/bin/sh
+head -c 1048576 /dev/zero | tr '\\0' '.' >&2
+cat > /dev/null
+echo 'the encoder failed' >&2
+exit 1
+";
 
 /// The font of each frame, so that no frame depends on the fonts of the machine.
 fn font_path() -> PathBuf {
@@ -164,29 +173,17 @@ fn a_hook_gets_the_time_and_the_terminal_of_each_frame() {
     assert_eq!(seen, expected.map(|(time, row)| (time, row.to_string())));
 }
 
-/// Runs [`export`] with an [`endless_ffmpeg`] and a hook that calls `fail` at
-/// the second frame. Returns the result of the export, or `None` when the export
-/// panicked. The `ffmpeg` process must not exist after it.
-fn stop_at_the_second_frame(
-    fail: impl Fn() -> anyhow::Result<()> + Send + 'static,
+/// Runs [`export`] in a thread, and waits for its end. Returns the result of the
+/// export, or `None` when the export panicked.
+fn export_that_ends(
+    dir: &Path,
+    script: String,
+    mut hook: impl FnMut(Frame<'_>) -> anyhow::Result<()> + Send + 'static,
 ) -> Option<anyhow::Result<usize>> {
-    let dir = TempDir::new().expect("temp dir");
     let (sender, receiver) = mpsc::channel();
-    let path = dir.path().to_path_buf();
+    let path = dir.to_path_buf();
     let run = std::thread::spawn(move || {
-        let mut frames = 0;
-        let result = export(
-            &path,
-            &endless_ffmpeg(),
-            Some(&mut |_| {
-                frames += 1;
-                if frames == 2 {
-                    fail()
-                } else {
-                    Ok(())
-                }
-            }),
-        );
+        let result = export(&path, &script, Some(&mut hook));
         // A run that panics sends nothing, and its end drops the sender.
         sender.send(result).expect("the test waits for the result");
     });
@@ -196,6 +193,25 @@ fn stop_at_the_second_frame(
         Err(mpsc::RecvTimeoutError::Timeout) => panic!("the export waits for ffmpeg"),
     };
     assert_eq!(run.join().is_err(), result.is_none());
+    result
+}
+
+/// Runs [`export`] with an [`endless_ffmpeg`] and a hook that calls `fail` at
+/// the second frame. Returns the result of [`export_that_ends`]. The `ffmpeg`
+/// process must not exist after it.
+fn stop_at_the_second_frame(
+    fail: impl Fn() -> anyhow::Result<()> + Send + 'static,
+) -> Option<anyhow::Result<usize>> {
+    let dir = TempDir::new().expect("temp dir");
+    let mut frames = 0;
+    let result = export_that_ends(dir.path(), endless_ffmpeg(), move |_| {
+        frames += 1;
+        if frames == 2 {
+            fail()
+        } else {
+            Ok(())
+        }
+    });
 
     // The first frame is larger than the buffer of a pipe. Thus `ffmpeg` read
     // from it, and before that it wrote its process ID.
@@ -223,4 +239,15 @@ fn the_error_of_a_hook_reaches_the_caller_and_no_ffmpeg_process_stays() {
 fn no_ffmpeg_process_stays_after_a_panic_of_a_hook() {
     let result = stop_at_the_second_frame(|| panic!("the renderer has a bug"));
     assert!(result.is_none(), "the panic reaches the caller");
+}
+
+#[test]
+fn an_ffmpeg_that_fills_its_stderr_gets_each_frame_and_its_error_reaches_the_caller() {
+    let dir = TempDir::new().expect("temp dir");
+    let error = export_that_ends(dir.path(), FULL_STDERR.to_string(), |_| Ok(()))
+        .expect("the export does not panic")
+        .expect_err("ffmpeg fails")
+        .to_string();
+    assert!(error.starts_with("FFmpeg failed: ..."), "the start");
+    assert!(error.ends_with("...the encoder failed\n"), "the end");
 }
