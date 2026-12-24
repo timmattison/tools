@@ -71,9 +71,17 @@ enum LayerKind {
 }
 
 /// Reads a date of the command line.
+///
+/// chrono reads `26-12-01` as a day of the year 26. Thus a date counts only when
+/// its own text is `text`.
 fn parse_date(text: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(text, DATE_FORMAT)
-        .map_err(|error| format!("{error}. Give a date as YYYY-MM-DD, for example 2026-12-24"))
+    let date = NaiveDate::parse_from_str(text, DATE_FORMAT).map_err(|error| error.to_string());
+    date.and_then(|date| {
+        (date.format(DATE_FORMAT).to_string() == text)
+            .then_some(date)
+            .ok_or_else(|| "the form of the date is wrong".to_owned())
+    })
+    .map_err(|error| format!("{error}. Give a date as YYYY-MM-DD, for example 2026-12-24"))
 }
 
 /// Options that do not go together.
