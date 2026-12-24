@@ -1556,6 +1556,16 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         &[("scripts/run.sh", "\"$@\"\n"), checks],
         &[(checks.0, SLOW, 1)],
     );
+    // Each definition that a command can call counts.
+    for (first, second) in [("\"$@\"", "echo skip"), ("echo skip", "\"$@\"")] {
+        assert_hook(
+            &format!(
+                "if test -n \"$CI\"; then\n  run() {{ {first}; }}\nelse\n  run() {{ {second}; }}\nfi\nrun ./scripts/checks.sh\n"
+            ),
+            &[checks],
+            &[(checks.0, SLOW, 1)],
+        );
+    }
     // The words run where the script runs them.
     assert_hook(
         "in_web() { (cd web && \"$@\"); }\nin_web pnpm check\n",
