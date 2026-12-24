@@ -695,7 +695,7 @@ exit 1
 #[test]
 fn a_mount_warning_of_lsof_leaves_an_empty_section_empty() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    write_executable(&directory.path().join("lsof"), LSOF_WITH_A_MOUNT_WARNING)
+    write_executable(directory.path().join("lsof"), LSOF_WITH_A_MOUNT_WARNING)
         .expect("write the fake lsof");
     let child = Sleeper::spawn(&unique_token("spv_mount_warning_"), &[]);
 
