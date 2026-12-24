@@ -72,11 +72,6 @@ const GAP_STARTS: &[&str] = &[
 /// The commands that the reader does not follow today. A later change removes
 /// each entry. Do not add an entry.
 const GAP_COMMANDS: &[&str] = &[
-    "$HOME/.cargo/bin/cargo test",
-    "cargo $FLAGS test",
-    "cargo +$TOOLCHAIN test",
-    "cargo --color=$COLOR test",
-    "cargo $SUBCOMMAND",
     "$RUNNER test",
     "./scripts/gone",
     "bash scripts/gone",

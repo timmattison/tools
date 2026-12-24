@@ -617,6 +617,11 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "cargo +nightly --locked test\n",
         "cargo --color never test\n",
         "~/.cargo/bin/cargo test\n",
+        "$HOME/.cargo/bin/cargo test\n",
+        "\"${CARGO_HOME}/bin/cargo\" test\n",
+        "cargo $CARGO_FLAGS test\n",
+        "cargo \"+$TOOLCHAIN\" test\n",
+        "cargo --color=$C test\n",
         "set -e\ncargo fmt --check && cargo test\n",
         "if true; then cargo test; fi\n",
         "FOO=1 env -u BAR timeout 60 cargo test\n",
@@ -652,6 +657,9 @@ fn a_hook_with_fast_checks_is_clean() {
         "cat <<'EOF'\nrun `cargo test` first\nEOF\ncargo fmt --check\n",
         "cat <<-EOF\n\tdon't skip\n\tEOF\n",
         "cat <<\\EOF\n$(cargo test)\nEOF\n",
+        "cargo $FLAGS fmt --check\n",
+        "\"$HOME/.cargo/bin/cargo\" fmt\n",
+        "command -v cargo\n",
     ] {
         assert_hook(hook, &[("scripts/fast.sh", "cargo test\n")], &[]);
     }
@@ -772,6 +780,8 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "\"$SCRIPTS/gone.sh\"\n",
         "pnpm --filter web check\n",
         "pnpm -r run check\n",
+        "cargo \"$SUBCOMMAND\"\n",
+        "cargo() { command cargo \"$@\"; }\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
