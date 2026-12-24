@@ -16,6 +16,8 @@ const JSON_VERSION: u8 = 1;
 pub struct Report {
     pub repositories: Vec<Repository>,
     pub problems: Vec<Problem>,
+    /// The entries of `--allow` that the run did not judge.
+    pub notes: Vec<String>,
 }
 
 impl Report {
@@ -39,12 +41,16 @@ impl Report {
     }
 
     /// Writes one table for each repository and the fix of each rule to `out`,
-    /// and each problem to `err`.
+    /// and each note and each problem to `err`.
     pub fn write_text(&self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
         for repository in &self.repositories {
             writeln!(out, "{} ({})", repository.name, repository.path.display())?;
             if !repository.findings.is_empty() {
                 writeln!(out, "{}", table(&repository.findings).trim_fmt())?;
+            }
+            if repository.accepted > 0 {
+                let accepted = counted(repository.accepted, "finding");
+                writeln!(out, " accepted: {accepted}")?;
             }
             if !repository.complete {
                 writeln!(out, " not complete: see the errors")?;
@@ -63,6 +69,9 @@ impl Report {
         }
         out.flush()?;
 
+        for note in &self.notes {
+            writeln!(err, "note: {note}")?;
+        }
         for problem in &self.problems {
             writeln!(err, "error: {}", problem.message)?;
         }
@@ -79,6 +88,7 @@ impl Report {
         let document = json!({
             "version": JSON_VERSION,
             "repositories": self.repositories.iter().map(repository_json).collect::<Vec<_>>(),
+            "notes": self.notes,
             "errors": messages,
         });
         serde_json::to_writer_pretty(&mut *out, &document)?;
@@ -152,6 +162,7 @@ fn repository_json(repository: &Repository) -> Value {
         "path": repository.path.to_string_lossy(),
         "workspaces": workspaces,
         "complete": repository.complete,
+        "accepted": repository.accepted,
         "findings": findings,
     })
 }

@@ -13,6 +13,7 @@
 //! "clean". A directory with no workspace is a problem too, because an audit
 //! that read nothing proves nothing.
 
+mod allow;
 mod debug_info;
 mod discover;
 mod pre_commit;
@@ -45,6 +46,13 @@ pub struct Options {
     /// Print one JSON document and nothing else
     #[arg(long)]
     json: bool,
+
+    /// TOML file with the accepted findings
+    ///
+    /// Each entry is a table [[allow]] with the keys repository, package,
+    /// finding and reason. An entry that matches no finding is a finding.
+    #[arg(long, value_name = "FILE")]
+    allow: Option<PathBuf>,
 }
 
 /// One rule that a repository can break. Its ID is a stable name, which the
@@ -60,9 +68,23 @@ enum Rule {
     BuildScript,
     SlowPreCommit,
     PreCommitNotRead,
+    StaleAllow,
 }
 
 impl Rule {
+    /// Each rule that an entry of `--allow` can name.
+    const ACCEPTABLE: [Self; 9] = [
+        Self::DebugInfoDependencies,
+        Self::DebugInfoWorkspace,
+        Self::TestTargets,
+        Self::BinHarness,
+        Self::UnusedCrateType,
+        Self::ManyBins,
+        Self::BuildScript,
+        Self::SlowPreCommit,
+        Self::PreCommitNotRead,
+    ];
+
     /// The name of the rule in the output.
     const fn id(self) -> &'static str {
         match self {
@@ -75,6 +97,7 @@ impl Rule {
             Self::BuildScript => "build-script",
             Self::SlowPreCommit => "slow-pre-commit",
             Self::PreCommitNotRead => "pre-commit-not-read",
+            Self::StaleAllow => "stale-allow",
         }
     }
 
@@ -111,6 +134,7 @@ impl Rule {
             Self::PreCommitNotRead => {
                 "Read the script. If it starts no slow command, accept the finding with a reason."
             }
+            Self::StaleAllow => "Remove the entry from the file of --allow.",
         }
     }
 }
@@ -140,7 +164,14 @@ struct Problem {
 
 /// Runs the audit, prints its report, and gives the exit code of the program.
 pub fn run(options: &Options) -> ExitCode {
-    let report = audit(options);
+    let entries = match options.allow.as_deref().map(allow::read).transpose() {
+        Ok(entries) => entries.unwrap_or_default(),
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let report = audit(&options.directories, &entries);
 
     let written = if options.json {
         report.write_json(&mut io::stdout().lock())
@@ -158,10 +189,11 @@ pub fn run(options: &Options) -> ExitCode {
     }
 }
 
-/// Reads each workspace below the directories of `options`.
-fn audit(options: &Options) -> Report {
+/// Reads each workspace below the directories `named`, and removes the accepted
+/// findings `entries` from the report.
+fn audit(named: &[PathBuf], entries: &[allow::Entry]) -> Report {
     let mut problems = Vec::new();
-    let directories = discover::directories(&options.directories, &mut problems);
+    let directories = discover::directories(named, &mut problems);
     let workspaces = discover::workspaces(&directories, &mut problems);
     let mut repositories = repository::group(workspaces, &mut problems);
 
@@ -172,14 +204,24 @@ fn audit(options: &Options) -> Report {
         repository.complete = !problems
             .iter()
             .any(|problem| repository.holds(&problem.path));
+        repository.whole = directories
+            .iter()
+            .any(|directory| directory.holds(&repository.path));
+    }
+    let notes = allow::apply(entries, &mut repositories);
+    for repository in &mut repositories {
+        repository.findings.sort_by(|a, b| {
+            (&a.package, a.rule, &a.manifest).cmp(&(&b.package, b.rule, &b.manifest))
+        });
     }
     Report {
         repositories,
         problems,
+        notes,
     }
 }
 
-/// Each finding of one repository, in the order of the output.
+/// Each finding of one repository.
 fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding> {
     let mut findings = pre_commit::findings(&repository.path);
     let recorded = records::packages(&repository.path).unwrap_or_else(|error| {
@@ -211,7 +253,5 @@ fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding
             findings.extend(targets::findings(package, &manifest, &recorded, problems));
         }
     }
-    findings
-        .sort_by(|a, b| (&a.package, a.rule, &a.manifest).cmp(&(&b.package, b.rule, &b.manifest)));
     findings
 }

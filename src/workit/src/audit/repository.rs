@@ -19,6 +19,11 @@ pub struct Repository {
     pub findings: Vec<Finding>,
     /// False when the audit could not read a part of the repository.
     pub complete: bool,
+    /// False when the directories of the run do not hold the top directory. The
+    /// repository can then have a workspace that the run did not see.
+    pub whole: bool,
+    /// The number of the findings that `--allow` removed.
+    pub accepted: usize,
 }
 
 impl Repository {
@@ -79,6 +84,8 @@ pub fn group(workspaces: Vec<Workspace>, problems: &mut Vec<Problem>) -> Vec<Rep
             workspaces,
             findings: Vec::new(),
             complete: true,
+            whole: true,
+            accepted: 0,
         });
     }
     repositories

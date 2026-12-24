@@ -30,6 +30,13 @@ pub struct Directory {
     path: PathBuf,
 }
 
+impl Directory {
+    /// Whether `path`, which is canonical, is this directory or below it.
+    pub fn holds(&self, path: &Path) -> bool {
+        path.starts_with(&self.path)
+    }
+}
+
 /// One Cargo workspace. A package with no workspace around it is one too.
 pub struct Workspace {
     /// The directory of the root manifest.
@@ -138,7 +145,7 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
                         .map(Path::to_path_buf),
                 );
                 let root = metadata.workspace_root;
-                if !directories.iter().any(|dir| root.starts_with(&dir.path)) {
+                if !directories.iter().any(|directory| directory.holds(&root)) {
                     outside.insert(root);
                     continue;
                 }
@@ -157,9 +164,10 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
     }
 
     for directory in directories {
-        let is_below = |path: &Path| path.starts_with(&directory.path);
-        if found.keys().any(|root| is_below(root))
-            || problems.iter().any(|problem| is_below(&problem.path))
+        if found.keys().any(|root| directory.holds(root))
+            || problems
+                .iter()
+                .any(|problem| directory.holds(&problem.path))
         {
             continue;
         }
