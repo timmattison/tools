@@ -43,6 +43,8 @@
 //!   counters. The counters wrap, so the difference wraps too.
 //! - [`pressure`] — the memory pressure level, and the memory in use as a
 //!   percentage.
+//! - [`load`] — the load average of one host, compared with the number of its
+//!   cores.
 //! - [`sample`] — one raw reading of the kernel, and the sample of two
 //!   readings that one column of each chart shows.
 //! - [`history`] — the ring buffer of the last samples. It allocates once.
@@ -121,6 +123,7 @@ pub mod interval;
 #[cfg(target_os = "macos")]
 pub mod launch;
 pub mod live;
+pub mod load;
 pub mod matrix;
 pub mod pressure;
 pub mod procfs;
