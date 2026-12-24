@@ -160,9 +160,9 @@ the entry is not stale.
 | --- | --- |
 | 0 | No finding |
 | 1 | A finding |
-| 2 | A usage error, a directory with no Cargo workspace, or a file that the audit cannot read or parse |
+| 2 | A usage error, a directory with no Cargo workspace, or a file or a directory that the audit cannot read or parse |
 
-A repository with a file that the audit cannot read is never "clean". The error says what to do.
+A repository with a file or a directory that the audit cannot read is never "clean". The error says what to do.
 
 ### JSON
 

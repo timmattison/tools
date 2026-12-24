@@ -8,10 +8,10 @@
 //!
 //! # Fail closed
 //!
-//! A file that the audit cannot read or parse is a [`Problem`], and a run with
-//! a problem exits with [`EXIT_ERROR`]. The repository of a problem is never
-//! "clean". A directory with no workspace is a problem too, because an audit
-//! that read nothing proves nothing.
+//! A file or a directory that the audit cannot read, or a file that it cannot
+//! parse, is a [`Problem`]. A run with a problem exits with [`EXIT_ERROR`]. The
+//! repository of a problem is never "clean". A directory with no workspace is a
+//! problem too, because an audit that read nothing proves nothing.
 
 mod allow;
 mod debug_info;
@@ -157,7 +157,8 @@ struct Finding {
 /// Something that the audit could not read.
 #[derive(Debug)]
 struct Problem {
-    /// The file or the directory of the problem.
+    /// The file or the directory of the problem. When the walk cannot name it,
+    /// the directory that the walk started at.
     path: PathBuf,
     /// The fact, and then the next step.
     message: String,

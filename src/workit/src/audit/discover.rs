@@ -242,7 +242,7 @@ fn walk(root: &Path, packages: &mut BTreeSet<PathBuf>, problems: &mut Vec<Proble
             }
             Ok(_) => {}
             Err(error) => problems.push(Problem {
-                path: root.to_path_buf(),
+                path: failed_path(&error).unwrap_or(root).to_path_buf(),
                 message: format!(
                     "cannot read a part of {}: {error}. Correct the permissions, or audit the \
                      other directories by name.",
@@ -250,6 +250,17 @@ fn walk(root: &Path, packages: &mut BTreeSet<PathBuf>, problems: &mut Vec<Proble
                 ),
             }),
         }
+    }
+}
+
+/// The path that the walk could not read, if `error` names one.
+fn failed_path(error: &ignore::Error) -> Option<&Path> {
+    match error {
+        ignore::Error::WithPath { path, .. } => Some(path),
+        ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
+            failed_path(err)
+        }
+        _ => None,
     }
 }
 
