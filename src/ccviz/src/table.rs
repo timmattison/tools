@@ -569,6 +569,42 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_has_its_own_name_beside_a_layer_with_the_name_other() {
+        let entries_of = |counts: [(&str, usize); 3]| -> Vec<Entry> {
+            counts
+                .into_iter()
+                .flat_map(|(project, count)| {
+                    std::iter::repeat_n(project, count)
+                        .map(|project| user("2026-12-01T12:00:00Z", project))
+                })
+                .collect()
+        };
+        let query = Query {
+            top: NonZeroUsize::MIN,
+            ..BY_PROJECT
+        };
+
+        let kept = entries_of([("other", 2), ("a", 1), ("b", 1)]);
+        let table = aggregate(&kept, &query, &Utc).expect("a table");
+
+        assert_eq!(
+            layers(&table),
+            [("other", [2].as_slice()), ("(other)", [2].as_slice())]
+        );
+        let rest: Vec<bool> = table.layers().iter().map(|layer| layer.is_rest).collect();
+        assert_eq!(rest, [false, true]);
+
+        // A small layer with the name `other` goes into the rest.
+        let small = entries_of([("a", 3), ("b", 1), ("other", 1)]);
+        let table = aggregate(&small, &query, &Utc).expect("a table");
+
+        assert_eq!(
+            layers(&table),
+            [("a", [3].as_slice()), ("other", [2].as_slice())]
+        );
+    }
+
+    #[test]
     fn there_is_no_rest_when_each_layer_keeps_its_name() {
         let entries = [
             user("2026-12-01T12:00:00Z", "b"),
