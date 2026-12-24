@@ -1490,6 +1490,16 @@ fn a_function_is_read_in_the_directory_of_its_call() {
 }
 
 #[test]
+fn a_package_manager_runs_the_program_and_not_a_function_with_its_name() {
+    let hook = |command: &str| format!("cargo() {{ echo skip; }}\n{command}\n");
+    // The shell runs the function, and its arguments are data.
+    assert_hook(&hook("cargo test"), &[], &[]);
+    for command in ["pnpm exec cargo test", "pnpm cargo test"] {
+        assert_hook(&hook(command), &[], &[(HOOK, SLOW, 1)]);
+    }
+}
+
+#[test]
 fn a_cd_that_runs_in_the_shell_of_the_hook_changes_its_directory() {
     let script = ("env.sh", "cd web\n");
     let [top, web, ..] = TWO_DIRECTORIES;
@@ -2186,7 +2196,6 @@ fn the_arguments_name_the_script_of_a_package_manager() {
         ),
         ("run() { yarn workspace \"$@\"; }", "run web check"),
         ("run() { pnpm \"$@\"; }", "run check"),
-        // The package manager cannot run the function.
         ("run() { pnpm exec \"$@\" run; }", "run -s"),
     ] {
         let hook = format!("{function}\n{call}\n");
