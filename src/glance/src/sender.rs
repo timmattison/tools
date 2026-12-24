@@ -8,10 +8,14 @@
 
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::num::NonZeroU16;
 use std::str::FromStr;
 
 use crate::ddp;
+
+/// The last sentence of each refusal of an address: what a person can give.
+const ADDRESS_FORM: &str = "Give a host or host:port, for example 192.0.2.10 or wled.local:4048";
 
 /// The place of the matrix: a host and a UDP port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,14 +45,21 @@ impl Address {
     ///
     /// Returns the error of the resolver, also when the host has no address.
     pub fn resolve(&self) -> io::Result<SocketAddr> {
-        Err(io::ErrorKind::Unsupported.into())
+        (self.host.as_str(), self.port)
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the host has no address"))
     }
 }
 
 impl fmt::Display for Address {
     /// Writes `host:port`, with brackets around an IPv6 address.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.host)
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
     }
 }
 
@@ -75,8 +86,23 @@ pub enum AddressError {
 }
 
 impl fmt::Display for AddressError {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AddressError::Empty => write!(f, "the address of the matrix must not be empty")?,
+            AddressError::LeadingDash { text } => write!(
+                f,
+                "the address of the matrix must not start with \"-\", and \"{text}\" does"
+            )?,
+            AddressError::NoHost { text } => write!(
+                f,
+                "the address of the matrix must name a host, and \"{text}\" names none"
+            )?,
+            AddressError::BadPort { port } => write!(
+                f,
+                "the port of the matrix must be a number from 1 to 65535, and \"{port}\" is not"
+            )?,
+        }
+        write!(f, ". {ADDRESS_FORM}")
     }
 }
 
@@ -95,9 +121,36 @@ impl FromStr for Address {
     /// Returns an error if the text is empty, starts with `-`, has no host, or
     /// has a port that is not a number from 1 to 65535.
     fn from_str(text: &str) -> Result<Address, AddressError> {
+        let owned = || text.to_owned();
+        if text.is_empty() {
+            return Err(AddressError::Empty);
+        }
+        if text.starts_with('-') {
+            return Err(AddressError::LeadingDash { text: owned() });
+        }
+        // An IPv6 address holds colons, so the last colon divides a host from a
+        // port only when the text is not such an address.
+        let (host, port) = match text.rsplit_once(':') {
+            Some((host, port)) if text.parse::<Ipv6Addr>().is_err() && !port.ends_with(']') => {
+                let port = port
+                    .parse::<NonZeroU16>()
+                    .map_err(|_| AddressError::BadPort {
+                        port: port.to_owned(),
+                    })?;
+                (host, port.get())
+            }
+            _ => (text, ddp::PORT),
+        };
+        let host = host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(host);
+        if host.is_empty() {
+            return Err(AddressError::NoHost { text: owned() });
+        }
         Ok(Address {
-            host: text.to_owned(),
-            port: ddp::PORT,
+            host: host.to_owned(),
+            port,
         })
     }
 }
