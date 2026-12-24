@@ -4665,6 +4665,18 @@ fn the_dismiss_button_keeps_its_own_hover_color() {
     }
 }
 
+/// An error of `beta` holds line feeds, and its last line can be a command to
+/// copy. The banner must not join its lines.
+#[test]
+fn the_error_banner_keeps_the_lines_of_a_message() {
+    let banner = rule_body(".error-banner");
+    assert!(banner.contains("white-space: pre-wrap;"), "{banner}");
+    assert!(banner.contains("overflow-wrap: anywhere;"), "{banner}");
+    // The button inherits both rules, thus a long message can make it narrow.
+    let dismiss = rule_body(".error-dismiss");
+    assert!(dismiss.contains("flex-shrink: 0;"), "{dismiss}");
+}
+
 #[test]
 fn the_style_sheet_fits_the_grid_to_the_pane() {
     let pane = rule_body(".preview-screen");
