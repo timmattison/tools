@@ -268,7 +268,7 @@ fn a_drop_keeps_a_change_of_the_other_time_during_the_drag() {
 
     let drag = to_time(press_bar(&project, 15.0), &project, 22.0);
     let changed = with_times(&project, 8.0, 5.0);
-    assert_eq!(dropped(drag, &changed), (8.0, 12.0), "a drag of the handle");
+    assert_eq!(dropped(drag, &changed), (8.0, 14.0), "a drag of the handle");
 }
 
 #[test]
@@ -311,6 +311,65 @@ fn a_drop_at_the_time_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
         drag.drop_edit(&undone).expect("no error")
     });
     assert_eq!(edits, [None, None]);
+}
+
+#[test]
+fn the_drop_after_an_undo_puts_the_annotation_where_the_drag_shows_it() {
+    let project = full_timeline(10.0, 5.0);
+    // The start and the duration that each undo gives back. The clips end at
+    // 60 s.
+    let undos = [
+        (8.0, 5.0),
+        (30.0, 5.0),
+        (62.0, 5.0),
+        (10.0, 10.0),
+        (10.0, 2.0),
+    ];
+    let mut failures = Vec::new();
+    for (grip, press_time) in [(Grip::Body, 10.0), (Grip::End, 15.0)] {
+        for (undone_start, undone_duration) in undos {
+            let undone = with_times(&project, undone_start, undone_duration);
+            for time in [-30.0, 8.0, press_time, 14.8, 18.0, 19.8, 20.0, 100.0] {
+                let press = press_bar(&project, press_time);
+                assert_eq!(press.grip(), grip);
+                let moved = |drag, on: &EditProject, to| to_time_with_playhead(drag, on, to, 20.0);
+                let away = moved(press, &project, press_time + 8.0);
+                let before = moved(away, &project, time);
+                // The undo occurs here, and then the release moves the pointer
+                // to the same place again.
+                let still = span(before, &undone);
+                let released = moved(before, &undone, time);
+                let at_release = span(released, &undone);
+                let case = format!(
+                    "undo to {undone_start} s for {undone_duration} s, {grip:?} to {time} s"
+                );
+                let result = match released.drop_edit(&undone) {
+                    Ok(None) => held(&undone),
+                    Ok(Some(Edit::UpdateAnnotation { annotation })) => Span::of(&annotation),
+                    other => {
+                        failures.push(format!("{case}: the drop gives {other:?}"));
+                        continue;
+                    }
+                };
+                let agrees = |shown: Span| {
+                    (shown.start - result.start).abs() <= TOLERANCE
+                        && (shown.duration - result.duration).abs() <= TOLERANCE
+                };
+                if !(agrees(still) && agrees(at_release)) {
+                    failures.push(format!(
+                        "{case}: shown before the release {still:?}, \
+                         shown at the release {at_release:?}, result {result:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the drag and its drop do not agree in {} cases:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
