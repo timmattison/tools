@@ -115,13 +115,22 @@ fn directory_of(path: &Path) -> PathBuf {
     path.parent().unwrap_or(Path::new("")).to_path_buf()
 }
 
+/// Each path of `paths` in each directory of `bases`.
+fn joined(bases: &[PathBuf], paths: &[String]) -> Vec<PathBuf> {
+    bases
+        .iter()
+        .flat_map(|base| paths.iter().map(|path| base.join(path)))
+        .collect()
+}
+
 /// Where the walk is in one file.
 struct Place<'a> {
     file: &'a Path,
-    /// The directory of the file of `mod name;`.
-    children: PathBuf,
-    /// The directory that the value of a `#[path]` attribute starts at.
-    path_base: PathBuf,
+    /// Each directory that can hold the file of `mod name;`. A condition of a
+    /// `cfg_attr` can give an inline module more than one.
+    children: Vec<PathBuf>,
+    /// Each directory that the value of a `#[path]` attribute can start at.
+    path_bases: Vec<PathBuf>,
     /// True in the tokens of a macro call.
     in_macro: bool,
 }
@@ -132,22 +141,21 @@ impl Place<'_> {
         Self {
             file: self.file,
             children: self.children.clone(),
-            path_base: self.path_base.clone(),
+            path_bases: self.path_bases.clone(),
             in_macro: true,
         }
     }
 
     /// The place in the body of the inline module `name`. A `#[path]` on an
-    /// inline module names its directory.
+    /// inline module names its directory. It can have a condition, thus the
+    /// directory with the name of the module counts too.
     fn inline(&self, name: &str, paths: &[String]) -> Self {
-        let directory = match paths.first() {
-            Some(path) => self.path_base.join(path),
-            None => self.children.join(name),
-        };
+        let mut directories = joined(&self.path_bases, paths);
+        directories.extend(self.children.iter().map(|children| children.join(name)));
         Self {
             file: self.file,
-            children: directory.clone(),
-            path_base: directory,
+            children: directories.clone(),
+            path_bases: directories,
             in_macro: self.in_macro,
         }
     }
@@ -185,8 +193,8 @@ impl Tree {
             tokens,
             &Place {
                 file: &file.path,
-                children: file.children.clone(),
-                path_base: directory_of(&file.path),
+                children: vec![file.children.clone()],
+                path_bases: vec![directory_of(&file.path)],
                 in_macro: false,
             },
         )
@@ -257,21 +265,21 @@ impl Tree {
     /// Adds each file that can hold the module `name`, which `place` declares
     /// with the `#[path]` values `paths`.
     fn add_module(&mut self, name: &str, paths: &[String], place: &Place<'_>) -> Result<(), Error> {
-        let named = paths
-            .iter()
-            .map(|path| SourceFile::owner_of_its_directory(place.path_base.join(path)));
-        let beside = SourceFile {
-            path: place.children.join(format!("{name}.rs")),
-            children: place.children.join(name),
-        };
-        let within = SourceFile::owner_of_its_directory(place.children.join(name).join("mod.rs"));
+        let named = joined(&place.path_bases, paths)
+            .into_iter()
+            .map(SourceFile::owner_of_its_directory);
+        let unnamed = place.children.iter().flat_map(|children| {
+            let beside = SourceFile {
+                path: children.join(format!("{name}.rs")),
+                children: children.join(name),
+            };
+            let within = SourceFile::owner_of_its_directory(children.join(name).join("mod.rs"));
+            [beside, within]
+        });
 
         let known = self.files.len();
-        self.files.extend(
-            named
-                .chain([beside, within])
-                .filter(|file| file.path.is_file()),
-        );
+        self.files
+            .extend(named.chain(unnamed).filter(|file| file.path.is_file()));
         if self.files.len() == known && !place.in_macro {
             return Err(Error::MissingModule {
                 path: place.file.to_path_buf(),
