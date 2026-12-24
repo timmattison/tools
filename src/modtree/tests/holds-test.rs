@@ -144,6 +144,21 @@ fn a_test_in_a_module_file_is_found_where_rustc_reads_the_module() {
 }
 
 #[test]
+fn a_module_that_a_macro_argument_names_counts_as_a_test() {
+    // The walk does not expand a macro, thus it does not know the file.
+    for source in [
+        "macro_rules! mods { ($($m:ident),*) => { $(mod $m;)* } } mods!(a);",
+        "macro_rules! m { ($p:literal) => { #[path = $p] mod b; } } m!(\"x.rs\");",
+    ] {
+        assert_test(
+            source,
+            &[("main.rs", source), ("a.rs", TEST), ("x.rs", TEST)],
+        );
+    }
+    assert_no_test("quote", &[("main.rs", "fn f() { quote! { mod #name; } }")]);
+}
+
+#[test]
 fn a_file_that_no_mod_item_names_is_not_part_of_the_tree() {
     assert_no_test(
         "an orphan",
