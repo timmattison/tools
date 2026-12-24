@@ -252,16 +252,17 @@ fn band_path(band: &Band, y: impl Fn(f64) -> f64) -> String {
 
 /// A smooth curve through `points`, which have the same distance in x.
 ///
-/// It is the monotone cubic curve of Steffen (1990): between two points, the
-/// curve is always between their two values.
+/// It is a monotone cubic curve with the slope 0 at each point, thus it is
+/// always between the values of its two points. Each edge has the same shape
+/// between two buckets, thus the thickness of a layer is also always between
+/// its two values.
 fn curve(points: &[Point]) -> String {
     let mut path = String::new();
     if let Some(start) = points.first() {
         path.push_str(&pair(start.x, start.y));
     }
-    let slopes = tangents(points);
-    for (ends, slopes) in points.windows(2).zip(slopes.windows(2)) {
-        let ([from, to], [slope_from, slope_to]) = (ends, slopes) else {
+    for ends in points.windows(2) {
+        let [from, to] = ends else {
             continue;
         };
         let third = (to.x - from.x) / 3.0;
@@ -269,52 +270,12 @@ fn curve(points: &[Point]) -> String {
         let _ = write!(
             path,
             "C{} {} {}",
-            pair(from.x + third, from.y + third * slope_from),
-            pair(to.x - third, to.y - third * slope_to),
+            pair(from.x + third, from.y),
+            pair(to.x - third, to.y),
             pair(to.x, to.y),
         );
     }
     path
-}
-
-/// The slope of the curve at each point.
-fn tangents(points: &[Point]) -> Vec<f64> {
-    let slopes: Vec<f64> = points
-        .windows(2)
-        .filter_map(|ends| match ends {
-            [from, to] => Some((to.y - from.y) / (to.x - from.x)),
-            _ => None,
-        })
-        .collect();
-    let inner: Vec<f64> = slopes
-        .windows(2)
-        .filter_map(|slopes| match slopes {
-            [before, after] => Some(inner_tangent(*before, *after)),
-            _ => None,
-        })
-        .collect();
-    // An end takes the slope that makes the curvature 0 there.
-    let end = |slope: Option<&f64>, neighbor: Option<&f64>| {
-        let slope = slope.copied().unwrap_or(0.0);
-        neighbor.map_or(slope, |neighbor| (3.0 * slope - neighbor) / 2.0)
-    };
-    let first = end(slopes.first(), inner.first());
-    let last = end(slopes.last(), inner.last());
-    std::iter::once(first)
-        .chain(inner)
-        .chain(std::iter::once(last))
-        .collect()
-}
-
-/// The slope at a point between the slopes of its two sides. At a peak, at a
-/// valley, and beside a flat side, the slope is 0.
-fn inner_tangent(before: f64, after: f64) -> f64 {
-    if before * after <= 0.0 {
-        return 0.0;
-    }
-    let limit = 2.0 * before.abs().min(after.abs());
-    let mean = f64::midpoint(before, after);
-    mean.abs().min(limit).copysign(mean)
 }
 
 /// The two numbers of a point in a path.
@@ -621,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_is_smooth_where_its_data_continue_in_one_direction() {
+    fn an_edge_is_smooth_at_each_bucket() {
         let page = page(&table(&[("a", &[10, 20, 60, 70])]));
 
         for path in paths(&page, 1) {
@@ -631,7 +592,6 @@ mod tests {
                     let slope_before = (stop.1 - before.1) / (stop.0 - before.0);
                     let slope_after = (after.1 - stop.1) / (after.0 - stop.0);
                     assert!((slope_before - slope_after).abs() < 1e-3);
-                    assert!(slope_after.abs() > 1e-3, "the edge has a flat step");
                 }
             }
         }

@@ -66,7 +66,8 @@ The page is one file. It holds inline SVG, CSS, and JavaScript, and it asks the 
 - **The shape.** The baseline is the "wiggle" baseline of
   [Byron and Wattenberg](https://leebyron.com/streamgraph/): it makes the sum of the squared slopes of
   the edges smallest. The layers with the earliest peak are in the middle. An edge is a smooth curve
-  that never goes past its data.
+  that never goes past its data. A layer with the value 0 at two buckets has no thickness between
+  them.
 - **The colors.** The page has 12 colors, and gray for `other`. When `--top` is above 12, the colors
   start again. Two layers side by side never have the same color.
 
