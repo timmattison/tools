@@ -776,6 +776,16 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hook_that_the_audit_cannot_open_is_not_read_and_never_clean() {
+    let fixture = with_hook("cargo fmt --check\n", &[]);
+    let hook = fixture.root.join(REPOSITORY).join(HOOK);
+    fs::remove_file(&hook).expect("the hook is removed");
+    std::os::unix::fs::symlink("gone", &hook).expect("the link is made");
+    fixture.assert_finding("a link to no file", (HOOK, NOT_READ, 1));
+}
+
 /// One entry of the file of accepted findings.
 fn entry(repository: &str, package: &str, finding: &str) -> String {
     format!(
