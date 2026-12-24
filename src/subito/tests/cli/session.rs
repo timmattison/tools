@@ -1,47 +1,16 @@
 //! The session of `subito`, driven against a broker inside the test process.
 //!
-//! The broker binds a port the operating system chooses, speaks the WebSocket
-//! handshake that `rumqttc` demands, and then reads and writes MQTT 3.1.1
-//! packets with the packet reader and writer of `rumqttc` itself. So the test
-//! reaches no network, holds no AWS credential, and needs no fixed port.
-//!
 //! The transport is a plain WebSocket. The presigner and TLS carry their own
 //! tests, and neither belongs in a test of the session.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap and expect in this file is an assertion about the harness the test just built: the listener it bound, the socket it accepted, the packets it wrote, and the lines the session printed back through a channel this file owns. A failure of one of them is a broken harness and not behavior under test, so it must stop the test where it happens and name what was missing. The failures of the session itself are never unwrapped: each test reads the `Result` of `run_until` and asserts on the variant. src/lib.rs raises both lints under cfg(not(test)) for that reason"
-)]
-
-use bytes::BytesMut;
-use futures::{SinkExt, StreamExt};
-use rumqttc::mqttbytes::v4::{
-    ConnAck, ConnectReturnCode, Packet, Publish, SubAck, SubscribeReasonCode,
-};
+use crate::broker::{accept_stream, listening, Broker, STEP_TIMEOUT};
 use rumqttc::{MqttOptions, QoS, Transport};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 use subito::session::{run_forever_with, run_until, Backoff, SessionError};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::handshake::server::{
-    ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
-};
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::WebSocketStream;
-
-/// The largest MQTT packet the broker reads or writes.
-///
-/// This is the limit `rumqttc` puts on its own client, so a packet the broker
-/// accepts is a packet the client accepts.
-const MAX_PACKET_SIZE: usize = 10 * 1024;
-
-/// The longest time one step of a test waits.
-///
-/// Every wait of this file carries this limit, so a test that waits for
-/// something that never arrives fails with a message that names it. A test
-/// that hangs blocks every commit of this repository.
-const STEP_TIMEOUT: Duration = testwait::EVENT_BOUND;
+use tokio::io::AsyncWrite;
+use tokio::net::TcpListener;
 
 /// The longest time a whole test waits for the session and the broker.
 ///
@@ -50,20 +19,8 @@ const STEP_TIMEOUT: Duration = testwait::EVENT_BOUND;
 /// as the last guard against a test that never ends.
 const RUN_TIMEOUT: Duration = testwait::EVENT_BOUND.saturating_mul(5);
 
-/// The header that names the subprotocol of a WebSocket.
-const SUBPROTOCOL_HEADER: &str = "Sec-WebSocket-Protocol";
-
-/// The subprotocol AWS IoT Core and `rumqttc` demand.
-///
-/// `validate_response_headers` of `rumqttc` refuses a handshake answer that
-/// does not carry this value, so the broker must send it.
-const MQTT_SUBPROTOCOL: &str = "mqtt";
-
 /// The path of the MQTT WebSocket.
 const MQTT_PATH: &str = "mqtt";
-
-/// The address the broker binds. Port zero asks the operating system to choose.
-const ANY_LOCAL_PORT: &str = "127.0.0.1:0";
 
 /// Gives a client identifier that no other run of this test shares.
 ///
@@ -76,19 +33,6 @@ fn client_id() -> String {
         .as_nanos();
 
     format!("subito-test-{}-{nanos}", std::process::id())
-}
-
-/// Binds a listener on a port the operating system chooses.
-async fn listening() -> (TcpListener, u16) {
-    let listener = TcpListener::bind(ANY_LOCAL_PORT)
-        .await
-        .expect("the test could not bind a local port");
-    let port = listener
-        .local_addr()
-        .expect("the listener of the test names no address")
-        .port();
-
-    (listener, port)
 }
 
 /// Builds the connection options that reach the broker of this test.
@@ -116,20 +60,31 @@ struct Recorder {
     sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
 }
 
-impl std::io::Write for Recorder {
-    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        self.sender.send(buffer.to_vec()).map_err(|_| {
+impl AsyncWrite for Recorder {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let sent = self.sender.send(buffer.to_vec()).map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "the test dropped the reader of this sink",
             )
-        })?;
+        });
 
-        Ok(buffer.len())
+        Poll::Ready(sent.map(|()| buffer.len()))
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -197,186 +152,6 @@ fn recording() -> (Recorder, Printed) {
             text: String::new(),
         },
     )
-}
-
-/// One subscription the broker read, as the SUBSCRIBE packet names it.
-struct Subscription {
-    /// The packet identifier the client chose.
-    pkid: u16,
-    /// The topic filter the client asked for.
-    topic: String,
-}
-
-/// An MQTT broker that speaks WebSocket, inside the test process.
-struct Broker {
-    socket: WebSocketStream<TcpStream>,
-    /// The bytes that arrived and do not yet make a whole packet.
-    ///
-    /// A WebSocket carries the MQTT byte stream inside binary messages, and one
-    /// message holds any part of that stream: two packets, or half of one. So
-    /// the broker keeps what arrived and reads a packet out of it only when the
-    /// packet is whole.
-    buffer: BytesMut,
-}
-
-impl Broker {
-    /// Accepts one connection and completes the WebSocket handshake.
-    ///
-    /// The listener stays with the caller, so a test that watches a session
-    /// reconnect accepts a second connection on the same port.
-    async fn accept(listener: &TcpListener) -> Self {
-        let (stream, _) = tokio::time::timeout(STEP_TIMEOUT, listener.accept())
-            .await
-            .expect("the session never opened a connection to the broker")
-            .expect("the broker could not accept the connection of the session");
-
-        let socket = tokio_tungstenite::accept_hdr_async(
-            stream,
-            |_: &HandshakeRequest,
-             mut response: HandshakeResponse|
-             -> Result<HandshakeResponse, ErrorResponse> {
-                // `rumqttc` refuses an answer that names no subprotocol.
-                response.headers_mut().insert(
-                    SUBPROTOCOL_HEADER,
-                    HeaderValue::from_static(MQTT_SUBPROTOCOL),
-                );
-                Ok(response)
-            },
-        )
-        .await
-        .expect("the WebSocket handshake of the session failed");
-
-        Self {
-            socket,
-            buffer: BytesMut::new(),
-        }
-    }
-
-    /// Reads the next whole MQTT packet the client sent.
-    async fn read_packet(&mut self) -> Packet {
-        loop {
-            match Packet::read(&mut self.buffer, MAX_PACKET_SIZE) {
-                Ok(packet) => return packet,
-                Err(rumqttc::mqttbytes::Error::InsufficientBytes(_)) => (),
-                Err(error) => panic!("the client sent bytes that are not an MQTT packet: {error}"),
-            }
-
-            let message = tokio::time::timeout(STEP_TIMEOUT, self.socket.next())
-                .await
-                .expect("the client sent no more bytes, and the packet is not whole")
-                .expect("the client closed the connection before it sent a whole packet")
-                .expect("the WebSocket of the broker failed");
-
-            match message {
-                Message::Binary(bytes) => self.buffer.extend_from_slice(&bytes),
-                Message::Ping(_) | Message::Pong(_) => (),
-                other => panic!("the client sent a message that carries no MQTT bytes: {other:?}"),
-            }
-        }
-    }
-
-    /// Writes one MQTT packet as one binary WebSocket message.
-    async fn write_packet(&mut self, packet: &Packet) {
-        let mut bytes = BytesMut::new();
-        packet
-            .write(&mut bytes, MAX_PACKET_SIZE)
-            .expect("the broker built a packet it cannot write");
-
-        self.socket
-            .send(Message::Binary(bytes.freeze()))
-            .await
-            .expect("the broker could not send a packet");
-    }
-
-    /// Reads the CONNECT of the client and accepts the connection.
-    async fn accept_connection(&mut self) {
-        match self.read_packet().await {
-            Packet::Connect(_) => (),
-            other => {
-                panic!("the first packet of an MQTT session is a CONNECT, and this is {other:?}")
-            }
-        }
-
-        self.write_packet(&Packet::ConnAck(ConnAck::new(
-            ConnectReturnCode::Success,
-            false,
-        )))
-        .await;
-    }
-
-    /// Reads one SUBSCRIBE and gives its packet identifier and its topic.
-    async fn read_subscribe(&mut self) -> Subscription {
-        match self.read_packet().await {
-            Packet::Subscribe(subscribe) => {
-                let filter = subscribe
-                    .filters
-                    .first()
-                    .expect("a SUBSCRIBE names at least one topic filter");
-
-                Subscription {
-                    pkid: subscribe.pkid,
-                    topic: filter.path.clone(),
-                }
-            }
-            other => panic!("the client sent {other:?} where a SUBSCRIBE belongs"),
-        }
-    }
-
-    /// Answers one subscription with a grant of `qos`.
-    async fn grant(&mut self, pkid: u16, qos: QoS) {
-        self.write_packet(&Packet::SubAck(SubAck::new(
-            pkid,
-            vec![SubscribeReasonCode::Success(qos)],
-        )))
-        .await;
-    }
-
-    /// Answers one subscription with a refusal.
-    async fn refuse(&mut self, pkid: u16) {
-        self.write_packet(&Packet::SubAck(SubAck::new(
-            pkid,
-            vec![SubscribeReasonCode::Failure],
-        )))
-        .await;
-    }
-
-    /// Sends one message to the client.
-    async fn publish(&mut self, topic: &str, payload: &[u8]) {
-        self.write_packet(&Packet::Publish(Publish::new(
-            topic,
-            QoS::AtMostOnce,
-            payload.to_vec(),
-        )))
-        .await;
-    }
-
-    /// Reads the DISCONNECT of a clean shutdown.
-    async fn read_disconnect(&mut self) {
-        match self.read_packet().await {
-            Packet::Disconnect => (),
-            other => panic!("the client sent {other:?} where a DISCONNECT belongs"),
-        }
-    }
-
-    /// Waits until the client closes the connection.
-    ///
-    /// The broker holds its end open, so the connection ends only when the run
-    /// of the session ends. A client that sends another packet first fails the
-    /// test, because a run that stopped sends nothing.
-    async fn read_nothing_more(&mut self) {
-        loop {
-            let message = tokio::time::timeout(STEP_TIMEOUT, self.socket.next())
-                .await
-                .expect("the client held the connection open, and the run had to stop");
-
-            match message {
-                // The client closed the connection, in one way or the other.
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
-                Some(Ok(other)) => panic!("the client sent {other:?} after the run had to stop"),
-            }
-        }
-    }
 }
 
 /// A shutdown that never answers, for a test that ends the run another way.
@@ -1079,6 +854,51 @@ async fn a_policy_that_denies_every_topic_is_never_tried_again() {
 }
 
 #[tokio::test]
+async fn a_closed_message_sink_is_never_tried_again() {
+    let (listener, port) = listening().await;
+    let topics = vec!["sensors/#".to_string()];
+    let (mut messages, printed) = recording();
+    // This is the pipe of a `head` that ended.
+    drop(printed);
+    let (mut reports, _reported) = recording();
+
+    let session = run_forever_with(
+        move || async move { Ok(options_for(port)) },
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        never(),
+        quick_backoff(),
+    );
+
+    let script = async {
+        let mut broker = Broker::accept(&listener).await;
+        broker.accept_connection().await;
+
+        let subscribe = broker.read_subscribe().await;
+        broker.grant(subscribe.pkid, QoS::AtMostOnce).await;
+        broker.publish("sensors/kitchen", b"21").await;
+        broker.read_nothing_more().await;
+
+        // A sink that refused one line refuses every line after it, so another
+        // attempt only loses the next message in the same way.
+        no_second_connection(&listener).await;
+    };
+
+    let result = together(session, script).await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(SessionError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe
+        ),
+        "a closed message sink ends the run and says so: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_interrupt_ends_the_wait_between_two_attempts() {
     let (listener, port) = listening().await;
     let topics = vec!["sensors/#".to_string()];
@@ -1134,5 +954,185 @@ async fn an_interrupt_ends_the_wait_between_two_attempts() {
     assert!(
         result.is_ok(),
         "an interrupt ends the run and is not a failure: {result:?}"
+    );
+}
+
+/// A sink that never takes a byte, as a pipe that nobody reads.
+struct Unread {
+    /// Tells the test that the session asked this sink to take its first bytes.
+    asked: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl AsyncWrite for Unread {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+        _buffer: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if let Some(asked) = self.asked.take() {
+            asked.send(()).ok();
+        }
+
+        Poll::Pending
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The interrupt of this test arrives while the report of a retry waits.
+#[tokio::test]
+async fn an_interrupt_ends_a_run_whose_reports_nobody_reads() {
+    let topics = vec!["sensors/#".to_string()];
+    let (mut messages, _printed) = recording();
+    let (asked, waits) = tokio::sync::oneshot::channel::<()>();
+    let mut reports = Unread { asked: Some(asked) };
+
+    let run = run_forever_with(
+        || async { Err(SessionError::connect("no credentials".into())) },
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        async move {
+            waits.await.ok();
+            Ok(())
+        },
+        Backoff::new(STEP_TIMEOUT, STEP_TIMEOUT),
+    );
+
+    let ended = tokio::time::timeout(STEP_TIMEOUT, run)
+        .await
+        .expect("the supervisor waited for its report and did not answer the interrupt");
+
+    assert!(ended.is_ok(), "the interrupt ends the run: {ended:?}");
+}
+
+/// A lost network gives attempts that connect and get no answer.
+#[tokio::test]
+async fn an_interrupt_during_an_attempt_to_connect_opens_no_second_connection() {
+    let (listener, port) = listening().await;
+    let topics = vec!["sensors/#".to_string()];
+    let (mut messages, _printed) = recording();
+    let (mut reports, _reported) = recording();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+
+    let session = run_until(
+        options_for(port),
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        async move {
+            stopped.await.ok();
+            Ok(())
+        },
+    );
+    let mut session = std::pin::pin!(session);
+
+    // The test holds this connection open and never answers its handshake.
+    let silent = tokio::select! {
+        ended = session.as_mut() => panic!("the run ended before the interrupt: {ended:?}"),
+        stream = accept_stream(&listener) => stream,
+    };
+
+    stop.send(())
+        .expect("the session stopped before the interrupt arrived");
+
+    // The listener comes first, so a run that connects again and then ends
+    // fails here too.
+    let ended = tokio::select! {
+        biased;
+        _ = listener.accept() => {
+            panic!("the run opened a second connection after the interrupt")
+        }
+        ended = tokio::time::timeout(STEP_TIMEOUT, session) => {
+            ended.expect("the run did not answer the interrupt")
+        }
+    };
+    drop(silent);
+
+    assert!(
+        ended.is_ok(),
+        "an interrupt ends the run and is not a failure: {ended:?}"
+    );
+}
+
+/// A sink that takes each write and gives the error of that write at the flush.
+///
+/// The standard output of `tokio` does this after the reader closed the pipe.
+struct RefusesAtFlush {
+    taken: Recorder,
+}
+
+impl AsyncWrite for RefusesAtFlush {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.taken).poll_write(context, buffer)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_sink_that_gives_its_error_at_the_flush_ends_the_run() {
+    let (listener, port) = listening().await;
+    let topics = vec!["sensors/#".to_string()];
+    let (taken, mut printed) = recording();
+    let mut messages = RefusesAtFlush { taken };
+    let (mut reports, _reported) = recording();
+
+    let session = run_until(
+        options_for(port),
+        &topics,
+        QoS::AtMostOnce,
+        false,
+        &mut messages,
+        &mut reports,
+        never(),
+    );
+
+    let script = async {
+        let mut broker = Broker::accept(&listener).await;
+        broker.accept_connection().await;
+
+        let filter = broker.read_subscribe().await;
+        broker.grant(filter.pkid, QoS::AtMostOnce).await;
+
+        broker.publish("sensors/kitchen", b"21").await;
+
+        // The session has the message before the connection ends. A run that
+        // misses the error of the flush then fails at once on the connection.
+        printed.lines(3).await;
+        drop(broker);
+    };
+
+    let result = together(session, script).await;
+
+    assert!(
+        matches!(&result, Err(SessionError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe),
+        "a sink that refuses the flush is a failure of the output: {result:?}"
     );
 }

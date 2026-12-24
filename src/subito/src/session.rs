@@ -23,6 +23,9 @@
 //! a failure. The binary gives standard output for the messages and standard
 //! error for the reports, so a user who sends the messages of a run into
 //! another program gets the messages alone.
+//!
+//! The two sinks are asynchronous. A program that does not read its pipe holds a
+//! write to a sink, and the session still reads the stop signal in that time.
 
 use crate::payload::{format_payload, format_topic};
 use rumqttc::{
@@ -30,8 +33,8 @@ use rumqttc::{
 };
 use std::collections::HashMap;
 use std::future::Future;
-use std::io::Write;
 use std::time::Duration;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// The count of requests the channel holds above the count of the topics.
 ///
@@ -94,8 +97,8 @@ pub enum SessionError {
     #[error("the session could not print to its output")]
     Output(#[source] std::io::Error),
 
-    /// The process could not wait for the interrupt signal.
-    #[error("the process could not wait for the interrupt signal")]
+    /// The process could not wait for the signal that stops the run.
+    #[error("the process could not wait for the signal that stops the run")]
     Signal(#[source] std::io::Error),
 
     /// The tool could not build the connection of an attempt.
@@ -164,9 +167,11 @@ impl Default for Backoff {
 /// MQTT client under it reconnects on its own. This function keeps that.
 ///
 /// `shutdown` ends the run at each step of the supervisor: while `connect`
-/// builds the options of an attempt, while the session runs, and while the
-/// tool waits between two attempts. Only the session step has a connection to
-/// close, and that step sends a DISCONNECT before it gives control back.
+/// builds the options of an attempt, while the attempt connects, while the
+/// session runs, and while the tool waits between two attempts. Only an open
+/// session has a connection to close, and its step sends a DISCONNECT before it
+/// gives control back. The session step and the report of a retry also end while
+/// they wait for a sink that takes no bytes.
 ///
 /// `messages` takes the topic and the payload of each message. `reports` takes
 /// what the broker answered about each subscription, and the line that names a
@@ -175,16 +180,18 @@ impl Default for Backoff {
 /// # Errors
 ///
 /// Gives [`SessionError::AllSubscriptionsRefused`] when the broker refuses
-/// every topic, because a policy that denies every topic denies it again, and
-/// [`SessionError::Signal`] when the process cannot wait for the interrupt.
-/// Every other failure starts another attempt.
+/// every topic, because a policy that denies every topic denies it again,
+/// [`SessionError::Output`] when a sink refuses a line, because a sink that
+/// refuses a line refuses every line after it, and [`SessionError::Signal`] when
+/// the process cannot wait for the stop signal. Every other failure starts
+/// another attempt.
 pub async fn run_forever<F, Fut>(
     connect: F,
     topics: &[String],
     qos: QoS,
     pretty_json: bool,
-    messages: &mut impl Write,
-    reports: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
     shutdown: impl Future<Output = std::io::Result<()>>,
 ) -> Result<(), SessionError>
 where
@@ -204,7 +211,8 @@ where
     .await
 }
 
-/// Runs a session again after every failure, and waits as `backoff` states.
+/// Runs a session again after every failure a new connection can repair, and
+/// waits as `backoff` states.
 ///
 /// `backoff` is a parameter, and not the policy the tool ships, so a test does
 /// not wait a second for each attempt. `messages` and `reports` are the two
@@ -222,8 +230,8 @@ pub async fn run_forever_with<F, Fut>(
     topics: &[String],
     qos: QoS,
     pretty_json: bool,
-    messages: &mut impl Write,
-    reports: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
     shutdown: impl Future<Output = std::io::Result<()>>,
     backoff: Backoff,
 ) -> Result<(), SessionError>
@@ -235,7 +243,7 @@ where
     let mut waits = Waits::new(backoff);
 
     loop {
-        // The interrupt ends the work that builds a connection. That work
+        // The shutdown ends the work that builds a connection. That work
         // reads credentials, and a chain that reads them over the network
         // holds the tool for seconds, so a user who presses Ctrl-C in that
         // time waits for nothing more. No session is open at this point, so
@@ -280,16 +288,19 @@ where
         }
 
         let wait = waits.take();
-        report_retry(&failure, wait, reports)?;
-
-        // The interrupt ends the wait between two attempts. A user who
-        // presses Ctrl-C while the tool waits waits for nothing more.
+        // The shutdown ends the report and the wait between two attempts. A
+        // user who presses Ctrl-C while the tool waits waits for nothing more,
+        // also when nobody reads the reports.
         tokio::select! {
             signal = shutdown.as_mut() => {
                 signal.map_err(SessionError::Signal)?;
                 return Ok(());
             }
-            () = tokio::time::sleep(wait) => (),
+            reported = async {
+                report_retry(&failure, wait, reports).await?;
+                tokio::time::sleep(wait).await;
+                Ok::<(), SessionError>(())
+            } => reported?,
         }
     }
 }
@@ -300,13 +311,17 @@ where
 /// only reads the same answer, and a tool that keeps trying prints the same
 /// two lines for as long as it runs.
 ///
-/// A failure of the interrupt ends the run for a different reason: the
+/// A sink that refuses a line refuses every line after it, for example the pipe
+/// of a `head` that ended, so another attempt only loses the next message in the
+/// same way.
+///
+/// A failure of the stop signal ends the run for a different reason: the
 /// shutdown gave its one answer already, and a supervisor that waited on it
 /// again would wait on a future that has no second answer.
 fn is_terminal(failure: &SessionError) -> bool {
     matches!(
         failure,
-        SessionError::AllSubscriptionsRefused | SessionError::Signal(_)
+        SessionError::AllSubscriptionsRefused | SessionError::Output(_) | SessionError::Signal(_)
     )
 }
 
@@ -351,13 +366,14 @@ impl Waits {
 /// # Errors
 ///
 /// Gives [`SessionError::Output`] when the reports refuse the line.
-fn report_retry(
+async fn report_retry(
     failure: &SessionError,
     wait: Duration,
-    reports: &mut impl Write,
+    reports: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), SessionError> {
-    writeln!(reports, "{}. Trying again in {wait:?}.", describe(failure))
-        .map_err(SessionError::Output)
+    let line = format!("{}. Trying again in {wait:?}.\n", describe(failure));
+
+    print_text(reports, &line).await
 }
 
 /// Gives the message of a failure, and of every failure under it.
@@ -378,11 +394,32 @@ fn describe(failure: &SessionError) -> String {
     text
 }
 
-/// Connects, subscribes, and prints every message until an interrupt arrives.
+/// Waits for a signal that stops a run: SIGHUP, SIGINT or SIGTERM.
 ///
-/// This is the entrance the binary takes. The interrupt is
-/// [`tokio::signal::ctrl_c`], and it ends the run with a DISCONNECT, so the
-/// broker sees the session close instead of a connection that stops answering.
+/// A closed terminal window and a dropped SSH session send SIGHUP, and `kill`
+/// sends SIGTERM. The default action of each one ends the process with the
+/// session open. A signal that the parent set to ignore stays ignored, so
+/// `nohup subito` keeps its session when the terminal closes.
+///
+/// The answer does not name the signal, because each one ends the run in the
+/// same way: a DISCONNECT for an open session, and success.
+///
+/// The future reads the signals from its first poll. [`run_forever`] and
+/// [`run_until`] poll it before a connection is open, so no signal finds an open
+/// session and takes its default action.
+///
+/// # Errors
+///
+/// Gives the error of the system when the process cannot read a signal.
+pub async fn stop_signal() -> std::io::Result<()> {
+    stopsignals::first_stop_signal().await.map(|_signal| ())
+}
+
+/// Connects, subscribes, and prints every message until a stop signal arrives.
+///
+/// The run waits for [`stop_signal`]. That signal ends an open session with a
+/// DISCONNECT, so the broker sees the session close instead of a connection that
+/// stops answering.
 ///
 /// `messages` and `reports` are the two sinks of [`run_until`].
 ///
@@ -394,14 +431,9 @@ pub async fn run(
     topics: &[String],
     qos: QoS,
     pretty_json: bool,
-    messages: &mut impl Write,
-    reports: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), SessionError> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "moves to stopsignals in issue #664"
-    )]
-    let interrupt = tokio::signal::ctrl_c();
     run_until(
         options,
         topics,
@@ -409,14 +441,14 @@ pub async fn run(
         pretty_json,
         messages,
         reports,
-        interrupt,
+        stop_signal(),
     )
     .await
 }
 
 /// Connects, subscribes, and prints every message until `shutdown` answers.
 ///
-/// `shutdown` is a parameter, and not a call to [`tokio::signal::ctrl_c`], so a
+/// `shutdown` is a parameter, and not a call to [`stop_signal`], so a
 /// test ends the run through a channel. A signal sent to the test process would
 /// end the whole test run.
 ///
@@ -433,14 +465,14 @@ pub async fn run(
 /// request, [`SessionError::Connection`] when the connection to the broker
 /// fails, [`SessionError::AllSubscriptionsRefused`] when the broker refuses
 /// every topic, [`SessionError::Output`] when a sink refuses a line, and
-/// [`SessionError::Signal`] when the process cannot wait for the interrupt.
+/// [`SessionError::Signal`] when the process cannot wait for the stop signal.
 pub async fn run_until(
     options: MqttOptions,
     topics: &[String],
     qos: QoS,
     pretty_json: bool,
-    messages: &mut impl Write,
-    reports: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
     shutdown: impl Future<Output = std::io::Result<()>>,
 ) -> Result<(), SessionError> {
     attempt(
@@ -478,8 +510,8 @@ async fn attempt(
     topics: &[String],
     qos: QoS,
     pretty_json: bool,
-    messages: &mut impl Write,
-    reports: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
     shutdown: impl Future<Output = std::io::Result<()>>,
 ) -> Attempt {
     // `rumqttc` rolls `last_pkid` back to zero at `max_inflight`, so a run
@@ -536,8 +568,10 @@ fn raise_inflight_limit(options: &mut MqttOptions, topics: usize) {
 
 /// Drives the event loop until the run stops.
 ///
-/// The shutdown and the event loop wait together, so an interrupt that arrives
-/// while nothing is on the wire still ends the run. An interrupt then goes
+/// The shutdown and [`handle_next_event`] wait together. So a stop signal ends
+/// the run while nothing is on the wire, and also while a sink takes no bytes,
+/// for example a pipe to a `less` that shows an early page. A stop in that state
+/// can cut the message that waits for the reader. A stop signal then goes
 /// through [`say_goodbye`], and every other end of the run gives its own
 /// failure.
 async fn drive(
@@ -545,41 +579,73 @@ async fn drive(
     eventloop: &mut rumqttc::EventLoop,
     subscriptions: &mut Subscriptions,
     pretty_json: bool,
-    messages: &mut impl Write,
-    reports: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
     shutdown: impl Future<Output = std::io::Result<()>>,
 ) -> Result<(), SessionError> {
     let mut shutdown = std::pin::pin!(shutdown);
 
     loop {
-        let event = tokio::select! {
+        tokio::select! {
             signal = shutdown.as_mut() => {
                 signal.map_err(SessionError::Signal)?;
                 return say_goodbye(client, eventloop).await;
             }
-            event = eventloop.poll() => {
-                event.map_err(|error| SessionError::Connection(Box::new(error)))?
-            }
-        };
-
-        match event {
-            Event::Outgoing(Outgoing::Subscribe(pkid)) => subscriptions.record(pkid),
-            Event::Incoming(Packet::SubAck(ack)) => {
-                subscriptions.answer(&ack, reports)?;
-
-                if subscriptions.every_subscription_refused() {
-                    return Err(SessionError::AllSubscriptionsRefused);
-                }
-            }
-            Event::Incoming(Packet::Publish(publish)) => {
-                print_message(&publish, pretty_json, messages)?;
-            }
-            _ => (),
+            handled = handle_next_event(
+                eventloop,
+                subscriptions,
+                pretty_json,
+                messages,
+                reports,
+            ) => handled?,
         }
     }
 }
 
+/// Waits for the next event of the event loop, and prints what it says.
+///
+/// The two steps are one future, so the shutdown of [`drive`] ends each of them.
+///
+/// # Errors
+///
+/// Gives [`SessionError::Connection`] when the connection fails,
+/// [`SessionError::AllSubscriptionsRefused`] when the broker refused every
+/// topic, and [`SessionError::Output`] when a sink refuses a line.
+async fn handle_next_event(
+    eventloop: &mut rumqttc::EventLoop,
+    subscriptions: &mut Subscriptions,
+    pretty_json: bool,
+    messages: &mut (impl AsyncWrite + Unpin),
+    reports: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), SessionError> {
+    let event = eventloop
+        .poll()
+        .await
+        .map_err(|error| SessionError::Connection(Box::new(error)))?;
+
+    match event {
+        Event::Outgoing(Outgoing::Subscribe(pkid)) => subscriptions.record(pkid),
+        Event::Incoming(Packet::SubAck(ack)) => {
+            subscriptions.answer(&ack, reports).await?;
+
+            if subscriptions.every_subscription_refused() {
+                return Err(SessionError::AllSubscriptionsRefused);
+            }
+        }
+        Event::Incoming(Packet::Publish(publish)) => {
+            print_message(&publish, pretty_json, messages).await?;
+        }
+        _ => (),
+    }
+
+    Ok(())
+}
+
 /// Closes the MQTT session and waits until the DISCONNECT is on the wire.
+///
+/// A run with no open session sends nothing. The event loop holds a network only
+/// after the broker accepted the connection, and a poll without one opens a new
+/// connection.
 ///
 /// The Go tool this one replaces ended with `select {}`, so an interrupt
 /// killed the process with the session open, and the broker learned of the end
@@ -600,6 +666,10 @@ async fn say_goodbye(
     client: &AsyncClient,
     eventloop: &mut rumqttc::EventLoop,
 ) -> Result<(), SessionError> {
+    if eventloop.network.is_none() {
+        return Ok(());
+    }
+
     client.disconnect().await.map_err(SessionError::Request)?;
 
     loop {
@@ -608,6 +678,22 @@ async fn say_goodbye(
             Ok(_) => (),
         }
     }
+}
+
+/// Writes `text` to `sink`, and waits until the sink has all of it.
+///
+/// The flush is necessary. The standard output of `tokio` gives control back
+/// from a write before its thread wrote the bytes, and only the flush gives the
+/// error of that write.
+///
+/// # Errors
+///
+/// Gives [`SessionError::Output`] when the sink refuses the text.
+async fn print_text(sink: &mut (impl AsyncWrite + Unpin), text: &str) -> Result<(), SessionError> {
+    sink.write_all(text.as_bytes())
+        .await
+        .map_err(SessionError::Output)?;
+    sink.flush().await.map_err(SessionError::Output)
 }
 
 /// Prints one message: its topic, its payload, and a blank line.
@@ -626,19 +712,15 @@ async fn say_goodbye(
 /// # Errors
 ///
 /// Gives [`SessionError::Output`] when the messages refuse a line.
-fn print_message(
+async fn print_message(
     publish: &Publish,
     pretty_json: bool,
-    messages: &mut impl Write,
+    messages: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), SessionError> {
     let topic = format_topic(&publish.topic);
     let message = format_payload(&publish.payload, pretty_json);
 
-    writeln!(messages, "Topic: {topic}").map_err(SessionError::Output)?;
-    writeln!(messages, "Message: {message}").map_err(SessionError::Output)?;
-    writeln!(messages).map_err(SessionError::Output)?;
-
-    Ok(())
+    print_text(messages, &format!("Topic: {topic}\nMessage: {message}\n\n")).await
 }
 
 /// What the broker answered about one topic.
@@ -739,7 +821,11 @@ impl Subscriptions {
     /// # Errors
     ///
     /// Gives [`SessionError::Output`] when the reports refuse a line.
-    fn answer(&mut self, ack: &SubAck, reports: &mut impl Write) -> Result<(), SessionError> {
+    async fn answer(
+        &mut self,
+        ack: &SubAck,
+        reports: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<(), SessionError> {
         let Some(topic) = self
             .by_pkid
             .get(&ack.pkid)
@@ -754,13 +840,12 @@ impl Subscriptions {
         for code in &ack.return_codes {
             match code {
                 SubscribeReasonCode::Success(granted) => {
-                    writeln!(reports, "Subscribed: {name} (QoS {})", qos_number(*granted))
-                        .map_err(SessionError::Output)?;
+                    let line = format!("Subscribed: {name} (QoS {})\n", qos_number(*granted));
+                    print_text(reports, &line).await?;
                     topic.answer = Some(Answer::Granted);
                 }
                 SubscribeReasonCode::Failure => {
-                    writeln!(reports, "Subscription refused: {name}")
-                        .map_err(SessionError::Output)?;
+                    print_text(reports, &format!("Subscription refused: {name}\n")).await?;
                     topic.answer = Some(Answer::Refused);
                 }
             }

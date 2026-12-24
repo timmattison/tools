@@ -1,5 +1,4 @@
-//! Tests of the form of the Plugin Filters panel. The tests of the panel itself
-//! are in `ui/tests/plugins/filters.rs`.
+//! Tests of the form. The tests of the panels are in `ui/tests/plugins/`.
 
 use super::*;
 
@@ -25,13 +24,14 @@ fn a_form_whose_plugin_is_not_loaded_is_the_empty_form_until_the_plugin_loads() 
         ..Form::default()
     };
     typed.type_option("first", "count", "5".to_owned());
-    let filters = [typed.filter(&manifest("first")).expect("a filter")];
-    let in_edit = Form::of_filter("first", 0, filters[0].clone());
+    let item = typed.item(PluginList::Filters, &manifest("first"));
+    let items = [item.expect("a filter")];
+    let in_edit = Form::of_item("first", 0, items[0].clone());
     let both = ["second", "first"].map(manifest);
     for form in [typed, in_edit] {
-        assert_eq!(form.for_project(&filters, &both), form);
-        assert_eq!(form.for_project(&filters, &both[..1]), Form::default());
+        assert_eq!(form.for_project(&items, &both), form);
+        assert_eq!(form.for_project(&items, &both[..1]), Form::default());
         // No plugin is there during a load.
-        assert_eq!(form.for_project(&filters, &[]), Form::default());
+        assert_eq!(form.for_project(&items, &[]), Form::default());
     }
 }

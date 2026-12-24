@@ -71,8 +71,9 @@ pub use time_map::{Knot, TimeMap};
 /// the end of the timeline is not finite, because a shift can overflow.
 pub type FilterFn = dyn Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync;
 
-/// A place on the timeline that a filter marks, for example the start of an
-/// idle period that it compressed. The timeline shows each mark of the render.
+/// A place on the timeline that a filter or an analyzer marks, for example the
+/// start of an idle period that a filter compressed. The timeline shows each mark
+/// of the render and each mark of an analysis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
     /// The time of the mark in seconds.

@@ -273,16 +273,7 @@ impl Panel {
 
     /// Applies `edits` to the project, as a different panel does.
     fn apply(&mut self, edits: impl IntoIterator<Item = Edit>) {
-        let mut loaded = self.loaded;
-        self.window.dom.in_runtime(|| {
-            loaded.with_mut(|document| {
-                let open = document.as_mut().expect("a document");
-                for edit in edits {
-                    open.editor.apply(edit).expect("an edit that applies");
-                }
-            });
-        });
-        self.window.render();
+        self.window.apply_edits(self.loaded, edits);
     }
 
     /// The filters of the project.
@@ -297,12 +288,7 @@ impl Panel {
     /// Makes one step of the undo history, as the Undo button and the Redo
     /// button do.
     fn step(&mut self, step: HistoryStep) {
-        let changed = self
-            .window
-            .dom
-            .in_runtime(|| step_history(self.loaded, step));
-        assert_eq!(changed, Ok(true), "{step:?}");
-        self.window.render();
+        self.window.make_step(self.loaded, step);
     }
 
     /// The text of the banner. It is empty after an edit that applied.

@@ -1070,13 +1070,7 @@ states its exemption in the same way.
   `register_flag_then_exit_with_partial_file`
 - `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
   SIGINT, through `StopSignals`
-
-### Tools That Still Register Directly
-
-Each of these sites carries an `#[expect]` that names its issue. Remove the line
-here when the tool moves.
-
-- `subito` - issue #664
+- `subito` - the end of a session, through `first_stop_signal`
 
 ## Time Limits of Waits in Tests
 

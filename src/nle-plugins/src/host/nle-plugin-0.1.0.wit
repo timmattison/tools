@@ -1,0 +1,95 @@
+// The WIT package that slice 2 released as 0.1.0, with no comment. A plugin of
+// that version is built for this text, thus never change it.
+package nle:plugin@0.1.0;
+
+interface types {
+    enum event-kind { output, input }
+
+    record event {
+        time: f64,
+        kind: event-kind,
+        data: string,
+    }
+
+    record mark {
+        time: f64,
+        label: string,
+    }
+
+    record knot {
+        before: f64,
+        after: f64,
+    }
+
+    variant option-value {
+        number(f64),
+        integer(s64),
+        boolean(bool),
+        text(string),
+        choice(string),
+    }
+
+    record option-entry {
+        key: string,
+        value: option-value,
+    }
+}
+interface log {
+    enum level { debug, info, warn, error }
+
+    write: func(level: level, message: string);
+}
+interface filter {
+    use types.{event, option-entry};
+
+    apply: func(events: list<event>, options: list<option-entry>) -> result<list<event>, string>;
+}
+
+world filter-plugin {
+    import log;
+    export filter;
+}
+interface in-place-filter {
+    use types.{event, option-entry};
+
+    record region-view {
+        length: f64,
+        open: bool,
+    }
+
+    apply: func(events: list<event>, region: region-view, options: list<option-entry>) -> result<list<event>, string>;
+}
+
+world in-place-filter-plugin {
+    import log;
+    export in-place-filter;
+}
+interface span-filter {
+    use types.{event, knot, mark, option-entry};
+
+    record span {
+        events: list<event>,
+        length: f64,
+        marks: list<mark>,
+        knots: list<knot>,
+    }
+
+    record terminal-size {
+        width: u16,
+        height: u16,
+    }
+
+    record span-context {
+        before: list<event>,
+        after: list<event>,
+        size: terminal-size,
+        screen-rewritten: bool,
+    }
+
+    apply: func(region: span, context: span-context, options: list<option-entry>) -> result<span, string>;
+}
+
+world span-filter-plugin {
+    import log;
+    export span-filter;
+}
