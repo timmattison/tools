@@ -713,8 +713,8 @@ preview, and each other export complete:
   start, and the file at the output path stays as it is.
 - The panel of the renderers makes the same check. It shows the reason below the
   row of the renderer, thus a person sees it before an export.
-- A failure on a frame stops the export and FFmpeg. The file at the output path
-  is then not complete.
+- A failure on a frame stops the export and FFmpeg. FFmpeg writes to a temporary
+  file, thus the file at the output path stays as it is.
 
 A write past the bound of the log is not a failure. In one call, the host
 keeps only the first 64 KiB of the bytes that the plugin writes through `log`,

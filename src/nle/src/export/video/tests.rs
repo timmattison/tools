@@ -27,8 +27,8 @@ use crate::renderers::PreparedRenderers;
 use crate::types::{Chapter, Event, EventType, Recording};
 
 /// A fake `ffmpeg` that writes the raw frames to the file that its last argument
-/// names. It writes its arguments to the name of that file plus `.args`, one for
-/// each line. The text of the chapters file takes the place of its random name.
+/// names. It writes its arguments to the name of the script plus `.args`, one
+/// for each line. The text of the chapters file takes the place of its random name.
 const KEEP_FRAMES: &str = r#"#!/bin/sh
 for last in "$@"; do :; done
 for arg in "$@"; do
@@ -36,7 +36,7 @@ for arg in "$@"; do
         *termvideo-chapters-*) cat "$arg" ;;
         *) printf '%s\n' "$arg" ;;
     esac
-done > "$last.args"
+done > "$0.args"
 exec cat > "$last"
 "#;
 
@@ -178,10 +178,9 @@ fn export(
     (result, reported)
 }
 
-/// The lines that [`KEEP_FRAMES`] wrote for the file `output`.
-fn written_args(output: &Path) -> Vec<String> {
-    let mut name = output.as_os_str().to_owned();
-    name.push(".args");
+/// The lines that [`KEEP_FRAMES`] wrote in its last run on `machine`.
+fn written_args(machine: &FakeMachine) -> Vec<String> {
+    let name = machine.home.path().join("ffmpeg.args");
     let text = std::fs::read_to_string(name).unwrap();
     text.lines().map(ToOwned::to_owned).collect()
 }
@@ -364,6 +363,7 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         };
         let (result, _) = export(recording.clone(), &output, target, machine.machine());
         result.unwrap();
+        let mut args = written_args(&machine);
 
         let expected = tempfile::tempdir().unwrap();
         let expected = expected.path().join(name);
@@ -378,9 +378,8 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         };
         termvideo::export_video(&source, &settings, &mut |_| {}, None).unwrap();
 
-        let mut args = written_args(&output);
-        assert_eq!(args.pop().as_deref(), output.to_str(), "{name}");
-        let mut expected_args = written_args(&expected);
+        args.pop();
+        let mut expected_args = written_args(&machine);
         expected_args.pop();
         assert_eq!(args, expected_args, "{name}");
         assert!(
@@ -507,11 +506,15 @@ fn a_video_export_writes_through_a_link_to_the_canonical_path() {
 
         assert_eq!(result.unwrap(), picked);
         let written = directory.join(written);
+        let given = PathBuf::from(written_args(&machine).pop().unwrap());
         assert_eq!(
-            written_args(&written).pop().as_deref(),
-            written.to_str(),
-            "FFmpeg gets the canonical path"
+            given.parent(),
+            written.parent(),
+            "FFmpeg writes in the folder of the real file"
         );
+        assert_eq!(given.extension(), written.extension());
+        assert_ne!(given, written, "FFmpeg gets a temp file");
+        assert_eq!(std::fs::read(&written).unwrap().len(), 4 * FRAME_BYTES);
     }
     assert!(link.is_symlink());
 }

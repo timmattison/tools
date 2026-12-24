@@ -17,6 +17,7 @@ use super::{ExportProgress, Resolution, Theme};
 use crate::annotation::{Annotation, AnnotationPosition, AnnotationTransition};
 use crate::commands::{program_path, resolve_output_path, run_blocking, Machine, VIDEO_ENDINGS};
 use crate::error::NleError;
+use crate::output_file::{CompleteError, OutputFile};
 use crate::renderers::PreparedRenderers;
 use crate::types::{Event, EventType, Recording};
 
@@ -59,7 +60,10 @@ impl Drop for StopOnDrop {
 /// reports each stage through `progress`.
 ///
 /// The work runs on the blocking pool. When the future is dropped, the export
-/// stops before the next frame, and it stops FFmpeg.
+/// stops before the next frame, and it stops FFmpeg. FFmpeg writes to a temp
+/// file, thus the output path only gets a complete video. If the process ends
+/// first, FFmpeg can complete a shorter video, but only in the temp file, which
+/// then stays in the folder.
 ///
 /// # Errors
 /// Returns `NleError::ExportError` when the output path is refused, when the
@@ -98,6 +102,17 @@ fn write(
 ) -> Result<(), NleError> {
     let output = resolve_output_path(&video.output, VIDEO_ENDINGS, NleError::ExportError)?;
     let ffmpeg = find_ffmpeg(program_path(&machine.var))?;
+    // FFmpeg picks the container from the ending, thus the temp file has it too.
+    let ending = output
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    let file = OutputFile::create(&output, &ending).map_err(|e| {
+        NleError::ExportError(format!(
+            "Failed to create temp file for {}: {e}",
+            output.display()
+        ))
+    })?;
     progress(ExportProgress::Writing);
 
     let events: Vec<_> = recording.events.iter().map(video_event).collect();
@@ -125,7 +140,7 @@ fn write(
         annotations: &annotations,
     };
     let settings = termvideo::Settings {
-        output: &output,
+        output: file.path(),
         fps: video.fps.map_or(DEFAULT_FPS, NonZeroU32::get),
         resolution: video.resolution.map(Into::into),
         theme: TerminalTheme::from_name(video.theme.as_str()),
@@ -147,13 +162,21 @@ fn write(
         }
         Ok(renderers.draw(frame, &input)?)
     };
-    termvideo::export_video(&source, &settings, &mut report, Some(&mut hook))
-        .map(drop)
-        .map_err(|error| {
-            error
-                .downcast()
-                .unwrap_or_else(|error| NleError::ExportError(format!("{error:#}")))
+    termvideo::export_video(&source, &settings, &mut report, Some(&mut hook)).map_err(|error| {
+        error
+            .downcast()
+            .unwrap_or_else(|error| NleError::ExportError(format!("{error:#}")))
+    })?;
+    file.complete().map_err(|error| {
+        NleError::ExportError(match error {
+            CompleteError::Permissions(e) => {
+                format!("Failed to copy permissions to {}: {e}", output.display())
+            }
+            CompleteError::Replace(e) => {
+                format!("Failed to replace file {}: {e}", output.display())
+            }
         })
+    })
 }
 
 /// The report that FFmpeg got `done` of `total` frames, or `None` for a frame

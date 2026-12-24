@@ -1169,7 +1169,8 @@ its options, and click **Add Renderer**.
   its plugin did not load, or a value breaks a rule of a new version of the plugin.
   The export then fails before it writes to the file.
 - When a renderer fails on a frame, the export stops. The error banner names the
-  renderer and the time of the frame, and the file is not complete.
+  renderer and the time of the frame. The old file, if there is one, stays as it
+  was.
 - The project file keeps the renderers, their options, and their order.
 - Undo and Redo work for each change.
 
@@ -1253,13 +1254,15 @@ stops.
 
 For a video, the editor draws the frames in its own process, with the crate
 `termvideo`. `beta export video` uses the same crate, thus the two videos look the
-same. The export fails when a frame has a larger area than FFmpeg can open, which
-is about 268 million pixels. The [renderers](#renderers) of the project then draw
-on each frame. During the export, the bar shows the frame count and the
-percentage, for example `frame 31 of 300 (10%)`. FFmpeg can need more time after
+same. The [renderers](#renderers) of the project then draw on each frame. During
+the export, the bar shows the frame count and the percentage, for example `frame 31 of 300 (10%)`. FFmpeg can need more time after
 the last frame. A video export needs no `beta`, but it needs FFmpeg. If the
 editor does not find `ffmpeg`, the error banner gives the command that installs
-it.
+it. FFmpeg writes to a hidden temporary file in the folder of the video, and the
+file gets its name only after a complete export. If the editor stops during an
+export, that temporary file (`.tmp….mp4` or `.tmp….gif`) can stay, and you can
+delete it. The export fails when a frame has a larger area than FFmpeg can open,
+which is about 268 million pixels.
 
 When an export ends, the bar shows the path of the file. If the export fails, the
 error banner shows the reason. A long reason scrolls in the banner, and the
