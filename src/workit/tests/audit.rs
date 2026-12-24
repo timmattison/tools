@@ -1560,6 +1560,32 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         &[],
         &[(HOOK, NOT_READ, 1)],
     );
+    // `shift` removes a label, also one with the name of a program.
+    assert_hook(
+        "./scripts/step.sh test pnpm check\n",
+        &[
+            ("scripts/step.sh", "shift\nexec \"$@\"\n"),
+            ("package.json", SLOW_PACKAGE),
+        ],
+        &[("package.json", SLOW, 1)],
+    );
+    assert_hook(
+        "retry() { shift 2; \"$@\"; }\nretry 3 test ./scripts/checks.sh\n",
+        &[checks],
+        &[(checks.0, SLOW, 1)],
+    );
+    // A `shift` in a sourced file, or before it, also counts.
+    for (function, sourced) in [
+        (". ./scripts/step.sh", "shift\n\"$@\"\n"),
+        ("shift; . ./scripts/step.sh", "\"$@\"\n"),
+        (". ./scripts/step.sh; \"$@\"", "shift\n"),
+    ] {
+        assert_hook(
+            &format!("step() {{ {function}; }}\nstep test ./scripts/checks.sh\n"),
+            &[("scripts/step.sh", sourced), checks],
+            &[(checks.0, SLOW, 1)],
+        );
+    }
     // With no words of its own, a sourced file has the arguments of its caller.
     assert_hook(
         "run() { . ./scripts/run.sh; }\nrun ./scripts/checks.sh\n",
@@ -1593,6 +1619,33 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         &TWO_DIRECTORIES,
         &[(HOOK, NOT_READ, 1)],
     );
+}
+
+#[test]
+fn the_words_after_a_shift_that_can_run_or_not_are_not_read() {
+    let in_branch = "run() { if test \"$1\" = -q; then shift; fi; \"$@\"; }";
+    for function in [
+        in_branch,
+        "run() { test \"$1\" = -q && shift; \"$@\"; }",
+        "run() { while test \"$1\" = -q; do shift; done; \"$@\"; }",
+        "run() { shift \"$n\"; \"$@\"; }",
+    ] {
+        let hook = format!("{function}\nrun cargo fmt\n");
+        assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+    // With no words, there is nothing to read.
+    assert_hook(&format!("{in_branch}\nrun\n"), &[], &[]);
+    // Inside the chain and the subshell, the `shift` is known.
+    for function in [
+        "step() { label=$1 && shift && \"$@\"; }",
+        "step() { (shift; \"$@\"); }",
+    ] {
+        assert_hook(
+            &format!("{function}\nstep fmt/clippy cargo fmt\n"),
+            &[],
+            &[],
+        );
+    }
 }
 
 #[test]

@@ -11,7 +11,7 @@ use tempfile::TempDir;
 const PLACE: &str = "{}";
 
 /// Each way to start a command.
-const STARTS: [&str; 24] = [
+const STARTS: [&str; 27] = [
     PLACE,
     "exec {}",
     "x=1 {}",
@@ -36,6 +36,9 @@ const STARTS: [&str; 24] = [
     "trap '{}' EXIT",
     "bash <<EOF\n{}\nEOF",
     "pnpm exec {}",
+    "step() { echo \"== $1\"; shift; \"$@\"; }\nstep test {}",
+    "step() { echo \"== $1\"; shift; \"$@\"; }\nstep eslint {}",
+    "step() { local label=$1; shift; \"$@\"; }\nstep fmt/clippy {}",
 ];
 
 /// Each spelling of a command that is slow, or that the reader cannot follow.
