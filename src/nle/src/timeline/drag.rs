@@ -28,6 +28,9 @@ use crate::editor::Edit;
 use crate::error::NleError;
 use crate::types::{Clip, ClipId, EditProject, Seconds};
 
+mod annotation;
+pub use annotation::{AnnotationDrag, Span};
+
 /// The distance in pixels that the pointer moves from the press before a
 /// press on a clip starts a drag. A shorter move is a click, and it moves
 /// nothing. Remotion Studio starts a trim after the same distance.

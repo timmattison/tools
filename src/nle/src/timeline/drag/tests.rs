@@ -7,6 +7,8 @@ use super::*;
 use crate::timeline::{Extent, View};
 use crate::types::{Clip, Recording, Seconds, TimelineTrack, TrackId, Transition};
 
+mod annotation;
+
 /// The largest difference between two floats that the tests accept.
 const TOLERANCE: f64 = 1e-9;
 /// The place of the press of most tests, from the top.
