@@ -25,11 +25,14 @@
 //! `Edit::ReorderClip` for a reorder, `Edit::TrimClip` for the end, and
 //! `Edit::TrimClipStart` for the start. Thus one undo puts the clip back.
 //!
-//! A trim holds the time of the gripped edge, and it reads each other time of
-//! the clip from the project at each use. Thus after an undo during a trim, the
-//! drop changes only the gripped edge. A move holds the whole place of the clip,
-//! the track and the start. Thus after an undo during a move, the drop puts the
-//! clip at the place that its block shows.
+//! A move and a trim hold only where the pointer puts the gripped edge. The
+//! block and the drop calculate the snap, the stops, and the edit from the
+//! project at each use, with the same functions. Thus after an undo during the
+//! drag, the drop puts the clip where its block shows, in the same window and
+//! with the same playhead. The release moves the pointer again
+//! (`ClipDrag::follow`), thus it reads a window or a playhead that the undo
+//! changed. A trim changes only the gripped edge. A move puts the clip at a
+//! whole place, the track and the start.
 //!
 //! The rules come from
 //! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
@@ -230,12 +233,32 @@ impl Press {
         (pointer.x - self.at.x).hypot(pointer.y - self.at.y) >= DRAG_THRESHOLD
     }
 
-    /// The time that the pointer at `pointer` gives the gripped point, in the
-    /// window of `frame`, or `None` for a place that is not finite.
-    fn gripped_at(self, pointer: Point, frame: Frame) -> Option<f64> {
+    /// Where the pointer at `pointer` puts the gripped point, in the window of
+    /// `frame`, with the playhead at `playhead` seconds. The answer is `None`
+    /// for a place that is not finite.
+    fn gripped_at(self, pointer: Point, frame: Frame, playhead: f64) -> Option<Pointed> {
         let time = frame.time_at(pointer.x) - self.grab;
-        time.is_finite().then_some(time)
+        time.is_finite().then_some(Pointed {
+            time,
+            playhead,
+            pixels_per_second: frame.pixels_per_second(),
+        })
     }
+}
+
+/// Where the pointer puts the gripped point of a started drag. It holds no time
+/// that a calculation with the project gives, because an undo during the drag
+/// can change the project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pointed {
+    /// The time that the pointer gives the gripped point, before the snap and
+    /// the stops, in seconds.
+    time: f64,
+    /// The playhead, a target of the snap, in seconds.
+    playhead: f64,
+    /// The zoom of the window. It gives the snap distance and the smallest
+    /// width in seconds.
+    pixels_per_second: f64,
 }
 
 /// A clip as a project holds it now.
@@ -314,24 +337,21 @@ pub struct ClipDrag {
     insertion: Option<Insertion>,
 }
 
-/// What a started drag does to its clip. A time of the clip that it does not
-/// hold is the one that the project holds now.
+/// What a started drag holds about its clip. It holds no result of a snap or
+/// of a stop for a move or a trim, because `ClipDrag` calculates each one from
+/// the project at each use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Change {
-    /// Nothing: the gripped edge is at its time at the press, on the track of
-    /// the press.
-    Nothing,
-    /// The drag puts the clip at a place, the track and the start together: the
-    /// place of a move, or the place of the block during a reorder.
-    Move(Placement),
-    /// The drag trims the gripped edge.
-    Trim {
-        /// The time on the timeline that the pointer gives the edge, before
-        /// the stops of the trim (see `ClipDrag::trim_to`).
-        edge: f64,
-        /// The shortest length that the trim leaves the clip, in seconds.
-        min_length: f64,
+    /// A move or a trim: where the pointer puts the gripped edge.
+    To {
+        /// The time that the pointer gives the edge, and what the snap needs.
+        pointed: Pointed,
+        /// The vertical move of the pointer from the press, in whole tracks. A
+        /// trim does not read it.
+        rows: i64,
     },
+    /// A reorder: the place of the block.
+    Reorder(Placement),
 }
 
 impl ClipDrag {
@@ -406,18 +426,62 @@ impl ClipDrag {
 
     /// The trim that the drag gives the clip as `project` holds it now, or
     /// `None` for a press on the body, while the press is a click, and for a
-    /// clip that the project does not have.
+    /// clip that the project does not have. An edge that the snap leaves at its
+    /// time at the press changes nothing.
     #[must_use]
     pub fn trim(&self, project: &EditProject) -> Option<Trim> {
         if self.grip == Grip::Body {
             return None;
         }
-        let change = self.change?;
+        let Change::To { pointed, .. } = self.change? else {
+            return None;
+        };
         let held = Held::find(project, self.clip)?;
-        match change {
-            Change::Nothing => Some(held.trim()),
-            Change::Trim { edge, min_length } => Some(self.trim_to(held, edge, min_length)),
-            Change::Move(_) => None,
+        Some(self.trim_at(pointed, held, project))
+    }
+
+    /// The trim of a pointer at `pointed` for the clip `held` of `project`. The
+    /// edge snaps to the targets of `project`.
+    fn trim_at(&self, pointed: Pointed, held: Held<'_>, project: &EditProject) -> Trim {
+        let targets = snap_targets(project, Some(self.clip), pointed.playhead);
+        let edge = nearest(
+            targets.iter().copied(),
+            pointed.time,
+            self.gripped,
+            pointed.pixels_per_second,
+        );
+        if same_time(edge, self.gripped) {
+            held.trim()
+        } else {
+            self.trim_to(held, edge, MIN_TRIM_WIDTH / pointed.pixels_per_second)
+        }
+    }
+
+    /// The placement of a move of a pointer at `pointed`, `rows` tracks down,
+    /// for the clip `held` of `project`. The track is one of the tracks of
+    /// `project`, and the start snaps to its targets. A start that stays at its
+    /// time at the press, on the track of the press, gives the place that
+    /// `project` holds.
+    fn move_at(
+        &self,
+        pointed: Pointed,
+        rows: i64,
+        held: Held<'_>,
+        project: &EditProject,
+    ) -> Placement {
+        let track = self.track_at(rows, project.timeline.len());
+        let targets = snap_targets(project, Some(self.clip), pointed.playhead);
+        let start = snap(
+            pointed.time.max(0.0),
+            held.length(),
+            &targets,
+            self.gripped,
+            pointed.pixels_per_second,
+        );
+        if track == self.track && same_time(start, self.gripped) {
+            held.place
+        } else {
+            Placement { track, start }
         }
     }
 
@@ -439,16 +503,17 @@ impl ClipDrag {
     }
 
     /// Where the drag puts the clip of `project`, or `None` while the press is
-    /// a click, for a trim, and for a drag that changes nothing of a clip that
-    /// the project does not have.
+    /// a click, for a trim, and for a move of a clip that the project does not
+    /// have. A reorder gives the place of its block.
     #[must_use]
     pub fn placement(&self, project: &EditProject) -> Option<Placement> {
         match self.change? {
-            Change::Move(placement) => Some(placement),
-            Change::Nothing if self.grip == Grip::Body => {
-                Held::find(project, self.clip).map(|held| held.place)
+            Change::Reorder(placement) => Some(placement),
+            Change::To { pointed, rows } if self.grip == Grip::Body => {
+                let held = Held::find(project, self.clip)?;
+                Some(self.move_at(pointed, rows, held, project))
             }
-            Change::Nothing | Change::Trim { .. } => None,
+            Change::To { .. } => None,
         }
     }
 
@@ -474,6 +539,10 @@ impl ClipDrag {
     /// move of half a track or more moves the clip to the next track, and the
     /// first and the last track hold it. A place that is not finite changes
     /// nothing, and so does a move for a clip that the project does not have.
+    ///
+    /// For a move and a trim, the drag holds only where the pointer puts the
+    /// gripped edge. `placement`, `trim` and `drop_edit` calculate the snap from
+    /// the project that they get.
     ///
     /// A move drag snaps an edge of the clip to the nearest target within
     /// `SNAP_DISTANCE` pixels: time zero, the playhead, or the start or the
@@ -507,67 +576,31 @@ impl ClipDrag {
         if !started {
             return self;
         }
-        let Some(start) = self.press.gripped_at(pointer, frame) else {
+        let Some(pointed) = self.press.gripped_at(pointer, frame, playhead) else {
             return self;
         };
         let Some(held) = Held::find(project, self.clip) else {
             return self;
         };
-        let pixels_per_second = frame.pixels_per_second();
-        if self.grip != Grip::Body {
-            let targets = snap_targets(project, Some(self.clip), playhead);
-            let edge = nearest(
-                targets.iter().copied(),
-                start,
-                self.gripped,
-                pixels_per_second,
-            );
-            let change = if same_time(edge, self.gripped) {
-                Change::Nothing
-            } else {
-                Change::Trim {
-                    edge,
-                    min_length: MIN_TRIM_WIDTH / pixels_per_second,
-                }
-            };
-            return Self {
-                change: Some(change),
-                ..self
-            };
-        }
-        let track = self.track_at(pointer, project.timeline.len());
+        let rows =
+            whole_number(((pointer.y - self.press.at.y) / TRACK_HEIGHT).round()).unwrap_or(0);
         match self.kind {
-            DragKind::Move => {
-                let targets = snap_targets(project, Some(self.clip), playhead);
-                let start = snap(
-                    start.max(0.0),
-                    held.length(),
-                    &targets,
-                    self.gripped,
-                    pixels_per_second,
-                );
-                let change = if track == self.track && same_time(start, self.gripped) {
-                    Change::Nothing
-                } else {
-                    Change::Move(Placement { track, start })
-                };
-                Self {
-                    change: Some(change),
-                    ..self
-                }
-            }
+            DragKind::Move => Self {
+                change: Some(Change::To { pointed, rows }),
+                ..self
+            },
             DragKind::Reorder => {
                 let placement = Placement {
-                    track,
-                    start: whole_millisecond(start.max(0.0)),
+                    track: self.track_at(rows, project.timeline.len()),
+                    start: whole_millisecond(pointed.time.max(0.0)),
                 };
-                let insertion = if track == held.place.track {
+                let insertion = if placement.track == held.place.track {
                     self.new_place(project, held, placement.start)
                 } else {
                     None
                 };
                 Self {
-                    change: Some(Change::Move(placement)),
+                    change: Some(Change::Reorder(placement)),
                     insertion,
                     ..self
                 }
@@ -650,14 +683,11 @@ impl ClipDrag {
         }
     }
 
-    /// The index of the track that a move of the pointer to `pointer` puts
-    /// the clip on, in a timeline of `tracks` tracks: the track of the press,
-    /// moved by the vertical move in whole tracks, held to the tracks there
-    /// are.
-    fn track_at(&self, pointer: Point, tracks: usize) -> usize {
+    /// The index of the track that a vertical move of `rows` tracks from the
+    /// press puts the clip on, in a timeline of `tracks` tracks: the track of
+    /// the press, moved by `rows`, held to the tracks there are.
+    fn track_at(&self, rows: i64, tracks: usize) -> usize {
         let last = tracks.saturating_sub(1);
-        let rows =
-            whole_number(((pointer.y - self.press.at.y) / TRACK_HEIGHT).round()).unwrap_or(0);
         let origin = i64::try_from(self.track).unwrap_or(i64::MAX);
         let track = origin.saturating_add(rows).max(0);
         usize::try_from(track).map_or(last, |track| track.min(last))
@@ -681,22 +711,22 @@ impl ClipDrag {
     /// The edit of a drop of the clip on `project`. For a move drag, a press
     /// on the body gives one `Edit::MoveClip` to the placement. A press on the
     /// end handle gives one `Edit::TrimClip`, and a press on the start handle
-    /// gives one `Edit::TrimClipStart`, each calculated from the times that
-    /// `project` holds now. For a reorder drag, it is one `Edit::ReorderClip`
-    /// to the index of the insertion. Each is one edit, so one undo puts the
-    /// clip back. The answer is `None` while the press is a click. For a move
-    /// or a trim, it is also `None` when the drag leaves the gripped edge at its
-    /// time and on its track at the press, and when it gives the clip what
-    /// `project` holds now, because an edit that changes nothing clears the
-    /// redo. Two times are the same when they differ by no more than the
-    /// rounding error of the arithmetic (`ROUNDING`). For a reorder drag, it is
-    /// also `None` when the drag marks no insertion.
+    /// gives one `Edit::TrimClipStart`, each calculated from `project` as
+    /// `placement` and `trim` calculate them, so the edit agrees with the
+    /// block. For a reorder drag, it is one `Edit::ReorderClip` to the index of
+    /// the insertion. Each is one edit, so one undo puts the clip back. The
+    /// answer is `None` while the press is a click. For a move or a trim, it is
+    /// also `None` when the drag leaves the gripped edge at its time and on its
+    /// track at the press, and when it gives the clip what `project` holds now,
+    /// because an edit that changes nothing clears the redo. Two times are the
+    /// same when they differ by no more than the rounding error of the
+    /// arithmetic (`ROUNDING`). For a reorder drag, it is also `None` when the
+    /// drag marks no insertion.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when a move or a trim finds no clip in
-    /// the project, or the project has no track at the index of the
-    /// placement, and `NleError::InvalidTime` when the start or a point of the
-    /// trim is not a valid time.
+    /// the project, and `NleError::InvalidTime` when the start or a point of
+    /// the trim is not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
         if self.kind == DragKind::Reorder {
             return Ok(self.insertion.map(|place| Edit::ReorderClip {
@@ -704,17 +734,14 @@ impl ClipDrag {
                 index: place.index,
             }));
         }
-        let change = match self.change {
-            None | Some(Change::Nothing) => return Ok(None),
-            Some(change) => change,
+        let Some(Change::To { pointed, rows }) = self.change else {
+            return Ok(None);
         };
         let held = Held::find(project, self.clip).ok_or_else(|| missing_clip(self.clip))?;
-        match change {
-            Change::Nothing => Ok(None),
-            Change::Move(placement) => self.move_edit(held, placement, project),
-            Change::Trim { edge, min_length } => {
-                self.trim_edit(held, self.trim_to(held, edge, min_length))
-            }
+        if self.grip == Grip::Body {
+            self.move_edit(held, self.move_at(pointed, rows, held, project), project)
+        } else {
+            self.trim_edit(held, self.trim_at(pointed, held, project))
         }
     }
 

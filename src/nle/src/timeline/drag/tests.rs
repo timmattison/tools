@@ -326,23 +326,6 @@ fn a_drop_at_the_place_of_the_press_gives_no_edit_for_a_start_off_the_millisecon
 }
 
 #[test]
-fn a_drop_on_a_track_that_the_project_lost_is_refused() {
-    let project = one_clip();
-    let drag = moved(
-        grab_one_clip(&project),
-        &project,
-        650.0,
-        PRESS_Y + 2.0 * TRACK_HEIGHT,
-    );
-    let smaller = arranged(vec![vec![clip(1, 20.0, 10.0)]]);
-    let refused = drag.drop_edit(&smaller);
-    assert!(
-        matches!(refused, Err(NleError::EditError(_))),
-        "{refused:?}"
-    );
-}
-
-#[test]
 fn a_press_on_a_clip_on_no_track_is_no_drag() {
     let mut project = one_clip();
     project.clips.push(clip(2, 0.0, 5.0));
@@ -1749,10 +1732,14 @@ fn a_drop_of_a_trim_is_one_undo() {
 fn a_drop_of_a_move_that_is_not_a_valid_time_is_refused() {
     let project = one_clip();
     let mut drag = moved(grab_one_clip(&project), &project, 658.0, PRESS_Y);
-    drag.change = Some(Change::Move(Placement {
-        track: 0,
-        start: f64::NAN,
-    }));
+    drag.change = Some(Change::To {
+        pointed: Pointed {
+            time: f64::INFINITY,
+            playhead: 0.0,
+            pixels_per_second: 20.0,
+        },
+        rows: 0,
+    });
     let refused = drag.drop_edit(&project);
     assert!(
         matches!(refused, Err(NleError::InvalidTime(_))),

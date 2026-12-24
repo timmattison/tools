@@ -9,7 +9,7 @@
 
 use super::{
     has_handles, nearest, same_time, snap, snap_targets, whole_millisecond, Frame, Grip, Point,
-    Press, MIN_TRIM_WIDTH,
+    Pointed, Press, MIN_TRIM_WIDTH,
 };
 use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::editor::{missing_annotation, Edit};
@@ -109,16 +109,7 @@ enum Change {
     /// The gripped point is at its time at the press.
     Nothing,
     /// The gripped point is at a different time.
-    To {
-        /// The time that the pointer gives the gripped point, before the snap
-        /// and the stops, in seconds.
-        time: f64,
-        /// The playhead, a target of the snap, in seconds.
-        playhead: f64,
-        /// The zoom of the window. It gives the snap distance and the smallest
-        /// width in seconds.
-        pixels_per_second: f64,
-    },
+    To(Pointed),
 }
 
 /// The annotation `annotation` of `project`, or `None` when the project does
@@ -211,25 +202,18 @@ impl AnnotationDrag {
         let held = Span::of(marker_of(project, self.annotation)?);
         Some(match change {
             Change::Nothing => held,
-            Change::To {
-                time,
-                playhead,
-                pixels_per_second,
-            } => self.span_at(time, playhead, pixels_per_second, held, project),
+            Change::To(pointed) => self.span_at(pointed, held, project),
         })
     }
 
     /// The time span of an annotation of `project` with the time span `held`,
-    /// for a pointer that puts the gripped point at `time`. See `Change::To`
-    /// and `span`.
-    fn span_at(
-        self,
-        time: f64,
-        playhead: f64,
-        pixels_per_second: f64,
-        held: Span,
-        project: &EditProject,
-    ) -> Span {
+    /// for a pointer at `pointed`. See `Change::To` and `span`.
+    fn span_at(self, pointed: Pointed, held: Span, project: &EditProject) -> Span {
+        let Pointed {
+            time,
+            playhead,
+            pixels_per_second,
+        } = pointed;
         let targets = snap_targets(project, None, playhead);
         let ends = BarEnds::of(project);
         let (span, gripped) = match self.grip {
@@ -274,7 +258,7 @@ impl AnnotationDrag {
         if !started {
             return self;
         }
-        let Some(time) = self.press.gripped_at(pointer, frame) else {
+        let Some(pointed) = self.press.gripped_at(pointer, frame, playhead) else {
             return self;
         };
         if marker_of(project, self.annotation).is_none() {
@@ -282,14 +266,10 @@ impl AnnotationDrag {
         }
         // A clamp changes a bar that passes the end of the clips that play,
         // also when the pointer changes no time.
-        let change = if same_time(time, self.gripped) {
+        let change = if same_time(pointed.time, self.gripped) {
             Change::Nothing
         } else {
-            Change::To {
-                time,
-                playhead,
-                pixels_per_second: frame.pixels_per_second(),
-            }
+            Change::To(pointed)
         };
         Self {
             change: Some(change),
@@ -363,18 +343,13 @@ impl AnnotationDrag {
     /// annotation, and `NleError::InvalidTime` when the start or the duration
     /// is not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
-        let Some(Change::To {
-            time,
-            playhead,
-            pixels_per_second,
-        }) = self.change
-        else {
+        let Some(Change::To(pointed)) = self.change else {
             return Ok(None);
         };
         let marker = marker_of(project, self.annotation)
             .ok_or_else(|| missing_annotation(self.annotation))?;
         let held = Span::of(marker);
-        let span = self.span_at(time, playhead, pixels_per_second, held, project);
+        let span = self.span_at(pointed, held, project);
         if same_time(span.start, held.start) && same_time(span.duration, held.duration) {
             return Ok(None);
         }
