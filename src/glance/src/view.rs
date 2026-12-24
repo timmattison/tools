@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use crate::connection::{Event, HostNaming};
 use crate::history::History;
 use crate::host::HostName;
+use crate::load::Load;
 use crate::sample::{Reading, Sample};
 use crate::text::Origin;
 
@@ -66,6 +67,12 @@ impl View {
     #[must_use]
     pub fn failure(&self) -> Option<&Failure> {
         self.error.as_ref()
+    }
+
+    /// The load that the charts show, or `None` when they show no load text.
+    #[must_use]
+    pub fn load(&self) -> Option<Load> {
+        self.history.newest().and_then(|sample| sample.load)
     }
 
     fn push_sample(&mut self, sample: Sample) {
@@ -189,7 +196,6 @@ impl RemoteInput {
 mod tests {
     use super::*;
     use crate::cpu::Ticks;
-    use crate::load::Load;
     use std::num::NonZeroU32;
 
     const DESTINATION: &str = "me@studio.example.com";
@@ -292,6 +298,63 @@ mod tests {
         input.apply(ok(reading(50, 50)), &mut view);
         assert_eq!(view.error(), None);
         assert_eq!(view.history().newest(), Some(sample_of(50, 50)));
+    }
+
+    /// The load of a sample of the tests with the 1-minute load average `average`.
+    fn load(average: f64) -> Option<Load> {
+        Load::new(average, NonZeroU32::MIN)
+    }
+
+    /// The first reading gives no sample, so its load does not show. The columns
+    /// stay after a failed read, but the load goes away, because it looks current.
+    #[test]
+    fn the_load_of_this_host_shows_only_while_the_newest_sample_is_current() {
+        let with_load = |average| {
+            ok(Reading {
+                load: load(average).unwrap(),
+                ..reading(0, 0)
+            })
+        };
+        let mut input = KernelInput::new();
+        let mut view = View::new(CAPACITY);
+        assert_eq!(view.load(), None, "before the first reading");
+        input.apply(with_load(1.0), &mut view);
+        assert_eq!(view.load(), None, "before the first sample");
+        input.apply(with_load(2.0), &mut view);
+        assert_eq!(view.load(), load(2.0));
+        input.apply(failed(), &mut view);
+        assert_eq!(view.load(), None, "after a failed read");
+        assert_eq!(view.history().len(), 1);
+        input.apply(with_load(3.0), &mut view);
+        assert_eq!(view.load(), load(3.0));
+    }
+
+    #[test]
+    fn the_load_of_a_second_host_shows_only_while_the_newest_sample_is_current() {
+        let with_load = |load| Sample {
+            load,
+            ..sample_of(10, 90)
+        };
+        let ended = || Event::Ended {
+            reason: REASON_ENDED.to_owned(),
+        };
+        let (mut input, mut view) = remote(HostNaming::Destination);
+        assert_eq!(view.load(), None, "before the first line");
+        for failure in [
+            read_error(Some(FULL_HOST), REASON_ONE),
+            read_error(None, REASON_TWO),
+            ended(),
+        ] {
+            input.apply(line(FULL_HOST, with_load(load(2.0))), &mut view);
+            assert_eq!(view.load(), load(2.0));
+            let text = format!("{failure:?}");
+            input.apply(failure, &mut view);
+            assert_eq!(view.load(), None, "after {text}");
+        }
+        // An older glance sends no load, so the load of the sample before it is old.
+        input.apply(line(FULL_HOST, with_load(load(2.0))), &mut view);
+        input.apply(line(FULL_HOST, with_load(None)), &mut view);
+        assert_eq!(view.load(), None, "after a sample with no load");
     }
 
     #[test]
