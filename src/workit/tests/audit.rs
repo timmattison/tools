@@ -1748,6 +1748,43 @@ fn each_spelling_of_the_arguments_is_read() {
 }
 
 #[test]
+fn the_arguments_of_cargo_can_hold_the_separator() {
+    let script = [("scripts/checks.sh", "cargo test\n")];
+    let xtask = "xtask() { cargo run -q -p xtask \"$@\"; }\n";
+    // The call gives the `--`, and the script is after it.
+    for hook in [
+        format!("{xtask}xtask -- ./scripts/checks.sh\n"),
+        format!("{xtask}xtask -- bash scripts/checks.sh\n"),
+        format!("{xtask}main() {{ xtask \"$@\"; }}\nmain -- ./scripts/checks.sh\n"),
+        "xtask() { shift; cargo run -p xtask \"$@\"; }\nxtask label -- ./scripts/checks.sh\n"
+            .to_owned(),
+        // Only the source reads the words after its own `--`.
+        "xtask() { cargo run \"$@\" --quiet -- ./scripts/checks.sh; }\nxtask -p xtask\n".to_owned(),
+    ] {
+        assert_hook(&hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
+    }
+    for hook in [
+        "xtask() { cargo run $@; }\nxtask \"-- cargo test\"\n",
+        "xtask() { test \"$1\" = -q && shift; cargo run \"$@\"; }\nxtask -- ./scripts/checks.sh\n",
+    ] {
+        assert_hook(hook, &script, &[(HOOK, NOT_READ, 1)]);
+    }
+    for hook in [
+        // The words of the call are not a command of cargo.
+        format!("{xtask}xtask -- test\n"),
+        // A word before the `--` can be the name of a crate.
+        format!("{xtask}xtask ./scripts/checks.sh\n"),
+        "lint() { cargo clippy -p \"$@\"; }\nlint node\n".to_owned(),
+        // With no `--`, cargo runs none of the words.
+        "lint() { cargo clippy $@; }\nlint --features \"a b\"\n".to_owned(),
+        "lint() { test \"$1\" = -q && shift; cargo clippy \"$@\"; }\nlint --all-targets\n"
+            .to_owned(),
+    ] {
+        assert_hook(&hook, &script, &[]);
+    }
+}
+
+#[test]
 fn a_command_with_the_arguments_counts_one_time() {
     let script = [("scripts/run.sh", "\"$@\" cargo test\n")];
     for hook in [
