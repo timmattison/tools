@@ -173,10 +173,16 @@ fn a_module_that_a_macro_argument_names_counts_as_a_test() {
     for source in [
         "macro_rules! mods { ($($m:ident),*) => { $(mod $m;)* } } mods!(a);",
         "macro_rules! m { ($p:literal) => { #[path = $p] mod b; } } m!(\"x.rs\");",
+        "macro_rules! m { ($m:ident) => { mod $m { mod checks; } } } m!(a);",
     ] {
         assert_test(
             source,
-            &[("main.rs", source), ("a.rs", TEST), ("x.rs", TEST)],
+            &[
+                ("main.rs", source),
+                ("a.rs", TEST),
+                ("x.rs", TEST),
+                ("a/checks.rs", TEST),
+            ],
         );
     }
     assert_no_test("quote", &[("main.rs", "fn f() { quote! { mod #name; } }")]);
