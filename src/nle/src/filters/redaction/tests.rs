@@ -1,8 +1,12 @@
 //! Tests for the redaction filter.
 
+use std::sync::Arc;
+
 use super::*;
 use crate::filters;
-use crate::types::{Event, EventType};
+use crate::filters::fast_forward::{self, Mode};
+use crate::filters::time_dilation::{self, Speed};
+use crate::types::{EditProject, Event, EventType, Recording, Seconds};
 
 fn out(time: f64, data: &str) -> Event {
     Event {
@@ -989,4 +993,169 @@ fn a_mark_of_an_earlier_filter_keeps_its_time_through_a_redaction() {
             .collect::<Vec<_>>()
     );
     assert_eq!(redacted.recording.duration, compressed.recording.duration);
+}
+
+// Tests of the times where a redaction changed an event.
+
+/// A range of the timeline, in seconds.
+fn range(start: f64, end: f64) -> FilterRegion {
+    FilterRegion::Range {
+        start: Seconds::new(start).unwrap(),
+        end: Seconds::new(end).unwrap(),
+    }
+}
+
+/// A project of one clip of `events`, 10 s long, with the filters
+/// `filters_list`.
+fn project(events: Vec<Event>, filters_list: Vec<AppliedFilter>) -> EditProject {
+    let recording = Recording {
+        duration: 10.0,
+        events,
+        ..Recording::test_fixture()
+    };
+    let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
+    project.filters = filters_list;
+    project
+}
+
+/// The times that the render of `project(events, filters_list)` gives for its
+/// redactions.
+fn redaction_times(events: Vec<Event>, filters_list: Vec<AppliedFilter>) -> Vec<f64> {
+    filters::registry()
+        .render_with_marks(&project(events, filters_list))
+        .unwrap()
+        .redactions
+}
+
+#[test]
+fn the_render_gives_the_time_of_each_event_that_a_redaction_changes() {
+    let events = vec![
+        out(1.0, "café 日本語 🎉"),
+        out(2.0, "日本 only"),
+        out(3.0, "plain"),
+        out(4.0, "again 日本語"),
+    ];
+    let filter = applied(FilterRegion::All, &text("日本語", "[R]"));
+    assert_eq!(redaction_times(events, vec![filter]), vec![1.0, 4.0]);
+}
+
+#[test]
+fn a_match_that_crosses_two_events_gives_the_time_of_each_one() {
+    // The second match is cut inside its text of 3-byte characters. The event
+    // at 3 s becomes empty, and it stays in the list.
+    let events = vec![
+        out(0.5, "$ "),
+        out(1.0, "hun"),
+        out(1.25, "ter2"),
+        out(2.0, "日本"),
+        out(3.0, "語"),
+        out(4.0, "end"),
+    ];
+    let secrets = Redaction::new(
+        Find::Regex("hunter2|日本語".to_string()),
+        Replacement::Text("[R]".to_string()),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        redaction_times(events, vec![applied(FilterRegion::All, &secrets)]),
+        vec![1.0, 1.25, 2.0, 3.0]
+    );
+}
+
+#[test]
+fn a_match_that_the_replacement_does_not_change_gives_no_time() {
+    let stars = Redaction::new(
+        Find::Regex(r"\*+|key".to_string()),
+        Replacement::Asterisks,
+        false,
+    )
+    .unwrap();
+    let events = vec![out(1.0, "***"), out(2.0, "key")];
+    assert_eq!(
+        redaction_times(events, vec![applied(FilterRegion::All, &stars)]),
+        vec![2.0]
+    );
+}
+
+#[test]
+fn an_input_event_gives_its_time_only_when_the_redaction_includes_the_input() {
+    let events = vec![inp(1.0, "key"), out(2.0, "key"), inp(3.0, "k")];
+    for (include_input, expected) in [(false, vec![2.0]), (true, vec![1.0, 2.0])] {
+        let redaction = Redaction::new(
+            Find::Text("key".to_string()),
+            Replacement::Blocks,
+            include_input,
+        )
+        .unwrap();
+        assert_eq!(
+            redaction_times(events.clone(), vec![applied(FilterRegion::All, &redaction)]),
+            expected,
+            "include_input: {include_input}"
+        );
+    }
+}
+
+#[test]
+fn a_redaction_of_a_range_gives_the_times_on_the_timeline_of_its_events() {
+    let events = [1.0, 3.0, 4.0, 6.0].map(|time| out(time, "key")).to_vec();
+    let filter = applied(range(3.0, 6.0), &text("key", "x"));
+    assert_eq!(redaction_times(events, vec![filter]), vec![3.0, 4.0]);
+}
+
+#[test]
+fn each_redaction_gives_the_events_that_it_changes_in_time_order() {
+    // The second redaction finds the text that the first one wrote at 5 s, and
+    // an event of its own at 1 s.
+    let events = vec![out(1.0, "two"), out(5.0, "one"), out(7.0, "three")];
+    let filters_list = vec![
+        applied(FilterRegion::All, &text("one", "two")),
+        applied(FilterRegion::All, &text("two", "x")),
+    ];
+    assert_eq!(redaction_times(events, filters_list), vec![1.0, 5.0, 5.0]);
+}
+
+#[test]
+fn a_filter_of_another_kind_that_changes_an_event_gives_no_time() {
+    let mut registry = filters::registry();
+    let capitals = FilterKind::new("capitals");
+    registry.register_span(capitals.clone(), |mut span, _, _| {
+        for event in &mut span.events {
+            event.data = event.data.to_uppercase();
+        }
+        Ok(span)
+    });
+    let filter = AppliedFilter {
+        kind: capitals,
+        region: FilterRegion::All,
+        options: FilterOptions::new(),
+    };
+    let project = project(vec![out(1.0, "key")], vec![filter]);
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+
+    assert_eq!(datas(&rendered.recording.events), vec!["KEY"]);
+    assert_eq!(rendered.redactions, Vec::<f64>::new());
+}
+
+#[test]
+fn a_redaction_after_a_filter_that_moves_time_gives_the_times_before_that_filter() {
+    let key = applied(FilterRegion::All, &text("key", "x"));
+    let events = [2.0, 4.0, 8.0].map(|time| out(time, "key")).to_vec();
+
+    // The first 4 s play in 2 s, thus the redaction gets the events at 1 s,
+    // 2 s, and 6 s.
+    let faster = time_dilation::applied(range(0.0, 4.0), Speed::new(2.0).unwrap());
+    assert_eq!(
+        redaction_times(events.clone(), vec![faster, key.clone()]),
+        vec![2.0, 4.0, 8.0]
+    );
+
+    // The events from 1 s to 5 s all play at 1 s, thus the playhead is at the
+    // start of the removed stretch when they play.
+    let skip = fast_forward::applied(range(1.0, 5.0), Mode::SkipToEnd);
+    assert_eq!(
+        redaction_times(events, vec![skip, key]),
+        vec![1.0, 1.0, 8.0]
+    );
 }

@@ -1565,6 +1565,25 @@ fn rendered_stages_gives_the_timeline_that_each_filter_gets() {
 }
 
 #[test]
+fn rendered_redactions_gives_the_times_of_the_render_of_the_state() {
+    use crate::filters::redaction::{self, Find, Redaction, Replacement};
+    let mut editor = dilation_editor();
+    let event = editor.render().unwrap().events.first().unwrap().clone();
+    let find = Find::Text(event.data);
+    let redaction = Redaction::new(find, Replacement::Text(String::new()), false).unwrap();
+    editor
+        .apply_renderable(Edit::AddFilter {
+            index: 0,
+            filter: redaction::applied(FilterRegion::All, &redaction),
+        })
+        .unwrap();
+    assert_eq!(editor.rendered_redactions().unwrap(), [event.time]);
+
+    assert!(editor.undo());
+    assert_eq!(editor.rendered_redactions().unwrap(), [0.0; 0]);
+}
+
+#[test]
 fn an_edit_that_renders_gives_its_duration_and_its_marks_in_one_render() {
     let (filters, renders) = marking_registry();
     let mut editor = Editor::new(project(), filters).unwrap();

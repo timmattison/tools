@@ -310,6 +310,14 @@ pub struct Rendered {
     /// one is the timeline of the recording. Thus a project with `n` filters
     /// has `n + 1` stages.
     pub stages: Vec<Stage>,
+    /// The times of the project timeline where a redaction
+    /// (`crate::filters::redaction`) changed the data of an event, in time
+    /// order. Each redaction adds one time for each event that it changed, so
+    /// an event that two redactions changed gives its time two times. An event
+    /// at a time that an earlier filter cut has the time that
+    /// `TimeMap::rendered_to_project` gives: the start of the removed stretch.
+    /// Thus the playhead is at the time when the event plays.
+    pub redactions: Vec<f64>,
 }
 
 /// The times of the timeline between two filters of a project.
@@ -1512,6 +1520,7 @@ impl FilterRegistry {
             marks: timeline.marks,
             time_map: TimeMap::clone(&timeline.time_map),
             stages,
+            redactions: Vec::new(),
         })
     }
 }
