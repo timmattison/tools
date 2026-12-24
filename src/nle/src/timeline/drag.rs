@@ -25,9 +25,11 @@
 //! `Edit::ReorderClip` for a reorder, `Edit::TrimClip` for the end, and
 //! `Edit::TrimClipStart` for the start. Thus one undo puts the clip back.
 //!
-//! A move drag and a trim hold only the press and what they change, and they
-//! read the clip from the project at each use. Thus an undo during a move or a
-//! trim stays.
+//! A trim holds the time of the gripped edge, and it reads each other time of
+//! the clip from the project at each use. Thus after an undo during a trim, the
+//! drop changes only the gripped edge. A move holds the whole place of the clip,
+//! the track and the start. Thus after an undo during a move, the drop puts the
+//! clip at the place that its block shows.
 //!
 //! The rules come from
 //! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
@@ -312,15 +314,15 @@ pub struct ClipDrag {
     insertion: Option<Insertion>,
 }
 
-/// What a started drag does to its clip. It holds only what the drag changes,
-/// thus each other time is the one that the project holds now.
+/// What a started drag does to its clip. A time of the clip that it does not
+/// hold is the one that the project holds now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Change {
     /// Nothing: the gripped edge is at its time at the press, on the track of
     /// the press.
     Nothing,
-    /// The drag puts the clip at a place: the place of a move, or the place of
-    /// the block during a reorder.
+    /// The drag puts the clip at a place, the track and the start together: the
+    /// place of a move, or the place of the block during a reorder.
     Move(Placement),
     /// The drag trims the gripped edge.
     Trim {
