@@ -39,6 +39,29 @@ pub struct Pace {
 /// Each time is a play time in milliseconds from the start of the replay.
 pub type Millis = u64;
 
+/// The parts of the longest replay of a [`Pace`]. Their sum is its duration.
+struct Parts {
+    /// The time before the first event.
+    lead: Millis,
+    /// The time between the first event and the last one.
+    space: Millis,
+    /// The time after the last event.
+    tail: Millis,
+}
+
+impl Pace {
+    fn parts(self) -> Parts {
+        let duration = u64::from(self.duration.get()) * MILLIS_PER_SECOND;
+        let lead = LEAD_LIMIT.min(duration / LEAD_SHARE);
+        let tail = TAIL_LIMIT.min(duration / TAIL_SHARE);
+        Parts {
+            lead,
+            space: duration - lead - tail,
+            tail,
+        }
+    }
+}
+
 /// The place of an actor at one time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keyframe {
@@ -136,21 +159,10 @@ impl EvenSample {
     }
 }
 
-/// The time before the first event and the time after the last event, for a
-/// replay of `duration` milliseconds.
-fn margins(duration: Millis) -> (Millis, Millis) {
-    (
-        LEAD_LIMIT.min(duration / LEAD_SHARE),
-        TAIL_LIMIT.min(duration / TAIL_SHARE),
-    )
-}
-
 /// The play time of each event. `times` are the real times, in their order.
 fn play_times(times: &[DateTime<Utc>], pace: Pace) -> Vec<Millis> {
-    let duration = u64::from(pace.duration.get()) * MILLIS_PER_SECOND;
+    let Parts { lead, space, .. } = pace.parts();
     let max_gap = u64::from(pace.max_gap.get()) * MILLIS_PER_SECOND;
-    let (lead, tail) = margins(duration);
-    let space = duration - lead - tail;
 
     let mut before = times.first();
     let offsets: Vec<Millis> = times
@@ -187,7 +199,7 @@ impl Timeline {
     #[must_use]
     pub fn new(activities: &[Activity], tree: &Tree<'_>, pace: Pace) -> Self {
         let times: Vec<_> = activities.iter().map(|activity| activity.time).collect();
-        let (lead, tail) = margins(u64::from(pace.duration.get()) * MILLIS_PER_SECOND);
+        let Parts { lead, tail, .. } = pace.parts();
 
         let mut tracks: Vec<Track> = Vec::new();
         let mut track_of: HashMap<&Actor, usize> = HashMap::new();
