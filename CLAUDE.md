@@ -1233,7 +1233,7 @@ file.
 
 ### Crates Currently Using testwait
 
-`bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
+`beta`, `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
 `httpfile`, `ic`, `krt`, `lg`, `msgs`, `op-cache`, `popstop`, `prgz`,
 `repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `termvideo`,
 `thermal-watch`, `wb`, `wdid`, `wn`.
