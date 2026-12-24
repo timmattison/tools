@@ -1349,8 +1349,14 @@ between worktrees (issue #968).
 - **When a build misses the cache, read that file first.** It names each known
   miss and its cause, and it gives the steps of the measurement.
 
-`buildinfo` and `msgs` are the two exceptions. `buildinfo` stamps the commit of a
-release build only, as [Version Information](#version-information) says.
+`buildinfo` and `msgs` are the two exceptions for a build script. `buildinfo`
+stamps the commit of a release build only, as
+[Version Information](#version-information) says.
+
+One more exception permits an integration test to read `CARGO_BIN_EXE_<name>` and
+`CARGO_TARGET_TMPDIR` with `env!`:
+[the record](docs/build-cache.md#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
+It does not include `CARGO_MANIFEST_DIR`.
 
 ### Guards Enforcing This
 

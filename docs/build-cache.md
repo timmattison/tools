@@ -8,6 +8,8 @@ Cargo compiles a crate again when one of its inputs changes. `mbx`, the build ca
 
 The output of a build script is such an input. Thus a package has no build script, unless [Recorded exceptions](#recorded-exceptions) holds an entry for it.
 
+A compile-time read of a path of the checkout, for example `env!("CARGO_MANIFEST_DIR")`, is such an input too. One entry permits [two variables in integration tests](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
+
 When a build misses the cache, read the exceptions and [the other misses](#misses-with-a-different-cause) first. A miss that this file does not name is a defect. Make an issue for it.
 
 ## The guards
@@ -17,7 +19,7 @@ When a build misses the cache, read the exceptions and [the other misses](#misse
 
 ## Recorded exceptions
 
-Each entry has its heading in the form ``### `<package>`: <pattern>``. The guard compares the heading with the entry of `ALLOWED_BUILD_SCRIPTS`. Tim approves each exception. Remove an entry in the commit that removes its build script.
+Tim approves each exception. Remove an entry in the commit that removes its pattern. The entry of a build script has its heading in the form ``### `<package>`: <pattern>``, and the guard compares that heading with the entry of `ALLOWED_BUILD_SCRIPTS`.
 
 ### `buildinfo`: a build script stamps the commit of a release build
 
@@ -36,6 +38,15 @@ Each entry has its heading in the form ``### `<package>`: <pattern>``. The guard
 - **Limit:** no other package depends on `msgs`.
 - **Decision:** issue #968, 2026-12-23, Tim.
 - **Guard entry:** `ALLOWED_BUILD_SCRIPTS` in `src/repo-guards/src/build_scripts.rs`.
+
+### Integration tests: a compile-time read of a path that cargo sets
+
+- **Pattern:** an integration test reads `env!("CARGO_BIN_EXE_<name>")` or `env!("CARGO_TARGET_TMPDIR")`. Each value is a path below the target directory, and each checkout has its own target directory.
+- **Reason:** cargo sets `CARGO_TARGET_TMPDIR` only for the compilation, thus a test cannot read it at run time. With cargo 1.98.0, a test can read `CARGO_BIN_EXE_<name>` at run time. The decision keeps the compile-time form, which the black-box tests use. That form stops the compilation when the program does not exist.
+- **Cost:** 151 targets compile and link again in each new worktree. 118 of them read only `CARGO_BIN_EXE_<name>`, 17 also read `CARGO_TARGET_TMPDIR`, and 16 also read `CARGO_MANIFEST_DIR` ([the table](#misses-with-a-different-cause)).
+- **Limit:** cargo sets the two variables only for integration tests and benchmarks, and no crate depends on such a target. Thus no other target misses. The exception does not include `CARGO_MANIFEST_DIR`, which issue #972 removes.
+- **Decision:** issue #968, 2026-12-23, Tim.
+- **Guard entry:** none. No guard reads these two variables.
 
 ## Measurements
 
@@ -68,12 +79,12 @@ Seven more compilations show `unconsulted`, which means that `mbx` did not look 
 - Two are the targets of `msgs`, which is a recorded exception.
 - Five are `alsa-sys` and the crates above it: `alsa`, `cpal`, `rodio`, and the tests of `safeboard`. The build script of `alsa-sys` gives `/usr/lib/x86_64-linux-gnu` as a search path. `mbx` reads the libraries of that directory, and it stops at the broken link `libopenjpip.so` of this host.
 
-`CARGO_BIN_EXE_<name>` holds the path of the target directory, and each worktree has its own. On 99-ts, the setting `MBX_CACHE_LINKS=0` keeps programs and test programs out of the cache, thus these 151 targets compile again there with or without that input.
+The first three rows are the 151 targets of [a recorded exception](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets). From 2026-12-21 to 2026-12-23, the cargo config of 99-ts set `MBX_CACHE_LINKS=0`, which keeps programs and test programs out of the cache. These targets then compiled again with or without that input. The config does not have that setting now, thus the inputs of the table are the cause of these misses.
 
 ### Repeat the measurement
 
 1. Make two new worktrees at two commits.
-2. Make a file `links.toml` with `[env]` and `MBX_CACHE_LINKS = { value = "1", force = true }`. Without this setting, `mbx` does not look for a program, and the probe proves nothing about it.
+2. Make a file `links.toml` with `[env]` and `MBX_CACHE_LINKS = { value = "1", force = true }`. If a host sets `0`, `mbx` does not look for a program, and the probe proves nothing about it.
 3. Set `MBX_CACHE_DIR` to a new directory, and set `MBX_EVENTS_MAX_SIZE=1GiB`. With the default size, the record stops before the end of a large build.
 4. Run `cargo --config <path>/links.toml test --no-run --locked -p <crate> …` in the first worktree, and then in the second one.
 5. Run `mbx explain --last` in the second worktree.
