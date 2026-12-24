@@ -311,6 +311,20 @@ fn a_manifest_that_does_not_parse_is_an_error_and_never_clean() {
 }
 
 #[test]
+fn an_error_of_cargo_gives_a_next_step_that_is_correct_for_each_cause() {
+    // The cause can also be the toolchain, and cargo then names no manifest.
+    let run = Fixture::clean()
+        .write("repo/Cargo.toml", "[")
+        .run(&["audit", REPOSITORY]);
+    assert!(
+        run.stderr
+            .contains("Correct the cause that cargo gives, and then run the audit again."),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
 fn a_source_file_that_does_not_parse_is_an_error_and_never_clean() {
     let run = Fixture::clean()
         .write("repo/a/src/main.rs", "fn {")
