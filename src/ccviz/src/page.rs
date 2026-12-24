@@ -474,6 +474,16 @@ mod tests {
     }
 
     #[test]
+    fn the_legend_starts_with_the_largest_layer_and_not_with_the_lowest() {
+        // The layer "small" has the earlier peak, thus it is the lowest layer.
+        let page = page(&table(&[("large", &[0, 9]), ("small", &[5, 0])]));
+
+        assert_eq!(attributes(&page, "path", "data-name"), ["small", "large"]);
+        let (_, legend) = page.split_once("<ul>").expect("a legend");
+        assert!(legend.find(">large<") < legend.find(">small<"), "{legend}");
+    }
+
+    #[test]
     fn each_layer_has_one_color_in_the_graph_and_in_the_legend() {
         let page = page(&three_layers());
 

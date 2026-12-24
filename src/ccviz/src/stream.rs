@@ -251,7 +251,6 @@ fn read_with_progress(transcripts: &Transcripts) -> Reading {
     }
     let show = |done: usize| bar.set_message(format!("({done}/{count})"));
     show(0);
-    bar.tick();
 
     let done = AtomicUsize::new(0);
     let reading = transcripts.read(|bytes| {

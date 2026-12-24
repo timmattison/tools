@@ -588,7 +588,7 @@ mod tests {
     fn the_tokens_of_one_answer_on_more_than_one_line_count_one_time() {
         let entries = [
             // A copy of the session in a different project, with a later time.
-            assistant("2026-12-03T12:00:00Z", "copy", answer("msg_1", 3, 40)),
+            assistant("2026-12-03T12:00:00Z", "copy", answer("msg_1", 3, 20)),
             assistant("2026-12-01T12:00:00Z", "a", answer("msg_1", 3, 1)),
             assistant("2026-12-02T12:00:00Z", "a", answer("msg_1", 3, 40)),
             // An answer with no ID is always its own answer.
