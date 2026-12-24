@@ -14,7 +14,7 @@
 //!   `DEFAULT_BURST_GAP`.
 //! - `shape`: `block`, `underline`, or `bar`, through DECSCUSR
 //!   (`CSI Ps SP q`). The blink of the recording stays, from DECSCUSR or from
-//!   mode 12.
+//!   mode 12. A recording that sets no blink has a steady cursor.
 //! - `blink`: `true` or `false`, through DECSCUSR. The shape of the recording
 //!   stays. The filter also drops mode 12, which starts and stops the blink.
 //! - `color`: `#rrggbb`, through OSC 12. The filter drops OSC 12, OSC 112,
@@ -25,6 +25,8 @@
 //! key or value fails the render.
 
 use serde::Deserialize;
+use termstate::paint::cursor_style;
+use termstate::CursorShape;
 
 use super::splice::{SequenceEditor, Splicer, ST};
 use crate::ansi::Sequence;
@@ -71,13 +73,14 @@ const DYNAMIC_COLORS: std::ops::RangeInclusive<usize> = 10..=19;
 /// is rewritten in the event where it completes. Each other byte stays in
 /// its event. At the end of a region that is not open, it sets the state of
 /// the recording back: the state that the last sequence of the region gave,
-/// or else the default of a terminal. The restore writes the DECSCUSR of the
-/// recording, then the mode 12 that came after it. It writes OSC 112 before
-/// the OSC 12 of the recording.
+/// or else the default state (`CursorState::default`). The restore writes the
+/// DECSCUSR of the recording, then its mode 12. For a recording that sets no
+/// blink, that is `CSI 0 SP q` and then `CSI ? 12 l`. The restore writes OSC
+/// 112 before the OSC 12 of the recording.
 ///
 /// The filter sees only its region. A sequence that the start of the region
 /// splits is not seen, and the state of the recording before the region is
-/// taken to be the default of a terminal.
+/// taken to be the default state.
 fn filter(
     events: &[Event],
     region: RegionView,
@@ -140,7 +143,7 @@ enum Visibility {
     Smart,
 }
 
-/// A shape of the cursor.
+/// A shape of the cursor, in the form of the project file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Shape {
@@ -149,27 +152,27 @@ enum Shape {
     Bar,
 }
 
-/// The shape and the blink of a DECSCUSR value (`CSI Ps SP q`). By the
-/// VT520 manual, 0 and 1 are a blinking block, 2 a steady block, 3 and 4 an
-/// underline, 5 and 6 a bar. An odd value blinks.
-fn style_parts(style: u16) -> (Shape, bool) {
-    match style {
-        0 | 1 => (Shape::Block, true),
-        2 => (Shape::Block, false),
-        3 => (Shape::Underline, true),
-        4 => (Shape::Underline, false),
-        5 => (Shape::Bar, true),
-        _ => (Shape::Bar, false),
+impl From<Shape> for CursorShape {
+    fn from(shape: Shape) -> Self {
+        match shape {
+            Shape::Block => CursorShape::Block,
+            Shape::Underline => CursorShape::Underline,
+            Shape::Bar => CursorShape::Bar,
+        }
     }
 }
 
-/// The DECSCUSR value of `shape` with `blink`.
-fn style_value(shape: Shape, blink: bool) -> u16 {
-    let steady = u16::from(!blink);
-    match shape {
-        Shape::Block => 1 + steady,
-        Shape::Underline => 3 + steady,
-        Shape::Bar => 5 + steady,
+/// The shape and the blink of a DECSCUSR value (`CSI Ps SP q`). By the
+/// VT520 manual, 0 and 1 are a blinking block, 2 a steady block, 3 and 4 an
+/// underline, 5 and 6 a bar. An odd value blinks.
+fn style_parts(style: u16) -> (CursorShape, bool) {
+    match style {
+        0 | 1 => (CursorShape::Block, true),
+        2 => (CursorShape::Block, false),
+        3 => (CursorShape::Underline, true),
+        4 => (CursorShape::Underline, false),
+        5 => (CursorShape::Bar, true),
+        _ => (CursorShape::Bar, false),
     }
 }
 
@@ -223,7 +226,7 @@ enum Show {
 #[derive(Debug, Clone, PartialEq)]
 struct Cursor {
     show: Show,
-    shape: Option<Shape>,
+    shape: Option<CursorShape>,
     blink: Option<bool>,
     color: Option<String>,
 }
@@ -251,7 +254,7 @@ impl TryFrom<CursorFile> for Cursor {
         };
         Ok(Self {
             show,
-            shape: file.shape,
+            shape: file.shape.map(CursorShape::from),
             blink: file.blink,
             color: file.color.map(|color| color.0),
         })
@@ -304,7 +307,8 @@ struct CursorState {
     style: u16,
     /// The last set (`true`) or reset (`false`) of mode 12 that came after the
     /// last DECSCUSR, when one came. In most terminals the last of the two
-    /// sets the blink, thus a DECSCUSR clears it.
+    /// sets the blink, thus a DECSCUSR clears it. The default state holds
+    /// `false`, because its cursor is steady.
     blink_mode: Option<bool>,
     color: CursorColor,
     /// The visibility that the last XTSAVE of mode 25 saved, when one came.
@@ -322,12 +326,15 @@ impl CursorState {
 }
 
 impl Default for CursorState {
-    /// The state of a terminal after a reset.
+    /// The state before the first sequence, as the emulator of the video has
+    /// it: a visible, steady cursor with the default shape and color. A reset
+    /// gives the same state, but it keeps the color. A DECSCUSR 0 of the
+    /// recording is different, because it blinks.
     fn default() -> Self {
         Self {
             visible: true,
             style: 0,
-            blink_mode: None,
+            blink_mode: Some(false),
             color: CursorColor::Default,
             saved_visible: None,
             saved_blink: None,
@@ -421,7 +428,7 @@ impl<'a> CursorEditor<'a> {
                         if let Some(blink) = change {
                             self.shown_style = self
                                 .shown_style
-                                .map(|style| style_value(style_parts(style).0, blink));
+                                .map(|style| cursor_style(style_parts(style).0, blink));
                         }
                     }
                 }
@@ -538,7 +545,7 @@ impl<'a> CursorEditor<'a> {
             Target::Recording => Some(self.recording.style),
             Target::Wanted => {
                 let shape = style_parts(self.recording.style).0;
-                Some(style_value(
+                Some(cursor_style(
                     self.cursor.shape.unwrap_or(shape),
                     self.cursor.blink.unwrap_or(self.recording.blink()),
                 ))
@@ -576,10 +583,15 @@ impl SequenceEditor for CursorEditor<'_> {
                 let modes = params.strip_prefix('?')?;
                 self.dec_modes(modes, *final_char, controls)
             }
-            // A soft reset (DECSTR or DECSCL) shows the cursor.
+            // A soft reset (DECSTR or DECSCL) shows the cursor, and it sets
+            // the shape and the blink back. It keeps the color.
             soft_reset if soft_reset.is_soft_reset() => {
-                self.recording.visible = true;
+                let reset = CursorState::default();
+                self.recording.visible = reset.visible;
+                self.recording.style = reset.style;
+                self.recording.blink_mode = reset.blink_mode;
                 self.shown_visible = Some(true);
+                self.shown_style = Some(0);
                 None
             }
             // DECSCUSR.
@@ -609,12 +621,17 @@ impl SequenceEditor for CursorEditor<'_> {
             Sequence::Osc { text, terminator } if self.cursor.color.is_some() => {
                 self.osc_colors(text, terminator)
             }
-            // RIS, the full reset.
+            // RIS, the full reset. The emulator keeps the color, as xterm
+            // does, but a different terminal can reset it. Thus the color
+            // that the answer shows is not known.
             Sequence::Escape('c') => {
-                self.recording = CursorState::default();
+                self.recording = CursorState {
+                    color: self.recording.color.clone(),
+                    ..CursorState::default()
+                };
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
-                self.shown_color = Some(CursorColor::Default);
+                self.shown_color = None;
                 None
             }
             _ => None,

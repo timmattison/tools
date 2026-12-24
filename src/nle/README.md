@@ -182,8 +182,9 @@ timeline:
   and the scroll region, clears the screen, and moves the cursor home, so no
   output of one clip stays under the next clip. It also leaves the alternate
   screen, resets origin mode, selects G0 with the ASCII character set in G0
-  and G1, and shows the cursor, so the next clip gets none of these modes of
-  the earlier clip. The cut resets no other mode, for example autowrap.
+  and G1, shows the cursor, and gives the cursor its default shape, blink, and
+  color back. Thus the next clip gets none of these modes of the earlier clip.
+  The cut resets no other mode, for example autowrap.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
@@ -203,9 +204,10 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the character sets, the cursor, and an escape sequence that the source left
-  open. An event at the in point is the first event of the clip. In a padded
-  terminal, the repaint covers only the rows and the columns of the clip.
+  the character sets, the cursor with its shape, blink, and color, and an
+  escape sequence that the source left open. An event at the in point is the
+  first event of the clip. In a padded terminal, the repaint covers only the
+  rows and the columns of the clip.
 - The transition of a clip is the transition at the cut that starts it. The
   default is a hard cut. A fade is the other choice, and the first clip that
   plays has no cut. See [Fade transitions](#fade-transitions).
@@ -784,8 +786,9 @@ preview pane of `nle` does not draw annotations yet.
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` and the web export of `beta` show the result as a terminal shows
-it. The video export of `beta` draws only a block cursor, shown or hidden, thus
-it shows the visibility but not the shape, the blink, or the color.
+it. The video export of `beta` also draws the visibility, the shape, the blink,
+and the color. The [README of beta](../beta/README.md#the-cursor-in-a-video)
+gives the rules of that draw.
 
 The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
@@ -802,7 +805,7 @@ its `filters` list:
 |---|---|---|
 | `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
-| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. |
+| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. |
 | `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
 | `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
 
@@ -811,10 +814,11 @@ value fails the render, and the message names it.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
 the state of the recording back at the end. The filter sees only its range, thus
-it takes the state before the range to be the default of a terminal: a visible
-cursor, DECSCUSR 0, and the default color. After a full reset (RIS) or a soft
-reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets the
-cursor again.
+it takes the state before the range to be a visible, steady cursor with the
+default shape and the default color. For a recording that sets no blink, the end
+of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. After a full reset (RIS)
+or a soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter
+sets the cursor again.
 
 ## The color scheme filter
 
@@ -914,8 +918,10 @@ the insert mode or a second screen buffer for mode 1049, thus has no effect in
 the output. The filter keeps the OSC sequences (the title, the palette, the
 default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
 each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
-of the palette (OSC 104), because the terminal resets the palette there. The
-design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+of the palette (OSC 104) and of the shape and the blink of the cursor
+(`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
+color of the cursor stays, as in xterm. The design is in
+`specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
 region over time cannot go into escape sequences, thus it waits for the export
 of edited recordings (issue #158).
 

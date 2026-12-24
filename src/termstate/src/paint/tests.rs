@@ -1,7 +1,7 @@
 //! Tests of the paint module.
 
-use super::{Glyph, Look, Writer};
-use crate::ColorSource;
+use super::{cursor_style, Glyph, Look, Writer};
+use crate::{ColorSource, CursorShape, TerminalState, TerminalTheme};
 
 /// A glyph with the default look.
 fn glyph(ch: char) -> Glyph {
@@ -134,4 +134,20 @@ fn the_cursor_of_the_model_is_unknown_after_the_last_column() {
     let cells = target(2, 2, &[(1, 0, glyph('a')), (0, 1, glyph('b'))]);
 
     assert_eq!(writer.paint(&cells, Some((1, 1))), "\x1b[1;2Ha\x1b[2;1Hb");
+}
+
+#[test]
+fn an_emulator_reads_the_cursor_style_as_its_shape_and_blink() {
+    for shape in [CursorShape::Block, CursorShape::Underline, CursorShape::Bar] {
+        for blink in [false, true] {
+            let mut terminal = TerminalState::new(2, 1, TerminalTheme::auto());
+
+            terminal
+                .process_output(&format!("\x1b[{} q", cursor_style(shape, blink)))
+                .unwrap();
+
+            let look = terminal.cursor_look();
+            assert_eq!((look.shape, look.blink), (shape, blink));
+        }
+    }
 }

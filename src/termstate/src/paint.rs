@@ -6,7 +6,7 @@
 //! default color of the output terminal. `nle` writes the events of a recording
 //! with it, and `beta play` draws a recording that has annotations with it.
 
-use crate::{Cell, ColorSource, TerminalState, WIDE_CONTINUATION};
+use crate::{Cell, ColorSource, CursorShape, TerminalState, WIDE_CONTINUATION};
 use unicode_width::UnicodeWidthChar;
 
 /// How a cell looks: its two color sources and its attributes.
@@ -268,6 +268,17 @@ fn push_cup(bytes: &mut String, x: usize, y: usize) {
 /// The CUP to the cell at column `x` and row `y`, counted from 0.
 pub fn cup(x: usize, y: usize) -> String {
     format!("\x1b[{};{}H", y.saturating_add(1), x.saturating_add(1))
+}
+
+/// The DECSCUSR value (`CSI Ps SP q`) that gives the cursor `shape` with
+/// `blink`: 1 to 6, by the VT520 manual.
+pub fn cursor_style(shape: CursorShape, blink: bool) -> u16 {
+    let steady = u16::from(!blink);
+    match shape {
+        CursorShape::Block => 1 + steady,
+        CursorShape::Underline => 3 + steady,
+        CursorShape::Bar => 5 + steady,
+    }
 }
 
 /// The SGR that sets exactly `look`: it resets the pen first.

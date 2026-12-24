@@ -182,6 +182,31 @@ FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
 columns. Without `--resolution`, an export whose bands make the frame higher
 than its limit fails, and the error names the highest annotation and the limit.
 
+### The cursor in a video
+
+A video shows the cursor that the recording sets:
+
+| Sequence | What the video shows |
+|---|---|
+| `CSI ? 25 h`, `CSI ? 25 l` | The cursor, or no cursor. |
+| `CSI Ps SP q` (DECSCUSR) | `0` and `1` give a blinking block, and `2` a steady one. `3` and `4` give an underline, and `5` and `6` a bar. An odd number blinks. |
+| `CSI ? 12 h`, `CSI ? 12 l` | A blinking cursor, or a steady one. The shape stays. |
+| `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
+
+For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
+and a color name of X11 with no number in it, for example `orange`. Another
+value changes nothing.
+
+A recording with none of these sequences has a steady block. A reset of the
+terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block, and it
+keeps the color, as in xterm.
+
+A block fills its cell, and the character below it shows in the background color
+of the cell. An underline is a line at the bottom of the cell, and a bar is a
+line at its left. A blinking cursor is on for 0.5 s and then off for 0.5 s, as
+in the HTML player. Each output event starts the blink again, thus the cursor
+stays on while a program writes.
+
 ### Annotations in `beta play`
 
 `beta play` draws each annotation in the cells of your terminal, on top of the

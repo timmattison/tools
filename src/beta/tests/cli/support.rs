@@ -20,6 +20,9 @@ pub const MARGIN: u32 = 80;
 /// The background of the theme `dracula`, which each frame of these tests has.
 pub const BACKGROUND: Rgb<u8> = Rgb([40, 42, 54]);
 
+/// The text color of the theme `dracula`.
+pub const THEME_TEXT: Rgb<u8> = Rgb([248, 248, 242]);
+
 /// The sequence that hides the cursor.
 pub const HIDE_CURSOR: &str = "\u{1b}[?25l";
 

@@ -19,6 +19,10 @@
 //! emulator has no origin mode (mode 6) and no side margins (mode 69 and
 //! DECSLRM).
 //!
+//! The emulator keeps the shape, the blink, and the color of the cursor
+//! ([`CursorLook`]). It draws nothing, thus the caller draws the cursor and
+//! sets the rate of its blink.
+//!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
 //! before a typed key with the screen after the key that erased it.
@@ -27,6 +31,7 @@
 //! layout, and the ffmpeg pipe. The module [`paint`] writes cells to a real
 //! terminal as escape sequences.
 
+mod color_names;
 pub mod paint;
 
 use anyhow::Result;
@@ -675,6 +680,7 @@ impl Clone for TerminalState {
             autowrap: self.autowrap,
             wrap_pending: self.wrap_pending,
             cursor_visible: self.cursor_visible,
+            cursor_look: self.cursor_look,
             dynamic_palette: self.dynamic_palette.clone(),
             selection_fg: self.selection_fg,
             selection_bg: self.selection_bg,
@@ -696,7 +702,7 @@ impl Cell {
 ///
 /// Thus they hold the same screen, cursor, pen, saved cursor of each screen,
 /// alternate screen state, scroll region, character sets, autowrap mode,
-/// pending wrap, cursor visibility, palette, selection and override colors,
+/// pending wrap, cursor visibility, cursor look, palette, selection and override colors,
 /// theme, and size, and the same unfinished escape sequence. The pen is the
 /// colors, the source of each color, and each attribute that the next printed
 /// character gets.
@@ -746,6 +752,7 @@ impl PartialEq for TerminalState {
             autowrap,
             wrap_pending,
             cursor_visible,
+            cursor_look,
             dynamic_palette,
             selection_fg,
             selection_bg,
@@ -778,6 +785,7 @@ impl PartialEq for TerminalState {
             && *autowrap == other.autowrap
             && *wrap_pending == other.wrap_pending
             && *cursor_visible == other.cursor_visible
+            && *cursor_look == other.cursor_look
             && *selection_fg == other.selection_fg
             && *selection_bg == other.selection_bg
             && *override_fg == other.override_fg
@@ -855,6 +863,32 @@ impl CharacterSets {
         }
         bytes
     }
+}
+
+/// The shape of the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    /// A block that fills the cell.
+    #[default]
+    Block,
+    /// A line at the bottom of the cell.
+    Underline,
+    /// A line at the left of the cell.
+    Bar,
+}
+
+/// How the cursor looks while it is visible. The default is the look of a new
+/// terminal: a steady block with no color of its own, as in xterm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CursorLook {
+    /// The shape. DECSCUSR (`CSI Ps SP q`) sets it.
+    pub shape: CursorShape,
+    /// Whether the cursor blinks. DECSCUSR and mode 12 (`CSI ? 12 h` and
+    /// `CSI ? 12 l`) set it, and the last of the two counts.
+    pub blink: bool,
+    /// The color that the last OSC 12 set, or `None` when no OSC 12 set one or
+    /// an OSC 112 reset it.
+    pub color: Option<(u8, u8, u8)>,
 }
 
 /// The state that DECSC saves in xterm: the cursor position, the pen, and the
@@ -945,6 +979,8 @@ pub struct TerminalState {
     wrap_pending: bool,
     // Cursor visibility
     cursor_visible: bool,
+    // The shape, the blink, and the color of the cursor
+    cursor_look: CursorLook,
     // Dynamic color palette for OSC sequences. `None` is the standard color.
     dynamic_palette: Vec<Option<(u8, u8, u8)>>,
     // Selection colors
@@ -1029,6 +1065,7 @@ impl TerminalState {
             autowrap: true,
             wrap_pending: false,
             cursor_visible: true,
+            cursor_look: CursorLook::default(),
             dynamic_palette: vec![None; 256],
             selection_fg: Some((0, 0, 0)), // Default selection: black on yellow
             selection_bg: Some((255, 255, 0)),
@@ -1195,6 +1232,13 @@ impl TerminalState {
     /// Returns whether the application has the cursor visible.
     pub fn is_cursor_visible(&self) -> bool {
         self.cursor_visible
+    }
+
+    /// Returns the shape, the blink, and the color of the cursor. The save and
+    /// the restore of the cursor do not change them. RIS and a soft reset
+    /// (DECSTR or DECSCL) give a steady block, and they keep the color.
+    pub fn cursor_look(&self) -> CursorLook {
+        self.cursor_look
     }
 
     /// Returns how many times a restore of the cursor state has run: ESC 8,
@@ -1471,9 +1515,10 @@ impl TerminalState {
     /// Resets the state that a soft reset (DECSTR or DECSCL) and a full reset
     /// (RIS) both reset, as the common part of ReallyReset in xterm's
     /// charproc.c: the scrolling region, the pen, the character set, autowrap,
-    /// the visibility of the cursor, and the palette of OSC 4. The cursor, a
-    /// pending wrap, the cells, the alternate screen, and the default colors of
-    /// OSC 10 and OSC 11 do not change.
+    /// the visibility, the shape, and the blink of the cursor, and the palette of
+    /// OSC 4. The position of the cursor, a pending wrap, the cells, the
+    /// alternate screen, and the colors of OSC 10, OSC 11, and OSC 12 do not
+    /// change.
     ///
     /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
     /// and strikethrough at a soft reset.
@@ -1483,7 +1528,29 @@ impl TerminalState {
         self.character_sets = CharacterSets::default();
         self.autowrap = true;
         self.cursor_visible = true;
+        self.cursor_look = CursorLook {
+            color: self.cursor_look.color,
+            ..CursorLook::default()
+        };
         self.dynamic_palette.fill(None);
+    }
+
+    /// Runs DECSCUSR (`CSI Ps SP q`), as CASE_DECSCUSR in xterm's charproc.c:
+    /// 0 and a missing value are a blinking block, and an unknown value changes
+    /// nothing.
+    fn set_cursor_style(&mut self, params: &vte::Params) {
+        let style = params.iter().flatten().next().copied().unwrap_or(0);
+        let (shape, blink) = match style {
+            0 | 1 => (CursorShape::Block, true),
+            2 => (CursorShape::Block, false),
+            3 => (CursorShape::Underline, true),
+            4 => (CursorShape::Underline, false),
+            5 => (CursorShape::Bar, true),
+            6 => (CursorShape::Bar, false),
+            _ => return,
+        };
+        self.cursor_look.shape = shape;
+        self.cursor_look.blink = blink;
     }
 
     /// Runs a soft reset (DECSTR or DECSCL), as ReallyReset in xterm's
@@ -1904,18 +1971,7 @@ impl TerminalState {
                 }
             }
         } else {
-            // Named colors - basic support
-            match spec.to_lowercase().as_str() {
-                "black" => return Some((0, 0, 0)),
-                "red" => return Some((255, 0, 0)),
-                "green" => return Some((0, 255, 0)),
-                "yellow" => return Some((255, 255, 0)),
-                "blue" => return Some((0, 0, 255)),
-                "magenta" => return Some((255, 0, 255)),
-                "cyan" => return Some((0, 255, 255)),
-                "white" => return Some((255, 255, 255)),
-                _ => {}
-            }
+            return color_names::named_color(spec);
         }
 
         None
@@ -2000,6 +2056,14 @@ impl TerminalState {
                         self.override_bg = Some(color);
                     }
                 }
+            "12"
+                // OSC 12 ; color_spec ST - Set cursor color
+                if params.len() >= 2 => {
+                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
+                    if let Some(color) = self.parse_color_spec(color_spec) {
+                        self.cursor_look.color = Some(color);
+                    }
+                }
             "17"
                 // OSC 17 ; color_spec ST - Set selection background color
                 if params.len() >= 2 => {
@@ -2042,6 +2106,10 @@ impl TerminalState {
                 // OSC 111 ST - Reset text background color
                 self.override_bg = None;
             }
+            "112" => {
+                // OSC 112 ST - Reset cursor color
+                self.cursor_look.color = None;
+            }
             "117" => {
                 // OSC 117 ST - Reset selection background color
                 self.selection_bg = Some((255, 255, 0)); // Reset to default yellow
@@ -2076,6 +2144,7 @@ impl TerminalState {
                                 self.autowrap = true;
                                 self.wrap_pending = false;
                             }
+                            12 => self.cursor_look.blink = true,
                             25 => self.cursor_visible = true,
                             1049 => {
                                 // Save into the slot of the current screen, then switch
@@ -2098,6 +2167,7 @@ impl TerminalState {
                                 self.autowrap = false;
                                 self.wrap_pending = false;
                             }
+                            12 => self.cursor_look.blink = false,
                             25 => self.cursor_visible = false,
                             1049 => {
                                 // Switch to the normal screen, then restore its slot
@@ -2123,6 +2193,11 @@ impl TerminalState {
                 .is_some_and(|level| SOFT_RESET_LEVELS.contains(level));
         if action == 'p' && (intermediates == b"!" || decscl) {
             self.soft_reset();
+            return;
+        }
+
+        if action == 'q' && intermediates == b" " {
+            self.set_cursor_style(params);
             return;
         }
 

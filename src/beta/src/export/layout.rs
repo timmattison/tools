@@ -2,6 +2,7 @@
 //! annotations go.
 
 use ab_glyph::PxScale;
+use termstate::CursorShape;
 
 /// The number of pixels for one unit of the frame design. The frames are at 4
 /// times the design size, for sharp text.
@@ -27,6 +28,9 @@ const UNDERLINE_HEIGHT: u32 = SCALE;
 
 /// The distance from the top of an underline to the bottom of its cell.
 const UNDERLINE_RISE: u32 = 2 * SCALE;
+
+/// The thickness of an underline cursor and of a bar cursor, in pixels.
+const CURSOR_LINE: u32 = SCALE;
 
 /// The space above and below the annotation box of a band, in pixels.
 const BAND_GAP: f64 = 5.0 * SCALE as f64;
@@ -179,6 +183,26 @@ impl FrameLayout {
         PixelBox {
             bottom: line.bottom.max(line.top.saturating_add(1)),
             ..line
+        }
+    }
+
+    /// The box of a cursor of `shape` on the cell at `column` and `row`. A
+    /// block fills the cell. An underline is a line at the bottom of the cell,
+    /// and a bar is a line at its left. A line is at least 1 pixel thick, and
+    /// no shape goes outside the cell.
+    pub fn cursor(&self, column: usize, row: usize, shape: CursorShape) -> PixelBox {
+        let cell = self.cell(column, row);
+        let line = to_pixels(f64::from(CURSOR_LINE) * self.scale).max(1);
+        match shape {
+            CursorShape::Block => cell,
+            CursorShape::Underline => PixelBox {
+                top: cell.bottom.saturating_sub(line).max(cell.top),
+                ..cell
+            },
+            CursorShape::Bar => PixelBox {
+                right: cell.left.saturating_add(line).min(cell.right),
+                ..cell
+            },
         }
     }
 

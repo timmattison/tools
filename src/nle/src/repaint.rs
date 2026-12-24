@@ -3,13 +3,13 @@
 //!
 //! The `Writer` of `termstate::paint` is the model of the output terminal. It
 //! paints a target screen with the fewest bytes. The function `restore` brings
-//! the output terminal to the full screen and to each state of the emulator
-//! that the screen does not show. The viewport filter uses this module, and the
+//! the output terminal to the full screen and to the modes of the emulator that
+//! the screen does not show. The viewport filter uses this module, and the
 //! splice of the clips uses it too.
 
-use termstate::paint::{cup, sgr, HIDE_CURSOR};
+use termstate::paint::{cup, cursor_style, sgr, HIDE_CURSOR};
 pub(crate) use termstate::paint::{full_target, glyph_of, Glyph, Look, Writer, SHOW_CURSOR};
-use termstate::{CharacterSets, TerminalState};
+use termstate::{CharacterSets, CursorLook, TerminalState};
 
 use crate::ansi::SAVE_CURSOR;
 
@@ -20,22 +20,30 @@ pub(crate) const ASCII_SET: &str = "\x1b(B\x1b)B\x0f";
 const AUTOWRAP_ON: &str = "\x1b[?7h";
 /// The sequence that turns autowrap off (mode 7, DECAWM).
 const AUTOWRAP_OFF: &str = "\x1b[?7l";
+/// The sequences that give the cursor the shape and the blink of a terminal
+/// after a reset: DECSCUSR 0, then a reset of mode 12. DECSCUSR 0 blinks,
+/// thus the second sequence is necessary.
+pub(crate) const DEFAULT_CURSOR_STYLE: &str = "\x1b[0 q\x1b[?12l";
 
 /// The bytes that bring the output terminal that `writer` models to the
 /// screen and the state of `terminal`, and update `writer`.
 ///
 /// The bytes have this order: the cells that differ, the scrolling region
-/// (DECSTBM), the autowrap mode (mode 7), the pen (one SGR), the saved cursor
-/// position (a CUP, then `ESC 7`), the pending wrap (the cell at the cursor
-/// again, when the emulator has a wrap pending), the character sets of G0 and
-/// G1 and the selected one (each part that is not the default), the cursor (a
-/// CUP, then mode 25), and last the unfinished sequence of `terminal`. The
-/// cursor gets a CUP only when no wrap is pending, because a CUP ends a pending
-/// wrap.
+/// (DECSTBM), the autowrap mode (mode 7), the look of the cursor (DECSCUSR,
+/// then OSC 12, each part that is not the default), the pen (one SGR), the
+/// saved cursor position (a CUP, then `ESC 7`), the pending wrap (the cell at
+/// the cursor again, when the emulator has a wrap pending), the character sets
+/// of G0 and G1 and the selected one (each part that is not the default), the
+/// cursor (a CUP, then mode 25), and last the unfinished sequence of
+/// `terminal`. The cursor gets a CUP only when no wrap is pending, because a
+/// CUP ends a pending wrap.
+///
+/// The bytes do not set the colors of OSC 4, OSC 10, and OSC 11.
 ///
 /// The output terminal reads the unfinished sequence last, so the events after
-/// it finish the sequence. The output terminal must have the default character
-/// sets before these bytes.
+/// it finish the sequence. Before these bytes, the output terminal must have
+/// the default character sets. Its cursor must have the default look or the
+/// look of `terminal`.
 pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer) -> String {
     let mut data = String::new();
     writer.paint_cells(&full_target(terminal), &mut data);
@@ -50,6 +58,7 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer) -> String {
     } else {
         AUTOWRAP_OFF
     });
+    data.push_str(&look_sequences(terminal.cursor_look()));
     let pen = pen_of(terminal);
     data.push_str(&sgr(&pen));
     writer.set_pen(pen);
@@ -81,6 +90,23 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer) -> String {
     // The real terminal reads the start of the open sequence again, so the
     // events after the restore finish it.
     data.push_str(&terminal.unfinished_sequence());
+    data
+}
+
+/// The sequences that give a cursor of the default look the look `look`: a
+/// DECSCUSR for the shape and the blink, and an OSC 12 for the color. A part
+/// that is the default gets no bytes. The emulator does not know if the program
+/// set a steady block, and a forced block replaces the shape that the user of a
+/// real terminal chose.
+fn look_sequences(look: CursorLook) -> String {
+    let default = CursorLook::default();
+    let mut data = String::new();
+    if (look.shape, look.blink) != (default.shape, default.blink) {
+        data.push_str(&format!("\x1b[{} q", cursor_style(look.shape, look.blink)));
+    }
+    if let Some((r, g, b)) = look.color {
+        data.push_str(&format!("\x1b]12;#{r:02x}{g:02x}{b:02x}\x1b\\"));
+    }
     data
 }
 
