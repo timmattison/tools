@@ -1161,7 +1161,7 @@ file when `beta` stops. During a video export, the bar shows the frame count
 and the percentage that `beta` reports, for example `frame 31 of 300 (10%)`.
 FFmpeg can need more time after the last frame. When the export ends, the bar
 shows the path of the file. If the export fails, the error banner shows the
-reason.
+reason. A long reason scrolls in the banner, and the scroll starts at its end.
 
 A video export needs a `beta` that knows the option
 [`--progress json`](../beta/README.md#the-report-for-a-program). If the
