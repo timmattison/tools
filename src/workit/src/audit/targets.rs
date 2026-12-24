@@ -1,5 +1,7 @@
 //! The findings about the targets of one package.
 
+use std::collections::BTreeSet;
+
 use super::discover::{Package, Target};
 use super::{Finding, Problem, Rule};
 
@@ -10,10 +12,17 @@ const ARCHIVE_TYPES: [&str; 2] = ["staticlib", "cdylib"];
 const EXAMPLE: &str = "example";
 const TEST: &str = "test";
 const BIN: &str = "bin";
+const BUILD_SCRIPT: &str = "custom-build";
 
 /// Each finding about the targets of `package`. `manifest` is the path of the
-/// root manifest of its workspace, relative to the repository.
-pub fn findings(package: &Package, manifest: &str, problems: &mut Vec<Problem>) -> Vec<Finding> {
+/// root manifest of its workspace, relative to the repository. `recorded` holds
+/// each package whose build script has a recorded exception.
+pub fn findings(
+    package: &Package,
+    manifest: &str,
+    recorded: &BTreeSet<String>,
+    problems: &mut Vec<Problem>,
+) -> Vec<Finding> {
     let of_kind = |kind: &str| -> Vec<&Target> {
         package
             .targets
@@ -33,6 +42,9 @@ pub fn findings(package: &Package, manifest: &str, problems: &mut Vec<Problem>) 
     }
     found.push((Rule::BinHarness, names(&without_a_test(&bins, problems))));
     found.push((Rule::UnusedCrateType, archive_types(package)));
+    if !recorded.contains(&package.name) {
+        found.push((Rule::BuildScript, names(&of_kind(BUILD_SCRIPT))));
+    }
 
     found
         .into_iter()

@@ -13,6 +13,7 @@ comfy-table.workspace = true
 ghrest.workspace = true
 ignore.workspace = true
 modtree.workspace = true
+pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true

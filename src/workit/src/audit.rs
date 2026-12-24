@@ -15,10 +15,12 @@
 
 mod debug_info;
 mod discover;
+mod records;
 mod report;
 mod repository;
 mod targets;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,6 +56,7 @@ enum Rule {
     BinHarness,
     UnusedCrateType,
     ManyBins,
+    BuildScript,
 }
 
 impl Rule {
@@ -66,6 +69,7 @@ impl Rule {
             Self::BinHarness => "bin-harness",
             Self::UnusedCrateType => "unused-crate-type",
             Self::ManyBins => "many-bins",
+            Self::BuildScript => "build-script",
         }
     }
 
@@ -92,6 +96,10 @@ impl Rule {
                  (RUST-BUILD-WRITES.md, rule 4)."
             }
             Self::ManyBins => "Make one binary with subcommands (RUST-BUILD-WRITES.md, rule 5).",
+            Self::BuildScript => {
+                "Remove the build script. If the package cannot work without it, get a decision, \
+                 and record the exception in docs/build-cache.md (RUST-BUILD-CACHE.md, pattern 1)."
+            }
         }
     }
 }
@@ -163,6 +171,18 @@ fn audit(options: &Options) -> Report {
 /// Each finding of one repository, in the order of the output.
 fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let recorded = records::packages(&repository.path).unwrap_or_else(|error| {
+        let path = repository.path.join(records::RECORD_FILE);
+        problems.push(Problem {
+            message: format!(
+                "cannot read {}: {error}. Make it a UTF-8 text file that you can read, and then \
+                 run the audit again.",
+                path.display()
+            ),
+            path,
+        });
+        BTreeSet::new()
+    });
     for workspace in &repository.workspaces {
         let manifest = repository.relative(&workspace.manifest());
         match debug_info::findings(workspace, &manifest) {
@@ -177,7 +197,7 @@ fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding
             }),
         }
         for package in &workspace.packages {
-            findings.extend(targets::findings(package, &manifest, problems));
+            findings.extend(targets::findings(package, &manifest, &recorded, problems));
         }
     }
     findings

@@ -15534,6 +15534,7 @@ dependencies = [
  "ghrest",
  "ignore",
  "modtree",
+ "pulldown-cmark",
  "regex",
  "serde",
  "serde_json",
