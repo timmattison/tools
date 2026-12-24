@@ -1623,6 +1623,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termbar",
+ "testcolor",
  "thiserror 2.0.21",
  "walkdir",
 ]
