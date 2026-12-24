@@ -407,6 +407,19 @@ fn a_repository_has_the_name_of_its_origin_and_one_table_for_all_workspaces() {
 }
 
 #[test]
+fn the_name_of_a_repository_comes_from_the_url_that_git_uses() {
+    let run = Fixture::clean()
+        .git(REPOSITORY, &["init", "--quiet"])
+        .git(REPOSITORY, &["remote", "add", "origin", "short:crab"])
+        .git(
+            REPOSITORY,
+            &["config", "url.https://github.com/octo/.insteadOf", "short:"],
+        )
+        .audit();
+    assert_eq!(run.repositories(), ["octo/crab"]);
+}
+
+#[test]
 fn a_directory_that_two_arguments_hold_is_audited_one_time() {
     let run = Fixture::clean().run(&["audit", "--json", ".", REPOSITORY]);
     assert_eq!(run.repositories(), [REPOSITORY]);
