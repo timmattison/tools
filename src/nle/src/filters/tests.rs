@@ -700,6 +700,25 @@ fn pause_removal_marks_the_start_of_each_gap_that_it_shortens() {
 }
 
 #[test]
+fn a_mark_of_pause_removal_never_says_that_the_gap_lost_no_time() {
+    // The gaps are 2.03 s and 2.06 s, so they lose 0.03 s and 0.06 s. The
+    // first loss rounds to zero tenths of a second, and the second to one.
+    let marks = marks_of(
+        outputs(&[0.0, 2.03, 4.09]),
+        5.0,
+        vec![all(PAUSE_REMOVAL, removal(2.0, 2.0))],
+    );
+
+    assert_eq!(
+        marks,
+        vec![
+            pause_mark(0.0, "less than 0.1s"),
+            pause_mark(2.0, "0m 0.1s")
+        ]
+    );
+}
+
+#[test]
 fn pause_removal_on_a_range_marks_only_the_gaps_inside_the_range() {
     // The gap from 0 to 4 crosses the start of the range, and the gap from 12
     // to 20 crosses its end, so both stay and get no mark.
