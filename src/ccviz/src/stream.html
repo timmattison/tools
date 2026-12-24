@@ -10,7 +10,8 @@
 body { margin: 0; padding: 24px 32px; background: var(--surface); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
 h1 { margin: 0; font-size: 22px; font-weight: 600; }
 p { margin: 0 0 8px; color: var(--muted); }
-svg { display: block; width: 100%; height: auto; }
+.scroll { overflow-x: auto; }
+svg { display: block; width: 100%; min-width: 1200px; height: auto; }
 line { stroke: var(--line); }
 text { fill: var(--muted); font-size: 15px; text-anchor: middle; }
 path, li { transition: opacity 0.12s; }
@@ -31,6 +32,7 @@ li span { color: var(--muted); font-variant-numeric: tabular-nums; }
 <body>
 <h1>{{ title }}</h1>
 <p>{{ range }}</p>
+<div class="scroll">
 <svg viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="{{ title }}" data-width="{{ width }}" data-plot-left="{{ plot_left }}" data-plot-width="{{ plot_width }}" data-buckets="{{ buckets }}" data-bucket-prefix="{{ bucket_prefix }}" data-unit="{{ unit }}">
 {%- for tick in ticks %}
 <line x1="{{ tick.x }}" x2="{{ tick.x }}" y1="{{ plot_top }}" y2="{{ plot_bottom }}"/>
@@ -40,6 +42,7 @@ li span { color: var(--muted); font-variant-numeric: tabular-nums; }
 <path fill="{{ band.color }}" data-layer="{{ band.layer }}" data-name="{{ band.name }}" data-values="{{ band.values }}" d="{{ band.path }}"/>
 {%- endfor %}
 </svg>
+</div>
 <ul>
 {%- for entry in legend %}
 <li data-layer="{{ entry.layer }}"><i style="background:{{ entry.color }}"></i><b>{{ entry.name }}</b><span>{{ entry.total }}</span></li>
