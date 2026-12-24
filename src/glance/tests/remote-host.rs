@@ -31,7 +31,7 @@ const BINARY_VARIABLE: &str = "GLANCE_REMOTE_BINARY";
 const SAMPLES: usize = 3;
 
 /// The longest wait for one event. The first one includes the SSH handshake.
-const EVENT_WAIT: Duration = Duration::from_secs(30);
+const EVENT_WAIT: Duration = testwait::EVENT_BOUND;
 
 /// The name that the printed lines show in place of the host name.
 const HIDDEN_HOST: &str = "<host>";

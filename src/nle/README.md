@@ -6,7 +6,8 @@ metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
 remove the chapter markers and the annotations of the project, and the
 timeline shows them. Under the tracks, the timeline shows the marks of the
-filters on a strip of the edited recording.
+filters and the markers of the analyzers on a strip of the edited recording. The
+window also loads your [plugins](#plugins): filters and analyzers.
 
 The preview pane draws the terminal of the edited recording at the playhead,
 the red line on the timeline. **Play** plays
@@ -203,9 +204,10 @@ timeline:
 - Each clip after the first starts with a hard cut. The cut resets the colors
   and the scroll region, clears the screen, and moves the cursor home, so no
   output of one clip stays under the next clip. It also leaves the alternate
-  screen, resets origin mode, selects the ASCII character set, and shows the
-  cursor, so the next clip gets none of these modes of the earlier clip. The
-  cut resets no other mode, for example autowrap.
+  screen, resets origin mode, selects G0 with the ASCII character set in G0
+  and G1, shows the cursor, and gives the cursor its default shape, blink, and
+  color back. Thus the next clip gets none of these modes of the earlier clip.
+  The cut resets no other mode, for example autowrap.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
@@ -225,9 +227,10 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the line-drawing set, the cursor, and an escape sequence that the source left
-  open. An event at the in point is the first event of the clip. In a padded
-  terminal, the repaint covers only the rows and the columns of the clip.
+  the character sets, the cursor with its shape, blink, and color, and an
+  escape sequence that the source left open. An event at the in point is the
+  first event of the clip. In a padded terminal, the repaint covers only the
+  rows and the columns of the clip.
 - The transition of a clip is the transition at the cut that starts it. The
   default is a hard cut. A fade is the other choice, and the first clip that
   plays has no cut. See [Fade transitions](#fade-transitions).
@@ -435,12 +438,12 @@ The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
 renderer. Its components call the Rust code directly, and the open project is
 Dioxus state, thus no IPC layer and no frontend package exist.
 
-The editing engine of the crate has seven parts:
+The editing engine of the crate has eight parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the transition of each clip, the filters that apply
-  to the result, the chapter markers, and the annotations. An edit
-  never changes a source recording. A project saves to JSON, plain or gzip, and
+  to the result, the analyzers that read the edited recording, the chapter
+  markers, and the annotations. An edit never changes a source recording. A project saves to JSON, plain or gzip, and
   loads back. A save writes each source recording once, also when several clips
   cut it.
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
@@ -570,6 +573,14 @@ The editing engine of the crate has seven parts:
   times. Each filter that ships and changes time gives an exact map:
   `time-dilation`, `typing-speed`, `idle-compression`, `fast-forward`,
   `pause-removal`, `pause-insertion`, `auto-trim`, and `backspace-removal`.
+- **Analyzers** (`AnalyzerRegistry`): an analyzer is a pure function, registered
+  by kind, `Fn(&[Event], &FilterOptions) -> Result<Analysis, String>`. It gets
+  the events of the edited recording and its options. It answers an `Analysis`,
+  which holds places on the timeline and metrics, or an error message. The
+  analyzers of a project run in order after the render, and each one has an
+  outcome of its own. Thus an analyzer that fails stops no other analyzer, and
+  it does not fail the render. [Analyzers](#analyzers) below tells what the
+  window shows.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step
@@ -711,8 +722,9 @@ before it takes that whole clip. The next clip starts after a hard cut.
   a fade to the background of a theme.
 - The project file saves the transition of each clip that has a fade. A project
   file from an older version loads each clip with a hard cut.
-- The first frame turns origin mode and insert mode off and selects the ASCII
-  character set, because the emulator does not model these modes.
+- The first frame turns origin mode and insert mode off, because the emulator
+  does not model these modes. It also selects the ASCII character set, because
+  the paint writes the characters of the cells as they are.
 
 ## Chapters
 
@@ -810,18 +822,21 @@ recording. An annotation above or below the terminal makes the frame of a video
 higher. When such an annotation is in the recording and the export has a
 resolution, the video keeps that size, and the terminal and the annotations
 scale down to fit into it. A recording with no such annotation does not scale,
-thus a small resolution cuts its frame. `beta play` and the preview pane of
-`nle` do not draw annotations yet.
+thus a small resolution cuts its frame. `beta play` shows the annotations too,
+in the cells of the terminal. The
+[README of beta](../beta/README.md#annotations-in-beta-play) gives its rules. The
+preview pane of `nle` does not draw annotations yet.
 
 ## The cursor filter
 
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` and the web export of `beta` show the result as a terminal shows
-it. The video export of `beta` draws only a block cursor, shown or hidden, thus
-it shows the visibility but not the shape, the blink, or the color.
+it. The video export of `beta` also draws the visibility, the shape, the blink,
+and the color. The [README of beta](../beta/README.md#the-cursor-in-a-video)
+gives the rules of that draw.
 
-The window has no control for filters yet. A project file names the filter in
+The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
 
 ```json
@@ -836,7 +851,7 @@ its `filters` list:
 |---|---|---|
 | `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
-| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. |
+| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. |
 | `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
 | `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
 
@@ -845,10 +860,11 @@ value fails the render, and the message names it.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
 the state of the recording back at the end. The filter sees only its range, thus
-it takes the state before the range to be the default of a terminal: a visible
-cursor, DECSCUSR 0, and the default color. After a full reset (RIS) or a soft
-reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets the
-cursor again.
+it takes the state before the range to be a visible, steady cursor with the
+default shape and the default color. For a recording that sets no blink, the end
+of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. After a full reset (RIS)
+or a soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter
+sets the cursor again.
 
 ## The color scheme filter
 
@@ -929,7 +945,7 @@ a hidden row or column goes out, and the cells after it move up or left. On a
 range, the size stays, each cell keeps its place, and each cell that is not
 visible is blank during the range. At the end of the range, the filter writes
 the full screen again, and it sets the scrolling region, the autowrap mode, the
-pen, the position of the saved cursor, a pending wrap, the character set, and
+pen, the position of the saved cursor, a pending wrap, the character sets, and
 the cursor back to the state of the recording.
 
 A wide character, for example 日, covers two cells. If a crop, a hidden column,
@@ -948,8 +964,10 @@ the insert mode or a second screen buffer for mode 1049, thus has no effect in
 the output. The filter keeps the OSC sequences (the title, the palette, the
 default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
 each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
-of the palette (OSC 104), because the terminal resets the palette there. The
-design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+of the palette (OSC 104) and of the shape and the blink of the cursor
+(`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
+color of the cursor stays, as in xterm. The design is in
+`specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
 region over time cannot go into escape sequences, thus it waits for the export
 of edited recordings (issue #158).
 
@@ -1022,6 +1040,136 @@ The limits:
   256 copies, and at most 4,194,304 cells for all copies. A line of more typed
   keys keeps its oldest keys. A terminal of more than 1,048,576 cells fails the
   render.
+
+## Plugins
+
+A plugin is a folder with a manifest, `plugin.json`, and a WASM component. It
+gives the editor one of these:
+
+- **A filter.** It obeys the same rules as a built-in filter.
+- **An analyzer.** It reads the edited recording after each render, and it
+  changes nothing. It gives markers and metrics, for example the pauses of the
+  recording and the length of the longest pause.
+
+At its start, the editor loads each folder of the plugins directory:
+
+| System | Plugins directory | Settings file |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/nle/plugins/` | `~/Library/Application Support/nle/settings.json` |
+| Linux | `$XDG_DATA_HOME/nle/plugins/`, or `~/.local/share/nle/plugins/` | `$XDG_CONFIG_HOME/nle/settings.json`, or `~/.config/nle/settings.json` |
+
+- The editor ignores a folder whose name starts with `.`, and it ignores a file.
+- The load runs in the background, thus the window opens at once. A recording
+  that you open before the load ends gets the plugins when the load ends.
+- A project names a filter or an analyzer of a plugin by the kind
+  `plugin:<name>`. When the plugin of a filter is absent, the render fails with
+  an error that names the kind. An absent analyzer does not fail the render.
+- The editor does not watch the directory. After you add or change a plugin,
+  start the editor again.
+
+### Filter plugins
+
+The **Plugin Filters** panel of the properties panel adds the filter of a plugin
+to the project. It shows for an open recording when a filter plugin loaded, or
+when the project has a plugin filter. To add a filter:
+
+1. Select the plugin.
+2. Set the start and the end of the region in seconds. Leave both empty for the
+   whole timeline.
+3. Set the options. The editor draws one widget for each option of the
+   manifest, with the label and the help text of the option.
+4. Click **Add Filter**.
+
+| Type of the option | Widget |
+| --- | --- |
+| `number` | A number field, or a slider when the option has `min` and `max` |
+| `integer` | A number field with step 1 |
+| `boolean` | A checkbox |
+| `string` | A text field |
+| `enum` | A select box |
+
+- A value that breaks its type or its limits shows the problem under its widget.
+  The project does not change until you correct the value.
+- When the plugin refuses the values, the error banner shows the reason, and the
+  project does not change.
+- Each plugin filter of the project has a row. **Edit** puts the filter in the
+  form, and **Save Filter** changes it. **Cancel** ends the edit and changes
+  nothing. **Remove** removes the filter.
+- A filter whose plugin did not load has a row with only **Remove**.
+- Undo and Redo work for each change.
+
+### Analyzers
+
+The **Analyzers** panel of the properties panel adds an analyzer to the project.
+It shows for an open recording when an analyzer plugin loaded, or when the
+project has an analyzer. The form is the same as in the **Plugin Filters** panel,
+but it has no region, because an analyzer reads the whole edited recording. To add
+an analyzer, select it, set its options, and click **Add Analyzer**.
+
+- The analyzers run in the background after each render, thus the window does not
+  wait for them. They also run after a change of an analyzer and after a load of
+  the plugins. During a run, the panel says `The analyzers run now.`
+- Each analyzer of the project has a row with **Edit** and **Remove**. Its metrics
+  and its markers show below the row.
+- The strip under the tracks shows each marker in teal, in its bottom half. The
+  marks of the filters have a different color and the full height, thus both show
+  at one time. The text of a marker shows when the pointer is on it. A click on a
+  marker does nothing.
+- The times of the markers are those of the edited recording. Thus an old marker
+  goes away at the next render, and a new one shows at the end of the run.
+- The project file keeps the analyzers and their options. It does not keep the
+  markers and the metrics.
+- An export does not contain the markers of an analyzer.
+
+**When an analyzer fails, only its own row changes.** A failure is a panic, an
+error of the plugin, a call that passes a limit, an answer that the editor
+refuses, or an absent plugin. The row shows the reason. The render, the preview,
+the export, and the other analyzers complete as with no failed analyzer. The strip
+shows no marker of the failed analyzer. The project keeps it, and it runs again
+after the next render.
+
+### The Plugins section
+
+The **Plugins** section is at the end of the properties panel, also when no
+recording is open. It shows:
+
+- Each plugin that loaded, with its name, version, type, and description. Click
+  **Show Log** to read what the plugin wrote. New lines show at once.
+- Each folder that did not load, with the reason. Such a folder stops neither
+  the editor nor the other plugins. When folders have the same plugin name, none
+  of them loads, and the reason names each of them.
+- The limits of one call of a plugin. **Apply Limits** saves them in the
+  settings file and loads the plugins again, thus each log starts empty.
+
+| Limit | Default | Range | Field of `plugin_limits` in the settings file |
+| --- | --- | --- | --- |
+| Memory | 1024 MiB | 1 to 65536 | `memory_mib` |
+| Work | 10 billion units of fuel | 1 to 1000000 | `fuel_billions` |
+| Time | 300 s | 1 to 86400 | `deadline_seconds` |
+
+When the settings file breaks a rule, the error banner shows the reason, and the
+editor uses the defaults. **Apply Limits** then replaces the file.
+
+The rules of each plugin:
+
+- A plugin gets no file, no network, no environment, no real clock, and no real
+  random number. The same input always gives the same output.
+- One unit of fuel is about one WASM instruction. A call that passes a limit, a
+  panic, and an error of the plugin each give an error that names the plugin, its
+  version, and the cause. For a filter, this error fails the render. For an
+  analyzer, it shows in the **Analyzers** panel.
+- Each plugin has a log in memory. The host keeps the first 64 KiB that each
+  call writes, and the newest 1 MiB of all calls.
+- The compiled code of the plugins is in the directory `nle/wasmtime` of the
+  cache directory of the user. You can delete it. The next load then compiles
+  the plugins again.
+
+In code, `nle_lib::plugins::directory::load` loads a plugins directory, and
+`nle_lib::plugins::load` loads one plugin folder.
+
+[The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
+install a plugin. The design is in
+`specs/2026-11-26-nle-plugin-architecture-design.md`.
 
 ## Export
 

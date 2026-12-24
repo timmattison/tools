@@ -269,6 +269,36 @@ fn a_restore_of_the_program_across_a_box_puts_back_its_character_set() {
     assert_same_screen(&replay(&result, 4.5, WIDE), &replay(&events, 4.5, WIDE));
 }
 
+/// Run the HUD on a program that writes `save`, then restores after a box, and
+/// then prints `q` in the selected set, in G1, and in G0. Assert that the
+/// viewer sees what the viewer of the recording sees.
+fn assert_a_restore_across_a_box_puts_back_the_sets(save: &str) {
+    let events = ended(vec![
+        out(0.0, save),
+        inp(1.0, "a"),
+        out(1.5, "\x1b8"),
+        out(4.0, "q\x0eq\x0fq"),
+    ]);
+    let result = hud(&events, &plain(), WIDE);
+    // A repaint at 4.0 shows that the viewer printed a character in the
+    // wrong set.
+    let at_four: Vec<&Event> = result.iter().filter(|event| event.time == 4.0).collect();
+    assert_eq!(at_four.len(), 1, "a repaint at 4.0: {at_four:?}");
+    assert_same_screen(&replay(&result, 4.5, WIDE), &replay(&events, 4.5, WIDE));
+}
+
+#[test]
+fn a_restore_of_the_program_across_a_box_deselects_g1() {
+    // The program saves the default sets, then selects the set of G1.
+    assert_a_restore_across_a_box_puts_back_the_sets("\x1b7\x1b)0\x0e");
+}
+
+#[test]
+fn a_restore_of_the_program_across_a_box_selects_g1_again() {
+    // The program saves with G1 selected, then selects G0.
+    assert_a_restore_across_a_box_puts_back_the_sets("\x1b)0\x0e\x1b7\x0f");
+}
+
 #[test]
 fn the_fade_steps_blend_the_colors() {
     let options = HudOptions {

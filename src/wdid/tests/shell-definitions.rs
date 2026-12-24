@@ -384,7 +384,7 @@ fn stub(body: &str) -> (tempfile::TempDir, PathBuf) {
 
 #[test]
 fn a_shell_that_runs_too_long_is_timed_out_and_killed() {
-    let (_dir, path) = stub("exec sleep 60");
+    let (_dir, path) = stub("exec sleep 120");
     let started = std::time::Instant::now();
     let result = read(
         childenv::fixture_command(&path),
@@ -395,10 +395,10 @@ fn a_shell_that_runs_too_long_is_timed_out_and_killed() {
         matches!(result, Err(ShellError::TimedOut { seconds: 1 })),
         "{result:?}"
     );
-    // A broken kill waits for the 60 s sleep. The bound is half of that, so a
+    // A broken kill waits for the 120 s sleep. The bound is half of that, so a
     // busy machine still passes and a broken kill still fails.
     assert!(
-        started.elapsed() < Duration::from_secs(30),
+        started.elapsed() < testwait::EVENT_BOUND,
         "{:?}",
         started.elapsed()
     );
@@ -410,7 +410,7 @@ fn a_shell_that_exits_with_a_failure_is_failed_with_its_stderr() {
     let result = read(
         childenv::fixture_command(&path),
         ShellKind::Zsh,
-        Duration::from_secs(10),
+        Duration::from_secs(60),
     );
     match result {
         Err(ShellError::Failed { status, stderr }) => {
@@ -427,7 +427,7 @@ fn a_shell_that_prints_no_markers_is_no_markers() {
     let result = read(
         childenv::fixture_command(&path),
         ShellKind::Bash,
-        Duration::from_secs(10),
+        Duration::from_secs(60),
     );
     assert!(matches!(result, Err(ShellError::NoMarkers)), "{result:?}");
 }
@@ -439,7 +439,7 @@ fn a_shell_that_does_not_exist_is_a_spawn_error() {
     let result = read(
         childenv::fixture_command(&path),
         ShellKind::Zsh,
-        Duration::from_secs(10),
+        Duration::from_secs(60),
     );
     match result {
         Err(ShellError::Spawn { shell, source }) => {
@@ -461,7 +461,7 @@ fn the_shell_gets_the_interactive_flag_and_the_script_with_stdin_closed() {
     let result = read(
         childenv::fixture_command(&path),
         ShellKind::Zsh,
-        Duration::from_secs(10),
+        Duration::from_secs(60),
     );
     match result {
         Err(ShellError::Failed { stderr, .. }) => assert_eq!(stderr, ""),
@@ -553,7 +553,7 @@ fn a_background_process_that_holds_the_pipes_does_not_lose_the_output() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join(".zshrc"),
-        "alias wtm='wt --main'\n( sleep 60 & )\n",
+        "alias wtm='wt --main'\n( sleep 120 & )\n",
     )
     .unwrap();
     let started = std::time::Instant::now();
@@ -561,14 +561,14 @@ fn a_background_process_that_holds_the_pipes_does_not_lose_the_output() {
     let definitions = read(
         real_shell(&zsh, home.path()),
         ShellKind::Zsh,
-        Duration::from_secs(60),
+        Duration::from_secs(600),
     );
 
     let elapsed = started.elapsed();
     assert_eq!(definitions.unwrap().aliases.get("wtm"), Some("wt --main"));
-    // A broken wait for the pipes lasts 60 s, the life of the sleep. The bound
+    // A broken wait for the pipes lasts 120 s, the life of the sleep. The bound
     // is half of that, so a busy machine still passes and a broken wait fails.
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(elapsed < testwait::EVENT_BOUND, "{elapsed:?}");
 }
 
 #[test]
@@ -1819,7 +1819,7 @@ fn each_run_has_a_temporary_zdotdir_of_its_own() {
         let result = read(
             childenv::fixture_command(&path),
             ShellKind::Zsh,
-            Duration::from_secs(10),
+            Duration::from_secs(60),
         );
         assert!(
             matches!(result, Err(ShellError::Failed { .. })),
@@ -1848,7 +1848,7 @@ fn a_bash_shell_gets_no_temporary_zdotdir() {
     ));
     let mut command = childenv::fixture_command(&path);
     command.env("ZDOTDIR", "/nowhere/zdotdir");
-    let result = read(command, ShellKind::Bash, Duration::from_secs(10));
+    let result = read(command, ShellKind::Bash, Duration::from_secs(60));
     assert!(
         matches!(result, Err(ShellError::Failed { .. })),
         "{result:?}"

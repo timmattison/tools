@@ -1,6 +1,6 @@
 //! End-to-end tests of lg with a real daemon.
 //!
-//! Each test has its own `LG_DIR` and the life limit of 60 seconds. The
+//! Each test has its own `LG_DIR` and the life limit of `LIFE_LIMIT`. The
 //! fixture lock makes the tests of this file run one at a time.
 
 #![cfg(unix)]
@@ -25,11 +25,11 @@ use lg::process::current_uid;
 use serde_json::{json, Value};
 use support::{
     busy_threads, code, daemons_of, process_is_gone, stderr, stdout, wait_until, Fixture,
-    WAIT_BOUND,
+    LIFE_LIMIT, REQUEST_TIMEOUT, WAIT_BOUND,
 };
 
 /// The bound for a daemon that the life limit must end.
-const LIFE_LIMIT_WAIT: Duration = Duration::from_secs(30);
+const LIFE_LIMIT_WAIT: Duration = testwait::EVENT_BOUND;
 
 /// The number of clients that send one byte at a time, all at once.
 const SLOW_CLIENTS: usize = 4;
@@ -37,8 +37,9 @@ const SLOW_CLIENTS: usize = 4;
 /// The pause between two bytes of a slow client.
 const SLOW_BYTE_PAUSE: Duration = Duration::from_millis(50);
 
-/// The most time that a slow client runs, when the test does not stop it.
-const SLOW_CLIENT_LIFE: Duration = Duration::from_secs(30);
+/// The most time that a slow client runs, when the test does not stop it. It is
+/// longer than one wait of the test, so the clients stay for that wait.
+const SLOW_CLIENT_LIFE: Duration = testwait::EVENT_BOUND.saturating_mul(2);
 
 /// Starts a thread of a client that never ends its line. It sends one byte
 /// each `SLOW_BYTE_PAUSE`, and it connects again when the daemon drops it. It
@@ -64,7 +65,7 @@ fn slow_client(socket: PathBuf, stop: Arc<AtomicBool>) -> JoinHandle<()> {
 
 /// Starts a request that ends with the test, and checks that it worked.
 fn start(fixture: &Fixture, name: &str) {
-    let output = fixture.lg(&["-c", "1", "--name", name, "--timeout", "30"]);
+    let output = fixture.lg(&["-c", "1", "--name", name, "--timeout", REQUEST_TIMEOUT]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
 }
 
@@ -82,14 +83,14 @@ fn names(document: &Value) -> Vec<String> {
 fn a_second_request_that_asks_for_less_keeps_the_load_at_the_max() {
     let fixture = Fixture::new();
 
-    let first = fixture.lg(&["-c", "2", "--name", "a", "--timeout", "30"]);
+    let first = fixture.lg(&["-c", "2", "--name", "a", "--timeout", REQUEST_TIMEOUT]);
     assert_eq!(code(&first), 0, "stderr: {}", support::stderr(&first));
     assert_eq!(
         stdout(&first).trim(),
         "lg: the load is 2 busy threads. Request a asks for 2."
     );
 
-    let second = fixture.lg(&["-c", "1", "--name", "b", "--timeout", "30"]);
+    let second = fixture.lg(&["-c", "1", "--name", "b", "--timeout", REQUEST_TIMEOUT]);
     assert_eq!(code(&second), 3, "stderr: {}", support::stderr(&second));
     assert_eq!(
         stdout(&second).trim(),
@@ -121,11 +122,11 @@ fn two_first_calls_at_the_same_moment_give_one_daemon() {
     let fixture = Fixture::new();
 
     let mut first = fixture
-        .command(&["-c", "1", "--name", "x", "--timeout", "30"])
+        .command(&["-c", "1", "--name", "x", "--timeout", REQUEST_TIMEOUT])
         .spawn()
         .expect("lg must start");
     let mut second = fixture
-        .command(&["-c", "1", "--name", "y", "--timeout", "30"])
+        .command(&["-c", "1", "--name", "y", "--timeout", REQUEST_TIMEOUT])
         .spawn()
         .expect("lg must start");
     let first_status = first.wait().expect("the first call must end");
@@ -174,7 +175,7 @@ fn a_stop_by_name_removes_that_request() {
 #[test]
 fn a_stop_with_no_name_removes_the_request_of_its_parent() {
     let fixture = Fixture::new();
-    let output = fixture.lg(&["-c", "1", "--timeout", "30"]);
+    let output = fixture.lg(&["-c", "1", "--timeout", REQUEST_TIMEOUT]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     let own_pid = std::process::id();
     assert_eq!(names(&fixture.json()), [own_pid.to_string()]);
@@ -276,7 +277,8 @@ fn the_json_of_one_request_has_each_field() {
         );
     }
     let left = request["seconds_left"].as_u64().expect("a number");
-    assert!((1..=30).contains(&left), "seconds_left is {left}");
+    let timeout: u64 = REQUEST_TIMEOUT.parse().expect("a number of seconds");
+    assert!((1..=timeout).contains(&left), "seconds_left is {left}");
 }
 
 #[test]
@@ -444,7 +446,7 @@ fn the_life_limit_ends_a_daemon_with_the_alarm_signal() {
 fn the_life_limit_of_the_caller_ends_the_daemon_that_it_starts() {
     let fixture = Fixture::new();
     let output = fixture.lg_with_env(
-        &["-c", "1", "--name", "a", "--timeout", "30"],
+        &["-c", "1", "--name", "a", "--timeout", REQUEST_TIMEOUT],
         &[("LG_LIFE_LIMIT", "3")],
     );
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
@@ -469,7 +471,7 @@ fn a_daemon_that_fails_at_its_start_gives_its_exit_status_and_starts_no_more_cop
     fixture.dir =
         std::path::PathBuf::from(format!("{}-{}", fixture.dir.display(), "x".repeat(100)));
 
-    let output = fixture.lg(&["-c", "1", "--name", "a", "--timeout", "30"]);
+    let output = fixture.lg(&["-c", "1", "--name", "a", "--timeout", REQUEST_TIMEOUT]);
 
     assert_eq!(code(&output), 1, "stdout: {}", stdout(&output));
     assert!(
@@ -489,10 +491,10 @@ fn a_daemon_that_fails_at_its_start_gives_its_exit_status_and_starts_no_more_cop
 struct Guarded(Option<Child>);
 
 impl Guarded {
-    /// Starts `sleep 30`.
+    /// Starts a `sleep` that lasts as long as a request of [`REQUEST_TIMEOUT`].
     fn sleeper() -> Self {
         let child = childenv::fixture_command("sleep")
-            .arg("30")
+            .arg(REQUEST_TIMEOUT)
             .stdin(Stdio::null())
             .spawn()
             .expect("sleep must start");
@@ -533,10 +535,11 @@ fn an_unnamed_request_ends_when_its_parent_ends() {
     let fixture = Fixture::new();
     let mut shell = childenv::fixture_command("sh");
     shell
-        .args(["-c", r#""$0" -c 1 --timeout 30 && read line"#])
+        .args(["-c", r#""$0" -c 1 --timeout "$1" && read line"#])
         .arg(env!("CARGO_BIN_EXE_lg"))
+        .arg(REQUEST_TIMEOUT)
         .env("LG_DIR", &fixture.dir)
-        .env("LG_LIFE_LIMIT", "60")
+        .env("LG_LIFE_LIMIT", LIFE_LIMIT)
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
     let mut shell = Guarded(Some(shell.spawn().expect("sh must start")));
@@ -586,7 +589,7 @@ fn a_new_pid_moves_the_watch_and_the_load_does_not_stop() {
         "--pid",
         &first_pid,
         "--timeout",
-        "30",
+        REQUEST_TIMEOUT,
     ]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     let daemon = fixture.daemon_pid();

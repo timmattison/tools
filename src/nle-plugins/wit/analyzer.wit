@@ -1,0 +1,38 @@
+/// An analyzer: it reads the events of the whole timeline, and it changes
+/// nothing.
+interface analyzer {
+    use types.{event, mark, option-entry};
+
+    /// A named number, for example the count of the commands.
+    record metric {
+        name: string,
+        /// The value. It is finite.
+        value: f64,
+        /// The unit of the value, for example `s`. A count has none.
+        unit: option<string>,
+    }
+
+    /// What an analyzer found. The editor refuses an analysis with more than
+    /// 10,000 marks or more than 10,000 metrics.
+    record analysis {
+        /// Places on the timeline. Each time is finite and not below zero.
+        marks: list<mark>,
+        /// Numbers about the whole timeline, in the order that the editor
+        /// shows them.
+        metrics: list<metric>,
+    }
+
+    /// The analyzer. It gets the events of the edited recording, after each
+    /// filter of the project, in the order that they play. The times start at
+    /// the start of the edited recording, and the marks use the same times.
+    ///
+    /// The editor calls it after each render. An `err` answer does not fail the
+    /// render: the editor shows the message in the place of the analysis.
+    analyze: func(events: list<event>, options: list<option-entry>) -> result<analysis, string>;
+}
+
+/// A plugin whose manifest has the type `analyzer`.
+world analyzer-plugin {
+    import log;
+    export analyzer;
+}

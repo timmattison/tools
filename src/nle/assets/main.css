@@ -748,6 +748,25 @@ h3 {
   height: 28px;
 }
 
+/* A checkbox and a slider have no text, thus they need no box around them. */
+.edit-field input[type="checkbox"] {
+  width: auto;
+  align-self: flex-start;
+}
+
+.edit-field input[type="range"] {
+  padding: 0;
+}
+
+.edit-field [aria-invalid="true"] {
+  border-color: #f38ba8;
+}
+
+.plugin-option-value {
+  color: #cdd6f4;
+  font-family: monospace;
+}
+
 .size-warning {
   color: #f9e2af;
   font-size: 12px;
@@ -807,6 +826,63 @@ h3 {
   font-size: 13px;
 }
 
+.edit-row .edit-buttons {
+  flex-shrink: 0;
+  margin: 0 0 0 8px;
+}
+
+/* The markers of one analyzer. A long list scrolls in its own box. */
+.analyzer-markers {
+  max-height: 200px;
+  margin: 4px 0 8px;
+  padding-left: 16px;
+  overflow: auto;
+  color: #a6adc8;
+  font-size: 12px;
+}
+
+/* One plugin, or one folder that did not load, in the Plugins section. */
+.plugin {
+  padding: 6px 0;
+  border-bottom: 1px solid #313244;
+  font-size: 13px;
+}
+
+.plugin-name {
+  margin-right: 8px;
+  color: #cdd6f4;
+  font-weight: 600;
+}
+
+.plugin-facts {
+  color: #6c7086;
+}
+
+/* A path or a reason has no space for a long stretch, and a reason can hold
+   line feeds. */
+.plugin-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.plugin-failure {
+  color: #f38ba8;
+  font-size: 12px;
+}
+
+/* The reversed column puts the start of the scroll at the end of the text, thus
+   a long log shows its newest line. The order of the lines stays the same. */
+.plugin-log {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 200px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  overflow: auto;
+  background: #1e1e2e;
+  font-size: 12px;
+}
+
 /* A row with a field, for example a pause: the field takes the space that the
    button leaves. */
 .edit-row .edit-field {
@@ -815,7 +891,8 @@ h3 {
 }
 
 /* The strip of the marks under the timeline: one bar for the edited
-   recording, and one tick for each mark, in its place on the bar. */
+   recording, and one tick for each mark of a filter and for each marker of an
+   analyzer, in its place on the bar. */
 .mark-strip {
   position: relative;
   height: 12px;
@@ -832,6 +909,13 @@ h3 {
   margin-left: -1px;
   background: #f9e2af;
   border-radius: 1px;
+}
+
+/* A marker of an analyzer. The rule changes the color of the rule above, and it
+   leaves the top half of the strip to a mark of a filter at the same time. */
+.analyzer-mark {
+  top: 50%;
+  background: #94e2d5;
 }
 
 .mark-count {

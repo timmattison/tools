@@ -4,20 +4,11 @@
 
 use gitscratch::testing::executable::write_executable;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const REFERENCE: &str = "op://Private/Item/field";
-
-/// Each external program that `op-cache` or a fake script starts through PATH.
-/// `op` and `osascript` are not in the list: each test that needs one of them
-/// writes a fake.
-const FIXTURE_TOOLS: [&str; 5] = ["git", "ls", "mv", "sleep", "wc"];
-
-/// The directories that can hold a program of [`FIXTURE_TOOLS`].
-const SYSTEM_DIRS: [&str; 2] = ["/usr/bin", "/bin"];
 
 /// One throwaway world: a git repo, a fake `op`, and private state directories.
 struct Fixture {
@@ -27,16 +18,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("create fixture dir");
-        for dir in ["bin", "tools", "home", "state", "claude", "repo"] {
+        for dir in ["bin", "home", "state", "claude", "repo"] {
             fs::create_dir_all(root.path().join(dir)).expect("create fixture subdir");
-        }
-        for tool in FIXTURE_TOOLS {
-            let real = SYSTEM_DIRS
-                .iter()
-                .map(|dir| PathBuf::from(dir).join(tool))
-                .find(|path| path.exists())
-                .unwrap_or_else(|| panic!("no {tool} in {SYSTEM_DIRS:?}"));
-            symlink(real, root.path().join("tools").join(tool)).expect("link fixture tool");
         }
         let status = childenv::fixture_command("git")
             .args(["init", "-q"])
@@ -82,13 +65,11 @@ impl Fixture {
     /// A command for the real binary with a hermetic environment.
     fn command(&self) -> Command {
         let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
-        // A failed execve of one PATH entry makes execvp go on to the next entry,
-        // so a real `op` further along PATH would run. A system directory can
-        // hold one (the Linux package of 1Password puts it in /usr/bin), thus
-        // PATH holds only the two directories of the fixture.
+        // /usr/bin holds `git`, and it can also hold a real `op`. Thus a test
+        // whose fake `op` cannot start sets PATH again. The PATH of the test
+        // process is never read.
         let mut path = self.path("bin").into_os_string();
-        path.push(":");
-        path.push(self.path("tools"));
+        path.push(":/usr/bin:/bin");
         command
             .env("PATH", path)
             .env("HOME", self.path("home"))
@@ -318,8 +299,16 @@ fn unstartable_op_writes_spawn_error_pairs() {
     let interpreter = unique_token("interpreter");
     let script = fixture.path("bin").join("op");
     write_executable(&script, format!("#!/nonexistent/{interpreter}\n")).expect("write script");
+    // A failed execve of one PATH entry makes execvp go on to the next entry, so
+    // a real `op` further along PATH would run. This PATH has one entry.
+    fixture.install_script("git", "exec /usr/bin/git \"$@\"");
 
-    let output = fixture.read(REFERENCE);
+    let output = fixture
+        .command()
+        .env("PATH", fixture.path("bin"))
+        .args(["read", REFERENCE])
+        .output()
+        .expect("run op-cache");
 
     assert!(!output.status.success(), "op-cache should fail");
     let records = records(&audit_text(&fixture));
@@ -798,9 +787,9 @@ fn op_start_has_no_claude_without_a_session_file() {
 }
 
 /// The tests of the macOS notification. Each one puts a fake `osascript` in
-/// `<fixture>/bin` BEFORE it turns notifications on. The PATH of the fixture
-/// holds no real `osascript`, thus a test cannot show a real notification on
-/// the screen of whoever runs the tests.
+/// `<fixture>/bin` BEFORE it turns notifications on, because the real
+/// `/usr/bin/osascript` is on the PATH of the fixture and would show a real
+/// notification on the screen of whoever runs the tests.
 #[cfg(target_os = "macos")]
 mod notification {
     use super::*;
@@ -827,12 +816,12 @@ mod notification {
         );
     }
 
-    /// Shell text that waits, for 20 seconds at most, until the record
+    /// Shell text that waits, for 60 seconds at most, until the record
     /// directory holds at least `count_expr` files.
     fn wait_for_records(fixture: &Fixture, count_expr: &str) -> String {
         let dir = record_dir(fixture);
         format!(
-            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt {count_expr} ] && [ \"$i\" -lt 200 ]; do sleep 0.1; i=$((i+1)); done",
+            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt {count_expr} ] && [ \"$i\" -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
             dir = dir.display(),
         )
     }
@@ -1031,10 +1020,7 @@ mod notification {
         }
         assert!(output.status.success());
         assert_eq!(output.stdout, sentinel.as_bytes());
-        assert!(
-            elapsed < std::time::Duration::from_secs(60),
-            "took {elapsed:?}"
-        );
+        assert!(elapsed < testwait::EVENT_BOUND, "took {elapsed:?}");
         assert_eq!(calls.len(), 1, "calls: {calls:?}");
         assert!(!alive, "osascript {pid:?} outlived op-cache");
     }

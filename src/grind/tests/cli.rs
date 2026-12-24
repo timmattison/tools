@@ -1180,9 +1180,9 @@ const HASH_LENGTH: usize = 7;
 /// `grind 0.1.0 (abc1234, clean)`.
 ///
 /// Checked as a *shape* rather than against a literal, because two of the four
-/// parts move on their own: the hash changes with every commit and the build
-/// state with every unstaged edit, so a golden string would fail on the next
-/// commit for a reason that has nothing to do with the format.
+/// parts move on their own in a release build: the hash changes with every
+/// commit and the build state with every unstaged edit. Each other build gives
+/// `(dev, unknown)`.
 ///
 /// All four parts are checked, because the mistake the repository rule exists
 /// to prevent is dropping one of them — a tool wired up with clap's bare
@@ -1224,13 +1224,14 @@ fn assert_version_line(line: &str) {
         .unwrap_or_else(|| panic!("the build must be a hash and a state, got {inner:?}"));
 
     // `unknown` is the documented stand-in for a build made where git could not
-    // be consulted, so it is a legal hash - but nothing else short of a real
+    // be consulted, and `dev` is the one for a build that is not a release
+    // build. So both are legal hashes - but nothing else short of a real
     // abbreviated commit id is.
     assert!(
-        hash == "unknown"
+        ["dev", "unknown"].contains(&hash)
             || (hash.chars().count() == HASH_LENGTH && hash.chars().all(|c| c.is_ascii_hexdigit())),
-        "the build must name the commit it came from as a {HASH_LENGTH}-character \
-         hash, got {hash:?} in {line:?}"
+        "the hash must be {HASH_LENGTH} hex digits, `dev`, or `unknown`, \
+         got {hash:?} in {line:?}"
     );
     assert!(
         BUILD_STATES.contains(&state),
@@ -1241,7 +1242,7 @@ fn assert_version_line(line: &str) {
 /// A binary that cannot say which build it is cannot be debugged from a bug
 /// report, which is why every tool in this repository owes the same four-part
 /// version line - name, release, commit, and whether the tree was dirty when it
-/// was built.
+/// was built. Only a release build fills the last two from git.
 ///
 /// Run outside every repository on purpose: the version is a fact baked in at
 /// compile time, so asking for it must not depend on where the binary is

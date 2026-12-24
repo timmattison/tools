@@ -23,9 +23,12 @@ use crate::editor::Edit;
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget, Theme};
 use crate::filters::fast_forward::{self, Acceleration, Mode};
+use crate::settings::PluginLimits;
 use crate::types::{ClipId, Seconds};
 use crate::ui::export::SaveDialog;
 use std::num::NonZeroU32;
+
+mod plugins;
 
 const FIXTURE_PATH: &str = "/home/user/recordings/demo.json";
 /// The number of events in the fixture.
@@ -122,10 +125,12 @@ fn panels_root() -> Element {
     let view = use_signal(View::default);
     let selection = use_signal(|| None::<Selected>);
     let banner = use_signal(|| None::<String>);
+    let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
+    let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, selection, pause_tool, banner }
-        PropertiesPanel { loaded, selection, rendered, pause_tool, on_result: |_| {} }
+        Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
+        PropertiesPanel { loaded, selection, rendered, pause_tool, plugins, analyses, on_result: |_| {} }
     }
 }
 
@@ -331,6 +336,8 @@ fn render_empty_app() -> String {
 const MAX_SETTLE_ROUNDS: usize = 50;
 /// The longest that one round of `settle` waits for work.
 const SETTLE_ROUND_TIMEOUT: Duration = Duration::from_millis(100);
+/// The text below an analyzer during a run.
+const ANALYZERS_RUN: &str = "The analyzers run now.";
 /// The text of the Open Recording button.
 const OPEN_LABEL: &str = "Open Recording";
 /// The text of the Add Recording button.
@@ -383,6 +390,9 @@ struct FakeExport {
 struct ExportCall {
     request: ExportRequest,
     render: Recording,
+    /// The debug text of the editor. It names the kind of each filter that the
+    /// editor can render.
+    editor: String,
 }
 
 /// What the fakes saw and what they will answer.
@@ -402,13 +412,32 @@ struct Script {
 /// A fake dialog and a fake load. Each takes its answer from a queue.
 struct Fakes {
     script: Arc<Mutex<Script>>,
+    /// The plugins of the window.
+    plugins: PluginStore,
+}
+
+/// A store with no plugin, with no settings file, and with no host.
+fn no_plugins() -> PluginStore {
+    let absent = PathBuf::from("/nle-test-no-such-directory");
+    PluginStore::new(
+        Some(absent.join("plugins")),
+        Some(absent.join("settings.json")),
+        || panic!("no plugin needs the host"),
+    )
 }
 
 impl Fakes {
     fn new() -> Self {
         Self {
             script: Arc::default(),
+            plugins: no_plugins(),
         }
+    }
+
+    /// Gives the window the plugins and the settings of `plugins`.
+    fn plugins(mut self, plugins: PluginStore) -> Self {
+        self.plugins = plugins;
+        self
     }
 
     fn script(&self) -> std::sync::MutexGuard<'_, Script> {
@@ -511,7 +540,11 @@ impl Fakes {
             move |editor, request, sender| {
                 let render = Recording::clone(&editor.render().expect("a render"));
                 let mut script = export_script.lock().expect("the script lock");
-                script.exports.push(ExportCall { request, render });
+                script.exports.push(ExportCall {
+                    request,
+                    render,
+                    editor: format!("{editor:?}"),
+                });
                 let fake = script
                     .export_answers
                     .pop_front()
@@ -522,6 +555,7 @@ impl Fakes {
                 }
                 Box::pin(fake.outcome.resolve())
             },
+            self.plugins.clone(),
         )
     }
 }
@@ -537,6 +571,9 @@ fn text_between(page: &str, start: &str, end: &str) -> String {
     text.to_owned()
 }
 
+/// The number of the fields of the Plugins section. The first render creates
+/// them, before each other field.
+const LIMIT_INPUTS: usize = 3;
 /// The place of the first field of the speed panel in `Window::open_inputs`.
 const SPEED_INPUTS: usize = 0;
 /// The place of the first field of the fast-forward panel.
@@ -598,11 +635,15 @@ struct Window {
 impl Window {
     /// Builds the app with the services of `fakes` and renders it once.
     fn open(fakes: &Fakes) -> Self {
+        Self::of(VirtualDom::new(App).with_root_context(fakes.services()))
+    }
+
+    /// Renders `dom` for the first time.
+    fn of(mut dom: VirtualDom) -> Self {
         static CONVERTER: Once = Once::new();
         CONVERTER.call_once(|| {
             dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
         });
-        let mut dom = VirtualDom::new(App).with_root_context(fakes.services());
         let edits = dom.rebuild_to_vec().edits;
         let mut window = Self {
             dom,
@@ -661,32 +702,39 @@ impl Window {
         self.sent = edits;
     }
 
+    /// The Apply Limits button of the Plugins section. It is the first click
+    /// listener of the first render, because the properties panel mounts before
+    /// the menu bar.
+    fn apply_limits_button(&self) -> ElementId {
+        self.first_render[0]
+    }
+
     /// The button of the menu bar at `position`. The first render creates the
-    /// click listeners of the menu bar in this order: Open Recording, Add
-    /// Recording, Undo, Redo.
+    /// click listeners of the menu bar after the Apply Limits button, in this
+    /// order: Open Recording, Add Recording, Undo, Redo.
     fn menu_button(&self, position: usize, name: &str) -> ElementId {
         self.first_render
-            .get(position)
+            .get(position + 1)
             .copied()
             .unwrap_or_else(|| panic!("no {name} button in {:?}", self.first_render))
     }
 
-    /// The Open Recording button. It is the first click listener of the first render.
+    /// The Open Recording button, the first button of the menu bar.
     fn open_button(&self) -> ElementId {
         self.menu_button(0, OPEN_LABEL)
     }
 
-    /// The Add Recording button. It is the second click listener of the first render.
+    /// The Add Recording button, the second button of the menu bar.
     fn add_button(&self) -> ElementId {
         self.menu_button(1, ADD_LABEL)
     }
 
-    /// The Undo button. It is the third click listener of the first render.
+    /// The Undo button, the third button of the menu bar.
     fn undo_button(&self) -> ElementId {
         self.menu_button(2, UNDO_TEXT)
     }
 
-    /// The Redo button. It is the fourth click listener of the first render.
+    /// The Redo button, the fourth button of the menu bar.
     fn redo_button(&self) -> ElementId {
         self.menu_button(3, REDO_TEXT)
     }
@@ -703,15 +751,14 @@ impl Window {
         self.newest[0]
     }
 
-    /// The Export button. It is the fifth click listener that the app ever
-    /// made: the first four are the Open Recording, Add Recording, Undo, and
-    /// Redo buttons of the first render, and the export bar appears with the
-    /// first document, before any banner.
+    /// The Export button. It is the first click listener after the listeners of
+    /// the first render, because the export bar appears with the first document,
+    /// before any banner.
     fn export_button(&self) -> ElementId {
         assert!(self.html().contains(EXPORT_BAR_TAG), "no export bar");
         let clicks = &self.listeners["click"];
-        assert!(clicks.len() >= 5, "{clicks:?}");
-        clicks[4]
+        assert!(clicks.len() > self.first_render.len(), "{clicks:?}");
+        clicks[self.first_render.len()]
     }
 
     /// The select of the kind of file. It is the first `change` listener that
@@ -970,10 +1017,13 @@ impl Window {
     /// Font scale, Corner radius, and Transition fields of the annotation
     /// panel, and its Fade time, Row, and Column fields. An export bar that
     /// shows no video settings has no `input` listener.
+    ///
+    /// The three fields of the Plugins section come from the first render, thus
+    /// they are not in this list.
     fn open_inputs(&self) -> [ElementId; 45] {
         self.listeners
             .get("input")
-            .cloned()
+            .map(|inputs| inputs[LIMIT_INPUTS..].to_vec())
             .unwrap_or_default()
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the inputs {ids:?}"))
@@ -1283,8 +1333,16 @@ impl Window {
     }
 
     /// Runs the tasks of the app until they have no more work, and renders
-    /// after each round. Each wait has a bound.
+    /// after each round. Each wait has a bound. A run of the analyzers on its
+    /// thread gives no work until it ends, thus this wait can end before it.
+    ///
+    /// # Panics
+    /// When the analyzers run.
     async fn settle(&mut self) {
+        assert!(
+            !self.html().contains(ANALYZERS_RUN),
+            "`settle` does not wait for the end of a run of the analyzers"
+        );
         for _ in 0..MAX_SETTLE_ROUNDS {
             if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, self.dom.wait_for_work())
                 .await
@@ -1509,8 +1567,8 @@ async fn app_with_no_recording_has_an_enabled_open_button_and_no_dialog() {
     let fakes = Fakes::new();
     let window = Window::open(&fakes);
     assert!(!window.open_is_disabled(), "{}", window.html());
-    // Open Recording, Add Recording, Undo, and Redo.
-    assert_eq!(window.first_render.len(), 4);
+    // Apply Limits, Open Recording, Add Recording, Undo, and Redo.
+    assert_eq!(window.first_render.len(), 5);
     assert_eq!((fakes.picks(), fakes.loads().len()), (0, 0));
 }
 
@@ -3917,6 +3975,9 @@ async fn a_click_and_a_drag_on_the_timeline_move_the_preview() {
 async fn the_timeline_has_no_range_input_for_the_playhead() {
     let window = open_recording().await;
     let page = window.html();
+    // The stylesheet names the range inputs of the form that the Plugin Filters
+    // panel and the Analyzers panel share.
+    let (_, page) = page.split_once("</style>").expect("the stylesheet");
     assert!(!page.contains("type=\"range\""), "{page}");
     assert!(!page.contains("class=\"playhead\""), "{page}");
 }
@@ -5824,10 +5885,13 @@ async fn a_key_with_no_step_changes_nothing() {
     assert!(!window.html().contains("role=\"alert\""));
 
     let mut empty = Window::open(&Fakes::new());
+    // The end of the load changes the Plugins section, thus it comes first.
+    empty.plugins_loaded().await;
+    let before = empty.html();
     for keys in [&UNDO_KEYS, &REDO_KEYS] {
         assert!(empty.press(empty.open_button(), keys));
     }
-    assert_eq!(empty.html(), render_empty_app());
+    assert_eq!(empty.html(), before);
 }
 
 #[tokio::test]

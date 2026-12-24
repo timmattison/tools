@@ -12,9 +12,9 @@ code.
 
 **A rule in this document is a decision.** If the code of a slice disagrees
 with a rule, the code or this document has an error. The slice corrects one of
-the two. The WIT of the three filter worlds is the contract of slice 2. The WIT
-sketches of the analyzer world and the renderer world show the direction, and
-their slices make them final.
+the two. The WIT of the three filter worlds is the contract of slice 2, and the
+WIT of the analyzer world is the contract of slice 5. The WIT sketch of the
+renderer world shows the direction, and its slice makes it final.
 
 ## The decisions
 
@@ -139,7 +139,7 @@ wasmtime with the WIT component model and no layer between.
 | The frame of a renderer | A copy of the full image into the plugin and back, for each frame. | A resource that the host owns. The plugin calls its methods, and no image crosses. |
 | Security fixes | Only after an Extism release. Version 1.41.0 is on wasmtime 49, which gets no fixes. | The host takes each patch of wasmtime directly. |
 | The sandbox | No path and no host when the manifest lists none. A `null` in `allowed_hosts` lets every host. An HTTP host function exists. | Only what the host links. The host links no file and no network interface. |
-| Limits | `timeout_ms`, `memory.max_pages`, and a fuel limit | `StoreLimits`, an epoch deadline, and fuel |
+| Limits | `timeout_ms`, `memory.max_pages`, and a fuel limit | A `ResourceLimiter`, an epoch deadline, and fuel |
 | Calls from many threads | `Plugin::call` takes `&mut self`, and a `Pool` hands out plugins. | A new `Store` for each call, from one `InstancePre`, which is `Clone`, `Send`, and `Sync`. |
 | Guest languages | Official PDKs for Rust, JavaScript, Python, Go, Haskell, AssemblyScript, .NET, C, C++, and Zig | Rust through `wasm32-wasip2` (tier 2 since Rust 1.82), Go through TinyGo and `wit-bindgen-go`, Python through `componentize-py`, C and C++ through `wit-bindgen` and wasi-sdk, JavaScript and TypeScript through `jco componentize` |
 | TypeScript | The JavaScript PDK compiles to WASM with QuickJS-ng: ES2020, no event loop. | `jco componentize` embeds SpiderMonkey, which is about 8 MB in each plugin. |
@@ -180,7 +180,7 @@ All of the contract is one WIT package, `nle:plugin`. It holds these parts:
 | `log` | interface | One function that writes a line to the plugin log of the editor |
 | `filter` | interface | The `apply` function of a filter of the event form |
 | `in-place-filter` | interface | The `region-view` record, and the `apply` function of a filter of the in-place form |
-| `span-filter` | interface | The `span` record, and the `apply` function of a filter of the span form |
+| `span-filter` | interface | The `span` record, the `span-context` record, and the `apply` function of a filter of the span form |
 | `analyzer` | interface | The `analyze` function of an analyzer |
 | `canvas` | interface | The `frame` resource that a renderer draws on |
 | `renderer` | interface | The `render` function of a renderer |
@@ -192,23 +192,26 @@ All of the contract is one WIT package, `nle:plugin`. It holds these parts:
 
 The worlds export an interface, not a bare function. The name of an exported
 interface carries the package version, for example
-`nle:plugin/filter@0.1.0`. Thus the host reads the API version of a component
+`nle:plugin/filter@0.1.1`. Thus the host reads the API version of a component
 from its export names before it instantiates the component. The host refuses a
-version that it does not know, with a message that names both versions.
+version that it does not know, with a message that names both versions. It
+knows its own version and each earlier version with the same minor number, thus
+a component for `0.1.0` loads in a host of `0.1.1`.
 
 The WIT files live in the host crate, `src/nle-plugins/wit/`. The Rust guest
 crate reads the same files. There is one copy.
 
-`wasm-tools` 1.263.0 parses all of the WIT blocks of this document as one
-package. A dummy component of each world, from `wasm-tools component embed
---dummy`, exports `nle:plugin/filter@0.1.0`, `nle:plugin/in-place-filter@0.1.0`,
+At the version `0.1.0` of the package, before slice 5, `wasm-tools` 1.263.0
+parsed all of the WIT blocks of this document as one package. A dummy component
+of each world, from `wasm-tools component embed --dummy`, exported
+`nle:plugin/filter@0.1.0`, `nle:plugin/in-place-filter@0.1.0`,
 `nle:plugin/span-filter@0.1.0`, `nle:plugin/analyzer@0.1.0`, or
 `nle:plugin/renderer@0.1.0`.
 
 ### The shared types
 
 ```wit
-package nle:plugin@0.1.0;
+package nle:plugin@0.1.1;
 
 interface types {
     /// The kind of a recording event. It matches `EventType` of beta.
@@ -347,16 +350,37 @@ interface span-filter {
         knots: list<knot>,
     }
 
+    /// The size of a terminal, in cells.
+    record terminal-size {
+        width: u16,
+        height: u16,
+    }
+
+    /// What a span filter knows about the timeline outside its region.
+    record span-context {
+        /// The events before the region, at their times on the timeline, in
+        /// the order that they play.
+        before: list<event>,
+        /// The events after the region, at their times on the timeline before
+        /// the pipeline moves them, in the order that they play.
+        after: list<event>,
+        /// The size of the terminal that the events draw on.
+        size: terminal-size,
+        /// True when a screen filter at an earlier step rewrote an event of
+        /// the region. The output that it rewrote holds no line feed.
+        screen-rewritten: bool,
+    }
+
     /// The span filter. It obeys the steps on `SpanFilterFn` in
     /// `src/nle/src/pipeline.rs`: it gets the events, the length, and the
-    /// marks of its region, and it answers new events, a new length, the
-    /// marks of its result, and the knots of its time map. It moves each mark
-    /// that it keeps as it moves time, and it can add marks. The pipeline
-    /// moves the events and the marks after the region by the change in the
-    /// length.
+    /// marks of its region, and the context of the region. It answers new
+    /// events, a new length, the marks of its result, and the knots of its
+    /// time map. It moves each mark that it keeps as it moves time, and it can
+    /// add marks. The pipeline moves the events and the marks after the region
+    /// by the change in the length.
     ///
     /// An `err` answer fails the render with the message.
-    apply: func(region: span, options: list<option-entry>) -> result<span, string>;
+    apply: func(region: span, context: span-context, options: list<option-entry>) -> result<span, string>;
 }
 
 world span-filter-plugin {
@@ -364,6 +388,12 @@ world span-filter-plugin {
     export span-filter;
 }
 ```
+
+The context of a span is the `SpanContext` that a native span filter gets
+(issue #152). Tim decided on 2026-12-22 that a plugin gets all of it: the
+events before the region, the events after it, the size of the terminal, and
+`screen-rewritten` (issue #808, decision D-808-1). Thus a call copies the events
+of the whole timeline into the plugin, and not only the events of the region.
 
 The knots of a span are the part of the filter in the time map of the render
 (issue #819, decision D-819-1). The time map turns a time of the project into
@@ -390,7 +420,7 @@ of step 9 of `SpanFilterFn` in `src/nle/src/pipeline.rs`:
 A filter that moves events at different rates must answer its knots, else the
 playhead moves at the wrong place inside the region. Each built-in span filter
 that changes time answers its knots. Issue #819 added the field before the
-first release of the ABI, thus the version stays 0.1.0.
+first release of the ABI, thus the version stayed 0.1.0.
 
 The host wraps the component in a closure, and it registers that closure in
 `FilterRegistry` like a built-in filter: a `filter` plugin through
@@ -402,28 +432,43 @@ checks, the shift, and the sort stay in the pipeline.
 
 ### The analyzer world
 
-This sketch shows the direction. Slice 5 makes it final.
+Slice 5 made this world final, and it is the contract of an analyzer.
 
 ```wit
+/// An analyzer: it reads the events of the whole timeline, and it changes
+/// nothing.
 interface analyzer {
     use types.{event, mark, option-entry};
 
     /// A named number, for example the count of the commands.
     record metric {
         name: string,
+        /// The value. It is finite.
         value: f64,
+        /// The unit of the value, for example `s`. A count has none.
         unit: option<string>,
     }
 
+    /// What an analyzer found. The editor refuses an analysis with more than
+    /// 10,000 marks or more than 10,000 metrics.
     record analysis {
-        markers: list<mark>,
+        /// Places on the timeline. Each time is finite and not below zero.
+        marks: list<mark>,
+        /// Numbers about the whole timeline, in the order that the editor
+        /// shows them.
         metrics: list<metric>,
     }
 
-    /// Reads the events of the whole timeline. It changes nothing.
+    /// The analyzer. It gets the events of the edited recording, after each
+    /// filter of the project, in the order that they play. The times start at
+    /// the start of the edited recording, and the marks use the same times.
+    ///
+    /// The editor calls it after each render. An `err` answer does not fail the
+    /// render: the editor shows the message in the place of the analysis.
     analyze: func(events: list<event>, options: list<option-entry>) -> result<analysis, string>;
 }
 
+/// A plugin whose manifest has the type `analyzer`.
 world analyzer-plugin {
     import log;
     export analyzer;
@@ -434,8 +479,10 @@ The issue gives an analyzer no options. This design gives it options, because
 the manifest of every plugin type declares options, and the settings panel
 works the same for each type.
 
-The editor shows the markers on the timeline (issue #150) and in the chapter
-index (issue #164). It shows the metrics in a panel.
+The window calls a mark of an analyzer a marker, because the strip also shows
+the marks of the filters. The editor shows the markers on the timeline (issue
+#150) and in the panel of the analyzers, and it shows the metrics in that panel.
+The chapter panel does not show the markers (issue #811, decision D-811-2).
 
 ### The renderer world
 
@@ -523,23 +570,41 @@ when the export reaches it. An effect that changes with time computes from
 
 ### Failures
 
-Each of these failures stops the call, and the render fails with a
-`NleError::RenderError` that names the plugin, its version, and the cause:
+Each of these failures stops the call. A failure of a filter or of a renderer
+fails the render with a `NleError::RenderError` that names the plugin, its
+version, and the cause:
 
-- The plugin answers `err(message)`.
+- The plugin answers `err(message)`. The error shows the first 2,000 characters
+  of the message, and U+FFFD for each control character other than a line feed.
 - The plugin traps, for example on a Rust panic.
 - The call passes its fuel limit, its memory limit, or the deadline of the
   backstop.
 - The component does not export the interface of its manifest `type`, or it
   exports a version that the host does not know.
 
+**A failure of an analyzer does not fail the render**, because an analyzer
+changes nothing (issue #811). The failures above, a value of an option that
+breaks its rule, and an absent plugin have this result:
+
+- The render, the preview, the export, and the other analyzers complete as with
+  no failed analyzer.
+- The panel of the analyzers shows the reason below the row of that analyzer.
+  There is no error banner.
+- The timeline shows no marker of that analyzer.
+- The project keeps the analyzer, and it runs again after the next render.
+
+The editor makes three more checks of an analysis, and each one is such a failure.
+The time of a marker must be finite and not below zero. The value of a metric
+must be finite. An analysis has at most 10,000 markers and at most 10,000
+metrics, because the window draws an element for each one.
+
 A write past the bound of the log is not a failure. In one call, the host
 keeps only the first 64 KiB of the bytes that the plugin writes through `log`,
 standard output, and standard error together. The host drops each byte after
 that bound. The write still returns at once with no error, and the call
 continues. Thus a plugin that writes past the bound gives the same answer as
-with no write. [Slice 2](#slice-2-the-wasm-filter-host) decides how the
-editor keeps the plugin log of the editor and shows it.
+with no write. [The plugin log](#the-plugin-log) tells how the editor keeps the
+log and shows it.
 
 ## The host
 
@@ -565,18 +630,19 @@ is off by default.
   does not agree with itself about the socket defaults. The wall clock and the
   monotonic clock always give the same fixed time. The random sources give a
   fixed sequence. The contract needs no async function, thus it does not
-  depend on WASI 0.3. When a guest toolchain imports WASI 0.3, the host links
-  an empty context for it too.
+  depend on WASI 0.3. The host does not link WASI 0.3, because the pinned
+  toolchain imports only WASI 0.2 for `wasm32-wasip2`. A component that imports
+  WASI 0.3 gets a load error that names the import.
 - **No host function waits.** Fuel and an epoch deadline act only in WASM
   code, thus neither one stops a call that waits inside a host function. The
   clock functions of `wasmtime-wasi` wait on a real Tokio timer:
   `subscribe-duration` and `subscribe-instant` of WASI 0.2, and `wait-for` and
   `wait-until` of WASI 0.3. A duration that overflows waits forever. Thus,
   with these functions, a plugin that calls `std::thread::sleep` holds the
-  render thread forever. After the host links WASI, it defines each of these
-  clock functions again, with `Linker::allow_shadowing` on for those
-  definitions only. Each new function returns at once: a pollable that it
-  gives is ready at once, because the clock of a plugin does not move.
+  render thread forever. After the host links WASI, it defines the whole
+  interface `wasi:clocks/monotonic-clock` again, with `Linker::allow_shadowing`
+  on for that definition only. Each new function returns at once: a pollable
+  that it gives is ready at once, because the clock of a plugin does not move.
   Standard input is closed. Standard output and standard error go through one
   `StdoutStream` of the host, under the bound of the log of
   [the failures](#failures). The host does not use `MemoryOutputPipe`. When
@@ -584,8 +650,18 @@ is off by default.
   `print!` of Rust std panics on that error. Its `poll_write` for WASI 0.3 then
   writes no byte. The stream of the host accepts each write and never waits.
   Its `check_write` always gives a permit, its `write` never fails, and its
-  `poll_write` for WASI 0.3 always answers the full length.
-- **Limits.** A `StoreLimits` bounds the memory of each instance. Fuel bounds
+  `poll_write` always answers the full length.
+- **Each call has a thread of its own.** The functions of `wasmtime-wasi` that
+  block panic on a thread that runs a Tokio runtime, and the editor runs the
+  filters on such a thread. The thread of the caller waits for the call.
+- **One trial instance at the load.** The host makes one instance of each
+  component when it loads, and it makes sure of the types of the functions. Thus
+  a component that does not agree with the WIT package fails at the load, and
+  not at its first call.
+- **Limits.** A `ResourceLimiter` of the host bounds the sum of all memories and
+  tables of an instance. `StoreLimits` of wasmtime bounds each memory alone,
+  thus a component with many memories passes it. The fuel of the host functions
+  of wasmtime bounds the data of one answer to the same size. Fuel bounds
   the work of each call. Fuel counts the WASM instructions of the call, and
   that count does not depend on the speed or the load of the machine. Thus a
   call that passes the fuel limit fails on each machine, at the preview and at
@@ -595,9 +671,12 @@ is off by default.
   its limit of 64 MiB at each step. The epoch check runs in WASM code, thus
   the deadline stops such a call when a host function returns. Its bound is
   many times the time that the fuel limit takes on a slow machine. Only the
-  backstop depends on the machine. A thread of the host increments the epoch.
-  Slice 2 sets the three defaults, and the settings of the editor can change
-  them.
+  backstop depends on the machine. The thread of the caller increments the epoch
+  after the deadline, and only the call that passed its deadline stops. The
+  defaults are 1 GiB of memory, 10 billion units of fuel, and 5 minutes. On a
+  busy machine, an endless loop used all of the fuel in 6.1 seconds. The limits
+  are a parameter of the load, and [the settings of the
+  limits](#the-settings-of-the-limits) give them (issue #808, decision D-808-2).
 - **A cache of compiled code.** A compile with Cranelift costs time at each
   start of the editor. The host turns on the compilation cache of wasmtime
   (the `cache` feature of the crate), with its directory under
@@ -606,10 +685,64 @@ is off by default.
   also fits only the exact version of wasmtime that made it.
 
 A new instance for each call costs time, and fuel makes the code of a plugin
-slower. Slice 2 measures a render of 100,000 events through a plugin that
-answers its input, with fuel on, and it records the result in the pull
-request. If the instantiation is a large part of that time, slice 2 turns on
-the pooling allocator.
+slower. [The measurements of slice 2](#the-measurements-of-slice-2) show that
+the instantiation is a small part of a render. Thus the host does not use the
+pooling allocator.
+
+### The plugin log
+
+The host keeps the plugin log in memory. The log goes away when the editor
+ends.
+
+- **Each plugin has a log of its own.** A person who looks for the cause of one
+  failure does not read the lines of the other plugins.
+- **Two bounds hold the size.** One call keeps its first 64 KiB, and the log of a
+  plugin keeps its newest 1 MiB across calls. The size of a line includes the
+  record that holds it, thus empty lines do not fill the memory. When the log is
+  full, the oldest lines go first.
+- **The host copies whole lines.** Each line keeps its source: one of the four
+  levels of `log`, standard output, standard error, or the host. The lines of
+  two calls that run at the same time do not mix.
+- **The host drops a character that the bound cuts.** A byte that is not UTF-8
+  becomes U+FFFD, and each control character other than a tab also becomes
+  U+FFFD.
+- **The host adds a note.** When a call writes past its bound, the last line of
+  the call comes from the host, and it gives the number of the bytes that the
+  bound dropped.
+- **A person reads the log in the Plugins section of the properties panel.** The
+  log tells the section about each call that added a line, thus new lines show
+  at once. A test or a program reads the log with `PluginLog::lines`.
+
+### The measurements of slice 2
+
+The machine was a Linux x86-64 computer with 32 logical CPUs on 2026-12-22.
+Other work ran at the same time, with a load average from 93 to 132.
+
+The render of a recording of 100,000 events, in a release build, with fuel on.
+Each value is the median of 11 runs:
+
+| Render | Time |
+| --- | --- |
+| 100,000 events through a native span filter that answers its input | 101.1 ms |
+| 100,000 events through a span plugin that answers its input | 118.5 ms |
+| No event through the same plugin | 1.8 ms |
+
+The plugin adds 17.4 ms to the render. The render of no event holds the
+instantiation, the thread, and the rest of the call. Thus the instantiation is
+at most 1.5% of the render of 100,000 events, and at most 11% of the time that
+the plugin adds. The ignored test `measure_a_render_of_100_000_events` in
+`src/nle/src/plugins/tests.rs` prints these values.
+
+A clean `cargo build -p nle-plugins` in the dev profile, with no build cache:
+
+| Commit | Wall time | CPU time | Target directory |
+| --- | --- | --- | --- |
+| `351082c87`, before wasmtime | 8.6 s | 11.9 s | 98 MB |
+| `e04d8495e`, with wasmtime | 68.3 s | 227.2 s | 1.9 GB |
+
+Thus wasmtime adds about 60 s of wall time and 215 s of CPU time to a clean
+build on this machine. It adds 83 crate versions that `nle` did not use
+before. `cranelift-codegen` is the slowest one, with 28 s.
 
 ## The manifest
 
@@ -699,6 +832,10 @@ project does not keep the version of the plugin. A plugin is like a font in a
 document: the project names it, and the machine that opens the project gives
 it.
 
+An analyzer plugin has a kind of the same form, `plugin:<name>`. The project
+keeps it in `AppliedAnalyzer`, in a list of its own. An absent analyzer does not
+fail the render, as [the failures](#failures) tell.
+
 ## Distribution
 
 ### The plugins directory
@@ -711,6 +848,42 @@ does not stop the editor. The editor shows each failed folder with its reason.
 If two folders have the same `name`, neither loads, and the error names both
 folders. A development folder of [hot reload](#hot-reload) is the one
 exception.
+
+The load has these rules too:
+
+- The load runs in the background, because a compile takes time, and because the
+  start code of a plugin can run to its limit. A document that opens before the
+  end of the load gets the plugins at that end.
+- A `plugin.json` is a regular file of at most 64 KiB, the limit of
+  [an install](#load-from-a-url). Thus a FIFO or a link to `/dev/zero` does not
+  stop the load.
+- The compare of the names comes before the check of the components. Thus each
+  folder with a valid `plugin.json` counts for the rule of the same `name`, also
+  when its component is absent or broken.
+- The Plugins section at the end of the properties panel shows the result, also
+  with no open recording (issue #809, decision D-809-1): the name, the version,
+  the type, and the description of each plugin, and the reason of each failed
+  folder.
+
+### The settings of the limits
+
+The user changes the limits of one call in the Plugins section. The editor keeps
+them in `<config dir>/nle/settings.json`, and `<config dir>` is
+`dirs::config_dir()`:
+
+```json
+{
+  "plugin_limits": { "memory_mib": 1024, "fuel_billions": 10, "deadline_seconds": 300 }
+}
+```
+
+- An absent file and an absent field give the defaults. The editor refuses an
+  unknown field and a value outside its range. It then shows the reason, and it
+  uses the defaults.
+- The ranges are 1 to 65,536 MiB, 1 to 1,000,000 billion units of fuel, and 1 to
+  86,400 seconds.
+- New limits load all plugins again. Thus a plugin that failed to load at the old
+  limits gets a second try, and the open project renders with the new limits.
 
 ### Load from a URL
 
@@ -763,8 +936,8 @@ editor writes there, and that flow loads the plugin that it installs.
 | A plugin reads or writes a file, or uses the network | The world imports no such interface, and the WASI context gives no directory and no socket. |
 | A plugin reads the environment, for example a token | The WASI context gives no environment variable. |
 | A plugin runs forever | The fuel limit stops the call. No host function waits, because each clock function of the WASI context returns at once. The epoch deadline stops a call that spends its time in host functions that return. |
-| A plugin takes all of the memory | `StoreLimits` stops the growth of an instance. The host keeps at most 64 KiB of the log of one call. Slice 2 decides the bound of the plugin log of the editor across calls. |
-| A plugin escapes through a defect of the runtime | The host pins an LTS line of wasmtime, which gets security fixes for 24 months. A known advisory against wasmtime must stop the checks, thus slice 2 waits for issue #740, which puts `cargo audit` in the one list of `scripts/rust-checks.sh`, at pre-push and in CI. |
+| A plugin takes all of the memory | The memory limit stops the growth of an instance, over all of its memories and tables, and it bounds the answer. The host keeps at most 64 KiB of the log of one call, and at most 1 MiB of the log of one plugin. |
+| A plugin escapes through a defect of the runtime | The host pins an LTS line of wasmtime, which gets security fixes for 24 months. A known advisory against wasmtime must stop the checks, thus slice 2 waited for issue #740, which put `cargo audit` in the one list of `scripts/rust-checks.sh`, at pre-push and in CI. |
 | A renderer writes outside its frame | The frame resource is the only target, and each method clips to the frame. |
 | A plugin puts HTML or JavaScript into the webview | A plugin gets no access to the webview. The settings panel comes from the options schema. |
 | A URL serves a changed component | The install shows the SHA-256, the editor never downloads an update by itself, and the sandbox applies to the changed component too. |
@@ -901,18 +1074,8 @@ A new library crate, `src/nle-plugins`, with no WASM runtime yet.
 - An author guide tells a plugin author how to build, test, and install a
   filter plugin of each form in Rust.
 
-One question stays open, and this slice decides it: how the editor keeps the
-plugin log of the editor, and how a person reads it. The spec gives only the
-bound of 64 KiB for each call. The pull request of the slice records the
-answer, with these items:
-
-- Where the editor keeps the plugin log of the editor, and if each plugin has
-  a log of its own.
-- The bound of the plugin log of the editor across calls.
-- How the host copies the bytes of a call into the plugin log of the editor:
-  the level of each `log` line, a character that the bound cuts, and a note of
-  the bytes that the bound dropped.
-- Where a person reads the plugin log of the editor.
+This slice decided how the editor keeps the plugin log, and how a person reads
+it. [The plugin log](#the-plugin-log) holds the answer.
 
 The slice adds the `wasm32-wasip2` target to `rust-toolchain.toml`. The test
 builds the example plugins into a fixed directory under `target/`, and the lock
@@ -935,6 +1098,10 @@ each default feature of wasmtime that the host does not use.
   `FilterRegistry::register`, `FilterRegistry::register_in_place`, or
   `FilterRegistry::register_span` by its `type`.
 - It shows each folder that failed to load, with the reason.
+- It shows [the log](#the-plugin-log) of each loaded plugin in the Plugins
+  section of the properties panel.
+- It adds [the settings of the limits](#the-settings-of-the-limits) of one call
+  (issue #808, decision D-808-2).
 - Two folders with the same `name` both fail, and the error names both.
 
 ### Slice 4: The generated settings panel
@@ -950,6 +1117,21 @@ each default feature of wasmtime that the host does not use.
 If no filter list exists in the editor when this slice starts, the slice adds a
 small one.
 
+The slice settled these points:
+
+- No list of all filters exists. A panel has rows only for its own kind of
+  filter, thus the Plugin Filters panel has one row for each plugin filter.
+- The check of a value is the check that the host makes before a call. Thus the
+  panel and the render refuse the same values with the same text.
+- An added or a saved filter sets each declared option, also with its default.
+  Thus a new version of the plugin with a different default does not change an
+  old project. A key that the manifest does not declare goes away.
+- A saved filter keeps its plugin. A filter of a different plugin is a new
+  filter.
+- A filter whose plugin did not load has a row that can only remove it. The
+  removal applies also when the project does not render after it. Else two
+  filters of absent plugins hold each other in the project.
+
 ### Slice 5: Analyzer plugins
 
 - The WIT package gets the `analyzer` interface and the `analyzer-plugin`
@@ -961,6 +1143,26 @@ small one.
 - The editor runs each applied analyzer after each render, and it shows the
   markers and the metrics in a panel.
 - When the timeline of issue #150 exists, the markers show on it.
+
+The slice settled these points:
+
+- The markers show on the strip under the tracks, which is in the time of the
+  edited recording. They have a color of their own, and a click on a marker does
+  nothing (issue #811, decision D-811-1). Below the strip, their count is a line
+  of its own.
+- Only the panel of the analyzers and the timeline show the markers. The chapter
+  panel does not (issue #811, decision D-811-2).
+- The analyzers run on a background thread, thus the window does not wait for
+  them. They run after each render, after each edit of an analyzer, and after
+  each load of the plugins. An edit of an analyzer does not render the project
+  again.
+- Only one run goes at a time, because each call can take the memory of its
+  limit. The editor never shows the result of a run that a newer render
+  replaced, because its times are those of the old render.
+- A failed analyzer does not fail the render. [The failures](#failures) give the
+  result.
+- The panel of the analyzers and the Plugin Filters panel are one form. An
+  analyzer has no region, because it reads the whole edited recording.
 
 ### Slice 6: Renderer plugins
 

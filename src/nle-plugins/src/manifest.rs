@@ -1,6 +1,7 @@
 //! The manifest of a plugin, `plugin.json`.
 
 use std::fmt;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -26,6 +27,10 @@ const FIELDS: [&str; 7] = [
 
 /// The largest number of characters in the name of a plugin.
 const MAX_NAME_LENGTH: usize = 64;
+
+/// The largest size of the file of a manifest in bytes. The install from a URL
+/// has the same limit.
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 /// The characters that end a line of text.
 const LINE_BREAKS: [char; 7] = [
@@ -101,7 +106,7 @@ fn parse_lookback(value: Option<Value>, plugin_type: PluginType) -> Result<f64, 
 }
 
 /// Reads the path of the component. This check looks only at the text.
-/// [`PluginFolder::open`] looks at the files.
+/// [`PluginFolder::component`] looks at the files.
 fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
     let path = Path::new(text);
     let refuse = |problem: &str| Err(field_error("entry", format!("is {text:?}{problem}")));
@@ -210,6 +215,15 @@ impl PluginType {
                     format!("is {text:?}. Use one of {}.", names.join(", ")),
                 )
             })
+    }
+
+    /// Whether the plugin is a filter, in one of its three forms.
+    #[must_use]
+    pub fn is_filter(self) -> bool {
+        match self {
+            Self::Filter | Self::InPlaceFilter | Self::SpanFilter => true,
+            Self::Analyzer | Self::Renderer => false,
+        }
     }
 
     /// The name of the type, as the manifest writes it.
@@ -333,34 +347,80 @@ impl Manifest {
     }
 }
 
-/// A plugin folder whose manifest and component path obey the rules.
+/// Reads the text of the manifest in `file`: a regular file of at most
+/// [`MAX_MANIFEST_BYTES`].
+fn read_manifest(file: &Path) -> Result<String, ManifestError> {
+    let read_error = |source| ManifestError::Read {
+        path: file.to_path_buf(),
+        source,
+    };
+    // The open of a FIFO waits for a writer, thus this check comes before it.
+    if !std::fs::metadata(file).map_err(read_error)?.is_file() {
+        return Err(read_error(io::Error::other("it is not a regular file")));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|open| open.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(read_error)?;
+    if u64::try_from(bytes.len()).is_ok_and(|length| length <= MAX_MANIFEST_BYTES) {
+        String::from_utf8(bytes)
+            .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))
+    } else {
+        Err(ManifestError::Size {
+            path: file.to_path_buf(),
+            limit: MAX_MANIFEST_BYTES,
+        })
+    }
+}
+
+/// A plugin folder whose manifest obeys the rules. [`PluginFolder::component`]
+/// checks the file that `entry` gives.
 #[derive(Debug, Clone)]
 pub struct PluginFolder {
     manifest: Manifest,
-    component: PathBuf,
+    folder: PathBuf,
 }
 
 impl PluginFolder {
-    /// Opens the plugin in `folder`: reads the manifest, and finds the
-    /// component. A symbolic link is valid only when its target is inside the
-    /// folder.
+    /// Opens the plugin in `folder`: reads the manifest. It does not look at
+    /// the component, thus a folder with an unusable component also gives its
+    /// name.
     ///
     /// # Errors
     ///
-    /// Gives a [`ManifestError`] when the manifest cannot be read, when it
-    /// breaks a rule, or when `entry` does not give a regular file inside the
-    /// folder.
+    /// Gives a [`ManifestError`] when the manifest cannot be read, or when it
+    /// breaks a rule.
     pub fn open(folder: &Path) -> Result<Self, ManifestError> {
-        let read_error = |path: &Path| {
-            let path = path.to_path_buf();
-            move |source| ManifestError::Read { path, source }
-        };
-        let file = folder.join(Manifest::FILE_NAME);
-        let text = std::fs::read_to_string(&file).map_err(read_error(&file))?;
-        let manifest = Manifest::parse(&text)?;
+        let manifest = Manifest::parse(&read_manifest(&folder.join(Manifest::FILE_NAME))?)?;
+        Ok(Self {
+            manifest,
+            folder: folder.to_path_buf(),
+        })
+    }
 
-        let root = folder.canonicalize().map_err(read_error(folder))?;
-        let entry = &manifest.entry;
+    /// The manifest of the plugin.
+    #[must_use]
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// Finds the component, and gives its canonical path. A symbolic link is
+    /// valid only when its target is inside the plugin folder. Each call looks
+    /// at the files again.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`ManifestError`] when the plugin folder cannot be read, or when
+    /// `entry` does not give a regular file inside the folder.
+    pub fn component(&self) -> Result<PathBuf, ManifestError> {
+        let root = self
+            .folder
+            .canonicalize()
+            .map_err(|source| ManifestError::Read {
+                path: self.folder.clone(),
+                source,
+            })?;
+        let entry = &self.manifest.entry;
         let unusable = |error: std::io::Error| {
             field_error(
                 "entry",
@@ -383,21 +443,6 @@ impl PluginFolder {
                 format!("is {entry:?}, which is not a regular file. Write the path of a file."),
             ));
         }
-        Ok(Self {
-            manifest,
-            component,
-        })
-    }
-
-    /// The manifest of the plugin.
-    #[must_use]
-    pub fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
-    /// The canonical path of the component.
-    #[must_use]
-    pub fn component(&self) -> &Path {
-        &self.component
+        Ok(component)
     }
 }

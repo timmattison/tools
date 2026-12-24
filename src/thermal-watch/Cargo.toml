@@ -22,5 +22,8 @@ core-foundation.workspace = true
 core-foundation-sys.workspace = true
 io-kit-sys.workspace = true
 
+[dev-dependencies]
+testwait.workspace = true
+
 [lints]
 workspace = true

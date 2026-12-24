@@ -1260,6 +1260,7 @@ fn one_track_project(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 

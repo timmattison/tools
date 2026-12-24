@@ -111,7 +111,7 @@ const C1_SOS: char = '\u{98}';
 const C1_PM: char = '\u{9e}';
 const C1_APC: char = '\u{9f}';
 /// The terminator `ESC \` of an OSC.
-const ST: &str = "\x1b\\";
+pub(crate) const ST: &str = "\x1b\\";
 
 /// A C0 control other than ESC, CAN, and SUB, or DEL. Inside a sequence, a
 /// terminal runs such a control (or drops DEL) and stays in the sequence.
@@ -178,6 +178,18 @@ impl Scanner {
     /// True when a sequence is open: it started and is not complete.
     pub(crate) fn is_pending(&self) -> bool {
         !matches!(self.state, State::Ground)
+    }
+
+    /// The text of the OSC whose last character is the ESC of an ST, when the
+    /// backslash of that ST is not read yet. Else `None`.
+    ///
+    /// A terminal runs the OSC at that ESC, but `feed` gives the sequence only
+    /// at the backslash.
+    pub(crate) fn osc_before_backslash(&self) -> Option<&str> {
+        match &self.state {
+            State::OscEscape { text } => Some(text),
+            _ => None,
+        }
     }
 
     /// The state after `c`, and the step of `c`.

@@ -744,11 +744,11 @@ fn is_lsof_available() -> bool {
     *LSOF_AVAILABLE.get_or_init(|| which::which("lsof").is_ok())
 }
 
-/// Runs lsof and hands back its standard output.
+/// Runs lsof without its warnings and hands back its standard output.
 ///
 /// # Arguments
 ///
-/// * `args` - The arguments for lsof
+/// * `args` - The arguments for lsof, after `-w`
 ///
 /// # Returns
 ///
@@ -761,9 +761,10 @@ fn is_lsof_available() -> bool {
 /// standard error is not an error here. The permission warning that
 /// `permission_warning` builds is what tells the reader about the second case.
 ///
-/// Each run gets `-w`, which turns the warnings of lsof off. On Linux, lsof
-/// warns about each file system that it cannot read, for example an overlay of
-/// Docker. Such a warning on a run that matched nothing reads as a failure.
+/// `-w` keeps the standard error silent on those two paths. Without it, lsof on
+/// Linux warns about each mount that it cannot stat, for example each overlay
+/// mount of Docker, and an answer that found nothing then reads as a failure.
+/// `-w` stops the warnings only, so an error still reaches the reader.
 fn run_lsof(args: &[&str]) -> Result<String, String> {
     if !is_lsof_available() {
         return Err("lsof is not on PATH, and this section reads its output".to_string());

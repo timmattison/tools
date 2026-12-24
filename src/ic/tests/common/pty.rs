@@ -74,17 +74,16 @@ const ATTRIBUTES_REQUEST: &[u8] = b"\x1b[c";
 /// the whole of it back when the read of the terminal fails. The runner sleeps
 /// out what such a read left, so a wait for the child costs no core of the
 /// machine.
-const READ_SLICE: Duration = Duration::from_millis(100);
+const READ_POLL: Duration = Duration::from_millis(100);
 
 /// How long [`run_with_terminal`] waits for `ic` to exit.
 ///
-/// Ten seconds, which is generous because a loaded machine starts a process
-/// late. **The wall clock is the bound, and a count of turns is not**: a count
+/// The bound is generous, because a loaded machine starts a process late. **The wall clock is the bound, and a count of turns is not**: a count
 /// is a deadline only while each turn costs what the count assumes, and a turn
 /// that ends early then shortens the whole wait without saying so. A change
 /// that stopped `ic` from exiting must fail a test instead of holding it, and
-/// it must take the stated ten seconds to say so.
-const EXIT_BUDGET: Duration = Duration::from_secs(10);
+/// it must take the whole stated bound to say so.
+const EXIT_BUDGET: Duration = testwait::EVENT_BOUND;
 
 /// Take the controlling terminal away from the child of `command`.
 ///
@@ -401,7 +400,7 @@ pub fn run_with_terminal(command: &mut Command, window: Window) -> TerminalRun {
     while Instant::now() < deadline {
         let slice = deadline
             .saturating_duration_since(Instant::now())
-            .min(READ_SLICE);
+            .min(READ_POLL);
         let turn = Instant::now();
         wrote.extend(pty.read_until(ATTRIBUTES_REQUEST, slice));
         if let Some(status) = child.try_wait().expect("failed to ask after ic") {
@@ -425,7 +424,7 @@ pub fn run_with_terminal(command: &mut Command, window: Window) -> TerminalRun {
     // The child has exited, so every byte it ever wrote to the terminal is
     // waiting there already. One last turn takes the bytes it wrote on its way
     // out.
-    wrote.extend(pty.read_until(ATTRIBUTES_REQUEST, READ_SLICE));
+    wrote.extend(pty.read_until(ATTRIBUTES_REQUEST, READ_POLL));
 
     TerminalRun {
         code: status.code(),

@@ -8,7 +8,6 @@
 
 mod common;
 use common::{http_get, http_get_with_timeout, start, stop};
-use std::time::Duration;
 
 #[test]
 fn existing_file_serves_bytes_content_type_and_length() {
@@ -95,7 +94,7 @@ fn registered_route_with_missing_file_returns_404() {
 /// A files-mode route whose target is a DIRECTORY must return `404` and must not
 /// hang. Before the directory guard existed, streaming a directory advertised its
 /// metadata length and then never produced a body, hanging the client forever.
-/// The timeout helper turns any regression here into a fast failure rather than a
+/// The timeout helper turns any regression here into a failure rather than a
 /// suite-wide hang.
 #[test]
 fn route_to_a_directory_returns_404_without_hanging() {
@@ -113,7 +112,7 @@ fn route_to_a_directory_returns_404_without_hanging() {
     let (addr, pool) = start(routes);
 
     let (status, _headers, body) =
-        http_get_with_timeout(addr, &format!("/{dir_name}"), Duration::from_secs(5));
+        http_get_with_timeout(addr, &format!("/{dir_name}"), testwait::EVENT_BOUND);
     assert_eq!(status, 404);
     assert!(body.is_empty(), "404 should have an empty body");
 

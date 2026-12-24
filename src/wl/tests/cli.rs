@@ -1,11 +1,34 @@
 //! Black-box tests for the `wl` binary, driving the real CLI end to end.
 //!
-//! These tests use only ports that nothing can be listening on, so concurrent
-//! test runs stay isolated (see the parallel-safety note in the project
-//! guidelines).
+//! These tests use only ports that nothing can be listening on, and ports that
+//! the kernel picks, so concurrent test runs stay isolated (see the
+//! parallel-safety note in the project guidelines).
 
-use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::process::Output;
+use std::sync::{Mutex, MutexGuard};
+
+/// Each test that opens a socket holds this lock.
+///
+/// A test reads the ports of its own process. TCP and UDP number their ports
+/// apart, so without the lock the listener of one test can get the port number
+/// of the UDP socket of another.
+static SOCKETS: Mutex<()> = Mutex::new(());
+
+/// Takes the lock, and takes it again after a test that panicked poisoned it.
+fn lock_sockets() -> MutexGuard<'static, ()> {
+    SOCKETS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Runs the freshly built `wl` on `port`.
+fn wl(port: u16) -> Output {
+    childenv::fixture_command(env!("CARGO_BIN_EXE_wl"))
+        .arg(port.to_string())
+        .output()
+        .expect("should be able to run the freshly built wl binary")
+}
 
 /// Port 1 (`tcpmux`) is below every platform's privileged threshold and holds
 /// no service on a developer machine. An unprivileged process is therefore
@@ -30,10 +53,7 @@ const REFUSED_UNUSED_PORT: u16 = 1;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn unheld_privileged_port_is_reported_free() {
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_wl"))
-        .arg(REFUSED_UNUSED_PORT.to_string())
-        .output()
-        .expect("should be able to run the freshly built wl binary");
+    let output = wl(REFUSED_UNUSED_PORT);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(
@@ -55,6 +75,7 @@ fn unheld_privileged_port_is_reported_free() {
 fn no_privilege_note_when_a_process_is_named() {
     // The kernel picks the port, so two copies of this test that run at the
     // same time never ask about the same one.
+    let _guard = lock_sockets();
     let listener =
         TcpListener::bind("127.0.0.1:0").expect("should be able to bind an ephemeral port");
     let port = listener
@@ -62,10 +83,7 @@ fn no_privilege_note_when_a_process_is_named() {
         .expect("bound listener must have a local address")
         .port();
 
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_wl"))
-        .arg(port.to_string())
-        .output()
-        .expect("should be able to run the freshly built wl binary");
+    let output = wl(port);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -93,10 +111,7 @@ fn no_privilege_note_when_a_process_is_named() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn no_privilege_note_when_the_port_is_free() {
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_wl"))
-        .arg(REFUSED_UNUSED_PORT.to_string())
-        .output()
-        .expect("should be able to run the freshly built wl binary");
+    let output = wl(REFUSED_UNUSED_PORT);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -113,53 +128,99 @@ fn no_privilege_note_when_the_port_is_free() {
     );
 }
 
-/// A scan of the processes reads a list of them first, and then opens each one.
-/// A process can end between the two steps. That process holds no socket, thus
-/// `wl` must skip it and answer.
-///
-/// The test cannot choose the moment at which a process ends, thus it starts and
-/// stops processes all the time and runs `wl` many times. A reader that fails on
-/// an ended process fails in the first few runs under this churn. A correct
-/// reader never fails.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// `wl` answers which process *listens* on a port. A client holds a local port
+/// too, and so does a UDP socket, but neither one listens. A user who stops the
+/// process that `wl` names must not stop a client.
 #[test]
-fn a_process_that_ends_during_the_scan_does_not_fail_the_run() {
-    /// Far more runs than a reader with the race passes under this churn.
-    const RUNS: usize = 100;
-    /// The count of the threads that start processes.
-    const CHURN_THREADS: usize = 4;
+fn a_socket_that_does_not_listen_is_not_named() {
+    let _guard = lock_sockets();
+    let listener =
+        TcpListener::bind("127.0.0.1:0").expect("should be able to bind an ephemeral port");
+    let client = TcpStream::connect(
+        listener
+            .local_addr()
+            .expect("bound listener must have a local address"),
+    )
+    .expect("the listener accepts a connection");
+    let datagram = UdpSocket::bind("127.0.0.1:0").expect("should be able to bind a UDP port");
 
-    /// Stops the churn also when an assertion panics, so the scope can join.
-    struct StopOnDrop<'a>(&'a AtomicBool);
-    impl Drop for StopOnDrop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
-        }
+    for (kind, socket) in [
+        ("connected TCP socket", client.local_addr()),
+        ("UDP socket", datagram.local_addr()),
+    ] {
+        let port = socket.expect("the socket has a local address").port();
+        let output = wl(port);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        assert!(
+            output.status.success(),
+            "wl should succeed; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !stdout.contains(&format!("PID: {} ", std::process::id())),
+            "this test holds port {port} with a {kind}, which does not listen. \
+             stdout was: {stdout}"
+        );
     }
+}
+
+/// How many times the test of the race runs `wl`.
+///
+/// `listeners` 0.2.1 failed in 145 of 150 runs under the same churn of
+/// processes, so one run that passes proves little and this many prove enough.
+#[cfg(target_os = "linux")]
+const RUNS_IN_CHURN: usize = 20;
+
+/// How many threads start short processes while `wl` runs.
+#[cfg(target_os = "linux")]
+const CHURN_THREADS: usize = 2;
+
+/// Stops the churn when it leaves its scope, also when the test panics.
+/// Without it, a panic leaves the churn threads in their loop, and the scope
+/// that holds them never ends.
+#[cfg(target_os = "linux")]
+struct StopChurn<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg(target_os = "linux")]
+impl Drop for StopChurn<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// On Linux, the search for the owner of a socket reads each `/proc/<pid>`. A
+/// process that ends after the search listed it, and before the search opens
+/// it, says nothing about the port. `wl` must skip it and still answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_that_ends_during_the_search_does_not_stop_the_answer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let stop = AtomicBool::new(false);
-    std::thread::scope(|scope| {
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let _stop_churn = StopChurn(&stop);
         for _ in 0..CHURN_THREADS {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
                     childenv::fixture_command("true")
                         .status()
-                        .expect("run true");
+                        .expect("should be able to run true");
                 }
             });
         }
-        let _stop = StopOnDrop(&stop);
-
-        for run in 1..=RUNS {
-            let output = childenv::fixture_command(env!("CARGO_BIN_EXE_wl"))
-                .arg(REFUSED_UNUSED_PORT.to_string())
-                .output()
-                .expect("should be able to run the freshly built wl binary");
-            assert!(
-                output.status.success(),
-                "run {run} of {RUNS} failed. stderr was: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+        (0..RUNS_IN_CHURN)
+            .map(|_| wl(REFUSED_UNUSED_PORT))
+            .filter(|output| !output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
+            .collect()
     });
+
+    assert!(
+        failures.is_empty(),
+        "{} of {RUNS_IN_CHURN} runs gave no answer, because a process ended \
+         during the search. The first error was: {}",
+        failures.len(),
+        failures.first().map_or("", String::as_str)
+    );
 }

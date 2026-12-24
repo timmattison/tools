@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use termstate::{TerminalState, TerminalTheme};
+use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
 
 use super::*;
 use crate::error::NleError;
@@ -1055,7 +1055,10 @@ fn assert_screen(
 /// start and the end of the range, check the replay of the rendered recording
 /// against the replay of the original. Inside the range it must show the
 /// masked screen. At the start of the range and after it, it must show the
-/// screen of the original, the cursor included, with no mask.
+/// screen of the original, the cursor included, with no mask. Outside the
+/// range it must also have the default colors that OSC 10 and OSC 11 gave the
+/// original. At each time, inside the range too, it must have the look of the
+/// cursor of the original.
 ///
 /// Returns the rendered recording.
 fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &Shape) -> Recording {
@@ -1098,6 +1101,17 @@ fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &S
         let mask: Option<(&[usize], &[usize])> =
             inside.then_some((rows.as_slice(), columns.as_slice()));
         assert_screen(&reference, &output, mask, &label);
+        assert_eq!(output.cursor_look(), reference.cursor_look(), "{label}");
+        if !inside {
+            assert_eq!(
+                (output.foreground_override(), output.background_override()),
+                (
+                    reference.foreground_override(),
+                    reference.background_override()
+                ),
+                "{label}: the default colors of the text and the background"
+            );
+        }
     }
     feed_events_until(&rendered.events, &mut next_rendered, &mut output, f64::MAX);
     assert_eq!(next_rendered, rendered.events.len());
@@ -1143,6 +1157,17 @@ fn a_range_gives_the_pen_back_after_the_range() {
         (5.0, "\x1b[38;2;10;20;30mrgb \x1b[48;5;200mindexed\x1b[95m"),
         (7.0, "after one\r\nafter two"),
         (8.0, "\x1b[0mplain"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_keeps_the_look_of_the_cursor_and_gives_it_back_after_the_range() {
+    let stream = [
+        (1.0, "\x1b[5 q\x1b]12;#123456\x07ab"),
+        (4.0, "\x1b[4 qcd"),
+        (7.0, "ef"),
     ];
 
     assert_range_property_each_shape(&stream, 3.0, 6.0);
@@ -1215,6 +1240,39 @@ fn a_range_keeps_the_line_drawing_set_before_it_and_gives_it_back() {
 #[test]
 fn a_range_gives_the_line_drawing_set_back_when_the_range_turns_it_on() {
     let stream = [(1.0, "ab"), (4.0, "\x1b(0lqk\r\n"), (7.0, "\x1b[3;1Hmqj")];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_gives_the_set_of_g1_back_when_the_range_designates_it() {
+    // The program selects G1 with SO after the range, thus the restore must
+    // give the designation of G1, although no cell shows it.
+    let stream = [(1.0, "ab"), (4.0, "\x1b)0"), (7.0, "\x1b[3;1H\x0emqj\x0fq")];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_that_starts_with_g1_selected_repaints_ascii_text_as_ascii() {
+    let stream = [
+        (1.0, "\r\nquick\x1b)0\x0e"),
+        (4.0, "\x1b[1S"),
+        (7.0, "\x0fdone \x0eqq"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_that_starts_in_an_open_sequence_with_g1_selected_still_selects_g0() {
+    // The OSC is open at the start of the range. The terminal drops an SI that
+    // comes before an ESC.
+    let stream = [
+        (1.0, "ab\x0e\x1b]0;ti"),
+        (4.0, "tle\x07\x1b)0\x0f"),
+        (7.0, "\x1b[3;1Hlqk"),
+    ];
 
     assert_range_property_each_shape(&stream, 3.0, 6.0);
 }
@@ -1447,13 +1505,13 @@ fn an_osc_that_the_end_of_a_range_splits_is_finished_after_the_range() {
 #[test]
 fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_after_the_range() {
     for stream in [
-        // An ESC inside a control sequence starts a new one (Step::Restarted).
+        // An ESC inside a control sequence starts a new one.
         [
             (1.0, "before\r\n"),
             (4.0, "inside\x1b[3\x1b["),
             (7.0, "31mred after"),
         ],
-        // An ESC that does not start an ST ends an OSC (Step::EscapeBreak).
+        // An ESC that does not start an ST ends an OSC.
         [
             (1.0, "before\r\n"),
             (4.0, "inside\x1b]2;ti\x1b["),
@@ -1476,6 +1534,104 @@ fn each_form_of_an_open_sequence_that_the_end_of_a_range_splits_is_finished_afte
     }
 }
 
+#[test]
+fn a_default_color_that_the_end_of_a_range_splits_is_set_after_the_range() {
+    for stream in [
+        // The end of the range splits the ST of an OSC. The emulator runs the
+        // OSC at the ESC.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000\x1b"),
+            (7.0, "\\after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]10;#00ff00\x1b"),
+            (7.0, "\\after"),
+        ],
+        // The ESC starts a control sequence, and not an ST.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000\x1b"),
+            (7.0, "[31mred after"),
+        ],
+        // The end of the range splits the text of the OSC. The color must not
+        // change before the rest of the text comes.
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b]11;#ff0000"),
+            (7.0, "\x1b\\after"),
+        ],
+    ] {
+        assert_range_property_each_shape(&stream, 3.0, 6.0);
+    }
+}
+
+#[test]
+fn text_after_an_8_bit_introducer_shows_one_time_at_the_end_of_a_range() {
+    // The emulator opens no sequence at an 8-bit introducer, thus it prints the
+    // characters after it.
+    for stream in [
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{9b}3"),
+            (7.0, "1mred after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{9d}2;ti"),
+            (7.0, "tle\x07after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\u{90}q"),
+            (7.0, "text\x1b\\after"),
+        ],
+        [
+            (1.0, "before\r\n"),
+            (4.0, "inside\x1b[3\u{9b}"),
+            (7.0, "1mred after"),
+        ],
+    ] {
+        assert_range_property_each_shape(&stream, 3.0, 6.0);
+    }
+}
+
+#[test]
+fn a_shift_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
+    // The ESC ends the OSC and starts a new sequence. The terminal runs the SI
+    // and the SO inside that sequence, thus G1 stays selected.
+    let stream = [
+        (1.0, "ab\x1b)0\x0e"),
+        (4.0, "\x1b]0;ti\x1b\x0f\x0e"),
+        (7.0, "[3;1Hqqq"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_line_feed_after_the_esc_that_ends_an_osc_runs_one_time_at_the_end_of_a_range() {
+    let stream = [
+        (1.0, "before\r\n"),
+        (4.0, "inside\x1b]0;ti\x1b\n"),
+        (7.0, "[31mred after"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_backspace_after_the_esc_that_ends_a_string_runs_one_time_at_the_end_of_a_range() {
+    let stream = [
+        (1.0, "before\r\n"),
+        (4.0, "inside\x1bPtext\x1b\x08"),
+        (7.0, "[31mred after"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
 // Tests of the reset of the palette.
 
 /// The sequence that sets color 200 of the palette to `#123456`.
@@ -1491,9 +1647,9 @@ fn color_200(terminal: &TerminalState) -> (u8, u8, u8) {
     terminal.resolve_cell_colors(&printed.get_grid()[0][0]).0
 }
 
-/// Color 200 of a replay of `events` of `recording`: at 2 seconds, and after
-/// the last event.
-fn colors_of(recording: &Recording) -> [(u8, u8, u8); 2] {
+/// What `read` gives for a replay of `events` of `recording`: at 2 seconds,
+/// and after the last event.
+fn replayed<T>(recording: &Recording, read: impl Fn(&TerminalState) -> T) -> [T; 2] {
     let mut terminal = TerminalState::new(
         usize::from(recording.width),
         usize::from(recording.height),
@@ -1502,33 +1658,52 @@ fn colors_of(recording: &Recording) -> [(u8, u8, u8); 2] {
     let mut next = 0;
     [2.0, f64::MAX].map(|time| {
         feed_events_until(&recording.events, &mut next, &mut terminal, time);
-        color_200(&terminal)
+        read(&terminal)
     })
 }
 
-#[test]
-fn the_output_resets_the_palette_at_each_sequence_that_resets_it() {
+/// Color 200 of a replay of `recording`, at the times of `replayed`.
+fn colors_of(recording: &Recording) -> [(u8, u8, u8); 2] {
+    replayed(recording, color_200)
+}
+
+/// Each of the `candidates` that changes what `read` gives for an emulator
+/// that read `setup`. The sweep must find each of the `known` sequences.
+fn sequences_that_change<T: PartialEq>(
+    setup: &str,
+    candidates: Vec<String>,
+    known: &[&str],
+    read: impl Fn(&TerminalState) -> T,
+) -> Vec<String> {
     let mut prepared = TerminalState::new(10, 3, TerminalTheme::auto());
-    prepared.process_output(SET_COLOR).unwrap();
-    assert_eq!(color_200(&prepared), SET_RGB);
-    let resetting: Vec<String> = crate::ansi::tests::short_sequences()
+    prepared.process_output(setup).unwrap();
+    let changing: Vec<String> = candidates
         .into_iter()
         .filter(|sequence| {
             let mut terminal = prepared.clone();
             terminal.process_output(sequence).unwrap();
-            color_200(&terminal) != SET_RGB
+            read(&terminal) != read(&prepared)
         })
         .collect();
-    for known in ["\x1bc", "\x1b[!p"] {
+    for sequence in known {
         assert!(
-            resetting.iter().any(|sequence| sequence == known),
-            "the sweep did not find {known:?}"
+            changing.iter().any(|found| found == sequence),
+            "the sweep did not find {sequence:?}"
         );
     }
+    changing
+}
 
+/// Assert that the filter keeps what `read` gives for each of the `sequences`
+/// after `setup`, on the region `All` and on a range.
+fn assert_the_filter_keeps<T: PartialEq + std::fmt::Debug>(
+    setup: &str,
+    sequences: &[String],
+    read: impl Fn(&TerminalState) -> T,
+) {
     let mut failures = Vec::new();
-    for sequence in &resetting {
-        let events = vec![out(1.0, SET_COLOR), out(2.0, sequence), out(4.0, "x")];
+    for sequence in sequences {
+        let events = vec![out(1.0, setup), out(2.0, sequence), out(4.0, "x")];
         for region in [FilterRegion::All, span(1.5, 3.0)] {
             let label = format!("{sequence:?} on {region:?}");
             let rendered =
@@ -1537,13 +1712,28 @@ fn the_output_resets_the_palette_at_each_sequence_that_resets_it() {
             original.width = 10;
             original.height = 3;
             original.events = events.clone();
-            let (want, got) = (colors_of(&original), colors_of(&rendered));
+            let (want, got) = (replayed(&original, &read), replayed(&rendered, &read));
             if want != got {
                 failures.push(format!("{label}: want {want:?}, got {got:?}"));
             }
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn the_output_resets_the_palette_at_each_sequence_that_resets_it() {
+    let mut prepared = TerminalState::new(10, 3, TerminalTheme::auto());
+    prepared.process_output(SET_COLOR).unwrap();
+    assert_eq!(color_200(&prepared), SET_RGB);
+    let resetting = sequences_that_change(
+        SET_COLOR,
+        crate::ansi::tests::short_sequences(),
+        &["\x1bc", "\x1b[!p"],
+        color_200,
+    );
+
+    assert_the_filter_keeps(SET_COLOR, &resetting, color_200);
 }
 
 #[test]
@@ -1559,6 +1749,49 @@ fn a_palette_color_after_a_reset_in_the_same_event_stays() {
             let rendered =
                 render_on(10, 3, events, json!({"hide_rows": [2]}), FilterRegion::All).unwrap();
             assert_eq!(colors_of(&rendered), [want; 2], "{event:?}");
+        }
+    }
+}
+
+// Tests of the look of the cursor at a reset.
+
+/// The sequences that give the cursor a blinking bar (DECSCUSR 5) and a color.
+const SET_CURSOR: &str = "\x1b[5 q\x1b]12;#123456\x07";
+
+#[test]
+fn the_output_has_the_look_of_the_cursor_after_each_sequence_that_changes_it() {
+    let mut candidates = crate::ansi::tests::short_sequences();
+    candidates.extend(["\x1b[?12h".to_string(), "\x1b[?12l".to_string()]);
+    let changing = sequences_that_change(
+        SET_CURSOR,
+        candidates,
+        &["\x1bc", "\x1b[!p", "\x1b[62\"p", "\x1b[?12l"],
+        TerminalState::cursor_look,
+    );
+
+    assert_the_filter_keeps(SET_CURSOR, &changing, TerminalState::cursor_look);
+}
+
+#[test]
+fn a_cursor_style_after_a_reset_in_the_same_event_stays() {
+    for reset in ["\x1bc", "\x1b[!p"] {
+        for (event, shape) in [
+            (format!("{reset}\x1b[4 q"), CursorShape::Underline),
+            (format!("\x1b[4 q{reset}"), CursorShape::Block),
+        ] {
+            let events = vec![out(1.0, "\x1b[5 q"), out(2.0, &event)];
+            let rendered =
+                render_on(10, 3, events, json!({"hide_rows": [2]}), FilterRegion::All).unwrap();
+            let want = CursorLook {
+                shape,
+                blink: false,
+                color: None,
+            };
+            assert_eq!(
+                replayed(&rendered, TerminalState::cursor_look),
+                [want; 2],
+                "{event:?}"
+            );
         }
     }
 }

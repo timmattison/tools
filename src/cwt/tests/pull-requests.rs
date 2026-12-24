@@ -474,7 +474,7 @@ fn a_gh_that_hangs_is_cut_off_with_one_warning() {
     let output = stub.run(&repo, &[], &[("CWT_PR_TIMEOUT", "1")]);
     let elapsed = start.elapsed();
 
-    assert!(elapsed.as_secs() < 60, "the run took {elapsed:?}");
+    assert!(elapsed < testwait::EVENT_BOUND, "the run took {elapsed:?}");
     assert_eq!(
         lines_of(&output),
         vec![format!("> {} [main]", repo.display())]

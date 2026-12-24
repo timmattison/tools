@@ -1,0 +1,18 @@
+/// The event form of a filter: it changes the events of its region.
+interface filter {
+    use types.{event, option-entry};
+
+    /// The filter. It obeys the steps on `FilterFn` in
+    /// `src/nle/src/pipeline.rs`: it gets the events of its region with
+    /// times relative to the region start, and it answers new events in the
+    /// same relative time. The order of the answer does not matter.
+    ///
+    /// An `err` answer fails the render with the message.
+    apply: func(events: list<event>, options: list<option-entry>) -> result<list<event>, string>;
+}
+
+/// A plugin whose manifest has the type `filter`.
+world filter-plugin {
+    import log;
+    export filter;
+}
