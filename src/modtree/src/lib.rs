@@ -6,15 +6,17 @@
 //! Thus the question is about the whole module tree, and not about `main.rs`.
 //!
 //! [`holds_test`] starts at the root file, and it follows each `mod` item to
-//! the file that rustc reads for it, with `#[path]`. It does not evaluate a
-//! `cfg`, thus a module for a different platform is part of the tree.
+//! the file that rustc reads for it, with `#[path]`. It also follows each
+//! `include!` with a string literal. It does not evaluate a `cfg`, thus a module
+//! for a different platform is part of the tree.
 //!
 //! # Tokens, not the syntax tree
 //!
-//! `syn` parses each file first, thus a file that is not Rust is an error. The
-//! walk then reads tokens, because `syn` leaves the body of a macro call
+//! `syn` parses each module file first, thus a file that is not Rust is an error.
+//! The walk then reads tokens, because `syn` leaves the body of a macro call
 //! unparsed. A test in `proptest! { … }` and a `mod` item in `cfg_if! { … }`
-//! are thus seen, and a comment or a string stays data.
+//! are thus seen, and a comment or a string stays data. An included file can
+//! hold an expression and not items, thus the walk reads it only as tokens.
 //!
 //! # The error is on the safe side
 //!
@@ -23,10 +25,11 @@
 //! harness that nobody needs. A wrong "no test" tells a person to turn a test
 //! off. For the same reason, `mod $name;` and `#[path = $file]` in a macro count
 //! as a test: the walk does not expand the macro, thus it does not know the file.
+//! Each argument of `include!` that is not one string literal, for example a
+//! `concat!` call, counts as a test too.
 //!
 //! # What this crate does not see
 //!
-//! - A test in a file that `include!` puts into a module.
 //! - A test that a macro of a different crate writes, when no attribute in the
 //!   call has the name of a test.
 
@@ -35,7 +38,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use thiserror::Error;
 
 /// Everything that stops [`holds_test`] before it has an answer.
@@ -51,7 +54,7 @@ pub enum Error {
         /// The error of the operating system.
         source: io::Error,
     },
-    /// A file of the tree is not Rust.
+    /// A module file is not Rust, or an included file has no tokens.
     #[error("cannot parse {}:{line}: {message}", path.display())]
     Parse {
         /// The file.
@@ -77,16 +80,19 @@ pub enum Error {
 /// # Errors
 ///
 /// Returns an error when a file of the tree cannot be read or parsed, and when
-/// a `mod` item names a module that no file holds. A `mod` item in a macro call
-/// can have no file, because the tokens of a macro are text that the macro can
-/// write anywhere.
+/// a `mod` item names a module that no file holds. A `mod` item or an
+/// `include!` in a macro call can have no file, because the tokens of a macro
+/// are text that the macro can write anywhere.
 pub fn holds_test(root: &Path) -> Result<bool, Error> {
     let mut tree = Tree {
         files: vec![SourceFile::owner_of_its_directory(root.to_path_buf())],
         seen: BTreeSet::new(),
     };
     while let Some(file) = tree.files.pop() {
-        if tree.seen.insert(file.path.clone()) && tree.read(&file)? {
+        // One file can be a module and an included file. Its child modules then
+        // lie in two directories, thus the walk reads it for each of them.
+        let key = (file.path.clone(), file.children.clone());
+        if tree.seen.insert(key) && tree.read(&file)? {
             return Ok(true);
         }
     }
@@ -100,13 +106,35 @@ struct SourceFile {
     /// `mod.rs`, and for a file that `#[path]` names, that is the directory of
     /// the file. For another file `a.rs`, it is the directory `a` beside it.
     children: PathBuf,
+    content: Content,
+}
+
+/// What a file of the tree holds.
+#[derive(Clone, Copy)]
+enum Content {
+    /// The items of a module.
+    Items,
+    /// Each thing that `include!` accepts, also an expression.
+    Tokens,
 }
 
 impl SourceFile {
     /// A file whose child modules lie in its own directory.
     fn owner_of_its_directory(path: PathBuf) -> Self {
         let children = directory_of(&path);
-        Self { path, children }
+        Self {
+            path,
+            children,
+            content: Content::Items,
+        }
+    }
+
+    /// A file that `include!` names. rustc gives it its own directory.
+    fn included(path: PathBuf) -> Self {
+        Self {
+            content: Content::Tokens,
+            ..Self::owner_of_its_directory(path)
+        }
     }
 }
 
@@ -164,11 +192,13 @@ impl Place<'_> {
 /// The files that the walk must read, and the files that it knows already.
 struct Tree {
     files: Vec<SourceFile>,
-    seen: BTreeSet<PathBuf>,
+    /// Each file that the walk read, with the directory of its child modules.
+    seen: BTreeSet<(PathBuf, PathBuf)>,
 }
 
 impl Tree {
-    /// Whether `file` itself holds a test. Adds the file of each `mod` item.
+    /// Whether `file` itself holds a test. Adds the file of each `mod` item and
+    /// of each `include!`.
     fn read(&mut self, file: &SourceFile) -> Result<bool, Error> {
         let source = fs::read_to_string(&file.path).map_err(|source| Error::Read {
             path: file.path.clone(),
@@ -179,14 +209,17 @@ impl Tree {
             line: error.span().start().line,
             message: error.to_string(),
         };
-        // The parser removes a byte order mark and a shebang line. The items
-        // that it gives back have neither.
-        let parsed = syn::parse_file(&source).map_err(|error| refused(&error))?;
-        let shebang = parsed.shebang.as_deref().unwrap_or_default();
         let source = source.trim_start_matches('\u{feff}');
+        let source = match file.content {
+            Content::Items => {
+                // The items that the parser gives back have no shebang line.
+                let parsed = syn::parse_file(source).map_err(|error| refused(&error))?;
+                let shebang = parsed.shebang.as_deref().unwrap_or_default();
+                source.strip_prefix(shebang).unwrap_or(source)
+            }
+            Content::Tokens => source,
+        };
         let tokens: TokenStream = source
-            .strip_prefix(shebang)
-            .unwrap_or(source)
             .parse()
             .map_err(|error: proc_macro2::LexError| refused(&error.into()))?;
         self.scan(
@@ -200,7 +233,8 @@ impl Tree {
         )
     }
 
-    /// Whether `tokens` hold a test. Adds the file of each `mod` item.
+    /// Whether `tokens` hold a test. Adds the file of each `mod` item and of each
+    /// `include!`.
     fn scan(&mut self, tokens: TokenStream, place: &Place<'_>) -> Result<bool, Error> {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         // The values of the `#[path]` attributes since the last item.
@@ -242,6 +276,15 @@ impl Tree {
                     paths.clear();
                     after
                 }
+                [TokenTree::Ident(keyword), TokenTree::Punct(bang), TokenTree::Group(argument), after @ ..]
+                    if keyword == INCLUDE && bang.as_char() == '!' =>
+                {
+                    let Some(path) = only_string_literal(argument.stream()) else {
+                        return Ok(true);
+                    };
+                    self.add_included(&path, place);
+                    after
+                }
                 [TokenTree::Punct(bang), TokenTree::Ident(_), TokenTree::Group(body), after @ ..]
                 | [TokenTree::Punct(bang), TokenTree::Group(body), after @ ..]
                     if bang.as_char() == '!' =>
@@ -262,6 +305,15 @@ impl Tree {
         }
     }
 
+    /// Adds the file that `include!` with the literal `path` names at `place`. A
+    /// file that is not there stops the walk when it reads that file.
+    fn add_included(&mut self, path: &str, place: &Place<'_>) {
+        let path = directory_of(place.file).join(path);
+        if !place.in_macro || path.is_file() {
+            self.files.push(SourceFile::included(path));
+        }
+    }
+
     /// Adds each file that can hold the module `name`, which `place` declares
     /// with the `#[path]` values `paths`.
     fn add_module(&mut self, name: &str, paths: &[String], place: &Place<'_>) -> Result<(), Error> {
@@ -272,6 +324,7 @@ impl Tree {
             let beside = SourceFile {
                 path: children.join(format!("{name}.rs")),
                 children: children.join(name),
+                content: Content::Items,
             };
             let within = SourceFile::owner_of_its_directory(children.join(name).join("mod.rs"));
             [beside, within]
@@ -308,6 +361,28 @@ fn names_a_test(attribute: TokenStream) -> bool {
     name.contains("test") || name == QUICKCHECK
 }
 
+/// The macro that puts the content of a file at the place of the call.
+const INCLUDE: &str = "include";
+
+/// The value of `tokens`, if they are one string literal, also with a comma
+/// after it.
+fn only_string_literal(tokens: TokenStream) -> Option<String> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let literal = match tokens.as_slice() {
+        [TokenTree::Literal(literal)] => literal,
+        [TokenTree::Literal(literal), TokenTree::Punct(comma)] if comma.as_char() == ',' => literal,
+        _ => return None,
+    };
+    string_value(literal)
+}
+
+/// The value of a string literal, raw or not.
+fn string_value(literal: &Literal) -> Option<String> {
+    syn::parse_str::<syn::LitStr>(&literal.to_string())
+        .ok()
+        .map(|value| value.value())
+}
+
 /// The attribute that adds other attributes under a condition.
 const CFG_ATTR: &str = "cfg_attr";
 
@@ -341,10 +416,7 @@ fn path_values(attribute: TokenStream) -> Vec<String> {
             .collect(),
         PATH => match arguments.as_slice() {
             [TokenTree::Punct(_), TokenTree::Literal(value)] => {
-                syn::parse_str::<syn::LitStr>(&value.to_string())
-                    .map(|value| value.value())
-                    .into_iter()
-                    .collect()
+                string_value(value).into_iter().collect()
             }
             _ => Vec::new(),
         },

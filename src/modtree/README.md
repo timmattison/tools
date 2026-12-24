@@ -8,14 +8,17 @@ the root file, and it follows each `mod` item to the file that rustc reads for i
 - `name.rs` or `name/mod.rs`, also in an inline module
 - the file of a `#[path]` attribute, also in a `cfg_attr`
 - a `mod` item in a macro call, for example in `cfg_if!`
+- the file of an `include!` with a string literal
 
 It does not evaluate a `cfg`, thus a module for a different platform is part of the tree.
 
 It does not expand a macro. If an argument of a macro names a module or its file (`mod $name;`), the answer is
-"test", because nobody knows the file. A wrong "test" is the safe side.
+"test", because nobody knows the file. A wrong "test" is the safe side. Each argument of `include!` that is not
+one string literal, for example `concat!(env!("OUT_DIR"), "/x.rs")`, also counts as a test. `include_str!` and
+`include_bytes!` include no code.
 
 A file that cannot be read, a file that does not parse, and a `mod` item with no file are errors. None of
-them means "no test".
+them means "no test". An included file can hold an expression, thus it must only split into tokens.
 
 ## Why
 
