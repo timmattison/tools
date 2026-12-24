@@ -350,6 +350,7 @@ impl Reader<'_> {
             text: String::new(),
             code: String::new(),
             child_code: String::new(),
+            directory: context.directory.clone(),
             ..Word::plain(raw)
         };
         match pieces {

@@ -329,6 +329,9 @@ struct Word {
     child_code: String,
     /// True for `NAME=value` and `NAME+=value`.
     is_assignment: bool,
+    /// The directory of the file that spells the word. A call can read the word
+    /// in a different file.
+    directory: PathBuf,
 }
 
 /// What a command gets on its standard input.
@@ -351,6 +354,7 @@ impl Word {
             code: raw.to_owned(),
             child_code: raw.to_owned(),
             is_assignment: false,
+            directory: PathBuf::new(),
         }
     }
 
@@ -1353,7 +1357,7 @@ impl Reader<'_> {
                 let base = if TOP_DIRECTORY_WORDS.contains(&expansion) {
                     Some(Some(self.top))
                 } else if SCRIPT_DIRECTORY_WORDS.contains(&expansion) {
-                    Some(Some(context.directory.as_path()))
+                    Some(Some(word.directory.as_path()))
                 } else if CURRENT_DIRECTORY_WORDS.contains(&expansion) {
                     Some(context.current.as_deref())
                 } else {
@@ -1413,7 +1417,7 @@ impl Reader<'_> {
             word.text.as_str()
         };
         let bases = if word.has_expansion {
-            [Some(context.directory.as_path()), current, Some(self.top)]
+            [Some(word.directory.as_path()), current, Some(self.top)]
         } else if current.is_some() || Path::new(text).is_absolute() {
             [current, Some(self.top), None]
         } else {
