@@ -47,9 +47,11 @@
 //!
 //! The audit reads a function as it reads a script: at each call, from the
 //! directory of the call. It reads a function with no call from the directory of
-//! its definition. A function runs its arguments when a command of its body gives
-//! them to a program that can run them. The audit then reads the arguments of
-//! each call.
+//! its definition.
+//!
+//! A function, a script and the text of `sh -c` run their arguments when one of
+//! their commands gives them to a program that can run them. The audit then reads
+//! the words after the name of the source, in the directory of that command.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
@@ -69,6 +71,8 @@
 //!   example `setsid $RUNNER test`.
 //! - A `cd` that does not run, because the command before its `&&` failed. The
 //!   audit takes each command before `&&` and `||` as successful.
+//! - The second turn of a loop. The audit reads the body one time, from the
+//!   directory before the loop.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -100,11 +104,9 @@ const COMMAND: &str = "command";
 /// The options with which `command` runs nothing.
 const LOOKUP_OPTIONS: [&str; 2] = ["-v", "-V"];
 
-/// The programs whose subcommand `RUN_SUBCOMMAND` runs the words after it.
+/// The programs whose subcommand `run` runs the words after it. `run` is not a
+/// wrapper on its own, because it is also a name of a script.
 const SUBCOMMAND_RUNNERS: [&str; 2] = ["uv", "deno"];
-
-/// It is not a wrapper on its own, because `run` is also a name of a script.
-const RUN_SUBCOMMAND: &str = "run";
 
 /// The words after which `SUBCOMMAND_RUNNERS` get code or a module.
 const RUNNER_CODE: [&str; 3] = ["-m", "--module", EVAL];
@@ -133,15 +135,8 @@ const CODE_LETTERS: [char; 3] = ['c', 'e', 'm'];
 /// The builtin that runs its arguments as shell text.
 const EVAL: &str = "eval";
 
-/// The builtin that runs its first argument as shell text at a signal.
-const TRAP: &str = "trap";
-
 /// The builtins that change the current directory to the word after them.
 const CHANGE_DIRECTORY: [&str; 2] = ["cd", "pushd"];
-
-/// The builtin that goes to a directory of a stack. The audit does not hold
-/// that stack.
-const POP_DIRECTORY: &str = "popd";
 
 /// The expansions whose value is the top directory of the repository, in the
 /// form that `normalized` gives.
@@ -159,8 +154,7 @@ const SCRIPT_DIRECTORY_WORDS: [&str; 5] = [
 /// The expansions whose value is the current directory.
 const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 
-/// The arguments of a function. The reader reads them where the hook calls the
-/// function.
+/// The arguments of a source. The audit reads them where a command starts it.
 const ALL_ARGUMENTS: &str = "\"$@\"";
 
 /// The start of each spelling of the arguments, or of a part of them, for
@@ -214,15 +208,9 @@ const SELECT_OPTIONS: [&str; 4] = ["-r", "--recursive", "--workspaces", "-ws"];
 /// pnpm, it selects the top directory of the repository.
 const SHORT_WORKSPACE: &str = "-w";
 
-/// The long spelling of `SHORT_WORKSPACE` for pnpm.
-const WORKSPACE_ROOT: &str = "--workspace-root";
-
 /// The short options that only npm reads after the name of the script. For a
 /// different manager, they are arguments of the script.
 const NPM_OPTIONS_AFTER_SCRIPT: [&str; 3] = ["-r", "-F", SHORT_WORKSPACE];
-
-/// The word after which each word is an argument of the script.
-const END_OF_OPTIONS: &str = "--";
 
 /// The commands of a package manager that run no script of the hook.
 const INSTALL_COMMANDS: [&str; 3] = ["install", "i", "ci"];
@@ -247,10 +235,10 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         top,
         readings: BTreeMap::new(),
         functions: BTreeMap::new(),
-        runs_arguments: false,
+        arguments: BTreeSet::new(),
         not_read: BTreeMap::new(),
     };
-    reader.shell_file(&hook, Some(top));
+    reader.script(&hook, Some(Interpreter::Shell), Some(top.to_path_buf()));
     // The audit does not ask if a command calls a function.
     while let Some(function) = reader.uncalled() {
         reader.function(&function, function.current.clone());
@@ -274,12 +262,8 @@ pub fn findings(top: &Path) -> Vec<Finding> {
     }
     let slow = slow.into_iter().map(|(file, commands)| {
         let count = commands.len();
-        finding(
-            file,
-            Rule::SlowPreCommit,
-            count,
-            commands.into_iter().collect(),
-        )
+        let commands = commands.into_iter().collect();
+        finding(file, Rule::SlowPreCommit, count, commands)
     });
     let not_read = reader
         .not_read
@@ -349,9 +333,8 @@ impl Word {
     /// Whether the word starts at the home directory of the user.
     fn starts_at_home(&self) -> bool {
         let raw = self.raw.trim_start_matches('"');
-        ["~", "$HOME", "${HOME}"]
-            .iter()
-            .any(|home| raw.starts_with(home))
+        let homes = ["~", "$HOME", "${HOME}"];
+        homes.iter().any(|home| raw.starts_with(home))
     }
 
     fn is_option(&self) -> bool {
@@ -436,25 +419,27 @@ struct Reading {
     outcome: Outcome,
 }
 
+/// How a command uses the arguments of its source.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Use {
+    /// It gives them to a program that the audit does not know, and that can run
+    /// them, for example `mytool "$@"`.
+    Passed,
+    /// It runs them, for example `exec "$@"`.
+    Run,
+}
+
+/// Each use of the arguments of a source, with the current directory of the
+/// command. With no use, the arguments are data.
+type Uses = BTreeSet<(Use, Option<PathBuf>)>;
+
 /// What a source means for the command that starts it.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Outcome {
     /// The current directory after the last command. `None` when the audit does
     /// not know it.
     end: Option<PathBuf>,
-    /// True when a command of the source can run the arguments of the source.
-    runs_arguments: bool,
-}
-
-impl Default for Outcome {
-    /// The outcome of a source that the walk did not read to its end. It fails
-    /// closed for a source that starts itself.
-    fn default() -> Self {
-        Self {
-            end: None,
-            runs_arguments: true,
-        }
-    }
+    arguments: Uses,
 }
 
 /// Where the audit is.
@@ -489,8 +474,8 @@ struct Reader<'a> {
     /// Each definition of a shell function, by the name of the function. The
     /// audit does not ask which definition runs, thus it keeps all of them.
     functions: BTreeMap<String, Vec<Rc<Function>>>,
-    /// The `runs_arguments` of the source that the walk reads.
-    runs_arguments: bool,
+    /// The uses of the arguments that the walk found in the source that it reads.
+    arguments: Uses,
     /// Why the audit did not read a file, or a command of it.
     not_read: BTreeMap<String, BTreeSet<String>>,
 }
@@ -514,30 +499,6 @@ impl Reader<'_> {
             .insert(format!("not read: {}", words.join(" ")));
     }
 
-    /// Reads the shell script `path`, which starts in the directory `current`.
-    fn shell_file(&mut self, path: &Path, current: Option<&Path>) -> Outcome {
-        let file = self.relative(path);
-        match fs::read_to_string(path) {
-            Ok(text) => {
-                let directory = path.parent().unwrap_or(self.top);
-                let part = String::new();
-                let start = current.map(Path::to_path_buf);
-                self.source(
-                    Source { file, part },
-                    directory,
-                    start,
-                    |reader, context| {
-                        reader.text(&text, context);
-                    },
-                )
-            }
-            Err(error) => {
-                self.refuse(&file, error.to_string());
-                Outcome::default()
-            }
-        }
-    }
-
     /// Reads `source`, whose file is in `directory`, with `read`. It starts in
     /// the directory `start`. The walk reads a source one time for each start
     /// directory, thus a source that starts itself ends the walk.
@@ -552,21 +513,70 @@ impl Reader<'_> {
         if let Some(reading) = readings.get(&start) {
             return reading.outcome.clone();
         }
-        let mut context = Context {
+        let context = Context {
             source,
             directory: directory.to_path_buf(),
             current: start.clone(),
             start,
         };
-        let outer = std::mem::take(&mut self.runs_arguments);
-        self.reading(&context).outcome = Outcome::default();
-        read(self, &mut context);
-        let outcome = Outcome {
+        // A source that starts itself gets this outcome.
+        self.reading(&context).outcome = Outcome {
             end: context.current.clone(),
-            runs_arguments: std::mem::replace(&mut self.runs_arguments, outer),
+            arguments: Uses::from([(Use::Run, context.current.clone())]),
         };
+        let outcome = self.outcome(context.clone(), read);
         self.reading(&context).outcome = outcome.clone();
         outcome
+    }
+
+    /// The outcome of a text with arguments of its own, which `read` reads.
+    fn outcome(
+        &mut self,
+        mut context: Context,
+        read: impl FnOnce(&mut Self, &mut Context),
+    ) -> Outcome {
+        let outer = std::mem::take(&mut self.arguments);
+        read(self, &mut context);
+        Outcome {
+            end: context.current,
+            arguments: std::mem::replace(&mut self.arguments, outer),
+        }
+    }
+
+    /// Reads `words`, the arguments of a source with the outcome `outcome`, at
+    /// each place where the source uses them. Gives the current directory after
+    /// the source. `context` is that of the command with the words.
+    fn arguments(
+        &mut self,
+        outcome: Outcome,
+        words: &[Word],
+        input: &Input,
+        context: &Context,
+    ) -> Option<PathBuf> {
+        // The first word can be a count, for example in `retry 3 cargo fmt`.
+        let is_count = words.first().is_some_and(Word::is_number);
+        let command = words.get(usize::from(is_count)..).unwrap_or_default();
+        let mut end = outcome.end;
+        for (how, current) in outcome.arguments {
+            let mut context = context.in_directory(current.clone());
+            match how {
+                Use::Passed => self.behind(words, input, &context),
+                Use::Run => self.start(command, None, input, &mut context),
+            }
+            // One of the words is a `cd`.
+            if context.current != current {
+                end = None;
+            }
+        }
+        end
+    }
+
+    /// Reads `text`, which a shell reads as its script with the arguments `words`.
+    fn shell_text(&mut self, text: &str, words: &[Word], input: &Input, context: &Context) {
+        let outcome = self.outcome(context.clone(), |reader, context| {
+            reader.text(text, context);
+        });
+        self.arguments(outcome, words, input, context);
     }
 
     /// What the walk found from the start of the source of `context`.
@@ -596,18 +606,24 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads the body of each of `functions`, which a command of `context` calls,
-    /// and gives whether one of them runs its arguments.
-    fn call(&mut self, functions: &[Rc<Function>], context: &mut Context) -> bool {
-        let start = context.current.clone();
-        let outcomes: Vec<_> = functions
-            .iter()
-            .map(|function| self.function(function, start.clone()))
-            .collect();
-        let mut ends: BTreeSet<_> = outcomes.iter().map(|outcome| &outcome.end).collect();
-        let end = ends.pop_first().cloned().flatten();
-        context.current = end.filter(|_| ends.is_empty());
-        outcomes.iter().any(|outcome| outcome.runs_arguments)
+    /// Reads the body of each of `functions`, which a command of `context` calls
+    /// with the arguments `words`.
+    fn call(
+        &mut self,
+        functions: &[Rc<Function>],
+        words: &[Word],
+        input: &Input,
+        context: &mut Context,
+    ) {
+        let mut ends = BTreeSet::new();
+        let mut arguments = Uses::new();
+        for function in functions {
+            let outcome = self.function(function, context.current.clone());
+            ends.insert(outcome.end);
+            arguments.extend(outcome.arguments);
+        }
+        let end = ends.pop_first().flatten().filter(|_| ends.is_empty());
+        context.current = self.arguments(Outcome { end, arguments }, words, input, context);
     }
 
     /// Reads one simple command.
@@ -653,6 +669,8 @@ impl Reader<'_> {
         // A missing word after an option, which can be the value of the option.
         let mut missing = None;
         let mut is_after_runner = false;
+        // The arguments of a script on the standard input.
+        let mut parameters: &[Word] = &[];
         for (index, word) in words.iter().enumerate() {
             let rest = words.get(index + 1..).unwrap_or_default();
             if word.is_assignment || (index > 0 && word.is_number()) {
@@ -664,27 +682,22 @@ impl Reader<'_> {
                 return self.refuse(&context.source.file, reason);
             }
             if word.is_option() {
-                // `sh -c 'text'`, and also `sh -euc 'text'`.
-                if interpreter == Some(Interpreter::Shell)
-                    && !word.text.starts_with("--")
-                    && word.text.ends_with('c')
-                {
-                    if let Some(script) = rest.first() {
-                        self.text(&script.code, &mut context.clone());
+                if interpreter == Some(Interpreter::Shell) && !word.text.starts_with("--") {
+                    // `sh -c 'text'`, and also `sh -euc 'text'`. The word after the
+                    // text is the name of the script.
+                    if word.text.ends_with('c') {
+                        if let Some(script) = rest.first() {
+                            let words = rest.get(2..).unwrap_or_default();
+                            self.shell_text(&script.code, words, input, context);
+                        }
+                        return;
                     }
-                    return;
+                    if word.text.contains('s') {
+                        parameters = rest;
+                        break;
+                    }
                 }
-                // With `-s`, each argument is a parameter of the script.
-                if interpreter == Some(Interpreter::Shell)
-                    && !word.text.starts_with("--")
-                    && word.text.contains('s')
-                {
-                    break;
-                }
-                let option = word
-                    .text
-                    .split_once('=')
-                    .map_or(&*word.text, |(name, _)| name);
+                let option = word.text.split('=').next().unwrap_or_default();
                 let is_code = CODE_OPTIONS.contains(&option)
                     || (!option.starts_with("--") && option.ends_with(CODE_LETTERS));
                 if interpreter == Some(Interpreter::Other) && is_code {
@@ -698,9 +711,10 @@ impl Reader<'_> {
             // A file of the repository is a script, whatever its name is.
             if is_path {
                 if let Place::File(path) = self.place(word, context) {
-                    let outcome = self.script(&path, interpreter, context);
+                    let outcome = self.script(&path, interpreter, context.current.clone());
+                    let end = self.arguments(outcome, rest, input, context);
                     if SOURCE_BUILTINS.contains(&name) {
-                        context.current = outcome.end;
+                        context.current = end;
                     }
                     return;
                 }
@@ -712,11 +726,7 @@ impl Reader<'_> {
                 _ => Vec::new(),
             };
             if !functions.is_empty() {
-                if !self.call(&functions, context) {
-                    return;
-                }
-                is_after_option = false;
-                continue;
+                return self.call(&functions, rest, input, context);
             }
             if builtin.is_some_and(|name| CHANGE_DIRECTORY.contains(&name)) {
                 // `cd -` and `cd` with no target go to a directory of a variable.
@@ -724,12 +734,13 @@ impl Reader<'_> {
                 context.current = target.and_then(|target| self.directory(target, context));
                 return;
             }
-            if builtin == Some(POP_DIRECTORY) {
+            // It goes to a directory of a stack, which the audit does not hold.
+            if builtin == Some("popd") {
                 context.current = None;
                 return;
             }
             if interpreter.is_none() && word.is_arguments() {
-                self.runs_arguments = true;
+                self.arguments.insert((Use::Run, context.current.clone()));
             }
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
@@ -764,14 +775,15 @@ impl Reader<'_> {
                 let code: Vec<_> = rest.iter().map(|word| word.code.as_str()).collect();
                 return self.text(&code.join(" "), context);
             }
-            if builtin == Some(TRAP) {
+            // It runs its first argument as shell text at a signal.
+            if builtin == Some("trap") {
                 if let Some(handler) = rest.iter().find(|word| !word.is_option()) {
                     self.text(&handler.code, &mut context.clone());
                 }
                 return;
             }
             is_after_runner |= word.is_one_of(&SUBCOMMAND_RUNNERS);
-            let is_run = is_after_runner && word.literal() == Some(RUN_SUBCOMMAND);
+            let is_run = is_after_runner && word.literal() == Some("run");
             let is_wrapper = word.is_one_of(&WRAPPERS);
             is_wrapped |= is_wrapper;
             if is_wrapper && !word.is_one_of(&BUILTIN_WRAPPERS) {
@@ -820,25 +832,19 @@ impl Reader<'_> {
                 return self.behind(rest, input, context);
             }
         }
-        // No word gave a script or a program, thus a shell reads its input.
-        if let (Some(Interpreter::Shell), Input::Text(text)) = (interpreter, input) {
-            return self.text(text, &mut context.clone());
-        }
-        if let Some(word) = missing {
-            return self.refuse(&context.source.file, no_file(word));
-        }
-        match (interpreter, input) {
-            // The shell with a text returned before this point.
-            (None, _) | (_, Input::Inherited) | (Some(Interpreter::Shell), Input::Text(_)) => {}
-            (Some(Interpreter::Shell), Input::Unknown) => {
-                let reason = format!("`{name}` reads its commands from a pipe or a file");
-                self.refuse(&context.source.file, reason);
+        let reason = match (interpreter, input, missing) {
+            // No word gave a script or a program, thus a shell reads its input.
+            (Some(Interpreter::Shell), Input::Text(text), _) => {
+                return self.shell_text(text, parameters, input, context);
             }
-            (Some(Interpreter::Other), _) => {
-                let reason = format!("`{name}` reads code that is not shell");
-                self.refuse(&context.source.file, reason);
+            (_, _, Some(word)) => no_file(word),
+            (None, _, _) | (_, Input::Inherited, _) => return,
+            (Some(Interpreter::Shell), Input::Unknown, _) => {
+                format!("`{name}` reads its commands from a pipe or a file")
             }
-        }
+            (Some(Interpreter::Other), _, _) => format!("`{name}` reads code that is not shell"),
+        };
+        self.refuse(&context.source.file, reason);
     }
 
     /// Reads `words`, which come after a program that the audit does not know.
@@ -849,7 +855,8 @@ impl Reader<'_> {
                 return;
             }
             if word.is_arguments() {
-                self.runs_arguments = true;
+                self.arguments
+                    .insert((Use::Passed, context.current.clone()));
             }
             let is_launcher = word.is_one_of(&WRAPPERS)
                 || (word.is_one_of(&SHELLS) && !word.is_one_of(&SOURCE_BUILTINS))
@@ -888,21 +895,26 @@ impl Reader<'_> {
             || has_interpreter_line(&path)
     }
 
-    /// Reads the script `path`, when it is a shell script.
+    /// Reads the script `path`, when it is a shell script. It starts in the
+    /// directory `start`.
     fn script(
         &mut self,
         path: &Path,
         interpreter: Option<Interpreter>,
-        context: &Context,
+        start: Option<PathBuf>,
     ) -> Outcome {
-        let is_shell = match interpreter {
-            Some(interpreter) => Ok(interpreter == Interpreter::Shell),
-            None => is_shell_script(path),
-        };
         let file = self.relative(path);
-        let reason = match is_shell {
-            Ok(true) => return self.shell_file(path, context.current.as_deref()),
-            Ok(false) => "it is not a shell script".to_owned(),
+        let part = String::new();
+        let reason = match fs::read_to_string(path) {
+            Ok(text)
+                if interpreter == Some(Interpreter::Shell)
+                    || (interpreter.is_none() && is_shell_script(path, &text)) =>
+            {
+                let directory = path.parent().unwrap_or(self.top);
+                let read = |reader: &mut Self, context: &mut Context| reader.text(&text, context);
+                return self.source(Source { file, part }, directory, start, read);
+            }
+            Ok(_) => "it is not a shell script".to_owned(),
             Err(error) => error.to_string(),
         };
         self.refuse(&file, reason);
@@ -922,7 +934,7 @@ impl Reader<'_> {
         let mut directory = context.current.clone();
         let mut selects_packages = false;
         let mut words = words;
-        let (from_script, script, after) = loop {
+        let (from_script, script) = loop {
             let from_script = words;
             let [word, rest @ ..] = words else { return };
             words = rest;
@@ -951,7 +963,7 @@ impl Reader<'_> {
                         words = words.get(1..).unwrap_or_default();
                     }
                 }
-                SHORT_WORKSPACE | WORKSPACE_ROOT if manager.is_one_of(&[PNPM]) => {
+                SHORT_WORKSPACE | "--workspace-root" if manager.is_one_of(&[PNPM]) => {
                     directory = Some(self.top.to_path_buf());
                 }
                 "workspaces" if manager.is_one_of(&[YARN]) => selects_packages = true,
@@ -962,30 +974,24 @@ impl Reader<'_> {
                     return self.start(words, None, input, &mut context);
                 }
                 _ if word.is_option() => {}
-                _ => break (from_script, word, rest),
+                _ => break (from_script, word),
             }
         };
 
         let command = format!("{} {}", manager.raw, script.raw);
         let Some(name) = script.literal() else {
-            return self.refuse(
-                &context.source.file,
-                format!("`{command}` has no fixed script name"),
-            );
+            let reason = format!("`{command}` has no fixed script name");
+            return self.refuse(&context.source.file, reason);
         };
         if INSTALL_COMMANDS.contains(&name) {
             return;
         }
-        let after = after.iter().take_while(|word| word.code != END_OF_OPTIONS);
-        if selects_packages
-            || after
-                .clone()
-                .any(|word| selects_after_script(manager, word))
-        {
-            return self.refuse(
-                &context.source.file,
-                format!("`{command}` runs a script of a different package"),
-            );
+        // After `--`, each word is an argument of the script.
+        let is_own = |word: &&Word| word.code != "--";
+        let mut own = from_script.iter().take_while(is_own);
+        if selects_packages || own.clone().any(|word| selects_after_script(manager, word)) {
+            let reason = format!("`{command}` runs a script of a different package");
+            return self.refuse(&context.source.file, reason);
         }
         if script.names_a_script() {
             // `bun checks.ts` runs the file.
@@ -994,10 +1000,8 @@ impl Reader<'_> {
             return self.start(words, Some(Interpreter::Other), input, &mut context);
         }
         let Some(directory) = directory else {
-            return self.refuse(
-                &context.source.file,
-                format!("`{command}` runs in a directory that the audit does not know"),
-            );
+            let reason = format!("`{command}` runs in a directory that the audit does not know");
+            return self.refuse(&context.source.file, reason);
         };
         let manifest = match self.manifest(&directory) {
             Ok(manifest) => manifest,
@@ -1005,15 +1009,15 @@ impl Reader<'_> {
         };
         // The first word can be the value of an option. Then a later word
         // names the script.
-        let later = after.filter(|word| !word.is_option());
         let found = manifest.as_ref().and_then(|manifest| {
-            std::iter::once(name)
-                .chain(later.filter_map(Word::literal))
-                .find(|name| manifest.script(name).is_some())
-                .map(|name| (manifest, name))
+            let is_script = |word: &Word| manifest.script(word.literal()?);
+            let index = own.position(|word| is_script(word).is_some())?;
+            Some((manifest, from_script.get(index..)?.split_first()?))
         });
         match found {
-            Some((manifest, name)) => self.package_script(manifest, name),
+            Some((manifest, (name, words))) => {
+                self.package_script(manifest, &name.text, words, input, context);
+            }
             // The words are a program of a dependency, with its arguments.
             // They are fewer than the words of this call, thus the walk ends.
             None => {
@@ -1048,28 +1052,33 @@ impl Reader<'_> {
             .map_err(|error| (self.relative(&path), error))
     }
 
-    /// Reads the script `name` of `manifest`.
-    fn package_script(&mut self, manifest: &Manifest, name: &str) {
-        let path = manifest.directory.join(PACKAGE_JSON);
-        let file = self.relative(&path);
+    /// Reads the script `name` of `manifest`, and `words`, which come after it.
+    fn package_script(
+        &mut self,
+        manifest: &Manifest,
+        name: &str,
+        words: &[Word],
+        input: &Input,
+        context: &Context,
+    ) {
+        let file = self.relative(&manifest.directory.join(PACKAGE_JSON));
         // A package manager runs `prename` before `name`, and `postname` after it.
-        for name in [format!("pre{name}"), name.to_owned(), format!("post{name}")] {
-            let Some(script) = manifest.script(&name) else {
+        for part in [format!("pre{name}"), name.to_owned(), format!("post{name}")] {
+            let Some(script) = manifest.script(&part) else {
                 continue;
             };
-            let source = Source {
-                file: file.clone(),
-                part: name,
-            };
-            let directory = &manifest.directory;
-            self.source(
-                source,
-                directory,
-                Some(directory.clone()),
-                |reader, context| {
-                    reader.text(script, context);
-                },
-            );
+            // The manager puts the words at the end of the script. An option
+            // starts no command.
+            let has_command = part == name && words.iter().any(|word| !word.is_option());
+            let end = if has_command { ALL_ARGUMENTS } else { "" };
+            let text = format!("{script} {end}");
+            let (file, part) = (file.clone(), format!("{part} {end}"));
+            let start = Some(manifest.directory.clone());
+            let read = |reader: &mut Self, context: &mut Context| reader.text(&text, context);
+            let outcome = self.source(Source { file, part }, &manifest.directory, start, read);
+            if has_command {
+                self.arguments(outcome, words, input, context);
+            }
         }
     }
 
@@ -1164,20 +1173,13 @@ impl Reader<'_> {
 /// does not know which.
 fn selects_after_script(manager: &Word, word: &Word) -> bool {
     // `code` keeps the name of an option whose value is an expansion.
-    let option = word
-        .code
-        .split_once('=')
-        .map_or(word.code.as_str(), |(option, _)| option);
+    let option = word.code.split('=').next().unwrap_or_default();
     if NPM_OPTIONS_AFTER_SCRIPT.contains(&option) {
         return manager.is_one_of(&[NPM]);
     }
-    [
-        &DIRECTORY_OPTIONS[..],
-        &SELECT_OPTIONS_WITH_VALUE,
-        &SELECT_OPTIONS,
-    ]
-    .iter()
-    .any(|options| options.contains(&option))
+    DIRECTORY_OPTIONS.contains(&option)
+        || SELECT_OPTIONS_WITH_VALUE.contains(&option)
+        || SELECT_OPTIONS.contains(&option)
 }
 
 /// The raw word with no quotes, no `--` and no `2>/dev/null`, and with one
@@ -1249,22 +1251,20 @@ fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// Whether the file at `path` is a shell script, from its extension and its
-/// first line. The shell runs a file that has neither.
-fn is_shell_script(path: &Path) -> io::Result<bool> {
+/// Whether the file at `path` with the text `text` is a shell script, from its
+/// extension and its first line. The shell runs a file that has neither.
+fn is_shell_script(path: &Path, text: &str) -> bool {
     let extension = extension(path);
     if extension.is_some_and(|extension| SHELL_EXTENSIONS.contains(&extension)) {
-        return Ok(true);
+        return true;
     }
-    let text = fs::read_to_string(path)?;
-    let first_line = text.lines().next().unwrap_or_default();
-    Ok(match first_line.strip_prefix("#!") {
+    match text.lines().next().and_then(|line| line.strip_prefix("#!")) {
         Some(program) => program
             .split_whitespace()
             .filter_map(|word| word.rsplit('/').next())
             .any(|name| SHELLS.contains(&name)),
         None => extension.is_none(),
-    })
+    }
 }
 
 /// Whether the first line of the file at `path` names an interpreter. The

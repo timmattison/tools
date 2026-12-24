@@ -109,8 +109,10 @@ if a branch of the script runs. A script in a different language, for example Ty
 `pre-commit-not-read`, and so does a script that the audit cannot find. A shell or an interpreter whose script
 comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 
-A shell function runs the command in its arguments only when its body gives `"$@"`, `"$*"`, or a part of them
-to a program that can run them. A program that only reads them, for example `echo`, `grep` or `git`, cannot.
+The words after a shell function, a script, or the text of `sh -c` can be a command, for example in
+`./scripts/with-env.sh pnpm check`. The audit reads these words only when the function, the script or the text
+gives `"$@"`, `"$*"`, or a part of them to a program that can run them. A program that only reads them, for
+example `echo`, `grep` or `git`, cannot. A package manager puts such words at the end of the script.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
 the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. An option
@@ -149,7 +151,8 @@ that only reads files, for example `shellcheck`, `git` or `grep`, stops this sea
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
 `lint-staged`. It sees a script behind an unknown program only when the script is there. It also does not see a command
-behind such a program whose name comes from a variable, for example `setsid $RUNNER test`.
+behind such a program whose name comes from a variable, for example `setsid $RUNNER test`. It reads the body
+of a loop one time, from the directory before the loop, thus it does not see a `cd` of the turn before.
 
 ### Accepted findings
 
