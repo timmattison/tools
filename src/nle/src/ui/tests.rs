@@ -4658,6 +4658,16 @@ fn rule_body(selector: &str) -> String {
     text_between(STYLE, &format!("{selector} {{"), "}")
 }
 
+/// The marks of the redactions are children of the rows of the tracks. Thus
+/// their labels stay over the first track when the tracks scroll.
+#[test]
+fn the_marks_of_the_redactions_start_at_the_top_of_the_rows() {
+    let rows = rule_body(".timeline-rows");
+    assert!(rows.contains("position: relative;"), "{rows}");
+    let mark = rule_body(".redaction-mark");
+    assert!(mark.contains("top: 0;"), "{mark}");
+}
+
 /// The selectors of the rules of the style sheet, in source order.
 fn style_selectors() -> Vec<&'static str> {
     STYLE

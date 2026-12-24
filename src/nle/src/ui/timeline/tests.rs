@@ -14,7 +14,7 @@ use dioxus::html::{
     Code, Key, Location, Modifiers, PlatformEventData, SerializedKeyboardData, SerializedMouseData,
     SerializedResizeData, SerializedWheelData,
 };
-use dioxus_core::{ElementId, Mutation};
+use dioxus_core::{AttributeValue, ElementId, Mutation};
 
 use super::*;
 use crate::annotation::{AnnotationId, AnnotationPreset};
@@ -136,6 +136,9 @@ struct Page {
     dom: VirtualDom,
     /// The name and the element of each listener, in creation order.
     listeners: Vec<(String, ElementId)>,
+    /// The element and the text of each `title` that a render set, in the
+    /// order of the renders.
+    titles: Vec<(ElementId, String)>,
     /// The transport and the render of the root.
     probe: Probe,
     /// The signal of the document of the root.
@@ -173,6 +176,7 @@ impl Page {
         let mut page = Self {
             dom,
             listeners: Vec::new(),
+            titles: Vec::new(),
             probe,
             document,
             banner,
@@ -184,13 +188,51 @@ impl Page {
         page
     }
 
-    /// Keeps each new listener of `edits`.
+    /// Keeps each new listener and each `title` of `edits`.
     fn note(&mut self, edits: &[Mutation]) {
-        self.listeners
-            .extend(edits.iter().filter_map(|edit| match edit {
-                Mutation::NewEventListener { name, id } => Some((name.clone(), *id)),
-                _ => None,
-            }));
+        for edit in edits {
+            match edit {
+                Mutation::NewEventListener { name, id } => {
+                    self.listeners.push((name.clone(), *id));
+                }
+                Mutation::SetAttribute {
+                    name: "title",
+                    value: AttributeValue::Text(text),
+                    id,
+                    ..
+                } => self.titles.push((*id, text.clone())),
+                _ => {}
+            }
+        }
+    }
+
+    /// The element that gets a press on the label of the one mark of a
+    /// redaction. It is the label when the label has a `pointerdown` listener,
+    /// else the view, because the browser sends a press to the nearest
+    /// ancestor with a listener. Dioxus drops an event for an element with no
+    /// listener, thus the harness does this step.
+    fn redaction_label_target(&self) -> ElementId {
+        let label = self.redaction_label();
+        if self.with("pointerdown").contains(&label) {
+            label
+        } else {
+            self.view()
+        }
+    }
+
+    /// The label of the one mark of a redaction: the element whose `title`
+    /// starts with `REDACTION_TITLE_START`.
+    fn redaction_label(&self) -> ElementId {
+        let labels: Vec<ElementId> = self
+            .titles
+            .iter()
+            .filter(|(_, title)| title.starts_with(REDACTION_TITLE_START))
+            .map(|(id, _)| *id)
+            .collect();
+        let [label] = labels[..] else {
+            panic!("one label of a redaction expected: {labels:?}")
+        };
+        label
     }
 
     /// The elements with a listener of `name`, in creation order.
@@ -3281,4 +3323,145 @@ fn a_mark_that_starts_before_the_window_shows_at_the_left_edge() {
     assert!(frame.x_of(mark.start) < 0.0, "{frame:?}");
 
     assert_eq!(RedactionRow::of(&mark, frame).x, 0.0);
+}
+
+/// The start of the text of the label of one redaction.
+const REDACTION_TITLE_START: &str = "Redaction at";
+
+/// The height in the window of a press on the label of a redaction. The label
+/// lies over the block of a clip of the first track.
+const LABEL_Y: f64 = 45.0;
+
+/// A page of a document whose editor applied `edits` and then a redaction of
+/// the one event at 20 s, and the target of a press on the label of its mark.
+fn page_with_a_redaction_label(mut edits: Vec<Edit>) -> (Page, ElementId) {
+    edits.push(redaction_edit(0, "x", "y", 20.0, 20.5));
+    let page = Page::open(edits);
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+    let label = page.redaction_label_target();
+    (page, label)
+}
+
+#[test]
+fn a_drag_from_the_label_of_a_redaction_moves_the_clip_under_it() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+    let before = page.project();
+    page.set_rate(Rate::FORWARD);
+
+    page.press_clip(label, GRAB.0, LABEL_Y);
+    page.drag_clip_to(GRAB.0 + 100.0, LABEL_Y);
+    page.drop_at(GRAB.0 + 100.0, LABEL_Y);
+
+    // 100 px at 20 px each second.
+    assert_time(first_clip_start(&page.project()), 5.0);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn a_click_on_the_label_of_a_redaction_over_a_clip_changes_nothing() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+    let before = page.project();
+
+    page.press_clip(label, GRAB.0, LABEL_Y);
+    page.release_at(GRAB.0);
+
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.selection(), None);
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn a_drag_from_the_label_over_the_start_handle_trims_the_start_of_the_clip() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+
+    // The first pixel of the block is a part of the start handle.
+    page.press_clip(label, 0.0, LABEL_Y);
+    page.drag_clip_to(100.0, LABEL_Y);
+    page.drop_at(100.0, LABEL_Y);
+
+    let (in_point, _, offset) = first_clip_range(&page.project());
+    assert_time(in_point, 5.0);
+    assert_time(offset, 5.0);
+}
+
+#[test]
+fn an_alt_drag_from_the_label_of_a_redaction_reorders_the_clip_under_it() {
+    let (mut page, label) = page_with_a_redaction_label(three_clips());
+
+    page.alt_press_clip(label, REORDER_GRAB.0, LABEL_Y);
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, LABEL_Y);
+
+    let html = page.html();
+    assert!(
+        html.contains(&insertion_tag(120.0 * THREE_CLIPS_SCALE)),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_press_on_the_label_with_no_clip_under_it_selects_a_region() {
+    // Each project lasts 120 s, thus the view shows 10 px each second. The
+    // case, its edits, and the place of the press.
+    let cases = [
+        (
+            "a gap from 60 s to 90 s",
+            vec![third_clip(90.0, 30.0)],
+            700.0,
+        ),
+        (
+            "the end of clip 1, with a clip on a second track",
+            clip_on_new_track(2, 80, 24, LENGTH).to_vec(),
+            600.0,
+        ),
+    ];
+    for (name, edits, x) in cases {
+        let (mut page, label) = page_with_a_redaction_label(edits);
+        let before = page.project();
+
+        page.press_clip(label, x, LABEL_Y);
+        page.drag_to(x + 100.0);
+        page.release_at(x + 100.0);
+
+        let region = page.selection().expect(name);
+        assert_time(region.start().get(), x / 10.0);
+        assert_time(region.end().get(), x / 10.0 + 10.0);
+        assert_time(page.project_time(), x / 10.0);
+        assert_eq!(page.project(), before, "{name}");
+    }
+}
+
+#[test]
+fn a_drag_from_the_label_over_two_clips_moves_the_clip_on_top() {
+    // Clip 3 is from 30 s to 60 s over clip 1, and the view draws it last.
+    let (mut page, label) = page_with_a_redaction_label(vec![third_clip(30.0, 30.0)]);
+
+    // 800 px is 40 s, which both clips hold. 100 px is 5 s.
+    page.press_clip(label, 800.0, LABEL_Y);
+    page.drag_clip_to(900.0, LABEL_Y);
+    page.drop_at(900.0, LABEL_Y);
+
+    assert_time(start_of(&page.project(), 3), 35.0);
+    assert_time(start_of(&page.project(), 1), 0.0);
+}
+
+#[test]
+fn a_press_on_the_label_with_the_pause_tool_only_adds_a_pause() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+    let filters = page.project().filters;
+    page.click_pause_tool();
+
+    page.press_at(label, x_at(20.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    let mut expected = filters;
+    expected.push(pause_filter(20.0, 1.0));
+    assert_eq!(page.project().filters, expected);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.selection(), None);
+    assert_eq!(first_clip_start(&page.project()), 0.0);
 }
