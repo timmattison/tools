@@ -1724,6 +1724,52 @@ fn each_spelling_of_the_arguments_is_read() {
 }
 
 #[test]
+fn a_command_that_calls_its_function_again_ends_the_audit() {
+    let files = [
+        ("package.json", FAST_PACKAGE),
+        ("web/package.json", FAST_PACKAGE),
+        ("again.sh", "\"$@\" ./again.sh\n"),
+    ];
+    // A package manager runs a program of a dependency, and never a function.
+    // A program whose name comes from a variable cannot run a function too.
+    for (hook, expected) in [
+        ("lint() { \"$@\" lint; }\nlint pnpm\n", None),
+        ("tsc() { \"$@\" tsc --noEmit; }\ntsc pnpm\n", None),
+        ("lint() { \"$@\" lint; }\nlint \"$PM\"\n", Some(1)),
+        (
+            "build() { \"$@\" build; }\nbuild \"${CARGO:-cargo}\"\n",
+            Some(1),
+        ),
+        // The text of a new shell can have a function of its own.
+        (
+            "pnpm exec sh -c 'run() { \"$@\"; }; run $RUNNER test'\n",
+            Some(1),
+        ),
+        // These calls do not end. The last one makes two calls each time.
+        ("run() { \"$@\" run; }\nrun\n", Some(1)),
+        ("run() { \"$@\" run; }\nrun run\n", Some(1)),
+        ("run() { \"$@\" run; }\nrun eval\n", Some(1)),
+        ("./again.sh\n", Some(1)),
+        (
+            "run() { (cd web && \"$@\" run); \"$@\" run; }\nrun\n",
+            Some(1),
+        ),
+    ] {
+        let expected: Vec<_> = expected
+            .map(|count| (HOOK, NOT_READ, count))
+            .into_iter()
+            .collect();
+        assert_hook(hook, &files, &expected);
+    }
+    // Calls in the words of a call end.
+    assert_hook(
+        "run() { \"$@\"; }\nrun run run cargo test\n",
+        &[],
+        &[(HOOK, SLOW, 1)],
+    );
+}
+
+#[test]
 fn eval_reads_the_arguments_of_its_function() {
     // `eval` and `trap` run their text in the shell of the function.
     for body in [
