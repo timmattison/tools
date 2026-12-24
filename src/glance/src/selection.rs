@@ -254,14 +254,15 @@ mod tests {
         let repeated = SelectionError::Repeated {
             destination: "a".parse().unwrap(),
         };
-        let cases: [(bool, bool, &[&str], SelectionError); 7] = [
+        let cases: [(bool, bool, &[&str], SelectionError); 8] = [
             (true, false, &["a", "b"], many(2)),
             (true, true, &["a"], many(2)),
             // The limit of `--wide` is lower than the limit of the matrix.
             (true, true, &["a", "b", "c"], many(4)),
             // With one `a`, the matrix can show this host.
             (true, false, &["a", "a"], repeated),
-            (true, true, &[], SelectionError::LocalAlone),
+            (false, true, &[], SelectionError::WideWithoutMatrix),
+            (false, true, &["a"], SelectionError::WideWithoutMatrix),
             (false, false, &[], SelectionError::WideWithoutMatrix),
             (false, false, &["a"], SelectionError::WideWithoutMatrix),
         ];
@@ -269,6 +270,17 @@ mod tests {
             let refused = wide(matrix, local, hosts);
             assert_eq!(refused, Err(expected), "{matrix} {local} {hosts:?}");
         }
+    }
+
+    /// `--host` is no next step here, because it selects a second host, and
+    /// `--wide` shows one host.
+    #[test]
+    fn wide_with_local_and_no_host_says_to_remove_only_local() {
+        let message = wide(true, true, &[])
+            .map_or_else(|error| error.to_string(), |hosts| format!("{hosts:?}"));
+        assert!(message.ends_with("Remove --local"), "{message}");
+        assert!(!message.contains("Give both flags"), "{message}");
+        assert_eq!(wide(true, false, &[]), Ok(Bands::wide(None)));
     }
 
     #[test]
