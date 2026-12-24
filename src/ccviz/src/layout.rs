@@ -5,7 +5,9 @@
 //! unit is the unit of the table, and the page puts it on the scale of the
 //! screen.
 
-use crate::table::Table;
+use std::collections::VecDeque;
+
+use crate::table::{Layer, Table};
 
 /// The place of each layer of a table.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,15 +64,104 @@ pub struct FlatTable;
 /// # Errors
 ///
 /// Returns [`FlatTable`] when no value of the table is above 0.
-pub fn layout(_table: &Table) -> Result<Layout, FlatTable> {
+pub fn layout(table: &Table) -> Result<Layout, FlatTable> {
+    if table.layers().iter().all(|layer| layer.total() == 0) {
+        return Err(FlatTable);
+    }
+    let order = inside_out(table.layers());
+
+    let mut edge = baseline(table.buckets().len(), &order);
+    let lowest = edge.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut bands = Vec::with_capacity(order.len());
+    for (index, layer) in order {
+        let upper: Vec<f64> = edge
+            .iter()
+            .zip(&layer.values)
+            .map(|(lower, value)| lower + float(*value))
+            .collect();
+        bands.push(Band {
+            layer: index,
+            lower: std::mem::replace(&mut edge, upper.clone()),
+            upper,
+        });
+    }
+    let highest = edge.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     Ok(Layout {
-        bands: Vec::new(),
-        lowest: 0.0,
-        highest: 0.0,
+        bands,
+        lowest,
+        highest,
     })
 }
 
+/// The lowest edge of the graph, for layers in the order from the lowest to the
+/// highest.
+///
+/// The sum of the squared slopes is smallest when the mean of the slopes is 0.
+/// Thus the baseline puts the mean of the edges on 0 at each bucket. This is
+/// the same baseline as `-1/(n+1) * sum((n-i+1) * f_i)` of the paper.
+fn baseline(buckets: usize, order: &[(usize, &Layer)]) -> Vec<f64> {
+    let mut heights = vec![0.0; buckets];
+    let mut sums = vec![0.0; buckets];
+    // The baseline itself is an edge too.
+    let mut edges = 1.0;
+    for (_, layer) in order {
+        edges += 1.0;
+        for ((height, sum), value) in heights.iter_mut().zip(&mut sums).zip(&layer.values) {
+            *height += float(*value);
+            *sum += *height;
+        }
+    }
+    sums.into_iter().map(|sum| 0.0 - sum / edges).collect()
+}
+
+/// The layers with their indexes, from the lowest to the highest.
+///
+/// The layer with the earliest peak goes first, and each next layer goes on the
+/// outer side of the smaller half. Thus the earliest peaks are in the middle,
+/// and the two halves have almost the same size.
+fn inside_out(layers: &[Layer]) -> Vec<(usize, &Layer)> {
+    let mut by_peak: Vec<(usize, &Layer)> = layers.iter().enumerate().collect();
+    by_peak.sort_by_key(|(_, layer)| peak(layer));
+
+    let mut order = VecDeque::with_capacity(layers.len());
+    let (mut below, mut above) = (0_u128, 0_u128);
+    for (index, layer) in by_peak {
+        let size: u128 = layer.values.iter().copied().map(u128::from).sum();
+        if above < below {
+            above += size;
+            order.push_back((index, layer));
+        } else {
+            below += size;
+            order.push_front((index, layer));
+        }
+    }
+    order.into()
+}
+
+/// The first bucket with the largest value of the layer.
+fn peak(layer: &Layer) -> usize {
+    let largest = layer.values.iter().max();
+    layer
+        .values
+        .iter()
+        .position(|value| Some(value) == largest)
+        .unwrap_or(0)
+}
+
+/// A value of the table as a float.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a value above 2^53 loses its last digits, and no screen can show them"
+)]
+fn float(value: u64) -> f64 {
+    value as f64
+}
+
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "an index that is not in the layout fails the test"
+)]
 mod tests {
     use super::*;
     use crate::table::Layer;
