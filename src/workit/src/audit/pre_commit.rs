@@ -18,6 +18,9 @@
 //! question. It counts a word only when it is sure, and it drops
 //! `"$(dirname "$0")/checks.sh"`, which this module must follow.
 //!
+//! The body of a here-document is text. The audit reads only its command
+//! substitutions, and only when the tag holds no quote and no backslash.
+//!
 //! # What the audit does not see
 //!
 //! - A slow command that a program starts from its own config, for example
@@ -61,6 +64,13 @@ const RESERVED_WORDS: [&str; 13] = [
 const SEPARATORS: [&str; 12] = [
     "\n", ";", "&", "&&", "|", "||", "|&", "(", ")", ";;", ";&", ";;&",
 ];
+
+/// The operators that start a here-document. The tokenizer gives the tag, the
+/// body, and the end tag as the next three words.
+const HERE_DOCUMENTS: [&str; 2] = ["<<", "<<-"];
+
+/// A tag with one of these characters stops each expansion in the body.
+const TAG_QUOTES: [char; 3] = ['\'', '"', '\\'];
 
 /// The programs that run the command in their arguments.
 const WRAPPERS: [&str; 14] = [
@@ -244,10 +254,13 @@ impl Reader<'_> {
     }
 
     fn refuse(&mut self, file: &str, reason: impl Into<String>) {
+        // A parser error can hold lines of the script, and a table row cannot.
+        let reason = reason.into();
+        let words: Vec<_> = reason.split_whitespace().collect();
         self.not_read
             .entry(file.to_owned())
             .or_default()
-            .insert(format!("not read: {}", reason.into()));
+            .insert(format!("not read: {}", words.join(" ")));
     }
 
     /// Reads the shell script `path`, which starts in the directory `current`.
@@ -290,8 +303,12 @@ impl Reader<'_> {
 
         let mut words = Vec::new();
         let mut is_redirect = false;
-        for token in &tokens {
+        let mut tokens = tokens.iter();
+        while let Some(token) = tokens.next() {
             match token {
+                Token::Operator(operator, _) if HERE_DOCUMENTS.contains(&operator.as_str()) => {
+                    self.here_document(&mut tokens, context);
+                }
                 Token::Operator(operator, _) if SEPARATORS.contains(&operator.as_str()) => {
                     self.command(&words, context);
                     words.clear();
@@ -307,6 +324,35 @@ impl Reader<'_> {
             }
         }
         self.command(&words, context);
+    }
+
+    /// Reads the command substitutions of a here-document. `tokens` starts at
+    /// its tag. The rest of the body is text, and no word of it is a command.
+    fn here_document<'t>(
+        &mut self,
+        tokens: &mut impl Iterator<Item = &'t Token>,
+        context: &Context,
+    ) {
+        let (Some(Token::Word(tag, _)), Some(Token::Word(body, _)), Some(_end_tag)) =
+            (tokens.next(), tokens.next(), tokens.next())
+        else {
+            return self.refuse(&context.file, "shell syntax: a here-document with no body");
+        };
+        if tag.contains(TAG_QUOTES) {
+            return;
+        }
+        match word::parse_heredoc(body, &ParserOptions::default()) {
+            Ok(pieces) => {
+                // Only the substitutions count, thus nothing reads this word.
+                let mut unused = Word {
+                    raw: String::new(),
+                    text: String::new(),
+                    has_expansion: false,
+                };
+                self.pieces(&pieces, &mut unused, context);
+            }
+            Err(error) => self.refuse(&context.file, format!("shell syntax: {error}")),
+        }
     }
 
     /// Reads one word, and each command substitution in it.

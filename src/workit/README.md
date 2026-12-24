@@ -99,6 +99,9 @@ The audit follows each shell script and each script of a `package.json` that the
 if a branch of the script runs. A script in a different language, for example TypeScript, gets the finding
 `pre-commit-not-read`, and so does a script that the audit cannot find.
 
+The body of a here-document is text. The audit reads only its command substitutions, and it reads
+nothing of a body whose tag has a quote or a backslash.
+
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
 `lint-staged`.
 
