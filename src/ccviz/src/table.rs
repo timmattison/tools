@@ -3,11 +3,13 @@
 //! [`aggregate`] is a pure function. It has no clock, it reads no file, and it
 //! takes the time zone as a parameter.
 
+use std::cmp::Reverse;
+use std::collections::hash_map::{Entry as Slot, HashMap};
 use std::num::NonZeroUsize;
 
-use chrono::{NaiveDate, TimeZone};
+use chrono::{Datelike, Days, NaiveDate, TimeZone};
 
-use crate::reader::Entry;
+use crate::reader::{Answer, Entry, Role};
 
 /// The name of the layer that holds each layer after the largest ones.
 pub const REST_NAME: &str = "other";
@@ -50,6 +52,35 @@ pub enum Bucket {
     Day,
     /// An ISO week, which starts on a Monday.
     Week,
+}
+
+impl Bucket {
+    /// The count of the days of one bucket.
+    const fn days(self) -> u64 {
+        match self {
+            Self::Day => 1,
+            Self::Week => 7,
+        }
+    }
+
+    /// The first day of the bucket that holds `date`.
+    fn first_day(self, date: NaiveDate) -> NaiveDate {
+        let days_after_start = match self {
+            Self::Day => 0,
+            Self::Week => date.weekday().num_days_from_monday(),
+        };
+        // The first week of the calendar has no Monday, thus it starts on its
+        // first date.
+        date.checked_sub_days(Days::new(days_after_start.into()))
+            .unwrap_or(NaiveDate::MIN)
+    }
+
+    /// The count of the buckets from the bucket that starts on `start` to the
+    /// bucket that holds `date`. `None` when `date` is before `start`.
+    fn index_of(self, date: NaiveDate, start: NaiveDate) -> Option<usize> {
+        let days = u64::try_from(date.signed_duration_since(start).num_days()).ok()?;
+        usize::try_from(days / self.days()).ok()
+    }
 }
 
 /// What a table holds.
@@ -154,14 +185,167 @@ pub enum AggregateError {
 /// Returns [`AggregateError::Empty`] when the range holds no value, and
 /// [`AggregateError::TooManyBuckets`] when the range is too large for a page.
 pub fn aggregate<Tz: TimeZone>(
-    _entries: &[Entry],
-    _query: &Query,
-    _zone: &Tz,
+    entries: &[Entry],
+    query: &Query,
+    zone: &Tz,
 ) -> Result<Table, AggregateError> {
+    let in_range = |date: &NaiveDate| {
+        query.since.is_none_or(|since| *date >= since)
+            && query.until.is_none_or(|until| *date <= until)
+    };
+    let mut sums: HashMap<&str, HashMap<NaiveDate, u64>> = HashMap::new();
+    for (entry, name, value) in values(entries, query.layers) {
+        let date = entry.time.with_timezone(zone).date_naive();
+        if value > 0 && in_range(&date) {
+            let sum = sums.entry(name).or_default().entry(date).or_default();
+            *sum = sum.saturating_add(value);
+        }
+    }
+
+    let dates = || sums.values().flat_map(HashMap::keys).copied();
+    let (Some(earliest), Some(latest)) = (dates().min(), dates().max()) else {
+        return Err(AggregateError::Empty);
+    };
+    let first = query.since.unwrap_or(earliest);
+    let last = query.until.unwrap_or(latest);
+    let start = query.bucket.first_day(first);
+    let count = query
+        .bucket
+        .index_of(last, start)
+        .map_or(0, |index| index.saturating_add(1));
+    if count > MAX_BUCKETS {
+        return Err(AggregateError::TooManyBuckets { first, last, count });
+    }
+
+    let layers = sums
+        .into_iter()
+        .map(|(name, days)| {
+            let mut values = vec![0_u64; count];
+            for (date, value) in days {
+                let bucket = query
+                    .bucket
+                    .index_of(date, start)
+                    .and_then(|index| values.get_mut(index));
+                if let Some(sum) = bucket {
+                    *sum = sum.saturating_add(value);
+                }
+            }
+            Layer {
+                name: name.to_owned(),
+                is_rest: false,
+                values,
+            }
+        })
+        .collect();
     Ok(Table {
-        buckets: Vec::new(),
-        layers: Vec::new(),
+        buckets: (0..)
+            .step_by(usize::try_from(query.bucket.days()).unwrap_or(1))
+            .map_while(|days| start.checked_add_days(Days::new(days)))
+            .take(count)
+            .collect(),
+        layers: largest(layers, query.top),
     })
+}
+
+/// The value of each entry, with the name of the layer that it belongs to.
+fn values(entries: &[Entry], layers: Layers) -> Vec<(&Entry, &str, u64)> {
+    let measured = |measure: Measure| match measure {
+        Measure::Messages => vec![1; entries.len()],
+        Measure::Tokens => token_values(entries),
+    };
+    match layers {
+        Layers::Projects(measure) => entries
+            .iter()
+            .zip(measured(measure))
+            .map(|(entry, value)| {
+                let project = entry.project.as_deref().unwrap_or(UNKNOWN_NAME);
+                (entry, project, value)
+            })
+            .collect(),
+        Layers::Models(measure) => entries
+            .iter()
+            .zip(measured(measure))
+            .filter_map(|(entry, value)| {
+                let answer = answer_of(entry)?;
+                let model = answer.model.as_deref().unwrap_or(UNKNOWN_NAME);
+                Some((entry, model, value))
+            })
+            .collect(),
+        Layers::Tools => entries
+            .iter()
+            .filter_map(|entry| Some((entry, answer_of(entry)?)))
+            .flat_map(|(entry, answer)| answer.tools.iter().map(move |tool| (entry, &**tool, 1)))
+            .collect(),
+    }
+}
+
+/// The answer of an entry of the model.
+fn answer_of(entry: &Entry) -> Option<&Answer> {
+    match &entry.role {
+        Role::User => None,
+        Role::Assistant(answer) => Some(answer),
+    }
+}
+
+/// The tokens of each entry, in the order of `entries`.
+///
+/// A transcript holds one answer on more than one line, and a copy of a session
+/// holds it in more than one file. Each line repeats the ID and the usage. Thus
+/// only the earliest line of an ID gets the tokens, and each other line gets 0.
+/// Some lines hold the usage of an answer that was not complete, thus the
+/// largest usage counts.
+fn token_values(entries: &[Entry]) -> Vec<u64> {
+    let mut values = vec![0; entries.len()];
+    // The index of the earliest line of each ID, and the largest usage.
+    let mut answers: HashMap<&str, (usize, &Entry, u64)> = HashMap::new();
+    for (index, (entry, value)) in entries.iter().zip(&mut values).enumerate() {
+        let Some(answer) = answer_of(entry) else {
+            continue;
+        };
+        let tokens = answer.input_tokens.saturating_add(answer.output_tokens);
+        let Some(id) = answer.message_id.as_deref() else {
+            *value = tokens;
+            continue;
+        };
+        match answers.entry(id) {
+            Slot::Vacant(slot) => {
+                slot.insert((index, entry, tokens));
+            }
+            Slot::Occupied(mut slot) => {
+                let (first_index, first, largest) = slot.get_mut();
+                *largest = tokens.max(*largest);
+                if entry.time < first.time {
+                    (*first_index, *first) = (index, entry);
+                }
+            }
+        }
+    }
+    for (index, _, tokens) in answers.into_values() {
+        if let Some(value) = values.get_mut(index) {
+            *value = tokens;
+        }
+    }
+    values
+}
+
+/// Keeps the `top` largest layers, the largest first, and adds the others into
+/// one last layer. Two layers with the same total are in the order of their
+/// names.
+fn largest(mut layers: Vec<Layer>, top: NonZeroUsize) -> Vec<Layer> {
+    layers.sort_by_cached_key(|layer| (Reverse(layer.total()), layer.name.clone()));
+    let others = layers.split_off(top.get().min(layers.len()));
+    let rest = others.into_iter().reduce(|mut rest, layer| {
+        for (sum, value) in rest.values.iter_mut().zip(layer.values) {
+            *sum = sum.saturating_add(value);
+        }
+        rest
+    });
+    layers.extend(rest.map(|rest| Layer {
+        name: REST_NAME.to_owned(),
+        is_rest: true,
+        ..rest
+    }));
+    layers
 }
 
 #[cfg(test)]
