@@ -1604,6 +1604,19 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
         let hook = format!("{functions}\n{call}\n");
         assert_hook(&hook, &[checks], &[(checks.0, SLOW, 1)]);
     }
+    // `"$*"` is exactly one word, thus `shift` removes it.
+    for (step, call) in [
+        ("echo \"== $1\"; shift; \"$@\"", "step \"$*\" \"$@\""),
+        ("shift; \"$@\"", "step \"${*}\" \"$@\""),
+        ("\"${@:2}\"", "step \"$*\" \"$@\""),
+        ("shift 2; \"$@\"", "step 3 \"$*\" \"$@\""),
+    ] {
+        assert_hook(
+            &format!("step() {{ {step}; }}\nrun() {{ {call}; }}\nrun pnpm check\n"),
+            &[("package.json", SLOW_PACKAGE)],
+            &[("package.json", SLOW, 1)],
+        );
+    }
     // With no words of its own, a sourced file has the arguments of its caller.
     assert_hook(
         "run() { . ./scripts/run.sh; }\nrun ./scripts/checks.sh\n",
@@ -1718,6 +1731,12 @@ fn the_words_after_a_shift_that_can_run_or_not_are_not_read() {
     // Nobody knows how many arguments such a word is.
     for word in ["\"${CMD[@]}\"", "$CMD"] {
         let hook = format!("step() {{ shift; \"$@\"; }}\nstep {word}\n");
+        assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+    // `"$@"` inside a longer word is also many words.
+    for label in ["\"== $@\"", "\"${@:1:1}\""] {
+        let hook =
+            format!("step() {{ shift; \"$@\"; }}\nrun() {{ step {label}; }}\nrun cargo fmt\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
     // A word in quotes is one argument.
