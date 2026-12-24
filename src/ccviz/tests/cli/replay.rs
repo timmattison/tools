@@ -211,6 +211,21 @@ fn a_page_never_holds_the_text_of_a_session_or_a_directory_outside_the_project()
 }
 
 #[test]
+fn the_help_says_which_names_the_page_holds() {
+    let output = run(Fixture::new().command().args(["replay", "--help"]));
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let help = testcolor::strip_ansi(&stdout(&output));
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for names in [
+        "the name of the project",
+        "the names of the files outside the project",
+    ] {
+        assert!(help.contains(names), "no {names} in {help}");
+    }
+}
+
+#[test]
 fn a_gap_is_cut_to_its_limit_and_then_the_replay_fits_in_its_duration() {
     let fixture = project_fixture();
 
