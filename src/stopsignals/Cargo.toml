@@ -24,6 +24,8 @@ childenv.workspace = true
 # The tests of the subprocess need both features. A dev-dependency on the crate
 # itself turns them on for `cargo test -p stopsignals`, so no test is skipped.
 stopsignals = { path = ".", features = ["testing", "tokio"] }
+tempfile.workspace = true
+testwait.workspace = true
 tokio.workspace = true
 
 [lints]

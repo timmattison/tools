@@ -12,13 +12,14 @@
 // crate stays portable and this test target stands on Unix only.
 #![cfg(unix)]
 
-use gitscratch::testing::executable::write_executable;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use gitscratch::testing::executable::write_executable;
 
 /// Keeps a socket of this test process out of the children this file starts.
 ///
@@ -642,6 +643,99 @@ fn the_network_section_names_the_missing_lsof() {
     );
 }
 
+/// A fake `lsof` that finds nothing on a host with a mount that it cannot stat.
+///
+/// The real `lsof` writes one warning for each such mount, for example for each
+/// overlay mount of Docker, and `-w` stops the warnings. It then exits 1,
+/// because it found nothing.
+const LSOF_THAT_WARNS_AND_FINDS_NOTHING: &str = r#"#!/bin/sh
+for argument in "$@"; do
+    if [ "$argument" = "-w" ]; then
+        exit 1
+    fi
+done
+echo "lsof: WARNING: can't stat() overlay file system /var/lib/docker/rootfs/overlayfs/x" >&2
+echo "      Output information may be incomplete." >&2
+exit 1
+"#;
+
+/// An error of `lsof`, which `-w` does not stop.
+const LSOF_ERROR: &str = "lsof: status error on /nonexistent: No such file or directory";
+
+/// The sections that read `lsof`: the flag, and the heading of the section.
+const LSOF_SECTIONS: [(&str, &str); 2] = [
+    ("--lsof", "Open files for"),
+    ("--net", "Network connections for"),
+];
+
+/// Runs `spv` on one process with a fake `lsof` as the only program on PATH.
+///
+/// # Arguments
+///
+/// * `flag` - The section flag to pass to `spv`
+/// * `pid` - The process to inspect
+/// * `script` - The text of the fake `lsof`
+///
+/// # Returns
+///
+/// The output of the run.
+fn spv_with_fake_lsof(flag: &str, pid: u32, script: &str) -> Output {
+    let bin = tempfile::tempdir().expect("create the directory of the fake lsof");
+    write_executable(bin.path().join("lsof"), script).expect("write the fake lsof");
+    spv()
+        .args([flag, &pid.to_string()])
+        .env("PATH", bin.path())
+        .output()
+        .expect("spv runs")
+}
+
+/// A warning about a mount says nothing about the process that the user asked
+/// for. So a run of `lsof` that found nothing stays a run that found nothing,
+/// on a host with Docker too.
+#[test]
+fn a_warning_of_lsof_about_a_mount_does_not_hide_an_empty_answer() {
+    let child = Sleeper::spawn(&unique_token("spv_mount_warning_"), &[]);
+
+    for (flag, heading) in LSOF_SECTIONS {
+        let (ok, stdout, stderr) = run(spv_with_fake_lsof(
+            flag,
+            child.pid(),
+            LSOF_THAT_WARNS_AND_FINDS_NOTHING,
+        ));
+
+        assert!(ok, "{flag} should succeed; stderr: {stderr}");
+        assert!(
+            after_heading(&stdout, heading).contains("none found"),
+            "{flag} says that it found nothing; stdout: {stdout}"
+        );
+        assert_eq!(
+            unavailable_line(&stdout, heading),
+            None,
+            "{flag} does not call the section unavailable; stdout: {stdout}"
+        );
+    }
+}
+
+/// An error of `lsof` is not a warning. The section must show it, because an
+/// empty section tells the reader that the process holds nothing.
+#[test]
+fn an_error_of_lsof_makes_the_section_unavailable() {
+    let child = Sleeper::spawn(&unique_token("spv_tool_error_"), &[]);
+    let script = format!("#!/bin/sh\necho '{LSOF_ERROR}' >&2\nexit 1\n");
+
+    for (flag, heading) in LSOF_SECTIONS {
+        let (ok, stdout, stderr) = run(spv_with_fake_lsof(flag, child.pid(), &script));
+
+        assert!(ok, "{flag} should succeed; stderr: {stderr}");
+        let note = unavailable_line(&stdout, heading)
+            .unwrap_or_else(|| panic!("{flag} says it is unavailable; stdout: {stdout}"));
+        assert!(
+            note.contains(LSOF_ERROR),
+            "{flag} shows the error of lsof: {note}"
+        );
+    }
+}
+
 /// `lsof` gives the same answer when it finds nothing and when the kernel
 /// refuses it. So an empty section of another user's process must say on
 /// standard output why it can be empty. A reader who keeps only standard
@@ -657,10 +751,7 @@ fn a_section_the_kernel_can_refuse_says_so_on_standard_output() {
     }
 
     // PID 1 belongs to root on every Unix.
-    for (flag, heading) in [
-        ("--lsof", "Open files for"),
-        ("--net", "Network connections for"),
-    ] {
+    for (flag, heading) in LSOF_SECTIONS {
         let (ok, stdout, stderr) = run(spv().args([flag, "1"]).output().expect("spv runs"));
 
         assert!(ok, "{flag} should succeed; stderr: {stderr}");
@@ -676,47 +767,6 @@ fn a_section_the_kernel_can_refuse_says_so_on_standard_output() {
         assert!(
             !section.contains("none found"),
             "{flag} never reads as a process that holds nothing; stdout: {stdout}"
-        );
-    }
-}
-
-/// An `lsof` that acts as `lsof` does on a host with an overlay mount that it
-/// cannot stat. It finds no match, thus it exits 1. Without `-w`, it also
-/// writes its warning about the mount.
-const LSOF_WITH_A_MOUNT_WARNING: &str = r#"#!/bin/sh
-for argument; do [ "$argument" = "-w" ] && exit 1; done
-echo "lsof: WARNING: can't stat() overlay file system /overlay" >&2
-echo "      Output information may be incomplete." >&2
-exit 1
-"#;
-
-/// A warning of `lsof` about a mount says nothing about the process. Thus it
-/// must not turn an empty section into a failure.
-#[test]
-fn a_mount_warning_of_lsof_leaves_an_empty_section_empty() {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    write_executable(directory.path().join("lsof"), LSOF_WITH_A_MOUNT_WARNING)
-        .expect("write the fake lsof");
-    let child = Sleeper::spawn(&unique_token("spv_mount_warning_"), &[]);
-
-    for (flag, heading) in [
-        ("--lsof", "Open files for"),
-        ("--net", "Network connections for"),
-    ] {
-        let (ok, stdout, stderr) = run(spv()
-            .args([flag, &child.pid().to_string()])
-            .env("PATH", directory.path())
-            .output()
-            .expect("spv runs"));
-
-        assert!(ok, "{flag} should succeed; stderr: {stderr}");
-        assert!(
-            unavailable_line(&stdout, heading).is_none(),
-            "{flag} is not unavailable because of a warning; stdout: {stdout}"
-        );
-        assert!(
-            after_heading(&stdout, heading).contains("none"),
-            "{flag} says that it found nothing; stdout: {stdout}"
         );
     }
 }

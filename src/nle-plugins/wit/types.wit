@@ -1,0 +1,47 @@
+/// The contract between the NLE editor and its plugins. The design is in
+/// `specs/2026-11-26-nle-plugin-architecture-design.md`, section "The ABI".
+package nle:plugin@0.1.0;
+
+/// The records that more than one interface uses.
+interface types {
+    /// The kind of a recording event. It matches `EventType` of beta.
+    enum event-kind { output, input }
+
+    /// One event. `time` is in seconds. A filter and an analyzer see times
+    /// relative to the start of their region.
+    record event {
+        time: f64,
+        kind: event-kind,
+        data: string,
+    }
+
+    /// A point on the timeline, for example the start of a command or of a
+    /// compressed idle time. `time` is in seconds, as for an event.
+    record mark {
+        time: f64,
+        label: string,
+    }
+
+    /// One point of a time map: a time before a filter, and the time that the
+    /// filter moves it to. Both are in seconds, as for an event.
+    record knot {
+        before: f64,
+        after: f64,
+    }
+
+    /// The value of one option. The manifest declares its type.
+    variant option-value {
+        number(f64),
+        integer(s64),
+        boolean(bool),
+        text(string),
+        choice(string),
+    }
+
+    /// One option that the manifest declares, with its value. The host gives
+    /// every declared option, with its default when the project sets no value.
+    record option-entry {
+        key: string,
+        value: option-value,
+    }
+}

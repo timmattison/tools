@@ -1,0 +1,10 @@
+{
+  "name": "snap-to-grid",
+  "version": "0.1.0",
+  "type": "filter",
+  "description": "Moves each event to the nearest step of a time grid",
+  "entry": "./plugin.wasm",
+  "options": {
+    "seconds": { "type": "number", "default": 0.1, "min": 0.01, "label": "Grid step (seconds)" }
+  }
+}

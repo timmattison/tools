@@ -7,6 +7,8 @@
 
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 #![cfg_attr(not(test), warn(clippy::expect_used))]
+#![warn(clippy::print_stdout)]
+#![warn(clippy::print_stderr)]
 
 use std::fs;
 use std::fs::File;
@@ -18,6 +20,7 @@ use colored::Colorize;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use num_format::ToFormattedString;
+use stopsignals::PartialFile;
 use thiserror::Error;
 
 pub use num_format::Locale;
@@ -216,6 +219,11 @@ const BUFFER_SIZE: usize = 64 * 1024;
 /// [`Read::read`].
 const TOO_MANY_BYTES: &str = "the reader answered more bytes than the buffer holds";
 
+/// The cause that [`compress_file`] gives for an output path that is a link to
+/// a file that is not there. It tells the user what to do.
+const LINK_TO_NO_FILE: &str = "the path is a link to a file that is not there, \
+     thus remove the link or write to the path that it names";
+
 /// Compress the bytes of `reader` into `writer` as a gzip stream.
 ///
 /// The function answers the count of the uncompressed bytes that it read. It
@@ -334,7 +342,7 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
     input_path == output_path
 }
 
-/// Compress the file at `input` into a gzip file at `output`.
+/// Compress the file at `input` into a gzip file at the path of `output`.
 ///
 /// The function makes the output file and writes the gzip stream into it. It
 /// then answers the sizes of the two files and the time that the run took. The
@@ -342,8 +350,8 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// the last bytes of the stream as well.
 ///
 /// The function refuses to run when `output` names the file at `input`,
-/// checked before the function makes the output file. [`File::create`]
-/// truncates its target, thus a run that skipped this check would truncate
+/// checked before the function opens the output file. That open truncates a
+/// file that is already there, thus a run that skipped this check would truncate
 /// the input file while the open input handle still read it, and it would
 /// write a small gzip stream of nothing over the bytes that the user meant
 /// to keep.
@@ -354,7 +362,15 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// asks a person; a caller that must ask a person, such as a terminal
 /// prompt, owns that interaction and gives the function only the answer. An
 /// `output` that is not yet there needs no answer, thus the function calls
-/// `may_replace` only when `output` exists.
+/// `may_replace` only when `output` exists. If that file goes away before
+/// `may_replace` answers yes, the function makes a new file, as it does for an
+/// `output` that was never there. The function asks `cancelled` after that yes
+/// and before it truncates the old file, thus a stop that arrives before that
+/// moment leaves the old file whole.
+///
+/// The function refuses an `output` that is a link to a file that is not
+/// there. A run through that link would make the target, and a removal of the
+/// output file would then take the link and leave the target.
 ///
 /// The function removes the output file when the run fails, and also when
 /// the user stops the run, but only when the run made that file itself. A
@@ -368,18 +384,26 @@ fn output_is_input(_source: &File, input: &Path, output: &Path) -> bool {
 /// returns before the function makes any output file, thus no removal
 /// follows it and the input file stays whole.
 ///
+/// `output` carries the rule of that removal to a signal handler as well. The
+/// function makes a new file through it and tells it when the file is whole,
+/// thus a signal that ends the process inside this function can remove the same
+/// file.
+///
 /// # Errors
 ///
 /// Answers [`CompressError::OpenInput`] when the input file does not open.
 /// Answers [`CompressError::SameFile`] when the output path names the input
 /// file. Answers [`CompressError::OutputExists`] when the output file is
 /// already there and `may_replace` answers no. Answers
-/// [`CompressError::CreateOutput`] when the output file does not open.
+/// [`CompressError::CreateOutput`] when the output file does not open, and
+/// when the output path is a link to a file that is not there.
 /// Answers [`CompressError::ReadInput`], [`CompressError::WriteOutput`], or
 /// [`CompressError::Cancelled`] when the stream stops short.
+/// [`CompressError::Cancelled`] also comes when `cancelled` answers true before
+/// the function replaces an old output file.
 pub fn compress_file(
     input: &Path,
-    output: &Path,
+    output: &PartialFile,
     may_replace: &dyn Fn(&Path) -> bool,
     cancelled: &dyn Fn() -> bool,
     on_progress: &mut dyn FnMut(u64),
@@ -388,19 +412,39 @@ pub fn compress_file(
         path: input.to_path_buf(),
         source,
     })?;
-    if output_is_input(&source, input, output) {
+    let path = output.path();
+    if output_is_input(&source, input, path) {
         return Err(CompressError::SameFile {
-            path: output.to_path_buf(),
+            path: path.to_path_buf(),
         });
     }
-    let output_existed = output.exists();
-    if output_existed && !may_replace(output) {
-        return Err(CompressError::OutputExists {
-            path: output.to_path_buf(),
-        });
-    }
-    let target = File::create(output).map_err(|source| CompressError::CreateOutput {
-        path: output.to_path_buf(),
+    let replaced = match fs::metadata(path) {
+        Ok(_) if !may_replace(path) => {
+            return Err(CompressError::OutputExists {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(_) if cancelled() => return Err(CompressError::Cancelled),
+        // This open makes no file. Only `output.create` makes one, because a
+        // file that `output` does not know about is never removed.
+        Ok(_) => File::options().write(true).truncate(true).open(path),
+        Err(error) => Err(error),
+    };
+    let opened = match replaced {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if path.is_symlink() {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    LINK_TO_NO_FILE,
+                ))
+            } else {
+                output.create()
+            }
+        }
+        other => other,
+    };
+    let target = opened.map_err(|source| CompressError::CreateOutput {
+        path: path.to_path_buf(),
         source,
     })?;
     let start = Instant::now();
@@ -412,20 +456,20 @@ pub fn compress_file(
     let result = compress_stream(source, counter, cancelled, on_progress);
     let duration = start.elapsed();
     match result {
-        Ok(original_size) => Ok(Stats {
-            original_size,
-            new_size,
-            duration,
-        }),
+        Ok(original_size) => {
+            output.keep();
+            Ok(Stats {
+                original_size,
+                new_size,
+                duration,
+            })
+        }
         Err(error) => {
             // A failure to remove the file does not change the error that the
-            // caller gets. The caller must know why the run stopped. The run
-            // removes the file only when it made the file itself; an output
+            // caller gets. The caller must know why the run stopped. An output
             // file that was already there, and that the run replaced, keeps
-            // its place on the disk.
-            if !output_existed {
-                let _ = fs::remove_file(output);
-            }
+            // its place on the disk, because no `create` made it.
+            output.remove();
             Err(error)
         }
     }

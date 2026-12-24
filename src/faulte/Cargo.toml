@@ -37,6 +37,7 @@ stopsignals.workspace = true
 portable-pty.workspace = true
 shellquote.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

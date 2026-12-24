@@ -43,8 +43,11 @@ fn version_names_the_tool_and_the_build() {
     assert_eq!(stdout.lines().count(), 1);
     assert!(stdout.starts_with("bibibi 0.1.0 ("), "stdout: {stdout}");
     let line = stdout.trim_end();
+    // Only a release build names its commit and the state of the tree.
     assert!(
-        line.ends_with("clean)") || line.ends_with("dirty)"),
+        ["clean)", "dirty)", "(dev, unknown)"]
+            .iter()
+            .any(|end| line.ends_with(end)),
         "stdout: {stdout}"
     );
 }

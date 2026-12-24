@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use libc::{SIGHUP, SIGINT, SIGTERM};
 use stopsignals::testing::start_with_dispositions;
+use stopsignals::PartialFile;
 
 /// The variable that selects what [`child`] does.
 const MODE_VARIABLE: &str = "STOPSIGNALS_TEST_MODE";
@@ -38,6 +39,19 @@ const FLAG: &str = "flag";
 /// flag after each signal of [`RAISE_VARIABLE`].
 const FLAG_THEN_EXIT: &str = "flag-then-exit";
 
+/// The mode that does the same as [`FLAG_THEN_EXIT`], but registers with
+/// `register_flag_then_exit_with_partial_file()`. The child makes the file of
+/// [`FILE_VARIABLE`], thus it is a partial file of the child.
+const PARTIAL: &str = "partial";
+
+/// The mode that does the same as [`PARTIAL`], but the child did not make the
+/// file.
+const PARTIAL_NOT_BEGUN: &str = "partial-not-begun";
+
+/// The mode that does the same as [`PARTIAL`], but the file is complete before
+/// the first signal.
+const PARTIAL_KEPT: &str = "partial-kept";
+
 /// The mode that waits in `first_stop_signal()`, raises each signal of
 /// [`RAISE_VARIABLE`], and reports the signal that the wait gave.
 const FIRST: &str = "first";
@@ -56,7 +70,7 @@ const READER_NAME: &str = "test-reader";
 
 /// The time that [`IN_THREAD`] waits for the handler to get a signal. It is
 /// long, because a loaded machine delivers a signal late.
-const DELIVERY_BOUND: Duration = Duration::from_secs(5);
+const DELIVERY_BOUND: Duration = testwait::EVENT_BOUND;
 
 /// The mode that calls `read_in_thread()`, reports [`RETURNED_OK`] or
 /// [`RETURNED_AN_ERROR`], raises each signal of [`RAISE_VARIABLE`], and then
@@ -83,6 +97,9 @@ const QUIET: Duration = Duration::from_millis(300);
 /// a space between them.
 const RAISE_VARIABLE: &str = "STOPSIGNALS_TEST_RAISE";
 
+/// The variable that holds the path of the output file of [`child`].
+const FILE_VARIABLE: &str = "STOPSIGNALS_TEST_FILE";
+
 /// The report of a child whose `iterator()` gave `None`.
 const NO_ITERATOR: &str = "no iterator";
 
@@ -93,8 +110,13 @@ const NO_SIGNAL: &str = "no signal";
 /// its own to the same stream.
 const REPORT: &str = "stopsignals-child: ";
 
-/// The seconds after which the kernel ends a child that hangs.
-const ALARM_SECONDS: u32 = 60;
+/// The seconds after which the kernel ends a child that hangs. The child lives
+/// longer than all of the waits of [`IN_THREAD`] together.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the life of a partner is some minutes, and `try_from` is not const"
+)]
+const ALARM_SECONDS: u32 = testwait::PARTNER_LIFE.as_secs() as u32;
 
 /// What a child did.
 struct Ended {
@@ -122,6 +144,25 @@ fn run_with_no_thread(ignored: &[c_int], raised: &[c_int]) -> Ended {
         .env("RUST_MIN_STACK", UNMAPPABLE_STACK_BYTES);
     start_with_dispositions(&mut command, ignored);
     finish(command)
+}
+
+/// Runs a child in `mode`, as [`run`] does, with an output file. In
+/// [`PARTIAL_NOT_BEGUN`] the file is there before the child starts. In each
+/// other mode, the child makes it. Gives what the child did, and whether the
+/// file is still there.
+fn run_over_a_file(mode: &str, ignored: &[c_int], raised: &[c_int]) -> (Ended, bool) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("output");
+    if mode == PARTIAL_NOT_BEGUN {
+        std::fs::write(&path, "content").expect("make the output file");
+    }
+    let mut command = child_command(mode);
+    command
+        .env(RAISE_VARIABLE, numbers(raised))
+        .env(FILE_VARIABLE, &path);
+    start_with_dispositions(&mut command, ignored);
+    let ended = finish(command);
+    (ended, path.exists())
 }
 
 /// Gives the command that starts this test binary as a child in `mode`.
@@ -286,6 +327,20 @@ fn child() {
             stopsignals::register_flag_then_exit(&flag).expect("register the flag");
             raise_and_report(&flag);
         }
+        PARTIAL | PARTIAL_NOT_BEGUN | PARTIAL_KEPT => {
+            let path = std::env::var_os(FILE_VARIABLE).expect("the path of the output file");
+            let partial = PartialFile::new(path.as_ref()).expect("a path with no NUL");
+            if mode != PARTIAL_NOT_BEGUN {
+                drop(partial.create().expect("make the output file"));
+            }
+            if mode == PARTIAL_KEPT {
+                partial.keep();
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            stopsignals::register_flag_then_exit_with_partial_file(&flag, &partial)
+                .expect("register the flag");
+            raise_and_report(&flag);
+        }
         FIRST | FIRST_WITHIN_QUIET => {
             let bound = (mode == FIRST_WITHIN_QUIET).then_some(QUIET);
             match wait_for_the_first_signal(bound) {
@@ -425,6 +480,64 @@ fn a_hangup_that_the_parent_ignores_is_not_the_first_signal() {
         "{:?}",
         ended.status
     );
+}
+
+/// A second hangup is the end of a terminal, and no person sees the file that
+/// stays. A second SIGINT or SIGTERM is the choice of a person.
+#[test]
+fn only_a_second_hangup_removes_the_partial_file() {
+    for (first, second, stays) in [
+        (SIGHUP, SIGHUP, false),
+        (SIGINT, SIGHUP, false),
+        (SIGTERM, SIGHUP, false),
+        (SIGHUP, SIGINT, true),
+        (SIGHUP, SIGTERM, true),
+        (SIGINT, SIGINT, true),
+        (SIGTERM, SIGTERM, true),
+    ] {
+        let (ended, there) = run_over_a_file(PARTIAL, &[], &[first, second]);
+        assert_eq!(ended.reports, ["true"], "signal {first}, then {second}");
+        assert_eq!(
+            ended.status.code(),
+            Some(stopsignals::exit_status(second)),
+            "signal {first}, then {second}: {:?}",
+            ended.status
+        );
+        assert_eq!(there, stays, "signal {first}, then {second}");
+    }
+}
+
+/// The tool removes the file itself after a first signal.
+#[test]
+fn a_first_signal_only_sets_the_flag_and_leaves_the_partial_file() {
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        let (ended, there) = run_over_a_file(PARTIAL, &[], &[signal]);
+        assert_eq!(ended.reports, ["true"], "signal {signal}");
+        assert!(ended.status.success(), "{:?}", ended.status);
+        assert!(there, "signal {signal}");
+    }
+}
+
+#[test]
+fn a_second_hangup_leaves_a_file_that_is_not_a_partial_file_of_the_run() {
+    for mode in [PARTIAL_NOT_BEGUN, PARTIAL_KEPT] {
+        let (ended, there) = run_over_a_file(mode, &[], &[SIGHUP, SIGHUP]);
+        assert_eq!(
+            ended.status.code(),
+            Some(stopsignals::exit_status(SIGHUP)),
+            "{mode}: {:?}",
+            ended.status
+        );
+        assert!(there, "{mode}");
+    }
+}
+
+#[test]
+fn two_hangups_that_the_parent_ignores_leave_the_partial_file() {
+    let (ended, there) = run_over_a_file(PARTIAL, &[SIGHUP], &[SIGHUP, SIGHUP]);
+    assert_eq!(ended.reports, ["false", "false"]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+    assert!(there);
 }
 
 #[test]

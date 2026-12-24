@@ -6,8 +6,8 @@
 //! when the terminal is gone.
 //!
 //! The test command is one of two scripts, and each one has a bound of its own.
-//! [`STALLING_SCRIPT`] starts a `sleep 20`, so a run that does not stop its
-//! children ends within 20 s, also in a build where `bibibi` handles no signal.
+//! [`STALLING_SCRIPT`] starts a `sleep 600`, so a child that `bibibi` does not
+//! stop outlives each wait of the test. The drop of the [`Run`] kills that child.
 //! [`SELF_SIGNALLING_SCRIPT`] waits for the release file and also sends signals
 //! to itself.
 //!
@@ -32,10 +32,10 @@ use support::{add_test_commit_with, bibibi_command, linear_history, snapshot, Sn
 use tempfile::TempDir;
 
 /// The ceiling on every wait for `bibibi`, so a wedged run fails the test.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = testwait::EVENT_BOUND;
 
 /// How long a wait for a process to die lasts.
-const DEATH_DEADLINE: Duration = Duration::from_secs(10);
+const DEATH_DEADLINE: Duration = testwait::EVENT_BOUND;
 
 /// How often a wait looks again.
 const POLL: Duration = Duration::from_millis(10);
@@ -65,12 +65,12 @@ const UNMAPPABLE_STACK_BYTES: &str = "72057594037927936";
 
 /// The test script. It answers at once at commits 1 and 10 (the pre-flight)
 /// and when the marker exists. Elsewhere, the first time, it starts a
-/// `sleep 20`, writes its own pid and the pid of the sleep to the pids file,
+/// `sleep 600`, writes its own pid and the pid of the sleep to the pids file,
 /// creates the marker, and waits for the sleep.
 const STALLING_SCRIPT: &str = "echo 't.sh ran'
 case \"$(cat n.txt)\" in 1|10) grep -qx good value.txt; exit $?;; esac
 if [ -e \"$1\" ]; then grep -qx good value.txt; exit $?; fi
-sleep 20 &
+sleep 600 &
 echo \"$$ $!\" > \"$2\"
 : > \"$1\"
 wait

@@ -1,0 +1,12 @@
+[package]
+name = "nle-plugin-guest"
+version = "0.1.0"
+edition.workspace = true
+description = "Write a plugin of the NLE editor in Rust"
+license.workspace = true
+
+[dependencies]
+wit-bindgen.workspace = true
+
+[lints]
+workspace = true

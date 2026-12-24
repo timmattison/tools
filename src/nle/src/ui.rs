@@ -7,13 +7,15 @@
 //! module, and the export bar of the `export` module. The properties panel
 //! holds the metadata of the recording, the clip list, the speed panel, the
 //! fast-forward panel, the idle panel, the redaction panel, the color scheme
-//! panel, the keystroke HUD panel, the chapter panel, and the annotation
-//! panel. The speed panel and the fast-forward panel take their region from the
-//! selection of the timeline, through the `region_fields` module, which also
-//! renders the top of those two panels: the heading, the hints, and the Start
-//! and End fields. The open document lives in the state of
-//! `App`: the `Editor` of its project, and the metadata of the recording file
-//! that it came from.
+//! panel, the keystroke HUD panel, the Plugin Filters panel of the
+//! `plugin_filters` module, the chapter panel, and the annotation panel. Below
+//! them, also with no recording, it holds the Plugins section of the `plugins`
+//! module. The speed panel and the fast-forward panel take their region from
+//! the selection of the timeline, through the `region_fields` module, which
+//! also renders the top of those two panels: the heading, the hints, and the
+//! Start and End fields. The open document lives in the state of `App`: the
+//! `Editor` of its project, and the metadata of the recording file that it came
+//! from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -56,10 +58,15 @@ use history::{
 
 mod clips;
 use clips::ClipsPanel;
+mod plugin_filters;
+mod plugins;
 mod preview;
+use crate::plugins::store::PluginStore;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
+use plugin_filters::PluginFiltersPanel;
+use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
 mod timeline;
 use timeline::TimelineView;
@@ -90,7 +97,7 @@ const ADD_FAILED_PREFIX: &str = "Failed to add recording";
 /// The heading of the speed panel.
 const SPEED_HEADING: &str = "Speed";
 /// The hint of a panel whose region can be the whole timeline: the color
-/// scheme panel and the keystroke HUD panel.
+/// scheme panel, the keystroke HUD panel, and the Plugin Filters panel.
 const REGION_HINT: &str = "Times are in seconds, on the timeline after the filters above. Leave both times empty for the whole timeline.";
 /// The label of the field for the start of a region.
 const START_LABEL: &str = "Start (s)";
@@ -285,7 +292,7 @@ type ExportResult = Result<PathBuf, NleError>;
 
 /// The things that the interface asks of the outside world: the dialog that
 /// picks a recording, the load of a recording, the dialog that picks an export
-/// file, and the export itself.
+/// file, the export itself, and the plugins of the user.
 ///
 /// The application gets the real dialogs and the real commands from
 /// `Services::desktop`. A test gives fakes to `Services::new`, so it needs
@@ -298,11 +305,12 @@ pub(crate) struct Services {
         Arc<dyn Fn(PathBuf) -> LocalFuture<Result<LoadedRecording, NleError>> + Send + Sync>,
     pick_export_path: Arc<dyn Fn(SaveDialog) -> LocalFuture<Option<PathBuf>> + Send + Sync>,
     export: Arc<ExportFn>,
+    plugins: PluginStore,
 }
 
 impl Services {
-    /// Builds the services from the two dialogs, the load function, and the
-    /// export function.
+    /// Builds the services from the two dialogs, the load function, the export
+    /// function, and the store of the plugins.
     pub(crate) fn new(
         pick_recording: impl Fn() -> LocalFuture<Option<PathBuf>> + Send + Sync + 'static,
         load_recording: impl Fn(PathBuf) -> LocalFuture<Result<LoadedRecording, NleError>>
@@ -314,17 +322,20 @@ impl Services {
             + Send
             + Sync
             + 'static,
+        plugins: PluginStore,
     ) -> Self {
         Self {
             pick_recording: Arc::new(pick_recording),
             load_recording: Arc::new(load_recording),
             pick_export_path: Arc::new(pick_export_path),
             export: Arc::new(export),
+            plugins,
         }
     }
 
     /// Builds the services of the application: the native file dialogs, the
-    /// `load_recording` command, and the export of the editor.
+    /// `load_recording` command, the export of the editor, and the plugins of
+    /// the user.
     ///
     /// The command takes a `String`, so a path that is not valid UTF-8 loses
     /// its invalid bytes.
@@ -366,6 +377,7 @@ impl Services {
                     sender.send(progress).ok();
                 }))
             },
+            PluginStore::desktop(),
         )
     }
 
@@ -433,9 +445,12 @@ impl Document {
 /// The root component of the application.
 #[component]
 pub(crate) fn App() -> Element {
-    let filters = use_hook(|| Arc::new(crate::filters::registry()));
+    let store = use_context::<Services>().plugins;
+    // Settings that do not load show in the banner, and the defaults apply.
+    let settings = use_hook(|| store.settings().map_err(|failure| failure.to_string()));
     let mut loaded = use_signal(|| None::<Document>);
-    let mut error = use_signal(|| None::<String>);
+    let mut error = use_signal(|| settings.as_ref().err().cloned());
+    let plugins = use_plugins(store, settings.unwrap_or_default().plugin_limits, loaded);
     // True from a click on Open Recording, Add Recording or Export until its
     // dialog and its work end.
     let busy = use_signal(|| false);
@@ -468,7 +483,7 @@ pub(crate) fn App() -> Element {
                 busy,
                 loaded,
                 on_step: take_step,
-                on_loaded: move |recording| match Document::open(recording, filters.clone()) {
+                on_loaded: move |recording| match Document::open(recording, plugins.registry()) {
                     Ok(document) => {
                         loaded.set(Some(document));
                         // A new recording starts at time zero, with the
@@ -507,6 +522,7 @@ pub(crate) fn App() -> Element {
                 loaded,
                 selection,
                 rendered,
+                plugins,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -708,10 +724,12 @@ fn mark_text(mark: &Mark) -> String {
 
 /// The metadata of the open recording, the clip list, the speed panel, the
 /// fast-forward panel, the idle panel, the duration after all edits, the
-/// redaction panel, the color scheme panel, the keystroke HUD panel, the
-/// chapter panel, and the annotation panel. `selection` holds the region that
-/// a person selected on the timeline. The speed panel and the fast-forward
-/// panel take their region from it, through the time map of `rendered`.
+/// redaction panel, the color scheme panel, the keystroke HUD panel, the Plugin
+/// Filters panel, the chapter panel, and the annotation panel. `selection`
+/// holds the region that a person selected on the timeline. The speed panel and
+/// the fast-forward panel take their region from it, through the time map of
+/// `rendered`. The Plugin Filters panel takes its plugins from `plugins`. The
+/// Plugins section of `plugins` comes last, and it needs no recording.
 /// `on_result` gets the outcome of each edit: `Ok`, or the message of the
 /// banner.
 #[component]
@@ -719,6 +737,7 @@ fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
+    plugins: Plugins,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -746,11 +765,13 @@ fn PropertiesPanel(
                 // A key counts only on the first node of a block. A keyed node
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
+                {rsx! { PluginFiltersPanel { key: "{serial}", loaded, plugins, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
+            PluginsPanel { plugins, on_result }
         }
     }
 }

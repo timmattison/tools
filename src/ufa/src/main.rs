@@ -2206,14 +2206,13 @@ mod version_tests {
     use super::Args;
     use clap::CommandFactory;
 
-    /// CLAUDE.md mandates that every tool in this repository report its git
-    /// commit hash and dirty status from `--version`/`-V`, in the form
-    /// `toolname 0.1.0 (abc1234, clean)`.
+    /// CLAUDE.md mandates the form `toolname 0.1.0 (abc1234, clean)` for the
+    /// `--version`/`-V` of a release build, and `toolname 0.1.0 (dev, unknown)`
+    /// for each other build.
     ///
-    /// The assertion is structural rather than literal: hardcoding today's
-    /// commit hash would make the test fail on every subsequent commit. It
-    /// inspects the version clap will actually print, so it fails if the
-    /// derive falls back to the bare `CARGO_PKG_VERSION`.
+    /// The assertion is structural rather than literal, so it holds for both
+    /// stamps. It inspects the version clap will actually print, so it fails if
+    /// the derive falls back to the bare `CARGO_PKG_VERSION`.
     #[test]
     fn version_reports_git_hash_and_dirty_status() {
         let version = Args::command()
@@ -2239,8 +2238,10 @@ mod version_tests {
         });
 
         assert!(
-            hash == "unknown" || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit())),
-            "--version must carry a 7-character git hash (or \"unknown\"), got {hash:?}"
+            matches!(hash, "dev" | "unknown")
+                || (hash.len() == 7 && hash.chars().all(|c| c.is_ascii_hexdigit())),
+            "--version must carry a 7-character git hash (or \"dev\" in a build that is not a \
+             release build, or \"unknown\"), got {hash:?}"
         );
         assert!(
             matches!(status, "clean" | "dirty" | "unknown"),
