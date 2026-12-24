@@ -11,8 +11,15 @@ use std::io;
 use std::net::{Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::num::NonZeroU16;
 use std::str::FromStr;
+use std::time::Duration;
 
 use crate::ddp;
+use crate::interval::Interval;
+use crate::sample::Reading;
+
+/// The longest time between two sends of a frame. The realtime timeout of the
+/// matrix is 2.5 seconds, and after it the matrix shows its own effect.
+const MAX_SEND_GAP: Duration = Duration::from_secs(1);
 
 /// The last sentence of each refusal of an address: what a person can give.
 const ADDRESS_FORM: &str = "Give a host or host:port, for example 192.0.2.10 or wled.local:4048";
@@ -155,9 +162,76 @@ impl FromStr for Address {
     }
 }
 
+/// Gives the waits of one interval, in order. Their sum is the interval.
+///
+/// The run sends a frame before the first wait. It sends that frame again after
+/// each wait but the last one, and the next frame after the last wait. No wait
+/// is longer than [`MAX_SEND_GAP`], so the matrix always gets a frame before its
+/// realtime timeout.
+pub fn send_gaps(interval: Duration) -> impl Iterator<Item = Duration> {
+    std::iter::once(interval)
+}
+
+/// What the run needs from the host that it runs on.
+pub trait Outside {
+    /// The reason that a read of the kernel failed.
+    type ReadError: fmt::Display;
+
+    /// Reads the kernel one time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the read fails.
+    fn read(&mut self) -> Result<Reading, Self::ReadError>;
+
+    /// Sends the packets of one frame to the matrix.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error of the network.
+    fn send(&mut self, packets: &[Vec<u8>]) -> io::Result<()>;
+
+    /// Waits for `gap`.
+    fn wait(&mut self, gap: Duration);
+
+    /// Shows one line to the person.
+    fn say(&mut self, line: &str);
+}
+
+/// What one run shows, and for how long.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings<'a> {
+    /// The name of the band.
+    pub name: &'a str,
+    /// The place of the matrix, for the messages.
+    pub address: &'a Address,
+    /// The time between two reads of the kernel.
+    pub interval: Interval,
+    /// The number of frames after which the run ends. `None` is no limit.
+    pub count: Option<u64>,
+}
+
+/// Runs until `settings.count` frames went out.
+///
+/// Each read of the kernel gives one frame. The first read is at the start, and
+/// its frame has empty charts, because one sample needs two readings. A frame
+/// that goes out again in a long interval counts one time.
+///
+/// A failed read gives the band its failure mark. A failed read and a failed
+/// send do not stop the run. Each one says one line when the failure starts and
+/// one line when it ends.
+pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
+    let _ = (outside, settings);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Ticks;
+    use crate::history::History;
+    use crate::matrix::{Band, Bands, Frame, COLUMNS};
+    use crate::sample::Sample;
+    use std::collections::VecDeque;
 
     fn address(text: &str) -> Result<Address, AddressError> {
         text.parse()
@@ -232,5 +306,263 @@ mod tests {
             let resolved = address(text).unwrap().resolve().unwrap();
             assert_eq!(resolved, text.parse().unwrap());
         }
+    }
+
+    fn seconds(text: &str) -> Interval {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn no_gap_between_two_sends_is_longer_than_1_second() {
+        for (text, count) in [("0.25", 1), ("1", 1), ("2.5", 3), ("60", 60)] {
+            let interval = seconds(text).duration();
+            let gaps: Vec<Duration> = send_gaps(interval).collect();
+            let limit = Duration::from_secs(1);
+            assert!(gaps.iter().all(|gap| *gap <= limit), "{text}: {gaps:?}");
+            assert!(gaps.iter().all(|gap| !gap.is_zero()), "{text}: {gaps:?}");
+            assert_eq!(gaps.iter().sum::<Duration>(), interval, "{text}");
+            assert_eq!(gaps.len(), count, "{text}: {gaps:?}");
+        }
+    }
+
+    /// The largest interval that a person can give has more gaps than the memory
+    /// can hold, so the plan never makes them all at the same time.
+    #[test]
+    fn the_plan_of_a_very_long_interval_starts_at_once() {
+        let first = send_gaps(Duration::MAX).next();
+        assert_eq!(first, Some(Duration::from_secs(1)));
+    }
+
+    /// The name of the band in the tests of the run.
+    const NAME: &str = "m1-ts";
+    /// The place of the matrix in the tests of the run.
+    const PLACE: &str = "192.0.2.10:4048";
+
+    /// One thing that the run did.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Event {
+        /// The run sent these packets, and the network took them.
+        Sent(Vec<Vec<u8>>),
+        /// The run sent a frame, and the network refused it.
+        Refused,
+        Waited(Duration),
+        Said(String),
+    }
+
+    /// A host whose reads and whose network obey a script.
+    #[derive(Default)]
+    struct Script {
+        /// The results of the reads.
+        reads: VecDeque<Result<Reading, String>>,
+        /// For each send, whether the network refuses it. With no entry, the
+        /// network takes the send.
+        refusals: VecDeque<bool>,
+        events: Vec<Event>,
+    }
+
+    impl Outside for Script {
+        type ReadError = String;
+
+        fn read(&mut self) -> Result<Reading, String> {
+            self.reads.pop_front().expect("the script has this read")
+        }
+
+        fn send(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
+            if self.refusals.pop_front().unwrap_or(false) {
+                self.events.push(Event::Refused);
+                return Err(io::Error::other("the network is down"));
+            }
+            self.events.push(Event::Sent(packets.to_vec()));
+            Ok(())
+        }
+
+        fn wait(&mut self, gap: Duration) {
+            self.events.push(Event::Waited(gap));
+        }
+
+        fn say(&mut self, line: &str) {
+            self.events.push(Event::Said(line.to_owned()));
+        }
+    }
+
+    impl Script {
+        /// The lines that the run said.
+        fn said(&self) -> Vec<&str> {
+            self.events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Said(line) => Some(line.as_str()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The events that are not a line and not a wait.
+        fn sends(&self) -> Vec<Event> {
+            let is_send = |event: &&Event| matches!(event, Event::Sent(_) | Event::Refused);
+            self.events.iter().filter(is_send).cloned().collect()
+        }
+    }
+
+    /// The reading after `step` intervals, in which the user share is 50%.
+    fn reading(step: u32) -> Reading {
+        Reading {
+            ticks: Ticks {
+                user: 50 * step,
+                idle: 50 * step,
+                ..Ticks::default()
+            },
+            pressure_level: 1,
+            free_percent: 40,
+        }
+    }
+
+    /// The event of a frame that shows `samples` samples.
+    fn sent(samples: usize, failed: bool) -> Event {
+        let mut history = History::new(COLUMNS.into());
+        for _ in 0..samples {
+            history.push(Sample::between(&reading(0), &reading(1)));
+        }
+        let frame = Frame::draw(&Bands::one(Band {
+            name: NAME,
+            history: &history,
+            failed,
+        }));
+        Event::Sent(ddp::packets(frame.rgb()))
+    }
+
+    /// Runs `script` until `count` frames went out.
+    fn play(script: &mut Script, interval: &str, count: u64) {
+        let address = address(PLACE).unwrap();
+        run(
+            script,
+            &Settings {
+                name: NAME,
+                address: &address,
+                interval: seconds(interval),
+                count: Some(count),
+            },
+        );
+    }
+
+    #[test]
+    fn each_read_gives_one_frame_and_the_run_ends_after_the_last_frame() {
+        let mut script = Script {
+            reads: (0..3).map(|step| Ok(reading(step))).collect(),
+            ..Script::default()
+        };
+        play(&mut script, "0.25", 3);
+        let wait = Event::Waited(Duration::from_millis(250));
+        let expected = [
+            sent(0, false),
+            wait.clone(),
+            sent(1, false),
+            wait,
+            sent(2, false),
+        ];
+        assert_eq!(script.events, expected);
+    }
+
+    #[test]
+    fn a_long_interval_sends_the_last_frame_again_each_second() {
+        let mut script = Script {
+            reads: (0..2).map(|step| Ok(reading(step))).collect(),
+            ..Script::default()
+        };
+        play(&mut script, "2.5", 2);
+        let expected = [
+            sent(0, false),
+            Event::Waited(Duration::from_secs(1)),
+            sent(0, false),
+            Event::Waited(Duration::from_secs(1)),
+            sent(0, false),
+            Event::Waited(Duration::from_millis(500)),
+            sent(1, false),
+        ];
+        assert_eq!(script.events, expected);
+    }
+
+    #[test]
+    fn a_count_of_0_reads_nothing_and_sends_nothing() {
+        let mut script = Script::default();
+        play(&mut script, "1", 0);
+        assert_eq!(script.events, []);
+    }
+
+    /// A failure of 2 reads says one line at its start and one line at its end.
+    /// The band has the failure mark in between, and its columns stay.
+    #[test]
+    fn a_failed_read_marks_the_band_and_the_run_continues() {
+        let failed = || Err("cannot read /proc/stat: no such file".to_owned());
+        let mut script = Script {
+            reads: VecDeque::from([
+                Ok(reading(0)),
+                Ok(reading(1)),
+                failed(),
+                failed(),
+                Ok(reading(2)),
+                Ok(reading(3)),
+            ]),
+            ..Script::default()
+        };
+        play(&mut script, "1", 6);
+        let expected = [
+            sent(0, false),
+            sent(1, false),
+            sent(1, true),
+            sent(1, true),
+            sent(2, false),
+            sent(3, false),
+        ];
+        assert_eq!(script.sends(), expected);
+        assert_eq!(
+            script.said(),
+            [
+                "cannot read /proc/stat: no such file. The frame of the charts is red until a \
+                 read works. glance reads again after each interval.",
+                "the read of the kernel works again.",
+            ]
+        );
+    }
+
+    /// The failure starts at a repeat of a frame and ends at a repeat, so a
+    /// repeat says its lines as a new frame does.
+    #[test]
+    fn a_failed_send_says_one_line_at_its_start_and_one_at_its_end() {
+        let mut script = Script {
+            reads: (0..2).map(|step| Ok(reading(step))).collect(),
+            refusals: VecDeque::from([false, true, true, false]),
+            ..Script::default()
+        };
+        play(&mut script, "5", 2);
+        let expected = [
+            sent(0, false),
+            Event::Refused,
+            Event::Refused,
+            sent(0, false),
+            sent(0, false),
+            sent(1, false),
+        ];
+        assert_eq!(script.sends(), expected);
+        assert_eq!(
+            script.said(),
+            [
+                "cannot send to the matrix at 192.0.2.10:4048: the network is down. glance sends \
+                 again at least one time each second. If the failure stays, make sure that this \
+                 host can reach 192.0.2.10, for example with ping.",
+                "the send to the matrix at 192.0.2.10:4048 works again.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_failure_says_its_line_again() {
+        let mut script = Script {
+            reads: (0..4).map(|step| Ok(reading(step))).collect(),
+            refusals: VecDeque::from([true, false, true, false]),
+            ..Script::default()
+        };
+        play(&mut script, "1", 4);
+        assert_eq!(script.said().len(), 4, "{:?}", script.said());
     }
 }
