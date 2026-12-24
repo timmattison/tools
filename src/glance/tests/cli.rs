@@ -590,6 +590,7 @@ fn help_describes_more_than_one_host_on_the_matrix() {
         "The bands are in the order of the command line",
         "--local Show this host too, in the top band, above the hosts of --host",
         "Needs --matrix and --host",
+        "Without --matrix, each target has one status item",
     ] {
         assert!(words.contains(expected), "{expected:?} is not in {words}");
     }
