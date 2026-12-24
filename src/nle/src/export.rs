@@ -30,6 +30,9 @@ pub enum ExportProgress {
         done: u64,
         /// The number of frames in the video.
         total: u64,
+        /// The part of the frames that `beta` wrote, in percent. It is 100 only
+        /// when `beta` wrote each frame.
+        percent: u8,
     },
 }
 
@@ -326,7 +329,11 @@ pub(crate) fn parse_progress_line(line: &str) -> Option<ExportProgress> {
     let (done, total) = numbers.split_once(FRAME_LINE_SEPARATOR)?;
     let done: u64 = done.parse().ok()?;
     let total: u64 = total.parse().ok()?;
-    (total > 0 && done <= total).then_some(ExportProgress::Frames { done, total })
+    (total > 0 && done <= total).then_some(ExportProgress::Frames {
+        done,
+        total,
+        percent: 0,
+    })
 }
 
 #[cfg(test)]

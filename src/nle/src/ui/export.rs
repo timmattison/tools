@@ -215,7 +215,7 @@ pub(crate) fn progress_text(progress: Option<ExportProgress>) -> String {
         None => "Export started".to_owned(),
         Some(ExportProgress::Rendering) => "Step 1 of 2: render the edit".to_owned(),
         Some(ExportProgress::Writing) => "Step 2 of 2: write the file".to_owned(),
-        Some(ExportProgress::Frames { done, total }) => {
+        Some(ExportProgress::Frames { done, total, .. }) => {
             format!("Step 2 of 2: frame {done} of {total}")
         }
     }
@@ -336,7 +336,9 @@ pub(super) fn ExportBar(
     let is_video = matches!(kind, ExportKind::Mp4 | ExportKind::Gif);
     let has_theme = is_video || kind == ExportKind::Web;
     let frames = match progress() {
-        Some(ExportProgress::Frames { done, total }) => Some((done.to_string(), total.to_string())),
+        Some(ExportProgress::Frames { done, total, .. }) => {
+            Some((done.to_string(), total.to_string()))
+        }
         _ => None,
     };
     rsx! {

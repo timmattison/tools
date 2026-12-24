@@ -1891,6 +1891,7 @@ async fn a_video_export_shows_its_progress_and_blocks_a_second_click() {
         ExportProgress::Frames {
             done: 30,
             total: 300,
+            percent: 10,
         },
     ];
     let fakes = fakes_with_recording()

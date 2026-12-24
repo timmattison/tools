@@ -213,6 +213,8 @@ fn video_export_args_lists_every_option_in_order() {
         "--resolution",
         "1280x720",
         "--optimize-web",
+        "--progress",
+        "json",
     ]));
     assert_eq!(video_export_args(&opts).unwrap(), expected);
 }
@@ -227,7 +229,12 @@ fn video_export_args_with_no_options_is_the_base_list() {
     let canonical = input.canonicalize().unwrap().to_string_lossy().to_string();
     let mut expected = strings(&["export", "video"]);
     expected.push(canonical);
-    expected.extend(strings(&["--output", &canonical_out(&dir, "out.mp4")]));
+    expected.extend(strings(&[
+        "--output",
+        &canonical_out(&dir, "out.mp4"),
+        "--progress",
+        "json",
+    ]));
     assert_eq!(video_export_args(&opts).unwrap(), expected);
 }
 
@@ -838,7 +845,7 @@ fn run_beta_reports_the_stderr_of_a_failed_beta() {
 /// its first argument names. It gives up after about 20 seconds.
 #[cfg(unix)]
 const WAITING_BETA: &str = "#!/bin/sh\n\
-    echo 'Processed frame 1 / 2'\n\
+    echo '{\"event\":\"frame\",\"done\":1,\"total\":2,\"percent\":50}'\n\
     i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); \
     if [ \"$i\" -gt 200 ]; then echo 'no progress arrived' >&2; exit 1; fi; \
     sleep 0.1; done; exit 0\n";
@@ -857,7 +864,14 @@ fn run_beta_reports_progress_while_beta_runs() {
     }));
 
     assert_eq!(result.unwrap(), "out.mp4");
-    assert_eq!(reported, [ExportProgress::Frames { done: 1, total: 2 }]);
+    assert_eq!(
+        reported,
+        [ExportProgress::Frames {
+            done: 1,
+            total: 2,
+            percent: 50
+        }]
+    );
 }
 
 /// The variable that makes the probe test run. It is set only by the outer

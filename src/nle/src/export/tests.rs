@@ -27,7 +27,7 @@ fn recording() -> Recording {
 pub(crate) const COPYING_BETA: &str = "#!/bin/sh\n\
     cp \"$3\" \"$5\"\n\
     printf '%s\\n' \"$@\" > \"$5.args\"\n\
-    echo 'Processed frame 30 / 60'\n";
+    echo '{\"event\":\"frame\",\"done\":30,\"total\":60,\"percent\":50}'\n";
 
 /// The arguments that `COPYING_BETA` wrote for the output file `output`.
 #[cfg(unix)]
@@ -43,21 +43,42 @@ fn written_args(output: &Path) -> Vec<String> {
 
 #[test]
 fn parse_progress_line_reads_a_frame_line_and_refuses_other_lines() {
-    assert_eq!(
-        parse_progress_line("Processed frame 31 / 300"),
+    let frames = |done, total, percent| {
         Some(ExportProgress::Frames {
-            done: 31,
-            total: 300
+            done,
+            total,
+            percent,
         })
-    );
-    assert_eq!(
-        parse_progress_line("Processed frame 5 / 10 \r"),
-        Some(ExportProgress::Frames { done: 5, total: 10 })
-    );
-    assert_eq!(parse_progress_line("Video export saved to: x.mp4"), None);
-    assert_eq!(parse_progress_line("Processed frame 5 / 0"), None);
-    assert_eq!(parse_progress_line("Processed frame 7 / 3"), None);
-    assert_eq!(parse_progress_line("Processed frame x / 3"), None);
+    };
+    for (line, expected) in [
+        (
+            r#"{"event":"frame","done":31,"total":300,"percent":10}"#,
+            frames(31, 300, 10),
+        ),
+        // A later `beta` can add a key, and a line can end with a `\r`.
+        (
+            "{\"event\":\"frame\",\"done\":10,\"total\":10,\"percent\":100,\"fps\":60}\r",
+            frames(10, 10, 100),
+        ),
+        (r#"{"event":"message","text":"Frames: 32"}"#, None),
+        // A later `beta` can add an event.
+        (r#"{"event":"audio","done":1,"total":2,"percent":50}"#, None),
+        (r#"{"event":"frame","done":5,"total":0,"percent":0}"#, None),
+        (
+            r#"{"event":"frame","done":7,"total":3,"percent":100}"#,
+            None,
+        ),
+        (
+            r#"{"event":"frame","done":2,"total":3,"percent":101}"#,
+            None,
+        ),
+        (r#"{"event":"frame","done":-1,"total":3,"percent":0}"#, None),
+        (r#"{"event":"frame","done":2,"total":3}"#, None),
+        ("Processed frame 31 / 300", None),
+        ("", None),
+    ] {
+        assert_eq!(parse_progress_line(line), expected, "{line:?}");
+    }
 }
 
 #[test]
@@ -139,7 +160,8 @@ fn a_video_export_runs_beta_on_the_rendered_recording() {
             ExportProgress::Writing,
             ExportProgress::Frames {
                 done: 30,
-                total: 60
+                total: 60,
+                percent: 50
             }
         ]
     );
@@ -160,6 +182,8 @@ fn a_video_export_runs_beta_on_the_rendered_recording() {
         "--resolution",
         "1280x720",
         "--optimize-web",
+        "--progress",
+        "json",
     ]
     .map(ToString::to_string)
     .to_vec();
