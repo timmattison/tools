@@ -77,6 +77,9 @@ const SUBCOMMAND_RUNNERS: [&str; 2] = ["uv", "deno"];
 /// It is not a wrapper on its own, because `run` is also a name of a script.
 const RUN_SUBCOMMAND: &str = "run";
 
+/// The words after which `SUBCOMMAND_RUNNERS` get code or a module.
+const RUNNER_CODE: [&str; 3] = ["-m", "--module", EVAL];
+
 /// The subcommands of cargo that link binaries, with their short names.
 /// `nextest` runs the same tests as `test`.
 const SLOW_SUBCOMMANDS: [&str; 5] = ["test", "t", "build", "b", "nextest"];
@@ -625,6 +628,10 @@ impl Reader<'_> {
                 is_after_option = false;
                 continue;
             }
+            if is_after_runner && RUNNER_CODE.contains(&word.text.as_str()) {
+                let reason = format!("the code after `{}` is not shell", word.raw);
+                return self.refuse(&context.file, reason);
+            }
             if word.is_option() {
                 // `sh -c 'text'`, and also `sh -euc 'text'`.
                 if interpreter == Some(Interpreter::Shell)
@@ -720,7 +727,7 @@ impl Reader<'_> {
                 return self.package_manager(word, rest, input, context);
             }
 
-            if word.text.contains('/') || interpreter.is_some() {
+            if word.text.contains('/') || interpreter.is_some() || word.names_a_script() {
                 match self.place(word, context) {
                     Place::File(path) => return self.script(&path, interpreter, context),
                     Place::Outside => return,
