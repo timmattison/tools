@@ -37,8 +37,32 @@ pub enum SelectionError {
 }
 
 impl fmt::Display for SelectionError {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SelectionError::LocalAlone => write!(
+                f,
+                "--local needs --matrix and --host, because it adds this host to the hosts of \
+                 --host. The matrix shows from 1 to {MAX_BANDS} hosts. Give both flags, or \
+                 remove --local"
+            ),
+            SelectionError::ManyWithoutMatrix => write!(
+                f,
+                "--host can occur more than one time only with --matrix, which shows from 1 to \
+                 {MAX_BANDS} hosts. Run glance one time for each host, or give --matrix <ADDRESS>"
+            ),
+            SelectionError::Repeated { destination } => write!(
+                f,
+                "--host {destination} occurs more than one time. The matrix shows from 1 to \
+                 {MAX_BANDS} hosts, and each one is a different host. Give each destination one \
+                 time"
+            ),
+            SelectionError::TooMany(error) => write!(
+                f,
+                "{error}. Each --host counts as one host, and --local counts as one host. \
+                 Remove {} of them",
+                error.count.saturating_sub(MAX_BANDS)
+            ),
+        }
     }
 }
 
@@ -54,8 +78,29 @@ impl Selection {
     /// occurs more than one time, or when there are more than [`MAX_BANDS`]
     /// hosts.
     pub fn hosts(self) -> Result<Bands<Option<Remote>>, SelectionError> {
-        let _ = MAX_BANDS;
-        Ok(Bands::one(None))
+        if self.local && (!self.matrix || self.remotes.is_empty()) {
+            return Err(SelectionError::LocalAlone);
+        }
+        if !self.matrix && self.remotes.len() > 1 {
+            return Err(SelectionError::ManyWithoutMatrix);
+        }
+        // Before the number of the hosts, because the removal of the repeats can
+        // make the number correct.
+        let mut seen: Vec<&Destination> = Vec::new();
+        for Remote { destination, .. } in &self.remotes {
+            if seen.contains(&destination) {
+                return Err(SelectionError::Repeated {
+                    destination: destination.clone(),
+                });
+            }
+            seen.push(destination);
+        }
+        let this_host = (self.local || self.remotes.is_empty()).then_some(None);
+        let hosts = this_host
+            .into_iter()
+            .chain(self.remotes.into_iter().map(Some))
+            .collect();
+        Bands::new(hosts).map_err(SelectionError::TooMany)
     }
 }
 
@@ -137,7 +182,7 @@ mod tests {
             (true, true, &["a", "b", "c"], too_many(4)),
             (true, true, &["a", "b", "c", "d"], too_many(5)),
             (true, false, &["a", "a"], repeated("a")),
-            // One host is too many here only because it occurs two times.
+            // With one `b`, the matrix can show these hosts.
             (true, false, &["a", "b", "c", "b"], repeated("b")),
             (true, true, &[], SelectionError::LocalAlone),
             (false, true, &["a"], SelectionError::LocalAlone),
