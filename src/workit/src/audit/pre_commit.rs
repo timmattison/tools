@@ -66,8 +66,8 @@
 //! the arguments, the words of the call, and the words after the arguments, for
 //! example the `test` of `"$@" test`, with the input that the source gives it. The
 //! words that `shift` removed are not a part of it. The source itself does not
-//! read this command, thus it counts one time. A source with no call has no
-//! arguments.
+//! read this command, thus it counts one time for each call. A source with no
+//! call has no arguments.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
