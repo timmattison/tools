@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::NleError;
-use crate::output_file::{CompleteError, OutputFile};
+use crate::output_file::OutputFile;
 
 /// Load a value from a JSON file, auto-detecting gzip compression via magic bytes.
 ///
@@ -75,12 +75,7 @@ pub(crate) fn save<T: Serialize>(
     let json = serde_json::to_string_pretty(value)
         .map_err(|e| NleError::SaveError(format!("Failed to serialize {noun}: {e}")))?;
 
-    let output = OutputFile::create(path, "").map_err(|e| {
-        NleError::SaveError(format!(
-            "Failed to create temp file for {}: {e}",
-            path.display()
-        ))
-    })?;
+    let output = OutputFile::create(path, "").map_err(NleError::SaveError)?;
     let mut file = output.file();
 
     if compress {
@@ -103,14 +98,5 @@ pub(crate) fn save<T: Serialize>(
     file.sync_all()
         .map_err(|e| NleError::SaveError(format!("Failed to sync file {}: {e}", path.display())))?;
 
-    output.complete().map_err(|error| {
-        NleError::SaveError(match error {
-            CompleteError::Permissions(e) => {
-                format!("Failed to copy permissions to {}: {e}", path.display())
-            }
-            CompleteError::Replace(e) => {
-                format!("Failed to replace file {}: {e}", path.display())
-            }
-        })
-    })
+    output.complete().map_err(NleError::SaveError)
 }

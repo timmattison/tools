@@ -17,7 +17,7 @@ use super::{ExportProgress, Resolution, Theme};
 use crate::annotation::{Annotation, AnnotationPosition, AnnotationTransition};
 use crate::commands::{program_path, resolve_output_path, run_blocking, Machine, VIDEO_ENDINGS};
 use crate::error::NleError;
-use crate::output_file::{CompleteError, OutputFile};
+use crate::output_file::OutputFile;
 use crate::renderers::PreparedRenderers;
 use crate::types::{Event, EventType, Recording};
 
@@ -107,12 +107,7 @@ fn write(
         .extension()
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
-    let file = OutputFile::create(&output, &ending).map_err(|e| {
-        NleError::ExportError(format!(
-            "Failed to create temp file for {}: {e}",
-            output.display()
-        ))
-    })?;
+    let file = OutputFile::create(&output, &ending).map_err(NleError::ExportError)?;
     progress(ExportProgress::Writing);
 
     let events: Vec<_> = recording.events.iter().map(video_event).collect();
@@ -167,16 +162,7 @@ fn write(
             .downcast()
             .unwrap_or_else(|error| NleError::ExportError(format!("{error:#}")))
     })?;
-    file.complete().map_err(|error| {
-        NleError::ExportError(match error {
-            CompleteError::Permissions(e) => {
-                format!("Failed to copy permissions to {}: {e}", output.display())
-            }
-            CompleteError::Replace(e) => {
-                format!("Failed to replace file {}: {e}", output.display())
-            }
-        })
-    })
+    file.complete().map_err(NleError::ExportError)
 }
 
 /// The report that FFmpeg got `done` of `total` frames, or `None` for a frame

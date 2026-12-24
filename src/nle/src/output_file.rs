@@ -13,15 +13,6 @@ pub(crate) struct OutputFile {
     target: PathBuf,
 }
 
-/// Why [`OutputFile::complete`] left the old file as it was.
-#[derive(Debug)]
-pub(crate) enum CompleteError {
-    /// The temp file did not get the permissions of the old file.
-    Permissions(std::io::Error),
-    /// The temp file did not get the name of the output.
-    Replace(std::io::Error),
-}
-
 impl OutputFile {
     /// Makes the temp file of `target` in the folder of `target`. The name of
     /// the temp file ends with `suffix`.
@@ -31,8 +22,8 @@ impl OutputFile {
     /// 0o600, which gives an owner-only file on the first write to a path.
     ///
     /// # Errors
-    /// Returns the error of the system when the temp file cannot be made.
-    pub(crate) fn create(target: &Path, suffix: &str) -> std::io::Result<Self> {
+    /// Returns the message of the error when the temp file cannot be made.
+    pub(crate) fn create(target: &Path, suffix: &str) -> Result<Self, String> {
         let folder = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -44,8 +35,11 @@ impl OutputFile {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o666));
         }
+        let temp = builder
+            .tempfile_in(folder)
+            .map_err(|e| format!("Failed to create temp file for {}: {e}", target.display()))?;
         Ok(Self {
-            temp: builder.tempfile_in(folder)?,
+            temp,
             target: target.to_path_buf(),
         })
     }
@@ -64,18 +58,27 @@ impl OutputFile {
     /// the output.
     ///
     /// # Errors
-    /// Returns a [`CompleteError`], and deletes the temp file.
-    pub(crate) fn complete(self) -> Result<(), CompleteError> {
+    /// Returns the message of the error, and deletes the temp file. The old file
+    /// stays as it was.
+    pub(crate) fn complete(self) -> Result<(), String> {
         if let Ok(old) = std::fs::metadata(&self.target) {
             self.temp
                 .as_file()
                 .set_permissions(old.permissions())
-                .map_err(CompleteError::Permissions)?;
+                .map_err(|e| {
+                    format!(
+                        "Failed to copy permissions to {}: {e}",
+                        self.target.display()
+                    )
+                })?;
         }
-        self.temp
-            .persist(&self.target)
-            .map(drop)
-            .map_err(|e| CompleteError::Replace(e.error))
+        self.temp.persist(&self.target).map(drop).map_err(|e| {
+            format!(
+                "Failed to replace file {}: {}",
+                self.target.display(),
+                e.error
+            )
+        })
     }
 }
 

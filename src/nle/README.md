@@ -1253,16 +1253,17 @@ runs `beta export web` on it. The editor deletes the temporary file when `beta`
 stops.
 
 For a video, the editor draws the frames in its own process, with the crate
-`termvideo`. `beta export video` uses the same crate, thus the two videos look the
-same. The [renderers](#renderers) of the project then draw on each frame. During
-the export, the bar shows the frame count and the percentage, for example `frame 31 of 300 (10%)`. FFmpeg can need more time after
-the last frame. A video export needs no `beta`, but it needs FFmpeg. If the
-editor does not find `ffmpeg`, the error banner gives the command that installs
-it. FFmpeg writes to a hidden temporary file in the folder of the video, and the
-file gets its name only after a complete export. If the editor stops during an
-export, that temporary file (`.tmp….mp4` or `.tmp….gif`) can stay, and you can
-delete it. The export fails when a frame has a larger area than FFmpeg can open,
-which is about 268 million pixels.
+`termvideo`. `beta export video` uses the same crate, thus the two videos look
+the same. The [renderers](#renderers) of the project then draw on each frame.
+During the export, the bar shows the frame count and the percentage, for example
+`frame 31 of 300 (10%)`. FFmpeg can need more time after the last frame. A video
+export needs no `beta`, but it needs FFmpeg. If the editor does not find
+`ffmpeg`, the error banner gives the command that installs it. FFmpeg writes to
+a hidden temporary file in the folder of the video, and the file gets its name
+only after a complete export. If the editor stops during an export, that
+temporary file (`.tmp….mp4` or `.tmp….gif`) can stay, and you can delete it. The
+export fails when a frame has a larger area than FFmpeg can open, which is about
+268 million pixels.
 
 When an export ends, the bar shows the path of the file. If the export fails, the
 error banner shows the reason. A long reason scrolls in the banner, and the
