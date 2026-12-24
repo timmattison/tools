@@ -124,9 +124,10 @@ pub fn directories(named: &[PathBuf], problems: &mut Vec<Problem>) -> Vec<Direct
 }
 
 /// Each workspace whose root manifest is below one of `directories`, sorted by
-/// path. A directory with no workspace is a problem. A workspace with a member
-/// below a directory, and with its root above it, is a problem too, also when
-/// the directory holds a different workspace.
+/// path. A directory with no workspace is a problem, unless it is below a
+/// different one of `directories`. A workspace with a member below a directory,
+/// and with its root above it, is a problem too, also when the directory holds
+/// a different workspace.
 pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec<Workspace> {
     let mut packages = BTreeSet::new();
     for directory in directories {
@@ -198,7 +199,12 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
     }
 
     for directory in directories {
-        if found.keys().any(|root| directory.holds(root))
+        // The argument above it answers for a directory that two arguments hold.
+        let is_in_another = directories
+            .iter()
+            .any(|other| other.path != directory.path && other.holds(&directory.path));
+        if is_in_another
+            || found.keys().any(|root| directory.holds(root))
             || problems
                 .iter()
                 .any(|problem| directory.holds(&problem.path))

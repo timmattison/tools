@@ -169,6 +169,8 @@ A directory can hold members of a workspace whose root manifest is above it. Thi
 directory holds a different workspace. The error names the root. The repository of the members is not
 complete.
 
+A directory with no Cargo workspace is not an error when it is below a different directory of the run.
+
 ### JSON
 
 `--json` prints one JSON document and nothing else:
