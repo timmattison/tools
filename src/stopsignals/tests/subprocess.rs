@@ -93,6 +93,11 @@ const UNMAPPABLE_STACK_BYTES: &str = "72057594037927936";
 /// The time that a child waits to see that nothing arrives.
 const QUIET: Duration = Duration::from_millis(300);
 
+/// The mode that registers with `StopSignals::register()`, raises each signal
+/// of [`RAISE_VARIABLE`], and reports the signal of each of two calls of
+/// `recv`.
+const EACH: &str = "each";
+
 /// The variable that holds the signals that [`child`] raises, as numbers with
 /// a space between them.
 const RAISE_VARIABLE: &str = "STOPSIGNALS_TEST_RAISE";
@@ -256,6 +261,24 @@ fn wait_for_the_first_signal(bound: Option<Duration>) -> Option<c_int> {
     })
 }
 
+/// Registers with `StopSignals`, raises each signal of [`RAISE_VARIABLE`], and
+/// then reports the signal of each of two calls of `recv`. Each raised signal is
+/// thus ready before the first call. A call that never returns ends with the
+/// alarm of the child.
+fn raise_and_receive_two_signals() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut signals = stopsignals::StopSignals::register().expect("register the signals");
+        signals_to_raise().into_iter().for_each(raise);
+        for _ in 0..2 {
+            report(&signals.recv().await.to_string());
+        }
+    });
+}
+
 /// Reads with `read_in_thread()`, and raises one signal at a time. It waits
 /// for the report of the handler before it raises the next one. It does not
 /// wait after a signal that is still set to ignore, because that signal cannot
@@ -348,6 +371,7 @@ fn child() {
                 None => report(NO_SIGNAL),
             }
         }
+        EACH => raise_and_receive_two_signals(),
         IN_THREAD => raise_to_a_thread(),
         IN_NO_THREAD => raise_after_the_return(),
         other => panic!("unknown mode {other}"),
@@ -564,6 +588,15 @@ fn the_wait_never_ends_when_the_parent_ignores_each_stop_signal() {
     assert!(ended.status.success(), "{:?}", ended.status);
 }
 
+/// Both signals are ready at the first call. The second call must give the one
+/// that the first call did not give.
+#[test]
+fn two_signals_that_are_ready_at_the_same_time_are_both_received() {
+    let ended = run(EACH, &[], &[SIGINT, SIGTERM]);
+    assert_eq!(ended.reports, [SIGINT.to_string(), SIGTERM.to_string()]);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
 /// Gives the report of a signal that the handler got on its thread.
 fn arrival(signal: c_int) -> String {
     format!("{signal} {READER_NAME}")
@@ -574,6 +607,13 @@ fn the_handler_gets_each_stop_signal_in_order_on_the_named_thread() {
     let all = [SIGHUP, SIGINT, SIGTERM];
     let ended = run(IN_THREAD, &[], &all);
     assert_eq!(ended.reports, all.map(arrival), "{:?}", ended.status);
+    assert!(ended.status.success(), "{:?}", ended.status);
+}
+
+#[test]
+fn a_hangup_that_the_parent_ignores_is_not_received() {
+    let ended = run(EACH, &[SIGHUP], &[SIGHUP, SIGINT, SIGTERM]);
+    assert_eq!(ended.reports, [SIGINT.to_string(), SIGTERM.to_string()]);
     assert!(ended.status.success(), "{:?}", ended.status);
 }
 

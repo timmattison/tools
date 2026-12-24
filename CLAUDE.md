@@ -257,7 +257,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   `cdknuke`, and the end-to-end tests of a dry run and a real run
 - `nwt` - the usage error that clap gives for the removed `--tmux` flag
 - `prcp` - the `--shell-setup` refusal and help tests, and the end-to-end tests of
-  `-R`, the landing preview, and the final check
+  `-R`, the landing preview, the final check, and the stop signals
 - `prgz` - render tests of the closing report
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
@@ -936,7 +936,8 @@ fits the tool:
 | reads a flag in its loop | `register_flag(&flag)` |
 | reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
 | does the same, and makes an output file | `register_flag_then_exit_with_partial_file(&flag, &partial)` |
-| waits in a future (feature `tokio`) | `first_stop_signal()` |
+| waits in a future for one signal (feature `tokio`) | `first_stop_signal()` |
+| waits in a future for each signal (feature `tokio`) | `StopSignals::register()`, then `recv()` |
 
 ```rust
 let stop = Arc::new(AtomicBool::new(false));
@@ -965,8 +966,11 @@ while !stop.load(Ordering::SeqCst) {
   is the exception: a run that the first signal stops is a failed run and exits
   1, and only a second signal gives this status. A tool for which a stop is the
   normal end exits 0, for example `wb` and `faulte tui`.
+- A tool that obeys more than one signal keeps one `StopSignals` for its whole
+  run. A second registration does not see a signal that arrived before it.
 - No call site needs a `#[cfg(unix)]`. On a platform with no Unix signals, the
-  functions register nothing, and `first_stop_signal` waits for Ctrl-C.
+  functions register nothing, and `first_stop_signal` and `StopSignals` wait for
+  Ctrl-C.
 
 A test states the dispositions of the binary that it starts. `cargo test` under
 `nohup` gives an ignored SIGHUP to each child, and such a test then measures the
@@ -1064,13 +1068,14 @@ states its exemption in the same way.
   through `read_in_thread`, and the exit status
 - `prgz` - the stop of a compression, through
   `register_flag_then_exit_with_partial_file`
+- `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
+  SIGINT, through `StopSignals`
 
 ### Tools That Still Register Directly
 
 Each of these sites carries an `#[expect]` that names its issue. Remove the line
 here when the tool moves.
 
-- `prcp` - issue #662
 - `subito` - issue #664
 
 ## Time Limits of Waits in Tests
