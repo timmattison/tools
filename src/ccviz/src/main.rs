@@ -49,7 +49,7 @@ enum View {
     Replay(ReplayArgs),
     /// Makes a 3D model of the activity of one year, with one column for each day
     ///
-    /// The subcommand writes a script for Sculta (https://github.com/wrong-nebula/sculta)
+    /// The subcommand writes a script for Sculta <https://github.com/wrong-nebula/sculta>
     /// and starts the command `sculta`, which makes the model and an image of it.
     /// The model holds the totals of the days, the year, and the text `Claude Code`.
     /// It never holds the name of a project, a path, or the text of a session.

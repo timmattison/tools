@@ -1,16 +1,22 @@
 //! The subcommand `ccviz skyline`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate};
 
-use crate::skyline::grid::{Scale, Year};
-use crate::source::{SourceArgs, SourceError};
-use crate::table::Measure;
+use crate::skyline::engine::EngineError;
+use crate::skyline::grid::{EmptyYear, Grid, Scale, Year};
+use crate::source::{self, SourceArgs, SourceError, WriteError};
+use crate::table::{daily_totals, Layers, Measure};
 
 pub mod engine;
 pub mod grid;
 pub mod script;
+
+/// The files of a model when the user names none.
+const DEFAULT_MODEL: [&str; 2] = ["ccviz-skyline.glb", "ccviz-skyline.png"];
+/// The file of the script when the user names none.
+const DEFAULT_SCRIPT: &str = "ccviz-skyline.sculta";
 
 /// The options of `ccviz skyline`.
 #[derive(Debug, clap::Args)]
@@ -47,7 +53,21 @@ pub struct SkylineArgs {
 
 /// Options that have no meaning, or that do not go together.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UsageError {}
+pub enum UsageError {
+    /// The year does not have four digits.
+    #[error("the year {0} does not have four digits. Give a year as YYYY, for example 2026")]
+    Year(i32),
+    /// More than one file for one script.
+    #[error("--script-only writes one file, thus it takes only one --output")]
+    ScriptFiles,
+    /// `sculta` cannot write to this path.
+    #[error(
+        "the path {} holds a comma, and sculta reads a comma as the end of a path. Give a path \
+         with no comma",
+        .0.display()
+    )]
+    Comma(PathBuf),
+}
 
 /// A run of `ccviz skyline` that failed. Each message gives the next step.
 #[derive(Debug, thiserror::Error)]
@@ -55,12 +75,45 @@ pub enum SkylineError {
     /// The transcripts cannot be read.
     #[error(transparent)]
     Source(#[from] SourceError),
+    /// The year has no value.
+    #[error(
+        "the transcripts below {} hold no {unit} in {year}. Give a different year with --year \
+         <YYYY>, or a different directory with --projects-dir <DIR>.",
+        projects_dir.display()
+    )]
+    Empty {
+        /// The directory of the transcripts.
+        projects_dir: PathBuf,
+        /// What the measure counts.
+        unit: &'static str,
+        /// The year of the model.
+        year: i32,
+    },
+    /// The script cannot be written.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// The model cannot be made.
+    #[error(transparent)]
+    Engine(#[from] EngineError),
 }
 
 /// What a run makes.
+///
+/// Only [`SkylineArgs::job`] makes a job, thus `sculta` can write to each file
+/// of a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     year: Year,
+    files: Files,
+}
+
+/// The files of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Files {
+    /// Only the script.
+    Script(PathBuf),
+    /// The files that `sculta` makes from the script.
+    Model(Vec<PathBuf>),
 }
 
 impl SkylineArgs {
@@ -70,22 +123,55 @@ impl SkylineArgs {
     ///
     /// Returns a [`UsageError`] when the options name no job.
     pub fn job(&self, today: NaiveDate) -> Result<Job, UsageError> {
-        let _ = (self.year, today.year());
-        Ok(Job {
-            year: Year::new(2026).unwrap_or_else(|| unreachable!("2026 has four digits")),
-        })
+        let number = self.year.unwrap_or(today.year());
+        let year = Year::new(number).ok_or(UsageError::Year(number))?;
+        let files = match (self.script_only, &self.output[..]) {
+            (true, []) => Files::Script(DEFAULT_SCRIPT.into()),
+            (true, [path]) => Files::Script(path.clone()),
+            (true, _) => return Err(UsageError::ScriptFiles),
+            (false, []) => Files::Model(DEFAULT_MODEL.map(PathBuf::from).into()),
+            (false, paths) => match paths.iter().find(|path| holds_comma(path)) {
+                Some(path) => return Err(UsageError::Comma(path.clone())),
+                None => Files::Model(paths.into()),
+            },
+        };
+        Ok(Job { year, files })
     }
 
-    /// Reads the transcripts, and makes the files of `job`.
+    /// Reads the transcripts, makes the files of `job`, and prints the path of
+    /// each file.
     ///
     /// # Errors
     ///
     /// Returns a [`SkylineError`] when there is nothing to draw, or when a file
     /// cannot be made. A transcript that cannot be read is not an error.
     pub fn run(&self, job: &Job) -> Result<(), SkylineError> {
-        let _ = (job, self.source.read()?);
+        let (projects_dir, reading) = self.source.read()?;
+        let totals = daily_totals(&reading.entries, self.measure, &chrono::Local);
+        let grid =
+            Grid::new(job.year, &totals, self.scale).map_err(|EmptyYear| SkylineError::Empty {
+                projects_dir,
+                unit: Layers::Projects(self.measure).unit(),
+                year: job.year.number(),
+            })?;
+        let script = script::script(&grid);
+        match &job.files {
+            Files::Script(path) => source::write_file(path, script)?,
+            Files::Model(paths) => {
+                engine::make_model(&self.sculta, &script, paths)?;
+                for path in paths {
+                    source::print_path(path);
+                }
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether `sculta` reads `path` as more than one path. It divides the value of
+/// `--out` at each comma, and it has no escape for a comma.
+fn holds_comma(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().contains(&b',')
 }
 
 #[cfg(test)]

@@ -305,6 +305,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `aws2env` - the value of each credential it prints, when the value needs
   quotes. A value that holds only letters, digits, `_`, `-`, `.` and `/`
   prints bare, because a person reads that output before they paste it
+- `ccviz` - the command line of `sculta` that `ccviz skyline` prints when
+  `sculta` fails
 - `chf` - the session id in the shell script it runs, and in the command it
   prints for a person to paste
 - `crap` - the paths that the tests of the shell function put into the fake
@@ -1247,10 +1249,10 @@ file.
 
 ### Crates Currently Using testwait
 
-`beta`, `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
-`httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`, `popstop`, `prgz`,
-`repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `termvideo`,
-`thermal-watch`, `wb`, `wdid`, `wn`.
+`beta`, `bibibi`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`,
+`glance`, `gsw`, `httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`,
+`popstop`, `prgz`, `repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`,
+`termvideo`, `thermal-watch`, `wb`, `wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
