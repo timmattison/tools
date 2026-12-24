@@ -731,6 +731,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_narrow_window_keeps_the_labels_large_and_scrolls_the_graph() {
+        let page = page(&three_layers());
+        let pixels = |selector: &str, property: &str| -> f64 {
+            page.split_once(&format!("\n{selector} {{ "))
+                .and_then(|(_, rule)| rule.split_once(" }")?.0.split_once(property))
+                .and_then(|(_, value)| value.split_once("px")?.0.parse().ok())
+                .unwrap_or(0.0)
+        };
+
+        // The size of the font is in the units of the `viewBox`.
+        let label = pixels("text", "font-size: ") * pixels("svg", "min-width: ") / WIDTH;
+        assert!(label >= 11.0, "a label can have a height of {label} px");
+        assert!(page.contains("<div class=\"scroll\">\n<svg "), "{page}");
+        assert!(page.contains(".scroll { overflow-x: auto; }"), "{page}");
+    }
+
     /// Runs the script of the page under `node`, with a document that holds the
     /// attributes of the page, and gives what `actions` prints.
     fn run_script(page: &str, actions: &str) -> String {
