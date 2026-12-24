@@ -13,8 +13,8 @@ use crate::filters::time_dilation::{self, Speed};
 use crate::pipeline::{Knot, TimeMap};
 use crate::preview::PreviewTheme;
 use crate::types::{
-    AppliedFilter, Clip, ClipId, EditProject, Event, EventType, Recording, TimelineTrack, TrackId,
-    Transition,
+    AppliedFilter, Clip, ClipId, EditProject, Event, EventType, FilterKind, FilterOptions,
+    Recording, TimelineTrack, TrackId, Transition,
 };
 
 /// The length of the fixture recording, in seconds.
@@ -612,4 +612,109 @@ fn a_pause_that_stops_the_render_can_be_removed() {
     editor.apply_renderable(edit).unwrap();
 
     assert!(editor.project().filters.is_empty());
+}
+
+/// The message of a change that the pause past the end does not permit.
+const PAST_END_REFUSAL: &str = "Edit refused: the recording does not render, so this change can move a later pause. Remove the pause past the end first";
+
+/// An editor of a project that does not render, because two pauses are past
+/// the end. The speed 0.5 doubled the 60 s recording for the clicks, and then
+/// the speed went away. The pauses have the durations 4 s, 1 s, 2 s, and 3 s,
+/// and the durations are their names. The pause of 1 s is at 40 s of the
+/// project.
+fn two_pauses_past_the_end() -> Editor {
+    let slow = time_dilation::applied(FilterRegion::All, Speed::new(0.5).unwrap());
+    let mut editor = editor_with(vec![slow]);
+    for (time, duration) in [(5.0, 4.0), (20.0, 1.0), (50.0, 2.0), (55.0, 3.0)] {
+        click(&mut editor, time, duration);
+    }
+    editor.apply(Edit::RemoveFilter { index: 0 }).unwrap();
+    assert!(editor.render().is_err());
+    editor
+}
+
+/// Removes the pause of `duration` as the pause panel does: with a render
+/// check only when the project renders already.
+fn remove_by_duration(editor: &mut Editor, duration: f64) -> Result<(), NleError> {
+    let index = pause_marks(editor)
+        .iter()
+        .find(|mark| mark.duration == seconds(duration))
+        .expect("a pause of the duration")
+        .index;
+    let renders = editor.rendered_stages().is_ok();
+    let edit = remove_pause(editor, index)?.expect("an edit");
+    if renders {
+        editor.apply_renderable(edit)
+    } else {
+        editor.apply(edit)
+    }
+}
+
+#[test]
+fn the_removal_of_a_pause_moves_no_later_pause_of_a_project_that_does_not_render() {
+    for order in [
+        [4.0, 2.0, 3.0],
+        [4.0, 3.0, 2.0],
+        [2.0, 4.0, 3.0],
+        [2.0, 3.0, 4.0],
+        [3.0, 4.0, 2.0],
+        [3.0, 2.0, 4.0],
+    ] {
+        let mut editor = two_pauses_past_the_end();
+        let mut left = order.to_vec();
+        for _pass in 0..2 {
+            left.retain(|&duration| {
+                let Err(failure) = remove_by_duration(&mut editor, duration) else {
+                    return false;
+                };
+                assert_eq!(duration, 4.0, "{order:?}: {failure}");
+                assert_eq!(failure.to_string(), PAST_END_REFUSAL, "{order:?}");
+                true
+            });
+        }
+
+        assert!(left.is_empty(), "{order:?}: {left:?} stay");
+        assert_places_with(&format!("{order:?}"), &editor, &[(40.0, 1.0)]);
+    }
+}
+
+#[test]
+fn a_new_duration_of_a_pause_moves_no_later_pause_of_a_project_that_does_not_render() {
+    let editor = two_pauses_past_the_end();
+
+    let refused = resize_pause(&editor, 0, seconds(60.0));
+
+    assert_eq!(
+        refused.map_err(|failure| failure.to_string()),
+        Err(PAST_END_REFUSAL.to_owned())
+    );
+}
+
+#[test]
+fn a_filter_that_does_not_run_holds_each_pause_but_the_last_one() {
+    let absent = AppliedFilter {
+        kind: FilterKind::new("absent"),
+        region: FilterRegion::All,
+        options: FilterOptions::new(),
+    };
+    let project = EditProject {
+        filters: vec![absent.clone(), pause(10.0, 2.0), pause(20.0, 1.0)],
+        ..EditProject::from_recording(recording()).unwrap()
+    };
+    let mut editor = Editor::new(project, Arc::new(crate::filters::registry())).unwrap();
+    let failure = editor.render().unwrap_err();
+
+    let refused = remove_pause(&editor, 1);
+
+    assert_eq!(
+        refused.map_err(|refusal| refusal.to_string()),
+        Err(format!(
+            "Edit refused: the recording does not render, so this change can move a later pause. Start with the last pause of the panel, or correct this error first: {failure}"
+        ))
+    );
+    for index in [2, 1] {
+        let edit = remove_pause(&editor, index).unwrap().unwrap();
+        editor.apply(edit).unwrap();
+    }
+    assert_eq!(editor.project().filters, vec![absent]);
 }
