@@ -11,6 +11,7 @@ use std::sync::Arc;
 use self::video::Video;
 use crate::commands::{run_beta, run_blocking, save_recording_to, web_export_args, Machine};
 use crate::error::NleError;
+use crate::renderers::PreparedRenderers;
 use crate::types::{ExportOptions, Recording};
 
 pub(crate) mod video;
@@ -179,6 +180,13 @@ pub enum ExportTarget {
 }
 
 impl ExportTarget {
+    /// Whether the renderers of a project draw on this export. Only a video has
+    /// frames.
+    #[must_use]
+    pub fn takes_renderers(&self) -> bool {
+        matches!(self, Self::Video { .. })
+    }
+
     /// The theme that the export draws the terminal in. A recording file has no
     /// theme, because the viewer picks it.
     #[must_use]
@@ -200,7 +208,8 @@ pub struct ExportRequest {
 }
 
 /// Write the rendered `recording` as `request` asks, and report each stage
-/// through `progress`. The export reads `recording` and makes no copy of it.
+/// through `progress`. The `renderers` draw on each frame of a video. A recording
+/// file and a web page have no frame, thus they ignore the renderers.
 ///
 /// The output path goes to `beta` and to the writer of a recording as text.
 /// Thus an output path that is not valid UTF-8 is refused before the first
@@ -212,14 +221,16 @@ pub struct ExportRequest {
 /// `NleError::SaveError` when a recording file is refused or cannot be
 /// written, and `NleError::ExportError` when the output path of a web page
 /// or a video is refused, when the work file cannot be written, when `beta`
-/// or FFmpeg cannot start, or when it fails. A panic in the work becomes
-/// `NleError::TaskError`.
+/// or FFmpeg cannot start, or when it fails. A renderer that fails gives
+/// `NleError::RenderError`, and a panic in the work gives `NleError::TaskError`.
 pub async fn export_recording(
     recording: Arc<Recording>,
+    renderers: PreparedRenderers,
     request: ExportRequest,
     progress: impl FnMut(ExportProgress) + Send + 'static,
 ) -> Result<PathBuf, NleError> {
-    export_recording_with(recording, request, progress, Machine::of_the_user()).await
+    let machine = Machine::of_the_user();
+    export_recording_with(recording, renderers, request, progress, machine).await
 }
 
 /// The name of the work file that holds the rendered recording for `beta`.
@@ -229,6 +240,7 @@ const WORK_FILE_NAME: &str = "render.json";
 /// its own.
 pub(crate) async fn export_recording_with(
     recording: Arc<Recording>,
+    renderers: PreparedRenderers,
     request: ExportRequest,
     progress: impl FnMut(ExportProgress) + Send + 'static,
     machine: Machine,
@@ -254,7 +266,7 @@ pub(crate) async fn export_recording_with(
                 resolution,
                 optimize_web,
             };
-            video::export(recording, video, machine, progress).await?;
+            video::export(recording, renderers, video, machine, progress).await?;
         }
     }
     Ok(request.output_path)

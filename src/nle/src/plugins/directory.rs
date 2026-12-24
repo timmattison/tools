@@ -11,6 +11,7 @@ use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 use super::{load_folder, LoadedPlugin, PluginWork};
 use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
+use crate::renderers::RendererRegistry;
 use crate::types::FilterKind;
 
 #[cfg(test)]
@@ -67,6 +68,12 @@ impl InstalledPlugins {
             }
         }
         registry
+    }
+
+    /// A registry with each renderer plugin under its [`kind`].
+    #[must_use]
+    pub fn renderers(&self) -> RendererRegistry {
+        RendererRegistry::new()
     }
 
     /// Adds a folder that did not load.

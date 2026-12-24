@@ -10,15 +10,21 @@ use std::time::{Duration, Instant};
 use nle_plugins::{LogSource, CALL_LOG_BYTES, FIXED_TIME};
 
 use super::fixtures::{
-    build, components, host, install, install_conformance_analyzer_in, ANALYZER, CONFORMANCE,
-    EVENT_FORM, IN_PLACE_FORM, SPAN_FORM,
+    build, components, host, install, install_conformance_analyzer_in, install_conformance_as,
+    ANALYZER, CONFORMANCE, EVENT_FORM, IN_PLACE_FORM, RENDERER, SPAN_FORM,
 };
 use super::*;
+use crate::error::NleError;
+#[cfg(unix)]
+use crate::export::video::tests::{frames_with, pixel, FRAME_HEIGHT, FRAME_WIDTH};
 use crate::filters::time_dilation;
 use crate::pipeline::{FilterRegistry, TerminalSize};
+#[cfg(unix)]
+use crate::renderers::PreparedRenderers;
+use crate::renderers::RendererRegistry;
 use crate::types::{
-    AppliedFilter, ChapterId, ChapterMarker, EditProject, FilterKind, FilterOptions, FilterRegion,
-    Recording, Seconds,
+    AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, EditProject, FilterKind,
+    FilterOptions, FilterRegion, Recording, Seconds,
 };
 
 /// The kind of the plugin under test in a registry.
@@ -391,6 +397,190 @@ fn each_failure_of_an_analyzer_names_the_plugin_and_its_cause() {
         assert!(error.contains(cause), "{probe}: {error}");
         assert!(!error.contains("range"), "{probe}: {error}");
     }
+}
+
+/// The registry of the renderer in `folder`, under [`PLUGIN_KIND`], and the
+/// plugin with its log.
+fn renderers_in(folder: &Path, limits: Limits) -> (RendererRegistry, LoadedPlugin) {
+    let plugin = load(host(), folder, limits).unwrap_or_else(|error| panic!("{error}"));
+    let PluginWork::Renderer(renderer) = &plugin.work else {
+        panic!("the plugin is no renderer");
+    };
+    let mut registry = RendererRegistry::new();
+    registry.register(FilterKind::new(PLUGIN_KIND), Arc::clone(renderer));
+    (registry, plugin)
+}
+
+/// The frames of an export that the plugin drew on with `options`.
+#[cfg(unix)]
+fn drawn(registry: &RendererRegistry, options: FilterOptions) -> Result<Vec<Vec<u8>>, NleError> {
+    let renderers = registry.prepare(&[AppliedRenderer {
+        kind: FilterKind::new(PLUGIN_KIND),
+        options,
+    }])?;
+    frames_with(renderers)
+}
+
+/// The frames of an export with a probe of the conformance plugin as a renderer,
+/// and the plugin with its log.
+#[cfg(unix)]
+fn renderer_probe(
+    name: &str,
+    argument: &str,
+    limits: Limits,
+) -> (Result<Vec<Vec<u8>>, NleError>, LoadedPlugin) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    install_conformance_as("renderer", folder.path());
+    let (registry, plugin) = renderers_in(folder.path(), limits);
+    let options = FilterOptions::new()
+        .with("probe", name)
+        .with("argument", argument);
+    (drawn(&registry, options), plugin)
+}
+
+/// The frames of the same export with no renderer.
+#[cfg(unix)]
+fn plain_frames() -> Vec<Vec<u8>> {
+    frames_with(PreparedRenderers::default()).expect("the export completes")
+}
+
+/// The bar has the height of 1.5 cells of 53 px, thus it starts at row 293 of the
+/// 373 rows. With the opacity 1 and no caption, each pixel of it is black.
+#[cfg(unix)]
+#[test]
+fn the_example_renderer_draws_its_bar_on_each_frame() {
+    let folder = install(RENDERER);
+    let (registry, _) = renderers_in(folder.path(), Limits::default());
+    let black = FilterOptions::new().with("text", "").with("opacity", 1.0);
+    let plain = plain_frames();
+
+    let frames = drawn(&registry, black).expect("the export completes");
+
+    let row_bytes = FRAME_WIDTH * 3;
+    assert_eq!(frames.len(), plain.len());
+    for (frame, plain) in frames.iter().zip(&plain) {
+        let (above, bar) = frame.split_at(293 * row_bytes);
+        assert!(above == &plain[..above.len()], "the bar starts too high");
+        assert!(bar.iter().all(|byte| *byte == 0), "the bar has a gap");
+    }
+
+    let caption = drawn(&registry, FilterOptions::new().with("text", "é M"));
+    let caption = caption.expect("the export completes");
+    let has_white = |frame: &Vec<u8>| frame[293 * row_bytes..].contains(&255);
+    assert!(caption.iter().all(has_white), "the caption is not there");
+}
+
+/// The frame is the only target of a renderer. A draw at each side of it, and far
+/// from it, changes no byte of the video.
+#[cfg(unix)]
+#[test]
+fn a_renderer_cannot_write_outside_the_frame() {
+    let (frames, _) = renderer_probe("outside", "", Limits::default());
+    let plain = plain_frames();
+    assert!(
+        frames.expect("the draws give no error") == plain,
+        "a draw outside the frame changed a pixel"
+    );
+
+    // A box of 10 by 10 px around each corner gives the 5 by 5 px in the frame.
+    let (frames, _) = renderer_probe("edges", "", Limits::default());
+    for (frame, plain) in frames.expect("the export completes").iter().zip(&plain) {
+        for y in 0..FRAME_HEIGHT {
+            for x in 0..FRAME_WIDTH {
+                let is_corner = (x < 5 || x >= FRAME_WIDTH - 5) && (y < 5 || y >= FRAME_HEIGHT - 5);
+                let expected = if is_corner {
+                    [255, 0, 0]
+                } else {
+                    pixel(plain, x, y)
+                };
+                assert_eq!(pixel(frame, x, y), expected, "({x}, {y})");
+            }
+        }
+    }
+}
+
+/// The plugin asks for the input of the last 0.3 s, and the recording has one
+/// input event at 0.25 s.
+#[cfg(unix)]
+#[test]
+fn the_screen_and_the_context_of_a_frame_cross_the_boundary() {
+    let (frames, plugin) = renderer_probe("echo", "", Limits::default());
+    assert!(
+        frames.expect("the export completes") == plain_frames(),
+        "a renderer that draws nothing changed the frame"
+    );
+    let lines: Vec<String> = plugin
+        .log
+        .lines()
+        .into_iter()
+        .filter(|line| line.source == LogSource::Info)
+        .map(|line| line.text)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            r#"0 s, 2 x 1, "a ", cursor Some((1, 0)), left 80, input []"#,
+            r#"0.25 s, 2 x 1, "a ", cursor Some((1, 0)), left 80, input ["0.25 Input é"]"#,
+            r#"0.5 s, 2 x 1, "ab", cursor Some((1, 0)), left 80, input ["0.25 Input é"]"#,
+            r#"0.75 s, 2 x 1, "ab", cursor Some((1, 0)), left 80, input []"#,
+        ]
+    );
+}
+
+/// A draw that the host refuses, a trap, an `err` answer, and each limit stop the
+/// export. The text names the renderer, the time, the plugin, and the cause.
+#[cfg(unix)]
+#[test]
+fn each_failure_of_a_renderer_names_the_plugin_and_its_cause() {
+    let limits = Limits {
+        memory_bytes: 64 << 20,
+        deadline: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let short = Limits {
+        deadline: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    components();
+    for (probe, limits, cause) in [
+        ("error", limits, "answered an error: no 日本語"),
+        ("refused", limits, "answered an error: error: "),
+        ("trap", limits, "trapped"),
+        ("exit", limits, "called `exit`"),
+        ("loop", limits, "units of fuel"),
+        ("memory", limits, "bytes of memory"),
+        ("host-time", short, "did not end in 0.2 s"),
+    ] {
+        let result = without_a_wait(move || renderer_probe(probe, "no 日本語", limits).0);
+        let Err(NleError::RenderError(error)) = result else {
+            panic!("{probe}: the export does not fail with a render error");
+        };
+        let start = format!(
+            "renderer \"{PLUGIN_KIND}\" failed on the frame at 0.00 s: the plugin \
+             `conformance` 0.1.0 "
+        );
+        assert!(error.starts_with(&start), "{probe}: {error}");
+        assert!(error.contains(cause), "{probe}: {error}");
+        assert!(!error.contains("range"), "{probe}: {error}");
+    }
+}
+
+/// The host reads the options before the first frame, thus FFmpeg does not start.
+#[test]
+fn a_wrong_option_of_a_renderer_fails_before_the_first_frame() {
+    let folder = install(RENDERER);
+    let (registry, _) = renderers_in(folder.path(), Limits::default());
+
+    let prepared = registry.prepare(&[AppliedRenderer {
+        kind: FilterKind::new(PLUGIN_KIND),
+        options: FilterOptions::new().with("opacity", 2),
+    }]);
+
+    let Err(NleError::RenderError(error)) = prepared else {
+        panic!("the opacity 2 is above the largest value");
+    };
+    assert!(error.contains("`caption-bar` 0.1.0"), "{error}");
+    assert!(error.contains("`opacity`"), "{error}");
 }
 
 #[test]

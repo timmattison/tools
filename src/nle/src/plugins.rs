@@ -16,7 +16,8 @@ use crate::pipeline::{
     FilterFn, FilterRegistry, InPlaceFilterFn, Knot, Mark, RegionView, Span, SpanContext,
     SpanFilterFn,
 };
-use crate::types::{Event, EventType, FilterKind};
+use crate::renderers::{FrameView, RendererFn};
+use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 pub mod directory;
 #[cfg(test)]
@@ -70,7 +71,7 @@ pub enum PluginWork {
     /// It reads the edited recording.
     Analyzer(Arc<AnalyzerFn>),
     /// It draws on the frames of a video.
-    Renderer,
+    Renderer(Arc<RendererFn>),
 }
 
 /// A plugin that the editor loaded.
@@ -113,7 +114,11 @@ fn load_folder(
 /// The function that calls `plugin`.
 fn work(plugin: Plugin) -> PluginWork {
     PluginWork::Filter(match plugin {
-        Plugin::Renderer(_) => return PluginWork::Renderer,
+        Plugin::Renderer(_) => {
+            return PluginWork::Renderer(Arc::new(|_: &FilterOptions| {
+                Ok(Box::new(|canvas, _: &FrameView<'_>| Ok(canvas)))
+            }))
+        }
         Plugin::Analyzer(plugin) => {
             return PluginWork::Analyzer(Arc::new(move |events, options| {
                 plugin

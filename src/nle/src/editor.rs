@@ -10,6 +10,7 @@ use crate::commands::Machine;
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
+use crate::renderers::{PreparedRenderers, RendererRegistry};
 use crate::types::{
     AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
     EditProject, Recording, Seconds, TimelineTrack, TrackId, Transition,
@@ -821,10 +822,13 @@ pub struct Editor {
     undo: Vec<Applied>,
     redo: Vec<Edit>,
     filters: Arc<FilterRegistry>,
+    /// The renderers that a video export can use.
+    renderers: Arc<RendererRegistry>,
 }
 
 impl Editor {
-    /// Make an editor for `project`, with an empty history.
+    /// Make an editor for `project`, with an empty history. It has no renderer
+    /// until a call of `set_renderers`.
     ///
     /// # Errors
     /// Returns the `NleError::InvalidProject` of `EditProject::validate`.
@@ -836,6 +840,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             filters,
+            renderers: Arc::default(),
         })
     }
 
@@ -851,6 +856,12 @@ impl Editor {
     pub fn set_filters(&mut self, filters: Arc<FilterRegistry>) {
         self.filters = filters;
         self.renders = Renders::default();
+    }
+
+    /// Take `renderers` for each video export from now on. The project, the
+    /// history, and the render stay, because a renderer changes no event.
+    pub fn set_renderers(&mut self, renderers: Arc<RendererRegistry>) {
+        self.renderers = renderers;
     }
 
     /// Apply `edit`. On success the edit goes on the undo history and the
@@ -1061,7 +1072,14 @@ impl Editor {
                         .await?
                 }
             };
-            crate::export::export_recording_with(recording, request, progress, machine).await
+            crate::export::export_recording_with(
+                recording,
+                PreparedRenderers::default(),
+                request,
+                progress,
+                machine,
+            )
+            .await
         }
     }
 

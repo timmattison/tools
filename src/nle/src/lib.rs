@@ -12,6 +12,7 @@ pub mod pipeline;
 pub mod plugins;
 pub mod preview;
 mod project;
+pub mod renderers;
 mod repaint;
 pub mod settings;
 mod splice;

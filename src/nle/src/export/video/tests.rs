@@ -23,6 +23,7 @@ use crate::export::{
     export_recording_with, ExportProgress, ExportRequest, ExportTarget, Resolution, Theme,
 };
 use crate::plugins::fixtures::workspace_root;
+use crate::renderers::PreparedRenderers;
 use crate::types::{Chapter, Event, EventType, Recording};
 
 /// A fake `ffmpeg` that writes the raw frames to the file that its last argument
@@ -47,7 +48,9 @@ exit 1
 
 /// The size of a frame of [`recording`]: 23 px for each column, 53 px for each
 /// row, and a margin of 320 px in each direction.
-const FRAME_BYTES: usize = 366 * 373 * 3;
+pub(crate) const FRAME_WIDTH: usize = 366;
+pub(crate) const FRAME_HEIGHT: usize = 373;
+const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * 3;
 
 /// A machine whose `PATH` starts with a directory that holds a fake `ffmpeg`.
 pub(crate) struct FakeMachine {
@@ -114,6 +117,31 @@ pub(crate) fn four_frames(theme: Theme) -> ExportTarget {
     }
 }
 
+/// The 4 frames of a video of [`recording`] that `renderers` drew on.
+pub(crate) fn frames_with(renderers: PreparedRenderers) -> Result<Vec<Vec<u8>>, NleError> {
+    let machine = FakeMachine::that_keeps_frames();
+    let out = tempfile::tempdir().unwrap();
+    let request = ExportRequest {
+        output_path: out.path().join("out.mp4"),
+        target: four_frames(Theme::Dracula),
+    };
+    let video = block_on(export_recording_with(
+        Arc::new(recording()),
+        renderers,
+        request,
+        |_| {},
+        machine.machine(),
+    ))?;
+    let frames = std::fs::read(video).unwrap();
+    Ok(frames.chunks(FRAME_BYTES).map(<[u8]>::to_vec).collect())
+}
+
+/// The color of the pixel at (`x`, `y`) of a frame of [`frames_with`].
+pub(crate) fn pixel(frame: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let start = (y * FRAME_WIDTH + x) * 3;
+    frame[start..start + 3].try_into().unwrap()
+}
+
 type Reported = Arc<Mutex<Vec<ExportProgress>>>;
 
 /// Exports `recording` to `output` on `machine`. The answer is the result, and
@@ -132,6 +160,7 @@ fn export(
     };
     let result = block_on(export_recording_with(
         Arc::new(recording),
+        PreparedRenderers::default(),
         request,
         move |progress| stages.lock().unwrap().push(progress),
         machine,
@@ -475,6 +504,7 @@ async fn a_dropped_export_stops_before_the_next_frame() {
     };
     let mut export = Box::pin(export_recording_with(
         Arc::new(recording()),
+        PreparedRenderers::default(),
         request,
         progress,
         machine.machine(),

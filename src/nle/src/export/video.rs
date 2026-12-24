@@ -17,6 +17,7 @@ use super::{ExportProgress, Resolution, Theme};
 use crate::annotation::{Annotation, AnnotationPosition, AnnotationTransition};
 use crate::commands::{program_path, resolve_output_path, run_blocking, Machine, VIDEO_ENDINGS};
 use crate::error::NleError;
+use crate::renderers::PreparedRenderers;
 use crate::types::{Event, EventType, Recording};
 
 /// The frame rate of a video whose request names none. `beta export video` has
@@ -54,29 +55,42 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Draws `recording` as `video` asks, and reports each stage through `progress`.
+/// Draws `recording` as `video` asks, gives each frame to the `renderers`, and
+/// reports each stage through `progress`.
 ///
 /// The work runs on the blocking pool. When the future is dropped, the export
 /// stops before the next frame, and it stops FFmpeg.
 ///
 /// # Errors
 /// Returns `NleError::ExportError` when the output path is refused, when the
-/// machine has no FFmpeg, or when the export fails. A panic in the work becomes
-/// `NleError::TaskError`.
+/// machine has no FFmpeg, or when the export fails. A renderer that fails gives
+/// `NleError::RenderError`, and a panic in the work gives `NleError::TaskError`.
 pub(super) async fn export(
     recording: Arc<Recording>,
+    renderers: PreparedRenderers,
     video: Video,
     machine: Machine,
     mut progress: impl FnMut(ExportProgress) + Send + 'static,
 ) -> Result<(), NleError> {
     let stop = StopOnDrop::default();
     let stopped = Arc::clone(&stop.0);
-    run_blocking(move || write(&recording, &video, &machine, &mut progress, &stopped)).await
+    run_blocking(move || {
+        write(
+            &recording,
+            &renderers,
+            &video,
+            &machine,
+            &mut progress,
+            &stopped,
+        )
+    })
+    .await
 }
 
 /// Does the work of [`export`] on this thread, until `stopped` is true.
 fn write(
     recording: &Recording,
+    renderers: &PreparedRenderers,
     video: &Video,
     machine: &Machine,
     progress: &mut dyn FnMut(ExportProgress),
@@ -125,7 +139,7 @@ fn write(
             // Nobody reads this error, because the future is gone.
             return Err(NleError::ExportError("the editor stopped the export".to_owned()).into());
         }
-        Ok(frame.canvas)
+        Ok(renderers.draw(frame, &[])?)
     };
     termvideo::export_video(&source, &settings, &mut report, Some(&mut hook))
         .map(drop)

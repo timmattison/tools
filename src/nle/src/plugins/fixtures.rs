@@ -100,7 +100,7 @@ pub(crate) fn install_conformance_analyzer_in(folder: &Path) {
 
 /// Installs the conformance plugin in `folder` with the type `plugin_type`. Its
 /// component is a span filter, an analyzer, and a renderer, and the type in the
-/// manifest decides.
+/// manifest decides. A renderer asks for the input of the last 0.3 s.
 pub(crate) fn install_conformance_as(plugin_type: &str, folder: &Path) {
     install_in(CONFORMANCE, folder);
     let path = folder.join("plugin.json");
@@ -108,7 +108,7 @@ pub(crate) fn install_conformance_as(plugin_type: &str, folder: &Path) {
     let mut manifest: serde_json::Value = serde_json::from_str(&text).expect("the manifest");
     manifest["type"] = plugin_type.into();
     if plugin_type == "renderer" {
-        manifest["lookback"] = 1.into();
+        manifest["lookback"] = 0.3.into();
     }
     fs::write(&path, manifest.to_string()).expect("the manifest");
 }

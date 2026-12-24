@@ -1530,7 +1530,13 @@ async fn a_video_fades_the_hud_from_the_background_of_the_export_theme() {
     let drawn = |hud: &'static str, theme| {
         let render = small_hud_editor(Some(hud)).render().unwrap();
         frames(theme, move |request, machine| {
-            export_recording_with(render, request, |_| {}, machine)
+            export_recording_with(
+                render,
+                PreparedRenderers::default(),
+                request,
+                |_| {},
+                machine,
+            )
         })
     };
     for (option, theme, other) in [
@@ -1549,6 +1555,90 @@ async fn a_video_fades_the_hud_from_the_background_of_the_export_theme() {
         });
         assert!(exported.await == expected, "{option:?} in {theme:?}");
     }
+}
+
+/// A project that names a plugin which is not there still exports to each file
+/// with no frame. A video fails before FFmpeg starts, thus the old file stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_video_takes_the_renderers_of_the_project() {
+    use crate::commands::tests::{finder_vars, home_with_beta_script};
+    use crate::export::{video::tests::FakeMachine, Theme};
+
+    let mut editor = small_hud_editor(None);
+    let add = |name: &str| Edit::AddRenderer {
+        renderer: renderer(name),
+    };
+    editor.apply(add("plugin:gone")).unwrap();
+    let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
+    let dir = tempfile::tempdir().unwrap();
+    for (name, target) in [
+        ("out.json", ExportTarget::Recording { compress: None }),
+        (
+            "page.html",
+            ExportTarget::Web {
+                theme: Theme::Auto,
+                compress: false,
+            },
+        ),
+    ] {
+        assert!(!target.takes_renderers(), "{name}");
+        let output_path = dir.path().join(name);
+        let request = ExportRequest {
+            output_path: output_path.clone(),
+            target,
+        };
+        let machine = Machine::with_vars(finder_vars(&home));
+        let written = editor.export_with(request, |_| {}, machine).await;
+        assert_eq!(written.unwrap(), output_path);
+    }
+
+    let video = dir.path().join("out.mp4");
+    std::fs::write(&video, "the old video").unwrap();
+    let target = crate::export::video::tests::four_frames(Theme::Auto);
+    assert!(target.takes_renderers());
+    let request = ExportRequest {
+        output_path: video.clone(),
+        target,
+    };
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stages = Arc::clone(&reported);
+    let fake = FakeMachine::that_keeps_frames();
+    let result = editor
+        .export_with(
+            request.clone(),
+            move |stage| stages.lock().unwrap().push(stage),
+            fake.machine(),
+        )
+        .await;
+    let Err(NleError::RenderError(text)) = result else {
+        panic!("expected a RenderError, got {result:?}");
+    };
+    assert!(text.contains("no renderer plugin `gone`"), "{text}");
+    assert_eq!(*reported.lock().unwrap(), []);
+    assert_eq!(std::fs::read(&video).unwrap(), b"the old video");
+
+    // The same export runs after a load of the plugin.
+    let drawn = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let times = Arc::clone(&drawn);
+    let mut registry = RendererRegistry::new();
+    registry.register(
+        FilterKind::new("plugin:gone"),
+        Arc::new(move |_: &FilterOptions| {
+            let times = Arc::clone(&times);
+            Ok(Box::new(
+                move |canvas, view: &crate::renderers::FrameView<'_>| {
+                    times.lock().unwrap().push(view.time);
+                    Ok(canvas)
+                },
+            ))
+        }),
+    );
+    editor.set_renderers(Arc::new(registry));
+    let result = editor.export_with(request, |_| {}, fake.machine()).await;
+    assert_eq!(result.unwrap(), video);
+    let drawn = drawn.lock().unwrap();
+    assert_eq!(drawn.get(..3), Some(&[0.0, 0.25, 0.5][..]));
 }
 
 // Tests of `Editor::apply_renderable`.
