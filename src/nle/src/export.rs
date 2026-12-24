@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use serde::Deserialize;
+
 use crate::commands::{
     run_beta, run_blocking, save_recording_to, video_export_args, web_export_args,
 };
@@ -314,26 +316,36 @@ fn beta_options(output_path: String, format: ExportFormat, theme: Theme) -> Expo
     }
 }
 
-/// The text that starts a frame line of `beta`.
-const FRAME_LINE_PREFIX: &str = "Processed frame ";
-/// The text between the two numbers of a frame line of `beta`.
-const FRAME_LINE_SEPARATOR: &str = " / ";
+/// One line of the stdout of `beta export video --progress json`. The README of
+/// `beta` gives the form.
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+enum ReportLine {
+    /// `beta` wrote `done` of `total` frames.
+    Frame { done: u64, total: u64, percent: u8 },
+    /// A message for a person, or an event that this version does not know.
+    #[serde(other)]
+    Other,
+}
 
 /// Read one line of the stdout of `beta`.
 ///
-/// `Processed frame N / M` gives `Frames { done: N, total: M }` when both
-/// numbers are whole, `M` is above zero, and `N` is not above `M`. Trailing
-/// white space, such as a `\r`, is ignored. Any other line gives `None`.
+/// A frame event gives `Frames` when `total` is above zero, `done` is not above
+/// `total`, and `percent` is not above 100. Any other line gives `None`, also a
+/// line that is not JSON.
 pub(crate) fn parse_progress_line(line: &str) -> Option<ExportProgress> {
-    let numbers = line.trim_end().strip_prefix(FRAME_LINE_PREFIX)?;
-    let (done, total) = numbers.split_once(FRAME_LINE_SEPARATOR)?;
-    let done: u64 = done.parse().ok()?;
-    let total: u64 = total.parse().ok()?;
-    (total > 0 && done <= total).then_some(ExportProgress::Frames {
-        done,
-        total,
-        percent: 0,
-    })
+    match serde_json::from_str(line).ok()? {
+        ReportLine::Frame {
+            done,
+            total,
+            percent,
+        } if total > 0 && done <= total && percent <= 100 => Some(ExportProgress::Frames {
+            done,
+            total,
+            percent,
+        }),
+        ReportLine::Frame { .. } | ReportLine::Other => None,
+    }
 }
 
 #[cfg(test)]

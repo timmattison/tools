@@ -307,6 +307,9 @@ pub(crate) fn video_export_args(options: &ExportOptions) -> Result<Vec<String>, 
     if options.optimize_web.unwrap_or(false) {
         args.push("--optimize-web".to_string());
     }
+    // `read_progress` reads the report in this form.
+    args.push("--progress".to_string());
+    args.push("json".to_string());
     Ok(args)
 }
 
