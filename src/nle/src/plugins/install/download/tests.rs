@@ -289,7 +289,10 @@ async fn a_server_with_no_trusted_certificate_is_refused() {
         .await
         .expect_err("a certificate that nobody trusts");
     assert!(matches!(error, InstallError::Request { .. }), "{error}");
-    assert!(error.to_string().contains("certificate"), "{error}");
+    assert!(
+        error.to_string().contains("invalid peer certificate"),
+        "{error}"
+    );
     assert_eq!(server.requests(), [""; 0]);
     assert!(
         error
