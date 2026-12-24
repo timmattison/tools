@@ -11,6 +11,8 @@ const TENTHS_PER_HOUR: u64 = 36_000;
 const MAX_TENTHS: f64 = 1e15;
 /// The text for a timestamp that cannot be shown.
 const UNKNOWN: &str = "unknown";
+/// The text for a duration above zero that rounds to zero tenths of a second.
+const BELOW_ONE_TENTH: &str = "less than 0.1s";
 /// The `chrono` format of a record time.
 const RECORDED_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// The largest count of milliseconds that an `f64` holds as a whole number.
@@ -31,6 +33,16 @@ pub(crate) fn format_duration(total_seconds: f64) -> String {
         format!("{hours}h {minutes}m {seconds}s")
     } else {
         format!("{minutes}m {seconds}s")
+    }
+}
+
+/// Formats a duration above zero as `format_duration` does, but a duration
+/// that rounds to zero tenths of a second is `less than 0.1s`.
+pub(crate) fn format_positive_duration(total_seconds: f64) -> String {
+    if tenths_of_a_second(total_seconds) == 0 {
+        BELOW_ONE_TENTH.to_owned()
+    } else {
+        format_duration(total_seconds)
     }
 }
 

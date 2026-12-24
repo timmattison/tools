@@ -3366,6 +3366,46 @@ async fn a_speed_change_after_an_idle_compression_moves_the_mark() {
     assert!(page.contains("left: 67.74%"), "{page}");
 }
 
+/// The page of a recording with outputs at 0 s, 1 s, 3 s, and 9 s, to which a
+/// pause removal with `threshold` and a max pause of 1 s applies.
+fn page_with_pause_removal(threshold: f64) -> String {
+    let mut loaded = fixture();
+    let events = &mut loaded.recording.events;
+    events.truncate(4);
+    for (event, time) in events.iter_mut().zip([0.0, 1.0, 3.0, 9.0]) {
+        event.time = time;
+    }
+    let filter = AppliedFilter {
+        kind: crate::types::FilterKind::new(crate::filters::PAUSE_REMOVAL),
+        region: FilterRegion::All,
+        options: crate::types::FilterOptions::new()
+            .with("threshold", threshold)
+            .with("max_pause", 1.0),
+    };
+    render_edited_panels(loaded, vec![Edit::AddFilter { index: 0, filter }])
+}
+
+#[test]
+fn the_timeline_marks_each_gap_that_pause_removal_shortened_with_the_time_that_it_lost() {
+    let page = page_with_pause_removal(2.0);
+
+    // The gap of 6 s from 3 s loses 5 s. The gap of 2 s is at the threshold,
+    // so it has no mark.
+    assert!(page.contains("1 mark on the edited recording"), "{page}");
+    let mark = "title=\"Pause shortened by 0m 5.0s at 0m 3.0s\"";
+    assert!(page.contains(mark), "{mark} missing in {page}");
+    // 3 s of the 60.3 s that stay.
+    assert!(page.contains("left: 4.98%"), "{page}");
+}
+
+#[test]
+fn the_timeline_has_no_mark_when_pause_removal_shortens_no_gap() {
+    let page = page_with_pause_removal(6.0);
+
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+    assert!(!page.contains(MARK_STRIP), "{page}");
+}
+
 // The pure parts of the fast-forward panel.
 
 /// The text of the fields of a fresh fast-forward panel, with a region.

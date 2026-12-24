@@ -515,7 +515,12 @@ The editing engine of the crate has eight parts:
     its rules.
   - `pause-removal` (`threshold`, `max_pause`, issue #154): each gap between two
     events that is longer than `threshold` becomes `max_pause` long. A mark in
-    a shortened gap shrinks with it in proportion.
+    a shortened gap shrinks with it in proportion. The filter marks the start
+    of each gap that it shortens. The strip of the timeline shows a tick there,
+    and the text of the tick gives the time that the gap lost, for example
+    `Pause shortened by 0m 5.0s at 0m 3.0s`. A loss that rounds to zero shows as
+    `less than 0.1s`. A gap that stays gets no tick, for example a gap equal to
+    `threshold`.
   - `pause-insertion` (`at`, `duration`, issue #154): each event and each mark
     at or after `at` moves later by `duration`, and so do the events after a
     range and the end of the timeline. An `at` past the end of the region by more than a
