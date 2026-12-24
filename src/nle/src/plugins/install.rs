@@ -24,7 +24,7 @@ use nle_plugins::{Host, HostError, Limits, Manifest, PluginFolder, PluginName};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
-use super::directory::{plugin_folders, FailedFolder};
+use super::directory::{folder_name, plugin_folders, FailedFolder};
 
 mod download;
 #[cfg(test)]
@@ -218,6 +218,11 @@ pub fn install<'h>(
     host: impl FnOnce() -> Result<&'h Host, &'h HostError>,
 ) -> Result<(), InstallError> {
     fs::create_dir_all(directory).map_err(|source| cannot_use(directory, source))?;
+    let _lock = Lock::take(directory)
+        .map_err(|source| cannot_use(&directory.join(LOCK_FILE), source))?
+        .ok_or(InstallError::Busy)?;
+    // A folder that stays here stops the first rename, which gives an error.
+    clean(directory);
     let name = download.manifest().name();
     let place = Place::find(directory, name, download.source())?;
     // Each error from here on drops `new`, which deletes its folder.
@@ -256,7 +261,24 @@ impl Lock {
     /// Takes the lock of `directory`, or gives `None` when a different install or
     /// a different recovery holds it.
     fn take(directory: &Path) -> io::Result<Option<Self>> {
-        File::create(directory.join(LOCK_FILE)).map(|file| Some(Self(file)))
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(directory.join(LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // The close alone is not sufficient. A child process that starts at this
+        // moment has a copy of the file, and the copy keeps the lock.
+        self.0.unlock().ok();
     }
 }
 
@@ -416,6 +438,85 @@ impl Drop for OldCopy {
 /// [`OLD_PREFIX`]. It does nothing while an install runs, because the folders of
 /// that install are then in use.
 pub(super) fn recover(directory: &Path) -> Vec<FailedFolder> {
-    let _ = directory;
-    Vec::new()
+    let rests = Rest::find(directory);
+    if rests.is_empty() {
+        // Most loads end here, and they write no lock file.
+        return Vec::new();
+    }
+    match Lock::take(directory) {
+        Ok(Some(_lock)) => clean(directory),
+        Ok(None) => Vec::new(),
+        Err(error) => rests.iter().map(|rest| rest.failed(&error)).collect(),
+    }
+}
+
+/// Removes each rest of a crash in `directory`, and gives each one that stays.
+/// The caller holds the lock.
+fn clean(directory: &Path) -> Vec<FailedFolder> {
+    Rest::find(directory)
+        .iter()
+        .filter_map(|rest| rest.remove().err().map(|error| rest.failed(&error)))
+        .collect()
+}
+
+/// A folder of an install that did not come to its end.
+struct Rest {
+    folder: PathBuf,
+    /// The place of an old copy that no new copy replaced. Each other rest has
+    /// none.
+    place: Option<PathBuf>,
+}
+
+impl Rest {
+    /// Finds each rest in `directory`.
+    fn find(directory: &Path) -> Vec<Self> {
+        let Ok(entries) = fs::read_dir(directory) else {
+            // The load gives the reason.
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_file()))
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                let place = match name.strip_prefix(OLD_PREFIX) {
+                    Some(plugin) => Some(directory.join(plugin)),
+                    None if name.starts_with(NEW_PREFIX) => None,
+                    None => return None,
+                };
+                Some(Self {
+                    folder: entry.path(),
+                    place: place.filter(|place| fs::symlink_metadata(place).is_err()),
+                })
+            })
+            .collect()
+    }
+
+    /// Puts an old copy back into its place, and deletes each other rest.
+    fn remove(&self) -> io::Result<()> {
+        match &self.place {
+            Some(place) => fs::rename(&self.folder, place),
+            None => fs::remove_dir_all(&self.folder),
+        }
+    }
+
+    /// This rest in the list of the folders that did not load.
+    fn failed(&self, error: &io::Error) -> FailedFolder {
+        let reason = match &self.place {
+            Some(place) => format!(
+                "an update of this plugin stopped before its end, and the editor cannot put the \
+                 old copy back: {error}. Rename the folder to `{}`, and start the editor again.",
+                folder_name(place)
+            ),
+            None => format!(
+                "an install stopped before its end, and the editor cannot delete its temporary \
+                 folder: {error}. Delete the folder."
+            ),
+        };
+        FailedFolder {
+            folder: self.folder.clone(),
+            reason,
+        }
+    }
 }

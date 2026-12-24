@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::super::directory::{self, folder_name, InstalledPlugins};
+use super::super::directory::{self, InstalledPlugins};
 use super::super::fixtures::{component_of, host, install_in, manifest_of, EVENT_FORM, SPAN_FORM};
 use super::*;
 

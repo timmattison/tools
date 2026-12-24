@@ -8,7 +8,7 @@ use std::{fs, io};
 
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 
-use super::{load_folder, LoadedPlugin, PluginWork};
+use super::{install, load_folder, LoadedPlugin, PluginWork};
 use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
 use crate::renderers::RendererRegistry;
@@ -147,6 +147,8 @@ pub(crate) fn not_loaded(kind: &FilterKind, role: &str) -> String {
 /// - When two folders have the same plugin name, neither loads. Each folder with
 ///   a valid manifest counts, also when its component is absent or broken.
 /// - A directory that does not exist holds no plugin.
+/// - What a crash of an install left goes away first, and an old copy goes back
+///   into its place.
 ///
 /// `host` gives the host of the plugins. The load calls it only when a folder
 /// has a valid manifest, because the start of the host takes time.
@@ -156,6 +158,9 @@ pub fn load<'h>(
     limits: Limits,
     host: impl FnOnce() -> Result<&'h Host, &'h HostError>,
 ) -> InstalledPlugins {
+    // An old copy of a plugin can come back into its place, thus this step is
+    // before the list of the folders.
+    let rests = install::recover(directory);
     let folders = match plugin_folders(directory) {
         Ok(folders) => folders,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -170,7 +175,10 @@ pub fn load<'h>(
             }
         }
     };
-    let mut plugins = InstalledPlugins::default();
+    let mut plugins = InstalledPlugins {
+        failed: rests,
+        ..InstalledPlugins::default()
+    };
     let mut opened = Vec::new();
     for path in folders {
         match PluginFolder::open(&path) {
