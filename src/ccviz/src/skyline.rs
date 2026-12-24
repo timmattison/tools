@@ -62,11 +62,12 @@ pub enum UsageError {
     ScriptFiles,
     /// `sculta` cannot write to this path.
     #[error(
-        "the path {} holds a comma, and sculta reads a comma as the end of a path. Give a path \
-         with no comma",
+        "sculta cannot write to the path '{}', because it reads a comma as the end of a path, \
+         and it removes white space at the end of a path. Give a path with no comma and with no \
+         white space at its end",
         .0.display()
     )]
-    Comma(PathBuf),
+    Output(PathBuf),
 }
 
 /// A run of `ccviz skyline` that failed. Each message gives the next step.
@@ -130,8 +131,8 @@ impl SkylineArgs {
             (true, [path]) => Files::Script(path.clone()),
             (true, _) => return Err(UsageError::ScriptFiles),
             (false, []) => Files::Model(DEFAULT_MODEL.map(PathBuf::from).into()),
-            (false, paths) => match paths.iter().find(|path| holds_comma(path)) {
-                Some(path) => return Err(UsageError::Comma(path.clone())),
+            (false, paths) => match paths.iter().find(|path| sculta_changes(path)) {
+                Some(path) => return Err(UsageError::Output(path.clone())),
                 None => Files::Model(paths.into()),
             },
         };
@@ -168,10 +169,12 @@ impl SkylineArgs {
     }
 }
 
-/// Whether `sculta` reads `path` as more than one path. It divides the value of
-/// `--out` at each comma, and it has no escape for a comma.
-fn holds_comma(path: &Path) -> bool {
-    path.as_os_str().as_encoded_bytes().contains(&b',')
+/// Whether `sculta` writes to a different path than `path`. It divides the value
+/// of `--out` at each comma, and it removes white space at the end. It has no
+/// escape for them.
+fn sculta_changes(path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    path.contains(',') || path.ends_with(char::is_whitespace)
 }
 
 #[cfg(test)]

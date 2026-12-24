@@ -186,6 +186,7 @@ as a separate program. It holds no code of Sculta, and it has no crate dependenc
 | `--sculta <PATH>` | `sculta` | The command: a path, or a name on `PATH`. |
 
 The path of a model or of an image cannot hold a comma, because `sculta` reads a comma as the end of a path.
+It also cannot end with white space, because `sculta` removes that white space.
 
 ### The model
 
