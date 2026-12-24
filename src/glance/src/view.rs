@@ -189,6 +189,8 @@ impl RemoteInput {
 mod tests {
     use super::*;
     use crate::cpu::Ticks;
+    use crate::load::Load;
+    use std::num::NonZeroU32;
 
     const DESTINATION: &str = "me@studio.example.com";
     const FULL_HOST: &[u8] = b"studio.example.com";
@@ -211,6 +213,7 @@ mod tests {
             },
             pressure_level: 1,
             free_percent: 60,
+            load: Load::new(0.5, NonZeroU32::MIN).unwrap(),
         }
     }
 

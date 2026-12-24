@@ -25,7 +25,7 @@ const SUM_TOLERANCE: f64 = 1e-9;
 
 /// The number of keys in the JSON line of `--sample`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const KEY_COUNT: usize = 7;
+const KEY_COUNT: usize = 9;
 
 /// The variable that makes clap paint its usage errors.
 const FORCE_PAINT_VARIABLE: &str = "CLICOLOR_FORCE";
@@ -91,6 +91,10 @@ fn sample_prints_one_json_line() {
     assert!(expected_levels().contains(&(name, raw)), "{name} {raw}");
     let percent = value["pressure_percent"].as_u64().expect("percent");
     assert!(percent <= 100, "{percent}");
+    let load = value["load_1m"].as_f64().expect("load_1m");
+    assert!(load >= 0.0, "{load}");
+    let cores = value["cores"].as_u64().expect("cores");
+    assert!(cores >= 1, "{cores}");
 }
 
 /// The number of lines that the stream test asks for.

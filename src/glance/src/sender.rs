@@ -465,10 +465,12 @@ mod tests {
     use crate::cpu::Ticks;
     use crate::history::History;
     use crate::host::HostName;
+    use crate::load::Load;
     use crate::matrix::COLUMNS;
     use crate::sample::{Reading, Sample};
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::num::NonZeroU32;
 
     fn address(text: &str) -> Result<Address, AddressError> {
         text.parse()
@@ -697,7 +699,13 @@ mod tests {
         }
     }
 
-    /// The reading after `step` intervals, in which the user share is 50%.
+    /// The load `average` of a host with 2 cores.
+    fn load(average: f64) -> Load {
+        Load::new(average, NonZeroU32::MIN.saturating_add(1)).unwrap()
+    }
+
+    /// The reading after `step` intervals, in which the user share is 50%. The load
+    /// of each step is different.
     fn reading(step: u32) -> Reading {
         Reading {
             ticks: Ticks {
@@ -707,6 +715,7 @@ mod tests {
             },
             pressure_level: 1,
             free_percent: 40,
+            load: load(f64::from(step)),
         }
     }
 
@@ -886,6 +895,7 @@ mod tests {
                     ticks,
                     pressure_level: 1,
                     free_percent: i32::try_from(step).unwrap(),
+                    load: load(0.5),
                 }
             })
             .collect();
