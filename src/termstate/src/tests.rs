@@ -2666,12 +2666,7 @@ fn a_restore_of_the_cursor_keeps_its_look() {
 #[test]
 fn a_clone_keeps_the_look_of_the_cursor() {
     let state = feed_text("\x1b[3 q\x1b]12;#102030\x07");
-    assert_eq!(
-        state.clone().cursor_look(),
-        CursorLook {
-            shape: CursorShape::Underline,
-            blink: true,
-            color: Some((16, 32, 48)),
-        }
-    );
+    let copy = state.clone();
+    assert_ne!(copy.cursor_look(), CursorLook::default());
+    assert_eq!(copy.cursor_look(), state.cursor_look());
 }

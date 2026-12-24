@@ -17,6 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use termstate::{CursorShape, TerminalState, TerminalTheme};
 
+/// How long a blinking cursor is on, and then how long it is off, in seconds.
+/// It is the time of xterm.js, which the web export uses. No escape sequence
+/// sets it.
+const BLINK_PHASE: f64 = 0.5;
+
 // Helper functions for color analysis
 fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
     // Calculate Manhattan distance between colors
@@ -302,6 +307,7 @@ fn generate_and_encode_video(
         TerminalState::new(recording.width as usize, recording.height as usize, theme);
 
     let mut event_index = 0;
+    let mut last_output = 0.0;
 
     // Generate and stream frames one at a time
     for frame_num in 0..total_frames {
@@ -316,6 +322,7 @@ fn generate_and_encode_video(
                 terminal_state
                     .process_output(&event.data)
                     .context("Failed to process terminal output")?;
+                last_output = event.time;
             }
             event_index += 1;
         }
@@ -329,7 +336,9 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let mut frame = render_terminal_to_image(&terminal_state, layout, &mut font_manager)?;
+        let with_cursor = shows_cursor(&terminal_state, current_time - last_output);
+        let mut frame =
+            render_terminal_to_image(&terminal_state, layout, &mut font_manager, with_cursor)?;
         annotations.draw(
             &mut frame,
             current_time,
@@ -378,10 +387,21 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
     draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 
+/// Tells if a frame shows the cursor, `since_output` seconds after the last
+/// output event. Each output event starts the blink again, thus the cursor
+/// stays on while a program writes, as in a terminal.
+fn shows_cursor(terminal_state: &TerminalState, since_output: f64) -> bool {
+    let is_on = since_output.rem_euclid(2.0 * BLINK_PHASE) < BLINK_PHASE;
+    terminal_state.is_cursor_visible() && (is_on || !terminal_state.cursor_look().blink)
+}
+
+/// Draws one frame: the cells of `terminal_state`, and its cursor when
+/// `with_cursor` is true.
 fn render_terminal_to_image(
     terminal_state: &TerminalState,
     layout: &FrameLayout,
     font_manager: &mut FontManager,
+    with_cursor: bool,
 ) -> Result<RgbImage> {
     let (width, height) = layout.size();
     let mut image = ImageBuffer::new(width, height);
@@ -451,8 +471,8 @@ fn render_terminal_to_image(
         }
     }
 
-    // Pass 3: Render cursor if visible
-    if terminal_state.is_cursor_visible() {
+    // Pass 3: Render the cursor
+    if with_cursor {
         draw_cursor(&mut image, terminal_state, layout, font_manager);
     }
 
