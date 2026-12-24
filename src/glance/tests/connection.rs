@@ -599,22 +599,23 @@ fn one_host_fails_and_the_other_host_continues() {
     assert_eq!(names, Bands::new(vec!["alpha", "beta-name"]).unwrap());
 }
 
-/// The outside of a run that waits only until the run says 2 lines. It keeps the
-/// packets of the last frame.
+/// The outside of a run that waits only until the run says `lines` lines. It
+/// keeps the packets of the last frame.
 #[derive(Default)]
-struct UntilTwoLines {
+struct UntilLines {
+    lines: usize,
     said: Vec<String>,
     last_frame: Vec<Vec<u8>>,
 }
 
-impl Outside for UntilTwoLines {
+impl Outside for UntilLines {
     fn send(&mut self, packets: &[Vec<u8>]) -> std::io::Result<()> {
         self.last_frame = packets.to_vec();
         Ok(())
     }
 
     fn wait(&mut self, _gap: Duration) {
-        if self.said.len() < 2 {
+        if self.said.len() < self.lines {
             std::thread::sleep(POLL_PAUSE);
         }
     }
@@ -625,9 +626,23 @@ impl Outside for UntilTwoLines {
 }
 
 /// The number of frames of the run below. Each frame has 5 waits of
-/// [`POLL_PAUSE`] until the run says its 2 lines, so the frames last at least
-/// [`EVENT_WAIT`] when a line does not come.
+/// [`POLL_PAUSE`] until the run says the lines that the test waits for, so the
+/// frames last at least [`EVENT_WAIT`] when a line does not come.
 const FRAMES: u64 = 600;
+
+/// Runs [`FRAMES`] frames of `hosts`.
+fn run_frames(outside: &mut UntilLines, hosts: &mut Bands<LiveHost<Reader>>) {
+    sender::run(
+        outside,
+        hosts,
+        &sender::Settings {
+            address: &"192.0.2.10".parse().expect("an address"),
+            // One interval is the first delay of the backoff.
+            interval: "5".parse().expect("an interval"),
+            count: Some(FRAMES),
+        },
+    );
+}
 
 /// The first connection fails, and the second one gives a sample. The band then
 /// shows the name that the host reports, and the lines name the destination.
@@ -647,17 +662,11 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
         ),
     );
     let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Reported));
-    let mut outside = UntilTwoLines::default();
-    sender::run(
-        &mut outside,
-        &mut hosts,
-        &sender::Settings {
-            address: &"192.0.2.10".parse().expect("an address"),
-            // One interval is the first delay of the backoff.
-            interval: "5".parse().expect("an interval"),
-            count: Some(FRAMES),
-        },
-    );
+    let mut outside = UntilLines {
+        lines: 2,
+        ..UntilLines::default()
+    };
+    run_frames(&mut outside, &mut hosts);
     let said = outside.said;
     assert_eq!(said.len(), 2, "{said:?}");
     let start = format!("cannot read alpha: {REFUSED}. ");
@@ -673,4 +682,54 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     }));
     let expected = glance::ddp::packets(frame.rgb());
     assert!(outside.last_frame == expected, "the band is not correct");
+}
+
+/// The one line that a run says for the host `alpha`, which prints `line` and
+/// then continues to run.
+fn line_of_a_host_that_prints(line: &str) -> String {
+    let scratch = Scratch::new();
+    let fake = scratch.script(
+        "ssh",
+        &format!(
+            "{}\nexec sleep {}",
+            print(line),
+            testwait::PARTNER_LIFE.as_secs()
+        ),
+    );
+    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Destination));
+    let mut outside = UntilLines {
+        lines: 1,
+        ..UntilLines::default()
+    };
+    run_frames(&mut outside, &mut hosts);
+    let mut said = outside.said;
+    assert_eq!(said.len(), 1, "{said:?}");
+    said.remove(0)
+}
+
+/// The connection did not stop in these two cases, so the line must not send the
+/// person to the connection.
+#[test]
+fn the_next_step_of_a_failed_host_fits_what_failed() {
+    let read = line_of_a_host_that_prints(r#"{"host":"alpha-name","error":"cannot read x: y"}"#);
+    assert_eq!(
+        read,
+        "cannot read alpha: cannot read x: y. The frame of its charts is red until a sample \
+         arrives. ssh works, and glance on alpha reads again after each interval. If the failure \
+         stays, make sure that alpha lets glance read that value."
+    );
+
+    let line = line_of_a_host_that_prints("Welcome to alpha");
+    assert!(
+        line.starts_with("cannot read alpha: the line is not JSON: "),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(
+            " ssh works, and glance reads each next line. If the failure stays, install the same \
+             version of glance on this host and on alpha, and make sure that the shell of alpha \
+             prints no text when ssh runs a command."
+        ),
+        "{line}"
+    );
 }
