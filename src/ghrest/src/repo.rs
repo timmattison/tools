@@ -132,6 +132,19 @@ impl GithubRepo {
     }
 }
 
+/// Reads the URL of a git remote on any network host, and gives `owner/name`.
+///
+/// Use it to name a repository in text. To ask GitHub about a repository, use
+/// [`GithubRepo::from_remote_url`], which also reads the host.
+///
+/// Returns `None` for a local path, for a `file://` URL, and for a path that is
+/// not exactly `OWNER/NAME`.
+#[must_use]
+pub fn owner_and_name(url: &str) -> Option<String> {
+    let _ = url;
+    None
+}
+
 impl fmt::Display for GithubRepo {
     /// Writes `host/owner/name`, the form that `gh pr list --repo` takes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -248,6 +261,32 @@ mod tests {
         assert!(GithubRepo::from_remote_url(url, Some("")).is_none());
         assert!(GithubRepo::from_remote_url("git@:org/repo.git", Some("")).is_none());
         assert!(GithubRepo::from_remote_url(url, Some("other.example.com")).is_none());
+    }
+
+    #[test]
+    fn the_owner_and_the_name_are_read_on_each_network_host() {
+        for url in [
+            "git@github.com:Owner/na-me.git",
+            "git@github-work:Owner/na-me.git",
+            "https://gitlab.com/Owner/na-me",
+            "ssh://git@git.example.com:2222/Owner/na-me.git/",
+        ] {
+            assert_eq!(owner_and_name(url).as_deref(), Some("Owner/na-me"), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_no_owner_gives_no_owner_and_name() {
+        for url in [
+            "/srv/git/name.git",
+            "../name",
+            "file:///srv/owner/name.git",
+            "https://gitlab.com/group/subgroup/name",
+            "https://example.com/name",
+            "",
+        ] {
+            assert_eq!(owner_and_name(url), None, "{url}");
+        }
     }
 
     #[test]
