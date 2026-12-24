@@ -153,6 +153,8 @@ const realTimeAt = (events, time) => {
   let time = 0;
   let frame = null;
   let lastFrame = null;
+  // Whether a person holds the scrub bar. The replay then waits.
+  let isHeld = false;
   let width = 0;
   let height = 0;
   let scale = 1;
@@ -312,9 +314,11 @@ const realTimeAt = (events, time) => {
   const step = (now) => {
     const elapsed = Math.min(MAX_STEP, now - (lastFrame ?? now));
     lastFrame = now;
-    time = Math.min(length, time + elapsed * Number(speed.value));
+    if (!isHeld) {
+      time = Math.min(length, time + elapsed * Number(speed.value));
+    }
     draw();
-    if (time < length) {
+    if (isHeld || time < length) {
       frame = requestAnimationFrame(step);
     } else {
       pause();
@@ -353,6 +357,16 @@ const realTimeAt = (events, time) => {
     time = Number(scrub.value);
     draw();
   });
+  // Only the first button moves the bar. The menu of the browser can take the
+  // release of a different button.
+  scrub.addEventListener("pointerdown", ({ button }) => {
+    isHeld = button === 0;
+  });
+  for (const release of ["pointerup", "pointercancel"]) {
+    addEventListener(release, () => {
+      isHeld = false;
+    });
+  }
   scrub.addEventListener("keydown", (event) => {
     const way = KEY_WAYS[event.key];
     if (!way || event.altKey || event.ctrlKey || event.metaKey) {
