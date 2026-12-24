@@ -448,6 +448,7 @@ beta export video demo.json -o demo.mp4 --font ~/fonts/SourceCodePro-Regular.ttf
 - Records terminal dimensions for accurate playback
 - Direct stdin/stdout to PTY forwarding for zero interference
 - Async playback engine for smooth performance
+- The video export is the shared crate `termvideo` (`src/termvideo/`): the fonts, the draw of each frame, the annotations, the chapters, and the pipe to FFmpeg. `beta` keeps the command line and the text of the report
 - **Automatic recording save** on shell exit, a closed terminal, or a stop signal
 
 ## Recording Controls

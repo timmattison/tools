@@ -295,7 +295,7 @@ pub fn export_video(
     let chapters_file = match &chapters {
         Some(ChapterMetadata { text, .. }) => {
             let mut file = tempfile::Builder::new()
-                .prefix("beta-chapters-")
+                .prefix("termvideo-chapters-")
                 .suffix(".txt")
                 .tempfile()
                 .context("Failed to create the chapters file")?;
