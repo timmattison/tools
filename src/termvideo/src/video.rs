@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::str::FromStr;
 use termstate::{CursorShape, TerminalState, TerminalTheme};
 
@@ -263,6 +263,10 @@ pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<()> + 'a;
 /// - The font file is not a font, or the system has no font.
 /// - FFmpeg does not start, or it fails.
 /// - The terminal emulator refuses the output of the recording.
+/// - `hook` returns an error. The error of the export is that error.
+///
+/// After an error, no FFmpeg process stays, and the file at the output path is
+/// not complete.
 pub fn export_video(
     source: &Source,
     settings: &Settings,
@@ -343,11 +347,7 @@ fn generate_and_encode_video(
     let mut font_manager = FontManager::new(settings.font)?;
     report(Progress::FontsLoaded(font_manager.fonts.len()));
 
-    let mut ffmpeg_process = spawn_ffmpeg(settings, layout, chapters_file)?;
-    let mut stdin = ffmpeg_process
-        .stdin
-        .take()
-        .context("Failed to get FFmpeg stdin")?;
+    let mut encoder = Encoder::start(settings, layout, chapters_file)?;
 
     let text_color = settings.theme.foreground;
     let mut terminal_state = TerminalState::new(
@@ -405,10 +405,7 @@ fn generate_and_encode_video(
             })?;
         }
 
-        // Write frame data directly to FFmpeg
-        stdin
-            .write_all(frame.as_raw())
-            .context("Failed to write frame data to FFmpeg")?;
+        encoder.write(&frame)?;
 
         report(Progress::Frame {
             done: frame_num + 1,
@@ -418,19 +415,7 @@ fn generate_and_encode_video(
         // Frame is dropped here, freeing memory immediately
     }
 
-    // Close stdin to signal end of input
-    drop(stdin);
-
-    // Wait for FFmpeg to complete
-    let output = ffmpeg_process
-        .wait_with_output()
-        .context("Failed to wait for FFmpeg")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("FFmpeg failed: {}", stderr);
-    }
-
+    encoder.finish()?;
     Ok(total_frames)
 }
 
@@ -741,27 +726,75 @@ fn ffmpeg_args(
     args
 }
 
-fn spawn_ffmpeg(
-    settings: &Settings,
-    layout: &FrameLayout,
-    chapters_file: Option<&Path>,
-) -> Result<std::process::Child> {
-    let (width, height) = layout.size();
-    let mut cmd = childenv::command(settings.ffmpeg);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .args(ffmpeg_args(
-            settings.output,
-            width,
-            height,
-            settings.fps,
-            settings.optimize_web,
-            chapters_file,
-        ));
+/// An FFmpeg process that encodes the frames.
+///
+/// A drop before [`finish`](Self::finish) kills the process and waits for its
+/// end. Thus an export that stops early leaves no FFmpeg process, also after a
+/// panic.
+struct Encoder {
+    /// The process, or `None` after [`finish`](Self::finish) took it.
+    ffmpeg: Option<Child>,
+}
 
-    // Spawn and return the FFmpeg process
-    cmd.spawn().context("Failed to spawn FFmpeg")
+impl Encoder {
+    /// Starts FFmpeg for the frames of `layout`.
+    fn start(
+        settings: &Settings,
+        layout: &FrameLayout,
+        chapters_file: Option<&Path>,
+    ) -> Result<Self> {
+        let (width, height) = layout.size();
+        let mut cmd = childenv::command(settings.ffmpeg);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .args(ffmpeg_args(
+                settings.output,
+                width,
+                height,
+                settings.fps,
+                settings.optimize_web,
+                chapters_file,
+            ));
+        let ffmpeg = cmd.spawn().context("Failed to spawn FFmpeg")?;
+        Ok(Self {
+            ffmpeg: Some(ffmpeg),
+        })
+    }
+
+    /// Gives one frame to FFmpeg.
+    fn write(&mut self, frame: &RgbImage) -> Result<()> {
+        self.ffmpeg
+            .as_mut()
+            .and_then(|ffmpeg| ffmpeg.stdin.as_mut())
+            .context("Failed to get FFmpeg stdin")?
+            .write_all(frame.as_raw())
+            .context("Failed to write frame data to FFmpeg")
+    }
+
+    /// Ends the input of FFmpeg, and waits until the video is complete.
+    fn finish(mut self) -> Result<()> {
+        let ffmpeg = self.ffmpeg.take().context("FFmpeg is not running")?;
+        // This call closes the stdin of FFmpeg first.
+        let output = ffmpeg
+            .wait_with_output()
+            .context("Failed to wait for FFmpeg")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("FFmpeg failed: {}", stderr);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        if let Some(ffmpeg) = &mut self.ffmpeg {
+            // An error of `kill` tells that the process ended already.
+            let _ = ffmpeg.kill();
+            let _ = ffmpeg.wait();
+        }
+    }
 }
 
 #[cfg(test)]
