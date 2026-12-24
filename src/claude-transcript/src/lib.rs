@@ -1,9 +1,10 @@
-//! The one definition of the facts that `crap` and `chf` share about Claude
-//! Code transcripts.
+//! The one definition of the facts that `crap`, `chf` and `ccviz` share about
+//! Claude Code transcripts.
 //!
-//! Both tools must agree on what a session id is, on where the store and the
-//! machine backups live, and on what a compaction is. This crate holds each
-//! rule once, so that the two definitions cannot drift apart.
+//! The tools must agree on where the store lives and on what a line of a
+//! transcript is. `crap` and `chf` must also agree on what a session id is, on
+//! where the machine backups live, and on what a compaction is. This crate
+//! holds each rule once, so that the definitions cannot drift apart.
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 
@@ -98,7 +99,8 @@ impl From<SessionId> for String {
     }
 }
 
-/// `<home>/.claude/projects`. The one store location of crap and chf.
+/// `<home>/.claude/projects`. The one store location of crap, chf and
+/// ccviz.
 #[must_use]
 pub fn projects_dir(home: &Path) -> PathBuf {
     home.join(CLAUDE_DIR).join(PROJECTS_DIR)
