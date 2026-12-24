@@ -27,8 +27,8 @@
 //! backspace removal filter of `nle` uses this equality: it compares the screen
 //! before a typed key with the screen after the key that erased it.
 //!
-//! It does not draw pixels. `beta` keeps the drawing, the fonts, the tmux
-//! layout, and the ffmpeg pipe. The module [`paint`] writes cells to a real
+//! It does not draw pixels. The crate `termvideo` holds the drawing, the fonts,
+//! the tmux layout, and the ffmpeg pipe. The module [`paint`] writes cells to a real
 //! terminal as escape sequences.
 
 mod color_names;

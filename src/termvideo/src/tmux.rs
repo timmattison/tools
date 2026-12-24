@@ -1,7 +1,7 @@
 //! The tmux status-bar heuristics of the video export.
 //!
-//! They stay in beta because they decide how beta draws pixels, not how the
-//! terminal parses bytes.
+//! They are not in `termstate`, because they decide how a frame draws its
+//! pixels, not how the terminal parses bytes.
 
 use termstate::TerminalState;
 
@@ -151,5 +151,30 @@ pub fn debug_status_bar(state: &TerminalState) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use termstate::{TerminalState, TerminalTheme};
+
+    use super::detect_tmux_layout;
+
+    #[test]
+    fn test_tmux_detection_no_false_positive_on_colored_text() {
+        let theme = TerminalTheme::auto();
+        let mut state = TerminalState::new(80, 24, theme);
+
+        // Write colored text on the last row (e.g., colored ls output)
+        // This should NOT trigger tmux detection
+        // CSI 32m = green foreground, then text, then reset
+        state
+            .process_output("\x1b[24;1H\x1b[32msome_file.txt\x1b[0m")
+            .unwrap();
+
+        assert!(
+            detect_tmux_layout(&state).is_none(),
+            "Colored text on the last row should not trigger tmux detection"
+        );
     }
 }
