@@ -1819,8 +1819,10 @@ fn prompt_cancel_verification(destination: &Path, control: &RunControl) -> bool 
 ///
 /// A run that cannot use its terminal cancels and asks nothing, because nobody
 /// can answer. Uses crossterm event reading to capture Ctrl+C as a key event
-/// (not SIGINT). Pressing Ctrl+C at the question confirms the cancel. The
-/// function puts back the mode of the terminal that it found.
+/// (not SIGINT). Pressing Ctrl+C at the question confirms the cancel.
+///
+/// A cancel leaves raw mode, so each later line starts at the left edge. A run
+/// that continues gets back the mode of the terminal that the question found.
 fn confirm_cancel(question: &str, control: &RunControl) -> bool {
     control.final_stop.wait_if_stopping();
     if !terminal::is_usable() {
@@ -1844,7 +1846,7 @@ fn confirm_cancel(question: &str, control: &RunControl) -> bool {
 
     // Read user response using crossterm events
     let cancels = read_yes_no_with_ctrlc(&control.final_stop);
-    if !was_raw {
+    if cancels || !was_raw {
         terminal::leave_raw_mode();
     }
     cancels
