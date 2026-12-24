@@ -56,6 +56,17 @@ fn is_name_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Splits the path of a remote URL into the owner and the name.
+///
+/// A trailing `/` and a trailing `.git` are optional. Returns `None` for a path
+/// that is not exactly `OWNER/NAME`.
+fn split_owner_and_name(path: &str) -> Option<(&str, &str)> {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.strip_suffix(GIT_SUFFIX).unwrap_or(path);
+    let (owner, name) = path.split_once('/')?;
+    (is_name_part(owner) && is_name_part(name)).then_some((owner, name))
+}
+
 /// A repository on GitHub, named by host, owner, and name.
 ///
 /// `gh pr list` asks one repository for its pull requests. This type holds the
@@ -98,12 +109,7 @@ impl GithubRepo {
         if !wanted {
             return None;
         }
-        let path = path.strip_suffix('/').unwrap_or(path);
-        let path = path.strip_suffix(GIT_SUFFIX).unwrap_or(path);
-        let (owner, name) = path.split_once('/')?;
-        if !is_name_part(owner) || !is_name_part(name) {
-            return None;
-        }
+        let (owner, name) = split_owner_and_name(path)?;
         Some(Self {
             host,
             owner: owner.to_owned(),
@@ -141,8 +147,9 @@ impl GithubRepo {
 /// not exactly `OWNER/NAME`.
 #[must_use]
 pub fn owner_and_name(url: &str) -> Option<String> {
-    let _ = url;
-    None
+    let (_host, path) = split_host_and_path(url)?;
+    let (owner, name) = split_owner_and_name(path)?;
+    Some(format!("{owner}/{name}"))
 }
 
 impl fmt::Display for GithubRepo {
