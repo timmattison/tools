@@ -14,7 +14,7 @@ use super::super::Rule;
 const PLACE: &str = "{}";
 
 /// Each way to start a command.
-const STARTS: [&str; 32] = [
+const STARTS: [&str; 33] = [
     PLACE,
     "exec {}",
     "x=1 {}",
@@ -23,6 +23,7 @@ const STARTS: [&str; 32] = [
     "nice -n 5 {}",
     "setsid {}",
     "stdbuf -oL {}",
+    "sh -c \"setsid {}\"",
     "if true; then {}; fi",
     "[[ \"$a\" == x && \"$b\" == y ]] && {}",
     "(( $n > 0 )) && {}",
@@ -50,7 +51,7 @@ const STARTS: [&str; 32] = [
 ];
 
 /// Each spelling of a command that is slow, or that the reader cannot follow.
-const COMMANDS: [&str; 24] = [
+const COMMANDS: [&str; 25] = [
     "cargo test",
     "$HOME/.cargo/bin/cargo test",
     "cargo $FLAGS test",
@@ -63,6 +64,7 @@ const COMMANDS: [&str; 24] = [
     "./scripts/checks.sh",
     "bash scripts/checks.sh",
     "$ROOT/scripts/checks.sh",
+    "'$ROOT/scripts/checks.sh'",
     "./scripts/gone",
     "bash scripts/gone",
     "$SCRIPTS/gone",
@@ -78,13 +80,15 @@ const COMMANDS: [&str; 24] = [
 ];
 
 /// Commands that run nothing slow.
-const FAST_COMMANDS: [&str; 11] = [
+const FAST_COMMANDS: [&str; 13] = [
     "cargo fmt --check",
     "cargo clippy --all-targets",
     "git diff --cached --name-only",
     "git add scripts/checks.sh",
     "shellcheck scripts/checks.sh",
     "./scripts/fast.sh",
+    "'$HOME/bin/tool' x",
+    "awk '{print $1}' scripts/checks.sh",
     "pnpm exec eslint scripts/checks.sh",
     "pnpm lint",
     "pnpm tsc --noEmit",
@@ -93,7 +97,7 @@ const FAST_COMMANDS: [&str; 11] = [
 ];
 
 /// The starts with a program that the audit does not know.
-const UNKNOWN_PROGRAM_STARTS: [&str; 2] = ["setsid {}", "stdbuf -oL {}"];
+const UNKNOWN_PROGRAM_STARTS: [&str; 3] = ["setsid {}", "stdbuf -oL {}", "sh -c \"setsid {}\""];
 
 /// The commands that the audit does not see behind such a program. It goes on
 /// only from a word that starts commands, or that is a script that is there.

@@ -1072,6 +1072,7 @@ fn a_hook_with_fast_checks_is_clean() {
         "cat <<'EOF'\nrun `cargo test` first\nEOF\ncargo fmt --check\n",
         "cat <<-EOF\n\tdon't skip\n\tEOF\n",
         "cat <<\\EOF\n$(cargo test)\nEOF\n",
+        "git grep -F '$(cargo test)'\n",
         "cargo $FLAGS fmt --check\n",
         "\"$HOME/.cargo/bin/cargo\" fmt\n",
         "command -v cargo\n",
@@ -1404,6 +1405,8 @@ fn a_package_script_is_read_in_the_directory_of_the_command() {
         "pushd web && pnpm check\n",
         "cd \"$(dirname \"$0\")/../web\" && pnpm check\n",
         "cd \"$(git rev-parse --show-toplevel)/web\" && pnpm check\n",
+        "sh -c \"cd '$PWD/web' && pnpm check\"\n",
+        "sh -c \"cd '$ROOT/web' && pnpm check\"\n",
     ] {
         assert_hook(hook, &TWO_DIRECTORIES, &[("web/package.json", SLOW, 1)]);
     }
@@ -1833,11 +1836,10 @@ fn the_words_after_a_shift_that_can_run_or_not_are_not_read() {
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
     // A word in quotes is one argument.
-    assert_hook(
-        "step() { shift; \"$@\"; }\nstep \"$label\" cargo fmt\n",
-        &[],
-        &[],
-    );
+    for label in ["\"$label\"", "'costs $5'"] {
+        let hook = format!("step() {{ shift; \"$@\"; }}\nstep {label} cargo fmt\n");
+        assert_hook(&hook, &[], &[]);
+    }
     // The caller gets the unknown number, and it has no words.
     assert_hook(
         &format!("{in_branch}\nmain() {{ run \"$@\"; }}\nmain\n"),
