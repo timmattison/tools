@@ -22,6 +22,7 @@ mod annotation_layer;
 mod canvas;
 mod layout;
 mod source;
+mod text;
 mod tmux;
 mod video;
 

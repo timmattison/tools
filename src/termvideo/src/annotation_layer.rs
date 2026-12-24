@@ -2,13 +2,11 @@
 //! time.
 
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
-use imageproc::drawing::draw_text_mut;
-use unicode_width::UnicodeWidthChar;
 
 use super::layout::{
-    pixel_coord, text_scale, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
-    TEXT_SIZE,
+    pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH, TEXT_SIZE,
 };
+use super::text::draw_line;
 use super::video::FontManager;
 use crate::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
@@ -250,25 +248,16 @@ impl TextBox {
             if line_top >= pixel_coord(visible.1) {
                 break;
             }
-            let mut column = 0;
-            for ch in line.chars() {
-                let left = PADDING_X * TEXT_SIZE + column as f64 * f64::from(CELL_WIDTH);
-                column += ch.width().unwrap_or(0);
-                if ch.is_whitespace() {
-                    continue;
-                }
-                // The premultiplied color of the text at full alpha is the
-                // color itself, thus the glyph coverage gives a correct blend.
-                draw_text_mut(
-                    &mut image,
-                    Rgba([red, green, blue, u8::MAX]),
-                    pixel_coord(to_pixels(left * scale)),
-                    line_top,
-                    text_scale(TEXT_SIZE * scale),
-                    fonts.get_best_font_for_char(ch),
-                    ch.encode_utf8(&mut [0; 4]),
-                );
-            }
+            // The premultiplied color of the text at full alpha is the color
+            // itself, thus the glyph coverage gives a correct blend.
+            draw_line(
+                &mut image,
+                fonts,
+                line,
+                (PADDING_X * TEXT_SIZE * scale, line_top),
+                (f64::from(CELL_WIDTH) * scale, TEXT_SIZE * scale),
+                Rgba([red, green, blue, u8::MAX]),
+            );
         }
         image
     }
