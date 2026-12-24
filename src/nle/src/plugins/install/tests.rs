@@ -510,7 +510,12 @@ fn a_recovery_that_fails_shows_each_folder_and_the_next_step() {
     fs::remove_file(&lock).ok();
     fs::create_dir(&lock).expect("a directory");
 
-    let plugins = directory.load();
+    assert_each_rest_failed(&directory.load());
+}
+
+/// The list of the failed folders holds both rests of a crash between the two
+/// renames, each with its next step.
+fn assert_each_rest_failed(plugins: &InstalledPlugins) {
     let failed: Vec<(String, &str)> = plugins
         .failed
         .iter()
@@ -524,6 +529,44 @@ fn a_recovery_that_fails_shows_each_folder_and_the_next_step() {
     assert_eq!(old, ".nle-old-snap-to-grid");
     let step = "Rename the folder to `snap-to-grid`";
     assert!(old_reason.contains(step), "{old_reason}");
+}
+
+/// The recovery holds the lock, but it cannot rename or delete a folder. Each
+/// rest then shows with its next step, and a later start completes the recovery.
+#[cfg(unix)]
+#[test]
+fn a_rest_that_stays_under_the_lock_shows_with_the_next_step() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    crash_between_the_renames(&directory, &grid("2.0.0"));
+    let names = directory.names();
+    let new = names.iter().find(|name| name.starts_with(NEW_PREFIX));
+    let new = directory.path.join(new.expect("a new folder"));
+    let set_mode = |mode| {
+        fs::set_permissions(&directory.path, fs::Permissions::from_mode(mode)).expect("a mode");
+    };
+
+    // No write: the lock file opens, but no rename and no delete of a folder works.
+    set_mode(0o555);
+    let probe = directory.path.join("probe");
+    if File::create(&probe).is_ok() {
+        set_mode(0o755);
+        fs::remove_file(&probe).expect("delete the probe");
+        eprintln!("skipped: the directory is writable at mode 0555 (running as root)");
+        return;
+    }
+    let plugins = directory.load();
+    set_mode(0o755);
+
+    assert_each_rest_failed(&plugins);
+    assert!(plugins.loaded.is_empty());
+    // The recovery ran under the lock: it deleted the files of the new folder
+    // before it failed on the folder.
+    assert_eq!(fs::read_dir(&new).expect("the new folder").count(), 0);
+    assert_eq!(directory.loaded(), only_grid("1.0.0"));
+    assert_eq!(directory.names(), [GRID]);
 }
 
 #[test]
