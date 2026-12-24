@@ -1393,6 +1393,35 @@ fn a_package_script_is_read_in_the_directory_of_the_command() {
 }
 
 #[test]
+fn a_script_is_read_in_each_directory_that_it_starts_in() {
+    let hook = "(cd web && ../run.sh)\n./run.sh\n";
+    let packages = [
+        ("package.json", SLOW_PACKAGE),
+        ("web/package.json", FAST_PACKAGE),
+    ];
+    let with_script = |script| [packages[0], packages[1], ("run.sh", script)];
+    assert_hook(
+        hook,
+        &with_script("pnpm check\n"),
+        &[("package.json", SLOW, 1)],
+    );
+    // Each directory gives the same command again.
+    assert_hook(hook, &with_script("cargo test\n"), &[("run.sh", SLOW, 1)]);
+    // A script that starts itself from a different directory ends the walk.
+    assert_hook(
+        "./a.sh\n",
+        &[
+            (
+                "a.sh",
+                "cargo test\ncd \"$(git rev-parse --show-toplevel)/web\" && ../a.sh\n",
+            ),
+            ("web/package.json", FAST_PACKAGE),
+        ],
+        &[("a.sh", SLOW, 1)],
+    );
+}
+
+#[test]
 fn a_command_that_selects_a_different_package_is_not_read_and_never_clean() {
     for hook in [
         "yarn workspace web check\n",
