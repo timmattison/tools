@@ -39,7 +39,7 @@ wasip2 = "1"
 # The tests of nle-plugins build components with these crates. The version is the
 # one that wasmtime 48 uses, thus the build holds one copy.
 wat = "~1.254"
-wit-component = "0.254"
+wit-component = { version = "0.254", features = ["dummy-module"] }
 wit-parser = "0.254"
 
 # Async runtime
@@ -219,6 +219,12 @@ tokio-tungstenite = "0.30"
 # `rumqttc` re-exports neither the type nor the crate. A test that speaks MQTT
 # to the code under test therefore names `bytes` itself.
 bytes = "1"
+# The certificate of a local TLS server in a test. `aws_lc_rs` is the provider
+# that rustls uses in this workspace already.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# The TLS server of a test. This is the crate that `rumqttc` uses, thus the build
+# holds one copy.
+tokio-rustls = "0.26"
 
 # Platform-specific
 procfs = "0.17"
@@ -322,6 +328,7 @@ termbar = { path = "src/termbar" }
 termgfx = { path = "src/termgfx" }
 termsize = { path = "src/termsize" }
 termstate = { path = "src/termstate" }
+termvideo = { path = "src/termvideo" }
 termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
 testwait = { path = "src/testwait" }

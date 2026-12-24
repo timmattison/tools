@@ -3,24 +3,37 @@
 
 #![deny(unsafe_code)]
 
+use std::ffi::OsString;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::io::{self, Write};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::process::ExitCode;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::Duration;
 
 use buildinfo::version_string;
-use clap::Parser;
-use glance::connection::{Destination, RemoteBinary, DEFAULT_REMOTE_BINARY};
-#[cfg(target_os = "macos")]
-use glance::connection::{HostNaming, Remote};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use glance::connection::{Destination, HostNaming, Remote, RemoteBinary, DEFAULT_REMOTE_BINARY};
 use glance::flags;
 use glance::interval::Interval;
 #[cfg(target_os = "macos")]
 use glance::launch::{self, Mode, Settings};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+use glance::live::LiveHost;
+use glance::matrix::Bands;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use glance::matrix::COLUMNS;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::reader::Reader;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
+use glance::selection::Selection;
+use glance::sender::Address;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use glance::sender::{self, Outside};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::text::{error_json, sample_json};
 
@@ -29,14 +42,15 @@ const ABOUT: &str = "A light menu bar monitor of the CPU share and the memory pr
 
 /// The text that `--help` shows after the options.
 const AFTER_HELP: &str = "\
-Each target has one status item: this Mac, and each destination of --host.
-When the status item of the target runs already, glance stops it and starts
-no new one. Thus a second run of the same command closes the status item.
+Without --matrix, each target has one status item: this Mac, and each
+destination of --host. When the status item of the target runs already,
+glance stops it and starts no new one. Thus a second run of the same command
+closes the status item.
 A new status item runs in the background, and glance returns to the shell
 when it is up. -f keeps the status item in the foreground.
---sample and --stream never stop a status item.
-On Linux, only --sample and --stream work. A Mac shows the charts of a
-Linux host with --host.";
+--sample, --stream, and --matrix never stop a status item.
+On Linux, only --sample, --stream, and --matrix work. A Mac shows the charts
+of a Linux host with --host.";
 
 /// The text that `glance` gives on a platform other than macOS and Linux.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -47,10 +61,10 @@ const UNSUPPORTED_PLATFORM: &str = "glance supports macOS only.";
 const EXIT_UNSUPPORTED: u8 = 1;
 
 /// The text of a run on Linux that needs the status item: a run with no
-/// `--sample` and no `--stream`, also with `--host`.
+/// `--sample`, no `--stream`, and no `--matrix`, also with `--host`.
 #[cfg(target_os = "linux")]
 const STATUS_ITEM_NEEDS_MACOS: &str = "glance: the status item needs macOS. \
-On Linux, glance --sample and glance --stream work. \
+On Linux, glance --sample, glance --stream, and glance --matrix work. \
 To see the charts of this host, run glance --host with its SSH destination on a Mac.";
 
 /// The exit code of a run on Linux that needs the status item.
@@ -65,6 +79,18 @@ const EXIT_READ_FAILED: u8 = 1;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const EXIT_WRITE_FAILED: u8 = 1;
 
+/// The exit code of a run of `--matrix` that cannot start: the address does not
+/// resolve, or this host gives no socket.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const EXIT_NO_MATRIX: u8 = 1;
+
+/// The group of the modes that `--count` can stop.
+const COUNTED: &str = "counted";
+
+/// The modes that show no second host. Each flag that needs `--host` names them
+/// as conflicts, because clap drops `requires = "host"` when one is present.
+const NO_HOST_MODES: [&str; 2] = ["sample", "stream"];
+
 /// The command line of `glance`.
 #[derive(Parser)]
 #[command(name = "glance", version = version_string!(), about = ABOUT, after_help = AFTER_HELP)]
@@ -78,37 +104,61 @@ struct Cli {
     sample: bool,
 
     /// Print one JSON line for each interval until the standard output closes.
-    #[arg(long, conflicts_with = "sample")]
+    #[arg(long, conflicts_with = "sample", group = COUNTED)]
     stream: bool,
 
-    /// Stop the stream after N lines.
-    #[arg(long, value_name = "N", requires = "stream")]
+    /// Stop after N lines of --stream, or after N frames of --matrix.
+    #[arg(long, value_name = "N", requires = COUNTED)]
     count: Option<u64>,
+
+    /// Show the charts of this host, or of the hosts of --host, on a WLED LED
+    /// matrix of 64x64 pixels, on macOS or on Linux. The matrix shows from 1 to 3
+    /// hosts, with one band for each host. The band of a host that glance cannot
+    /// read has a red frame, and the other bands continue. glance sends the frames
+    /// through DDP until you stop it. ADDRESS is a host or host:port, and the
+    /// default port is 4048.
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        group = COUNTED,
+        conflicts_with_all = ["sample", "stream", "foreground", "spawned_copy"]
+    )]
+    matrix: Option<Address>,
 
     /// Show the charts of a second host: a Mac or a Linux host. glance opens
     /// one ssh connection to DESTINATION and runs `glance --stream` there.
-    /// The status item names the host DESTINATION, as you typed it.
+    /// The charts name the host DESTINATION, as you typed it. With --matrix,
+    /// --host can occur more than one time, and the matrix shows only those
+    /// hosts. The bands are in the order of the command line, from the top.
     #[arg(
         long = flags::HOST,
         value_name = "DESTINATION",
-        conflicts_with_all = ["stream", "sample"]
+        conflicts_with_all = NO_HOST_MODES
     )]
-    host: Option<Destination>,
+    host: Vec<Destination>,
 
-    /// The path of glance on the second host. A leading ~/ names the home
+    /// Show this host too, in the top band, above the hosts of --host. Needs
+    /// --matrix and --host.
+    // `Selection` holds that rule, because its message tells the limit of the
+    // matrix, and clap has no message of our own for `requires`.
+    #[arg(long)]
+    local: bool,
+
+    /// The path of glance on each host of --host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
     #[arg(
         long = flags::REMOTE_BINARY,
         value_name = "PATH",
         requires = "host",
+        conflicts_with_all = NO_HOST_MODES,
         default_value = DEFAULT_REMOTE_BINARY
     )]
     remote_binary: RemoteBinary,
 
-    /// Show the name that the second host reports, as `hostname -s` gives it
+    /// Show the name that each host of --host reports, as `hostname -s` gives it
     /// there, in place of DESTINATION. Before the first line arrives, the
-    /// status item shows DESTINATION. Needs --host.
-    #[arg(long = flags::RESOLVE, requires = "host")]
+    /// charts show DESTINATION. Needs --host.
+    #[arg(long = flags::RESOLVE, requires = "host", conflicts_with_all = NO_HOST_MODES)]
     resolve: bool,
 
     /// Run the status item in this process, which keeps the terminal until
@@ -133,36 +183,69 @@ struct Cli {
     exit_after: Option<NonZeroU32>,
 }
 
-#[cfg(target_os = "macos")]
 impl Cli {
-    /// The second host of this command line, or `None` for this Mac.
-    fn remote(&self) -> Option<Remote> {
-        self.host.clone().map(|destination| Remote {
-            destination,
+    /// The second hosts of this command line, in its order. `--remote-binary` and
+    /// `--resolve` apply to each one.
+    fn remotes(&self) -> Vec<Remote> {
+        let naming = if self.resolve {
+            HostNaming::Reported
+        } else {
+            HostNaming::Destination
+        };
+        let remote = |destination: &Destination| Remote {
+            destination: destination.clone(),
             remote_binary: self.remote_binary.clone(),
-            naming: if self.resolve {
-                HostNaming::Reported
-            } else {
-                HostNaming::Destination
-            },
-        })
+            naming,
+        };
+        self.host.iter().map(remote).collect()
+    }
+}
+
+/// Reads the flags from the command line `arguments`, and the hosts that they
+/// select, from the top band. `None` is this host.
+///
+/// # Errors
+///
+/// Returns the usage error of clap, also for a selection that clap accepts and
+/// [`Selection::hosts`] refuses.
+fn parse<A>(
+    arguments: impl IntoIterator<Item = A>,
+) -> Result<(Cli, Bands<Option<Remote>>), clap::Error>
+where
+    A: Into<OsString> + Clone,
+{
+    let cli = Cli::try_parse_from(arguments)?;
+    let selection = Selection {
+        matrix: cli.matrix.is_some(),
+        local: cli.local,
+        remotes: cli.remotes(),
+    };
+    match selection.hosts() {
+        Ok(hosts) => Ok((cli, hosts)),
+        Err(error) => Err(Cli::command().error(ErrorKind::ArgumentConflict, error)),
     }
 }
 
 fn main() -> ExitCode {
-    run(Cli::parse())
+    match parse(std::env::args_os()) {
+        Ok((cli, hosts)) => run(cli, &hosts),
+        Err(error) => error.exit(),
+    }
 }
 
 /// Runs `glance` on macOS.
 #[cfg(target_os = "macos")]
-fn run(cli: Cli) -> ExitCode {
+fn run(cli: Cli, hosts: &Bands<Option<Remote>>) -> ExitCode {
     if cli.sample {
         return sample(cli.interval);
     }
     if cli.stream {
         return stream(cli.interval, cli.count);
     }
-    let remote = cli.remote();
+    if let Some(address) = &cli.matrix {
+        return matrix(address, hosts, cli.interval, cli.count);
+    }
+    let remote = cli.remotes().into_iter().next();
     let mode = if cli.spawned_copy {
         Mode::SpawnedCopy
     } else if cli.foreground {
@@ -269,17 +352,101 @@ fn end_of_failed_write(error: &io::Error) -> ExitCode {
     ExitCode::from(EXIT_WRITE_FAILED)
 }
 
-/// Runs `glance` on Linux, where only `--sample` and `--stream` work.
+/// The network and the terminal of this host, for the run of `--matrix`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct ThisHost {
+    /// The socket is not connected to the matrix. A connected socket gives the
+    /// ICMP answer to one packet as the error of a later send, and that send
+    /// sends nothing. When the answer comes after the end of the frame, each
+    /// second frame is lost.
+    socket: UdpSocket,
+    matrix: SocketAddr,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Outside for ThisHost {
+    fn send(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
+        packets
+            .iter()
+            .try_for_each(|packet| self.socket.send_to(packet, self.matrix).map(drop))
+    }
+
+    fn wait(&mut self, gap: Duration) {
+        std::thread::sleep(gap);
+    }
+
+    fn say(&mut self, line: &str) {
+        // A standard error that is closed must not stop the charts, so the run
+        // drops the error of this write. `eprintln!` panics on it.
+        let _ = writeln!(io::stderr().lock(), "glance: {line}");
+    }
+}
+
+/// Shows the charts of `hosts` on the LED matrix at `address`, for at most `count`
+/// frames. The hosts are in the order of the bands from the top, and `None` is
+/// this host.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn matrix(
+    address: &Address,
+    hosts: &Bands<Option<Remote>>,
+    interval: Interval,
+    count: Option<u64>,
+) -> ExitCode {
+    let matrix = match address.resolve() {
+        Ok(matrix) => matrix,
+        Err(error) => {
+            eprintln!(
+                "glance: cannot resolve the address {} of the matrix: {error}. \
+                 Make sure that the name is correct, or give the IP address of the matrix.",
+                address.host()
+            );
+            return ExitCode::from(EXIT_NO_MATRIX);
+        }
+    };
+    // A socket sends only to addresses of its own family.
+    let any_address: IpAddr = if matrix.is_ipv4() {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv6Addr::UNSPECIFIED.into()
+    };
+    let socket = match UdpSocket::bind((any_address, 0)) {
+        Ok(socket) => socket,
+        Err(error) => {
+            eprintln!(
+                "glance: cannot open a UDP socket to send to {matrix}: {error}. \
+                 Make sure that this host lets glance use the network, and run glance again."
+            );
+            return ExitCode::from(EXIT_NO_MATRIX);
+        }
+    };
+    let mut hosts = hosts.map(|host| LiveHost::open(host.clone(), interval, COLUMNS.into()));
+    sender::run(
+        &mut ThisHost { socket, matrix },
+        &mut hosts,
+        &sender::Settings {
+            address,
+            interval,
+            count,
+        },
+    );
+    ExitCode::SUCCESS
+}
+
+/// Runs `glance` on Linux, where only `--sample`, `--stream`, and `--matrix`
+/// work.
 ///
 /// A Linux host has no status item. A Mac shows its charts with
 /// `glance --host`, which runs `glance --stream` on the Linux host.
 #[cfg(target_os = "linux")]
-fn run(cli: Cli) -> ExitCode {
+fn run(cli: Cli, hosts: &Bands<Option<Remote>>) -> ExitCode {
     if cli.sample {
         return sample(cli.interval);
     }
     if cli.stream {
         return stream(cli.interval, cli.count);
+    }
+    if let Some(address) = &cli.matrix {
+        return matrix(address, hosts, cli.interval, cli.count);
     }
     eprintln!("{STATUS_ITEM_NEEDS_MACOS}");
     ExitCode::from(EXIT_STATUS_ITEM_NEEDS_MACOS)
@@ -290,7 +457,7 @@ fn run(cli: Cli) -> ExitCode {
 /// The refusal comes after clap parses the command line, so `--version` and
 /// `--help` work on every platform.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn run(_cli: Cli) -> ExitCode {
+fn run(_cli: Cli, _hosts: &Bands<Option<Remote>>) -> ExitCode {
     eprintln!("{UNSUPPORTED_PLATFORM}");
     ExitCode::from(EXIT_UNSUPPORTED)
 }
@@ -308,7 +475,7 @@ mod tests {
     #[test]
     fn host_with_no_remote_binary_takes_the_default_of_the_connection_module() {
         let cli = Cli::try_parse_from(["glance", "--host", "m1-ts"]).unwrap();
-        assert_eq!(cli.host.as_ref().map(Destination::as_str), Some("m1-ts"));
+        assert_eq!(cli.host, ["m1-ts".parse().unwrap()]);
         assert_eq!(cli.remote_binary, RemoteBinary::default());
     }
 
@@ -330,8 +497,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn parse_child(settings: &Settings) -> Cli {
         let arguments = launch::child_arguments(settings);
-        Cli::try_parse_from(std::iter::once("glance".to_owned()).chain(arguments))
+        super::parse(std::iter::once("glance".to_owned()).chain(arguments))
             .expect("the copy parses its arguments")
+            .0
     }
 
     #[cfg(target_os = "macos")]
@@ -346,9 +514,8 @@ mod tests {
         assert!(cli.spawned_copy);
         assert!(!cli.foreground);
         assert_eq!(cli.interval, interval);
-        assert_eq!(cli.host, None);
         assert_eq!(cli.exit_after, None);
-        assert_eq!(cli.remote(), None);
+        assert_eq!(cli.remotes(), []);
     }
 
     #[cfg(target_os = "macos")]
@@ -365,10 +532,8 @@ mod tests {
             exit_after: NonZeroU32::new(7),
         });
         assert!(cli.spawned_copy);
-        assert_eq!(cli.host.as_ref(), Some(&remote.destination));
-        assert_eq!(cli.remote_binary, remote.remote_binary);
         assert_eq!(cli.exit_after, NonZeroU32::new(7));
-        assert_eq!(cli.remote(), Some(remote));
+        assert_eq!(cli.remotes(), [remote]);
     }
 
     #[cfg(target_os = "macos")]
@@ -384,7 +549,157 @@ mod tests {
             remote: Some(remote.clone()),
             exit_after: NonZeroU32::new(7),
         });
-        assert_eq!(cli.remote(), Some(remote));
+        assert_eq!(cli.remotes(), [remote]);
+    }
+
+    /// Parses `glance` with `arguments`.
+    fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {
+        Ok(super::parse(std::iter::once(&"glance").chain(arguments))?.0)
+    }
+
+    /// Parses `glance --matrix` with `arguments`, and gives the hosts from the top
+    /// band.
+    fn matrix_hosts(arguments: &[&str]) -> Result<Vec<Option<Remote>>, clap::Error> {
+        let matrix = ["glance", "--matrix", "wled.local"];
+        let (_, hosts) = super::parse(matrix.iter().chain(arguments))?;
+        Ok(hosts.iter().cloned().collect())
+    }
+
+    /// The hosts `names` with the default binary. `None` is this host.
+    fn hosts(names: &[Option<&str>], naming: HostNaming) -> Vec<Option<Remote>> {
+        let host = |name: &Option<&str>| {
+            name.map(|destination| Remote {
+                destination: destination.parse().unwrap(),
+                remote_binary: RemoteBinary::default(),
+                naming,
+            })
+        };
+        names.iter().map(host).collect()
+    }
+
+    #[test]
+    fn a_matrix_shows_this_host_first_and_then_each_host_in_its_order() {
+        let cases: [(&[&str], &[Option<&str>]); 6] = [
+            (&[], &[None]),
+            (&["--host", "b"], &[Some("b")]),
+            (&["--host", "b", "--host", "a"], &[Some("b"), Some("a")]),
+            (
+                &["--host", "c", "--host", "a", "--host", "b"],
+                &[Some("c"), Some("a"), Some("b")],
+            ),
+            (&["--host", "b", "--local"], &[None, Some("b")]),
+            (
+                &["--host", "b", "--host", "a", "--local"],
+                &[None, Some("b"), Some("a")],
+            ),
+        ];
+        for (arguments, names) in cases {
+            let shown = matrix_hosts(arguments).unwrap_or_else(|e| panic!("{arguments:?}: {e}"));
+            assert_eq!(
+                shown,
+                hosts(names, HostNaming::Destination),
+                "{arguments:?}"
+            );
+        }
+    }
+
+    /// With `--resolve`, the name of each band is the name that the host reports.
+    /// Without it, the name is the destination.
+    #[test]
+    fn resolve_and_remote_binary_apply_to_each_host_of_a_matrix() {
+        let arguments = ["--host", "a", "--host", "b", "--resolve"];
+        let shown = matrix_hosts(&arguments).unwrap();
+        assert_eq!(shown, hosts(&[Some("a"), Some("b")], HostNaming::Reported));
+
+        let arguments = ["--host", "a", "--host", "b", "--remote-binary", "/x/glance"];
+        let shown = matrix_hosts(&arguments).unwrap();
+        let binaries = shown.iter().flatten();
+        let binaries: Vec<_> = binaries.map(|host| host.remote_binary.as_str()).collect();
+        assert_eq!(binaries, ["/x/glance", "/x/glance"]);
+    }
+
+    #[test]
+    fn a_selection_that_a_matrix_cannot_show_is_a_usage_error_that_tells_the_limit() {
+        let matrix = ["--matrix", "wled.local"];
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|host| ["--host", host]);
+        let local = ["--local"];
+        let cases: [Vec<&str>; 8] = [
+            [&matrix[..], &a, &b, &c, &d].concat(),
+            [&matrix[..], &local, &a, &b, &c].concat(),
+            [&matrix[..], &a, &a].concat(),
+            [&matrix[..], &local].concat(),
+            [&a[..], &local].concat(),
+            local.to_vec(),
+            [&a[..], &b].concat(),
+            [&["--stream"][..], &local].concat(),
+        ];
+        for arguments in cases {
+            let refused = parse(&arguments).err();
+            let refused = refused.unwrap_or_else(|| panic!("{arguments:?} parses"));
+            assert_eq!(refused.exit_code(), 2, "{arguments:?}");
+            let message = refused.to_string();
+            assert!(message.contains("from 1 to 3 hosts"), "{message}");
+            assert!(message.contains("Usage: glance"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_flag_of_host_needs_a_host_beside_a_matrix() {
+        use clap::error::ErrorKind::MissingRequiredArgument;
+        for flag in [&["--resolve"][..], &["--remote-binary", "x"]] {
+            let refused = matrix_hosts(flag).err().map(|error| error.kind());
+            assert_eq!(refused, Some(MissingRequiredArgument), "{flag:?}");
+        }
+    }
+
+    #[test]
+    fn a_matrix_with_no_port_gets_the_port_of_ddp() {
+        let cli = parse(&["--matrix", "wled.local"]).unwrap();
+        let address = cli.matrix.expect("an address");
+        assert_eq!((address.host(), address.port()), ("wled.local", 4048));
+        let cli = parse(&["--matrix", "192.0.2.10:5000"]).unwrap();
+        let address = cli.matrix.expect("an address");
+        assert_eq!((address.host(), address.port()), ("192.0.2.10", 5000));
+    }
+
+    #[test]
+    fn a_matrix_cannot_go_with_a_different_mode() {
+        use clap::error::ErrorKind::ArgumentConflict;
+        let modes: [&[&str]; 5] = [
+            &["--sample"],
+            &["--stream"],
+            &["--foreground"],
+            &["-f"],
+            &["--spawned-copy"],
+        ];
+        for mode in modes {
+            let arguments = [&["--matrix", "wled.local"], mode].concat();
+            let refused = parse(&arguments).err().map(|error| error.kind());
+            assert_eq!(refused, Some(ArgumentConflict), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_flag_of_host_cannot_go_with_a_mode_that_has_no_host() {
+        use clap::error::ErrorKind::ArgumentConflict;
+        for flag in [&["--resolve"][..], &["--remote-binary", "x"]] {
+            for mode in ["--sample", "--stream"] {
+                let refused = parse(&[flag, &[mode]].concat()).err().map(|e| e.kind());
+                assert_eq!(refused, Some(ArgumentConflict), "{flag:?} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn count_needs_a_stream_or_a_matrix() {
+        use clap::error::ErrorKind::MissingRequiredArgument;
+        let refused = parse(&["--count", "3"]).err().map(|error| error.kind());
+        assert_eq!(refused, Some(MissingRequiredArgument));
+        for mode in [&["--stream"][..], &["--matrix", "wled.local"]] {
+            let arguments = [&["--count", "3"], mode].concat();
+            let cli = parse(&arguments).unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+            assert_eq!(cli.count, Some(3), "{mode:?}");
+        }
     }
 
     #[test]

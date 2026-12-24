@@ -1,12 +1,14 @@
-//! The loaded plugins, one type for each form of a filter.
+//! The loaded plugins, one type for each form of a filter and one for an
+//! analyzer.
 
 use serde_json::{Map, Value};
 use wasmtime::Store;
 
+use crate::abi::analyzer::AnalyzerPluginPre;
 use crate::abi::filter::FilterPluginPre;
 use crate::abi::in_place_filter::InPlaceFilterPluginPre;
 use crate::abi::span_filter::SpanFilterPluginPre;
-use crate::abi::{types, Event, RegionView, Span, SpanContext};
+use crate::abi::{types, Analysis, Event, RegionView, Span, SpanContext};
 use crate::error::{CallError, CallFailure};
 use crate::log::PluginLog;
 use crate::manifest::Manifest;
@@ -64,6 +66,7 @@ impl Loaded {
             .map_err(|failure| CallError::Call {
                 plugin: self.manifest.name().clone(),
                 version: self.manifest.version().clone(),
+                plugin_type: self.manifest.plugin_type(),
                 failure,
             })
     }
@@ -173,15 +176,51 @@ impl SpanFilterPlugin {
     }
 }
 
-/// A loaded filter plugin, by its form.
+/// An analyzer plugin. A clone is the same plugin, with the same log.
+#[derive(Clone)]
+pub struct AnalyzerPlugin {
+    loaded: Loaded,
+    pre: AnalyzerPluginPre<CallState>,
+}
+
+impl AnalyzerPlugin {
+    pub(crate) fn new(loaded: Loaded, pre: AnalyzerPluginPre<CallState>) -> Self {
+        Self { loaded, pre }
+    }
+
+    /// Runs the analyzer over the events of the whole timeline. The interface
+    /// `analyzer` of the WIT package gives the rules. `options` is the options
+    /// that the project sets.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`CallError`] when the options do not agree with the manifest,
+    /// when the plugin answers an error, or when the call fails.
+    pub fn analyze(
+        &self,
+        events: &[Event],
+        options: &Map<String, Value>,
+    ) -> Result<Analysis, CallError> {
+        self.loaded.call(options, |store, options| {
+            let plugin = self.pre.instantiate(&mut *store)?;
+            plugin
+                .nle_plugin_analyzer()
+                .call_analyze(store, events, options)
+        })
+    }
+}
+
+/// A loaded plugin, by its type.
 #[derive(Clone)]
 pub enum Plugin {
-    /// The event form.
+    /// A filter of the event form.
     Filter(FilterPlugin),
-    /// The in-place form.
+    /// A filter of the in-place form.
     InPlaceFilter(InPlaceFilterPlugin),
-    /// The span form.
+    /// A filter of the span form.
     SpanFilter(SpanFilterPlugin),
+    /// An analyzer.
+    Analyzer(AnalyzerPlugin),
 }
 
 impl Plugin {
@@ -190,6 +229,7 @@ impl Plugin {
             Self::Filter(plugin) => &plugin.loaded,
             Self::InPlaceFilter(plugin) => &plugin.loaded,
             Self::SpanFilter(plugin) => &plugin.loaded,
+            Self::Analyzer(plugin) => &plugin.loaded,
         }
     }
 

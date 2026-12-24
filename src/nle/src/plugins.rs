@@ -1,8 +1,9 @@
-//! The filter plugins: it makes a filter of the pipeline from a plugin folder.
+//! The plugins: it makes a filter of the pipeline, or an analyzer, from a plugin
+//! folder.
 //!
 //! The crate `nle-plugins` reads the manifest and runs the component. This
-//! module changes the types of the pipeline into the types of the plugin API,
-//! and back. A plugin is thus a filter like a built-in filter: the region, the
+//! module changes the types of the editor into the types of the plugin API, and
+//! back. A filter plugin is thus a filter like a built-in filter: the region, the
 //! checks of the times, the shift, and the sort stay in the pipeline.
 
 use std::path::Path;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 use nle_plugins::{abi, Host, Limits, LoadError, Manifest, Plugin, PluginFolder, PluginLog};
 
+use crate::analysis::{Analysis, AnalyzerFn, Metric};
 use crate::pipeline::{
     FilterFn, FilterRegistry, InPlaceFilterFn, Knot, Mark, RegionView, Span, SpanContext,
     SpanFilterFn,
@@ -60,6 +62,15 @@ impl PluginFilter {
     }
 }
 
+/// The work of a plugin, by its type.
+#[derive(Clone)]
+pub enum PluginWork {
+    /// It changes the events of a region.
+    Filter(PluginFilter),
+    /// It reads the edited recording.
+    Analyzer(Arc<AnalyzerFn>),
+}
+
 /// A plugin that the editor loaded.
 #[derive(Clone)]
 pub struct LoadedPlugin {
@@ -67,21 +78,23 @@ pub struct LoadedPlugin {
     pub manifest: Manifest,
     /// What the plugin wrote, over its load and all of its calls.
     pub log: PluginLog,
-    /// The filter. An error of it names the plugin, its version, and the cause.
-    pub filter: PluginFilter,
+    /// The function that calls the plugin. An error of it names the plugin, its
+    /// version, and the cause.
+    pub work: PluginWork,
 }
 
-/// Loads the filter plugin in `folder`. Each call of its filter gets `limits`.
+/// Loads the plugin in `folder`. Each call of the plugin gets `limits`.
 ///
 /// # Errors
 ///
-/// Gives a [`LoadError`] when the manifest breaks a rule, when the plugin is not
-/// a filter, or when its component does not agree with the plugin API.
+/// Gives a [`LoadError`] when the manifest breaks a rule, when the host does not
+/// run the type of the plugin, or when its component does not agree with the
+/// plugin API.
 pub fn load(host: &Host, folder: &Path, limits: Limits) -> Result<LoadedPlugin, LoadError> {
     load_folder(host, &PluginFolder::open(folder)?, limits)
 }
 
-/// Loads the filter plugin in `folder`, whose manifest is open already.
+/// Loads the plugin in `folder`, whose manifest is open already.
 fn load_folder(
     host: &Host,
     folder: &PluginFolder,
@@ -91,13 +104,21 @@ fn load_folder(
     Ok(LoadedPlugin {
         manifest: plugin.manifest().clone(),
         log: plugin.log().clone(),
-        filter: filter(plugin),
+        work: work(plugin),
     })
 }
 
-/// The filter that calls `plugin`.
-fn filter(plugin: Plugin) -> PluginFilter {
-    match plugin {
+/// The function that calls `plugin`.
+fn work(plugin: Plugin) -> PluginWork {
+    PluginWork::Filter(match plugin {
+        Plugin::Analyzer(plugin) => {
+            return PluginWork::Analyzer(Arc::new(move |events, options| {
+                plugin
+                    .analyze(&to_plugin(events), options.as_object())
+                    .map(Into::into)
+                    .map_err(|error| error.to_string())
+            }))
+        }
         Plugin::Filter(plugin) => PluginFilter::Events(Arc::new(move |events, options| {
             plugin
                 .apply(&to_plugin(events), options.as_object())
@@ -120,7 +141,7 @@ fn filter(plugin: Plugin) -> PluginFilter {
                     .map_err(|error| error.to_string())
             }))
         }
-    }
+    })
 }
 
 /// The events of the pipeline as the events of the plugin API.
@@ -187,20 +208,35 @@ impl From<Span> for abi::Span {
     }
 }
 
+impl From<abi::Mark> for Mark {
+    fn from(abi::Mark { time, label }: abi::Mark) -> Self {
+        Self { time, label }
+    }
+}
+
 impl From<abi::Span> for Span {
     fn from(span: abi::Span) -> Self {
         Self {
             events: from_plugin(span.events),
             length: span.length,
-            marks: span
-                .marks
-                .into_iter()
-                .map(|abi::Mark { time, label }| Mark { time, label })
-                .collect(),
+            marks: span.marks.into_iter().map(Into::into).collect(),
             knots: span
                 .knots
                 .into_iter()
                 .map(|abi::Knot { before, after }| Knot { before, after })
+                .collect(),
+        }
+    }
+}
+
+impl From<abi::Analysis> for Analysis {
+    fn from(analysis: abi::Analysis) -> Self {
+        Self {
+            marks: analysis.marks.into_iter().map(Into::into).collect(),
+            metrics: analysis
+                .metrics
+                .into_iter()
+                .map(|abi::Metric { name, value, unit }| Metric { name, value, unit })
                 .collect(),
         }
     }

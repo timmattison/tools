@@ -9,6 +9,10 @@
 //! | It changes, adds, or removes events, and nothing moves | `in-place-filter` | [`InPlaceFilter`] | [`export_in_place_filter!`] |
 //! | It changes the length of its region | `span-filter` | [`SpanFilter`] | [`export_span_filter!`] |
 //!
+//! An analyzer plugin reads the events of the edited recording, and it changes
+//! nothing. Its `type` is `analyzer`, its trait is [`Analyzer`], and its macro is
+//! [`export_analyzer!`].
+//!
 //! ```
 //! use nle_plugin_guest::{Event, EventKind, InPlaceFilter, OptionEntry, RegionView};
 //!
@@ -58,8 +62,8 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.0": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.0": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
@@ -72,13 +76,28 @@ pub mod bindings {
             export_macro_name: "export",
             additional_derives: [PartialEq],
             with: {
-                "nle:plugin/types@0.1.0": crate::bindings::filter::nle::plugin::types,
-                "nle:plugin/log@0.1.0": crate::bindings::filter::nle::plugin::log,
+                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
+            },
+        });
+    }
+
+    pub mod analyzer {
+        wit_bindgen::generate!({
+            path: "../nle-plugins/wit",
+            world: "analyzer-plugin",
+            pub_export_macro: true,
+            export_macro_name: "export",
+            additional_derives: [PartialEq],
+            with: {
+                "nle:plugin/types@0.1.1": crate::bindings::filter::nle::plugin::types,
+                "nle:plugin/log@0.1.1": crate::bindings::filter::nle::plugin::log,
             },
         });
     }
 }
 
+pub use bindings::analyzer::exports::nle::plugin::analyzer::{Analysis, Guest as Analyzer, Metric};
 pub use bindings::filter::exports::nle::plugin::filter::Guest as Filter;
 pub use bindings::filter::nle::plugin::log;
 pub use bindings::filter::nle::plugin::types::{
@@ -91,18 +110,19 @@ pub use bindings::span_filter::exports::nle::plugin::span_filter::{
     Guest as SpanFilter, Span, SpanContext, TerminalSize,
 };
 
-/// Exports `$plugin` from the component. On each other target it exports
-/// nothing, because the linkers of the operating systems refuse the names of
+/// Exports `$plugin` from the component as the world of the module `$world`. Its
+/// trait is `$plugin_trait` with the function `$function`. On each other target
+/// it exports nothing, because the linkers of the operating systems refuse the names of
 /// the exports of a component. It still makes sure of the trait there.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __export {
-    ($plugin:ident, $form:ident, $filter:ident) => {
+    ($plugin:ident, $world:ident, $plugin_trait:ident, $function:ident) => {
         #[cfg(target_arch = "wasm32")]
-        $crate::bindings::$form::export!($plugin with_types_in $crate::bindings::$form);
+        $crate::bindings::$world::export!($plugin with_types_in $crate::bindings::$world);
         #[cfg(not(target_arch = "wasm32"))]
         const _: () = {
-            let _ = <$plugin as $crate::$filter>::apply;
+            let _ = <$plugin as $crate::$plugin_trait>::$function;
         };
     };
 }
@@ -111,7 +131,7 @@ macro_rules! __export {
 #[macro_export]
 macro_rules! export_filter {
     ($plugin:ident) => {
-        $crate::__export!($plugin, filter, Filter);
+        $crate::__export!($plugin, filter, Filter, apply);
     };
 }
 
@@ -120,7 +140,7 @@ macro_rules! export_filter {
 #[macro_export]
 macro_rules! export_in_place_filter {
     ($plugin:ident) => {
-        $crate::__export!($plugin, in_place_filter, InPlaceFilter);
+        $crate::__export!($plugin, in_place_filter, InPlaceFilter, apply);
     };
 }
 
@@ -128,6 +148,14 @@ macro_rules! export_in_place_filter {
 #[macro_export]
 macro_rules! export_span_filter {
     ($plugin:ident) => {
-        $crate::__export!($plugin, span_filter, SpanFilter);
+        $crate::__export!($plugin, span_filter, SpanFilter, apply);
+    };
+}
+
+/// Makes the type, which implements [`Analyzer`], the analyzer of this plugin.
+#[macro_export]
+macro_rules! export_analyzer {
+    ($plugin:ident) => {
+        $crate::__export!($plugin, analyzer, Analyzer, analyze);
     };
 }

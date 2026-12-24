@@ -9,12 +9,14 @@ use super::*;
 use crate::plugins::fixtures::{host, install_in, CONFORMANCE, IN_PLACE_FORM, SPAN_FORM};
 use crate::types::{FilterKind, FilterOptions};
 
+mod analyzers;
 mod filters;
 
 /// The text of the section while the plugins load.
 const LOADING: &str = "The plugins load now.";
-/// The longest time that a load of the plugins can take.
-const LOAD_LIMIT: Duration = Duration::from_secs(120);
+/// The longest time that a load of the plugins, or a run of the analyzers, can
+/// take.
+const PLUGIN_WORK_LIMIT: Duration = Duration::from_secs(120);
 /// The text of the button that applies the limits.
 const APPLY_LIMITS: &str = "Apply Limits";
 /// The start of the banner for limits that do not apply.
@@ -63,14 +65,66 @@ impl Home {
 impl Window {
     /// Runs the tasks of the app until the load of the plugins ends.
     pub(super) async fn plugins_loaded(&mut self) {
-        tokio::time::timeout(LOAD_LIMIT, async {
-            while self.html().contains(LOADING) {
+        self.gone(LOADING).await;
+    }
+
+    /// Runs the tasks of the app until the run of the analyzers ends.
+    async fn analyzers_done(&mut self) {
+        self.gone(ANALYZERS_RUN).await;
+    }
+
+    /// Runs the tasks of the app until `event` completes, and gives its output.
+    /// It gives `None` when `limit` passes first.
+    async fn until<T>(&mut self, event: impl Future<Output = T>, limit: Duration) -> Option<T> {
+        let mut event = std::pin::pin!(event);
+        tokio::time::timeout(limit, async {
+            loop {
+                tokio::select! {
+                    output = &mut event => return output,
+                    () = self.dom.wait_for_work() => self.render(),
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    /// Runs the tasks of the app until the page does not hold `text`, which it
+    /// shows during work of the plugins.
+    async fn gone(&mut self, text: &str) {
+        tokio::time::timeout(PLUGIN_WORK_LIMIT, async {
+            while self.html().contains(text) {
                 self.dom.wait_for_work().await;
                 self.render();
             }
         })
         .await
-        .expect("the load of the plugins ends");
+        .unwrap_or_else(|_| panic!("the page holds {text:?} after {PLUGIN_WORK_LIMIT:?}"));
+    }
+
+    /// Applies `edits` to the project of `loaded`, as a panel does.
+    fn apply_edits(
+        &mut self,
+        mut loaded: Signal<Option<Document>>,
+        edits: impl IntoIterator<Item = Edit>,
+    ) {
+        self.dom.in_runtime(|| {
+            loaded.with_mut(|document| {
+                let open = document.as_mut().expect("a document");
+                for edit in edits {
+                    open.editor.apply(edit).expect("an edit that applies");
+                }
+            });
+        });
+        self.render();
+    }
+
+    /// Makes one step of the undo history of `loaded`, as the Undo button and the
+    /// Redo button do.
+    fn make_step(&mut self, loaded: Signal<Option<Document>>, step: HistoryStep) {
+        let changed = self.dom.in_runtime(|| step_history(loaded, step));
+        assert_eq!(changed, Ok(true), "{step:?}");
+        self.render();
     }
 
     /// The Memory, Work, and Time fields. The first render creates them before
@@ -96,7 +150,7 @@ impl Window {
 
     /// The message of the error banner.
     fn banner(&self) -> String {
-        text_between(&self.html(), "role=\"alert\">", "<button")
+        banner_text(&self.html()).expect("a banner")
     }
 }
 
@@ -400,4 +454,73 @@ async fn limits_that_cannot_be_saved_do_not_apply() {
     let page = window.html();
     assert!(!page.contains(LOADING), "no load starts: {page}");
     assert!(page.contains(&name("time-dilation")), "{page}");
+}
+
+/// The Remove of a plugin filter applies also when the project does not render
+/// after it. Two pauses past the new end must not hold each other in the
+/// project.
+#[tokio::test]
+async fn each_pause_past_the_end_goes_away_after_the_remove_of_a_plugin_filter() {
+    let home = Home::new(&[]);
+    let mut window = window_with_recording(&fakes_with_recording().plugins(home.store())).await;
+    window.note_open_buttons();
+    window.plugins_loaded().await;
+    // The plugin loads after the open of the recording, thus the newest render
+    // made only the controls of the plugin.
+    install_in(SPAN_FORM, &home.plugins().join("dilation"));
+    window.apply_limits(["1024", "10", "300"]);
+    window.plugins_loaded().await;
+    // The inputs of the form: the plugin menu, Start, End, and Speed.
+    let inputs = window.newest_listeners_of("input");
+    let [_, _, _, speed] = inputs[..] else {
+        panic!("the form made the inputs {inputs:?}")
+    };
+    // The Show Log button, then Add Filter.
+    let [_, add] = window.newest[..] else {
+        panic!("the plugin made the buttons {:?}", window.newest)
+    };
+    window.type_into(speed, "0.5");
+    window.click(add);
+    // A row makes its Remove button first, then Edit.
+    let [remove_filter, _] = window.newest[..] else {
+        panic!("the row made the buttons {:?}", window.newest)
+    };
+    window.add_pause(55.0).await;
+    window.add_pause(50.0).await;
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:50.0", "1"), ("0:55.0", "1")])
+    );
+
+    window.click(remove_filter);
+    window.settle().await;
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+    assert!(page.contains(preview::PREVIEW_FAILED_PREFIX), "{page}");
+
+    // The render refuses the pause of the first row. Only that row is new, thus
+    // the newest render made only its Remove button.
+    let refused = (
+        "Pause past the end, duration (s)".to_owned(),
+        "1".to_owned(),
+    );
+    let other = ("Pause, duration (s)".to_owned(), "1".to_owned());
+    assert_eq!(pause_fields(&window)[1..], [refused.clone(), other]);
+
+    // The next row takes the place of a removed row, and its button too.
+    let remove = window.remove_button();
+    for rows in [vec![refused], vec![]] {
+        window.click(remove);
+        let page = window.html();
+        assert!(!page.contains("role=\"alert\""), "{page}");
+        // The first field is the field for the next pause.
+        assert_eq!(pause_fields(&window)[1..], rows, "{page}");
+    }
+    window.settle().await;
+    let page = window.html();
+    assert!(!page.contains(preview::PREVIEW_FAILED_PREFIX), "{page}");
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(pause_fields(&window).len(), 2, "{}", window.html());
 }

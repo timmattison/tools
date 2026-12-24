@@ -58,18 +58,60 @@ Record with compression:
 beta record --compress -o session.json.gz
 ```
 
-Record with custom stop hotkey:
-```bash
-# Note: Custom hotkeys are no longer supported to preserve terminal functionality
-# Use Ctrl-C to stop recording
-```
-
 #### Stopping Recording
 
-To stop recording, use:
-- `Ctrl-C` - Standard interrupt signal
-- Type `exit` in the shell to end the session normally
+To stop the recording, end the recorded program. In a shell, type `exit` or
+press `Ctrl-D`. `beta` then saves the recording and exits with the status 0.
 
+`beta` has no key of its own that stops a recording, because each key goes to
+the recorded program. `Ctrl-C` thus interrupts the recorded program, and the
+recording continues.
+
+A signal also stops the recording. `beta` ends the recorded program, saves the
+recording, and exits with 128 plus the number of the signal:
+
+| Signal | Source | Exit status |
+| --- | --- | --- |
+| SIGHUP | A closed terminal window, a dropped SSH session, or a killed tmux pane | 129 |
+| SIGINT | `kill -INT` from a different terminal | 130 |
+| SIGTERM | `kill` from a different terminal | 143 |
+
+`beta` ends the recorded program as a closed terminal does: it sends SIGHUP to
+the program, to the command in the foreground, and to each background job, also
+a job that the shell disowned. After 3 seconds, `beta` sends SIGKILL only to
+what still runs of the program or of the foreground command. A background job of
+an interactive shell thus continues if it ignores SIGHUP, for example with
+`nohup`. A script has no job control, so its background jobs are in the process
+group of the script. Thus the SIGKILL ends such a job too, also with `nohup`. A
+process with a session of its own, for example from `setsid`, gets no signal.
+
+After the recorded program ends, or after a stop signal, `beta` waits at most
+2 seconds for the terminal to show the last output. The recording holds all of
+that output.
+
+If the parent of `beta` set one of these signals to ignore, that signal has no
+effect. When such a run ignores SIGHUP and its terminal closes, the recording
+continues until the recorded program ends.
+
+A program at its prompt or a program that reads lines then gets the end of its
+input, again each second. Thus a shell ends after its command. A line that you
+typed but did not submit does not run.
+
+If you type an unfinished here-document during a command of `bash` or `zsh`, the
+shell does not run it on Linux. On macOS, `bash` can run such a here-document.
+With `zsh` on macOS, the recording can continue until a signal stops `beta`.
+
+A command of an interactive shell that reads single keys, for example an editor
+or a second shell, gets no key, because a key can change or interrupt its work.
+The recording then continues until that command ends, or until a signal stops
+`beta`.
+
+A script has no job control, so `beta` cannot tell its command from a shell at
+its prompt. A command of a script that reads single keys, for example `ffmpeg`,
+gets a `Ctrl-D` each second. It also gets a `Ctrl-C`, which can stop the script,
+in two cases: a key came at a time when the script read single keys, or you did
+not submit the last line that you typed. The answer of the terminal to a query,
+for example for the cursor position, also counts as a key.
 
 ### Playing Back a Recording
 
@@ -123,9 +165,10 @@ terminal, with the top-left corner of its box on a cell. A fade annotation
 fades in after its start and fades out before its end. Each fade lasts at most
 half the duration of the annotation, thus each annotation reaches full
 opacity. A long text wraps at the right edge of the terminal, between two words
-or after a hyphen in a word. `beta play` does not draw annotations yet.
+or after a hyphen in a word. `beta play` shows annotations too, by the rules of
+[Annotations in `beta play`](#annotations-in-beta-play).
 
-The player keeps its time running after the last event until the last
+The HTML player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
 code.
 
@@ -138,6 +181,107 @@ can be at most 65535 px high. From 159 columns, the limit is lower, because
 FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
 columns. Without `--resolution`, an export whose bands make the frame higher
 than its limit fails, and the error names the highest annotation and the limit.
+
+### The report for a program
+
+`beta export video` writes a report to stdout while it runs. By default, the
+report is text for a person. A program that shows the progress of an export
+asks for JSON:
+
+```bash
+beta export video session.json -o session.mp4 --progress json
+```
+
+Each line of stdout is then one JSON object, and `event` names its kind:
+
+```json
+{"event":"message","text":"Resolution: 2160x1592"}
+{"event":"frame","done":31,"total":300,"percent":10}
+```
+
+| `event` | Keys | Meaning |
+|---|---|---|
+| `frame` | `done`, `total`, `percent` | FFmpeg got `done` of `total` frames. `percent` is a whole number, rounded down. |
+| `message` | `text` | One line of the text report. |
+
+The first frame, each 30th frame after it, and the last frame have a `frame`
+line. FFmpeg can need more time after the last frame. Thus the video is
+complete when `beta` ends with status 0, not when `percent` is 100. An error
+goes to stderr as text, and `beta` then ends with a different status. A program
+must ignore an event and a key that it does not know.
+
+### The cursor in a video
+
+A video shows the cursor that the recording sets:
+
+| Sequence | What the video shows |
+|---|---|
+| `CSI ? 25 h`, `CSI ? 25 l` | The cursor, or no cursor. |
+| `CSI Ps SP q` (DECSCUSR) | `0` and `1` give a blinking block, and `2` a steady one. `3` and `4` give an underline, and `5` and `6` a bar. An odd number blinks. |
+| `CSI ? 12 h`, `CSI ? 12 l` | A blinking cursor, or a steady one. The shape stays. |
+| `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
+
+For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
+and a color name of X11 with no number in it, for example `orange`. Another
+value changes nothing.
+
+A recording with none of these sequences has a steady block. A reset of the
+terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block, and it
+keeps the color, as in xterm.
+
+A block fills its cell, and the character below it shows in the background color
+of the cell. An underline is a line at the bottom of the cell, and a bar is a
+line at its left. A blinking cursor is on for 0.5 s and then off for 0.5 s, as
+in the HTML player. Each output event starts the blink again, thus the cursor
+stays on while a program writes.
+
+### Annotations in `beta play`
+
+`beta play` draws each annotation in the cells of your terminal, on top of the
+screen of the recording. When the annotation ends, the cells under it come back.
+
+- **Overlay**: the box starts at the row and the column of the annotation. A
+  cell outside the recording becomes the last column or the last row.
+- **Above and below**: the text goes outside the rows of the recording when your
+  terminal has room there for all of its lines. Else, it goes over the top rows
+  or the bottom rows of the recording. The annotations above get the free rows
+  first. The recording then starts lower, and it does not move during the
+  playback.
+- **Colors**: a `background` that is not `#rrggbb` gives a text with no box. A
+  `foreground` that is not `#rrggbb` gives the default text color.
+- **Fade**: a terminal cell has no opacity. Thus the two colors of the
+  annotation move from the default background to their full values, and back
+  before the end. The default background is the color that the recording sets
+  with OSC 11, or else black. Each fade lasts at most half the duration of the
+  annotation, as in the exports.
+- **Size**: `font_scale` and `corner_radius` do not apply to terminal cells.
+  Each character has the size of the terminal text, and each box has square
+  corners.
+
+The annotations stay correct after a pause, a seek, a change of speed, and a
+change of the size of your terminal. The playback continues after the last event
+until the last annotation ends, but not after the `duration` of the recording.
+
+For a recording that shows an annotation, `beta play` runs the output through
+the terminal emulator of the video export, and it draws the cells of that
+emulator. Thus a sequence that is not in the cells, for example a window title
+or a hyperlink, does not get to your terminal. If your terminal is smaller than
+the recording, it shows only the top-left part, and `beta play` says so before
+the start. Such a recording can have at most 1,000,000 cells. For each other
+recording, `beta play` writes the recorded bytes directly.
+
+The emulator does not do all that a real terminal does. Thus one annotation can
+change how the recording looks, and a video has the same limits. For example:
+
+- Each blank cell that an erase, an insert, a delete, or a scroll makes gets the
+  default background, not the current one. A colored bar can thus lose its fill.
+- The alternate screen has no cells of its own. When a full-screen program such
+  as `vim` ends, its text stays on the screen.
+- A character of no width, such as a combining accent, does not show. A file
+  name of macOS can hold such accents.
+- Insert mode (`CSI 4 h`) does nothing. New text replaces the text at the cursor
+  and does not move it to the right.
+- `CSI b`, which repeats the last character, does nothing.
 
 ### Playback Controls
 
@@ -204,7 +348,8 @@ order. A file with no `chapters` key has no chapters.
 - `style`: the CSS colors `background` and `foreground` (`#rrggbb`),
   `font_scale` (a multiple of the size of the terminal text), and
   `corner_radius` (in units of the size of the annotation text). An export
-  limits `font_scale` to 0.25 through 4, and `corner_radius` to 0 through 2. A
+  limits `font_scale` to 0.25 through 4, and `corner_radius` to 0 through 2.
+  `beta play` does not use these two keys. A
   video with a `background` that is not `#rrggbb` shows the text with no box,
   and a `foreground` that is not `#rrggbb` gives the text color of the theme.
 - `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
@@ -297,20 +442,20 @@ beta export video demo.json -o demo.mp4 --font ~/fonts/SourceCodePro-Regular.ttf
 
 - Uses pseudo-terminals (PTY) to capture all terminal I/O
 - **Transparent byte-level recording** - no interpretation of escape sequences
-- **Signal handling** for graceful recording termination (Ctrl-C)
+- **Signal handling**: SIGHUP, SIGINT, and SIGTERM save the recording before `beta` exits
 - **Thread-based I/O** for reliable data capture and storage
 - Preserves all ANSI escape sequences and terminal control codes exactly
 - Records terminal dimensions for accurate playback
 - Direct stdin/stdout to PTY forwarding for zero interference
 - Async playback engine for smooth performance
-- **Automatic recording save** on shell exit or interruption
+- The video export is the shared crate `termvideo` (`src/termvideo/`): the fonts, the draw of each frame, the annotations, the chapters, and the pipe to FFmpeg. `beta` keeps the command line and the text of the report
+- **Automatic recording save** on shell exit, a closed terminal, or a stop signal
 
 ## Recording Controls
 
-- **Stop recording**: Press `Ctrl-C` to stop recording and save the session
-- **Shell exit**: Type `exit` in the shell to end the session normally
-- **Interactive programs**: All keyboard input and escape sequences pass through transparently
-- **Recovery**: Recording is automatically saved even if the shell exits unexpectedly
+- **Stop recording**: Type `exit` in the shell, or end the recorded program
+- **Interactive programs**: All keyboard input, `Ctrl-C` included, and escape sequences pass through transparently
+- **Recovery**: `beta` saves the recording when the shell exits unexpectedly, when the terminal closes, and when SIGINT or SIGTERM stops `beta` (see [Stopping Recording](#stopping-recording))
 
 ## Limitations
 

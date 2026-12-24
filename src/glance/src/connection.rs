@@ -99,6 +99,16 @@ impl Destination {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether the name of a lock file keeps `byte` of a destination as it is.
+    ///
+    /// The name keeps a lowercase ASCII letter, a digit, `.`, `-`, `_`, and `@`,
+    /// and it writes each other byte as `%` and two hex digits. These are the
+    /// bytes of a usual destination, thus [`crate::font`] has a glyph for each.
+    #[must_use]
+    pub fn lock_file_keeps(byte: u8) -> bool {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-_@".contains(&byte)
+    }
 }
 
 impl fmt::Display for Destination {
@@ -462,11 +472,11 @@ impl Drop for Connection {
 /// The program that starts each connection in production.
 pub const SSH_PROGRAM: &str = "ssh";
 
-/// The name that the status item shows for a second host.
+/// The name that the charts show for a second host.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HostNaming {
     /// The SSH destination, as the user typed it. The name stays the same
-    /// for the full life of the status item.
+    /// for the full life of the run.
     #[default]
     Destination,
     /// The name that the newest line of the second host reports, as
@@ -482,7 +492,7 @@ pub struct Remote {
     pub destination: Destination,
     /// The path of `glance` on the second host.
     pub remote_binary: RemoteBinary,
-    /// The name that the status item shows for the second host.
+    /// The name that the charts show for the second host.
     pub naming: HostNaming,
 }
 

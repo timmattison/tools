@@ -145,25 +145,32 @@ sets the state of the terminal back to the state of the emulator:
 1. The cells that differ from the full screen.
 2. The scrolling region, with DECSTBM.
 3. The autowrap mode (mode 7): `CSI ? 7 h` or `CSI ? 7 l`.
-4. The pen, with one SGR.
-5. The saved cursor position: CUP to it, then `ESC 7`.
-6. The pending wrap, when the emulator has one: the cell at the cursor again,
+4. The look of the cursor: a DECSCUSR for the shape and the blink, and OSC
+   12 for the color. Each part that is the default gets no bytes.
+5. The pen, with one SGR.
+6. The saved cursor position: CUP to it, then `ESC 7`.
+7. The pending wrap, when the emulator has one: the cell at the cursor again,
    with its look. Then the real terminal holds the pending wrap too.
-7. The line-drawing character set, with `ESC ( 0`, when the emulator uses it.
-8. The cursor position, with CUP, but not when a wrap is pending, because a
+8. The character sets of G0 and G1 and the selected one: each part that is not
+   the default.
+9. The cursor position, with CUP, but not when a wrap is pending, because a
    CUP ends a pending wrap. Then the visibility, with mode 25.
-9. The start of the escape sequence that is open at the end of the range.
-   Thus an event after the range that finishes the sequence finishes it in
-   the real terminal too.
+10. The start of the escape sequence that is open at the end of the range.
+    Thus an event after the range that finishes the sequence finishes it in
+    the real terminal too.
+
+The end of a range can split the ST of an OSC: the ESC is in the range, and
+the backslash is after it. The terminal runs the OSC at the ESC. Thus the
+filter first writes that OSC with a whole ST, before step 1.
 
 A sequence that the start of a range splits needs no such step. The first
 sequence that the filter writes in the range starts with ESC, and an ESC stops
 the open sequence in the real terminal. No character goes before it, because
 the cursor of the output is not known at the start.
 
-At the start of the range, the filter writes `ESC ( B` when the emulator uses
-the line-drawing character set, because the filter writes each line-drawing
-character as its Unicode box-drawing character.
+At the start of the range, the filter brings the character sets of G0 and G1
+and the selected one to their defaults, because the filter writes each
+line-drawing character as its Unicode box-drawing character.
 
 ### The writer
 
@@ -218,9 +225,11 @@ The filter writes, at the time of the event:
    - mode 12 (`CSI ? 12 h` or `l`), the blink of the cursor, also from a list
      of modes.
    - BEL.
-   - a reset of the palette (OSC 104) in place of each full reset (RIS, `ESC c`)
-     and each soft reset (DECSTR or DECSCL, `CSI ! p` or `CSI 61 " p` to
-     `CSI 64 " p`), because the terminal resets the palette there.
+   - a reset of the palette (OSC 104) and of the shape and the blink of the
+     cursor (`CSI 0 SP q`, then `CSI ? 12 l`) in place of each full reset (RIS,
+     `ESC c`) and each soft reset (DECSTR or DECSCL, `CSI ! p` or `CSI 61 " p`
+     to `CSI 64 " p`), because the terminal resets them there. The color of the
+     cursor stays, as in xterm.
 2. The paint of the screen after the event.
 
 The filter removes each other byte of the event, and the paint takes its

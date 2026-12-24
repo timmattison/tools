@@ -10,7 +10,9 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Store, Strategy};
 use crate::abi;
 use crate::error::{HostError, LoadError, LoadProblem};
 use crate::manifest::{Manifest, PluginFolder, PluginType};
-use crate::plugin::{FilterPlugin, InPlaceFilterPlugin, Loaded, Plugin, SpanFilterPlugin};
+use crate::plugin::{
+    AnalyzerPlugin, FilterPlugin, InPlaceFilterPlugin, Loaded, Plugin, SpanFilterPlugin,
+};
 use crate::sandbox::{self, CallState, Limits, Sandbox};
 
 #[cfg(test)]
@@ -18,7 +20,7 @@ mod tests;
 
 /// The version of the WIT package `nle:plugin` in `wit/`, which is the version
 /// of the plugin API.
-pub const API_VERSION: Version = Version::new(0, 1, 0);
+pub const API_VERSION: Version = Version::new(0, 1, 1);
 
 /// The directory of the cache of compiled plugins, below the cache directory of
 /// the user.
@@ -88,8 +90,8 @@ impl Host {
         Ok(Self { engine, linker })
     }
 
-    /// Loads the filter plugin in `folder`. Each call of the plugin gets
-    /// `limits`.
+    /// Loads the filter plugin or the analyzer plugin in `folder`. Each call of
+    /// the plugin gets `limits`.
     ///
     /// The load makes one instance of the component, and drops it. Thus a
     /// component that does not agree with the WIT package fails here, and not in
@@ -98,21 +100,22 @@ impl Host {
     /// # Errors
     ///
     /// Gives a [`LoadError`] when the manifest breaks a rule, when `entry` does
-    /// not give a regular file inside the folder, when the plugin is not a
-    /// filter, or when its component does not agree with the API of this host.
+    /// not give a regular file inside the folder, when this host does not run the
+    /// type of the plugin, or when its component does not agree with the API of
+    /// this host.
     pub fn load(&self, folder: &Path, limits: Limits) -> Result<Plugin, LoadError> {
         self.load_folder(&PluginFolder::open(folder)?, limits)
     }
 
-    /// Loads the filter plugin in `folder` as [`Host::load`] does, and does not
-    /// read the manifest again. An editor that compares the names of its plugins
+    /// Loads the plugin in `folder` as [`Host::load`] does, and does not read the
+    /// manifest again. An editor that compares the names of its plugins
     /// first loads the same name that it compared.
     ///
     /// # Errors
     ///
     /// Gives a [`LoadError`] when `entry` does not give a regular file inside
-    /// the folder, when the plugin is not a filter, or when its component does
-    /// not agree with the API of this host.
+    /// the folder, when this host does not run the type of the plugin, or when
+    /// its component does not agree with the API of this host.
     pub fn load_folder(&self, folder: &PluginFolder, limits: Limits) -> Result<Plugin, LoadError> {
         let manifest = folder.manifest();
         let component = folder.component()?;
@@ -131,10 +134,7 @@ impl Host {
         limits: Limits,
     ) -> Result<Plugin, LoadProblem> {
         let plugin_type = manifest.plugin_type();
-        if !matches!(
-            plugin_type,
-            PluginType::Filter | PluginType::InPlaceFilter | PluginType::SpanFilter
-        ) {
+        if plugin_type == PluginType::Renderer {
             return Err(LoadProblem::Type(plugin_type));
         }
         let bytes = std::fs::read(path).map_err(|source| LoadProblem::Read {
@@ -171,7 +171,16 @@ impl Host {
                 let pre = SpanFilterPluginPre::new(instance).map_err(interface)?;
                 Plugin::SpanFilter(SpanFilterPlugin::new(loaded, pre))
             }
-            _ => {
+            PluginType::Analyzer => {
+                use abi::analyzer::{AnalyzerPlugin as Bindings, AnalyzerPluginPre};
+                check_instance(&loaded, &instance, |store, instance| {
+                    Bindings::new(store, instance).map(drop)
+                })?;
+                let pre = AnalyzerPluginPre::new(instance).map_err(interface)?;
+                Plugin::Analyzer(AnalyzerPlugin::new(loaded, pre))
+            }
+            // The check above refused a renderer.
+            PluginType::Filter | PluginType::Renderer => {
                 use abi::filter::{FilterPlugin as Bindings, FilterPluginPre};
                 check_instance(&loaded, &instance, |store, instance| {
                     Bindings::new(store, instance).map(drop)

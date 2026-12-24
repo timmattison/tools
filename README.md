@@ -77,10 +77,20 @@ test needs.
 
 See [src/modtree/README.md](src/modtree/README.md) for the rules.
 
+### termvideo
+A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
+- One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and
+  the pipe to FFmpeg
+- A hook that gets each frame after its draw and before FFmpeg gets it, and that can change its pixels
+- The steps of the export as values, so that each tool writes its own report
+- No FFmpeg process that stays after an export that fails
+
+Used by `beta`, whose `beta export video` makes its videos through it.
+
 ### nle-plugins and nle-plugin-guest
-The two sides of a filter plugin of `nle`. `nle-plugins` loads a plugin folder and runs its WASM component in a
-sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate that the author of a
-plugin uses.
+The two sides of a plugin of `nle`, which is a filter or an analyzer. `nle-plugins` loads a plugin folder and runs
+its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate
+that the author of a plugin uses.
 
 See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
 

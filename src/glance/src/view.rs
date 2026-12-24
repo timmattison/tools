@@ -1,9 +1,9 @@
-//! The values that the status item shows, and the rules that change them.
+//! The values that the charts of one host show, and the rules that change them.
 //!
-//! A [`View`] holds the samples of the charts and the text of the last error.
-//! A [`KernelInput`] (local mode) and a [`RemoteInput`] (remote mode) apply
-//! what they get to a view. These rules need no AppKit, so a test can drive
-//! them on every platform.
+//! A [`View`] holds the samples of the charts and the last error.
+//! A [`KernelInput`] (this host) and a [`RemoteInput`] (a second host) apply
+//! what they get to a view. These rules need no AppKit, so a test can drive them
+//! on every platform.
 
 use std::num::NonZeroUsize;
 
@@ -13,11 +13,31 @@ use crate::host::HostName;
 use crate::sample::{Reading, Sample};
 use crate::text::Origin;
 
-/// The samples of the charts and the text of the last error.
+/// What failed, when a [`View`] holds an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// `glance` on the host could not read its kernel.
+    Read,
+    /// A line of the second host is not a line of `glance --stream`.
+    Line,
+    /// The connection to the second host ended or did not start.
+    End,
+}
+
+/// The last error of a [`View`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// What failed.
+    pub cause: Cause,
+    /// The text of the error.
+    pub reason: String,
+}
+
+/// The samples of the charts and the last error.
 #[derive(Debug)]
 pub struct View {
     history: History<Sample>,
-    error: Option<String>,
+    error: Option<Failure>,
 }
 
 impl View {
@@ -39,7 +59,13 @@ impl View {
     /// The text of the last error, or `None` when the last sample arrived.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.failure().map(|failure| failure.reason.as_str())
+    }
+
+    /// The last error with its cause, or `None` when the last sample arrived.
+    #[must_use]
+    pub fn failure(&self) -> Option<&Failure> {
+        self.error.as_ref()
     }
 
     fn push_sample(&mut self, sample: Sample) {
@@ -47,12 +73,12 @@ impl View {
         self.error = None;
     }
 
-    fn fail(&mut self, reason: String) {
-        self.error = Some(reason);
+    fn fail(&mut self, cause: Cause, reason: String) {
+        self.error = Some(Failure { cause, reason });
     }
 }
 
-/// The rules of local mode.
+/// The rules for the kernel of this host, in local mode and in matrix mode.
 #[derive(Debug, Default)]
 pub struct KernelInput {
     previous: Option<Reading>,
@@ -79,7 +105,7 @@ impl KernelInput {
                 self.previous = Some(reading);
                 view.error = None;
             }
-            Err(error) => view.fail(error.to_string()),
+            Err(error) => view.fail(Cause::Read, error.to_string()),
         }
     }
 }
@@ -126,12 +152,18 @@ impl RemoteInput {
                 view.push_sample(sample);
             }
             Event::ReadError { host, reason } => {
+                // Only an error line of the remote glance names its host.
+                let cause = if host.is_some() {
+                    Cause::Read
+                } else {
+                    Cause::Line
+                };
                 if let (HostNaming::Reported, Some(name)) = (self.naming, host) {
                     self.host = Some(name);
                 }
-                view.fail(reason);
+                view.fail(cause, reason);
             }
-            Event::Ended { reason } => view.fail(reason),
+            Event::Ended { reason } => view.fail(Cause::End, reason),
         }
     }
 

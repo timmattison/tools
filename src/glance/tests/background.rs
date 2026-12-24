@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
+use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::Barrier;
@@ -391,6 +392,28 @@ fn a_sample_leaves_the_status_item_running() {
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     serde_json::from_str::<serde_json::Value>(&stdout).expect("stdout is JSON");
     assert!(alive(pid), "the sample stopped the status item {pid}");
+}
+
+/// `--matrix` sends frames to a matrix. It starts no status item, so it takes
+/// no lock, and a status item that runs continues.
+#[test]
+fn a_matrix_run_leaves_the_status_item_running_and_makes_no_lock_file() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
+    let address = socket.local_addr().expect("an address").to_string();
+    let args = ["--matrix", &address, "--interval", "0.25", "--count", "2"];
+
+    let fresh = Home::new();
+    let output = fresh.run(&args);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let locks = fresh.dir.path().join(LOCK_DIRECTORY);
+    assert!(!locks.exists(), "the run made {}", locks.display());
+
+    let mut home = Home::new();
+    let pid = home.start(Target::Local);
+    let output = home.run(&args);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(alive(pid), "the matrix run stopped the status item {pid}");
 }
 
 /// `--sample` and `--stream` start no status item, so a flag that says where

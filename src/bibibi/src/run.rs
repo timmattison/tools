@@ -151,8 +151,9 @@ fn preflight_step(
 /// a good commit equal to the bad commit, or a good commit that is not an
 /// ancestor of the bad commit.
 ///
-/// A SIGINT, SIGTERM, or SIGHUP ends the run with [`Outcome::Interrupted`]. The running
-/// child stops, and nothing else prints.
+/// A SIGINT, SIGTERM, or SIGHUP that the parent did not set to ignore ends the
+/// run with [`Outcome::Interrupted`]. The running child stops, and nothing else
+/// prints. The module doc of [`crate::interrupt`] gives the rule.
 pub fn run(cli: &Cli) -> Result<Outcome> {
     interrupt::arm();
     match search(cli) {

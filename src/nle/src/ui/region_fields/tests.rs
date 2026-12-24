@@ -36,7 +36,7 @@ fn a_region_panel_shows_its_heading_hints_and_fields_before_the_rest() {
     for part in [
         "A heading",
         "A region that you select on the timeline fills the start and the end.",
-        "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.",
+        "Times are in seconds, on the timeline after the speed changes, idle compressions, fast-forwards, and pauses that you applied before.",
         "Start (s)",
         "<input",
         "End (s)",

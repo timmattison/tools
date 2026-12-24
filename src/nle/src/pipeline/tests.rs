@@ -491,14 +491,17 @@ fn two_clip_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
 /// The output event of a hard cut into a clip of the full size: leave the
 /// alternate screen, reset origin mode, select the ASCII character set, show
-/// the cursor, reset the attributes, reset the scroll region, clear the
-/// screen, and move the cursor home.
-const CUT: &str = "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[r\x1b[2J\x1b[H";
+/// the cursor, give the cursor its default shape, blink, and color, reset the
+/// attributes, reset the scroll region, clear the screen, and move the cursor
+/// home.
+const CUT: &str = "\x1b[?1049l\x1b[?6l\x1b(B\x1b)B\x0f\x1b[?25h\x1b[0 q\x1b[?12l\x1b]112\x1b\\\
+    \x1b[0m\x1b[r\x1b[2J\x1b[H";
 
 #[test]
 fn render_merges_two_clips_in_time_order_and_cuts_after_the_last_event_of_the_first() {
@@ -560,6 +563,7 @@ fn render_puts_a_hard_cut_at_the_start_of_each_clip_after_the_first() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -630,6 +634,7 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -663,6 +668,45 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
     assert_eq!(first_row.trim_end(), "b0");
 }
 
+#[test]
+fn the_hard_cut_undoes_the_selection_of_g1_of_the_earlier_clip() {
+    // Clip "a" puts the line drawing set into G1 and selects it with SO. Then
+    // it enters the alternate screen, which saves both, thus the exit of the
+    // cut gives them back.
+    let mut earlier = source("a", &[], 1.0);
+    earlier.events = vec![data_event(0.0, "\x1b)0\x0e\x1b[?1049h")];
+    let project = EditProject {
+        clips: vec![
+            clip_of(1, earlier, 0.0),
+            clip_of(2, texts("b", &[0.0], 1.0), 1.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: Vec::new(),
+        analyzers: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+    };
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+    let stream: String = rendered.events.iter().map(|e| e.data.as_str()).collect();
+    let mut terminal = termstate::TerminalState::new(
+        usize::from(rendered.width),
+        usize::from(rendered.height),
+        termstate::TerminalTheme::auto(),
+    );
+    terminal.process_output(&stream).unwrap();
+
+    let first_row: String = terminal
+        .get_grid()
+        .first()
+        .map(|row| row.iter().map(|cell| cell.ch).collect())
+        .unwrap_or_default();
+    assert_eq!(first_row.trim_end(), "b0");
+}
+
 /// A project with one clip on each track, in the order of `clips`.
 fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
     let timeline = clips
@@ -675,6 +719,7 @@ fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -743,6 +788,7 @@ fn three_sizes_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -795,7 +841,8 @@ fn render_sets_the_scroll_region_at_a_cut_into_a_shorter_clip() {
             (0.0, "b0"),
             (
                 1.0,
-                "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
+                "\x1b[?1049l\x1b[?6l\x1b(B\x1b)B\x0f\x1b[?25h\x1b[0 q\x1b[?12l\x1b]112\x1b\\\
+                 \x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
             ),
             (1.0, "a0"),
             (2.0, CUT),
@@ -865,6 +912,7 @@ fn render_puts_no_cut_at_a_clip_that_plays_nothing() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -1040,6 +1088,7 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -1060,6 +1109,7 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -1096,6 +1146,7 @@ fn chapter_project(
         filters,
         chapters: markers,
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -2643,6 +2694,7 @@ fn a_clip_then_a_wider_clip_that_plays_nothing() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     }
 }
 
@@ -2701,6 +2753,7 @@ fn render_takes_the_size_from_the_header_clip_when_no_clip_plays() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        analyzers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -3618,6 +3671,72 @@ fn filters_that_change_no_time_give_a_time_map_with_no_knot() {
     assert!(map.knots().is_empty(), "{map:?}");
 }
 
+/// The end of each of the stages of `rendered`, in order.
+fn stage_ends(rendered: &Rendered) -> Vec<f64> {
+    rendered.stages.iter().map(|stage| stage.end).collect()
+}
+
+#[test]
+fn a_render_gives_the_timeline_that_each_filter_gets_and_the_one_after_the_last() {
+    // The first filter makes 2 s to 6 s two times faster. The second one
+    // cuts the stretch from 1 s to 3 s of its own timeline.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_span(kind("cut"), knotted(&[(1.0, 1.0), (3.0, 1.0)], -2.0));
+    let project = one_clip_project(vec![range("halve", 2.0, 6.0), all("cut")]);
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+
+    assert_eq!(stage_ends(&rendered), vec![10.0, 8.0, 6.0]);
+    let [first, second, last] = &rendered.stages[..] else {
+        panic!("three stages expected: {:?}", rendered.stages);
+    };
+    // The first filter gets the timeline of the project.
+    first.time_map.assert_to_rendered(&[(4.0, 4.0), (8.0, 8.0)]);
+    // The second filter gets the timeline after the first one.
+    second
+        .time_map
+        .assert_to_rendered(&[(1.0, 1.0), (4.0, 3.0), (8.0, 6.0)]);
+    second
+        .time_map
+        .assert_to_project(&[(1.0, 1.0), (3.0, 4.0), (6.0, 8.0)]);
+    // The last stage is the timeline of the recording.
+    assert_eq!(*last.time_map, rendered.time_map);
+    assert_eq!(last.end, rendered.recording.duration);
+}
+
+#[test]
+fn a_render_with_no_filter_has_one_stage() {
+    let rendered = FilterRegistry::new()
+        .render_with_marks(&one_clip_project(Vec::new()))
+        .unwrap();
+
+    assert_eq!(stage_ends(&rendered), vec![10.0]);
+}
+
+#[test]
+fn two_stages_share_one_time_map_when_the_filter_between_them_changes_no_time() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_in_place(kind("same in place"), |events, _, _| Ok(events.to_vec()));
+    // A redaction is a span filter that changes no time.
+    registry.register_span(kind("same span"), knotted(&[], 0.0));
+
+    let rendered = registry
+        .render_with_marks(&one_clip_project(vec![
+            range("halve", 2.0, 6.0),
+            all("same in place"),
+            all("same span"),
+        ]))
+        .unwrap();
+
+    let [_, halved, after_in_place, after_span] = &rendered.stages[..] else {
+        panic!("four stages expected: {:?}", rendered.stages);
+    };
+    assert!(Arc::ptr_eq(&halved.time_map, &after_in_place.time_map));
+    assert!(Arc::ptr_eq(&halved.time_map, &after_span.time_map));
+}
+
 #[test]
 fn a_span_filter_gets_no_knot() {
     let seen = TestArc::new(Mutex::new(Vec::new()));
@@ -3862,4 +3981,27 @@ fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
     rendered
         .time_map
         .assert_to_rendered(&[(10.0, rendered.recording.duration)]);
+}
+
+#[test]
+fn each_filter_is_fitted_on_the_stage_that_the_fitted_filters_before_it_give() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_span(kind("same"), knotted(&[], 0.0));
+    let project = one_clip_project(vec![all("same"), all("same")]);
+    let mut ends = Vec::new();
+
+    let fitted = registry
+        .fit_filters(&project, |index, applied, stage| {
+            ends.push(stage.end);
+            if index == 0 {
+                all("halve")
+            } else {
+                applied.clone()
+            }
+        })
+        .unwrap();
+
+    assert_eq!(fitted, vec![all("halve"), all("same")]);
+    assert_eq!(ends, vec![10.0, 8.0]);
 }

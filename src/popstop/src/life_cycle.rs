@@ -396,7 +396,12 @@ impl SignalWatch {
         refuse_when_sigterm_is_ignored()?;
         // No iterator means that the parent set each stop signal to ignore,
         // SIGTERM included. That is the same refusal.
-        let mut signals = stopsignals::iterator()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the drop of SignalWatch ends the signal thread before the process ends, thus it needs the iterator and its handle"
+        )]
+        let signals = stopsignals::iterator();
+        let mut signals = signals
             .map_err(|problem| {
                 Failure::error(&format!(
                     "the handlers of the signals cannot be registered: {problem}"

@@ -3,20 +3,22 @@
 
 use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 
-use super::{load_folder, LoadedPlugin};
+use super::{load_folder, LoadedPlugin, PluginWork};
+use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
 use crate::types::FilterKind;
 
 #[cfg(test)]
 mod tests;
 
-/// The start of the kind of each plugin filter. A built-in kind never holds a
+/// The start of the kind of each plugin. A built-in kind never holds a
 /// colon, thus a plugin never takes the place of a built-in filter.
-const KIND_PREFIX: &str = "plugin:";
+pub(crate) const KIND_PREFIX: &str = "plugin:";
 
 /// The plugins directory below the data directory of the user.
 const PLUGINS_DIRECTORY: [&str; 2] = ["nle", "plugins"];
@@ -42,15 +44,27 @@ pub struct InstalledPlugins {
 }
 
 impl InstalledPlugins {
-    /// A registry with each filter that ships with the app, and each plugin
-    /// under its [`kind`].
+    /// A registry with each filter that ships with the app, and each filter
+    /// plugin under its [`kind`].
     #[must_use]
     pub fn registry(&self) -> FilterRegistry {
         let mut registry = crate::filters::registry();
         for plugin in &self.loaded {
-            plugin
-                .filter
-                .register(&mut registry, kind(plugin.manifest.name()));
+            if let PluginWork::Filter(filter) = &plugin.work {
+                filter.register(&mut registry, kind(plugin.manifest.name()));
+            }
+        }
+        registry
+    }
+
+    /// A registry with each analyzer plugin under its [`kind`].
+    #[must_use]
+    pub fn analyzers(&self) -> AnalyzerRegistry {
+        let mut registry = AnalyzerRegistry::new();
+        for plugin in &self.loaded {
+            if let PluginWork::Analyzer(analyzer) = &plugin.work {
+                registry.register(kind(plugin.manifest.name()), Arc::clone(analyzer));
+            }
         }
         registry
     }
@@ -71,17 +85,27 @@ pub fn path() -> Option<PathBuf> {
     })
 }
 
-/// The kind of the filter of the plugin `name`: `plugin:<name>`.
+/// The kind of the filter or of the analyzer of the plugin `name`: `plugin:<name>`.
 #[must_use]
 pub fn kind(name: &PluginName) -> FilterKind {
     FilterKind::new(format!("{KIND_PREFIX}{name}"))
 }
 
-/// The name of the plugin of a filter of the kind `kind`, or `None` for a
-/// built-in filter. No plugin with this name has to be there.
+/// The name of the plugin of a filter or of an analyzer of the kind `kind`, or
+/// `None` for a kind with no prefix `plugin:`, as a built-in filter has. No
+/// plugin with this name has to be there.
 #[must_use]
 pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)
+}
+
+/// The name that the window shows for an analyzer of the kind `kind`: the name of
+/// its plugin, or the complete kind when the kind has no prefix `plugin:`. No
+/// built-in analyzer exists, thus such an analyzer always fails, and the window
+/// must show it.
+#[must_use]
+pub fn analyzer_name(kind: &FilterKind) -> &str {
+    plugin_of(kind).unwrap_or(kind.as_str())
 }
 
 /// Loads each plugin folder in `directory`. Each call of a plugin gets
