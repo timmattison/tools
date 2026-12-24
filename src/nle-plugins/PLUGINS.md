@@ -247,6 +247,10 @@ each form.
    }
    ```
 
+   `entry` is the relative path of the component, inside the plugin folder. The
+   editor refuses an absolute path, a `..` part, a control character, and a `:`.
+   It refuses a `:` because Windows reads a name such as `C:` as a drive.
+
 ### The options
 
 The manifest declares each option of the plugin, with its type, its default,

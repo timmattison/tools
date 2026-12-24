@@ -118,6 +118,14 @@ fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
             ", which has the control character {control:?}. Remove it."
         ));
     }
+    // On Windows, `PathBuf::push` of a part `C:` replaces the path, thus an
+    // install writes outside the folder.
+    if text.contains(':') {
+        return refuse(
+            ", which has a `:`. Remove each `:`, because Windows reads a name such as `C:` \
+             as a drive.",
+        );
+    }
     for part in path.components() {
         match part {
             Component::RootDir | Component::Prefix(_) => {

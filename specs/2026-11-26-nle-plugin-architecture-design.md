@@ -889,7 +889,7 @@ Each plugin folder holds `plugin.json`. The example of the issue is valid:
 | `version` | yes | A semver version of the plugin itself. The editor shows it, and the errors name it. |
 | `type` | yes | `filter`, `in-place-filter`, `span-filter`, `analyzer`, or `renderer`. The component must export the interface of this type. |
 | `description` | yes | One line of text for the plugin list. It has a visible character, no line break, and no control character. |
-| `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, a control character, and a symbolic link that leaves the folder are refused. The path names a regular file. |
+| `entry` | yes | A relative path to the component, inside the plugin folder. An absolute path, a `..` part, a control character, a `:`, and a symbolic link that leaves the folder are refused. The path names a regular file. |
 | `options` | no | The options. An absent field is no options. |
 | `lookback` | no | Only for a renderer: the seconds of `recent-input`, a finite number that is not below zero. The default is 0. On each other type, the field is refused. |
 
@@ -1391,7 +1391,9 @@ The slice settled these points:
   of the manifest. Each part of `entry` becomes one part of the path, thus an
   `entry` cannot name a different server. The manifest refuses a control
   character in `entry`, because a URL drops a tab and a line break, and `..` with
-  a tab then becomes `..`.
+  a tab then becomes `..`. The manifest also refuses a `:` on each platform.
+  Windows reads a part such as `C:` as a drive, and the component then leaves
+  the folder.
 - An `entry` that is `plugin.json` or `source.json` fails the install, because
   the component must not replace the manifest that the user accepted.
 - An install and a load of the plugins do not run at the same time. After an

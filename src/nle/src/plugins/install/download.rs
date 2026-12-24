@@ -85,7 +85,7 @@ impl PluginUrl {
 
     /// The URL of the component that `manifest` names, in the folder of this
     /// URL. Each part of the entry becomes one part of the path, thus an entry
-    /// that looks like a URL does not name a different server.
+    /// that starts with the name of a server does not name a different server.
     fn component(&self, manifest: &Manifest) -> Url {
         let mut url = self.0.clone();
         url.set_query(None);
