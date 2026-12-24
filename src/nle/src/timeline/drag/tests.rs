@@ -1364,6 +1364,22 @@ fn a_drop_on_the_track_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
     assert_eq!(up.drop_edit(&undone).expect("no error"), None);
 }
 
+#[test]
+fn a_return_of_the_pointer_to_the_press_after_an_undo_changes_nothing() {
+    // The edges at the press are not on a whole millisecond.
+    let pressed = placed(7.0, 15.0, 22.0004);
+    let undone = placed(5.0, 15.0, 20.0);
+    for grip in [Grip::Body, Grip::Start, Grip::End] {
+        let drag = press_at_edge(&pressed, grip, frame());
+        let away = moved(drag, &pressed, 700.0, PRESS_Y);
+        let back = moved(away, &undone, drag.press.at.x, PRESS_Y);
+        assert_eq!(back.drop_edit(&undone).expect("no error"), None);
+        let place = back.placement(&undone).map(|place| place.start);
+        let trim = back.trim(&undone).map(|trim| trim.start);
+        assert_eq!(place.or(trim), Some(20.0), "{grip:?}");
+    }
+}
+
 /// The index of the track of the first clip of `project`, its start, and its
 /// end, with the times in seconds.
 fn held_block(project: &EditProject) -> [f64; 3] {
@@ -1588,7 +1604,7 @@ fn a_drop_of_a_trim_is_one_undo() {
 #[test]
 fn a_drop_of_a_move_that_is_not_a_valid_time_is_refused() {
     let project = one_clip();
-    let mut drag = moved(grab_end(&project), &project, 658.0, PRESS_Y);
+    let mut drag = moved(grab_one_clip(&project), &project, 658.0, PRESS_Y);
     drag.change = Some(Change::Move(Placement {
         track: 0,
         start: f64::NAN,
