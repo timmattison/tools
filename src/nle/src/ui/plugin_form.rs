@@ -268,14 +268,22 @@ struct Target {
 }
 
 impl Target {
-    /// The index of the item in the `items` of the project now, or `None` when
-    /// the project does not hold it. A different edit can move the item, thus an
-    /// equal item at a different index is the target too.
+    /// The index of the item in the `items` of the project now. A different edit
+    /// can move the item, thus the one equal item at a different index is the
+    /// target too. It is `None` when the project does not hold the item, and when
+    /// more than one equal item is at a different index, because each of them can
+    /// be the target.
     fn place(&self, items: &[Item]) -> Option<usize> {
         if items.get(self.index) == Some(&self.item) {
             return Some(self.index);
         }
-        items.iter().position(|item| *item == self.item)
+        let mut equal = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| **item == self.item)
+            .map(|(index, _)| index);
+        let first = equal.next()?;
+        equal.next().is_none().then_some(first)
     }
 }
 
@@ -324,6 +332,9 @@ impl Form {
     ///
     /// - An undo, a redo, or a Remove took the target away. A redo that gives the
     ///   target back gives the edit back too.
+    /// - The index of the target holds a different item, and more than one equal
+    ///   item is in the list. An undo or a redo that puts the target back at its
+    ///   index gives the edit back.
     /// - The plugin of the form is not there. New limits load the plugins again,
     ///   and the form comes back with its plugin.
     ///
