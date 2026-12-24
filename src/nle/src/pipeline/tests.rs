@@ -683,6 +683,7 @@ fn the_hard_cut_undoes_the_selection_of_g1_of_the_earlier_clip() {
             clips: vec![ClipId(1), ClipId(2)],
         }],
         filters: Vec::new(),
+        analyzers: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
     };
