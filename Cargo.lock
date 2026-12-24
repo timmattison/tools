@@ -1605,6 +1605,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccviz"
+version = "0.1.0"
+dependencies = [
+ "buildinfo",
+ "childenv",
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "claude-transcript",
+ "dirs",
+ "gitscratch",
+ "indicatif",
+ "minijinja",
+ "num-format",
+ "rayon",
+ "serde_json",
+ "tempfile",
+ "termbar",
+ "thiserror 2.0.21",
+ "walkdir",
+]
+
+[[package]]
 name = "cdknuke"
 version = "0.1.0"
 dependencies = [
