@@ -723,9 +723,6 @@ async fn main() -> Result<()> {
         }
     }
 
-    // Set up shutdown flag (can be reset if user declines cancellation)
-    let shutdown = Arc::new(AtomicBool::new(false));
-
     // Set up key listener done flag (only set when operation is truly complete)
     let key_listener_done = Arc::new(AtomicBool::new(false));
 
@@ -735,7 +732,6 @@ async fn main() -> Result<()> {
     // Set up pause/resume handling
     let paused = Arc::new(AtomicBool::new(false));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let shutdown_key_listener = shutdown.clone();
     let done_key_listener = key_listener_done.clone();
     let keys_key_listener = keys.clone();
 
@@ -752,6 +748,9 @@ async fn main() -> Result<()> {
         "Cannot start the threads that clean up after a stop signal. Stop some other programs, \
          or increase the process limit (ulimit -u), and run prcp again",
     )?);
+    // The cancel request. A person who declines the cancel resets it.
+    let shutdown = final_stop.cancel_request();
+    let shutdown_key_listener = shutdown.clone();
     let stop_signals = stopsignals::StopSignals::register()
         .context("Cannot register the stop signals, so prcp cannot clean up after one")?;
     // The main thread makes the copy, so it can wait for a stalled mount. A signal must then
@@ -1365,23 +1364,24 @@ async fn main() -> Result<()> {
         }
     } else {
         let checked = ledger.check();
-        let removal = final_stop.start_removal(&checked);
-        let report = checked.finish(&removal);
-        let errors = report.error_lines();
-        let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
-            format!(
-                "Moved {} source(s): removed the originals after verification.",
-                report.removed.len()
-            )
-        });
-        removal.end(&[errors.as_slice(), moved.as_slice()].concat());
-        for line in &errors {
-            err_line!("{line}");
+        if let Some(removal) = final_stop.start_removal(&checked) {
+            let report = checked.finish(&removal);
+            let errors = report.error_lines();
+            let moved = (!args.quiet && !report.removed.is_empty()).then(|| {
+                format!(
+                    "Moved {} source(s): removed the originals after verification.",
+                    report.removed.len()
+                )
+            });
+            removal.end(&[errors.as_slice(), moved.as_slice()].concat());
+            for line in &errors {
+                err_line!("{line}");
+            }
+            if let Some(line) = moved {
+                out_line!("{line}");
+            }
+            run_report = Some(report);
         }
-        if let Some(line) = moved {
-            out_line!("{line}");
-        }
-        run_report = Some(report);
     }
 
     // An early exit error is a cancel or a fatal error that stopped the run. The

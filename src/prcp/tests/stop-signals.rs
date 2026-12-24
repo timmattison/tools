@@ -146,8 +146,18 @@ const REPLACEMENT_BYTES: u64 = REPLACEMENT.len() as u64;
 /// What `prcp` says when it keeps such a file.
 const DIFFERENT_FILE: &str = "now holds a different file";
 
-/// The name of the second source file. See [`Setup::second_file`].
+/// The name of the second source file. See [`Other`].
 const SECOND_FILE: &str = "second.bin";
+
+/// The name of the directory that holds it. See [`Other::DirectoryBefore`].
+const SECOND_DIRECTORY: &str = "second";
+
+/// The mode of the source of that directory. `prcp` gives it to the destination
+/// after the last copy.
+const SECOND_DIRECTORY_MODE: u32 = 0o700;
+
+/// The mode of the destination of that directory before the run.
+const OLD_DIRECTORY_MODE: u32 = 0o755;
 
 /// What the second source file holds.
 const SECOND_CONTENT: &[u8] = b"the content of the second file";
@@ -484,37 +494,61 @@ enum Destination {
     Fifo,
 }
 
+/// What the run copies apart from the file that the test holds. With one more
+/// source, the destination argument is a directory. Only the held file has an old
+/// destination file, thus only one overwrite question comes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Other {
+    Nothing,
+    /// The file [`SECOND_FILE`], after the held file.
+    FileAfter,
+    /// The directory [`SECOND_DIRECTORY`], which holds [`SECOND_FILE`]. The held
+    /// file is then the last entry of the run.
+    DirectoryBefore,
+}
+
 /// How a test starts its copy.
 struct Setup<'a> {
     flags: &'a [&'a str],
+    /// The answer to a question that comes before the overwrite question.
+    first_answer: &'a [u8],
     streams: Streams,
     ignored: &'a [c_int],
     worker_threads: Option<&'a str>,
     /// Standard output is a pipe that is full and that nobody reads.
     full_stdout: bool,
     destination: Destination,
-    /// The run also copies a second file, thus the destination argument is a
-    /// directory. Only the first file has an old destination, thus only one
-    /// overwrite question comes.
-    second_file: bool,
+    other: Other,
 }
 
 impl Default for Setup<'_> {
     fn default() -> Self {
         Self {
             flags: &[],
+            first_answer: b"",
             streams: Streams::Pipes,
             ignored: &[],
             worker_threads: None,
             full_stdout: false,
             destination: Destination::File,
-            second_file: false,
+            other: Other::Nothing,
         }
     }
 }
 
-/// A copy of one file over an old file. See [`Setup::second_file`] for a run
-/// that copies one more file.
+/// A move whose last entry is the held file. With one more source,
+/// `--continue-on-error` asks a question first.
+fn move_that_ends_with_the_held_file() -> Setup<'static> {
+    Setup {
+        flags: &["--rm", "-R", "--continue-on-error"],
+        first_answer: b"y\n",
+        other: Other::DirectoryBefore,
+        ..Setup::default()
+    }
+}
+
+/// A copy of one file over an old file. See [`Other`] for a run that copies one
+/// more file.
 struct HeldCopy {
     _temp: TempDir,
     /// The end that reads a full standard output. A close of it ends the block.
@@ -539,11 +573,11 @@ impl HeldCopy {
         let root = temp.path().canonicalize().unwrap();
         let source = root.join("source.bin");
         let copies = root.join("copies");
-        let destination = if setup.second_file {
+        let destination = if setup.other == Other::Nothing {
+            root.join("destination.bin")
+        } else {
             fs::create_dir(&copies).unwrap();
             copies.join("source.bin")
-        } else {
-            root.join("destination.bin")
         };
         let old_file = match setup.destination {
             Destination::File | Destination::Fifo => destination.clone(),
@@ -565,11 +599,25 @@ impl HeldCopy {
 
         let mut arguments = setup.flags.to_vec();
         let second = root.join(SECOND_FILE);
-        let paths = if setup.second_file {
-            fs::write(&second, SECOND_CONTENT).unwrap();
-            vec![&source, &second, &copies]
-        } else {
-            vec![&source, &destination]
+        let second_directory = root.join(SECOND_DIRECTORY);
+        let paths = match setup.other {
+            Other::Nothing => vec![&source, &destination],
+            Other::FileAfter => {
+                fs::write(&second, SECOND_CONTENT).unwrap();
+                vec![&source, &second, &copies]
+            }
+            Other::DirectoryBefore => {
+                let old_directory = copies.join(SECOND_DIRECTORY);
+                for (directory, mode) in [
+                    (&second_directory, SECOND_DIRECTORY_MODE),
+                    (&old_directory, OLD_DIRECTORY_MODE),
+                ] {
+                    fs::create_dir(directory).unwrap();
+                    fs::set_permissions(directory, Permissions::from_mode(mode)).unwrap();
+                }
+                fs::write(second_directory.join(SECOND_FILE), SECOND_CONTENT).unwrap();
+                vec![&second_directory, &source, &copies]
+            }
         };
         arguments.extend(paths.iter().map(|path| path.to_str().unwrap()));
         let answers = root.join("answers");
@@ -616,7 +664,9 @@ impl HeldCopy {
             reader
         });
         let mut run = Run::start(command, setup.streams, setup.ignored);
-        let keys = run.input.as_ref().unwrap().try_clone().unwrap();
+        let input = run.input.as_mut().unwrap();
+        input.write_all(setup.first_answer).unwrap();
+        let keys = input.try_clone().unwrap();
         if setup.streams == Streams::Background {
             run.wait_until("the job must open its answers", |run| {
                 let writer = open_fifo(&answers);
@@ -677,13 +727,10 @@ impl HeldCopy {
         copy
     }
 
-    /// Start a move, and wait until its Blake3 check comes next. The check
-    /// cannot come to its end in the time of a test.
-    fn in_an_endless_hash_check() -> Self {
-        let mut copy = Self::in_progress(&Setup {
-            flags: &["--rm"],
-            ..Setup::default()
-        });
+    /// Start `prcp`, and wait until the Blake3 check of the held file comes next.
+    /// The check cannot come to its end in the time of a test.
+    fn in_an_endless_hash_check(setup: &Setup<'_>) -> Self {
+        let mut copy = Self::in_progress(setup);
         OpenOptions::new()
             .write(true)
             .open(&copy.destination)
@@ -859,6 +906,30 @@ impl HeldCopy {
             fs::read(&self.source).unwrap(),
             self.content,
             "the source must stay"
+        );
+    }
+
+    /// Assert that a canceled run of [`move_that_ends_with_the_held_file`] kept the
+    /// source that it copied, and that it said so. Call this after the end of the
+    /// run.
+    fn assert_the_canceled_move_kept_the_other_source(&self) {
+        let text = self.run.text();
+        let other = self.source.with_file_name(SECOND_DIRECTORY);
+        assert_eq!(
+            fs::read(other.join(SECOND_FILE)).ok().as_deref(),
+            Some(SECOND_CONTENT),
+            "a canceled move must remove no source. prcp wrote: {text}"
+        );
+        assert!(text.contains(NO_SOURCE_REMOVED), "prcp wrote: {text}");
+        assert!(
+            text.contains(&format!("Error: {COPY_CANCELLED}")),
+            "prcp wrote: {text}"
+        );
+        let copied = self.destination.with_file_name(SECOND_DIRECTORY);
+        assert_eq!(
+            fs::metadata(copied).unwrap().permissions().mode() & 0o777,
+            OLD_DIRECTORY_MODE,
+            "a run that stops early leaves the mode of each directory. prcp wrote: {text}"
         );
     }
 
@@ -1100,7 +1171,10 @@ fn a_cancel_keeps_a_file_that_replaced_the_destination() {
 // shows the open. Both are too long to come to their end before the signal.
 #[test]
 fn a_cancel_of_the_hash_check_keeps_a_file_that_replaced_the_destination() {
-    let mut copy = HeldCopy::in_an_endless_hash_check();
+    let mut copy = HeldCopy::in_an_endless_hash_check(&Setup {
+        flags: &["--rm"],
+        ..Setup::default()
+    });
     let inode = copy.replace_destination(ENDLESS_BYTES);
 
     copy.run.send(libc::SIGINT);
@@ -1278,6 +1352,40 @@ fn an_interrupt_with_no_terminal_cancels_the_copy_and_asks_nothing() {
     copy.assert_a_cancel_with_no_question();
 }
 
+#[test]
+fn a_canceled_move_says_that_it_removed_no_source() {
+    let mut copy = HeldCopy::in_progress(&Setup {
+        flags: &["--rm"],
+        ..Setup::default()
+    });
+
+    copy.assert_a_cancel_with_no_question();
+
+    let text = copy.run.text();
+    assert!(text.contains(NO_SOURCE_REMOVED), "prcp wrote: {text}");
+}
+
+// No entry comes after the last file, so no look before a next entry finds the
+// cancel.
+#[test]
+fn a_cancel_during_the_copy_of_the_last_file_of_a_move_removes_no_source() {
+    let mut copy = HeldCopy::in_progress(&move_that_ends_with_the_held_file());
+
+    copy.assert_a_cancel_with_no_question();
+
+    copy.assert_the_canceled_move_kept_the_other_source();
+}
+
+#[test]
+fn a_cancel_during_the_hash_check_of_the_last_file_of_a_move_removes_no_source() {
+    let mut copy = HeldCopy::in_an_endless_hash_check(&move_that_ends_with_the_held_file());
+
+    copy.run.send(libc::SIGINT);
+
+    copy.assert_final_stop(CANCEL_STATUS);
+    copy.assert_the_canceled_move_kept_the_other_source();
+}
+
 // The keys of the terminal are for a different program, and `kill -INT` of a
 // job asks it to end.
 #[test]
@@ -1309,7 +1417,10 @@ fn a_run_that_goes_to_the_background_at_the_cancel_question_cancels() {
 // longer, so that check cannot end before the signal.
 #[test]
 fn a_terminate_signal_during_the_hash_check_removes_the_unverified_file() {
-    let mut copy = HeldCopy::in_an_endless_hash_check();
+    let mut copy = HeldCopy::in_an_endless_hash_check(&Setup {
+        flags: &["--rm"],
+        ..Setup::default()
+    });
 
     copy.run.send(libc::SIGTERM);
 
@@ -1504,7 +1615,7 @@ fn an_interrupt_that_the_person_declines_does_not_stop_the_copy() {
 fn a_declined_cancel_of_two_files_gives_the_terminal_back() {
     let mut copy = HeldCopy::in_progress(&Setup {
         streams: Streams::LeaderJob,
-        second_file: true,
+        other: Other::FileAfter,
         ..Setup::default()
     });
     copy.cancel();

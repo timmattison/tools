@@ -1147,7 +1147,7 @@ mod tests {
         fn finish(self) -> RunReport {
             let final_stop = FinalStop::new(self.action).unwrap();
             let checked = self.check();
-            let removal = final_stop.start_removal(&checked);
+            let removal = final_stop.start_removal(&checked).unwrap();
             checked.finish(&removal)
         }
     }
@@ -1454,7 +1454,7 @@ mod tests {
         let checked = ledger.check();
 
         assert_originals_exist(&fixture.plan);
-        let removal = final_stop.start_removal(&checked);
+        let removal = final_stop.start_removal(&checked).unwrap();
         let report = checked.finish(&removal);
         assert!(report.is_complete(), "{report:?}");
         assert!(!fixture.src.exists());

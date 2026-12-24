@@ -68,6 +68,7 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,6 +106,8 @@ pub(crate) const NO_SOURCE_REMOVED_AFTER_STOP: &str =
 #[derive(Debug)]
 pub(crate) struct FinalStop {
     action: Action,
+    /// The cancel request of the run, see [`Self::cancel_request`].
+    cancel: Arc<AtomicBool>,
     state: Mutex<State>,
     /// Removes the incomplete file. A removal can block this thread without end.
     remover: StandbyThread,
@@ -325,10 +328,17 @@ impl FinalStop {
     pub(crate) fn new(action: Action) -> io::Result<Self> {
         Ok(Self {
             action,
+            cancel: Arc::default(),
             state: Mutex::default(),
             remover: StandbyThread::start()?,
             messenger: StandbyThread::start()?,
         })
+    }
+
+    /// Give the flag of the cancel request. SIGINT and the Ctrl-C key set it, and a
+    /// person who declines the cancel clears it.
+    pub(crate) fn cancel_request(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 
     /// Take the lock. When a final stop has it, this call never returns, because
@@ -396,9 +406,9 @@ impl FinalStop {
     ///
     /// The caller must have the result of the final check, thus no removal can
     /// start before the check.
-    pub(crate) fn start_removal(&self, _checked: &CheckedRun<'_>) -> Removal<'_> {
+    pub(crate) fn start_removal(&self, _checked: &CheckedRun<'_>) -> Option<Removal<'_>> {
         self.lock().removal = RemovalState::Running(None);
-        Removal(self)
+        Some(Removal(self))
     }
 
     /// Start a final stop, and take the lock that holds the main thread back.
@@ -579,15 +589,16 @@ mod tests {
     use super::*;
     use crate::move_gate::RunLedger;
     use crate::plan::CopyPlan;
+    use std::sync::atomic::Ordering;
     use tempfile::TempDir;
 
     /// How long a wait of a test lasts. It bounds a hang.
     const HANG_LIMIT: Duration = Duration::from_secs(60);
 
     /// Start the removal of a run that has no sources.
-    fn start_empty_removal(final_stop: &FinalStop) -> Removal<'_> {
+    fn start_empty_removal(final_stop: &FinalStop) -> Option<Removal<'_>> {
         let plan = CopyPlan::build(&[], Path::new("unused"), false).unwrap();
-        let checked = RunLedger::new(&plan, Action::Move).check();
+        let checked = RunLedger::new(&plan, final_stop.action).check();
         final_stop.start_removal(&checked)
     }
 
@@ -608,7 +619,7 @@ mod tests {
     #[test]
     fn a_stop_during_the_removal_waits_and_keeps_the_first_signal() {
         let final_stop = FinalStop::new(Action::Move).unwrap();
-        let _removal = start_empty_removal(&final_stop);
+        let _removal = start_empty_removal(&final_stop).unwrap();
 
         for signal in [SIGHUP, SIGTERM] {
             assert!(matches!(
@@ -623,12 +634,38 @@ mod tests {
     #[test]
     fn a_stop_after_the_removal_does_not_wait() {
         let final_stop = FinalStop::new(Action::Move).unwrap();
-        start_empty_removal(&final_stop).end(&[]);
+        start_empty_removal(&final_stop).unwrap().end(&[]);
 
         assert!(matches!(
             final_stop.begin_stop(SIGTERM, Duration::ZERO),
             StopStart::Locked(_)
         ));
+    }
+
+    // This is a SIGINT during the final check. No event shows when a real signal
+    // reaches the flag, so the test sets the flag itself.
+    #[test]
+    fn a_cancel_after_the_check_of_a_move_starts_no_removal() {
+        let final_stop = FinalStop::new(Action::Move).unwrap();
+        final_stop.cancel_request().store(true, Ordering::SeqCst);
+
+        assert!(start_empty_removal(&final_stop).is_none());
+
+        assert!(
+            matches!(
+                final_stop.begin_stop(SIGTERM, Duration::ZERO),
+                StopStart::Locked(_)
+            ),
+            "a stop must not wait for a removal that did not start"
+        );
+    }
+
+    #[test]
+    fn a_cancel_after_the_check_of_a_copy_has_no_effect() {
+        let final_stop = FinalStop::new(Action::Copy).unwrap();
+        final_stop.cancel_request().store(true, Ordering::SeqCst);
+
+        assert!(start_empty_removal(&final_stop).is_some());
     }
 
     #[test]
