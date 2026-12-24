@@ -1,0 +1,475 @@
+//! The HTML page of a replay.
+//!
+//! [`render`] gives one self-contained page. Its script does no layout. It moves
+//! each actor between two keyframes, and it draws.
+//!
+//! The types with `Serialize` in this module are all that the page gets. They
+//! hold the names below the project, times, and [`LABEL_LENGTH`] characters of
+//! each session ID. Thus the page holds no text of a session.
+
+use minijinja::{context, Environment};
+use serde::Serialize;
+
+use crate::reader::FileEventKind;
+use crate::replay::timeline::{Millis, Timeline};
+use crate::replay::tree::Tree;
+
+/// The template of the page.
+const TEMPLATE: &str = include_str!("page.html");
+/// The name of the template. minijinja turns on its HTML escape only for a name
+/// that ends in `.html`, `.htm`, or `.xml`.
+const TEMPLATE_NAME: &str = "replay.html";
+/// The count of the characters of a session ID that the page shows.
+pub const LABEL_LENGTH: usize = 8;
+
+/// Makes the page of `timeline`, whose nodes are the nodes of `tree`. `project`
+/// is the name in the title.
+///
+/// # Errors
+///
+/// Returns an error when the template of the page has a defect.
+pub fn render(
+    project: &str,
+    tree: &Tree<'_>,
+    timeline: &Timeline,
+) -> Result<String, minijinja::Error> {
+    let _ = (project, tree, timeline);
+    Ok(String::new())
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "an index that is not in the page fails the test"
+)]
+mod tests {
+    use super::*;
+    use crate::replay::project::{Activity, Actor, Subagent};
+    use crate::replay::timeline::Pace;
+    use chrono::{DateTime, TimeDelta, Utc};
+    use serde_json::{json, Value};
+    use std::num::NonZeroU32;
+
+    const SESSION: &str = "0a1b2c3d-1111-2222-3333-444455556666";
+    const OTHER_SESSION: &str = "日本語のセッション番号";
+    const AGENT: &str = "agent-of-the-test";
+
+    fn start() -> DateTime<Utc> {
+        "2026-12-24T12:00:00Z".parse().expect("a time")
+    }
+
+    fn activity(second: i64, session: &str, path: &str, kind: FileEventKind) -> Activity {
+        Activity {
+            time: start() + TimeDelta::seconds(second),
+            actor: Actor {
+                session: session.into(),
+                subagent: None,
+            },
+            path: path.to_owned(),
+            kind,
+        }
+    }
+
+    /// Two sessions and one subagent. The replay has a length of 23 s: 1 s before
+    /// the first event, 20 s, and 2 s after the last one.
+    fn activities() -> Vec<Activity> {
+        let mut subagent = activity(12, SESSION, "docs/a.md", FileEventKind::Read);
+        subagent.actor.subagent = Some(Subagent(Some(AGENT.into())));
+        vec![
+            activity(0, SESSION, "src/main.rs", FileEventKind::Read),
+            activity(10, SESSION, "src/main.rs", FileEventKind::Change),
+            activity(11, OTHER_SESSION, "src/café.rs", FileEventKind::Read),
+            subagent,
+            activity(20, SESSION, "docs/a.md", FileEventKind::Change),
+        ]
+    }
+
+    fn page(activities: &[Activity]) -> String {
+        let tree = Tree::new(activities.iter().map(|activity| &*activity.path));
+        let pace = Pace {
+            duration: NonZeroU32::new(120).expect("a duration"),
+            max_gap: NonZeroU32::new(60).expect("a gap"),
+        };
+        let timeline = Timeline::new(activities, &tree, pace);
+        render("tools", &tree, &timeline).expect("a page")
+    }
+
+    /// The text of the element that starts with `tag`, up to `</script>`.
+    fn script<'a>(page: &'a str, tag: &str) -> &'a str {
+        page.split_once(tag)
+            .and_then(|(_, rest)| rest.split_once("</script>"))
+            .map(|(script, _)| script)
+            .unwrap_or_else(|| panic!("no {tag} in {page}"))
+    }
+
+    fn data(page: &str) -> Value {
+        serde_json::from_str(script(
+            page,
+            "<script id=\"data\" type=\"application/json\">",
+        ))
+        .expect("the inline JSON parses")
+    }
+
+    /// Runs `program` under `node`, and gives what it prints.
+    fn run(program: &str) -> String {
+        let output = childenv::fixture_command("node")
+            .args(["--eval", program])
+            .output()
+            .expect("node runs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("text")
+    }
+
+    /// Runs the functions of the page that compute a motion, and gives the JSON
+    /// value of `expression`. `replay` is the data of the page.
+    fn motion(page: &str, expression: &str) -> Value {
+        let output = run(&format!(
+            "{}\nconst replay = {};\nconsole.log(JSON.stringify({expression}));",
+            script(page, "<script id=\"motion\">"),
+            data(page),
+        ));
+        serde_json::from_str(&output).expect("JSON")
+    }
+
+    #[test]
+    fn the_inline_json_holds_the_nodes_the_events_and_the_keyframes() {
+        let data = data(&page(&activities()));
+
+        assert_eq!(data["length"], 23_000);
+        let nodes = data["nodes"].as_array().expect("the nodes");
+        let names: Vec<_> = nodes.iter().map(|node| &node["name"]).collect();
+        assert_eq!(names, ["", "docs", "a.md", "src", "café.rs", "main.rs"]);
+        let parents: Vec<_> = nodes.iter().map(|node| &node["parent"]).collect();
+        assert_eq!(
+            parents,
+            [
+                &json!(null),
+                &json!(0),
+                &json!(1),
+                &json!(0),
+                &json!(3),
+                &json!(3)
+            ]
+        );
+        assert_eq!((&nodes[0]["x"], &nodes[0]["y"]), (&json!(0.0), &json!(0.0)));
+        // `docs` has one file of three, thus its angle is a sixth of the circle.
+        assert_eq!(
+            (&nodes[1]["x"], &nodes[1]["y"]),
+            (&json!(50.0), &json!(86.603))
+        );
+        assert_eq!(
+            data["events"],
+            json!([
+                {"time": 1_000, "at": 1_798_113_600_000_u64, "actor": 0, "node": 5, "kind": "read"},
+                {"time": 11_000, "at": 1_798_113_610_000_u64, "actor": 0, "node": 5, "kind": "change"},
+                {"time": 12_000, "at": 1_798_113_611_000_u64, "actor": 1, "node": 4, "kind": "read"},
+                {"time": 13_000, "at": 1_798_113_612_000_u64, "actor": 2, "node": 2, "kind": "read"},
+                {"time": 21_000, "at": 1_798_113_620_000_u64, "actor": 0, "node": 2, "kind": "change"},
+            ])
+        );
+        assert_eq!(
+            data["actors"],
+            json!([
+                {"label": "0a1b2c3d", "subagent": false, "keyframes": [
+                    {"time": 0, "node": 0}, {"time": 1_000, "node": 5}, {"time": 11_000, "node": 5},
+                    {"time": 21_000, "node": 2}, {"time": 23_000, "node": 2},
+                ]},
+                {"label": "日本語のセッショ", "subagent": false, "keyframes": [
+                    {"time": 11_000, "node": 0}, {"time": 12_000, "node": 4}, {"time": 14_000, "node": 4},
+                ]},
+                {"label": "0a1b2c3d", "subagent": true, "keyframes": [
+                    {"time": 12_000, "node": 0}, {"time": 13_000, "node": 2}, {"time": 15_000, "node": 2},
+                ]},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_node_is_born_at_the_first_event_at_or_below_it() {
+        let data = data(&page(&activities()));
+
+        let born: Vec<_> = data["nodes"]
+            .as_array()
+            .expect("the nodes")
+            .iter()
+            .map(|node| node["born"].as_u64().expect("a time"))
+            .collect();
+        // The order is the root, docs, docs/a.md, src, src/café.rs, src/main.rs.
+        assert_eq!(born, [1_000, 13_000, 13_000, 1_000, 12_000, 1_000]);
+    }
+
+    #[test]
+    fn a_page_holds_only_the_first_characters_of_a_session_and_no_agent() {
+        let page = page(&activities());
+
+        assert!(page.contains("0a1b2c3d"));
+        for text in [&SESSION[..9], OTHER_SESSION, AGENT] {
+            assert!(!page.contains(text), "{text} is in {page}");
+        }
+    }
+
+    #[test]
+    fn a_file_name_with_markup_is_in_the_page_only_in_an_escaped_form() {
+        // A `/` divides two components, thus the closing tags are more nodes.
+        let name = "</script><script>alert(1)</script>";
+        let page = page(&[activity(0, SESSION, name, FileEventKind::Read)]);
+
+        assert!(!page.contains("alert(1)<"), "{page}");
+        assert!(!page.contains("<script>alert"), "{page}");
+        let data = data(&page);
+        let names: Vec<_> = data["nodes"]
+            .as_array()
+            .expect("the nodes")
+            .iter()
+            .filter_map(|node| node["name"].as_str())
+            .collect();
+        assert_eq!(names, ["", "<", "script><script>alert(1)<", "script>"]);
+    }
+
+    #[test]
+    fn the_name_of_the_project_cannot_add_markup() {
+        let tree = Tree::new(["a"]);
+        let activities = [activity(0, SESSION, "a", FileEventKind::Read)];
+        let pace = Pace {
+            duration: NonZeroU32::MIN,
+            max_gap: NonZeroU32::MIN,
+        };
+        let timeline = Timeline::new(&activities, &tree, pace);
+
+        let page = render("<script>alert(1)</script>", &tree, &timeline).expect("a page");
+
+        assert!(page.contains("alert(1)"));
+        assert!(!page.contains("<script>alert"), "{page}");
+    }
+
+    #[test]
+    fn a_page_asks_the_network_for_nothing() {
+        let page = page(&activities());
+
+        assert!(page.starts_with("<!DOCTYPE html>"), "{page}");
+        for text in ["http://", "https://", "src=", "href=", "@import", "url("] {
+            assert!(!page.contains(text), "{text} is in the page");
+        }
+        assert!(page.contains("default-src 'none'"), "{page}");
+    }
+
+    #[test]
+    fn each_actor_on_the_screen_has_a_position_at_the_start_the_middle_and_the_end() {
+        let page = page(&activities());
+
+        let positions = motion(
+            &page,
+            "[0, 13500, replay.length].map((time) => replay.actors.map(
+                (actor) => positionOf(replay.nodes, actor.keyframes, time)))",
+        );
+
+        let on_screen: Vec<Vec<bool>> = positions
+            .as_array()
+            .expect("the times")
+            .iter()
+            .map(|actors| {
+                let actors = actors.as_array().expect("the actors");
+                actors
+                    .iter()
+                    .filter(|position| !position.is_null())
+                    .for_each(|position| {
+                        assert!(
+                            position["x"].is_f64() || position["x"].is_i64(),
+                            "{position}"
+                        );
+                        assert!(
+                            position["y"].is_f64() || position["y"].is_i64(),
+                            "{position}"
+                        );
+                    });
+                actors.iter().map(|position| !position.is_null()).collect()
+            })
+            .collect();
+        assert_eq!(
+            on_screen,
+            [
+                [true, false, false],
+                [true, true, true],
+                [true, false, false]
+            ]
+        );
+    }
+
+    #[test]
+    fn an_actor_is_at_the_node_of_each_keyframe_at_its_time() {
+        let page = page(&activities());
+
+        let distances = motion(
+            &page,
+            "replay.actors.flatMap(({ keyframes }) => keyframes.map(({ time, node }) => {
+                const position = positionOf(replay.nodes, keyframes, time);
+                return Math.hypot(position.x - replay.nodes[node].x, position.y - replay.nodes[node].y);
+            }))",
+        );
+
+        assert_eq!(distances, json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn an_actor_stays_at_its_file_until_its_next_move_starts() {
+        let page = page(&activities());
+
+        // The first session goes from src/main.rs to docs/a.md between 11 s and
+        // 21 s. The values are the parts of the way.
+        let ways = motion(
+            &page,
+            "[11000, 20000, 20650, 20999, 21000].map((time) => {
+                const [from, to] = [replay.nodes[5], replay.nodes[2]];
+                const position = positionOf(replay.nodes, replay.actors[0].keyframes, time);
+                return (position.x - from.x) / (to.x - from.x);
+            })",
+        );
+
+        let ways: Vec<f64> = serde_json::from_value(ways).expect("numbers");
+        assert!(ways[0].abs() < 1e-9 && ways[1].abs() < 1e-9, "{ways:?}");
+        assert!((ways[2] - 0.5).abs() < 1e-9, "{ways:?}");
+        assert!(ways[3] > 0.9 && ways[3] < 1.0, "{ways:?}");
+        assert!((ways[4] - 1.0).abs() < 1e-9, "{ways:?}");
+    }
+
+    #[test]
+    fn the_real_time_goes_with_the_play_time() {
+        let page = page(&activities());
+
+        let times = motion(
+            &page,
+            "[0, 1000, 6000, 11000, 21000, 23000].map((time) => realTimeAt(replay.events, time) - replay.events[0].at)",
+        );
+
+        assert_eq!(times, json!([0, 0, 5_000, 10_000, 20_000, 20_000]));
+    }
+
+    /// Runs all scripts of the page under `node` with a document that counts the
+    /// calls of the canvas, and gives what `actions` prints.
+    fn run_page(page: &str, actions: &str) -> String {
+        const DOCUMENT: &str = r#"
+            const texts = [], arcs = [];
+            const context = new Proxy({}, {
+                get: (own, name) => own[name] ?? ((...values) => {
+                    if (name === "fillText") texts.push(values[0]);
+                    if (name === "arc") arcs.push(values.slice(0, 3));
+                    if (values.some(Number.isNaN)) throw new Error(`${name} gets ${values}`);
+                }),
+                set: (own, name, value) => { own[name] = value; return true; },
+            });
+            const element = () => ({
+                handlers: {}, textContent: "", value: "0", style: {},
+                addEventListener(type, handler) { this.handlers[type] = handler; },
+                getContext: () => context,
+            });
+            const ids = {};
+            for (const [, id] of page.matchAll(/ id="([^"]*)"/g)) ids[id] = element();
+            ids.data.textContent = data;
+            ids.speed.value = "1";
+            let next = null;
+            const handlers = {};
+            Object.assign(globalThis, {
+                innerWidth: 1000, innerHeight: 800, devicePixelRatio: 2,
+                document: { getElementById: (id) => ids[id] ?? null, createElement: element, documentElement: {} },
+                getComputedStyle: () => ({ getPropertyValue: (name) => name }),
+                addEventListener: (type, handler) => { handlers[type] = handler; },
+                requestAnimationFrame: (frame) => { next = frame; return 1; },
+                cancelAnimationFrame: () => { next = null; },
+            });
+            let now = 0;
+            // Plays `count` frames of 50 ms.
+            const play = (count) => {
+                for (let index = 0; index < count && next; index += 1) {
+                    const frame = next;
+                    next = null;
+                    now += 50;
+                    frame(now);
+                }
+            };
+            const click = () => ids.play.handlers.click();
+            const scrub = (time) => { ids.scrub.value = String(time); ids.scrub.handlers.input(); };
+            const seconds = () => Number(ids.scrub.value) / 1000;
+        "#;
+        let main = page
+            .split_once("<script>")
+            .and_then(|(_, rest)| rest.split_once("</script>"))
+            .map(|(script, _)| script)
+            .expect("the main script");
+        run(&format!(
+            "const page = {};\nconst data = {};\n{DOCUMENT}\n{}\n{main}\n{actions}",
+            Value::from(page),
+            Value::from(script(
+                page,
+                "<script id=\"data\" type=\"application/json\">"
+            )),
+            script(page, "<script id=\"motion\">"),
+        ))
+    }
+
+    #[test]
+    fn the_page_plays_to_its_end_and_starts_again() {
+        let output = run_page(
+            &page(&activities()),
+            r#"
+            play(1);
+            play(20);
+            console.log(ids.play.textContent, seconds());
+            click();
+            play(20);
+            console.log(ids.play.textContent, seconds());
+            ids.speed.value = "4";
+            click();
+            play(1);
+            play(10);
+            console.log(ids.play.textContent, seconds());
+            play(1000);
+            console.log(ids.play.textContent, seconds(), next);
+            click();
+            play(1);
+            console.log(ids.play.textContent, seconds());
+            "#,
+        );
+
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            ["Pause 1", "Play 1", "Pause 3", "Play 23 null", "Pause 0"]
+        );
+    }
+
+    #[test]
+    fn the_scrub_bar_draws_the_replay_at_its_time() {
+        let output = run_page(
+            &page(&activities()),
+            r#"
+            click();
+            const shown = (time) => {
+                texts.length = arcs.length = 0;
+                scrub(time);
+                return [...new Set(texts)].join(" ");
+            };
+            console.log(shown(11500));
+            const clock = ids.clock.textContent;
+            console.log(shown(22000));
+            console.log(shown(500));
+            console.log(clock === new Date(Date.UTC(2026, 11, 24, 12, 0, 10, 500)).toLocaleString());
+            handlers.resize();
+            console.log(arcs.length > 0);
+            "#,
+        );
+
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            [
+                "src main.rs 0a1b2c3d 日本語のセッショ",
+                "docs src a.md 0a1b2c3d",
+                "0a1b2c3d",
+                "true",
+                "true",
+            ]
+        );
+    }
+}

@@ -12,9 +12,11 @@ clap.workspace = true
 claude-transcript.workspace = true
 dirs.workspace = true
 indicatif.workspace = true
-minijinja.workspace = true
+# The feature `json` gives the filter `tojson`, which makes data safe in a script.
+minijinja = { workspace = true, features = ["json"] }
 num-format.workspace = true
 rayon.workspace = true
+serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 termbar.workspace = true
 thiserror.workspace = true

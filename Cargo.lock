@@ -1619,6 +1619,7 @@ dependencies = [
  "minijinja",
  "num-format",
  "rayon",
+ "serde",
  "serde_json",
  "tempfile",
  "termbar",
@@ -7779,6 +7780,7 @@ checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
 dependencies = [
  "memo-map",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
