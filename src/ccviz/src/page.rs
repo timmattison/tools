@@ -3,8 +3,56 @@
 //! [`render`] gives one self-contained page. It holds the names of the layers,
 //! the dates of the buckets, and numbers, and it asks the network for nothing.
 
-use crate::layout::FlatTable;
-use crate::table::{Query, Table};
+use std::fmt::Write as _;
+
+use chrono::{Datelike, Months, NaiveDate};
+use minijinja::{context, Environment, Value};
+use num_format::{Locale, ToFormattedString};
+
+use crate::layout::{layout, Band, FlatTable};
+use crate::table::{Bucket, Layer, Layers, Measure, Query, Table};
+
+/// The template of the page.
+const TEMPLATE: &str = include_str!("stream.html");
+/// The name of the template. minijinja turns on its HTML escape only for a name
+/// that ends in `.html`, `.htm`, or `.xml`. Thus the name of a layer cannot add
+/// markup to the page.
+const TEMPLATE_NAME: &str = "stream.html";
+
+/// The size of the graph, in the units of its `viewBox`. The browser puts it on
+/// the width of its window.
+const WIDTH: f64 = 1600.0;
+const HEIGHT: f64 = 640.0;
+/// The space on the left and on the right. Half of a label of the time axis
+/// goes into it.
+const SIDE_MARGIN: f64 = 48.0;
+const PLOT_LEFT: f64 = SIDE_MARGIN;
+const PLOT_WIDTH: f64 = WIDTH - 2.0 * SIDE_MARGIN;
+const PLOT_TOP: f64 = 8.0;
+const PLOT_BOTTOM: f64 = HEIGHT - 32.0;
+/// The baseline of the text of the time axis.
+const LABEL_Y: f64 = HEIGHT - 10.0;
+
+/// The colors of the layers, from the lowest layer to the highest.
+///
+/// Two neighbors are easy to tell apart on the dark background, also with a
+/// color vision deficiency, and so are the last color and the first. Thus the
+/// colors can start again after the last one. The colors were computed: the
+/// smallest distance of two neighbors in `OKLab` (times 100) is 27.8, and 14.5
+/// for a deuteranope. The smallest distance of any two colors is 15.1.
+const PALETTE: [&str; 12] = [
+    "#b775fe", "#11b3a4", "#f17119", "#0a7ca6", "#cc2631", "#6159e1", "#93690d", "#2aa1fe",
+    "#ab37ab", "#aa9f18", "#f25ba8", "#0f9b23",
+];
+/// The color of the layer that holds the rest.
+const REST_COLOR: &str = "#7d7d7d";
+
+/// The most labels of the time axis. The label of the start is not in the count.
+const MAX_MONTH_LABELS: usize = 14;
+/// The steps between two labels of the time axis, in months.
+const MONTH_STEPS: [usize; 9] = [1, 2, 3, 6, 12, 24, 60, 120, 240];
+/// The smallest space between two labels of the time axis.
+const MIN_LABEL_SPACE: f64 = 70.0;
 
 /// The page cannot be made.
 #[derive(Debug, thiserror::Error)]
@@ -23,8 +71,262 @@ pub enum PageError {
 ///
 /// Returns [`PageError::Flat`] when no value of the table is above 0, and
 /// [`PageError::Template`] when the template of the page has a defect.
-pub fn render(_table: &Table, _query: &Query) -> Result<String, PageError> {
-    Ok(String::new())
+pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
+    let layout = layout(table)?;
+    let (Some(first), Some(last)) = (table.buckets().first(), table.buckets().last()) else {
+        return Err(FlatTable.into());
+    };
+    let height = layout.highest() - layout.lowest();
+    // The y axis of SVG goes down.
+    let y = |edge: f64| PLOT_TOP + (layout.highest() - edge) / height * (PLOT_BOTTOM - PLOT_TOP);
+
+    let mut palette = PALETTE.iter().copied().cycle();
+    let mut bands = Vec::new();
+    let mut legend = Vec::new();
+    for band in layout.bands() {
+        let Some(layer) = table.layers().get(band.layer) else {
+            continue;
+        };
+        let color = if layer.is_rest {
+            REST_COLOR
+        } else {
+            palette.next().unwrap_or(REST_COLOR)
+        };
+        bands.push(context! {
+            layer => band.layer,
+            name => layer.name,
+            color,
+            values => spaced(&layer.values),
+            path => band_path(band, y),
+        });
+        legend.push((band.layer, legend_entry(band.layer, layer, color)));
+    }
+    // The largest layer is the first entry of the legend, as in the table.
+    legend.sort_by_key(|(index, _)| *index);
+    let legend: Vec<Value> = legend.into_iter().map(|(_, entry)| entry).collect();
+
+    let (unit, dimension) = match query.layers {
+        Layers::Projects(measure) => (unit(measure), "project"),
+        Layers::Models(measure) => (unit(measure), "model"),
+        Layers::Tools => ("tool calls", "tool"),
+    };
+    let (bucket, bucket_prefix) = match query.bucket {
+        Bucket::Day => ("day", ""),
+        Bucket::Week => ("week", "week of "),
+    };
+    let mut environment = Environment::new();
+    environment.add_template(TEMPLATE_NAME, TEMPLATE)?;
+    Ok(environment.get_template(TEMPLATE_NAME)?.render(context! {
+        title => format!("Claude Code {unit} by {dimension}"),
+        range => format!("one bucket for each {bucket}, {first} to {last}"),
+        width => WIDTH,
+        height => HEIGHT,
+        plot_left => PLOT_LEFT,
+        plot_width => PLOT_WIDTH,
+        plot_top => PLOT_TOP,
+        plot_bottom => PLOT_BOTTOM,
+        label_y => LABEL_Y,
+        buckets => spaced(table.buckets()),
+        bucket_prefix,
+        unit,
+        ticks => month_ticks(*first, *last),
+        bands,
+        legend,
+    })?)
+}
+
+/// The name of what a measure counts.
+fn unit(measure: Measure) -> &'static str {
+    match measure {
+        Measure::Messages => "messages",
+        Measure::Tokens => "tokens",
+    }
+}
+
+/// The entry of a layer in the legend.
+fn legend_entry(index: usize, layer: &Layer, color: &str) -> Value {
+    context! {
+        layer => index,
+        name => layer.name,
+        color,
+        total => layer.total().to_formatted_string(&Locale::en),
+    }
+}
+
+/// The items with one space between them.
+fn spaced<T: ToString>(items: &[T]) -> String {
+    let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+    items.join(" ")
+}
+
+/// A number of the graph, in its units.
+fn number(value: f64) -> String {
+    format!("{value:.2}")
+}
+
+/// A count as a float. Each count of a page is at most a few thousand.
+fn count(value: usize) -> f64 {
+    u32::try_from(value).map_or(f64::INFINITY, f64::from)
+}
+
+/// The labels of the time axis: one for the start of the range, and one for the
+/// start of each month. A long range has a label only for each second month,
+/// each third month, and so on.
+fn month_ticks(first: NaiveDate, last: NaiveDate) -> Vec<Value> {
+    let days = |date: NaiveDate| {
+        let days = date.signed_duration_since(first).num_days();
+        count(usize::try_from(days).unwrap_or(0))
+    };
+    // A range of one bucket has a width of 0 days.
+    let x = |date| PLOT_LEFT + days(date) / days(last).max(1.0) * PLOT_WIDTH;
+
+    let months: Vec<NaiveDate> = first
+        .with_day(1)
+        .into_iter()
+        .flat_map(|month| (1..).map_while(move |step| month.checked_add_months(Months::new(step))))
+        .take_while(|month| *month <= last)
+        .collect();
+    let step = MONTH_STEPS
+        .into_iter()
+        .find(|step| months.len() / step <= MAX_MONTH_LABELS)
+        .unwrap_or(usize::MAX);
+    let mut dates: Vec<NaiveDate> = months
+        .into_iter()
+        .filter(|month| {
+            let years = usize::try_from(month.year()).unwrap_or(0);
+            let month = usize::try_from(month.month0()).unwrap_or(0);
+            (years * 12 + month) % step == 0
+        })
+        .collect();
+    let has_space = dates
+        .first()
+        .is_none_or(|next| x(*next) - x(first) >= MIN_LABEL_SPACE);
+    if has_space {
+        dates.insert(0, first);
+    }
+
+    dates
+        .into_iter()
+        .enumerate()
+        .map(|(index, date)| {
+            let format = if index == 0 || date.month() == 1 {
+                "%b %Y"
+            } else {
+                "%b"
+            };
+            context! {
+                x => number(x(date)),
+                label => date.format(format).to_string(),
+            }
+        })
+        .collect()
+}
+
+/// A point of the graph.
+#[derive(Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+/// The closed path of a band: its upper edge from the left to the right, and
+/// then its lower edge from the right to the left.
+fn band_path(band: &Band, y: impl Fn(f64) -> f64) -> String {
+    let edge = |values: &[f64]| -> Vec<Point> {
+        match values {
+            // One bucket has no width, thus its band is as wide as the graph.
+            [value] => [PLOT_LEFT, PLOT_LEFT + PLOT_WIDTH]
+                .map(|x| Point { x, y: y(*value) })
+                .to_vec(),
+            values => {
+                let last = count(values.len().saturating_sub(1));
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| Point {
+                        x: PLOT_LEFT + count(index) / last * PLOT_WIDTH,
+                        y: y(*value),
+                    })
+                    .collect()
+            }
+        }
+    };
+    let upper = edge(&band.upper);
+    let mut lower = edge(&band.lower);
+    lower.reverse();
+    format!("M{}L{}Z", curve(&upper), curve(&lower))
+}
+
+/// A smooth curve through `points`, which have the same distance in x.
+///
+/// It is the monotone cubic curve of Steffen (1990): between two points, the
+/// curve is always between their two values.
+fn curve(points: &[Point]) -> String {
+    let mut path = String::new();
+    if let Some(start) = points.first() {
+        path.push_str(&pair(start.x, start.y));
+    }
+    let slopes = tangents(points);
+    for (ends, slopes) in points.windows(2).zip(slopes.windows(2)) {
+        let ([from, to], [slope_from, slope_to]) = (ends, slopes) else {
+            continue;
+        };
+        let third = (to.x - from.x) / 3.0;
+        // A write to a String does not fail.
+        let _ = write!(
+            path,
+            "C{} {} {}",
+            pair(from.x + third, from.y + third * slope_from),
+            pair(to.x - third, to.y - third * slope_to),
+            pair(to.x, to.y),
+        );
+    }
+    path
+}
+
+/// The slope of the curve at each point.
+fn tangents(points: &[Point]) -> Vec<f64> {
+    let slopes: Vec<f64> = points
+        .windows(2)
+        .filter_map(|ends| match ends {
+            [from, to] => Some((to.y - from.y) / (to.x - from.x)),
+            _ => None,
+        })
+        .collect();
+    let inner: Vec<f64> = slopes
+        .windows(2)
+        .filter_map(|slopes| match slopes {
+            [before, after] => Some(inner_tangent(*before, *after)),
+            _ => None,
+        })
+        .collect();
+    // An end takes the slope that makes the curvature 0 there.
+    let end = |slope: Option<&f64>, neighbor: Option<&f64>| {
+        let slope = slope.copied().unwrap_or(0.0);
+        neighbor.map_or(slope, |neighbor| (3.0 * slope - neighbor) / 2.0)
+    };
+    let first = end(slopes.first(), inner.first());
+    let last = end(slopes.last(), inner.last());
+    std::iter::once(first)
+        .chain(inner)
+        .chain(std::iter::once(last))
+        .collect()
+}
+
+/// The slope at a point between the slopes of its two sides. At a peak, at a
+/// valley, and beside a flat side, the slope is 0.
+fn inner_tangent(before: f64, after: f64) -> f64 {
+    if before * after <= 0.0 {
+        return 0.0;
+    }
+    let limit = 2.0 * before.abs().min(after.abs());
+    let mean = f64::midpoint(before, after);
+    mean.abs().min(limit).copysign(mean)
+}
+
+/// The two numbers of a point in a path.
+fn pair(x: f64, y: f64) -> String {
+    format!("{},{}", number(x), number(y))
 }
 
 #[cfg(test)]
@@ -34,9 +336,8 @@ pub fn render(_table: &Table, _query: &Query) -> Result<String, PageError> {
 )]
 mod tests {
     use super::*;
-    use crate::layout::layout;
-    use crate::table::{Bucket, Layer, Layers, Measure, REST_NAME};
-    use chrono::{Days, NaiveDate};
+    use crate::table::REST_NAME;
+    use chrono::Days;
     use std::num::NonZeroUsize;
 
     const QUERY: Query = Query {
@@ -93,7 +394,7 @@ mod tests {
 
     /// The value of `name` in each tag that starts with `tag`.
     fn attributes<'a>(page: &'a str, tag: &str, name: &str) -> Vec<&'a str> {
-        let (tag, name) = (format!("<{tag} "), format!(" {name}=\""));
+        let (tag, name) = (format!("<{tag}"), format!(" {name}=\""));
         page.split(tag.as_str())
             .skip(1)
             .filter_map(|rest| rest.split('>').next())
@@ -430,7 +731,7 @@ mod tests {
     /// Runs the script of the page under `node`, with a document that holds the
     /// attributes of the page, and gives what `actions` prints.
     fn run_script(page: &str, actions: &str) -> String {
-        const DOCUMENT: &str = r##"
+        const DOCUMENT: &str = r#"
             const element = (dataset = {}) => {
                 const classes = new Set();
                 const handlers = {};
@@ -462,7 +763,7 @@ mod tests {
             // The place on the screen of a point of the graph.
             const screen = (x) => 10 + x / 2;
             const left = Number(svg.dataset.plotLeft), width = Number(svg.dataset.plotWidth);
-        "##;
+        "#;
         let script = page
             .split_once("<script>")
             .and_then(|(_, rest)| rest.split_once("</script>"))
