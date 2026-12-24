@@ -310,6 +310,8 @@ impl Reader<'_> {
 
         let mut words = Vec::new();
         let mut is_redirect = false;
+        // Where the last word ends, when it is a number.
+        let mut number_end = None;
         let mut tokens = tokens.iter();
         while let Some(token) = tokens.next() {
             match token {
@@ -321,10 +323,18 @@ impl Reader<'_> {
                     words.clear();
                     is_redirect = false;
                 }
-                Token::Operator(..) => is_redirect = true,
-                Token::Word(raw, _) => {
+                Token::Operator(_, span) => {
+                    // The number of `2>` is a part of the redirect.
+                    if number_end.take() == Some(span.start.index) {
+                        words.pop();
+                    }
+                    is_redirect = true;
+                }
+                Token::Word(raw, span) => {
                     let word = self.word(raw, context);
                     if !std::mem::take(&mut is_redirect) {
+                        let is_number = raw.bytes().all(|byte| byte.is_ascii_digit());
+                        number_end = is_number.then_some(span.end.index);
                         words.push(word);
                     }
                 }
