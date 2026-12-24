@@ -62,6 +62,7 @@ fn analyzers_root() -> Element {
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
     let transport = preview::use_transport();
+    let pause_tool = use_pause_tool();
     let view = use_signal(View::default);
     let selection = use_signal(|| None::<Selected>);
     let mut banner = use_signal(|| None::<String>);
@@ -73,7 +74,7 @@ fn analyzers_root() -> Element {
             p { {LOADING} }
         }
         PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, analyses, transport, view, selection, banner }
+        Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
         AnalyzersPanel {
             loaded,
             plugins,

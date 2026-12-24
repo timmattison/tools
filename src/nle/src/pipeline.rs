@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::annotation::{Annotation, AnnotationMarker};
 use crate::error::NleError;
+use crate::splice::Spliced;
 use crate::types::{
     AppliedFilter, Chapter, EditProject, Event, FilterKind, FilterOptions, FilterRegion, Recording,
 };
@@ -303,6 +304,24 @@ pub struct Rendered {
     /// no filter that changes time has a map with no knot, which gives each
     /// time as it gets it.
     pub time_map: TimeMap,
+    /// The stages of the timeline: entry `i` is the timeline after the first
+    /// `i` filters of the project, which is the timeline that filter `i`
+    /// gets. The first entry is the timeline before the filters, and the last
+    /// one is the timeline of the recording. Thus a project with `n` filters
+    /// has `n + 1` stages.
+    pub stages: Vec<Stage>,
+}
+
+/// The times of the timeline between two filters of a project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage {
+    /// The map from a time of the project timeline to a time of this timeline,
+    /// and back. Two stages share one map when the filter between them changes
+    /// no time.
+    pub time_map: Arc<TimeMap>,
+    /// The end of this timeline, in seconds. It is the length of the region
+    /// `All` of the next filter.
+    pub end: f64,
 }
 
 /// A span filter: a pure function from a region and its length to new events
@@ -502,7 +521,41 @@ struct Timeline {
     chapters: Vec<f64>,
     end: f64,
     size: Option<TerminalSize>,
-    time_map: TimeMap,
+    time_map: Arc<TimeMap>,
+}
+
+impl Timeline {
+    /// The timeline before the first filter step.
+    fn new(events: Vec<Event>, end: f64, chapters: Vec<f64>, size: Option<TerminalSize>) -> Self {
+        Self {
+            events,
+            marks: Vec::new(),
+            chapters,
+            end,
+            size,
+            time_map: Arc::new(TimeMap::identity()),
+        }
+    }
+
+    /// The times of this timeline.
+    fn stage(&self) -> Stage {
+        Stage {
+            time_map: Arc::clone(&self.time_map),
+            end: self.end,
+        }
+    }
+}
+
+/// The clips of `project`, spliced into one stream of events.
+///
+/// # Errors
+/// Returns `NleError::InvalidProject` when the project breaks a rule of
+/// `EditProject::validate`, `NleError::RenderError` when the project has no
+/// clip to render, and the errors of the splice.
+fn spliced_clips(project: &EditProject) -> Result<Spliced<'_>, NleError> {
+    project.validate()?;
+    crate::splice::splice(project)?
+        .ok_or_else(|| NleError::RenderError("the project has no clip to render".to_string()))
 }
 
 /// The largest time of `events`, or 0.0 when there is none.
@@ -1154,7 +1207,11 @@ impl FilterRegistry {
                 }
                 TimeMap::of_step(start, view_length, answered_length, &step.knots())
             };
-            time_map = time_map.then(&step_map);
+            // A step map with no knot changes no time, so the stages before and
+            // after the filter share one map.
+            if !step_map.knots().is_empty() {
+                time_map = Arc::new(time_map.then(&step_map));
+            }
         }
 
         let mut result = before;
@@ -1222,7 +1279,7 @@ impl FilterRegistry {
     ) -> Result<Vec<Event>, NleError> {
         let end = last_time(&events);
         self.run_with_end(events, filters, end, Vec::new(), None)
-            .map(|timeline| timeline.events)
+            .map(|(timeline, _)| timeline.events)
     }
 
     /// Run `filters` in order over `events`, as `FilterRegistry::run` does,
@@ -1247,7 +1304,7 @@ impl FilterRegistry {
     ) -> Result<Vec<Event>, NleError> {
         let end = last_time(&events);
         self.run_with_end(events, filters, end, Vec::new(), Some(size))
-            .map(|timeline| timeline.events)
+            .map(|(timeline, _)| timeline.events)
     }
 
     /// Run `filters` in order on a terminal of `size`, and follow the marks,
@@ -1257,7 +1314,8 @@ impl FilterRegistry {
     /// screen filter fails. The chapter times in `chapters` move through the
     /// filters, in the order that the caller gave them. A chapter time can
     /// become infinite, and the caller drops it with the chapters after the
-    /// end. Returns the timeline after the last filter, with the final size.
+    /// end. Returns the timeline after the last filter, with the final size, and
+    /// the stages, as `Rendered::stages` gives them.
     ///
     /// # Errors
     /// Returns `NleError::RenderError` when a filter of any form fails, when a
@@ -1271,18 +1329,13 @@ impl FilterRegistry {
         end: f64,
         chapters: Vec<f64>,
         size: Option<TerminalSize>,
-    ) -> Result<Timeline, NleError> {
-        let mut timeline = Timeline {
-            events,
-            marks: Vec::new(),
-            chapters,
-            end,
-            size,
-            time_map: TimeMap::identity(),
-        };
+    ) -> Result<(Timeline, Vec<Stage>), NleError> {
+        let mut timeline = Timeline::new(events, end, chapters, size);
         let mut rewritten = RewrittenParts::default();
+        let mut stages = vec![timeline.stage()];
         for applied in filters {
             timeline = self.apply(timeline, applied, &mut rewritten)?;
+            stages.push(timeline.stage());
         }
         // A shift or the arithmetic of a clip can still overflow to infinity.
         let times = timeline.events.iter().map(|event| event.time);
@@ -1299,7 +1352,38 @@ impl FilterRegistry {
                 timeline.end
             )));
         }
-        Ok(timeline)
+        Ok((timeline, stages))
+    }
+
+    /// Run the filters of `project` one time, in their order, and let `fit`
+    /// change each one before it runs. `fit` gets the index of the filter, the
+    /// filter, and the stage that the filter gets (see `Rendered::stages`).
+    /// The filter that `fit` answers runs in place of the filter. Thus a later
+    /// stage holds the effect of each answer. The answer of this function is
+    /// the filters that `fit` answered. The chapters and the annotations of
+    /// the project have no effect.
+    ///
+    /// # Errors
+    /// Returns `NleError::InvalidProject` when the project breaks a rule of
+    /// `EditProject::validate`, `NleError::RenderError` for a project with no
+    /// clip, and the errors of `FilterRegistry::run_on` for the answered
+    /// filters.
+    pub(crate) fn fit_filters(
+        &self,
+        project: &EditProject,
+        mut fit: impl FnMut(usize, &AppliedFilter, &Stage) -> AppliedFilter,
+    ) -> Result<Vec<AppliedFilter>, NleError> {
+        let spliced = spliced_clips(project)?;
+        let mut timeline =
+            Timeline::new(spliced.events, spliced.end, Vec::new(), Some(spliced.size));
+        let mut rewritten = RewrittenParts::default();
+        let mut fitted = Vec::with_capacity(project.filters.len());
+        for (index, applied) in project.filters.iter().enumerate() {
+            let answer = fit(index, applied, &timeline.stage());
+            timeline = self.apply(timeline, &answer, &mut rewritten)?;
+            fitted.push(answer);
+        }
+        Ok(fitted)
     }
 
     /// Flatten `project` into one recording.
@@ -1355,6 +1439,8 @@ impl FilterRegistry {
     ///    project timeline to the time of the recording, and back. Each
     ///    filter step that changes time adds its part, in the order of the
     ///    filters, and an in-place filter and a screen filter add nothing.
+    ///    `Rendered::stages` gives the same map, and the end of the timeline, for
+    ///    the timeline that each filter gets.
     ///
     /// A project from `EditProject::from_recording` with no filter renders a
     /// recording equal to its source, when the chapters and the annotations of
@@ -1375,12 +1461,7 @@ impl FilterRegistry {
     /// # Errors
     /// Returns the errors of `render`.
     pub fn render_with_marks(&self, project: &EditProject) -> Result<Rendered, NleError> {
-        project.validate()?;
-        let Some(spliced) = crate::splice::splice(project)? else {
-            return Err(NleError::RenderError(
-                "the project has no clip to render".to_string(),
-            ));
-        };
+        let spliced = spliced_clips(project)?;
         let header = &spliced.header.source;
         let markers = project.chapters_in_order();
         let mut chapter_times: Vec<f64> = markers.iter().map(|marker| marker.time.get()).collect();
@@ -1391,7 +1472,7 @@ impl FilterRegistry {
             let start = note.start.get();
             [start, start + note.duration.get()]
         }));
-        let timeline = self.run_with_end(
+        let (timeline, stages) = self.run_with_end(
             spliced.events,
             &project.filters,
             spliced.end,
@@ -1429,7 +1510,8 @@ impl FilterRegistry {
                 annotations,
             },
             marks: timeline.marks,
-            time_map: timeline.time_map,
+            time_map: TimeMap::clone(&timeline.time_map),
+            stages,
         })
     }
 }

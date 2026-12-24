@@ -820,6 +820,21 @@ fn an_edit_of_an_analyzer_past_the_end_fails() {
 }
 
 #[test]
+fn set_filters_replaces_the_whole_list_and_one_undo_puts_it_back() {
+    let mut editor = editor_with_one_filter();
+
+    editor
+        .apply(Edit::SetFilters {
+            filters: vec![filter("b"), filter("c")],
+        })
+        .unwrap();
+    assert_eq!(filter_names(editor.project()), vec!["b", "c"]);
+
+    assert!(editor.undo());
+    assert_eq!(filter_names(editor.project()), vec!["a"]);
+}
+
+#[test]
 fn add_filter_with_a_backwards_range_fails_as_an_invalid_project() {
     let mut editor = editor();
 
@@ -1531,6 +1546,22 @@ fn the_time_map_is_kept_with_the_render_of_the_state() {
 
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(render_count(&renders), 1);
+}
+
+#[test]
+fn rendered_stages_gives_the_timeline_that_each_filter_gets() {
+    let mut editor = dilation_editor();
+    editor.apply_renderable(dilation(4.0, 2.0)).unwrap();
+
+    let ends: Vec<f64> = editor
+        .rendered_stages()
+        .unwrap()
+        .iter()
+        .map(|stage| stage.end)
+        .collect();
+
+    // The clip is 5 s long, and the first 4 s play in 2 s.
+    assert_eq!(ends, vec![5.0, 3.0]);
 }
 
 #[test]

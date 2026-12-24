@@ -22,7 +22,9 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::pipeline::{FilterRegistry, Knot, Mark, Span, SpanContext};
-use crate::types::{Event, EventType, FilterKind, FilterOptions, Seconds};
+use crate::types::{
+    AppliedFilter, Event, EventType, FilterKind, FilterOptions, FilterRegion, Seconds,
+};
 
 /// The kind of the filter that shortens the long pauses between events.
 ///
@@ -51,12 +53,19 @@ pub const PAUSE_REMOVAL: &str = "pause-removal";
 /// bounds: 1.3 - 1.1 is 0.19999999999999996, not 0.2.
 pub const PAUSE_INSERTION: &str = "pause-insertion";
 
+/// The option of a pause insertion that holds its point. It is the name of the
+/// field `PauseInsertion::at`.
+const AT_OPTION: &str = "at";
+/// The option of a pause insertion that holds its length. It is the name of the
+/// field `PauseInsertion::duration`.
+const DURATION_OPTION: &str = "duration";
+
 /// How far past the end of its region, in seconds, the point of a pause
 /// insertion can be before the render refuses it.
 ///
 /// A microsecond is much larger than the rounding error of a time in a
 /// recording, and much smaller than a pause that a person can see.
-const END_TOLERANCE: f64 = 1e-6;
+pub(crate) const END_TOLERANCE: f64 = 1e-6;
 
 /// The kind of the filter that cuts the silence at the start and at the end.
 ///
@@ -257,12 +266,38 @@ fn moved_time(time: f64, moves: &[(f64, f64)]) -> f64 {
     (before_new + delay * ratio).max(before_new).min(after_new)
 }
 
-/// The options of pause insertion.
-#[derive(Deserialize)]
+/// The options of pause insertion: a pause at a point of a region.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PauseInsertion {
-    at: Seconds,
-    duration: Seconds,
+pub struct PauseInsertion {
+    /// The point of the pause, from the start of the region.
+    pub at: Seconds,
+    /// The length of the pause.
+    pub duration: Seconds,
+}
+
+impl PauseInsertion {
+    /// The filter that puts this pause into `region`.
+    #[must_use]
+    pub fn applied(self, region: FilterRegion) -> AppliedFilter {
+        AppliedFilter {
+            kind: FilterKind::new(PAUSE_INSERTION),
+            region,
+            options: FilterOptions::new()
+                .with(AT_OPTION, self.at.get())
+                .with(DURATION_OPTION, self.duration.get()),
+        }
+    }
+
+    /// The pause of `filter`. It is `None` when the filter is of another kind,
+    /// or when its options are not the options of a pause insertion.
+    #[must_use]
+    pub fn of(filter: &AppliedFilter) -> Option<Self> {
+        if filter.kind.as_str() != PAUSE_INSERTION {
+            return None;
+        }
+        filter.options.parse().ok()
+    }
 }
 
 /// Put a pause of the duration at the point `at` of `span`.
