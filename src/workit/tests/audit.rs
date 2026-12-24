@@ -463,6 +463,13 @@ fn full_debug_info_of_the_dependencies_is_a_finding_of_its_own() {
             &[("serde", DEPENDENCIES, 1)],
         );
     }
+    // Two versions of one package: the low setting does not hide the high one.
+    let first = "[profile.dev.package.\"serde@1.0.0\"]\ndebug = true\n";
+    let second = "[profile.dev.package.\"serde@2.0.0\"]\ndebug = false\n";
+    assert_debug_info(
+        &format!("{workspace}{first}{second}"),
+        &[("serde", DEPENDENCIES, 1)],
+    );
 }
 
 #[test]

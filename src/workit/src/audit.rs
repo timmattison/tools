@@ -13,6 +13,7 @@
 //! "clean". A directory with no workspace is a problem too, because an audit
 //! that read nothing proves nothing.
 
+mod debug_info;
 mod discover;
 mod report;
 mod repository;
@@ -47,6 +48,8 @@ pub struct Options {
 /// output gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rule {
+    DebugInfoDependencies,
+    DebugInfoWorkspace,
     TestTargets,
     BinHarness,
     UnusedCrateType,
@@ -57,6 +60,8 @@ impl Rule {
     /// The name of the rule in the output.
     const fn id(self) -> &'static str {
         match self {
+            Self::DebugInfoDependencies => "debug-info-dependencies",
+            Self::DebugInfoWorkspace => "debug-info-workspace",
             Self::TestTargets => "test-targets",
             Self::BinHarness => "bin-harness",
             Self::UnusedCrateType => "unused-crate-type",
@@ -67,6 +72,14 @@ impl Rule {
     /// What to do about a finding, and the document that gives the reason.
     const fn fix(self) -> &'static str {
         match self {
+            Self::DebugInfoDependencies => {
+                "Set `debug = \"line-tables-only\"` in `[profile.dev.package.\"*\"]` of the root \
+                 manifest (RUST-BUILD-WRITES.md, rule 1)."
+            }
+            Self::DebugInfoWorkspace => {
+                "Set `debug = \"line-tables-only\"` in `[profile.dev]` of the root manifest. A \
+                 debugger then shows no variables of the workspace crates."
+            }
             Self::TestTargets => {
                 "Move the test files into one directory with a `main.rs`, for example \
                  `tests/integration/` (RUST-BUILD-WRITES.md, rule 2)."
@@ -152,6 +165,17 @@ fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding
     let mut findings = Vec::new();
     for workspace in &repository.workspaces {
         let manifest = repository.relative(&workspace.manifest());
+        match debug_info::findings(workspace, &manifest) {
+            Ok(found) => findings.extend(found),
+            Err(fault) => problems.push(Problem {
+                path: workspace.manifest(),
+                message: format!(
+                    "cannot read the profiles of {}: {fault}. Correct the manifest, and then run \
+                     the audit again.",
+                    workspace.manifest().display()
+                ),
+            }),
+        }
         for package in &workspace.packages {
             findings.extend(targets::findings(package, &manifest, problems));
         }
