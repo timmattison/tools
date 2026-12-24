@@ -404,7 +404,7 @@ fn end_group(child: Child) -> Output {
     let output = child.wait_with_output().expect("the run ends");
     assert!(
         killed.as_ref().is_ok_and(std::process::ExitStatus::success),
-        "cannot kill the group {group}: {killed:?}"
+        "cannot kill the group {group}: {killed:?}: {output:?}"
     );
     output
 }
