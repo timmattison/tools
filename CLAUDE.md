@@ -1041,6 +1041,8 @@ A site that registers a different signal states its exemption with
 - `swt` - the teardown of a run, through `iterator`, and the exit status
 - `faulte` - the end of `faulte tui`, through `register_flag`
 - `wb` - the end of a limit run, through `register_flag`
+- `popstop` - the end of a copy, through `iterator`. A copy whose parent set
+  SIGTERM to ignore refuses to start, because `popstop --stop` sends SIGTERM
 - `krt` - the end of a trace and of a hunt, through `register_flag`
 - `prgz` - the stop of a compression, through
   `register_flag_then_exit_with_partial_file`
@@ -1054,7 +1056,6 @@ here when the tool moves.
 - `prcp` - issue #662
 - `bibibi` - issue #663
 - `subito` - issue #664
-- `popstop` - issue #665
 
 ## Time Limits of Waits in Tests
 
