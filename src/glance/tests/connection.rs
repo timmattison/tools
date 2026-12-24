@@ -13,6 +13,7 @@ use glance::live::LiveHost;
 use glance::matrix::{Bands, COLUMNS};
 use glance::reader::Reader;
 use glance::sample::Sample;
+use glance::sender::{self, Outside};
 use glance::text::{parse_line, StreamLine};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -601,4 +602,69 @@ fn one_host_fails_and_the_other_host_continues() {
     assert_eq!(errors, Bands::new(vec![Some(REFUSED), None]).unwrap());
     let names = hosts.map(|host| host.origin().host);
     assert_eq!(names, Bands::new(vec!["alpha", "beta-name"]).unwrap());
+}
+
+/// The outside of a run that waits only until the run says 2 lines.
+#[derive(Default)]
+struct UntilTwoLines {
+    said: Vec<String>,
+}
+
+impl Outside for UntilTwoLines {
+    fn send(&mut self, _packets: &[Vec<u8>]) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait(&mut self, _gap: Duration) {
+        if self.said.len() < 2 {
+            std::thread::sleep(POLL_PAUSE);
+        }
+    }
+
+    fn say(&mut self, line: &str) {
+        self.said.push(line.to_owned());
+    }
+}
+
+/// The number of frames of the run below. Each frame has 5 waits of
+/// [`POLL_PAUSE`] until the run says its 2 lines, so the frames last at least
+/// [`EVENT_WAIT`] when a line does not come.
+const FRAMES: u64 = 600;
+
+/// The first connection fails, and the second one gives a sample.
+#[test]
+fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
+    let scratch = Scratch::new();
+    let starts = scratch.path("starts");
+    let fake = scratch.script(
+        "ssh",
+        &format!(
+            "{}\nif [ $(( $(wc -l < {}) )) -ge 2 ]; then\n  {}\n  exec sleep {}\nfi\n{} >&2\nexit 255",
+            count_start(&starts),
+            quoted(&starts),
+            print(&stream_line("alpha-name", 10)),
+            testwait::PARTNER_LIFE.as_secs(),
+            print(REFUSED)
+        ),
+    );
+    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Reported));
+    let mut outside = UntilTwoLines::default();
+    sender::run(
+        &mut outside,
+        &mut hosts,
+        &sender::Settings {
+            address: &"192.0.2.10".parse().expect("an address"),
+            // One interval is the first delay of the backoff.
+            interval: "5".parse().expect("an interval"),
+            count: Some(FRAMES),
+        },
+    );
+    let said = outside.said;
+    assert_eq!(said.len(), 2, "{said:?}");
+    let start = format!("cannot read alpha: {REFUSED}. ");
+    assert!(said[0].starts_with(&start), "{said:?}");
+    assert_eq!(said[1], "the samples of alpha arrive again.");
+    assert_eq!(start_count(&starts), 2);
+    let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
+    assert_eq!(samples, Bands::one(vec![sample_of(10)]));
 }

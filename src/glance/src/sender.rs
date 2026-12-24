@@ -11,13 +11,13 @@ use std::io;
 use std::net::{Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::num::NonZeroU16;
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ddp;
 use crate::interval::Interval;
-use crate::matrix::{Band, Bands, Frame, COLUMNS};
-use crate::sample::Reading;
-use crate::view::{KernelInput, View};
+use crate::live::{Kernel, LiveHost};
+use crate::matrix::{Band, Bands, Frame};
+use crate::text::Origin;
 
 /// The longest time between two sends of a frame. The realtime timeout of the
 /// matrix is 2.5 seconds, and after it the matrix shows its own effect.
@@ -217,16 +217,6 @@ pub fn send_gaps(interval: Duration) -> impl Iterator<Item = Duration> {
 
 /// What the run needs from the host that it runs on.
 pub trait Outside {
-    /// The reason that a read of the kernel failed.
-    type ReadError: fmt::Display;
-
-    /// Reads the kernel one time.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason when the read fails.
-    fn read(&mut self) -> Result<Reading, Self::ReadError>;
-
     /// Sends the packets of one frame to the matrix.
     ///
     /// # Errors
@@ -241,14 +231,12 @@ pub trait Outside {
     fn say(&mut self, line: &str);
 }
 
-/// What one run shows, and for how long.
+/// Where one run sends its frames, how often, and for how long.
 #[derive(Debug, Clone, Copy)]
 pub struct Settings<'a> {
-    /// The name of the band.
-    pub name: &'a str,
     /// The place of the matrix, for the messages.
     pub address: &'a Address,
-    /// The time between two reads of the kernel.
+    /// The time between two updates of the hosts.
     pub interval: Interval,
     /// The number of frames after which the run ends. `None` is no limit.
     pub count: Option<u64>,
@@ -264,13 +252,15 @@ pub struct Settings<'a> {
 /// send do not stop the run. Each one says one line when the failure starts and
 /// one line when it ends. A failure of the sends ends when the sends work for
 /// 10 seconds in a row.
-pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
-    let mut input = KernelInput::new();
-    let mut view = View::new(COLUMNS.into());
-    let mut reads = Outage::ends_after(Duration::ZERO);
+pub fn run<K: Kernel>(
+    outside: &mut impl Outside,
+    hosts: &mut Bands<LiveHost<K>>,
+    settings: &Settings<'_>,
+) {
+    let mut failures = hosts.map(|_| Outage::ends_after(Duration::ZERO));
     let mut sends = Outage::ends_after(SEND_PROOF);
-    // The time of the run: the sum of its waits.
-    let mut now = Duration::ZERO;
+    // The time of the run: the time of its start and the sum of its waits.
+    let mut now = Instant::now();
     let mut packets = Vec::new();
     let mut frames: u64 = 0;
     while settings.count.is_none_or(|count| frames < count) {
@@ -278,33 +268,44 @@ pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
             let mut gaps = send_gaps(settings.interval.duration()).peekable();
             while let Some(gap) = gaps.next() {
                 outside.wait(gap);
-                now = now.saturating_add(gap);
+                now += gap;
                 if gaps.peek().is_some() {
                     send(outside, &packets, settings.address, &mut sends, now);
                 }
             }
         }
 
-        input.apply(outside.read(), &mut view);
-        match reads.observe(view.error(), now) {
-            Some(Change::Started(reason)) => outside.say(&format!(
-                "{reason}. The frame of the charts is red until a read works. \
-                 glance reads again after each interval. \
-                 If the failure stays, make sure that this host lets glance read that value, \
-                 for example that a container does not hide /proc."
-            )),
-            Some(Change::Ended) => outside.say("the read of the kernel works again."),
-            None => {}
+        for (host, failure) in hosts.iter_mut().zip(failures.iter_mut()).take(1) {
+            host.update(now);
+            if let Some(change) = failure.observe(host.view().error(), now) {
+                outside.say(&host_line(&change, &host.origin()));
+            }
         }
 
-        let frame = Frame::draw(&Bands::one(Band {
-            name: settings.name,
-            history: view.history(),
-            failed: view.error().is_some(),
-        }));
-        packets = ddp::packets(frame.rgb());
+        let pictures = hosts.map(|host| Band {
+            name: host.origin().host,
+            history: host.view().history(),
+            failed: host.view().error().is_some(),
+        });
+        let first = pictures.iter().take(1).copied().collect();
+        packets = Bands::new(first)
+            .map(|bands| ddp::packets(Frame::draw(&bands).rgb()))
+            .unwrap_or_default();
         send(outside, &packets, settings.address, &mut sends, now);
         frames = frames.saturating_add(1);
+    }
+}
+
+/// The line that tells the start or the end of the failure of one host.
+fn host_line(change: &Change<'_>, _origin: &Origin<'_>) -> String {
+    match change {
+        Change::Started(reason) => format!(
+            "{reason}. The frame of the charts is red until a read works. \
+             glance reads again after each interval. \
+             If the failure stays, make sure that this host lets glance read that value, \
+             for example that a container does not hide /proc."
+        ),
+        Change::Ended => "the read of the kernel works again.".to_owned(),
     }
 }
 
@@ -315,7 +316,7 @@ fn send(
     packets: &[Vec<u8>],
     address: &Address,
     sends: &mut Outage,
-    now: Duration,
+    now: Instant,
 ) {
     let error = outside.send(packets).err().map(|error| error.to_string());
     match sends.observe(error.as_deref(), now) {
@@ -358,7 +359,7 @@ enum State {
     /// The last try failed.
     Fails,
     /// The tries work since this time of the run, and the failure is not over.
-    WorksSince(Duration),
+    WorksSince(Instant),
 }
 
 impl Outage {
@@ -373,7 +374,7 @@ impl Outage {
     /// Takes the result of one more try at the time `now` of the run: the reason
     /// of its failure, or `None` when it worked. Gives the start or the end of a
     /// failure, when this try makes one.
-    fn observe<'a>(&mut self, error: Option<&'a str>, now: Duration) -> Option<Change<'a>> {
+    fn observe<'a>(&mut self, error: Option<&'a str>, now: Instant) -> Option<Change<'a>> {
         if let Some(reason) = error {
             let before = std::mem::replace(&mut self.state, State::Fails);
             return matches!(before, State::Works).then_some(Change::Started(reason));
@@ -383,7 +384,7 @@ impl Outage {
             State::Fails => now,
             State::WorksSince(since) => since,
         };
-        if now.saturating_sub(since) >= self.proof {
+        if now.saturating_duration_since(since) >= self.proof {
             self.state = State::Works;
             Some(Change::Ended)
         } else {
@@ -396,9 +397,13 @@ impl Outage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::{HostNaming, Remote, RemoteBinary};
     use crate::cpu::Ticks;
     use crate::history::History;
-    use crate::sample::Sample;
+    use crate::host::HostName;
+    use crate::matrix::COLUMNS;
+    use crate::sample::{Reading, Sample};
+    use std::cell::RefCell;
     use std::collections::VecDeque;
 
     fn address(text: &str) -> Result<Address, AddressError> {
@@ -547,7 +552,39 @@ mod tests {
         Said(String),
     }
 
-    /// A host whose reads and whose network obey a script.
+    /// A kernel whose reads obey a script.
+    struct ScriptedKernel {
+        name: HostName,
+        /// The results of the reads.
+        reads: RefCell<VecDeque<Result<Reading, String>>>,
+    }
+
+    impl Kernel for ScriptedKernel {
+        type Error = String;
+
+        fn read(&self) -> Result<Reading, String> {
+            let next = self.reads.borrow_mut().pop_front();
+            next.expect("the script has this read")
+        }
+
+        fn host_name(&self) -> &HostName {
+            &self.name
+        }
+    }
+
+    /// This host with the name `name`, whose reads give `reads`.
+    fn local(
+        name: &str,
+        reads: impl IntoIterator<Item = Result<Reading, String>>,
+    ) -> LiveHost<ScriptedKernel> {
+        let kernel = ScriptedKernel {
+            name: HostName::from_raw(name.as_bytes()),
+            reads: RefCell::new(reads.into_iter().collect()),
+        };
+        LiveHost::local(kernel, COLUMNS.into())
+    }
+
+    /// A run of one host, whose reads and whose network obey a script.
     #[derive(Default)]
     struct Script {
         /// The results of the reads.
@@ -559,12 +596,6 @@ mod tests {
     }
 
     impl Outside for Script {
-        type ReadError = String;
-
-        fn read(&mut self) -> Result<Reading, String> {
-            self.reads.pop_front().expect("the script has this read")
-        }
-
         fn send(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
             if self.refusals.pop_front().unwrap_or(false) {
                 self.events.push(Event::Refused);
@@ -615,32 +646,55 @@ mod tests {
         }
     }
 
-    /// The event of a frame that shows `samples` samples.
-    fn sent(samples: usize, failed: bool) -> Event {
-        let mut history = History::new(COLUMNS.into());
-        for _ in 0..samples {
-            history.push(Sample::between(&reading(0), &reading(1)));
-        }
-        let frame = Frame::draw(&Bands::one(Band {
-            name: NAME,
-            history: &history,
+    /// The event of a frame that shows the hosts `bands`: the name, the number of
+    /// samples, and the failure mark of each one.
+    fn sent_bands(bands: &[(&str, usize, bool)]) -> Event {
+        let histories = bands.iter().map(|&(_, samples, _)| {
+            let mut history = History::new(COLUMNS.into());
+            for _ in 0..samples {
+                history.push(Sample::between(&reading(0), &reading(1)));
+            }
+            history
+        });
+        let histories: Vec<_> = histories.collect();
+        let bands = bands.iter().zip(&histories);
+        let bands = bands.map(|(&(name, _, failed), history)| Band {
+            name,
+            history,
             failed,
-        }));
+        });
+        let frame = Frame::draw(&Bands::new(bands.collect()).unwrap());
         Event::Sent(ddp::packets(frame.rgb()))
     }
 
-    /// Runs `script` until `count` frames went out.
-    fn play(script: &mut Script, interval: &str, count: u64) {
+    /// The event of a frame that shows `samples` samples of one host.
+    fn sent(samples: usize, failed: bool) -> Event {
+        sent_bands(&[(NAME, samples, failed)])
+    }
+
+    /// Runs `script` with `hosts` until `count` frames went out.
+    fn play_hosts(
+        script: &mut Script,
+        hosts: Vec<LiveHost<ScriptedKernel>>,
+        interval: &str,
+        count: u64,
+    ) {
         let address = address(PLACE).unwrap();
         run(
             script,
+            &mut Bands::new(hosts).unwrap(),
             &Settings {
-                name: NAME,
                 address: &address,
                 interval: seconds(interval),
                 count: Some(count),
             },
         );
+    }
+
+    /// Runs `script` with one host until `count` frames went out.
+    fn play(script: &mut Script, interval: &str, count: u64) {
+        let host = local(NAME, std::mem::take(&mut script.reads));
+        play_hosts(script, vec![host], interval, count);
     }
 
     #[test]
@@ -716,13 +770,145 @@ mod tests {
         assert_eq!(
             script.said(),
             [
-                "cannot read /proc/stat: no such file. The frame of the charts is red until a \
-                 read works. glance reads again after each interval. If the failure stays, make \
-                 sure that this host lets glance read that value, for example that a container \
-                 does not hide /proc.",
-                "the read of the kernel works again.",
+                "cannot read this host, m1-ts: cannot read /proc/stat: no such file. The frame of \
+                 its charts is red until a read works. glance reads again after each interval. If \
+                 the failure stays, make sure that this host lets glance read that value, for \
+                 example that a container does not hide /proc.",
+                "the read of this host, m1-ts, works again.",
             ]
         );
+    }
+
+    /// The reads of a host that never fails.
+    fn good_reads(count: u32) -> impl Iterator<Item = Result<Reading, String>> {
+        (0..count).map(|step| Ok(reading(step)))
+    }
+
+    #[test]
+    fn each_host_has_its_own_band_in_the_order_of_the_hosts() {
+        for names in [&["alpha", "beta"][..], &["gamma", "alpha", "beta"]] {
+            let mut script = Script::default();
+            let hosts = names.iter().map(|name| local(name, good_reads(2)));
+            play_hosts(&mut script, hosts.collect(), "1", 2);
+            let bands = |samples| names.iter().map(move |&name| (name, samples, false));
+            let expected = [0, 1].map(|samples| sent_bands(&bands(samples).collect::<Vec<_>>()));
+            assert_eq!(script.sends(), expected, "{names:?}");
+            assert!(script.said().is_empty(), "{:?}", script.said());
+        }
+    }
+
+    /// The host in the middle fails 2 times. Its band has the failure mark and
+    /// keeps its columns, and each other band gets each sample.
+    #[test]
+    fn a_failure_of_one_host_changes_only_its_band_and_its_lines_name_it() {
+        let failed = || Err("cannot read x: y".to_owned());
+        let mut script = Script::default();
+        let hosts = vec![
+            local("alpha", good_reads(5)),
+            local(
+                "beta",
+                [
+                    Ok(reading(0)),
+                    Ok(reading(1)),
+                    failed(),
+                    failed(),
+                    Ok(reading(2)),
+                ],
+            ),
+            local("gamma", good_reads(5)),
+        ];
+        play_hosts(&mut script, hosts, "1", 5);
+        let expected = [
+            (0, 0, false),
+            (1, 1, false),
+            (2, 1, true),
+            (3, 1, true),
+            (4, 2, false),
+        ]
+        .map(|(others, samples, failed)| {
+            sent_bands(&[
+                ("alpha", others, false),
+                ("beta", samples, failed),
+                ("gamma", others, false),
+            ])
+        });
+        assert_eq!(script.sends(), expected);
+        let said = script.said();
+        assert_eq!(said.len(), 2, "{said:?}");
+        let start = "cannot read this host, beta: cannot read x: y. ";
+        assert!(said[0].starts_with(start), "{said:?}");
+        assert_eq!(said[1], "the read of this host, beta, works again.");
+    }
+
+    /// No program starts, thus each connection ends at once. The run says one line
+    /// for the first end and no line for the next ones.
+    #[test]
+    fn a_second_host_that_fails_again_and_again_says_one_line() {
+        let program = "/no-such-directory-of-glance/ssh";
+        let remote = Remote {
+            destination: "tim@m1".parse().unwrap(),
+            remote_binary: RemoteBinary::default(),
+            naming: HostNaming::Destination,
+        };
+        let hosts = vec![
+            LiveHost::remote(program, remote, seconds("1"), COLUMNS.into()),
+            local("alpha", good_reads(30)),
+        ];
+        let mut script = Script::default();
+        play_hosts(&mut script, hosts, "1", 30);
+        let expected: Vec<Event> = (0..30)
+            .map(|samples| sent_bands(&[("tim@m1", 0, true), ("alpha", samples, false)]))
+            .collect();
+        assert!(script.sends() == expected, "the frames are not correct");
+        let said = script.said();
+        assert_eq!(said.len(), 1, "{said:?}");
+        let start = format!("cannot read tim@m1: cannot start {program}: ");
+        assert!(said[0].starts_with(&start), "{said:?}");
+    }
+
+    #[test]
+    fn the_lines_of_a_second_host_name_its_destination() {
+        for host in ["tim@m1", "reported-name"] {
+            let origin = Origin {
+                host,
+                destination: Some("tim@m1"),
+            };
+            let started = host_line(&Change::Started("Connection refused"), &origin);
+            assert_eq!(
+                started,
+                "cannot read tim@m1: Connection refused. The frame of its charts is red until a \
+                 sample arrives. glance tries again by itself. If the failure stays, make sure \
+                 that ssh logs in to tim@m1 with a key and asks for nothing, and that glance is \
+                 on that host. --remote-binary gives its path there."
+            );
+            let ended = host_line(&Change::Ended, &origin);
+            assert_eq!(ended, "the samples of tim@m1 arrive again.");
+        }
+    }
+
+    /// The reason of a second host is text of that host. It stays on one line, it
+    /// sends no command to the terminal, and it ends with no second full stop.
+    #[test]
+    fn the_reason_of_a_second_host_stays_on_one_line() {
+        let origin = Origin {
+            host: "m1",
+            destination: Some("m1"),
+        };
+        for (reason, shown) in [
+            (
+                "Permission denied (publickey).",
+                "Permission denied (publickey). The",
+            ),
+            ("one\ntwo\r\u{1b}[31mred", "one two  [31mred. The"),
+            (
+                "caf\u{e9} \u{65e5}\u{672c}",
+                "caf\u{e9} \u{65e5}\u{672c}. The",
+            ),
+        ] {
+            let line = host_line(&Change::Started(reason), &origin);
+            let start = format!("cannot read m1: {shown} frame");
+            assert!(line.starts_with(&start), "{line:?}");
+        }
     }
 
     /// The failure starts at a repeat of a frame and ends at a repeat, so a

@@ -22,7 +22,11 @@ use glance::interval::Interval;
 #[cfg(target_os = "macos")]
 use glance::launch::{self, Mode, Settings};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use glance::reader::{ReadError, Reader};
+use glance::live::LiveHost;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use glance::matrix::{Bands, COLUMNS};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use glance::reader::Reader;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
 use glance::sender::Address;
@@ -303,10 +307,9 @@ fn end_of_failed_write(error: &io::Error) -> ExitCode {
     ExitCode::from(EXIT_WRITE_FAILED)
 }
 
-/// This host and its network, for the run of `--matrix`.
+/// The network and the terminal of this host, for the run of `--matrix`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-struct Live<'a> {
-    reader: &'a Reader,
+struct ThisHost {
     /// The socket is not connected to the matrix. A connected socket gives the
     /// ICMP answer to one packet as the error of a later send, and that send
     /// sends nothing. When the answer comes after the end of the frame, each
@@ -316,13 +319,7 @@ struct Live<'a> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-impl Outside for Live<'_> {
-    type ReadError = ReadError;
-
-    fn read(&mut self) -> Result<Reading, ReadError> {
-        self.reader.read()
-    }
-
+impl Outside for ThisHost {
     fn send(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
         packets
             .iter()
@@ -371,16 +368,11 @@ fn matrix(address: &Address, interval: Interval, count: Option<u64>) -> ExitCode
             return ExitCode::from(EXIT_NO_MATRIX);
         }
     };
-    let reader = Reader::new();
-    let mut live = Live {
-        reader: &reader,
-        socket,
-        matrix,
-    };
+    let mut hosts = Bands::one(LiveHost::open(None, interval, COLUMNS.into()));
     sender::run(
-        &mut live,
+        &mut ThisHost { socket, matrix },
+        &mut hosts,
         &sender::Settings {
-            name: reader.host_name().as_str(),
             address,
             interval,
             count,
