@@ -734,15 +734,16 @@ impl Reader<'_> {
         let outer = self.depends_on.take();
         let outcome = self.outcome(context.clone(), read);
         self.depth = depth;
-        let depends_on = self.depends_on;
-        // This is the outermost source that these outcomes depend on.
-        if depends_on == Some(depth) {
-            let readings = self.readings.values_mut().flat_map(BTreeMap::values_mut);
-            for reading in readings.filter(|reading| reading.depends_on >= Some(depth)) {
+        let depends_on = self.depends_on.filter(|lowest| *lowest < depth);
+        // An outcome that depends on this source also depends on each source
+        // below it. With no such source, this one is the outermost.
+        let readings = self.readings.values_mut().flat_map(BTreeMap::values_mut);
+        for reading in readings.filter(|reading| reading.depends_on >= Some(depth)) {
+            reading.depends_on = depends_on;
+            if depends_on.is_none() {
                 reading.outcome = None;
             }
         }
-        let depends_on = depends_on.filter(|lowest| *lowest < depth);
         let reading = self.reading(&context);
         reading.outcome = Some(outcome.clone());
         reading.depends_on = depends_on;
