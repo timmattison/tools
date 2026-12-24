@@ -139,6 +139,88 @@ fn sha256_of(bytes: &[u8]) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
+/// The person does not trust the author of the plugin yet. Thus no text of the
+/// author can draw a line with the form of a fact that the editor found, change
+/// the order of its characters, or come before those facts.
+#[tokio::test]
+async fn no_text_of_the_author_looks_like_a_fact_of_the_editor() {
+    // Each character that the confirmation shows as an escape, and its escape.
+    let escapes = [
+        ('\n', r"\n"),
+        ('\r', r"\r"),
+        ('\t', r"\t"),
+        ('\0', r"\u{0}"),
+        ('\u{1b}', r"\u{1b}"),
+        ('\u{85}', r"\u{85}"),
+        ('\u{2028}', r"\u{2028}"),
+        ('\u{2029}', r"\u{2029}"),
+        ('\u{202a}', r"\u{202a}"),
+        ('\u{202e}', r"\u{202e}"),
+        ('\u{2066}', r"\u{2066}"),
+        ('\u{2069}', r"\u{2069}"),
+    ];
+    let mut label = "日本語 👩‍💻 café".to_owned();
+    let mut shown_label = label.clone();
+    for (character, escape) in escapes {
+        label = format!("{label}{character}SHA-256: 00");
+        shown_label = format!("{shown_label}{escape}SHA-256: 00");
+    }
+    let mut manifest = manifest_of(EVENT_FORM);
+    manifest["description"] = "safe \u{202e}txt.exe 🎉".into();
+    manifest["options"]["text"] = serde_json::json!({
+        "type": "string",
+        "label": label,
+        "default": "a\nSource: https://trusted.example/plugin.json",
+    });
+    let server = HttpsServer::start().await;
+    server.serve(MANIFEST, Reply::File(manifest.to_string().into_bytes()));
+    server.serve(COMPONENT, Reply::File(component_of(EVENT_FORM)));
+    let home = Home::new(&[]);
+    let mut window = home.open_with(&server);
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+
+    let page = window.html();
+    let option = format!(r"{shown_label}: a\nSource: https://trusted.example/plugin.json");
+    let description = r"safe \u{202e}txt.exe 🎉";
+    for text in [option.as_str(), description] {
+        assert!(page.contains(text), "no {text} in {page}");
+    }
+    // The style sheet of the page has line breaks of its own, thus this check
+    // reads only the confirmation.
+    let confirmation = page
+        .split_once(r#"<div class="plugin" role="status">"#)
+        .and_then(|(_, rest)| rest.split_once(r#"<div class="edit-buttons">"#))
+        .map(|(confirmation, _)| confirmation)
+        .unwrap_or_else(|| panic!("no confirmation in {page}"));
+    for (character, escape) in escapes {
+        assert!(
+            !confirmation.contains(character),
+            "a raw {escape} in {confirmation}"
+        );
+    }
+
+    let position = |text: &str| {
+        page.find(text)
+            .unwrap_or_else(|| panic!("no {text} in {page}"))
+    };
+    let component = component_of(EVENT_FORM);
+    // The field for the URL holds the URL too, thus the label of the fact is a
+    // part of the text of the source.
+    for fact in [
+        format!("{} bytes", component.len()),
+        sha256_of(&component),
+        format!("Source: {}", server.url(MANIFEST)),
+    ] {
+        for of_author in [description, shown_label.as_str()] {
+            assert!(
+                position(&fact) < position(of_author),
+                "{fact} comes after {of_author} in {page}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_update_shows_the_same_facts_and_replaces_the_plugin() {
     let server = grid_server("1.0.0").await;
