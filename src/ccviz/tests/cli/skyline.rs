@@ -441,6 +441,8 @@ fn options_with_no_meaning_are_a_usage_error() {
         ),
         // sculta divides the value of --out at each comma.
         (&["-o", "a,b.glb"], ["a,b.glb", "comma"]),
+        // sculta removes white space at the end of a value of --out.
+        (&["-o", "a.glb "], ["'a.glb '", "white space"]),
         (&["--year", "26"], ["26", "YYYY"]),
     ] {
         let mut command = fixture.command();
