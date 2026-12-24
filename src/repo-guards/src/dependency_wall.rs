@@ -70,7 +70,7 @@ pub static CLIPBOARD: Wall = Wall {
 /// Only `termvideo` may depend on `ab_glyph` or on `imageproc`, which draw the
 /// text and the boxes of a video frame.
 pub static VIDEO_FRAME: Wall = Wall {
-    packages: &[],
+    packages: &["ab_glyph", "imageproc"],
     owner: "termvideo",
     remedy: "draw the frames through `termvideo::export_video`",
 };
