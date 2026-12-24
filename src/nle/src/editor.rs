@@ -754,14 +754,16 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
 }
 
 /// What the editor keeps of the render of its project: the recording, the
-/// marks, the time map, and the stages. The recording and the time map are
-/// shared, so the preview holds them with no copy.
+/// marks, the time map, the stages, and the times of the redactions. The
+/// recording and the time map are shared, so the preview holds them with no
+/// copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
     time_map: Arc<TimeMap>,
     stages: Vec<Stage>,
+    redactions: Vec<f64>,
 }
 
 impl From<Rendered> for Kept {
@@ -771,6 +773,7 @@ impl From<Rendered> for Kept {
             marks: rendered.marks,
             time_map: Arc::new(rendered.time_map),
             stages: rendered.stages,
+            redactions: rendered.redactions,
         }
     }
 }
@@ -1127,6 +1130,17 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_stages(&self) -> Result<&[Stage], NleError> {
         self.kept().map(|kept| kept.stages.as_slice())
+    }
+
+    /// The times of the project timeline where a redaction of the project
+    /// changed the data of an event, in time order (see
+    /// `crate::pipeline::Rendered::redactions`). They come from the render that
+    /// the editor keeps, so a read runs no filter again.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_redactions(&self) -> Result<&[f64], NleError> {
+        self.kept().map(|kept| kept.redactions.as_slice())
     }
 
     /// Run `filters` in place of the filters of the project, and let `fit`

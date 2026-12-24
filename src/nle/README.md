@@ -31,7 +31,8 @@ length, or a clip that a clip on a later track cuts at its start. A blue line
 marks the time of each chapter, with its label on the ruler. A yellow bar at
 the bottom of the tracks marks the time of each annotation, with the first line
 of its text that is not blank. The list shows the same label. A green line marks
-each pause that you added, with the duration of the pause as its label.
+each pause that you added, with the duration of the pause as its label. A purple
+line with a block (`█`) marks each place where a redaction changed the recording.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
@@ -403,7 +404,24 @@ sequences:
   own text. The AWS key preset uses it to keep the name of a key visible, and
   the token preset uses it to keep the word `Bearer`.
 
-The timeline does not show where the redactions are yet (issue #818).
+The timeline shows where the redactions changed the recording. Each event that
+a redaction changed has a purple mark on the tracks, at its time before the
+filters:
+
+- An event with no match has no mark, and neither has a match that is the same
+  after the redaction. A match that crosses two events marks each of them.
+- Redactions that are near each other share one mark. A mark holds each one that
+  is less than 8 px after its first one at the present zoom, and it shows their
+  count next to the block. Zoom in to divide it.
+- A click or a drag on the block of a mark works on the clip under it, the
+  same as a click or a drag on that clip. With no clip there, it works as on an
+  empty area of the track.
+- Put the pointer on the block to see the time, or the count and the first and
+  the last time. An event that two redactions changed counts two times.
+- A redaction can come after a filter that cuts time. The mark of an event at the
+  cut is then at the start of the removed stretch. The playhead is at the same
+  place when that event plays.
+- **Remove** also removes the marks of the redaction.
 
 The color scheme panel under the redaction panel plays the recording in the
 colors of another theme. Pick a **Target theme** and the options, then click
@@ -472,10 +490,11 @@ The editing engine of the crate has eight parts:
   the size that `FilterRegistry::run_on` gets, or 80 by 24 in
   `FilterRegistry::run`. A span filter can also mark places on the timeline.
   It gets the marks inside its region and answers the marks of its result,
-  and `render_with_marks` gives the marks with the recording. A span filter
-  that changes time also answers the knots of its time map: each knot is a
-  time of its region before the filter and the time that the filter moves it
-  to. A cut filter (`register_cut`) gets the events of its region and the same
+  and `render_with_marks` gives the marks with the recording. It also gives the
+  time of the project timeline of each event that a `redaction` changed
+  (`Rendered::redactions`). A span filter that changes time also answers the
+  knots of its time map: each knot is a time of its region before the filter
+  and the time that the filter moves it to. A cut filter (`register_cut`) gets the events of its region and the same
   events and size as a span filter. It marks each event to keep or to remove. The pipeline
   removes the marked events and their time, and the later events move earlier
   by that time. The pipeline moves the marks of the earlier filters inside the

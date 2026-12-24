@@ -2,7 +2,8 @@
 //! Tool button, and the zoom buttons, the ruler, the tracks with a block for
 //! each clip, the event density of each clip, the marks where the terminal size
 //! changes, the chapter markers, a bar for each annotation, a mark for each
-//! pause, the band of the selection, and the playhead.
+//! pause, a mark at each place where a redaction changed an event, the band of
+//! the selection, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom, the
 //! scroll, and the selection, so a new recording opens with the whole project
@@ -38,10 +39,11 @@ use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, has_handles, key_action, pause_marks, ruler_ticks, size_marks, tile_width,
-    visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip,
-    KeyAction, PauseMark, Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View,
-    Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    clip_at, density_path, has_handles, key_action, pause_marks, redaction_marks, ruler_ticks,
+    size_marks, tile_width, visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind,
+    EventCache, Extent, Frame, Grip, KeyAction, PauseMark, Point, RedactionMark, RegionDrag,
+    Selected, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH,
+    TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -94,6 +96,12 @@ const VIEW_ID: &str = "nle-timeline-view";
 const SELECTION_LABEL: &str = "Selection";
 /// The class of the band of the selection.
 const SELECTION_CLASS: &str = "timeline-selection";
+/// The label of the mark of a redaction. It is U+2588 FULL BLOCK, a piece of
+/// text that nobody can read.
+const REDACTION_ICON: &str = "\u{2588}";
+/// The width of the line of the mark of a redaction in pixels, the
+/// `border-left` of `.redaction-mark` in the style sheet.
+pub(super) const REDACTION_LINE_WIDTH: u32 = 1;
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
 /// The start of the message for a trim of a clip edge that does not apply.
@@ -173,9 +181,10 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// the primary button on the area of the ruler and the tracks adds a pause at
 /// the time under the pointer, with one edit (see `PauseTool::place`), and the
 /// tool stays on. The press moves no playhead, selects nothing, and starts no
-/// drag. The press handlers of the block of a clip and of the label of a
-/// chapter do no work, so their press goes on. The rows of the tracks take a
-/// press on an empty area of a track and on a clip. The view takes a press on
+/// drag. The press handlers of the block of a clip, of the label of a
+/// redaction over a clip, and of the label of a chapter do no work, so their
+/// press goes on. The rows of the tracks take a press on an empty area of a
+/// track, on a clip, and on the label of a redaction. The view takes a press on
 /// the ruler and on a chapter label. A press on the scrollbar of the tracks
 /// adds no pause. No element covers the tracks, so the wheel scrolls them. The
 /// keys work as before. A pause that does not apply shows
@@ -192,6 +201,17 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// changes: it takes its trimmed place and width, and `--trim-shift` keeps the
 /// tiles at their time. The trim ends in the same ways as a move, and a
 /// refusal of the engine shows `TRIM_FAILED_PREFIX` in the banner.
+///
+/// A mark over the tracks shows where the redactions of the project changed
+/// events, at the project time of each event (see
+/// `crate::editor::Editor::rendered_redactions`). Events that are near each
+/// other at the present zoom share one mark, and its text gives their count
+/// (see `crate::timeline::redaction_marks`). A project that does not render
+/// shows no such mark. The marks are in the rows of the tracks, thus they
+/// scroll with the tracks, and each label lies over the first track. A press
+/// on a label does what a press on the first track at that place does: with a
+/// clip there (see `crate::timeline::clip_at`), it is a press on that clip,
+/// and with no clip, it is a press on the empty area.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -235,6 +255,10 @@ pub(super) fn TimelineView(
         };
         follow_playhead(view, transport, duration, *width.peek());
     });
+    // A zoom and a scroll render the view again. The memo reads the times of
+    // the redactions only when the project changes, because a read of a project
+    // that does not render runs its filters again.
+    let redacted = use_memo(move || redaction_times(&loaded.read()));
 
     let document = loaded.read();
     let Some(open) = document.as_ref() else {
@@ -275,6 +299,10 @@ pub(super) fn TimelineView(
     let pauses: Vec<PauseRow> = pause_marks(&open.editor)
         .iter()
         .filter_map(|mark| PauseRow::of(mark, frame))
+        .collect();
+    let redactions: Vec<RedactionRow> = redaction_marks(&redacted.read(), frame)
+        .iter()
+        .map(|mark| RedactionRow::of(mark, frame))
         .collect();
 
     // Each handler reads the width when the event comes, so a resize that
@@ -350,6 +378,35 @@ pub(super) fn TimelineView(
             Grip::Start | Grip::End => TRIM_FAILED_PREFIX,
         };
         show_outcome(banner, prefix, edit_document(loaded, |_| edit));
+    };
+    // The press on the clip `clip`, on its block or on a label over it. A
+    // press on a clip is for the clip, not for the playhead. A press of the
+    // primary button can start a drag. With the pause tool on, the press does
+    // no work here and goes on.
+    let press_clip = move |event: &Event<PointerData>, clip: ClipId| {
+        if pause_tool.is_on() {
+            return;
+        }
+        event.stop_propagation();
+        if event.trigger_button() != Some(MouseButton::Primary) {
+            return;
+        }
+        let pointer = pointer_at(event.client_coordinates());
+        // Alt, or Option on macOS, picks the kind of the drag for its whole
+        // length.
+        let kind = if event.modifiers().contains(Modifiers::ALT) {
+            DragKind::Reorder
+        } else {
+            DragKind::Move
+        };
+        let press = loaded.peek().as_ref().and_then(|open| {
+            ClipDrag::press_at(open.editor.project(), clip, pointer, current_frame(), kind)
+        });
+        if press.is_some() {
+            let mut drag = drag;
+            drag.set(press);
+            capture_pointer(event.pointer_id());
+        }
     };
     // A key that moves the playhead also moves the window to it.
     let reveal_playhead = move || follow_playhead(view, transport, duration, *width.peek());
@@ -694,40 +751,7 @@ pub(super) fn TimelineView(
                                         class: block.class,
                                         style: "{block.style}",
                                         title: "{block.title}",
-                                        // A press on a clip is for the clip, not
-                                        // for the playhead. A press of the
-                                        // primary button can start a drag.
-                                        onpointerdown: move |event| {
-                                            if pause_tool.is_on() {
-                                                return;
-                                            }
-                                            event.stop_propagation();
-                                            if event.trigger_button() != Some(MouseButton::Primary) {
-                                                return;
-                                            }
-                                            let pointer = pointer_at(event.client_coordinates());
-                                            // Alt, or Option on macOS, picks the
-                                            // kind of the drag for its whole
-                                            // length.
-                                            let kind = if event.modifiers().contains(Modifiers::ALT) {
-                                                DragKind::Reorder
-                                            } else {
-                                                DragKind::Move
-                                            };
-                                            let press = loaded.peek().as_ref().and_then(|open| {
-                                                ClipDrag::press_at(
-                                                    open.editor.project(),
-                                                    block.id,
-                                                    pointer,
-                                                    current_frame(),
-                                                    kind,
-                                                )
-                                            });
-                                            if press.is_some() {
-                                                drag.set(press);
-                                                capture_pointer(event.pointer_id());
-                                            }
-                                        },
+                                        onpointerdown: move |event| press_clip(&event, block.id),
                                         if block.handles {
                                             div {
                                                 class: START_HANDLE_CLASS,
@@ -758,6 +782,35 @@ pub(super) fn TimelineView(
                                 if let Some(left) = row.insertion {
                                     div { class: INSERTION_CLASS, style: "left: {left}px;" }
                                 }
+                            }
+                        }
+                    }
+                    // The marks are in the rows, thus they scroll with the
+                    // tracks, and each label stays over the first track. A
+                    // scroll moves the first mark of the window, so the key is
+                    // the position in the list.
+                    for (index, row) in redactions.into_iter().enumerate() {
+                        div {
+                            key: "{index}",
+                            class: "redaction-mark",
+                            style: "left: min({row.x}px, 100% - {REDACTION_LINE_WIDTH}px);",
+                            span {
+                                class: "redaction-mark-label",
+                                title: "{row.description}",
+                                aria_label: "{row.description}",
+                                // The label lies over the first track, so its
+                                // press is for the clip at that place. With no
+                                // clip there, the press goes on to the rows.
+                                onpointerdown: move |event| {
+                                    let x = pointer_at(event.client_coordinates()).x;
+                                    let under = loaded.peek().as_ref().and_then(|open| {
+                                        clip_at(open.editor.project(), 0, x, current_frame())
+                                    });
+                                    if let Some(clip) = under {
+                                        press_clip(&event, clip);
+                                    }
+                                },
+                                "{row.label}"
                             }
                         }
                     }
@@ -912,6 +965,17 @@ fn capture_pointer(pointer_id: i32) {
 /// reason.
 fn show_outcome(mut banner: Signal<Option<String>>, prefix: &str, outcome: Result<(), String>) {
     banner.set(outcome.err().map(|reason| format!("{prefix}: {reason}")));
+}
+
+/// The project times of the events that the redactions of the document changed,
+/// in order. There is no time when no document is open, and when the project
+/// does not render.
+fn redaction_times(document: &Option<Document>) -> Vec<f64> {
+    document
+        .as_ref()
+        .and_then(|open| open.editor.rendered_redactions().ok())
+        .map(<[f64]>::to_vec)
+        .unwrap_or_default()
 }
 
 /// Reads the left edge of the area of `data` into `left`. A read that fails
@@ -1233,6 +1297,48 @@ impl PauseRow {
             description: format!("Pause of {label} at {}", format_clock(time, true)),
             label,
         })
+    }
+}
+
+/// A mark of redactions as the view draws it.
+struct RedactionRow {
+    /// The place of the mark in the window, in pixels. The view holds the line
+    /// at the right edge of the rows, because the last event of a recording is
+    /// at the end of the project.
+    x: f64,
+    /// The label of the mark: `REDACTION_ICON`, and the count of the redactions
+    /// when there is more than one.
+    label: String,
+    /// The count and the times of the redactions, for the pointer and for a
+    /// screen reader.
+    description: String,
+}
+
+impl RedactionRow {
+    /// The row of `mark`, a mark that `redaction_marks` gives for `frame`. A
+    /// mark that starts before the window shows at the left edge, because its
+    /// last event is in the window. The view holds the line at the right edge of
+    /// the rows, because the last event of a recording is at the end of the
+    /// project.
+    fn of(mark: &RedactionMark, frame: Frame) -> Self {
+        let (start, end) = (format_clock(mark.start, true), format_clock(mark.end, true));
+        let place = if start == end {
+            format!("at {start}")
+        } else {
+            format!("from {start} to {end}")
+        };
+        let (label, description) = match mark.count {
+            1 => (REDACTION_ICON.to_owned(), format!("Redaction {place}")),
+            count => (
+                format!("{REDACTION_ICON} {count}"),
+                format!("{count} redactions {place}"),
+            ),
+        };
+        Self {
+            x: frame.x_of(mark.start).max(0.0),
+            label,
+            description,
+        }
     }
 }
 

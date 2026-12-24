@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+:root { color-scheme: dark; --surface: #191919; --line: #333333; --text: #efefef; --muted: #9c9c9c; }
+body { margin: 0; padding: 24px 32px; background: var(--surface); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+h1 { margin: 0; font-size: 22px; font-weight: 600; }
+p { margin: 0 0 8px; color: var(--muted); }
+.scroll { overflow-x: auto; }
+svg { display: block; width: 100%; min-width: 1200px; height: auto; }
+line { stroke: var(--line); }
+text { fill: var(--muted); font-size: 15px; text-anchor: middle; }
+path, li { transition: opacity 0.12s; }
+.active path { opacity: 0.25; }
+.active path.on { opacity: 1; }
+ul { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 16px 0 0; padding: 0; list-style: none; }
+li { display: flex; align-items: center; gap: 8px; cursor: default; }
+li i { width: 12px; height: 12px; border-radius: 3px; }
+li.on b { text-decoration: underline; }
+b { font-weight: 500; }
+li span { color: var(--muted); font-variant-numeric: tabular-nums; }
+#tip { position: fixed; pointer-events: none; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: #242424; white-space: nowrap; }
+#tip[hidden] { display: none; }
+#tip div { color: var(--muted); }
+#tip #tip-value { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>{{ title }}</h1>
+<p>{{ range }}</p>
+<div class="scroll">
+<svg viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="{{ title }}" data-width="{{ width }}" data-plot-left="{{ plot_left }}" data-plot-width="{{ plot_width }}" data-buckets="{{ buckets }}" data-bucket-prefix="{{ bucket_prefix }}" data-unit="{{ unit }}">
+{%- for tick in ticks %}
+<line x1="{{ tick.x }}" x2="{{ tick.x }}" y1="{{ plot_top }}" y2="{{ plot_bottom }}"/>
+<text x="{{ tick.x }}" y="{{ label_y }}">{{ tick.label }}</text>
+{%- endfor %}
+{%- for band in bands %}
+<path fill="{{ band.color }}" data-layer="{{ band.layer }}" data-name="{{ band.name }}" data-values="{{ band.values }}" d="{{ band.path }}"/>
+{%- endfor %}
+</svg>
+</div>
+<ul>
+{%- for entry in legend %}
+<li data-layer="{{ entry.layer }}"><i style="background:{{ entry.color }}"></i><b>{{ entry.name }}</b><span>{{ entry.total }}</span></li>
+{%- endfor %}
+</ul>
+<div id="tip" hidden><div id="tip-value"></div><div id="tip-name"></div><div id="tip-bucket"></div></div>
+<script>
+"use strict";
+(() => {
+  const chart = document.querySelector("svg");
+  const bands = [...document.querySelectorAll("path")];
+  const entries = [...document.querySelectorAll("li")];
+  const tip = document.getElementById("tip");
+  const buckets = chart.dataset.buckets.split(" ");
+
+  // The index of the bucket that is nearest to the pointer.
+  const bucketAt = (clientX) => {
+    const box = chart.getBoundingClientRect();
+    const x = ((clientX - box.left) / box.width) * Number(chart.dataset.width);
+    const share = (x - Number(chart.dataset.plotLeft)) / Number(chart.dataset.plotWidth);
+    const last = buckets.length - 1;
+    return Math.min(last, Math.max(0, Math.round(share * last)));
+  };
+
+  // Highlights one layer in the graph and in the legend. `null` highlights none.
+  const highlight = (layer) => {
+    chart.classList.toggle("active", layer !== null);
+    for (const item of [...bands, ...entries]) {
+      item.classList.toggle("on", item.dataset.layer === layer);
+    }
+  };
+
+  const setText = (id, text) => {
+    document.getElementById(id).textContent = text;
+  };
+
+  for (const band of bands) {
+    band.addEventListener("pointermove", (event) => {
+      const bucket = bucketAt(event.clientX);
+      const value = BigInt(band.dataset.values.split(" ")[bucket]);
+      highlight(band.dataset.layer);
+      setText("tip-value", `${value.toLocaleString("en-US")} ${chart.dataset.unit}`);
+      setText("tip-name", band.dataset.name);
+      setText("tip-bucket", chart.dataset.bucketPrefix + buckets[bucket]);
+      tip.hidden = false;
+      // The tooltip stays inside the window.
+      tip.style.left = `${Math.min(event.clientX + 16, innerWidth - tip.offsetWidth - 8)}px`;
+      tip.style.top = `${Math.min(event.clientY + 16, innerHeight - tip.offsetHeight - 8)}px`;
+    });
+    band.addEventListener("pointerleave", () => {
+      highlight(null);
+      tip.hidden = true;
+    });
+  }
+  for (const entry of entries) {
+    entry.addEventListener("pointerenter", () => highlight(entry.dataset.layer));
+    entry.addEventListener("pointerleave", () => highlight(null));
+  }
+})();
+</script>
+</body>
+</html>

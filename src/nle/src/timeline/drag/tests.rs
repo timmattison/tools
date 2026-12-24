@@ -1059,6 +1059,20 @@ fn a_block_has_trim_handles_from_the_minimum_trim_width() {
     assert!(!has_handles(f64::NAN));
 }
 
+#[test]
+fn the_clip_at_a_pixel_is_the_clip_under_it_in_a_window_that_starts_after_zero() {
+    let project = arranged(vec![vec![clip(1, 22.0, 4.0), clip(2, 26.0, 4.0)]]);
+    let extent = Extent::new(60.0, 1200.0);
+    let view = View::default().zoom(extent, 4.0, 0.0).pan(extent, 1600.0);
+    let frame = view.frame(extent);
+    assert_close(frame.x_of(0.0), -1600.0);
+    let at = |x: f64| clip_at(&project, 0, x, frame);
+    let (first, second) = (Some(ClipId(1)), Some(ClipId(2)));
+    assert_eq!([159.0, 160.0, 479.0].map(at), [None, first, first]);
+    assert_eq!([480.0, 799.0, 800.0].map(at), [second, second, None]);
+    assert_eq!(clip_at(&project, 1, 320.0, frame), None);
+}
+
 /// The trim of clip 3 of `four_clips` after a drag of its handle `grip` to
 /// `time` seconds, with the playhead at `playhead` seconds, in the window of
 /// `frame`. The press is exactly at the edge, so the edge follows the pointer.
