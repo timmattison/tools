@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 use nle_plugins::Host;
 use tempfile::TempDir;
 
+pub(crate) mod https;
+
 /// The plugin of each form, the analyzer, the renderer, and the plugin of the
 /// sandbox tests.
 pub(crate) const EVENT_FORM: &str = "nle-example-filter";

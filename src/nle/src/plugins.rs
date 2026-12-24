@@ -22,6 +22,7 @@ use crate::types::{Event, EventType, FilterKind, FilterOptions};
 pub mod directory;
 #[cfg(test)]
 pub(crate) mod fixtures;
+pub mod install;
 pub mod store;
 #[cfg(test)]
 mod tests;
