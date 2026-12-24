@@ -796,7 +796,7 @@ impl Reader<'_> {
             };
             context.shifted = sum(context.shifted, left);
             context.is_split |= is_split;
-            context.is_wrapped |= is_wrapped;
+            context.is_wrapped = is_wrapped;
             if is_split && words.iter().any(Word::holds_syntax) {
                 let command = spelled(words);
                 let reason = format!("the shell reads the words of `{command}` again");
