@@ -9,7 +9,8 @@
 //!
 //! A press is on a part of the block of the clip (`Grip`). A drag of the body
 //! moves the clip, and a drag of the handle at an edge trims that edge. Both
-//! use the same threshold and the same snap targets.
+//! use the same threshold and the same snap targets. A press for a reorder has
+//! the whole block as its body.
 //!
 //! A drag of the body has one of two kinds (`DragKind`). A move drag snaps
 //! the edges of the clip to the targets near them, and its drop gives one
@@ -294,7 +295,8 @@ pub struct ClipDrag {
     /// The index of the track of the clip at the press. The pointer was on
     /// that track, thus a vertical move counts from it.
     track: usize,
-    /// The part of the block that the press is on.
+    /// The part of the block that the press is on, or `Grip::Body` for a
+    /// reorder.
     grip: Grip,
     /// The time of the gripped edge at the press, in seconds: the start of the
     /// clip for the body and the start handle, and its end for the end handle.
@@ -392,7 +394,8 @@ impl ClipDrag {
         self.clip
     }
 
-    /// The part of the block that the press is on.
+    /// The part of the block that the press is on, or `Grip::Body` for a
+    /// reorder.
     #[must_use]
     pub fn grip(&self) -> Grip {
         self.grip
@@ -481,15 +484,14 @@ impl ClipDrag {
     /// marks an insertion when the clip is on its own track and its new place
     /// in the play order differs from its place now (see `new_place`).
     ///
-    /// A press on a handle trims an edge instead. The edge keeps the time of
-    /// the press under the pointer, and it snaps to the same targets as a
+    /// A move drag from a handle trims an edge instead. The edge keeps the time
+    /// of the press under the pointer, and it snaps to the same targets as a
     /// moved edge. An edge that snaps to no target goes to the same grid, with
-    /// its time at the press. An edge at its time at the press changes
-    /// nothing. A vertical move changes nothing. The trim stops
-    /// at the source: the out point at its duration, and the in point at zero.
-    /// A trim of the start stops at time zero of the timeline too. It leaves
-    /// the clip at least `MIN_TRIM_WIDTH` pixels long, or its own width when
-    /// that is shorter.
+    /// its time at the press. An edge at its time at the press changes nothing,
+    /// and a vertical move changes nothing. The trim stops at the source: the
+    /// out point at its duration, and the in point at zero. A trim of the start
+    /// stops at time zero of the timeline too. It leaves the clip at least
+    /// `MIN_TRIM_WIDTH` pixels long, or its own width when that is shorter.
     #[must_use]
     pub fn follow(
         self,
@@ -576,9 +578,9 @@ impl ClipDrag {
     ///
     /// The middle of a clip is its start plus half its length. The front
     /// edge of the dragged clip is its end when its start is at or right of
-    /// the start that the project holds, else its start. The index is the count of the
-    /// other clips whose middle is before the front edge. To the right, the
-    /// index is never less than the place now, and to the left, never more.
+    /// the start that the project holds, else its start. The index is the count
+    /// of the other clips whose middle is before the front edge. To the right,
+    /// the index is never less than the place now, and to the left, never more.
     /// Thus a drag never moves the clip against its direction, and each order
     /// is reachable, also a swap of a clip that lies inside another. On a
     /// track with overlap, the index can change at the threshold of the drag.
