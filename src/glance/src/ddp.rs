@@ -28,13 +28,42 @@ pub const MAX_DATA_BYTES: usize = 1440;
 /// The number of bytes of the header.
 pub const HEADER_BYTES: usize = 10;
 
+/// The flags of each packet: version 1 of DDP.
+const VERSION_1: u8 = 0x40;
+/// The flag of the last packet of a frame. The matrix then shows the frame.
+const PUSH: u8 = 0x01;
+/// The sequence number of a sender that gives no sequence numbers.
+const NO_SEQUENCE: u8 = 0;
+/// The type of the data: RGB, with one byte for each color.
+const RGB: u8 = 0x01;
+/// The default output of the matrix.
+const DEFAULT_OUTPUT: u8 = 1;
+
 /// Gives the packets of one frame, in the order of their data.
 ///
 /// `rgb` holds the red, the green, and the blue byte of each pixel. A frame of 0
 /// bytes has no pixel to show, so it gives no packet.
 #[must_use]
-pub fn packets(_rgb: &[u8]) -> Vec<Vec<u8>> {
-    vec![Vec::new()]
+pub fn packets(rgb: &[u8]) -> Vec<Vec<u8>> {
+    let mut packets = Vec::with_capacity(rgb.len().div_ceil(MAX_DATA_BYTES));
+    let mut offset: u32 = 0;
+    let mut parts = rgb.chunks(MAX_DATA_BYTES).peekable();
+    while let Some(part) = parts.next() {
+        let flags = if parts.peek().is_some() {
+            VERSION_1
+        } else {
+            VERSION_1 | PUSH
+        };
+        let length = u16::try_from(part.len()).unwrap_or(u16::MAX);
+        let mut packet = Vec::with_capacity(HEADER_BYTES + part.len());
+        packet.extend([flags, NO_SEQUENCE, RGB, DEFAULT_OUTPUT]);
+        packet.extend(offset.to_be_bytes());
+        packet.extend(length.to_be_bytes());
+        packet.extend_from_slice(part);
+        packets.push(packet);
+        offset = offset.saturating_add(u32::from(length));
+    }
+    packets
 }
 
 #[cfg(test)]
