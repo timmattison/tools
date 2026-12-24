@@ -289,7 +289,9 @@ pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
         match reads.observe(view.error(), now) {
             Some(Change::Started(reason)) => outside.say(&format!(
                 "{reason}. The frame of the charts is red until a read works. \
-                 glance reads again after each interval."
+                 glance reads again after each interval. \
+                 If the failure stays, make sure that this host lets glance read that value, \
+                 for example that a container does not hide /proc."
             )),
             Some(Change::Ended) => outside.say("the read of the kernel works again."),
             None => {}
