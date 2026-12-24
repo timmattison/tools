@@ -317,7 +317,7 @@ fn sample_of(object: &Map<String, Value>) -> Result<Sample, LineError> {
 /// Where the values of the menu come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Origin<'a> {
-    /// The name that the status item shows for the host whose kernel gave the values.
+    /// The name that the charts show for the host whose kernel gave the values.
     /// In remote mode, it is the destination, or with `--resolve` the name that the
     /// second host reports.
     pub host: &'a str,

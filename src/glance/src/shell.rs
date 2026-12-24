@@ -10,10 +10,10 @@
 //! system merges its wakeups with the wakeups of other programs. In local mode,
 //! each tick reads the kernel, and the shell starts no thread, no child
 //! process, and no async runtime. In remote mode, each tick reads the events of
-//! a [`Feed`], which runs one `ssh` child and its two reader threads.
+//! one `ssh` child and its two reader threads. A [`LiveHost`] holds the source of
+//! each mode.
 
 use std::cell::RefCell;
-use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -38,11 +38,11 @@ use objc2_foundation::{
 };
 
 use crate::chart::{render, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba, FRAME_POINTS};
-use crate::connection::{Feed, Remote, SSH_PROGRAM};
+use crate::connection::Remote;
 use crate::interval::Interval;
+use crate::live::LiveHost;
 use crate::reader::Reader;
 use crate::text::{menu_titles, Origin, MENU_LINES, QUIT_TITLE};
-use crate::view::{KernelInput, RemoteInput, View};
 
 /// The exit status of a start off the main thread.
 const EXIT_NOT_MAIN_THREAD: u8 = 1;
@@ -111,75 +111,6 @@ const BITS_PER_PIXEL: isize = 32;
 /// The size of the system font of the label at the top of the charts, in points.
 const LABEL_FONT_POINTS: f64 = 7.0;
 
-/// Where the samples come from.
-#[derive(Debug)]
-enum Source {
-    /// The kernel of this Mac.
-    Kernel {
-        /// The reader of the kernel.
-        reader: Reader,
-        /// The rules that turn each reading into a sample.
-        input: KernelInput,
-    },
-    /// A second host, through one `ssh` connection at a time.
-    Remote {
-        /// The connection that starts again after each end.
-        feed: Feed,
-        /// The rules that apply each event, and name the host.
-        input: RemoteInput,
-    },
-}
-
-/// What changes from one sample to the next.
-#[derive(Debug)]
-struct State {
-    /// Where the samples come from.
-    source: Source,
-    /// The samples that the charts show, and the last error. The samples stay
-    /// across a new connection.
-    view: View,
-}
-
-impl State {
-    /// A state with an empty view that holds `capacity` samples.
-    fn new(source: Source, capacity: NonZeroUsize) -> State {
-        State {
-            source,
-            view: View::new(capacity),
-        }
-    }
-
-    /// Gets the samples since the last tick, and gives them to the rules.
-    fn update(&mut self) {
-        match &mut self.source {
-            Source::Kernel { reader, input } => input.apply(reader.read(), &mut self.view),
-            Source::Remote { feed, input } => {
-                for event in feed.poll(Instant::now()) {
-                    input.apply(event, &mut self.view);
-                }
-            }
-        }
-    }
-
-    /// The host that the values come from, for the menu and the label.
-    fn origin(&self) -> Origin<'_> {
-        match &self.source {
-            Source::Kernel { reader, .. } => Origin {
-                host: reader.host_name().as_str(),
-                destination: None,
-            },
-            Source::Remote { input, .. } => input.origin(),
-        }
-    }
-
-    /// Stops the `ssh` child of remote mode. Local mode has nothing to stop.
-    fn stop(&mut self) {
-        if let Source::Remote { feed, .. } = &mut self.source {
-            feed.stop();
-        }
-    }
-}
-
 /// The values that a `Monitor` holds.
 #[derive(Debug)]
 struct Ivars {
@@ -189,8 +120,9 @@ struct Ivars {
     status_item: Retained<NSStatusItem>,
     /// The five disabled info items of the menu.
     info_items: [Retained<NSMenuItem>; MENU_LINES],
-    /// The values that change.
-    state: RefCell<State>,
+    /// The host that the status item shows. Its samples and its last error
+    /// change.
+    host: RefCell<LiveHost<Reader>>,
 }
 
 define_class!(
@@ -219,17 +151,17 @@ define_class!(
         /// Stops the `ssh` child before the application stops.
         #[unsafe(method(stop:))]
         fn stop_on_notification(&self, _notification: &NSNotification) {
-            self.ivars().state.borrow_mut().stop();
+            self.ivars().host.borrow_mut().stop();
         }
     }
 );
 
 impl Monitor {
-    /// Makes a monitor that holds `state`.
+    /// Makes a monitor that shows `host`.
     fn new(
         mtm: MainThreadMarker,
         interval: Interval,
-        state: State,
+        host: LiveHost<Reader>,
         status_item: Retained<NSStatusItem>,
         info_items: [Retained<NSMenuItem>; MENU_LINES],
     ) -> Retained<Monitor> {
@@ -237,7 +169,7 @@ impl Monitor {
             interval,
             status_item,
             info_items,
-            state: RefCell::new(state),
+            host: RefCell::new(host),
         });
         // SAFETY: The signature of the `init` method of `NSObject` is correct.
         unsafe { msg_send![super(this), init] }
@@ -245,7 +177,7 @@ impl Monitor {
 
     /// Gets the new samples once, keeps them, and redraws.
     fn sample_and_redraw(&self) {
-        self.ivars().state.borrow_mut().update();
+        self.ivars().host.borrow_mut().update(Instant::now());
         self.redraw();
     }
 
@@ -310,20 +242,23 @@ impl Monitor {
         scales.dedup();
 
         let line_height = label_line_height();
-        let state = self.ivars().state.borrow();
+        let host = self.ivars().host.borrow();
         let mut drawings: Vec<(Geometry, Pixmap)> = scales
             .iter()
             .map(|&scale| {
                 let geometry =
                     Geometry::from_status_bar(thickness, f64::from(scale), Some(line_height));
-                (geometry, render(state.view.history(), geometry, appearance))
+                (
+                    geometry,
+                    render(host.view().history(), geometry, appearance),
+                )
             })
             .collect();
         let Some((_, first)) = drawings.first() else {
             return;
         };
         let points = points_of(first);
-        let label = state.origin().host;
+        let label = host.origin().host;
         let image = NSImage::initWithSize(NSImage::alloc(), points);
         for (geometry, pixmap) in &mut drawings {
             if let Some(rect) = label_rect(*geometry) {
@@ -346,12 +281,12 @@ impl Monitor {
 
     /// Sets the five info lines of the menu to the titles of `menu_titles`.
     fn update_menu(&self) {
-        let state = self.ivars().state.borrow();
+        let host = self.ivars().host.borrow();
         let items = &self.ivars().info_items;
         let titles = menu_titles(
-            &state.origin(),
-            state.view.error(),
-            state.view.history().newest().as_ref(),
+            &host.origin(),
+            host.view().error(),
+            host.view().history().newest().as_ref(),
         );
         for (item, title) in items.iter().zip(titles) {
             item.setTitle(&NSString::from_str(&title));
@@ -690,22 +625,12 @@ pub fn run(interval: Interval, remote: Option<Remote>, on_ready: impl FnOnce()) 
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let status_item =
         NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-    let source = match remote {
-        None => Source::Kernel {
-            reader: Reader::new(),
-            input: KernelInput::new(),
-        },
-        Some(remote) => Source::Remote {
-            input: RemoteInput::new(remote.destination.as_str().to_owned(), remote.naming),
-            feed: Feed::new(SSH_PROGRAM, remote, interval),
-        },
-    };
     // The history holds one sample for each column of a chart.
     let capacity =
         Geometry::from_status_bar(NSStatusBar::systemStatusBar().thickness(), 1.0, None).columns();
-    let state = State::new(source, capacity);
-    let info_items = build_menu(mtm, &status_item, &state.origin());
-    let monitor = Monitor::new(mtm, interval, state, status_item, info_items);
+    let host = LiveHost::open(remote, interval, capacity);
+    let info_items = build_menu(mtm, &status_item, &host.origin());
+    let monitor = Monitor::new(mtm, interval, host, status_item, info_items);
     monitor.sample_and_redraw();
     monitor.start_timer();
     register_observers(&monitor);

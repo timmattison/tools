@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use crate::{Event, EventType, Recording};
+    use crate::Recording;
     use termstate::{TerminalState, TerminalTheme};
+    use termvideo::{Event, EventType};
 
     #[test]
     fn test_event_serialization() {
@@ -129,24 +130,6 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("empty"));
 
         std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn test_tmux_detection_no_false_positive_on_colored_text() {
-        let theme = TerminalTheme::auto();
-        let mut state = TerminalState::new(80, 24, theme);
-
-        // Write colored text on the last row (e.g., colored ls output)
-        // This should NOT trigger tmux detection
-        // CSI 32m = green foreground, then text, then reset
-        state
-            .process_output("\x1b[24;1H\x1b[32msome_file.txt\x1b[0m")
-            .unwrap();
-
-        assert!(
-            crate::export::tmux::detect_tmux_layout(&state).is_none(),
-            "Colored text on the last row should not trigger tmux detection"
-        );
     }
 
     /// The terminal that `beta export video` builds for a recording whose

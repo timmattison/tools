@@ -90,39 +90,80 @@ impl fmt::Display for BandCountError {
 
 impl std::error::Error for BandCountError {}
 
-/// The bands of one frame, from the top: at least one, and at most
-/// [`MAX_BANDS`].
-#[derive(Debug, Clone)]
-pub struct Bands<'a> {
-    bands: Vec<Band<'a>>,
-    /// The geometry of each band. It comes from the number of the bands.
+/// One item for each band of a frame, from the top: at least one item, and at
+/// most [`MAX_BANDS`].
+///
+/// The items are the hosts of the command line first, and the pictures of a frame
+/// last. [`Bands::map`] keeps the number of the items, so the check of the number
+/// is in one place, and each frame has a number of bands that the panel can show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bands<T> {
+    items: Vec<T>,
+    /// The geometry of each band. It comes from the number of the items.
     geometry: Geometry,
 }
 
-impl<'a> Bands<'a> {
-    /// Takes the bands of one frame, from the top.
+impl<T> Bands<T> {
+    /// Takes the items of the bands, from the top.
     ///
     /// # Errors
     ///
-    /// Returns an error when there is no band, or when there are more than
+    /// Returns an error when there is no item, or when there are more than
     /// [`MAX_BANDS`].
-    pub fn new(bands: Vec<Band<'a>>) -> Result<Bands<'a>, BandCountError> {
-        let geometry = match bands.len() {
+    pub fn new(items: Vec<T>) -> Result<Bands<T>, BandCountError> {
+        let geometry = match items.len() {
             1 => ONE_BAND,
             2 => TWO_BANDS,
             3 => THREE_BANDS,
             count => return Err(BandCountError { count }),
         };
-        Ok(Bands { bands, geometry })
+        Ok(Bands { items, geometry })
     }
 
-    /// Takes the one band of a frame that shows one host.
+    /// Takes the item of the one band of a frame that shows one host.
     #[must_use]
-    pub fn one(band: Band<'a>) -> Bands<'a> {
+    pub fn one(item: T) -> Bands<T> {
         Bands {
-            bands: vec![band],
+            items: vec![item],
             geometry: ONE_BAND,
         }
+    }
+
+    /// Makes one item from each item, in the same order.
+    #[must_use]
+    pub fn map<'a, U>(&'a self, make: impl FnMut(&'a T) -> U) -> Bands<U> {
+        Bands {
+            items: self.items.iter().map(make).collect(),
+            geometry: self.geometry,
+        }
+    }
+
+    /// Gives the items from the top.
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.items.iter()
+    }
+
+    /// Gives the items from the top, and lets the caller change them.
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+        self.items.iter_mut()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Bands<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Bands<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
     }
 }
 
@@ -134,11 +175,11 @@ pub struct Frame(Vec<u8>);
 impl Frame {
     /// Draws the bands.
     #[must_use]
-    pub fn draw(bands: &Bands<'_>) -> Frame {
+    pub fn draw(bands: &Bands<Band<'_>>) -> Frame {
         let mut rgb = vec![0; FRAME_BYTES];
         let rows = usize::try_from(bands.geometry.height_points()).unwrap_or(PANEL_SIDE);
         // The rows below the last band stay black.
-        for (band, area) in bands.bands.iter().zip(rgb.chunks_mut(rows * ROW_BYTES)) {
+        for (band, area) in bands.iter().zip(rgb.chunks_mut(rows * ROW_BYTES)) {
             draw_band(band, bands.geometry, area);
         }
         Frame(rgb)

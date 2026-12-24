@@ -472,11 +472,11 @@ impl Drop for Connection {
 /// The program that starts each connection in production.
 pub const SSH_PROGRAM: &str = "ssh";
 
-/// The name that the status item shows for a second host.
+/// The name that the charts show for a second host.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HostNaming {
     /// The SSH destination, as the user typed it. The name stays the same
-    /// for the full life of the status item.
+    /// for the full life of the run.
     #[default]
     Destination,
     /// The name that the newest line of the second host reports, as
@@ -492,7 +492,7 @@ pub struct Remote {
     pub destination: Destination,
     /// The path of `glance` on the second host.
     pub remote_binary: RemoteBinary,
-    /// The name that the status item shows for the second host.
+    /// The name that the charts show for the second host.
     pub naming: HostNaming,
 }
 

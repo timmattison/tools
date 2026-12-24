@@ -1,0 +1,35 @@
+[package]
+name = "termvideo"
+version = "0.1.0"
+edition.workspace = true
+description = "The video export of beta: draws the frames of a terminal recording and encodes them with FFmpeg"
+license = "MIT"
+
+[dependencies]
+# The text of a frame. `repo_guards::dependency_wall` keeps this crate the only
+# workspace member that depends on `ab_glyph` or on `imageproc`.
+ab_glyph = "0.2"
+anyhow.workspace = true
+childenv.workspace = true
+image.workspace = true
+imageproc = "0.25.0"
+# The recording of `beta` holds the events, the chapters, and the annotations.
+serde.workspace = true
+# The chapters file that FFmpeg reads.
+tempfile.workspace = true
+termstate.workspace = true
+# The terminal columns of an annotation text.
+unicode-width.workspace = true
+
+[dev-dependencies]
+# The tests write the fake `ffmpeg` with
+# `gitscratch::testing::executable::write_executable`, because a stub that
+# `std::fs::write` writes can fail to run with ETXTBSY on Linux.
+gitscratch = { workspace = true, features = ["testing"] }
+# Tells if a process exists.
+rustix = { workspace = true, features = ["process"] }
+# The time limit of each wait of a test for an event.
+testwait.workspace = true
+
+[lints]
+workspace = true

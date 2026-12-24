@@ -855,7 +855,7 @@ expectation stops being fulfilled.
 
 ### The Guard
 
-`repo_guards::arboard_wall` reads `cargo metadata`. It fails when a workspace
+`repo_guards::dependency_wall` reads `cargo metadata`. It fails when a workspace
 member other than `sysclip` has a direct dependency on the package `arboard`,
 of any kind: normal, dev or build, for every target. It matches the name of the
 package, so a renamed dependency (`clip = { package = "arboard", … }`) is
@@ -876,9 +876,10 @@ that finds no owner proves nothing.
   `arboard::Clipboard` outside `sysclip` fails the build.
   `src/repo-guards/tests/arboard_ban.rs` runs clippy on a fixture of each form
   and reads the real `clippy.toml`.
-- `repo_guards::arboard_wall` (`src/repo-guards/src/arboard_wall.rs`) — no
-  workspace member other than `sysclip` depends on `arboard`.
-  `src/repo-guards/tests/arboard_wall.rs` holds one fixture for each kind of
+- `repo_guards::dependency_wall::CLIPBOARD`
+  (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
+  `sysclip` depends on `arboard`.
+  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
   dependency and one for the rename, and one test that audits this workspace.
 
 ### Crates Currently Using sysclip
@@ -889,6 +890,71 @@ that finds no owner proves nothing.
 - `update-aws-credentials` - the read of the credentials
 - `wn` - the read of the chain, and the write of the plan. `WN_NO_CLIPBOARD`
   stays
+
+## Video Frames
+
+Every tool in this repository that makes a video of a terminal recording
+**must** draw and encode its frames through the `termvideo` library crate at
+`src/termvideo/`. A direct dependency on `ab_glyph` or on `imageproc` fails the
+guard.
+
+### Why
+
+The fonts, the draw of a frame, and the pipe to FFmpeg were private code of
+`beta`, and no other crate can use a binary crate. `nle` needs each frame in its
+own process, because its renderer plugins draw on it (issue #812). A copy of the
+code in `nle` drifts, and a video of `nle` then differs from a video of `beta`.
+
+### Usage
+
+Take the crate with `termvideo.workspace = true`, and `termstate.workspace = true`
+for the theme and the terminal of a frame. `export_video` is the one entrance:
+
+```rust
+let source = termvideo::Source { columns, rows, duration, events, chapters, annotations };
+let settings = termvideo::Settings {
+    output,
+    fps: 30,
+    resolution: None,
+    theme: termstate::TerminalTheme::dracula(),
+    optimize_web: false,
+    font: None,
+    ffmpeg: Path::new("ffmpeg"),
+};
+let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut hook))?;
+```
+
+- `report` gets each step as a `Progress`. The crate writes nothing to stdout,
+  and it denies `clippy::print_stdout`. The caller writes the text of its report.
+- `hook` gets each `Frame` after its draw and before FFmpeg gets it: the pixels,
+  the terminal, and the time. It can change each pixel, but not the size of the
+  frame. With `None`, the export calls no hook.
+- An error of the hook stops the export, and the caller gets that error. After an
+  error or a panic, no FFmpeg process stays.
+- `termvideo::annotation` holds the rules of an annotation that a video and
+  `beta play` share.
+
+A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
+`PATH` of the test process. `src/termvideo/tests/export.rs` holds such tests.
+
+### What the Guard Does Not Prove
+
+- A crate that writes pixels with the crate `image` only. `image` stays open,
+  because `ic`, `krt`, `termgfx` and `wifiqr` use it for other pictures.
+- A tool that starts `ffmpeg` itself with `childenv::command`. `ic` does this to
+  read a video.
+
+### Guards Enforcing This
+
+- `repo_guards::dependency_wall::VIDEO_FRAME`
+  (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
+  `termvideo` depends on `ab_glyph` or on `imageproc`.
+  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
+  dependency on each package, and one test that audits this workspace.
+
+### Tools Currently Using termvideo
+
+- `beta` - `beta export video`, with no hook, and the annotations of `beta play`
 
 ## Stop Signals
 
@@ -1167,9 +1233,10 @@ file.
 
 ### Crates Currently Using testwait
 
-`bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
+`beta`, `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
 `httpfile`, `ic`, `krt`, `lg`, `msgs`, `op-cache`, `popstop`, `prgz`,
-`repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `thermal-watch`, `wb`, `wdid`, `wn`.
+`repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `termvideo`,
+`thermal-watch`, `wb`, `wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
