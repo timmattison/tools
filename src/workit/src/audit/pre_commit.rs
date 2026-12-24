@@ -40,7 +40,9 @@
 //! too, but not when the word directly after it is `cargo`.
 //!
 //! For `cargo`, the search starts after `--`. A word before it can be the name of
-//! a crate, for example `cargo clippy -p node`.
+//! a crate, for example `cargo clippy -p node`. The arguments of a source can
+//! hold this `--`, for example in `cargo run "$@"`. The search of each call then
+//! goes on from the `--` of its own words.
 //!
 //! # The script of a package manager
 //!
@@ -578,6 +580,8 @@ enum Way {
     /// It gives them to a program that the audit does not know, for example
     /// `mytool "$@"`.
     Behind,
+    /// It gives them to `cargo` before a `--`, thus they can hold the first `--`.
+    Cargo,
 }
 
 /// How a command uses the arguments of its source.
@@ -775,6 +779,14 @@ impl Reader<'_> {
         {
             let input = &own_input.inside(input);
             let mut context = context.in_directory(current.clone());
+            // Cargo runs only the words after a `--`, thus the other words do not
+            // count.
+            let can_hold_separator = |word: &Word| {
+                word.is_arguments() || word.code.split_whitespace().any(|part| part == "--")
+            };
+            if way == Way::Cargo && !words.iter().any(can_hold_separator) {
+                continue;
+            }
             let Some((words, left)) = after_shift(words, first) else {
                 let command = spelled(words);
                 let reason =
@@ -793,7 +805,7 @@ impl Reader<'_> {
             }
             let wrappers = match &way {
                 Way::Run(wrappers) => wrappers.as_slice(),
-                Way::Behind => &[],
+                Way::Behind | Way::Cargo => &[],
             };
             let words = wrappers.iter().chain(words).cloned().chain(after);
             let words: Vec<_> = words.collect();
@@ -807,6 +819,8 @@ impl Reader<'_> {
             match way {
                 Way::Run(_) => self.start(words, None, input, &mut context),
                 Way::Behind => self.behind(words, input, &context),
+                // The source read the subcommand, thus these words are not one.
+                Way::Cargo => self.behind_cargo(words, input, &context),
             }
             // One of the words is a `cd`.
             if context.current != current {
@@ -1052,8 +1066,7 @@ impl Reader<'_> {
             // `run --`. A word before it can be a crate, for example `-p node`.
             if interpreter.is_none() && word.is_one_of(&[CARGO]) {
                 self.cargo(words.get(index..).unwrap_or_default(), context);
-                let behind = rest.splitn(2, |word| word.code == "--").nth(1);
-                return self.behind(behind.unwrap_or_default(), input, context);
+                return self.behind_cargo(rest, input, context);
             }
             if builtin == Some(EVAL) {
                 let code: Vec<_> = rest.iter().map(|word| word.code.as_str()).collect();
@@ -1176,6 +1189,18 @@ impl Reader<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Reads `words`, which come after the word of cargo. Cargo can run the words
+    /// after `--`. The arguments before it can hold an earlier `--`, thus it
+    /// keeps a use of them.
+    fn behind_cargo(&mut self, words: &[Word], input: &Input, context: &Context) {
+        let mut parts = words.splitn(2, |word| word.code == "--");
+        let mut own = parts.next().unwrap_or_default().iter();
+        if let Some(word) = own.find(|word| word.is_arguments()) {
+            self.use_arguments(word, own.as_slice(), Way::Cargo, input, context);
+        }
+        self.behind(parts.next().unwrap_or_default(), input, context);
     }
 
     /// Reads `words`, which come after a program that the audit does not know.

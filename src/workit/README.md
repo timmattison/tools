@@ -171,6 +171,8 @@ that only reads files, for example `shellcheck`, `git` or `grep`, stops this sea
 After `cargo`, the search starts at the first `--`, for example in `cargo run -- ./scripts/checks.sh`. A word
 before it can be the name of a crate, for example `cargo clippy -p node`, thus the audit does not see the script
 in `cargo run ./scripts/checks.sh`.
+The call can give this `--`, for example `xtask -- ./scripts/checks.sh` with
+`xtask() { cargo run -p xtask "$@"; }`.
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
 `lint-staged`. It sees a script behind an unknown program only when the script is there. It also does not see a command

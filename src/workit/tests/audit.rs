@@ -1758,11 +1758,16 @@ fn the_arguments_of_cargo_can_hold_the_separator() {
         format!("{xtask}main() {{ xtask \"$@\"; }}\nmain -- ./scripts/checks.sh\n"),
         "xtask() { shift; cargo run -p xtask \"$@\"; }\nxtask label -- ./scripts/checks.sh\n"
             .to_owned(),
-        // Only the source reads the words after its own `--`.
         "xtask() { cargo run \"$@\" --quiet -- ./scripts/checks.sh; }\nxtask -p xtask\n".to_owned(),
     ] {
         assert_hook(&hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
     }
+    // Only the source reads the words after its own `--`, thus one time.
+    assert_hook(
+        "xtask() { cargo run \"$@\" -- cargo test; }\nxtask -- -q\n",
+        &[],
+        &[(HOOK, SLOW, 1)],
+    );
     for hook in [
         "xtask() { cargo run $@; }\nxtask \"-- cargo test\"\n",
         "xtask() { test \"$1\" = -q && shift; cargo run \"$@\"; }\nxtask -- ./scripts/checks.sh\n",
