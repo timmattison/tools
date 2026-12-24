@@ -61,8 +61,8 @@
 //! their commands gives them to a program that can run them. Each call then reads
 //! the full command, in the directory of that command. It is the wrappers before
 //! the arguments, the words of the call, and the words after the arguments, for
-//! example the `test` of `"$@" test`. The words that `shift` removed are not a
-//! part of it. The source itself does not read this command, thus it counts one
+//! example the `test` of `"$@" test`, with the input that the source gives it. The
+//! words that `shift` removed are not a part of it. The source itself does not read this command, thus it counts one
 //! time. A source with no call has no arguments.
 //!
 //! For each other program, the body of a here-document is text. The audit
@@ -348,6 +348,7 @@ struct Word {
 }
 
 /// What a command gets on its standard input.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Input {
     /// The input of the hook. A shell reads no command from it.
     Inherited,
@@ -355,6 +356,16 @@ enum Input {
     Text(String),
     /// A pipe or a file.
     Unknown,
+}
+
+impl Input {
+    /// The input of a command whose source has the input `outer`.
+    fn inside(self, outer: &Self) -> Self {
+        match self {
+            Self::Inherited => outer.clone(),
+            Self::Text(_) | Self::Unknown => self,
+        }
+    }
 }
 
 impl Word {
@@ -577,6 +588,8 @@ struct Use {
     is_split: bool,
     /// The current directory of the command.
     current: Option<PathBuf>,
+    /// The input that the source gives to the command.
+    input: Input,
     /// The words of the command after the arguments, when the arguments start at
     /// a known one. Else it is empty, and the source reads these words.
     after: Vec<Word>,
@@ -702,6 +715,7 @@ impl Reader<'_> {
                 first: Some(0),
                 is_split: false,
                 current: context.current.clone(),
+                input: Input::Inherited,
                 after: Vec::new(),
             }]),
             shifted: Some(0),
@@ -747,9 +761,11 @@ impl Reader<'_> {
             first,
             is_split,
             current,
+            input: own_input,
             after,
         } in outcome.arguments
         {
+            let input = &own_input.inside(input);
             let mut context = context.in_directory(current.clone());
             let Some((words, left)) = after_shift(words, first) else {
                 let command = spelled(words);
@@ -853,7 +869,14 @@ impl Reader<'_> {
 
     /// Keeps the use of the arguments by `word`, a word of them. `rest` are the
     /// words after it.
-    fn use_arguments(&mut self, word: &Word, rest: &[Word], way: Way, context: &Context) {
+    fn use_arguments(
+        &mut self,
+        word: &Word,
+        rest: &[Word],
+        way: Way,
+        input: &Input,
+        context: &Context,
+    ) {
         let first = word.arguments_from();
         let after = first.map_or(&[][..], |_| rest);
         self.arguments.insert(Use {
@@ -861,6 +884,7 @@ impl Reader<'_> {
             first: sum(context.shifted, first),
             is_split: context.is_split || !word.is_quoted(),
             current: context.current.clone(),
+            input: input.clone(),
             after: after.iter().map(Word::outside).collect(),
         });
     }
@@ -941,6 +965,7 @@ impl Reader<'_> {
                         self.arguments.extend(uses.map(|mut used| {
                             used.first = sum(context.shifted, used.first);
                             used.is_split |= context.is_split;
+                            used.input = used.input.inside(input);
                             used
                         }));
                         context.shifted = sum(context.shifted, outcome.shifted);
@@ -992,7 +1017,7 @@ impl Reader<'_> {
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
             } else if interpreter.is_none() && word.is_arguments() {
-                self.use_arguments(word, rest, Way::Run(wrappers.clone()), context);
+                self.use_arguments(word, rest, Way::Run(wrappers.clone()), input, context);
                 // Only a call knows the full command.
                 if is_known {
                     break;
@@ -1152,7 +1177,7 @@ impl Reader<'_> {
             }
             if word.is_arguments() {
                 let rest = from_word.get(1..).unwrap_or_default();
-                self.use_arguments(word, rest, Way::Behind, context);
+                self.use_arguments(word, rest, Way::Behind, input, context);
                 // Only a call knows the full command.
                 if word.arguments_from().is_some() {
                     return;

@@ -119,6 +119,7 @@ these words, for example the `test` of `run() { "$@" test; }` with `run cargo`.
 These words can start the same function again, for example in `run() { "$@" run; }`. When such calls do not
 end, the audit gives `pre-commit-not-read`.
 A command with these words counts one time, and the finding names the file with the call.
+It keeps the input that the function, the script or the text gives it, for example a here-document.
 The audit follows `shift` and `shift 2`, and it does not read the words that they remove. When it does not know
 if a `shift` runs, for example in a branch of `if` or after `&&`, the words after the function give
 `pre-commit-not-read`. They do so also when `shift` can remove a word such as `$CMD` or `"${CMD[@]}"`, which is
