@@ -133,6 +133,30 @@ fn a_test_in_a_module_file_is_found_where_rustc_reads_the_module() {
             ],
         ),
         (
+            "a conditional path attribute on an inline module, with the test in its own directory",
+            &[
+                ("main.rs", "#[cfg_attr(windows, path = \"win\")] mod a { mod b; }"),
+                ("win/b.rs", ""),
+                ("a/b.rs", TEST),
+            ],
+        ),
+        (
+            "two conditional path attributes on an inline module",
+            &[
+                ("main.rs", "#[cfg_attr(unix, path = \"u\")] #[cfg_attr(windows, path = \"w\")] mod a { mod b; }"),
+                ("u/b.rs", ""),
+                ("w/b.rs", TEST),
+            ],
+        ),
+        (
+            "a path attribute in an inline module with a conditional path",
+            &[
+                ("main.rs", "#[cfg_attr(windows, path = \"win\")] mod a { #[path = \"x.rs\"] mod b; }"),
+                ("win/x.rs", ""),
+                ("a/x.rs", TEST),
+            ],
+        ),
+        (
             "a mod item in a macro call",
             &[("main.rs", "cfg_if! { if #[cfg(unix)] { mod a; } }"), ("a.rs", TEST)],
         ),
