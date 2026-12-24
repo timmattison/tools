@@ -233,3 +233,84 @@ fn a_line_cursor_shows_in_a_frame_that_scales_the_terminal_down() {
         );
     }
 }
+
+/// The sequence that makes the cursor a blinking bar.
+const BLINKING_BAR: &str = "\u{1b}[5 q";
+
+/// For each frame of a video of 2 s with 4 frames each second, `#` when it
+/// shows a cursor and `.` when it shows none. Each of `events` is its time, its
+/// type (`o` for output, `i` for input), and its data. The events print no
+/// character.
+fn cursor_in_each_frame(events: &[(f64, &str, &str)]) -> String {
+    let events: Vec<_> = events
+        .iter()
+        .map(|(time, kind, data)| json!({"time": time, "type": kind, "data": data}))
+        .collect();
+    let recording = json!({
+        "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": 2.0,
+        "command": "sh", "title": "video", "env": {}, "events": events,
+    });
+    export_frames(&recording, "out.mp4", &["--fps", "4"])
+        .iter()
+        .map(|frame| {
+            if frame.pixels().any(|pixel| *pixel != BACKGROUND) {
+                '#'
+            } else {
+                '.'
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_blinking_cursor_is_on_for_half_a_second_and_off_for_half_a_second() {
+    for blinking in [BLINKING_BAR, "\u{1b}[?12h"] {
+        let frames = cursor_in_each_frame(&[(0.0, "o", blinking)]);
+        assert_eq!(frames, "##..##..", "{blinking:?}");
+    }
+}
+
+#[test]
+fn a_steady_cursor_shows_in_each_frame_and_a_hidden_one_in_no_frame() {
+    // A recording that sets no blink has a steady cursor.
+    let hidden = format!("{BLINKING_BAR}{HIDE_CURSOR}");
+    let stopped = format!("{BLINKING_BAR}\u{1b}[?12l");
+    for (output, expected) in [
+        ("", "########"),
+        (STEADY_BAR, "########"),
+        (&stopped, "########"),
+        (&hidden, "........"),
+    ] {
+        let frames = cursor_in_each_frame(&[(0.0, "o", output)]);
+        assert_eq!(frames, expected, "{output:?}");
+    }
+}
+
+#[test]
+fn each_output_event_starts_the_blink_again_and_an_input_event_does_not() {
+    // The cursor stays on while a program writes, as in a terminal.
+    let right = "\u{1b}[C";
+    let blink = (0.0, "o", BLINKING_BAR);
+    for (event, expected) in [
+        ((0.25, "o", right), "###..##."),
+        ((0.75, "o", right), "##.##..#"),
+        ((0.75, "i", right), "##..##.."),
+    ] {
+        assert_eq!(cursor_in_each_frame(&[blink, event]), expected, "{event:?}");
+    }
+}
+
+#[test]
+fn a_character_shows_in_its_own_color_while_a_blinking_block_is_off() {
+    let recording = |cursor: &str| {
+        json!({
+            "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": 1.0,
+            "command": "sh", "title": "video", "env": {},
+            "events": [{"time": 0.0, "type": "o", "data": format!("{cursor}g\u{8}")}],
+        })
+    };
+    let frames_with = |cursor: &str| export_frames(&recording(cursor), "out.mp4", &["--fps", "2"]);
+    let (blinking, hidden) = (frames_with("\u{1b}[1 q"), frames_with(HIDE_CURSOR));
+    assert!(blinking[0] != hidden[0], "the cursor is on at 0 s");
+    assert!(blinking[1] == hidden[1], "the cursor is off at 0.5 s");
+}
