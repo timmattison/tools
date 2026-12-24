@@ -130,8 +130,19 @@ pub enum StreamError {
         range: Range,
     },
     /// The range has too many buckets.
-    #[error("{0}. Make the range smaller with --since and --until, or use --bucket week.")]
-    TooLarge(AggregateError),
+    #[error(
+        "{error}. Make the range smaller with --since and --until{}.",
+        match bucket {
+            Bucket::Day => ", or use --bucket week",
+            Bucket::Week => "",
+        }
+    )]
+    TooLarge {
+        /// The range and the count of its buckets.
+        error: AggregateError,
+        /// The width of a bucket that the user asked for.
+        bucket: Bucket,
+    },
     /// The page cannot be made.
     #[error(
         "{0}. This is a defect of ccviz. No fix is recommended, because the cause needs a debug \
@@ -236,7 +247,10 @@ impl StreamArgs {
                         until: query.until,
                     },
                 },
-                error @ AggregateError::TooManyBuckets { .. } => StreamError::TooLarge(error),
+                error @ AggregateError::TooManyBuckets { .. } => StreamError::TooLarge {
+                    error,
+                    bucket: query.bucket,
+                },
             })?;
         let page = page::render(&table, query)?;
         std::fs::write(&self.output, page).map_err(|source| StreamError::Write {
