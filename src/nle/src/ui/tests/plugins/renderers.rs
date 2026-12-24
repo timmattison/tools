@@ -331,3 +331,98 @@ async fn the_preview_and_the_export_bar_say_that_the_renderers_apply_to_a_video_
     assert!(!page.contains(PREVIEW_NOTICE), "{page}");
     assert!(!page.contains(EXPORT_NOTICE), "{page}");
 }
+
+/// The place of each button in the buttons that a row makes.
+const UP: usize = 1;
+const DOWN: usize = 2;
+const EDIT: usize = 3;
+
+/// The app with a list of renderers that the panel added.
+struct List {
+    app: App,
+    /// The field of the caption in the form.
+    text: ElementId,
+    /// The button that adds a renderer. It also saves the renderer in edit.
+    submit: ElementId,
+    /// The buttons of each row. They stay with the index of the row, and not with
+    /// its renderer.
+    rows: Vec<[ElementId; 4]>,
+}
+
+impl List {
+    /// Adds a renderer for each of the `captions`, in their order.
+    async fn of(captions: &[&str]) -> Self {
+        let home = Home::new(&[("caption", RENDERER)]);
+        let mut app = App::open(&home).await;
+        app.load_again().await;
+        let [_, submit] = app.window.newest[..] else {
+            panic!("the load made {:?}", app.window.newest);
+        };
+        let inputs = app.window.newest_listeners_of("input");
+        let [.., text, _opacity] = inputs[..] else {
+            panic!("the form has two options: {inputs:?}");
+        };
+        let rows = captions.iter().map(|caption| {
+            app.window.type_into(text, caption);
+            app.window.click(submit);
+            let buttons = app.window.newest[..].try_into();
+            buttons.expect("the four buttons of the new row")
+        });
+        let rows = rows.collect();
+        Self {
+            app,
+            text,
+            submit,
+            rows,
+        }
+    }
+
+    /// Clicks the button at the place `button` of the row at `index`.
+    fn click(&mut self, index: usize, button: usize) {
+        self.app.window.click(self.rows[index][button]);
+    }
+
+    /// Types `caption` in the form, and clicks its button.
+    fn save(&mut self, caption: &str) {
+        self.app.window.type_into(self.text, caption);
+        self.app.window.click(self.submit);
+    }
+
+    /// Asserts that the project holds a renderer for each of the `captions`, and
+    /// that no banner shows.
+    async fn assert_captions(&mut self, captions: &[&str]) {
+        let expected: Vec<AppliedRenderer> = captions.iter().map(|text| caption(text)).collect();
+        assert_eq!(self.app.applied().await, expected);
+        let page = self.app.window.html();
+        assert!(!page.contains("role=\"alert\""), "{page}");
+    }
+}
+
+/// Two renderers of each list are equal. Save Renderer changes the one in edit,
+/// also after a move.
+#[tokio::test]
+async fn a_renderer_in_edit_keeps_the_edit_when_it_moves_up() {
+    let mut list = List::of(&["a", "x", "b", "x"]).await;
+    list.click(3, EDIT);
+    list.click(3, UP);
+    list.save("new");
+    list.assert_captions(&["a", "x", "new", "b"]).await;
+}
+
+#[tokio::test]
+async fn a_renderer_in_edit_keeps_the_edit_when_it_moves_down() {
+    let mut list = List::of(&["x", "a", "x", "b"]).await;
+    list.click(2, EDIT);
+    list.click(2, DOWN);
+    list.save("new");
+    list.assert_captions(&["x", "a", "b", "new"]).await;
+}
+
+#[tokio::test]
+async fn a_renderer_in_edit_keeps_the_edit_when_a_different_one_moves_over_it() {
+    let mut list = List::of(&["x", "a", "x"]).await;
+    list.click(2, EDIT);
+    list.click(1, DOWN);
+    list.save("new");
+    list.assert_captions(&["x", "new", "a"]).await;
+}
