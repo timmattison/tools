@@ -1,6 +1,7 @@
 //! Tests of the cursor filter.
 
 use serde_json::json;
+use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
 
 use super::*;
 use crate::error::NleError;
@@ -540,6 +541,94 @@ fn a_reset_of_the_terminal_gets_the_shape_again() {
             out(1.0, "\x1bc\x1b[5 qb")
         ]
     );
+}
+
+#[test]
+fn a_soft_reset_of_the_terminal_gets_the_shape_and_the_blink_again() {
+    // As RIS, DECSTR and DECSCL set the shape and the blink back in xterm.
+    for reset in ["\x1b[!p", "\x1b[62\"p"] {
+        for (options, style) in [
+            (json!({ "shape": "bar" }), 5),
+            (json!({ "shape": "underline", "blink": false }), 4),
+            (json!({ "blink": false }), 2),
+        ] {
+            let events = vec![out(0.0, "a"), out(1.0, &format!("{reset}b"))];
+
+            let got = run(events, options.clone(), FilterRegion::All).unwrap();
+
+            assert_eq!(
+                got,
+                vec![
+                    out(0.0, &format!("\x1b[{style} q")),
+                    out(0.0, "a"),
+                    out(1.0, &format!("{reset}\x1b[{style} qb")),
+                ],
+                "{options} and {reset:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_range_with_a_soft_reset_ends_in_the_style_of_the_reset() {
+    let events = vec![out(0.0, "\x1b[4 qa"), out(1.0, "\x1b[!pb"), out(3.0, "c")];
+
+    let got = run(events, json!({ "shape": "bar" }), range(0.0, 2.0)).unwrap();
+
+    assert_eq!(
+        got,
+        vec![
+            out(0.0, "\x1b[5 q"),
+            out(0.0, "\x1b[6 qa"),
+            out(1.0, "\x1b[!p\x1b[5 qb"),
+            out(2.0, "\x1b[0 q"),
+            out(3.0, "c"),
+        ]
+    );
+}
+
+// Tests of the filter and the emulator together.
+
+/// The look of the cursor that a video shows at the end of `events`.
+fn look_after(events: &[Event]) -> CursorLook {
+    let mut terminal = TerminalState::new(10, 3, TerminalTheme::auto());
+    for event in events {
+        terminal.process_output(&event.data).unwrap();
+    }
+    terminal.cursor_look()
+}
+
+#[test]
+fn the_emulator_shows_the_shape_the_blink_and_the_color_of_the_options() {
+    let recording = "\x1b[3 q\x1b[?12l\x1b]12;#00ff00\x07";
+    for (name, shape) in [
+        ("block", CursorShape::Block),
+        ("underline", CursorShape::Underline),
+        ("bar", CursorShape::Bar),
+    ] {
+        for blink in [true, false] {
+            // RIS and the soft resets set the cursor back.
+            for reset in ["", "\x1bc", "\x1b[!p", "\x1b[62\"p"] {
+                let events = vec![out(0.0, recording), out(1.0, reset), out(2.0, recording)];
+                let options = json!({ "shape": name, "blink": blink, "color": "#ffcc00" });
+
+                let got = run(events, options.clone(), FilterRegion::All).unwrap();
+
+                let expected = CursorLook {
+                    shape,
+                    blink,
+                    color: Some((0xff, 0xcc, 0)),
+                };
+                for end in 1..=got.len() {
+                    assert_eq!(
+                        look_after(&got[..end]),
+                        expected,
+                        "{options}, {reset:?}, after {end} events"
+                    );
+                }
+            }
+        }
+    }
 }
 
 // Tests of the color.
