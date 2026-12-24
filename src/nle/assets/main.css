@@ -941,6 +941,15 @@ h3 {
   font-size: 12px;
 }
 
+/* The options of a plugin before its install. A manifest can declare many, thus a
+   long list scrolls in its own box, and the buttons stay near. */
+.plugin-offer-options {
+  max-height: 200px;
+  margin: 4px 0;
+  padding-left: 16px;
+  overflow: auto;
+}
+
 /* The reversed column puts the start of the scroll at the end of the text, thus
    a long log shows its newest line. The order of the lines stays the same. */
 .plugin-log {
