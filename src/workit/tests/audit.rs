@@ -155,7 +155,11 @@ impl Fixture {
             .current_dir(&self.root)
             .env("CARGO_TERM_COLOR", "always")
             .env("FORCE_COLOR", "1")
-            .env("CLICOLOR_FORCE", "1");
+            .env("CLICOLOR_FORCE", "1")
+            // The git child applies the `insteadOf` rules of each file that it
+            // reads to the name of the repository.
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null");
         command
     }
 
