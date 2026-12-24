@@ -113,6 +113,9 @@ The words after a shell function, a script, or the text of `sh -c` can be a comm
 `./scripts/with-env.sh pnpm check`. The audit reads these words only when the function, the script or the text
 gives `"$@"`, `"$*"`, or a part of them to a program that can run them. A program that only reads them, for
 example `echo`, `grep` or `git`, cannot. A package manager puts such words at the end of the script.
+The audit follows `shift` and `shift 2`, and it does not read the words that they remove. When it does not know
+if a `shift` runs, for example in a branch of `if` or after `&&`, the words after the function give
+`pre-commit-not-read`.
 
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
 the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The short

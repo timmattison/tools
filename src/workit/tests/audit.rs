@@ -1554,7 +1554,7 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
             &[(checks.0, SLOW, 1)],
         );
     }
-    // The first word can be a count, which the function removes.
+    // `shift` removes the first word, thus the audit does not read it.
     assert_hook(
         "retry() { shift; \"$@\"; }\nretry 3 ./scripts/gone\n",
         &[],

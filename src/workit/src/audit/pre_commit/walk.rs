@@ -57,9 +57,14 @@ impl Reader<'_> {
                 ast::SeparatorOperator::Async => &mut subshell,
             };
             self.pipeline(&and_or.first, input, context);
+            let shifted = context.shifted;
             for next in &and_or.additional {
                 let (ast::AndOr::And(pipeline) | ast::AndOr::Or(pipeline)) = next;
                 self.pipeline(pipeline, input, context);
+            }
+            // Nobody knows if a `shift` after `&&` or `||` runs.
+            if context.shifted != shifted {
+                context.shifted = None;
             }
         }
     }
@@ -186,14 +191,19 @@ impl Reader<'_> {
             }
         };
         let before = context.current.clone();
+        let shifted = context.shifted;
         for lists in branches {
             let mut branch = context.in_directory(before.clone());
+            branch.shifted = shifted;
             for list in lists.into_iter().flatten() {
                 self.list(list, input, &mut branch);
             }
             // Nobody knows if the branch runs.
             if branch.current != before {
                 context.current = None;
+            }
+            if branch.shifted != shifted {
+                context.shifted = None;
             }
         }
     }

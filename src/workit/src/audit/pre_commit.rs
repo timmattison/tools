@@ -52,7 +52,8 @@
 //!
 //! A function, a script and the text of `sh -c` run their arguments when one of
 //! their commands gives them to a program that can run them. The audit then reads
-//! the words after the name of the source, in the directory of that command.
+//! the words after the name of the source, in the directory of that command,
+//! without the words that `shift` removed before it.
 //!
 //! For each other program, the body of a here-document is text. The audit
 //! reads only its command substitutions, and only when the tag holds no quote
@@ -436,18 +437,20 @@ struct Reading {
 }
 
 /// How a command uses the arguments of its source.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Use {
-    /// It gives them to a program that the audit does not know, and that can run
-    /// them, for example `mytool "$@"`.
-    Passed,
-    /// It runs them, for example `exec "$@"`.
-    Run,
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Use {
+    /// True when it runs them, for example `exec "$@"`. False when it gives them
+    /// to a program that the audit does not know, for example `mytool "$@"`.
+    is_run: bool,
+    /// The number of the arguments that `shift` removed before the command.
+    /// `None` when the audit does not know it.
+    first: Option<usize>,
+    /// The current directory of the command.
+    current: Option<PathBuf>,
 }
 
-/// Each use of the arguments of a source, with the current directory of the
-/// command. With no use, the arguments are data.
-type Uses = BTreeSet<(Use, Option<PathBuf>)>;
+/// Each use of the arguments of a source. With no use, the arguments are data.
+type Uses = BTreeSet<Use>;
 
 /// What a source means for the command that starts it.
 #[derive(Clone, Default)]
@@ -456,6 +459,8 @@ struct Outcome {
     /// not know it.
     end: Option<PathBuf>,
     arguments: Uses,
+    /// `Context::shifted` after the last command.
+    shifted: Option<usize>,
 }
 
 /// Where the audit is.
@@ -469,6 +474,9 @@ struct Context {
     /// The current directory of the next command. `None` when the audit does
     /// not know it.
     current: Option<PathBuf>,
+    /// The number of the arguments of the source that `shift` removed before the
+    /// next command. `None` when the audit does not know it.
+    shifted: Option<usize>,
 }
 
 impl Context {
@@ -534,12 +542,18 @@ impl Reader<'_> {
             directory: directory.to_path_buf(),
             current: start.clone(),
             start,
+            shifted: Some(0),
         };
         // A source that starts itself gets this outcome. Nobody knows yet if the
         // source runs its arguments.
         self.reading(&context).outcome = Outcome {
             end: context.current.clone(),
-            arguments: Uses::from([(Use::Passed, context.current.clone())]),
+            arguments: Uses::from([Use {
+                is_run: false,
+                first: Some(0),
+                current: context.current.clone(),
+            }]),
+            shifted: Some(0),
         };
         let outcome = self.outcome(context.clone(), read);
         self.reading(&context).outcome = outcome.clone();
@@ -553,10 +567,12 @@ impl Reader<'_> {
         read: impl FnOnce(&mut Self, &mut Context),
     ) -> Outcome {
         let outer = std::mem::take(&mut self.arguments);
+        context.shifted = Some(0);
         read(self, &mut context);
         Outcome {
             end: context.current,
             arguments: std::mem::replace(&mut self.arguments, outer),
+            shifted: context.shifted,
         }
     }
 
@@ -570,15 +586,28 @@ impl Reader<'_> {
         input: &Input,
         context: &Context,
     ) -> Option<PathBuf> {
-        // The first word can be a count, for example in `retry 3 cargo fmt`.
-        let is_count = words.first().is_some_and(Word::is_number);
-        let command = words.get(usize::from(is_count)..).unwrap_or_default();
         let mut end = outcome.end;
-        for (how, current) in outcome.arguments {
+        for Use {
+            is_run,
+            first,
+            current,
+        } in outcome.arguments
+        {
             let mut context = context.in_directory(current.clone());
-            match how {
-                Use::Passed => self.behind(words, input, &context),
-                Use::Run => self.start(command, None, input, &mut context),
+            if first.is_none() && is_run && !words.is_empty() {
+                let command = spelled(words);
+                self.refuse(
+                    &context.source.file,
+                    format!("the program in `{command}` is not known after a `shift` that can run or not"),
+                );
+                continue;
+            }
+            // With an unknown number, a use that only passes them gets all words.
+            let words = words.get(first.unwrap_or(0)..).unwrap_or_default();
+            if is_run {
+                self.start(words, None, input, &mut context);
+            } else {
+                self.behind(words, input, &context);
             }
             // One of the words is a `cd`.
             if context.current != current {
@@ -640,7 +669,12 @@ impl Reader<'_> {
             arguments.extend(outcome.arguments);
         }
         let end = ends.pop_first().flatten().filter(|_| ends.is_empty());
-        context.current = self.arguments(Outcome { end, arguments }, words, input, context);
+        let outcome = Outcome {
+            end,
+            arguments,
+            ..Outcome::default()
+        };
+        context.current = self.arguments(outcome, words, input, context);
     }
 
     /// Finds the script that a command starts, and reads it. `interpreter` is
@@ -712,7 +746,12 @@ impl Reader<'_> {
                     let is_sourced = SOURCE_BUILTINS.contains(&name);
                     // With no words, a sourced file has the arguments of its caller.
                     if is_sourced && rest.is_empty() {
-                        self.arguments.extend(outcome.arguments.iter().cloned());
+                        let uses = outcome.arguments.iter().cloned();
+                        self.arguments.extend(uses.map(|mut used| {
+                            used.first = sum(context.shifted, used.first);
+                            used
+                        }));
+                        context.shifted = sum(context.shifted, outcome.shifted);
                     }
                     let end = self.arguments(outcome, rest, input, context);
                     if is_sourced {
@@ -741,8 +780,19 @@ impl Reader<'_> {
                 context.current = None;
                 return;
             }
+            if builtin == Some("shift") {
+                let count = rest.first().map_or(Some(1), |word| {
+                    word.literal().and_then(|count| count.parse().ok())
+                });
+                context.shifted = sum(context.shifted, count);
+                return;
+            }
             if interpreter.is_none() && word.is_arguments() {
-                self.arguments.insert((Use::Run, context.current.clone()));
+                self.arguments.insert(Use {
+                    is_run: true,
+                    first: context.shifted,
+                    current: context.current.clone(),
+                });
             }
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
@@ -900,8 +950,11 @@ impl Reader<'_> {
                 return;
             }
             if word.is_arguments() {
-                self.arguments
-                    .insert((Use::Passed, context.current.clone()));
+                self.arguments.insert(Use {
+                    is_run: false,
+                    first: context.shifted,
+                    current: context.current.clone(),
+                });
             }
             let is_launcher = word.is_one_of(&[CARGO])
                 || word.is_one_of(&WRAPPERS)
@@ -1225,6 +1278,11 @@ impl Reader<'_> {
             .filter_map(|base| base.join(text).canonicalize().ok())
             .collect()
     }
+}
+
+/// The sum of two numbers of arguments. `None` when one of them is not known.
+fn sum(first: Option<usize>, second: Option<usize>) -> Option<usize> {
+    first?.checked_add(second?)
 }
 
 /// Whether `word`, which comes after the name of the script, can select a
