@@ -783,6 +783,9 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "pnpm --filter web check\n",
         "pnpm -r run check\n",
         "cargo \"$SUBCOMMAND\"\n",
+        "$RUNNER test\n",
+        "exec \"${COMMAND[@]}\"\n",
+        "${PREFIX}cargo test\n",
         "cargo \"$SUBCOMMAND\" 2>/dev/null\n",
         "cargo() { command cargo \"$@\"; }\n",
     ] {
