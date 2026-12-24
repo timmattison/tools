@@ -5,6 +5,7 @@
 //! guidelines).
 
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Port 1 (`tcpmux`) is below every platform's privileged threshold and holds
 /// no service on a developer machine. An unprivileged process is therefore
@@ -110,4 +111,55 @@ fn no_privilege_note_when_the_port_is_free() {
          free, so no hidden process exists and the privilege note is false. \
          stderr was: {stderr}"
     );
+}
+
+/// A scan of the processes reads a list of them first, and then opens each one.
+/// A process can end between the two steps. That process holds no socket, thus
+/// `wl` must skip it and answer.
+///
+/// The test cannot choose the moment at which a process ends, thus it starts and
+/// stops processes all the time and runs `wl` many times. A reader that fails on
+/// an ended process fails in the first few runs under this churn. A correct
+/// reader never fails.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_process_that_ends_during_the_scan_does_not_fail_the_run() {
+    /// Far more runs than a reader with the race passes under this churn.
+    const RUNS: usize = 100;
+    /// The count of the threads that start processes.
+    const CHURN_THREADS: usize = 4;
+
+    /// Stops the churn also when an assertion panics, so the scope can join.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..CHURN_THREADS {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    childenv::fixture_command("true")
+                        .status()
+                        .expect("run true");
+                }
+            });
+        }
+        let _stop = StopOnDrop(&stop);
+
+        for run in 1..=RUNS {
+            let output = childenv::fixture_command(env!("CARGO_BIN_EXE_wl"))
+                .arg(REFUSED_UNUSED_PORT.to_string())
+                .output()
+                .expect("should be able to run the freshly built wl binary");
+            assert!(
+                output.status.success(),
+                "run {run} of {RUNS} failed. stderr was: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    });
 }
