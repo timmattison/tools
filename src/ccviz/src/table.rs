@@ -232,7 +232,7 @@ pub fn aggregate<Tz: TimeZone>(
     };
     let mut sums: HashMap<&str, HashMap<NaiveDate, u64>> = HashMap::new();
     for (entry, name, value) in values(entries, query.layers) {
-        let date = entry.time.with_timezone(zone).date_naive();
+        let date = day_of(entry, zone);
         if value > 0 && range.contains(date) {
             let sum = sums.entry(name).or_default().entry(date).or_default();
             *sum = sum.saturating_add(value);
@@ -295,8 +295,17 @@ pub fn daily_totals<Tz: TimeZone>(
     measure: Measure,
     zone: &Tz,
 ) -> HashMap<NaiveDate, u64> {
-    let _ = (entries, measure, zone);
-    HashMap::new()
+    let mut totals = HashMap::new();
+    for (entry, _, value) in values(entries, Layers::Projects(measure)) {
+        let total: &mut u64 = totals.entry(day_of(entry, zone)).or_default();
+        *total = total.saturating_add(value);
+    }
+    totals
+}
+
+/// The calendar day of an entry.
+fn day_of<Tz: TimeZone>(entry: &Entry, zone: &Tz) -> NaiveDate {
+    entry.time.with_timezone(zone).date_naive()
 }
 
 /// The value of each entry, with the name of the layer that it belongs to.

@@ -4,8 +4,10 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use clap::ValueEnum;
+
+use crate::layout::float;
 
 /// The height of the column of the largest value, in millimeters.
 pub const FULL_HEIGHT: f64 = 30.0;
@@ -15,6 +17,8 @@ pub const FULL_HEIGHT: f64 = 30.0;
 /// A height that rounds to 0 gives no column, and each day with a value must
 /// have one.
 pub const LEAST_HEIGHT: f64 = 0.2;
+/// The count of the rows of the grid.
+const DAYS_OF_A_WEEK: u32 = 7;
 
 /// How a value becomes a height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -23,6 +27,18 @@ pub enum Scale {
     Sqrt,
     /// In proportion to the value
     Linear,
+}
+
+impl Scale {
+    /// The height of the column of `value`, when `largest` is the largest value.
+    fn height(self, value: u64, largest: u64) -> f64 {
+        let part = float(value) / float(largest);
+        let part = match self {
+            Self::Sqrt => part.sqrt(),
+            Self::Linear => part,
+        };
+        (part * FULL_HEIGHT).clamp(LEAST_HEIGHT, FULL_HEIGHT)
+    }
 }
 
 /// A year of four digits.
@@ -37,6 +53,9 @@ impl Year {
     /// The year `number`. `None` when the number does not have four digits.
     #[must_use]
     pub fn new(number: i32) -> Option<Self> {
+        if !(1000..=9999).contains(&number) {
+            return None;
+        }
         Some(Self {
             number,
             first: NaiveDate::from_ymd_opt(number, 1, 1)?,
@@ -48,6 +67,16 @@ impl Year {
     #[must_use]
     pub fn number(self) -> i32 {
         self.number
+    }
+
+    /// Each day of the year with its place in the grid, which is
+    /// 7 * week + day of the week.
+    fn places(self) -> impl Iterator<Item = (NaiveDate, u32)> {
+        let days = self
+            .first
+            .iter_days()
+            .take_while(move |day| *day <= self.last);
+        days.zip(self.first.weekday().num_days_from_monday()..)
     }
 }
 
@@ -92,11 +121,21 @@ impl Grid {
         totals: &HashMap<NaiveDate, u64>,
         scale: Scale,
     ) -> Result<Self, EmptyYear> {
-        let _ = (year.first, year.last, totals, scale);
+        let total = |day: &NaiveDate| totals.get(day).copied().filter(|total| *total > 0);
+        let largest = year.places().filter_map(|(day, _)| total(&day)).max();
+        let largest = largest.ok_or(EmptyYear)?;
+        let days = year.places().filter_map(|(day, place)| {
+            Some(Day {
+                week: place / DAYS_OF_A_WEEK,
+                weekday: place % DAYS_OF_A_WEEK,
+                height: scale.height(total(&day)?, largest),
+            })
+        });
+        let last_place = year.places().last().map_or(0, |(_, place)| place);
         Ok(Self {
             year,
-            weeks: 0,
-            days: Vec::new(),
+            weeks: last_place / DAYS_OF_A_WEEK + 1,
+            days: days.collect(),
         })
     }
 
