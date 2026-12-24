@@ -730,7 +730,11 @@ fn a_shell_script_that_the_hook_starts_is_read() {
         &[("checks", SLOW, 1)],
     );
     // `run` is a subcommand of `uv` and of `deno`, and also a name of a script.
-    for hook in ["./scripts/run\n", "bash scripts/run\n", "cd scripts && sh run\n"] {
+    for hook in [
+        "./scripts/run\n",
+        "bash scripts/run\n",
+        "cd scripts && sh run\n",
+    ] {
         assert_hook(
             hook,
             &[("scripts/run", "cargo test\n")],

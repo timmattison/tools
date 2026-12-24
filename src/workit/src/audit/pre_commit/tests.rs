@@ -67,10 +67,7 @@ const GAP_STARTS: &[&str] = &[
 
 /// The commands that the reader does not follow today. A later change removes
 /// each entry. Do not add an entry.
-const GAP_COMMANDS: &[&str] = &[
-    "yarn workspace web test",
-    "pnpm --reporter silent check",
-];
+const GAP_COMMANDS: &[&str] = &["yarn workspace web test", "pnpm --reporter silent check"];
 
 /// The script and the packages that the commands name.
 const FILES: [(&str, &str); 3] = [

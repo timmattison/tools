@@ -10,6 +10,8 @@
 //!
 //! - A script in a different language.
 //! - A command that names a script that the audit cannot find.
+//! - A shell or an interpreter whose script comes from a variable, for example
+//!   `sh "$SCRIPT"`.
 //! - A command whose name comes from a variable, for example `$RUNNER test`.
 //! - A shell that reads its commands from a pipe or a file.
 //! - Code of a different language, in an argument or on the standard input.
@@ -58,6 +60,23 @@ const HOOK: &str = ".husky/pre-commit";
 /// The file with the scripts of a JavaScript package.
 const PACKAGE_JSON: &str = "package.json";
 
+/// The directory of the dependencies of a JavaScript package.
+const NODE_MODULES: &str = "node_modules";
+
+const CARGO: &str = "cargo";
+
+/// The builtin that says where a program is, with one of `LOOKUP_OPTIONS`.
+const COMMAND: &str = "command";
+
+/// The options with which `command` runs nothing.
+const LOOKUP_OPTIONS: [&str; 2] = ["-v", "-V"];
+
+/// The programs whose subcommand `RUN_SUBCOMMAND` runs the words after it.
+const SUBCOMMAND_RUNNERS: [&str; 2] = ["uv", "deno"];
+
+/// It is not a wrapper on its own, because `run` is also a name of a script.
+const RUN_SUBCOMMAND: &str = "run";
+
 /// The subcommands of cargo that link binaries, with their short names.
 /// `nextest` runs the same tests as `test`.
 const SLOW_SUBCOMMANDS: [&str; 5] = ["test", "t", "build", "b", "nextest"];
@@ -72,8 +91,8 @@ const TEXT_PROGRAMS: [&str; 3] = ["echo", "printf", "grep"];
 const CODE_OPTIONS: [&str; 3] = ["-p", "--eval", "--print"];
 
 /// The last letter of a group of short options that gets code, for example the
-/// `-c` of `python3` and the `-pe` of `perl`.
-const CODE_LETTERS: [char; 2] = ['c', 'e'];
+/// `-c` of `python3`, its `-m`, which names a module, and the `-pe` of `perl`.
+const CODE_LETTERS: [char; 3] = ['c', 'e', 'm'];
 
 /// The builtin that runs its arguments as shell text.
 const EVAL: &str = "eval";
@@ -123,14 +142,14 @@ const TAG_QUOTES: [char; 3] = ['\'', '"', '\\'];
 const ALL_ARGUMENTS: &str = "\"$@\"";
 
 /// The programs that run the command in their arguments.
-const WRAPPERS: [&str; 14] = [
+const WRAPPERS: [&str; 16] = [
     "env", "exec", "command", "builtin", "time", "timeout", "gtimeout", "nice", "nohup", "sudo",
-    "xargs", "npx", "pnpx", "bunx",
+    "xargs", "npx", "pnpx", "bunx", "uv", "deno",
 ];
 
 const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", ".", "source"];
-const OTHER_INTERPRETERS: [&str; 9] = [
-    "node", "tsx", "ts-node", "deno", "python", "python3", "uv", "ruby", "perl",
+const OTHER_INTERPRETERS: [&str; 7] = [
+    "node", "tsx", "ts-node", "python", "python3", "ruby", "perl",
 ];
 const PACKAGE_MANAGERS: [&str; 4] = ["pnpm", "npm", "yarn", "bun"];
 
@@ -597,6 +616,9 @@ impl Reader<'_> {
         let mut name = "";
         // The word after an option can be the value of the option.
         let mut is_after_option = false;
+        // A missing word after an option, which can be the value of the option.
+        let mut missing = None;
+        let mut is_after_runner = false;
         for (index, word) in words.iter().enumerate() {
             let rest = words.get(index + 1..).unwrap_or_default();
             if word.is_assignment() || (index > 0 && word.is_number()) {
@@ -648,6 +670,25 @@ impl Reader<'_> {
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
             }
+            if interpreter.is_some() && is_unknown {
+                if !std::mem::take(&mut is_after_option) {
+                    let reason =
+                        format!("the script of `{name} {}` comes from a variable", word.raw);
+                    return self.refuse(&context.file, reason);
+                }
+                missing.get_or_insert(word);
+                continue;
+            }
+            let is_lookup = rest
+                .first()
+                .is_some_and(|option| LOOKUP_OPTIONS.contains(&option.text.as_str()));
+            if interpreter.is_none() && word.literal() == Some(COMMAND) && is_lookup {
+                return;
+            }
+            // A path to cargo is the program, and `slow_command` reads it.
+            if interpreter.is_none() && word.text.contains('/') && word.is_one_of(&[CARGO]) {
+                return;
+            }
             // A path with the same last part is a script, not the builtin.
             if interpreter.is_none() && word.literal() == Some(EVAL) {
                 let code: Vec<_> = rest.iter().map(|word| word.code.as_str()).collect();
@@ -659,7 +700,9 @@ impl Reader<'_> {
                 }
                 return;
             }
-            if is_function || is_unknown || word.is_one_of(&WRAPPERS) {
+            is_after_runner |= word.is_one_of(&SUBCOMMAND_RUNNERS);
+            let is_run = is_after_runner && word.literal() == Some(RUN_SUBCOMMAND);
+            if is_function || is_unknown || is_run || word.is_one_of(&WRAPPERS) {
                 is_after_option = false;
                 continue;
             }
@@ -681,22 +724,30 @@ impl Reader<'_> {
                 match self.place(word, context) {
                     Place::File(path) => return self.script(&path, interpreter, context),
                     Place::Outside => return,
-                    Place::Missing if word.names_a_script() => {
-                        return self.refuse(&context.file, format!("no file {}", word.raw));
+                    Place::Missing if !is_after_option || word.names_a_script() => {
+                        return self.refuse(&context.file, no_file(word));
                     }
-                    Place::Missing => {}
+                    Place::Missing => {
+                        missing.get_or_insert(word);
+                        is_after_option = false;
+                        continue;
+                    }
                 }
             }
             if !std::mem::take(&mut is_after_option) {
                 return;
             }
         }
-        // No word names a script, thus an interpreter reads its input.
+        // No word gave a script or a program, thus a shell reads its input.
+        if let (Some(Interpreter::Shell), Input::Text(text)) = (interpreter, input) {
+            return self.text(text, &mut context.clone());
+        }
+        if let Some(word) = missing {
+            return self.refuse(&context.file, no_file(word));
+        }
         match (interpreter, input) {
-            (None, _) | (_, Input::Inherited) => {}
-            (Some(Interpreter::Shell), Input::Text(text)) => {
-                self.text(text, &mut context.clone());
-            }
+            // The shell with a text returned before this point.
+            (None, _) | (_, Input::Inherited) | (Some(Interpreter::Shell), Input::Text(_)) => {}
             (Some(Interpreter::Shell), Input::Unknown) => {
                 let reason = format!("`{name}` reads its commands from a pipe or a file");
                 self.refuse(&context.file, reason);
@@ -853,7 +904,11 @@ impl Reader<'_> {
     fn place(&self, word: &Word, context: &Context) -> Place {
         // `husky` writes this file at its installation. It starts the hook.
         const HUSKY_HELPER: &str = "/_/husky.sh";
-        if word.starts_at_home() || word.text.ends_with(HUSKY_HELPER) {
+        // A dependency is outside, also when the packages are not installed.
+        let is_dependency = Path::new(&word.text)
+            .iter()
+            .any(|part| part == NODE_MODULES);
+        if word.starts_at_home() || word.text.ends_with(HUSKY_HELPER) || is_dependency {
             return Place::Outside;
         }
         let found = self
@@ -862,7 +917,7 @@ impl Reader<'_> {
             .find(|path| path.is_file());
         match found {
             Some(path) => match path.strip_prefix(self.top) {
-                Ok(below) if below.iter().all(|part| part != "node_modules") => Place::File(path),
+                Ok(below) if below.iter().all(|part| part != NODE_MODULES) => Place::File(path),
                 _ => Place::Outside,
             },
             None if word.literal().is_some_and(|text| text.starts_with('/')) => Place::Outside,
@@ -892,6 +947,11 @@ impl Reader<'_> {
     }
 }
 
+/// The reason for a script that is not there.
+fn no_file(word: &Word) -> String {
+    format!("no file {}", word.raw)
+}
+
 /// The `cargo test` or the `cargo build` in the words of one command. The word
 /// `cargo` can be in each position, because an unknown program can run it.
 ///
@@ -901,7 +961,7 @@ fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
     let mut words = words;
     while let [word, rest @ ..] = words {
         words = rest;
-        if !word.is_one_of(&["cargo"]) {
+        if !word.is_one_of(&[CARGO]) {
             continue;
         }
         let mut arguments = rest.iter();

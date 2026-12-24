@@ -97,7 +97,8 @@ directory that a `.gitignore` excludes. A linked worktree is a correct argument.
 
 The audit follows each shell script and each script of a `package.json` that the hook starts. It does not ask
 if a branch of the script runs. A script in a different language, for example TypeScript, gets the finding
-`pre-commit-not-read`, and so does a script that the audit cannot find.
+`pre-commit-not-read`, and so does a script that the audit cannot find. A shell or an interpreter whose script
+comes from a variable, for example `sh "$SCRIPT"`, gets the same finding.
 
 A command whose name comes from a variable, for example `$RUNNER test`, gets `pre-commit-not-read`. The path,
 the options and the toolchain of a `cargo` command can come from a variable. If no literal subcommand follows,
@@ -110,7 +111,8 @@ The audit then reads only its command substitutions, and none if the tag has a q
 These also get `pre-commit-not-read`:
 
 - A shell that reads its commands from a pipe or a file, for example `curl ... | sh` or `sh < checks`.
-- Code of a different language in an argument (`-e`, `-p`, `-c`, `--eval`, `--print`, or a group such as `-pe`).
+- Code of a different language in an argument (`-e`, `-p`, `-c`, `-m`, `--eval`, `--print`, or a group
+  such as `-pe`).
 - An interpreter of a different language that reads a pipe, a file or a here-document, and names no script.
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
