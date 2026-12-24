@@ -25,8 +25,12 @@ pub struct Selection {
 /// The reason that the flags select no hosts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionError {
-    /// `--local` has no `--matrix` or no `--host` beside it.
+    /// `--local` has no `--matrix` or no `--host` beside it, and the run has no
+    /// `--wide`.
     LocalAlone,
+    /// `--local` has no `--host` beside it, and the run has `--wide`, which
+    /// shows this host already.
+    WideWithLocal,
     /// `--wide` has no `--matrix` beside it.
     WideWithoutMatrix,
     /// The flags select more than one host, and the run has `--wide`.
@@ -53,6 +57,11 @@ impl fmt::Display for SelectionError {
                 "--local needs --matrix and --host, because it adds this host to the hosts of \
                  --host. The matrix shows from 1 to {MAX_BANDS} hosts. Give both flags, or \
                  remove --local"
+            ),
+            SelectionError::WideWithLocal => write!(
+                f,
+                "--local adds this host to the hosts of --host, and --wide shows one host. With \
+                 no --host, --wide shows this host. Remove --local"
             ),
             SelectionError::WideWithoutMatrix => write!(
                 f,
@@ -97,11 +106,17 @@ impl Selection {
     /// occurs more than one time, when there are more than [`MAX_BANDS`] hosts, or
     /// when there is more than one host with `--wide`.
     pub fn hosts(self) -> Result<Bands<Option<Remote>>, SelectionError> {
-        if self.local && (!self.matrix || self.remotes.is_empty()) {
-            return Err(SelectionError::LocalAlone);
-        }
+        // Before the rules of `--local`, because `--wide` needs `--matrix` in
+        // each case.
         if self.wide && !self.matrix {
             return Err(SelectionError::WideWithoutMatrix);
+        }
+        if self.local && (!self.matrix || self.remotes.is_empty()) {
+            return Err(if self.wide {
+                SelectionError::WideWithLocal
+            } else {
+                SelectionError::LocalAlone
+            });
         }
         if !self.matrix && self.remotes.len() > 1 {
             return Err(SelectionError::ManyWithoutMatrix);
