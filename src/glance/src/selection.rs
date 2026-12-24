@@ -89,16 +89,19 @@ impl std::error::Error for SelectionError {}
 
 impl Selection {
     /// Gives the hosts that the run shows, from the top band. `None` is this
-    /// host.
+    /// host. With `--wide`, the one host has a [wide](Bands::wide) band.
     ///
     /// # Errors
     ///
     /// Returns an error when the flags do not go together, when a destination
-    /// occurs more than one time, or when there are more than [`MAX_BANDS`]
-    /// hosts.
+    /// occurs more than one time, when there are more than [`MAX_BANDS`] hosts, or
+    /// when there is more than one host with `--wide`.
     pub fn hosts(self) -> Result<Bands<Option<Remote>>, SelectionError> {
         if self.local && (!self.matrix || self.remotes.is_empty()) {
             return Err(SelectionError::LocalAlone);
+        }
+        if self.wide && !self.matrix {
+            return Err(SelectionError::WideWithoutMatrix);
         }
         if !self.matrix && self.remotes.len() > 1 {
             return Err(SelectionError::ManyWithoutMatrix);
@@ -115,10 +118,16 @@ impl Selection {
             seen.push(destination);
         }
         let this_host = (self.local || self.remotes.is_empty()).then_some(None);
-        let hosts = this_host
+        let hosts: Vec<_> = this_host
             .into_iter()
             .chain(self.remotes.into_iter().map(Some))
             .collect();
+        if self.wide {
+            return match <[_; 1]>::try_from(hosts) {
+                Ok([host]) => Ok(Bands::wide(host)),
+                Err(hosts) => Err(SelectionError::WideWithMany { count: hosts.len() }),
+            };
+        }
         Bands::new(hosts).map_err(SelectionError::TooMany)
     }
 }

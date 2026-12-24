@@ -142,6 +142,15 @@ struct Cli {
     #[arg(long)]
     local: bool,
 
+    /// Put the CPU chart of one host above its memory chart on the matrix. Each
+    /// chart is then as wide as the matrix and shows the last 62 samples, not 30,
+    /// but it has 30 rows, not 62. Shows one host: this host, or the host of one
+    /// --host. Needs --matrix.
+    // `Selection` holds these rules. clap has no message of our own for them, and
+    // it drops `requires = "matrix"` beside a mode that conflicts with --matrix.
+    #[arg(long)]
+    wide: bool,
+
     /// The path of glance on each host of --host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
     #[arg(
@@ -216,7 +225,7 @@ where
     let selection = Selection {
         matrix: cli.matrix.is_some(),
         local: cli.local,
-        wide: false,
+        wide: cli.wide,
         remotes: cli.remotes(),
     };
     match selection.hosts() {

@@ -631,8 +631,7 @@ fn help_describes_the_wide_picture_of_one_host() {
     for expected in [
         "--wide Put the CPU chart of one host above its memory chart",
         "62 samples, not 30",
-        "this host, or the host of one --host",
-        "Needs --matrix.",
+        "Shows one host: this host, or the host of one --host. Needs --matrix",
     ] {
         assert!(words.contains(expected), "{expected:?} is not in {words}");
     }
