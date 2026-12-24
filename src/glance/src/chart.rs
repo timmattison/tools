@@ -19,6 +19,7 @@
 //! and high.
 
 use std::fmt;
+use std::num::NonZeroU16;
 
 use crate::history::History;
 use crate::pressure::Level;
@@ -156,12 +157,17 @@ impl Geometry {
 
     /// Makes a geometry without a label.
     ///
-    /// The height is the height of the image and of each chart.
+    /// The height is the height of the image and of each chart. Each chart has
+    /// `columns` columns inside its frame.
     ///
     /// # Errors
     ///
     /// Returns an error if the height is below `MIN_HEIGHT_POINTS` or the scale is 0.
-    pub fn new(height_points: u32, scale: u32) -> Result<Geometry, GeometryError> {
+    pub fn new(
+        height_points: u32,
+        _columns: NonZeroU16,
+        scale: u32,
+    ) -> Result<Geometry, GeometryError> {
         if height_points < Self::MIN_HEIGHT_POINTS {
             return Err(GeometryError::HeightTooSmall { height_points });
         }
@@ -491,6 +497,25 @@ impl Glyphs {
         ((light.width, light.height) == (dark.width, dark.height)).then_some(Glyphs { light, dark })
     }
 
+    /// The glyphs of a bitmap font on an image of `width` by `height` pixels.
+    ///
+    /// The glyphs cover each pixel completely when `covers` gives `true` for
+    /// its column and its row, and not at all when it gives `false`. A bitmap
+    /// has the same shape in black and in white, so both inks get the same
+    /// coverage.
+    #[must_use]
+    pub fn bitmap(width: u32, height: u32, _covers: impl Fn(u32, u32) -> bool) -> Glyphs {
+        let coverage = Coverage {
+            width,
+            height,
+            values: Vec::new(),
+        };
+        Glyphs {
+            light: coverage.clone(),
+            dark: coverage,
+        }
+    }
+
     /// The width and the height of the glyphs, in pixels.
     fn size(&self) -> (u32, u32) {
         (self.light.width, self.light.height)
@@ -716,6 +741,13 @@ pub fn render(history: &History<Sample>, geometry: Geometry, appearance: Appeara
     pixmap
 }
 
+/// Draws the two charts of the history as [`render`] does, with a frame in the
+/// color `frame`.
+#[must_use]
+pub fn render_with_frame(history: &History<Sample>, geometry: Geometry, _frame: Rgba) -> Pixmap {
+    render(history, geometry, Appearance::Dark)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,6 +761,8 @@ mod tests {
     const HEIGHT: u32 = 22;
     /// The number of columns inside each frame. It does not depend on the height.
     const COLUMNS: usize = 32;
+    /// The columns of the status item, as a geometry takes them.
+    const STATUS_ITEM: NonZeroU16 = NonZeroU16::new(32).unwrap();
     /// The width of the image in points: two charts of 34 points that share one border.
     const IMAGE_WIDTH: u32 = 67;
     /// The line height of the 7-point system font on the Mac of the author.
@@ -771,7 +805,7 @@ mod tests {
     }
 
     fn geometry(scale: u32) -> Geometry {
-        Geometry::new(HEIGHT, scale).unwrap()
+        Geometry::new(HEIGHT, STATUS_ITEM, scale).unwrap()
     }
 
     /// Builds a sample from the ticks of one interval and the raw pressure.
@@ -1091,11 +1125,14 @@ mod tests {
     #[test]
     fn the_geometry_refuses_a_height_below_the_minimum_and_a_scale_of_zero() {
         assert_eq!(
-            Geometry::new(2, 1),
+            Geometry::new(2, STATUS_ITEM, 1),
             Err(GeometryError::HeightTooSmall { height_points: 2 })
         );
-        assert_eq!(Geometry::new(3, 0), Err(GeometryError::ZeroScale));
-        let accepted = Geometry::new(3, 1).unwrap();
+        assert_eq!(
+            Geometry::new(3, STATUS_ITEM, 0),
+            Err(GeometryError::ZeroScale)
+        );
+        let accepted = Geometry::new(3, STATUS_ITEM, 1).unwrap();
         assert_eq!(accepted.height_points(), 3);
         assert_eq!(accepted.scale(), 1);
         assert!(!GeometryError::ZeroScale.to_string().is_empty());
@@ -1176,7 +1213,7 @@ mod tests {
     #[test]
     fn the_columns_and_the_width_do_not_depend_on_the_height() {
         for height in [3, 22, 24, 37] {
-            let geometry = Geometry::new(height, 1).unwrap();
+            let geometry = Geometry::new(height, STATUS_ITEM, 1).unwrap();
             assert_eq!(geometry.columns().get(), COLUMNS, "height {height}");
             assert_eq!(
                 geometry.image_width_points(),
@@ -1189,9 +1226,69 @@ mod tests {
         assert_eq!(tall.image_width_points(), IMAGE_WIDTH);
     }
 
+    /// Two charts of `columns` columns, each in a frame, with one shared border:
+    /// `2 * (columns + 2) - 1` points.
+    #[test]
+    fn the_width_of_the_image_comes_from_the_columns_of_the_geometry() {
+        for (columns, width) in [(1, 5), (30, 63), (32, IMAGE_WIDTH), (100, 203)] {
+            let columns = NonZeroU16::new(columns).unwrap();
+            let geometry = Geometry::new(HEIGHT, columns, 1).unwrap();
+            assert_eq!(geometry.columns(), columns.into(), "{columns} columns");
+            assert_eq!(geometry.image_width_points(), width, "{columns} columns");
+            let pixmap = render(&history_of(COLUMNS, &[]), geometry, Appearance::Dark);
+            assert_eq!(pixmap.width(), width, "{columns} columns");
+        }
+    }
+
+    /// The newest sample is at the right edge of each chart, and the frame of
+    /// each chart goes around the columns of the geometry.
+    #[test]
+    fn a_geometry_of_30_columns_shows_the_30_newest_samples() {
+        const NARROW: u32 = 30;
+        let geometry = Geometry::new(HEIGHT, NonZeroU16::new(30).unwrap(), 1).unwrap();
+        // The oldest two samples do not fit. Each one is all red.
+        let mut samples = vec![sample(100, 0, 0, LEVEL_CRITICAL, ALL_IN_USE); 2];
+        samples.extend([sample(0, 100, 0, LEVEL_NORMAL, ALL_IN_USE); 30]);
+        let pixmap = render(&history_of(COLUMNS, &samples), geometry, Appearance::Dark);
+        let row: Vec<Rgba> = (0..pixmap.width()).map(|x| pixmap.pixel(x, 1)).collect();
+        let frame = Appearance::Dark.frame();
+        let expected = stack(&[
+            (frame, 1),
+            (USER, NARROW),
+            (frame, 1),
+            (NORMAL, NARROW),
+            (frame, 1),
+        ]);
+        assert_eq!(row, expected);
+    }
+
+    #[test]
+    fn a_frame_color_changes_each_pixel_of_the_frame_and_no_column() {
+        let samples = [sample(25, 50, 25, LEVEL_WARN, 50); 3];
+        let history = history_of(COLUMNS, &samples);
+        for scale in SCALES {
+            let plain = render(&history, geometry(scale), Appearance::Dark);
+            let colored = render_with_frame(&history, geometry(scale), CRITICAL);
+            assert_eq!(colored.width(), plain.width());
+            assert_eq!(colored.height(), plain.height());
+            for y in 0..plain.height() {
+                for x in 0..plain.width() {
+                    let before = plain.pixel(x, y);
+                    let expected = if before == Appearance::Dark.frame() {
+                        CRITICAL
+                    } else {
+                        before
+                    };
+                    assert_eq!(colored.pixel(x, y), expected, "({x}, {y})");
+                }
+            }
+        }
+    }
+
     #[test]
     fn geometry_new_has_no_label() {
-        assert_eq!(Geometry::new(22, 2).unwrap().label_rows_points(), None);
+        let geometry = Geometry::new(22, STATUS_ITEM, 2).unwrap();
+        assert_eq!(geometry.label_rows_points(), None);
     }
 
     #[test]
@@ -1362,6 +1459,14 @@ mod tests {
             pixmap.paint_label(&glyphs, appearance).unwrap();
             assert_eq!(pixmap.pixel(0, 0), expected, "{appearance:?}");
         }
+    }
+
+    /// The bitmap covers the pixels of the second column and of the third row.
+    #[test]
+    fn the_glyphs_of_a_bitmap_cover_a_pixel_completely_or_not_at_all_in_both_inks() {
+        let glyphs = Glyphs::bitmap(2, 3, |x, y| x == 1 || y == 2);
+        let coverage = Coverage::new(2, 3, vec![NONE, FULL, NONE, FULL, FULL, FULL]).unwrap();
+        assert_eq!(glyphs, same_in_both_inks(coverage));
     }
 
     /// The colors of the columns of the two charts.
