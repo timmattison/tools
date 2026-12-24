@@ -64,7 +64,9 @@ pub enum Role {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answer {
     /// `message.id`. Claude Code writes one line for each part of an answer,
-    /// and each of these lines holds the same ID and the same usage.
+    /// and each of these lines holds the same ID. A line can hold the usage of
+    /// an answer that was not complete, thus the largest usage is the correct
+    /// one.
     pub message_id: Option<Box<str>>,
     /// `message.model`.
     pub model: Option<Arc<str>>,
@@ -96,8 +98,8 @@ pub struct Reading {
     /// The count of the files and the directories that the reader could not
     /// read.
     pub unreadable: usize,
-    /// The count of the lines that are not a JSON object, or that hold a
-    /// `timestamp` that is not a time.
+    /// The count of the lines that are not a JSON object, and of the entries of
+    /// the type `user` or `assistant` with a `timestamp` that is not a time.
     pub skipped_lines: usize,
 }
 

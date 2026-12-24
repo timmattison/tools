@@ -51,9 +51,9 @@ When the pointer is over an entry of the legend, the page highlights the layer o
 - **The model.** Only an answer has a model. Thus `--by model` does not count the entries of the type
   `user`.
 - **The tokens.** `--measure tokens` is the sum of `input_tokens` and `output_tokens`. It does not hold
-  the tokens of the cache. A transcript holds one answer on more than one line, and each line repeats
-  the usage. Thus the tokens of an answer count one time for each `message.id`, also when two files
-  hold the same answer. `--measure messages` counts each entry.
+  the tokens of the cache. A transcript holds one answer on more than one line, and each line holds a
+  usage. Thus the tokens of an answer count one time for each `message.id`, with the largest usage, also
+  when two files hold the same answer. `--measure messages` counts each entry.
 - **The tool calls.** Each `tool_use` item is one tool call. A copy of a session repeats the ID of the
   item, thus each ID counts one time, also when two files hold it.
 - **The name `(unknown)`.** This layer holds the entries with no working directory or with no model.
