@@ -19,6 +19,7 @@ use crate::interval::Interval;
 use crate::live::{Kernel, LiveHost};
 use crate::matrix::{Band, Bands, Frame};
 use crate::text::Origin;
+use crate::view::{Cause, Failure};
 
 /// The longest time between two sends of a frame. The realtime timeout of the
 /// matrix is 2.5 seconds, and after it the matrix shows its own effect.
@@ -280,7 +281,7 @@ pub fn run<K: Kernel>(
 
         for (host, failure) in hosts.iter_mut().zip(failures.iter_mut()) {
             host.update(now);
-            if let Some(change) = failure.observe(host.view().error(), now) {
+            if let Some(change) = failure.observe(host.view().failure(), now) {
                 outside.say(&host_line(&change, &host.origin()));
             }
         }
@@ -301,10 +302,10 @@ pub fn run<K: Kernel>(
 /// The line names a second host by its destination, also with `--resolve`. The
 /// destination is the text that the person typed, and it is the same in both
 /// lines.
-fn host_line(change: &Change<'_>, origin: &Origin<'_>) -> String {
+fn host_line(change: &Change<&Failure>, origin: &Origin<'_>) -> String {
     let Origin { host, destination } = origin;
     match (change, destination) {
-        (Change::Started(reason), None) => format!(
+        (Change::Started(Failure { reason, .. }), None) => format!(
             "cannot read this host, {host}: {}. \
              The frame of its charts is red until a read works. \
              glance reads again after each interval. \
@@ -313,18 +314,40 @@ fn host_line(change: &Change<'_>, origin: &Origin<'_>) -> String {
             in_a_sentence(reason)
         ),
         (Change::Ended, None) => format!("the read of this host, {host}, works again."),
-        (Change::Started(reason), Some(destination)) => format!(
+        (Change::Started(Failure { cause, reason }), Some(destination)) => format!(
             "cannot read {destination}: {}. \
-             The frame of its charts is red until a sample arrives. \
-             glance tries again by itself. \
-             If the failure stays, make sure that ssh logs in to {destination} with a key and \
-             asks for nothing, and that glance is on that host. \
-             --remote-binary gives its path there.",
-            in_a_sentence(reason)
+             The frame of its charts is red until a sample arrives. {}",
+            in_a_sentence(reason),
+            next_step(*cause, destination)
         ),
         (Change::Ended, Some(destination)) => {
             format!("the samples of {destination} arrive again.")
         }
+    }
+}
+
+/// What a person can do about a failure of the second host `destination`.
+///
+/// The connection stops only for [`Cause::End`]. For the other causes `ssh`
+/// logged in, and `glance` runs on that host.
+fn next_step(cause: Cause, destination: &str) -> String {
+    match cause {
+        Cause::End => format!(
+            "glance tries again by itself. \
+             If the failure stays, make sure that ssh logs in to {destination} with a key and \
+             asks for nothing, and that glance is on that host. \
+             --remote-binary gives its path there."
+        ),
+        Cause::Read => format!(
+            "ssh works, and glance on {destination} reads again after each interval. \
+             If the failure stays, make sure that {destination} lets glance read that value."
+        ),
+        Cause::Line => format!(
+            "ssh works, and glance reads each next line. \
+             If the failure stays, install the same version of glance on this host and on \
+             {destination}, and make sure that the shell of {destination} prints no text when \
+             ssh runs a command."
+        ),
     }
 }
 
@@ -374,9 +397,9 @@ fn send(
 }
 
 /// The start or the end of a failure.
-enum Change<'a> {
+enum Change<R> {
     /// The failure started, for this reason.
-    Started(&'a str),
+    Started(R),
     /// The failure ended.
     Ended,
 }
@@ -413,7 +436,7 @@ impl Outage {
     /// Takes the result of one more try at the time `now` of the run: the reason
     /// of its failure, or `None` when it worked. Gives the start or the end of a
     /// failure, when this try makes one.
-    fn observe<'a>(&mut self, error: Option<&'a str>, now: Instant) -> Option<Change<'a>> {
+    fn observe<R>(&mut self, error: Option<R>, now: Instant) -> Option<Change<R>> {
         if let Some(reason) = error {
             let before = std::mem::replace(&mut self.state, State::Fails);
             return matches!(before, State::Works).then_some(Change::Started(reason));
@@ -905,6 +928,14 @@ mod tests {
         assert!(said[0].starts_with(&start), "{said:?}");
     }
 
+    /// The failure of a connection that ended for `reason`.
+    fn ended_for(reason: &str) -> Failure {
+        Failure {
+            cause: Cause::End,
+            reason: reason.to_owned(),
+        }
+    }
+
     #[test]
     fn the_lines_of_a_second_host_name_its_destination() {
         for host in ["tim@m1", "reported-name"] {
@@ -912,7 +943,8 @@ mod tests {
                 host,
                 destination: Some("tim@m1"),
             };
-            let started = host_line(&Change::Started("Connection refused"), &origin);
+            let refused = ended_for("Connection refused");
+            let started = host_line(&Change::Started(&refused), &origin);
             assert_eq!(
                 started,
                 "cannot read tim@m1: Connection refused. The frame of its charts is red until a \
@@ -944,7 +976,7 @@ mod tests {
                 "caf\u{e9} \u{65e5}\u{672c}. The",
             ),
         ] {
-            let line = host_line(&Change::Started(reason), &origin);
+            let line = host_line(&Change::Started(&ended_for(reason)), &origin);
             let start = format!("cannot read m1: {shown} frame");
             assert!(line.starts_with(&start), "{line:?}");
         }
