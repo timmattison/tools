@@ -385,6 +385,9 @@ mod tests {
             ("::1", "::1", 4048, "[::1]:4048"),
             ("[::1]", "::1", 4048, "[::1]:4048"),
             ("[::1]:5000", "::1", 5000, "[::1]:5000"),
+            ("fe80::1%lo", "fe80::1%lo", 4048, "[fe80::1%lo]:4048"),
+            ("[fe80::1%lo]", "fe80::1%lo", 4048, "[fe80::1%lo]:4048"),
+            ("[fe80::1%lo]:5000", "fe80::1%lo", 5000, "[fe80::1%lo]:5000"),
         ];
         for (text, host, port, shown) in cases {
             let address = address(text).unwrap();
@@ -434,6 +437,33 @@ mod tests {
             assert!(message.contains(problem), "{text:?}: {message}");
             let form = "Give a host or host:port, for example 192.0.2.10";
             assert!(message.contains(form), "{text:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn an_ipv6_address_that_is_not_complete_is_refused_and_the_message_says_so() {
+        let texts = [
+            "[::1",
+            "[::1:4048",
+            "::1]:4048",
+            "[fe80::abcd",
+            "[::1%lo",
+            "fe80::1%",
+            "2001:db8::zz",
+            "1:2:3",
+            "[::1]x:5",
+        ];
+        for text in texts {
+            let message = address(text).map_or_else(
+                |error| error.to_string(),
+                |a| format!("the parse gave the address {a}"),
+            );
+            let problem = format!("must be an IPv6 address, and \"{text}\" is not");
+            assert!(message.contains(&problem), "{text:?}: {message}");
+            assert!(
+                message.contains("[2001:db8::10]:4048"),
+                "{text:?}: {message}"
+            );
         }
     }
 
