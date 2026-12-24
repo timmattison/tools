@@ -476,7 +476,8 @@ impl Reader<'_> {
             return;
         };
 
-        if first.is_one_of(&CHANGE_DIRECTORY) {
+        let is_builtin = |names: &[&str]| first.literal().is_some_and(|name| names.contains(&name));
+        if is_builtin(&CHANGE_DIRECTORY) {
             // `cd -` and `cd` with no target go to a directory of a variable.
             context.current = arguments
                 .iter()
@@ -484,11 +485,11 @@ impl Reader<'_> {
                 .and_then(|target| self.directory(target, context));
             return;
         }
-        if first.is_one_of(&[POP_DIRECTORY]) {
+        if is_builtin(&[POP_DIRECTORY]) {
             context.current = None;
             return;
         }
-        if !first.is_one_of(&TEXT_PROGRAMS) {
+        if !self.is_program(first, &TEXT_PROGRAMS, context) {
             let slow_count = |reader: &Self| reader.slow.get(&context.file).map_or(0, Vec::len);
             let count_before = slow_count(self);
             self.start(words, None, input, context);
@@ -568,6 +569,13 @@ impl Reader<'_> {
                 is_after_option = true;
                 continue;
             }
+            let is_path = word.text.contains('/') || interpreter.is_some() || word.names_a_script();
+            // A file of the repository is a script, whatever its name is.
+            if is_path {
+                if let Place::File(path) = self.place(word, context) {
+                    return self.script(&path, interpreter, context);
+                }
+            }
             let is_function = word
                 .literal()
                 .is_some_and(|name| self.functions.contains(name));
@@ -638,13 +646,12 @@ impl Reader<'_> {
                 return;
             }
 
-            if word.text.contains('/') || interpreter.is_some() || word.names_a_script() {
+            if is_path {
                 match self.place(word, context) {
-                    Place::File(path) => return self.script(&path, interpreter, context),
                     Place::Outside if interpreter.is_none() => {
                         return self.behind(rest, input, context);
                     }
-                    Place::Outside => return,
+                    Place::Outside | Place::File(_) => return,
                     Place::Missing if !is_after_option || word.names_a_script() => {
                         return self.refuse(&context.file, no_file(word));
                     }
@@ -701,12 +708,17 @@ impl Reader<'_> {
         }
     }
 
-    /// Whether the program of `word` reads a file as data. A script of the
-    /// repository can have the same name, thus a path must point outside.
+    /// Whether the program of `word` reads a file as data.
     fn only_reads(&self, word: &Word, context: &Context) -> bool {
         [&READERS[..], &LINTERS, &TEXT_PROGRAMS]
             .iter()
-            .any(|names| word.is_one_of(names))
+            .any(|names| self.is_program(word, names, context))
+    }
+
+    /// Whether `word` is one of the programs `names`. A script of the repository
+    /// can have the same name, thus a path must point outside.
+    fn is_program(&self, word: &Word, names: &[&str], context: &Context) -> bool {
+        word.is_one_of(names)
             && (!word.text.contains('/') || matches!(self.place(word, context), Place::Outside))
     }
 
