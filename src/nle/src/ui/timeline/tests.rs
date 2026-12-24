@@ -3264,3 +3264,21 @@ fn a_redaction_of_a_project_that_does_not_render_shows_no_mark() {
         assert_eq!(redaction_mark_count(&html), count, "{html}");
     }
 }
+
+#[test]
+fn a_mark_that_starts_before_the_window_shows_at_the_left_edge() {
+    // The largest zoom puts the two redactions 6 pixels apart. The window
+    // starts between them.
+    let view = View::default()
+        .zoom(start_extent(), f64::MAX, 0.0)
+        .pan(start_extent(), 20_003.0);
+    let frame = view.frame(start_extent());
+    let marks = redaction_marks(&[20.0, 20.006], frame);
+    let [mark] = marks[..] else {
+        panic!("the window shows the marks {marks:?}")
+    };
+    assert_eq!(mark.count, 2);
+    assert!(frame.x_of(mark.start) < 0.0, "{frame:?}");
+
+    assert_eq!(RedactionRow::of(&mark, frame).x, 0.0);
+}
