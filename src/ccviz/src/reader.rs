@@ -228,13 +228,18 @@ struct FileReading {
     complete: bool,
 }
 
-/// Reads one transcript. The entries before a fault stay in the result.
+/// Reads one transcript.
 fn read_file(path: &Path) -> FileReading {
+    match File::open(path) {
+        Ok(file) => read_lines(BufReader::new(file)),
+        Err(_) => FileReading::default(),
+    }
+}
+
+/// Reads the lines of one transcript. The entries before a fault stay in the
+/// result.
+fn read_lines(mut file: impl BufRead) -> FileReading {
     let mut reading = FileReading::default();
-    let Ok(file) = File::open(path) else {
-        return reading;
-    };
-    let mut file = BufReader::new(file);
     let mut names = Names::default();
     let mut line = Vec::new();
     loop {
@@ -391,6 +396,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::fs;
+    use std::io::Read;
     use std::sync::Mutex;
 
     /// A projects directory of one test.
@@ -503,6 +509,47 @@ mod tests {
             .read();
 
         assert_eq!((reading.entries.len(), reading.skipped_lines), (1, 5));
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_costs_only_that_line() {
+        let bytes = [USER.as_bytes(), &[0xff], USER.as_bytes()].join(&b'\n');
+
+        let reading = read_lines(bytes.as_slice());
+
+        assert_eq!(
+            (
+                reading.entries.len(),
+                reading.skipped_lines,
+                reading.complete
+            ),
+            (2, 1, true)
+        );
+    }
+
+    /// A reader that always gives an error.
+    struct Fault;
+
+    impl io::Read for Fault {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("a fault"))
+        }
+    }
+
+    #[test]
+    fn the_entries_before_a_fault_in_the_read_stay() {
+        let text = format!("{USER}\n");
+
+        let reading = read_lines(BufReader::new(text.as_bytes().chain(Fault)));
+
+        assert_eq!(
+            (
+                reading.entries.len(),
+                reading.skipped_lines,
+                reading.complete
+            ),
+            (1, 0, false)
+        );
     }
 
     #[test]
