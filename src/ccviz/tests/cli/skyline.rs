@@ -183,9 +183,9 @@ fn the_defaults_are_sculta_on_path_and_two_files_in_the_current_directory() {
             "eval",
             "--strict",
             "--out",
-            "ccviz-skyline.glb",
+            "./ccviz-skyline.glb",
             "--render",
-            "ccviz-skyline.png"
+            "./ccviz-skyline.png"
         ]
     );
     assert_eq!(stdout(&output), "ccviz-skyline.glb\nccviz-skyline.png\n");
@@ -204,8 +204,31 @@ fn a_second_image_goes_to_out_because_sculta_keeps_only_the_last_render() {
     let (_, options) = arguments.split_last().expect("arguments");
     assert_eq!(
         options,
-        ["eval", "--strict", "--render", "one.png", "--out", "two.png"]
+        [
+            "eval",
+            "--strict",
+            "--render",
+            "./one.png",
+            "--out",
+            "./two.png"
+        ]
     );
+}
+
+#[test]
+fn sculta_gets_no_output_that_it_reads_as_an_option() {
+    let fixture = Fixture::new();
+    let fake = FakeSculta::new(&fixture);
+
+    let mut command = fixture.skyline(&["--output=--m.glb", "--sculta"]);
+    let output = run(command.arg(fake.path()));
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let arguments = fake.arguments();
+    let (_, options) = arguments.split_last().expect("arguments");
+    assert_eq!(options, ["eval", "--strict", "--out", "./--m.glb"]);
+    // The command prints the path that the user gave.
+    assert_eq!(stdout(&output), "--m.glb\n");
 }
 
 #[test]
@@ -345,7 +368,7 @@ fn a_sculta_that_fails_gives_its_first_lines_and_the_script() {
     );
     // The command to run again is ready for a shell.
     let again = format!(
-        "'{}' 'eval' '--strict' '--out' 'a model.glb' '{}'",
+        "'{}' 'eval' '--strict' '--out' './a model.glb' '{}'",
         fake.path().display(),
         script.display()
     );
