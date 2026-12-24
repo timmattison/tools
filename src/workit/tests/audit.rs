@@ -1586,6 +1586,24 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
             &[(checks.0, SLOW, 1)],
         );
     }
+    // `"$@"` is one word and many arguments, thus `shift` does not remove it.
+    for (functions, call) in [
+        (
+            "step() { shift; \"$@\"; }\nmain() { step \"$@\"; }",
+            "main build ./scripts/checks.sh",
+        ),
+        (
+            "step() { shift; \"$@\"; }\nmain() { step label \"$@\"; }",
+            "main ./scripts/checks.sh",
+        ),
+        (
+            "step() { shift 2; \"$@\"; }\nmain() { step label \"$@\"; }",
+            "main build ./scripts/checks.sh",
+        ),
+    ] {
+        let hook = format!("{functions}\n{call}\n");
+        assert_hook(&hook, &[checks], &[(checks.0, SLOW, 1)]);
+    }
     // With no words of its own, a sourced file has the arguments of its caller.
     assert_hook(
         "run() { . ./scripts/run.sh; }\nrun ./scripts/checks.sh\n",
@@ -1633,6 +1651,23 @@ fn the_words_after_a_shift_that_can_run_or_not_are_not_read() {
         let hook = format!("{function}\nrun cargo fmt\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
+    // Nobody knows how many arguments such a word is.
+    for word in ["\"${CMD[@]}\"", "$CMD"] {
+        let hook = format!("step() {{ shift; \"$@\"; }}\nstep {word}\n");
+        assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+    // A word in quotes is one argument.
+    assert_hook(
+        "step() { shift; \"$@\"; }\nstep \"$label\" cargo fmt\n",
+        &[],
+        &[],
+    );
+    // The caller gets the unknown number, and it has no words.
+    assert_hook(
+        &format!("{in_branch}\nmain() {{ run \"$@\"; }}\nmain\n"),
+        &[],
+        &[],
+    );
     // With no words, there is nothing to read.
     assert_hook(&format!("{in_branch}\nrun\n"), &[], &[]);
     // Inside the chain and the subshell, the `shift` is known.
