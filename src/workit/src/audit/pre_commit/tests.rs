@@ -105,6 +105,10 @@ const UNSEEN_BEHIND_UNKNOWN_PROGRAM: [&str; 5] = [
     "./scripts/ci-$NAME.sh",
 ];
 
+/// The command that the audit does not see after `cd $DIR`. It does not know the
+/// directory, thus it cannot know if the script is there.
+const UNSEEN_IN_UNKNOWN_DIRECTORY: &str = "sh -c \"cd $DIR && cargo run -- ./scripts/checks.sh\"\n";
+
 /// The hooks with a fast command that correctly get a finding. The audit does
 /// not know the directory after `cd $DIR`, thus it cannot read the script there.
 const UNKNOWN_DIRECTORY_HOOKS: [&str; 3] = [
@@ -234,6 +238,7 @@ fn no_form_of_a_slow_command_is_clean() {
     let limit: Vec<_> = UNKNOWN_PROGRAM_STARTS
         .iter()
         .flat_map(|start| UNSEEN_BEHIND_UNKNOWN_PROGRAM.map(|command| hook(start, command)))
+        .chain([UNSEEN_IN_UNKNOWN_DIRECTORY.to_owned()])
         .collect();
     assert_eq!(clean, limit);
 }
