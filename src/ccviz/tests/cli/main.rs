@@ -6,6 +6,8 @@
 #![warn(clippy::pedantic)]
 #![warn(clippy::indexing_slicing)]
 
+mod replay;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
