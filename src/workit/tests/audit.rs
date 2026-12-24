@@ -2009,6 +2009,32 @@ fn a_package_manager_names_its_script_after_its_options() {
 }
 
 #[test]
+fn the_arguments_name_the_script_of_a_package_manager() {
+    let web = ("web/package.json", SLOW, 1);
+    let not_read = (HOOK, NOT_READ, 1);
+    for (function, call, expected) in [
+        ("run() { pnpm --dir \"$@\"; }", "run web check", Some(web)),
+        ("run() { nice pnpm \"$@\"; }", "run -C web check", Some(web)),
+        (
+            "run() { cd web; pnpm --reporter silent \"$@\"; }",
+            "run check",
+            Some(web),
+        ),
+        (
+            "run() { yarn workspace \"$@\"; }",
+            "run web check",
+            Some(not_read),
+        ),
+        ("run() { pnpm \"$@\"; }", "run check", None),
+        ("run() { pnpm eslint \"$@\"; }", "run web", None),
+    ] {
+        let hook = format!("{function}\n{call}\n");
+        let expected: Vec<_> = expected.into_iter().collect();
+        assert_hook(&hook, &TWO_DIRECTORIES, &expected);
+    }
+}
+
+#[test]
 fn each_command_that_runs_the_script_test_is_read() {
     let package = r#"{"scripts": {"t": "tsc", "test": "cargo test"}}"#;
     let files = [("package.json", package)];
