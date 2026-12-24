@@ -5,6 +5,7 @@
 //! than the replay. Thus no gap of play time is longer than the limit, and a
 //! short gap stays shorter than a long gap.
 
+use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use chrono::{DateTime, Utc};
@@ -12,6 +13,19 @@ use chrono::{DateTime, Utc};
 use crate::reader::FileEventKind;
 use crate::replay::project::{Activity, Actor};
 use crate::replay::tree::Tree;
+
+/// The count of milliseconds in one second.
+const MILLIS_PER_SECOND: u64 = 1_000;
+/// The longest time before the first event.
+const LEAD_LIMIT: Millis = 1_000;
+/// A short replay gives this part of its duration to the time before the first
+/// event: one in this count.
+const LEAD_SHARE: u64 = 10;
+/// The longest time after the last event.
+const TAIL_LIMIT: Millis = 2_000;
+/// A short replay gives this part of its duration to the time after the last
+/// event: one in this count.
+const TAIL_SHARE: u64 = 5;
 
 /// How long the replay is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,14 +92,93 @@ pub struct Timeline {
 /// even sample of the changes, with no read.
 #[must_use]
 pub fn sample(activities: Vec<Activity>, limit: NonZeroUsize) -> Vec<Activity> {
-    let _ = limit;
+    let limit = limit.get();
+    if activities.len() <= limit {
+        return activities;
+    }
+    let is_change = |activity: &Activity| activity.kind == FileEventKind::Change;
+    let changes = activities.iter().filter(|one| is_change(one)).count();
+    let reads = activities.len() - changes;
+    let mut change_sample = EvenSample::new(limit.min(changes), changes);
+    let mut read_sample = EvenSample::new(limit.saturating_sub(changes), reads);
+    let mut activities = activities;
+    activities.retain(|activity| {
+        if is_change(activity) {
+            change_sample.keeps_next()
+        } else {
+            read_sample.keeps_next()
+        }
+    });
     activities
+}
+
+/// Picks `keep` items of `of` items, with equal space between them.
+struct EvenSample {
+    keep: usize,
+    of: usize,
+    sum: usize,
+}
+
+impl EvenSample {
+    /// `keep` is at most `of`.
+    fn new(keep: usize, of: usize) -> Self {
+        Self { keep, of, sum: 0 }
+    }
+
+    /// Whether the sample holds the next item.
+    fn keeps_next(&mut self) -> bool {
+        self.sum = self.sum.saturating_add(self.keep);
+        let keeps = self.keep > 0 && self.sum >= self.of;
+        if keeps {
+            self.sum -= self.of;
+        }
+        keeps
+    }
+}
+
+/// The time before the first event and the time after the last event, for a
+/// replay of `duration` milliseconds.
+fn margins(duration: Millis) -> (Millis, Millis) {
+    (
+        LEAD_LIMIT.min(duration / LEAD_SHARE),
+        TAIL_LIMIT.min(duration / TAIL_SHARE),
+    )
 }
 
 /// The play time of each event. `times` are the real times, in their order.
 fn play_times(times: &[DateTime<Utc>], pace: Pace) -> Vec<Millis> {
-    let _ = pace;
-    vec![0; times.len()]
+    let duration = u64::from(pace.duration.get()) * MILLIS_PER_SECOND;
+    let max_gap = u64::from(pace.max_gap.get()) * MILLIS_PER_SECOND;
+    let (lead, tail) = margins(duration);
+    let space = duration - lead - tail;
+
+    let mut before = times.first();
+    let offsets: Vec<Millis> = times
+        .iter()
+        .scan(0_u64, |offset, time| {
+            let gap = before.map_or(0, |before| {
+                let gap = time.signed_duration_since(*before).num_milliseconds();
+                u64::try_from(gap).unwrap_or(0)
+            });
+            before = Some(time);
+            *offset = offset.saturating_add(gap.min(max_gap));
+            Some(*offset)
+        })
+        .collect();
+    let total = offsets.last().copied().unwrap_or(0);
+
+    offsets
+        .into_iter()
+        .map(|offset| {
+            // The replay never goes slower than the real time.
+            if total <= space {
+                return lead + offset;
+            }
+            let scaled = u128::from(offset) * u128::from(space) / u128::from(total);
+            // `offset` is at most `total`, thus `scaled` is at most `space`.
+            lead + u64::try_from(scaled).unwrap_or(space)
+        })
+        .collect()
 }
 
 impl Timeline {
@@ -93,11 +186,47 @@ impl Timeline {
     /// one. An activity whose path is not in the tree goes to the root.
     #[must_use]
     pub fn new(activities: &[Activity], tree: &Tree<'_>, pace: Pace) -> Self {
-        let _ = (activities, tree, play_times(&[], pace));
+        let times: Vec<_> = activities.iter().map(|activity| activity.time).collect();
+        let (lead, tail) = margins(u64::from(pace.duration.get()) * MILLIS_PER_SECOND);
+
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut track_of: HashMap<&Actor, usize> = HashMap::new();
+        let mut events = Vec::with_capacity(activities.len());
+        for (activity, time) in activities.iter().zip(play_times(&times, pace)) {
+            let node = tree.node_of(&activity.path).unwrap_or(Tree::ROOT);
+            let track = *track_of.entry(&activity.actor).or_insert_with(|| {
+                tracks.push(Track {
+                    actor: activity.actor.clone(),
+                    keyframes: vec![Keyframe {
+                        time: time.saturating_sub(lead),
+                        node: Tree::ROOT,
+                    }],
+                });
+                tracks.len() - 1
+            });
+            if let Some(track) = tracks.get_mut(track) {
+                track.keyframes.push(Keyframe { time, node });
+            }
+            events.push(PlayEvent {
+                time,
+                at: activity.time,
+                track,
+                node,
+                kind: activity.kind,
+            });
+        }
+        for track in &mut tracks {
+            if let Some(&last) = track.keyframes.last() {
+                track.keyframes.push(Keyframe {
+                    time: last.time + tail,
+                    node: last.node,
+                });
+            }
+        }
         Self {
-            length: 0,
-            tracks: Vec::new(),
-            events: Vec::new(),
+            length: events.last().map_or(0, |event| event.time + tail),
+            tracks,
+            events,
         }
     }
 }
