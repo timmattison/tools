@@ -87,7 +87,7 @@ pub enum Appearance {
 
 impl Appearance {
     /// The label color of the appearance. The label takes it over an empty
-    /// pixel, and the frame takes it everywhere.
+    /// pixel, and the frame of [`render`] takes it everywhere.
     #[must_use]
     pub fn label(self) -> Rgba {
         match self {
@@ -96,8 +96,8 @@ impl Appearance {
         }
     }
 
-    /// The color of the frame. The frame and the label text both take the
-    /// label color of the appearance.
+    /// The color of the frame that [`render`] draws: the label color of the
+    /// appearance.
     #[must_use]
     pub fn frame(self) -> Rgba {
         self.label()
@@ -480,8 +480,9 @@ impl Coverage {
     }
 }
 
-/// The glyphs of the label: how much they cover each pixel when AppKit draws
-/// them in the label color of each appearance.
+/// The glyphs of the label: how much they cover each pixel in the label color
+/// of each appearance. They come from AppKit, or from a
+/// [bitmap font](Glyphs::bitmap).
 ///
 /// AppKit draws white text a little bolder than black text, so the same text
 /// covers more of each pixel in white, the label color of the dark

@@ -57,8 +57,8 @@
 //!   copy.
 //! - [`text`] — the lines of the menu, and the JSON line of `--sample` and
 //!   `--stream`, with its parse.
-//! - [`view`] — the samples and the last error that the status item shows, and
-//!   the rules of each mode that change them.
+//! - [`view`] — the samples and the last error of one host, and the rules of
+//!   each mode that change them.
 //! - [`procfs`] — the parse of the four files of `/proc` that the reader of
 //!   Linux reads. It reads no file, so its tests run on each platform.
 //! - `reader` (macOS and Linux) — the one module that calls the kernel. On
