@@ -42,6 +42,12 @@ pub(crate) fn leave_raw_mode() {
     }
 }
 
+/// Tell whether this process put the terminal into raw mode. On Unix, the answer
+/// does not touch the terminal. A terminal that does not answer counts as not raw.
+pub(crate) fn is_raw() -> bool {
+    crossterm::terminal::is_raw_mode_enabled().unwrap_or(false)
+}
+
 /// Why [`next_event`] cannot give the events of the terminal.
 pub(crate) enum NoEvents {
     /// [`is_usable`] says no. That can change, for example after `fg`.
