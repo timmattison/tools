@@ -1057,7 +1057,8 @@ fn assert_screen(
 /// masked screen. At the start of the range and after it, it must show the
 /// screen of the original, the cursor included, with no mask. Outside the
 /// range it must also have the default colors that OSC 10 and OSC 11 gave the
-/// original.
+/// original. At each time, inside the range too, it must have the look of the
+/// cursor of the original.
 ///
 /// Returns the rendered recording.
 fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &Shape) -> Recording {
@@ -1100,6 +1101,7 @@ fn assert_range_property(stream: &[(f64, &str)], start: f64, end: f64, shape: &S
         let mask: Option<(&[usize], &[usize])> =
             inside.then_some((rows.as_slice(), columns.as_slice()));
         assert_screen(&reference, &output, mask, &label);
+        assert_eq!(output.cursor_look(), reference.cursor_look(), "{label}");
         if !inside {
             assert_eq!(
                 (output.foreground_override(), output.background_override()),
@@ -1155,6 +1157,17 @@ fn a_range_gives_the_pen_back_after_the_range() {
         (5.0, "\x1b[38;2;10;20;30mrgb \x1b[48;5;200mindexed\x1b[95m"),
         (7.0, "after one\r\nafter two"),
         (8.0, "\x1b[0mplain"),
+    ];
+
+    assert_range_property_each_shape(&stream, 3.0, 6.0);
+}
+
+#[test]
+fn a_range_keeps_the_look_of_the_cursor_and_gives_it_back_after_the_range() {
+    let stream = [
+        (1.0, "\x1b[5 q\x1b]12;#123456\x07ab"),
+        (4.0, "\x1b[4 qcd"),
+        (7.0, "ef"),
     ];
 
     assert_range_property_each_shape(&stream, 3.0, 6.0);

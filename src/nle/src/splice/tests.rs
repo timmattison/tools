@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use termstate::{ColorSource, TerminalState, TerminalTheme};
+use termstate::{ColorSource, CursorLook, TerminalState, TerminalTheme};
 
 use super::cut_text;
 use crate::pipeline::FilterRegistry;
@@ -115,8 +115,8 @@ fn rendered_screen(project: &EditProject, time: f64) -> TerminalState {
     })
 }
 
-/// Assert that the top-left `width` by `height` cells, the cursor, and the pen
-/// of `actual` equal those of `expected`.
+/// Assert that the top-left `width` by `height` cells, the cursor, the look of
+/// the cursor, and the pen of `actual` equal those of `expected`.
 fn assert_same_screen(actual: &TerminalState, expected: &TerminalState, width: u16, height: u16) {
     for row in 0..usize::from(height) {
         for column in 0..usize::from(width) {
@@ -129,6 +129,7 @@ fn assert_same_screen(actual: &TerminalState, expected: &TerminalState, width: u
     }
     assert_eq!(actual.get_cursor_position(), expected.get_cursor_position());
     assert_eq!(pen_of(actual), pen_of(expected));
+    assert_eq!(actual.cursor_look(), expected.cursor_look());
 }
 
 #[test]
@@ -217,6 +218,65 @@ fn a_trimmed_clip_keeps_the_sets_of_g0_and_g1_of_its_source_at_the_in_point() {
         [row_text(&actual, 0), row_text(&actual, 1)],
         ["text", "┌─┐"]
     );
+}
+
+// Tests of the look of the cursor at a cut and at an in point (rules 6 and 11).
+
+/// A source that writes `look` and then text before 2.5, and one event after
+/// 2.5.
+fn look_source(look: &str) -> Recording {
+    recording(
+        20,
+        5,
+        vec![output(0.5, look), output(1.0, "text"), output(3.0, "after")],
+        4.0,
+    )
+}
+
+#[test]
+fn a_trimmed_clip_keeps_the_look_of_the_cursor_of_its_source_at_the_in_point() {
+    for look in [
+        "",
+        "\x1b[6 q",
+        "\x1b[3 q",
+        "\x1b[1 q",
+        "\x1b[?12h",
+        "\x1b]12;#0a0b0c\x07",
+        "\x1b[5 q\x1b]12;#ff8800\x07",
+        "\x1b[5 q\x1b[!p",
+    ] {
+        let source = look_source(look);
+        let expected = screen_of(20, 5, &source.events, |time| time < 2.5);
+        let earlier = recording(20, 5, vec![output(0.0, "\x1b[3 q\x1b]12;#00ff00\x07")], 1.0);
+        let first = project_of(vec![clip(1, source.clone(), 2.5, 0.0)]);
+        let second = project_of(vec![clip(1, earlier, 0.0, 0.0), clip(2, source, 2.5, 1.0)]);
+
+        for (project, start) in [(first, 0.0), (second, 1.0)] {
+            println!("look {look:?}, a clip at {start} s");
+            assert_same_screen(&rendered_screen(&project, start), &expected, 20, 5);
+        }
+    }
+}
+
+#[test]
+fn the_next_clip_starts_with_the_default_look_of_the_cursor() {
+    let fade = fade_of(0.5, FadeTarget::Black, PreviewTheme::Auto);
+    // The look comes before the window of the fade, then in the window.
+    for transition in [Transition::Cut, fade] {
+        for time in [0.0, 1.75] {
+            let a = recording(4, 2, vec![output(time, "\x1b[5 q\x1b]12;#ff8800\x07")], 2.0);
+            let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
+            let project = faded_project(a, transition, b);
+
+            let actual = rendered_screen(&project, 2.0);
+
+            assert_eq!(
+                actual.cursor_look(),
+                CursorLook::default(),
+                "{transition:?}, the look at {time} s"
+            );
+        }
+    }
 }
 
 // Tests of the fade at a cut (rule 12).
