@@ -21,6 +21,12 @@ pub enum InstallError {
         /// The fact, and then the next step.
         problem: String,
     },
+    /// The URL holds a user name or a password. The text does not show the URL.
+    #[error(
+        "the URL holds a user name or a password, and the editor writes the URL of a plugin to a \
+         file that other programs can read. Remove that part of the URL."
+    )]
+    Credentials,
     /// The server sends the editor to an address that is not on `https`.
     #[error(
         "the server of {url} sends the editor to {target}, which is not on `https`. The editor \

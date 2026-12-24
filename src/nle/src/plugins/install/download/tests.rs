@@ -76,14 +76,24 @@ fn a_url_that_names_no_plugin_on_https_is_refused() {
         ("https://example.com/plugin.wasm", "`plugin.json`"),
         ("https://example.com/plugin.json/", "`plugin.json`"),
         ("https://example.com/", "`plugin.json`"),
-        ("https://tim:secret@example.com/plugin.json", "password"),
-        ("https://tim@example.com/plugin.json", "password"),
     ];
     for (url, text) in refused {
         let error = PluginUrl::parse(url).expect_err(url);
         assert!(matches!(error, InstallError::Url { .. }), "{url}: {error}");
         assert!(error.to_string().contains(text), "{url}: {error}");
-        assert!(!error.to_string().contains("secret"), "{error}");
+    }
+}
+
+/// The window shows the error, thus the error must not show the password.
+#[test]
+fn a_url_with_a_user_name_or_a_password_is_refused() {
+    for user in ["tim:secret", "tim", ":secret"] {
+        for scheme in ["https", "http"] {
+            let url = format!("{scheme}://{user}@example.com/plugin.json");
+            let error = PluginUrl::parse(&url).expect_err(user);
+            assert!(matches!(error, InstallError::Credentials), "{error}");
+            assert!(!error.to_string().contains("secret"), "{error}");
+        }
     }
 }
 
