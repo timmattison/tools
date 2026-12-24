@@ -159,8 +159,10 @@ impl LiveHost<Reader> {
 mod tests {
     use super::*;
     use crate::cpu::Ticks;
+    use crate::load::Load;
     use crate::sample::Sample;
     use std::cell::RefCell;
+    use std::num::NonZeroU32;
 
     /// The number of samples that the views of the tests hold.
     const CAPACITY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
@@ -192,6 +194,7 @@ mod tests {
             },
             pressure_level: 1,
             free_percent: 60,
+            load: Load::new(0.5, NonZeroU32::MIN).unwrap(),
         }
     }
 

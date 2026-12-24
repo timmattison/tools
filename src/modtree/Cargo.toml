@@ -1,0 +1,18 @@
+[package]
+name = "modtree"
+version = "0.1.0"
+edition.workspace = true
+description = "Reads the module tree of a Rust target, and says whether it holds a test"
+license = "MIT"
+
+[dependencies]
+# `span-locations` gives the line of a file that does not parse.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

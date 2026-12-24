@@ -37,12 +37,16 @@ use objc2_foundation::{
     NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
-use crate::chart::{render, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba, FRAME_POINTS};
+use crate::chart::{
+    render, Alignment, Appearance, Coverage, Geometry, Glyphs, Pixmap, Rgba, TextArea,
+};
 use crate::connection::Remote;
 use crate::interval::Interval;
 use crate::live::LiveHost;
+use crate::load::Load;
 use crate::reader::Reader;
 use crate::text::{menu_titles, Origin, MENU_LINES, QUIT_TITLE};
+use crate::view::View;
 
 /// The exit status of a start off the main thread.
 const EXIT_NOT_MAIN_THREAD: u8 = 1;
@@ -108,7 +112,8 @@ const BYTES_PER_PIXEL: usize = 4;
 /// The bits in one pixel.
 const BITS_PER_PIXEL: isize = 32;
 
-/// The size of the system font of the label at the top of the charts, in points.
+/// The size of the system font of the load text and of the label at the top of the
+/// charts, in points.
 const LABEL_FONT_POINTS: f64 = 7.0;
 
 /// The values that a `Monitor` holds.
@@ -243,28 +248,20 @@ impl Monitor {
 
         let line_height = label_line_height();
         let host = self.ivars().host.borrow();
-        let mut drawings: Vec<(Geometry, Pixmap)> = scales
+        let pixmaps: Vec<Pixmap> = scales
             .iter()
             .map(|&scale| {
                 let geometry =
                     Geometry::from_status_bar(thickness, f64::from(scale), Some(line_height));
-                (
-                    geometry,
-                    render(host.view().history(), geometry, appearance),
-                )
+                host_image(host.view(), host.origin().host, geometry, appearance)
             })
             .collect();
-        let Some((_, first)) = drawings.first() else {
+        let Some(first) = pixmaps.first() else {
             return;
         };
         let points = points_of(first);
-        let label = host.origin().host;
         let image = NSImage::initWithSize(NSImage::alloc(), points);
-        for (geometry, pixmap) in &mut drawings {
-            if let Some(rect) = label_rect(*geometry) {
-                // A refused step leaves the charts of this scale with no label.
-                draw_label(pixmap, label, rect, appearance);
-            }
+        for pixmap in &pixmaps {
             let Some(representation) = bitmap_representation(
                 pixmap.width(),
                 pixmap.height(),
@@ -411,13 +408,30 @@ fn opaque([red, green, blue, _]: Rgba) -> Rgba {
     [red, green, blue, u8::MAX]
 }
 
+/// The image of one host: the charts of `view`, the load of `view`, and the `name` of
+/// the host.
+///
+/// The image has no load when the view has no load, and when the bar is too thin for
+/// two rows of text. If AppKit refuses a step for a text, the image does not have that
+/// text.
+fn host_image(view: &View, name: &str, geometry: Geometry, appearance: Appearance) -> Pixmap {
+    let mut pixmap = render(view.history(), geometry, appearance);
+    if let Some(areas) = geometry.text_areas() {
+        draw_label(&mut pixmap, name, areas.name, appearance);
+        if let (Some(load), Some(area)) = (view.load(), areas.load) {
+            draw_load(&mut pixmap, load, area, appearance);
+        }
+    }
+    pixmap
+}
+
 /// The share of each pixel of `pixmap` that the glyphs of `text` cover when
-/// AppKit draws them into `rect` in `ink`.
+/// AppKit draws them into `area` in `ink`.
 ///
 /// AppKit draws the glyphs alone into a transparent bitmap of the size of
 /// `pixmap`. The ink must be opaque, so the alpha of each pixel is the
 /// coverage. Returns `None` when AppKit refuses a step.
-fn coverage_in(pixmap: &Pixmap, text: &str, rect: NSRect, ink: Rgba) -> Option<Coverage> {
+fn coverage_in(pixmap: &Pixmap, text: &str, area: TextArea, ink: Rgba) -> Option<Coverage> {
     let transparent = vec![0; pixmap.bytes().len()];
     let representation = bitmap_representation(
         pixmap.width(),
@@ -425,7 +439,8 @@ fn coverage_in(pixmap: &Pixmap, text: &str, rect: NSRect, ink: Rgba) -> Option<C
         &transparent,
         points_of(pixmap),
     )?;
-    if !draw_text(&representation, text, rect, ink) {
+    let rect = rect_of(pixmap, area);
+    if !draw_text(&representation, text, rect, area.alignment, ink) {
         return None;
     }
     Coverage::new(
@@ -435,30 +450,42 @@ fn coverage_in(pixmap: &Pixmap, text: &str, rect: NSRect, ink: Rgba) -> Option<C
     )
 }
 
-/// The glyphs of `text` in `rect` of `pixmap`, in the label color of each
+/// The glyphs of `text` in `area` of `pixmap`, in the label color of each
 /// appearance. Returns `None` when AppKit refuses a step.
-fn label_glyphs(pixmap: &Pixmap, text: &str, rect: NSRect) -> Option<Glyphs> {
+fn glyphs_in(pixmap: &Pixmap, text: &str, area: TextArea) -> Option<Glyphs> {
     let ink = |appearance: Appearance| opaque(appearance.label());
     Glyphs::new(
-        coverage_in(pixmap, text, rect, ink(Appearance::Light))?,
-        coverage_in(pixmap, text, rect, ink(Appearance::Dark))?,
+        coverage_in(pixmap, text, area, ink(Appearance::Light))?,
+        coverage_in(pixmap, text, area, ink(Appearance::Dark))?,
     )
 }
 
-/// Paints the label `text` into `rect` of `pixmap`, in the colors of
+/// Paints the label `text` into `area` of `pixmap`, in the colors of
 /// `appearance`.
 ///
-/// `rect` is in points, with its origin at the bottom left of the image. The
-/// glyphs come from AppKit, and [`Pixmap::paint_label`] paints them. Returns
+/// The glyphs come from AppKit, and [`Pixmap::paint_label`] paints them. Returns
 /// `false` when AppKit refuses a step. The pixmap then stays as it was.
-fn draw_label(pixmap: &mut Pixmap, text: &str, rect: NSRect, appearance: Appearance) -> bool {
-    label_glyphs(pixmap, text, rect)
+fn draw_label(pixmap: &mut Pixmap, text: &str, area: TextArea, appearance: Appearance) -> bool {
+    glyphs_in(pixmap, text, area)
         .is_some_and(|glyphs| pixmap.paint_label(&glyphs, appearance).is_ok())
 }
 
-/// The line height of the font of the label, in points.
+/// Paints the text of `load` into `area` of `pixmap`, in the color of its level on the
+/// bar of `appearance`.
 ///
-/// The chart module rounds it up to whole points for the label rows.
+/// The glyphs come from AppKit, and [`Pixmap::paint_load`] paints them. Returns
+/// `false` when AppKit refuses a step. The pixmap then stays as it was.
+fn draw_load(pixmap: &mut Pixmap, load: Load, area: TextArea, appearance: Appearance) -> bool {
+    glyphs_in(pixmap, &load.to_string(), area).is_some_and(|glyphs| {
+        pixmap
+            .paint_load(&glyphs, load.level(), appearance, area)
+            .is_ok()
+    })
+}
+
+/// The line height of the font of the two texts, in points.
+///
+/// The chart module rounds it up to whole points for each row of text.
 fn label_line_height() -> f64 {
     let font = NSFont::systemFontOfSize(LABEL_FONT_POINTS);
     font.ascender() - font.descender() + font.leading()
@@ -469,33 +496,32 @@ fn unit_channel(value: u8) -> f64 {
     f64::from(value) / f64::from(u8::MAX)
 }
 
-/// The rectangle of the label, in points, with its origin at the bottom left
-/// of the image. It is `None` when the geometry has no label.
-///
-/// The rectangle spans the image between the two outer frames, so the text
-/// centers across the whole image and never paints over an outer frame. A
-/// centered name crosses the shared border between the two charts.
-fn label_rect(geometry: Geometry) -> Option<NSRect> {
-    let rows = geometry.label_rows_points()?;
-    Some(NSRect::new(
+/// The rectangle of `area` in `pixmap`, in points. An area starts at the top left of
+/// the image, and the rectangle has its origin at the bottom left, as AppKit has it.
+fn rect_of(pixmap: &Pixmap, area: TextArea) -> NSRect {
+    let height = f64::from(area.height);
+    NSRect::new(
         NSPoint::new(
-            f64::from(FRAME_POINTS),
-            f64::from(geometry.image_height_points() - rows.end),
+            f64::from(area.left),
+            f64::from(pixmap.height_points()) - f64::from(area.top) - height,
         ),
-        NSSize::new(
-            f64::from(geometry.image_width_points() - 2 * FRAME_POINTS),
-            f64::from(rows.end - rows.start),
-        ),
-    ))
+        NSSize::new(f64::from(area.width), height),
+    )
 }
 
 /// Draws `text` into `rect` of `representation`, in `color`.
 ///
 /// `rect` is in points, with its origin at the bottom left of the image. The
-/// text is in the system font at [`LABEL_FONT_POINTS`], centered, and
-/// truncated at its end with an ellipsis, so it never makes the image wider.
-/// Returns `false` when AppKit refuses to make a graphics context.
-fn draw_text(representation: &NSBitmapImageRep, text: &str, rect: NSRect, color: Rgba) -> bool {
+/// text is in the system font at [`LABEL_FONT_POINTS`]. The `alignment` gives its place
+/// in the rectangle. A text that is too long ends in an ellipsis, so it never makes
+/// the image wider. Returns `false` when AppKit refuses to make a graphics context.
+fn draw_text(
+    representation: &NSBitmapImageRep,
+    text: &str,
+    rect: NSRect,
+    alignment: Alignment,
+    color: Rgba,
+) -> bool {
     let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(representation) else {
         return false;
     };
@@ -508,7 +534,10 @@ fn draw_text(representation: &NSBitmapImageRep, text: &str, rect: NSRect, color:
         unit_channel(alpha),
     );
     let paragraph = NSMutableParagraphStyle::new();
-    paragraph.setAlignment(NSTextAlignment::Center);
+    paragraph.setAlignment(match alignment {
+        Alignment::Left => NSTextAlignment::Left,
+        Alignment::Center => NSTextAlignment::Center,
+    });
     paragraph.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     // SAFETY: These are constants of AppKit that exist at run time.
     let keys = unsafe {
@@ -642,6 +671,8 @@ pub fn run(interval: Interval, remote: Option<Remote>, on_ready: impl FnOnce()) 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::num::NonZeroU32;
+    use std::ops::Range;
     use std::time::Duration;
 
     use objc2::runtime::AnyObject;
@@ -651,14 +682,21 @@ mod tests {
     use objc2_foundation::{NSDate, NSDictionary, NSObject, NSRunLoop, NSString, NSTimer};
 
     use super::{
-        draw_label, label_line_height, label_rect, start_repeating_timer, LABEL_FONT_POINTS,
+        draw_label, host_image, label_line_height, start_repeating_timer, LABEL_FONT_POINTS,
         TIMER_TOLERANCE,
     };
-    use crate::chart::{render, Appearance, Geometry, Pixmap, Rgba, FRAME_POINTS, SYSTEM};
+    use crate::chart::{
+        render, Appearance, Geometry, Pixmap, Rgba, TextArea, CRITICAL, FRAME_POINTS, LOAD_NEAR,
+        NORMAL, SYSTEM, USER,
+    };
+    use crate::connection::{Event, HostNaming};
     use crate::cpu::{CpuShare, Ticks};
     use crate::history::History;
+    use crate::host::HostName;
+    use crate::load::Load;
     use crate::pressure::Pressure;
     use crate::sample::Sample;
+    use crate::view::{RemoteInput, View};
 
     /// The thickness of the status bar in the label test, in points.
     const THICKNESS: f64 = 22.0;
@@ -670,18 +708,28 @@ mod tests {
     /// the author, and it must fit the label with no ellipsis.
     const LABEL: &str = "M4-Pro-Mac-Mini";
 
+    /// The place of the label.
+    fn name_area(geometry: Geometry) -> TextArea {
+        let areas = geometry.text_areas().expect("the status bar holds a label");
+        areas.name
+    }
+
+    /// The rows of the label, in points from the top of the image.
+    fn name_rows(geometry: Geometry) -> Range<u32> {
+        let area = name_area(geometry);
+        area.top..area.top + area.height
+    }
+
     /// Tells if any pixel of row `y` differs between the two images.
     fn row_changed(before: &Pixmap, after: &Pixmap, y: u32) -> bool {
         (0..after.width()).any(|x| before.pixel(x, y) != after.pixel(x, y))
     }
 
     #[test]
-    fn the_label_paints_the_top_of_the_interior_and_nothing_in_the_bottom_half() {
+    fn the_label_paints_its_own_row_and_nothing_outside_of_it() {
         let geometry =
             Geometry::from_status_bar(THICKNESS, f64::from(LABEL_SCALE), Some(label_line_height()));
-        let rows = geometry
-            .label_rows_points()
-            .expect("the status bar holds a label");
+        let rows = name_rows(geometry);
         let mut pixmap = render(
             &History::new(geometry.columns()),
             geometry,
@@ -691,17 +739,17 @@ mod tests {
         assert!(draw_label(
             &mut pixmap,
             LABEL,
-            label_rect(geometry).expect("the status bar holds a label"),
+            name_area(geometry),
             Appearance::Light
         ));
 
         let top = rows.start * LABEL_SCALE;
         let bottom = rows.end * LABEL_SCALE;
         let middle = (top + bottom) / 2;
-        for y in pixmap.height() / 2..pixmap.height() {
+        for y in (0..top).chain(bottom..pixmap.height()) {
             assert!(
                 !row_changed(&before, &pixmap, y),
-                "the label changed row {y}, in the bottom half"
+                "the label changed row {y}, outside of its row"
             );
         }
         // A drawing in pixels, not in points, fills only one half of the rows.
@@ -722,9 +770,7 @@ mod tests {
     fn the_label_only_darkens_full_columns_in_each_appearance() {
         let geometry =
             Geometry::from_status_bar(THICKNESS, f64::from(LABEL_SCALE), Some(label_line_height()));
-        let rows = geometry
-            .label_rows_points()
-            .expect("the status bar holds a label");
+        let rows = name_rows(geometry);
         let mut history = History::new(geometry.columns());
         for _ in 0..geometry.columns().get() {
             history.push(Sample {
@@ -738,6 +784,7 @@ mod tests {
                     },
                 ),
                 pressure: Pressure::from_raw(1, 0),
+                load: None,
             });
         }
         let columns = u32::try_from(geometry.columns().get()).unwrap();
@@ -751,7 +798,7 @@ mod tests {
             assert!(draw_label(
                 &mut pixmap,
                 LABEL,
-                label_rect(geometry).expect("the status bar holds a label"),
+                name_area(geometry),
                 appearance
             ));
 
@@ -778,16 +825,16 @@ mod tests {
     }
 
     #[test]
-    fn a_thin_bar_has_no_label_rect() {
+    fn a_thin_bar_has_no_text() {
         let geometry = Geometry::from_status_bar(10.0, 2.0, Some(label_line_height()));
-        assert!(label_rect(geometry).is_none());
+        assert!(geometry.text_areas().is_none());
     }
 
     #[test]
     fn the_name_of_a_mac_fits_the_label_with_no_ellipsis() {
         let geometry =
             Geometry::from_status_bar(THICKNESS, f64::from(LABEL_SCALE), Some(label_line_height()));
-        let rect = label_rect(geometry).expect("the status bar holds a label");
+        let label_width = f64::from(name_area(geometry).width);
         let font = NSFont::systemFontOfSize(LABEL_FONT_POINTS);
         // SAFETY: This is a constant of AppKit that exists at run time.
         let key = unsafe { NSFontAttributeName };
@@ -797,11 +844,247 @@ mod tests {
         // expects for it.
         let size = unsafe { NSString::from_str(LABEL).sizeWithAttributes(Some(&attributes)) };
         assert!(
-            size.width <= rect.size.width,
-            "{LABEL} is {} points wide, and the label is {} points wide",
-            size.width,
-            rect.size.width
+            size.width <= label_width,
+            "{LABEL} is {} points wide, and the label is {label_width} points wide",
+            size.width
         );
+    }
+
+    /// The thickness of a status bar with room for one row of text, in points.
+    const THIN: f64 = 14.0;
+
+    /// The cores of the host in the tests of the load.
+    const CORES: NonZeroU32 = NonZeroU32::new(4).unwrap();
+
+    /// A load near [`CORES`].
+    const NEAR: f64 = 3.9;
+
+    /// A load whose text is wider than its place.
+    const LONG: f64 = 12_345.67;
+
+    /// The appearances of the menu bar.
+    const APPEARANCES: [Appearance; 2] = [Appearance::Light, Appearance::Dark];
+
+    /// The geometry of a status bar that is `thickness` points high.
+    fn bar(thickness: f64) -> Geometry {
+        Geometry::from_status_bar(thickness, f64::from(LABEL_SCALE), Some(label_line_height()))
+    }
+
+    /// What is behind the load text.
+    #[derive(Debug, Clone, Copy)]
+    enum Behind {
+        /// No CPU column.
+        Nothing,
+        /// A full CPU column in each column of the chart, in the color [`USER`].
+        Columns,
+    }
+
+    /// The input and the view of a host that sent a full history of samples. Each
+    /// sample has the 1-minute load `average`, or no load.
+    fn host(behind: Behind, average: Option<f64>) -> (RemoteInput, View) {
+        let (user, idle) = match behind {
+            Behind::Nothing => (0, 100),
+            Behind::Columns => (100, 0),
+        };
+        let later = Ticks {
+            user,
+            idle,
+            ..Ticks::default()
+        };
+        let sample = Sample {
+            cpu: CpuShare::between(Ticks::default(), later),
+            pressure: Pressure::from_raw(1, 0),
+            load: average.map(|average| Load::new(average, CORES).expect("the load is good")),
+        };
+        let columns = bar(THICKNESS).columns();
+        let mut input = RemoteInput::new(LABEL.to_owned(), HostNaming::Destination);
+        let mut view = View::new(columns);
+        for _ in 0..columns.get() {
+            let host = HostName::from_raw(LABEL.as_bytes());
+            input.apply(Event::Sample { host, sample }, &mut view);
+        }
+        (input, view)
+    }
+
+    /// The image of a host that sent the load `average`, or no load.
+    fn image(
+        behind: Behind,
+        average: Option<f64>,
+        geometry: Geometry,
+        appearance: Appearance,
+    ) -> Pixmap {
+        let (_, view) = host(behind, average);
+        host_image(&view, LABEL, geometry, appearance)
+    }
+
+    /// The pixels of `after` that are different in `before`, each with its place.
+    fn changes(before: &Pixmap, after: &Pixmap) -> Vec<(u32, u32)> {
+        (0..after.height())
+            .flat_map(|y| (0..after.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| before.pixel(x, y) != after.pixel(x, y))
+            .collect()
+    }
+
+    /// The pixels from the point `start` to the point `start + length`.
+    fn pixels(start: u32, length: u32) -> Range<u32> {
+        start * LABEL_SCALE..(start + length) * LABEL_SCALE
+    }
+
+    /// The image with a load and the image with no load are equal outside of the row
+    /// of the load. Thus the load covers no frame and no pixel of the name, and the
+    /// name is on the same row with and without a load.
+    #[test]
+    fn the_load_paints_only_the_top_row_of_the_cpu_chart() {
+        let geometry = bar(THICKNESS);
+        let areas = geometry.text_areas().expect("the bar holds the texts");
+        let load = areas.load.expect("the bar holds the load");
+        assert_eq!(load.top, FRAME_POINTS);
+        assert_eq!(areas.name.top, load.top + load.height);
+        let rows = pixels(load.top, load.height);
+        let columns = u32::try_from(geometry.columns().get()).unwrap();
+        let interior = pixels(FRAME_POINTS, columns);
+
+        for appearance in APPEARANCES {
+            for behind in [Behind::Nothing, Behind::Columns] {
+                let without = image(behind, None, geometry, appearance);
+                for average in [NEAR, LONG] {
+                    let with = image(behind, Some(average), geometry, appearance);
+                    let changes = changes(&without, &with);
+                    let case = format!("{average} over {behind:?}, {appearance:?}");
+                    assert!(!changes.is_empty(), "{case}: no load text");
+                    for (x, y) in changes {
+                        assert!(
+                            interior.contains(&x) && rows.contains(&y),
+                            "{case}: the load changed ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A text in the center of the CPU chart starts more than one point to the right
+    /// of the left edge of its place.
+    #[test]
+    fn the_load_starts_at_the_left_edge_with_one_empty_point() {
+        let geometry = bar(THICKNESS);
+        for appearance in APPEARANCES {
+            let without = image(Behind::Nothing, None, geometry, appearance);
+            let with = image(Behind::Nothing, Some(NEAR), geometry, appearance);
+            let first = changes(&without, &with).into_iter().map(|(x, _)| x).min();
+            let expected = pixels(FRAME_POINTS + 1, 1);
+            assert!(
+                first.is_some_and(|first| expected.contains(&first)),
+                "{appearance:?}: the first column of the load is {first:?}, not in {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_load_over_cpu_columns_has_a_box_in_the_color_of_its_level() {
+        let geometry = bar(THICKNESS);
+        for appearance in APPEARANCES {
+            for (average, color) in [(1.0, NORMAL), (NEAR, LOAD_NEAR), (9.0, CRITICAL)] {
+                let without = image(Behind::Columns, None, geometry, appearance);
+                let with = image(Behind::Columns, Some(average), geometry, appearance);
+                let changes = changes(&without, &with);
+                let case = format!("{average} on {CORES} cores, {appearance:?}");
+                assert!(
+                    changes.iter().any(|&(x, y)| with.pixel(x, y) == color),
+                    "{case}: no box in the color {color:?}"
+                );
+                // The glyphs are black on the box. The blue channel of yellow is 0
+                // already.
+                let [red, green, blue, _] = color;
+                assert!(
+                    changes.iter().any(|&(x, y)| {
+                        let [r, g, b, _] = with.pixel(x, y);
+                        r < red && g < green && b <= blue
+                    }),
+                    "{case}: no black text on the box"
+                );
+                for (x, y) in changes {
+                    assert_eq!(without.pixel(x, y), USER, "{case}: ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_with_room_for_one_row_shows_only_the_name() {
+        let geometry = bar(THIN);
+        assert_eq!(name_area(geometry).top, FRAME_POINTS);
+        let rows = pixels(FRAME_POINTS, name_area(geometry).height);
+        for appearance in APPEARANCES {
+            let (_, view) = host(Behind::Nothing, Some(NEAR));
+            let charts = render(view.history(), geometry, appearance);
+            let with = host_image(&view, LABEL, geometry, appearance);
+            let name = changes(&charts, &with);
+            assert!(!name.is_empty(), "{appearance:?}: no name");
+            assert!(
+                name.iter().all(|(_, y)| rows.contains(y)),
+                "{appearance:?}: the name is not in the top row"
+            );
+            let without = image(Behind::Nothing, None, geometry, appearance);
+            assert!(
+                changes(&without, &with).is_empty(),
+                "{appearance:?}: the thin bar shows a load"
+            );
+        }
+    }
+
+    /// The load of the last good sample is an old value after the connection ends.
+    #[test]
+    fn a_host_that_failed_shows_its_name_and_no_load() {
+        let geometry = bar(THICKNESS);
+        for appearance in APPEARANCES {
+            let (mut input, mut view) = host(Behind::Columns, Some(NEAR));
+            let without = image(Behind::Columns, None, geometry, appearance);
+            let before = host_image(&view, LABEL, geometry, appearance);
+            assert!(
+                !changes(&without, &before).is_empty(),
+                "{appearance:?}: no load before the end"
+            );
+            let reason = "ssh exited with status 255".to_owned();
+            input.apply(Event::Ended { reason }, &mut view);
+            let after = host_image(&view, LABEL, geometry, appearance);
+            assert!(
+                changes(&without, &after).is_empty(),
+                "{appearance:?}: the failed host shows a load"
+            );
+        }
+    }
+
+    /// The paint of the label has no clip, so this test sees what AppKit draws. The
+    /// paint of the load has a clip, which hides a text that goes past its place.
+    #[test]
+    fn a_text_that_is_too_long_ends_in_an_ellipsis_inside_its_place() {
+        let text = "1234567890123.45";
+        let geometry = bar(THICKNESS);
+        let areas = geometry.text_areas().expect("the bar holds the texts");
+        let load = areas.load.expect("the bar holds the load");
+        let columns = pixels(load.left, load.width);
+        let rows = pixels(load.top, load.height);
+        let view = View::new(geometry.columns());
+        let before = render(view.history(), geometry, Appearance::Light);
+        let mut after = before.clone();
+        assert!(draw_label(&mut after, text, load, Appearance::Light));
+        let changes = changes(&before, &after);
+        assert!(!changes.is_empty(), "no text");
+        // A wider place moves the ellipsis to the right. A text that wraps, or that has
+        // a cut end, is only the start of the text in the wider place.
+        let width = areas.name.width;
+        let mut wider = before;
+        let place = TextArea { width, ..load };
+        assert!(draw_label(&mut wider, text, place, Appearance::Light));
+        let is_different = |&(x, y): &(u32, u32)| after.pixel(x, y) != wider.pixel(x, y);
+        assert!(changes.iter().any(is_different), "no ellipsis");
+        for (x, y) in changes {
+            assert!(
+                columns.contains(&x) && rows.contains(&y),
+                "the text changed ({x}, {y})"
+            );
+        }
     }
 
     /// The interval of the probe timer, in seconds.

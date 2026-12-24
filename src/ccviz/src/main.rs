@@ -5,14 +5,18 @@
 #![warn(clippy::pedantic)]
 #![warn(clippy::indexing_slicing)]
 
+use std::fmt::Display;
 use std::process::ExitCode;
 
+use ccviz::replay::ReplayArgs;
 use ccviz::stream::StreamArgs;
 use clap::error::ErrorKind;
-use clap::{Args as _, Command, Parser, Subcommand};
+use clap::{Args, Command, Parser, Subcommand};
 
 /// The subcommand of [`View::Stream`], as its usage line names it.
 const STREAM_COMMAND: &str = "ccviz stream";
+/// The subcommand of [`View::Replay`], as its usage line names it.
+const REPLAY_COMMAND: &str = "ccviz replay";
 
 /// Draws pictures of the work in the Claude Code transcripts
 #[derive(Parser)]
@@ -31,20 +35,40 @@ enum View {
     /// model, and its thickness is its activity. The page holds names, dates,
     /// and numbers, and it never holds the text of a session.
     Stream(StreamArgs),
+    /// Draws an animation of the sessions of one project, as one HTML file
+    ///
+    /// Each session moves through the files that it reads and changes. The page
+    /// holds the name of the project, the paths of the files below it, times,
+    /// and the start of each session ID. It also holds the names of the files
+    /// outside the project, but not their directories. It never holds the text
+    /// of a session.
+    Replay(ReplayArgs),
 }
 
 fn main() -> ExitCode {
-    let View::Stream(args) = Cli::parse().view;
-    let query = args.query().unwrap_or_else(|error| {
-        StreamArgs::augment_args(Command::new(STREAM_COMMAND))
-            .error(ErrorKind::ArgumentConflict, error)
-            .exit()
-    });
-    match args.run(&query) {
+    let result = match Cli::parse().view {
+        View::Stream(args) => match args.query() {
+            Ok(query) => args.run(&query).map_err(|error| error.to_string()),
+            Err(error) => usage_error::<StreamArgs>(STREAM_COMMAND, error),
+        },
+        View::Replay(args) => match args.range() {
+            Ok(range) => args.run(range).map_err(|error| error.to_string()),
+            Err(error) => usage_error::<ReplayArgs>(REPLAY_COMMAND, error),
+        },
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ccviz: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Stops the process with a usage error of the subcommand `command`, whose
+/// options are `A`.
+fn usage_error<A: Args>(command: &'static str, error: impl Display) -> ! {
+    A::augment_args(Command::new(command))
+        .error(ErrorKind::ArgumentConflict, error)
+        .exit()
 }

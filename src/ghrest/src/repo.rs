@@ -56,6 +56,17 @@ fn is_name_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Splits the path of a remote URL into the owner and the name.
+///
+/// A trailing `/` and a trailing `.git` are optional. Returns `None` for a path
+/// that is not exactly `OWNER/NAME`.
+fn split_owner_and_name(path: &str) -> Option<(&str, &str)> {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.strip_suffix(GIT_SUFFIX).unwrap_or(path);
+    let (owner, name) = path.split_once('/')?;
+    (is_name_part(owner) && is_name_part(name)).then_some((owner, name))
+}
+
 /// A repository on GitHub, named by host, owner, and name.
 ///
 /// `gh pr list` asks one repository for its pull requests. This type holds the
@@ -98,12 +109,7 @@ impl GithubRepo {
         if !wanted {
             return None;
         }
-        let path = path.strip_suffix('/').unwrap_or(path);
-        let path = path.strip_suffix(GIT_SUFFIX).unwrap_or(path);
-        let (owner, name) = path.split_once('/')?;
-        if !is_name_part(owner) || !is_name_part(name) {
-            return None;
-        }
+        let (owner, name) = split_owner_and_name(path)?;
         Some(Self {
             host,
             owner: owner.to_owned(),
@@ -130,6 +136,20 @@ impl GithubRepo {
     pub fn name(&self) -> &str {
         &self.name
     }
+}
+
+/// Reads the URL of a git remote on any network host, and gives `owner/name`.
+///
+/// Use it to name a repository in text. To ask GitHub about a repository, use
+/// [`GithubRepo::from_remote_url`], which also reads the host.
+///
+/// Returns `None` for a local path, for a `file://` URL, and for a path that is
+/// not exactly `OWNER/NAME`.
+#[must_use]
+pub fn owner_and_name(url: &str) -> Option<String> {
+    let (_host, path) = split_host_and_path(url)?;
+    let (owner, name) = split_owner_and_name(path)?;
+    Some(format!("{owner}/{name}"))
 }
 
 impl fmt::Display for GithubRepo {
@@ -248,6 +268,32 @@ mod tests {
         assert!(GithubRepo::from_remote_url(url, Some("")).is_none());
         assert!(GithubRepo::from_remote_url("git@:org/repo.git", Some("")).is_none());
         assert!(GithubRepo::from_remote_url(url, Some("other.example.com")).is_none());
+    }
+
+    #[test]
+    fn the_owner_and_the_name_are_read_on_each_network_host() {
+        for url in [
+            "git@github.com:Owner/na-me.git",
+            "git@github-work:Owner/na-me.git",
+            "https://gitlab.com/Owner/na-me",
+            "ssh://git@git.example.com:2222/Owner/na-me.git/",
+        ] {
+            assert_eq!(owner_and_name(url).as_deref(), Some("Owner/na-me"), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_no_owner_gives_no_owner_and_name() {
+        for url in [
+            "/srv/git/name.git",
+            "../name",
+            "file:///srv/owner/name.git",
+            "https://gitlab.com/group/subgroup/name",
+            "https://example.com/name",
+            "",
+        ] {
+            assert_eq!(owner_and_name(url), None, "{url}");
+        }
     }
 
     #[test]

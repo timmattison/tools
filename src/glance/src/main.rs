@@ -25,8 +25,6 @@ use glance::launch::{self, Mode, Settings};
 use glance::live::LiveHost;
 use glance::matrix::Bands;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use glance::matrix::COLUMNS;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::reader::Reader;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
@@ -144,6 +142,15 @@ struct Cli {
     #[arg(long)]
     local: bool,
 
+    /// Put the CPU chart of one host above its memory chart on the matrix. Each
+    /// chart is then as wide as the matrix and shows the last 62 samples, not 30,
+    /// but it has 30 rows, not 62. Shows one host: this host, or the host of one
+    /// --host. Needs --matrix.
+    // `Selection` holds these rules. clap has no message of our own for them, and
+    // it drops `requires = "matrix"` beside a mode that conflicts with --matrix.
+    #[arg(long)]
+    wide: bool,
+
     /// The path of glance on each host of --host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
     #[arg(
@@ -218,6 +225,7 @@ where
     let selection = Selection {
         matrix: cli.matrix.is_some(),
         local: cli.local,
+        wide: cli.wide,
         remotes: cli.remotes(),
     };
     match selection.hosts() {
@@ -382,6 +390,13 @@ impl Outside for ThisHost {
     }
 }
 
+/// Opens each host of a matrix. `None` is this host. The history of each one holds
+/// as many samples as its band shows.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn live_hosts(hosts: &Bands<Option<Remote>>, interval: Interval) -> Bands<LiveHost<Reader>> {
+    hosts.map(|host| LiveHost::open(host.clone(), interval, hosts.columns()))
+}
+
 /// Shows the charts of `hosts` on the LED matrix at `address`, for at most `count`
 /// frames. The hosts are in the order of the bands from the top, and `None` is
 /// this host.
@@ -419,10 +434,9 @@ fn matrix(
             return ExitCode::from(EXIT_NO_MATRIX);
         }
     };
-    let mut hosts = hosts.map(|host| LiveHost::open(host.clone(), interval, COLUMNS.into()));
     sender::run(
         &mut ThisHost { socket, matrix },
-        &mut hosts,
+        &mut live_hosts(hosts, interval),
         &sender::Settings {
             address,
             interval,
@@ -640,6 +654,84 @@ mod tests {
             let message = refused.to_string();
             assert!(message.contains("from 1 to 3 hosts"), "{message}");
             assert!(message.contains("Usage: glance"), "{message}");
+        }
+    }
+
+    /// The hosts of `glance --matrix` with `arguments`, with the layout of their
+    /// bands.
+    fn matrix_bands(arguments: &[&str]) -> Bands<Option<Remote>> {
+        let matrix = ["glance", "--matrix", "wled.local"];
+        let parsed = super::parse(matrix.iter().chain(arguments));
+        let (_, hosts) = parsed.unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
+        hosts
+    }
+
+    #[test]
+    fn wide_shows_this_host_or_the_host_of_one_host_flag() {
+        let [this_host, b] =
+            [None, Some("b")].map(|name| hosts(&[name], HostNaming::Destination).remove(0));
+        assert_eq!(matrix_bands(&["--wide"]), Bands::wide(this_host.clone()));
+        assert_eq!(matrix_bands(&["--wide", "--host", "b"]), Bands::wide(b));
+        // Without the flag, the charts stay side by side.
+        assert_eq!(matrix_bands(&[]), Bands::new(vec![this_host]).unwrap());
+    }
+
+    #[test]
+    fn wide_with_more_than_one_host_is_a_usage_error_that_tells_the_limit() {
+        let matrix = ["--matrix", "wled.local", "--wide"];
+        for hosts in [
+            ["--host", "a", "--host", "b"].as_slice(),
+            &["--local", "--host", "a"],
+        ] {
+            let refused = parse(&[&matrix, hosts].concat()).err();
+            let refused = refused.unwrap_or_else(|| panic!("{hosts:?} parses"));
+            assert_eq!(refused.exit_code(), 2, "{hosts:?}");
+            let message = refused.to_string();
+            for words in [
+                "--wide shows one host, and the flags select 2",
+                "Remove --wide, or remove the other hosts",
+                "Usage: glance",
+            ] {
+                assert!(message.contains(words), "{hosts:?}: {message}");
+            }
+        }
+    }
+
+    /// Also with a mode that cannot go with `--matrix`. For such a mode, clap
+    /// ignores a `requires` of the flag.
+    #[test]
+    fn wide_without_a_matrix_is_a_usage_error() {
+        let modes: [&[&str]; 5] = [
+            &[],
+            &["--host", "a"],
+            &["--sample"],
+            &["--stream"],
+            &["--foreground"],
+        ];
+        for mode in modes {
+            let refused = parse(&[&["--wide"], mode].concat()).err();
+            let refused = refused.unwrap_or_else(|| panic!("--wide {mode:?} parses"));
+            assert_eq!(refused.exit_code(), 2, "{mode:?}");
+            let message = refused.to_string();
+            assert!(message.contains("--wide needs --matrix"), "{message}");
+        }
+    }
+
+    /// The columns of the charts and the capacity of the history are one number.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_history_of_each_host_holds_the_samples_that_its_band_shows() {
+        let cases: [(&[&str], usize, usize); 4] = [
+            (&[], 1, 30),
+            (&["--local", "--host", "a", "--host", "b"], 3, 30),
+            (&["--wide"], 1, 62),
+            (&["--wide", "--host", "a"], 1, 62),
+        ];
+        for (arguments, count, samples) in cases {
+            let hosts = live_hosts(&matrix_bands(arguments), Interval::DEFAULT);
+            let capacities = hosts.iter().map(|host| host.view().history().capacity());
+            let capacities: Vec<_> = capacities.collect();
+            assert_eq!(capacities, vec![samples; count], "{arguments:?}");
         }
     }
 

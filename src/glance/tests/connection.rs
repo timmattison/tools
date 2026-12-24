@@ -10,12 +10,14 @@ use glance::connection::{
 use glance::host::HostName;
 use glance::interval::Interval;
 use glance::live::LiveHost;
+use glance::load::Load;
 use glance::matrix::{Band, Bands, Frame, COLUMNS};
 use glance::reader::Reader;
 use glance::sample::Sample;
 use glance::sender::{self, Outside};
 use glance::text::{parse_line, StreamLine};
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Once;
@@ -479,7 +481,8 @@ fn a_stop_of_a_second_host_kills_and_reaps_the_child() {
         ),
     );
     warm();
-    let mut hosts = Bands::one(live_host(&fake, DESTINATION, HostNaming::Destination));
+    let mut hosts =
+        Bands::new(vec![live_host(&fake, DESTINATION, HostNaming::Destination)]).unwrap();
     update_until(&mut hosts, |hosts| !hosts[0].view().history().is_empty());
     let pid = fs::read_to_string(&pid_file).expect("the pid file");
     hosts.iter_mut().for_each(LiveHost::stop);
@@ -506,12 +509,25 @@ fn stream_line(host: &str, percent: u8) -> String {
     )
 }
 
-/// The sample that [`stream_line`] holds.
-fn sample_of(percent: u8) -> Sample {
-    match parse_line(&stream_line("x", percent)) {
+/// The line of [`stream_line`] from a `glance` that also sends its load, `load`, and
+/// its 2 cores.
+fn stream_line_with_load(host: &str, percent: u8, load: f64) -> String {
+    let older = stream_line(host, percent);
+    let start = older.strip_suffix('}').expect("an object");
+    format!("{start},\"load_1m\":{load},\"cores\":2}}")
+}
+
+/// The sample that `line` holds.
+fn sample_in(line: &str) -> Sample {
+    match parse_line(line) {
         Ok(StreamLine::Sample { sample, .. }) => sample,
         other => panic!("not a sample: {other:?}"),
     }
+}
+
+/// The sample that [`stream_line`] holds.
+fn sample_of(percent: u8) -> Sample {
+    sample_in(&stream_line("x", percent))
 }
 
 /// The script line that prints `line`.
@@ -666,10 +682,12 @@ const STEP_FOR_A_BAD_LINE: &str = " ssh works, and glance reads each next line. 
      shell of alpha prints no text when ssh runs a command.";
 
 /// The first connection fails, and the second one gives a sample. The band then
-/// shows the name that the host reports, and the lines name the destination.
+/// shows the name that the host reports, and its load in the color of its own cores.
+/// The lines name the destination.
 #[test]
 fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     let scratch = Scratch::new();
+    let line = stream_line_with_load("alpha-name", 10, 3.9);
     let starts = scratch.path("starts");
     let fake = scratch.script(
         "ssh",
@@ -677,12 +695,12 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
             "{}\nif [ $(( $(wc -l < {}) )) -ge 2 ]; then\n  {}\n  exec sleep {}\nfi\n{} >&2\nexit 255",
             count_start(&starts),
             quoted(&starts),
-            print(&stream_line("alpha-name", 10)),
+            print(&line),
             testwait::PARTNER_LIFE.as_secs(),
             print(REFUSED)
         ),
     );
-    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Reported));
+    let mut hosts = Bands::new(vec![live_host(&fake, "alpha", HostNaming::Reported)]).unwrap();
     let mut outside = UntilLines {
         lines: 2,
         ..UntilLines::default()
@@ -694,10 +712,11 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     assert_eq!(said[1], "the samples of alpha arrive again.");
     assert_eq!(start_count(&starts), 2);
     let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
-    assert_eq!(samples, Bands::one(vec![sample_of(10)]));
+    assert_eq!(samples, Bands::new(vec![vec![sample_in(&line)]]).unwrap());
     let frame = Frame::draw(&hosts.map(|host| Band {
         name: "alpha-name",
         history: host.view().history(),
+        load: Load::new(3.9, NonZeroU32::MIN.saturating_add(1)),
         failed: false,
     }));
     let expected = glance::ddp::packets(frame.rgb());
@@ -716,7 +735,7 @@ fn line_of_a_host_that_prints(line: &str) -> String {
             testwait::PARTNER_LIFE.as_secs()
         ),
     );
-    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Destination));
+    let mut hosts = Bands::new(vec![live_host(&fake, "alpha", HostNaming::Destination)]).unwrap();
     let mut outside = UntilLines {
         lines: 1,
         ..UntilLines::default()
@@ -770,7 +789,7 @@ fn a_failure_says_the_next_step_of_each_cause_one_time() {
             print(REFUSED)
         ),
     );
-    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Destination));
+    let mut hosts = Bands::new(vec![live_host(&fake, "alpha", HostNaming::Destination)]).unwrap();
     let mut outside = UntilLines {
         lines: 3,
         second_line_is_said: Some(second_line_is_said),

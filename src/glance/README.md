@@ -1,10 +1,10 @@
 # glance (CPU and memory at a glance)
 
-Show two small charts in the macOS menu bar: the share of the CPU time that the system processes and the user processes use, and the memory pressure. In local mode, the status item reads each value from the kernel in one call, starts no child process, and draws its charts into a pixel buffer itself. Thus the monitor adds almost nothing to the load that it shows.
+Show two small charts in the macOS menu bar: the share of the CPU time that the system processes and the user processes use, and the memory pressure. The 1-minute load average is in the upper left corner, in a color that compares it with the number of cores. In local mode, the status item reads each value from the kernel in one call, starts no child process, and draws its charts into a pixel buffer itself. Thus the monitor adds almost nothing to the load that it shows.
 
 `glance --host <destination>` shows the same charts for a second host, a Mac or a Linux host, through one SSH connection that stays open. See [Show a second host](#show-a-second-host).
 
-`glance --matrix <address>` shows the charts of this host on a WLED LED matrix of 64x64 pixels, or the charts of up to 3 hosts, one band for each host. It runs on macOS and on Linux. See [Show the charts on an LED matrix](#show-the-charts-on-an-led-matrix).
+`glance --matrix <address>` shows the charts of this host on a WLED LED matrix of 64x64 pixels, or the charts of up to 3 hosts, one band for each host. With `--wide`, it shows a longer history of one host. It runs on macOS and on Linux. See [Show the charts on an LED matrix](#show-the-charts-on-an-led-matrix).
 
 `glance` starts the status item in the background and returns to the shell. A second run of the same command stops it. `glance -f` keeps the status item in the foreground. See [Start and stop](#start-and-stop).
 
@@ -14,7 +14,17 @@ Show two small charts in the macOS menu bar: the share of the CPU time that the 
 - **The right chart is the memory pressure.** The height of each column is the memory in use as a percentage, and its color is the pressure level of that sample: green for normal, orange for warn, and red for critical. A level that `glance` does not know is gray, never green.
 - **Each chart is as high as the menu bar**, inside a thin frame, and the two charts share one border. Thus a low load is easy to see: on a menu bar of 22 points, each chart has 20 rows, and a CPU share of 10% fills 2 of them.
 - **The charts show the last 32 samples.** At the default interval, that is the last 32 seconds. The newest column is at the right edge, so a short spike stays visible after it ends.
-- **The name of the host is in small text at the top of the charts.** In local mode, it is the short name of this Mac: the name before the first `.`, as `hostname -s` gives it (`M4-Pro-Mac-Mini`, not `M4-Pro-Mac-Mini.local`). In remote mode, it is the destination of `--host` as you typed it, or, with `--resolve`, the name that the second host reports after the first line arrives (see [Show a second host](#show-a-second-host)). The name goes across both charts, over the columns. Each pixel of the name is black or white, whichever contrasts more with the pixel behind it. Thus the name is black where it crosses a column, and it has the text color of the menu bar where the chart is empty. The charts are wide enough for a name such as `M4-Pro-Mac-Mini`. A longer name ends in an ellipsis, and the status item does not grow. If the menu bar is too thin for the name, the name goes away.
+- **The 1-minute load average is in small text in the upper left corner of the CPU chart**, with two decimals, for example `3.42`, as `uptime` gives it. A CPU chart that is full does not tell how much work waits for a CPU, but the load does. The color compares the load, with the two decimals that the text shows, with the number of cores (the logical CPUs that are online) of the same host. These are the limits for a host with 20 cores:
+
+  | Load | Color | With 20 cores |
+  | --- | --- | --- |
+  | below 0.95 × cores | green | below 19.00 |
+  | from 0.95 × cores to 1.05 × cores | yellow | from 19.00 to 21.00 |
+  | above 1.05 × cores | red | above 21.00 |
+
+- **The load is in reverse video where a CPU column is behind it.** Where the chart is empty, the digits have the color of the load. On a light menu bar, that color is darker, because the bright one is too weak there. Where a column is behind the text, the pixel shows a box in the bright color, and the digits on the box are black. Thus the color also shows when the CPU is at 100%. The load stays inside the CPU chart, and a text that is too long ends in an ellipsis.
+- **The charts never show an old load.** There is no load text before the first sample, while the last read or the connection is in error, and for a second host whose `glance` sends no load (see [Show a second host](#show-a-second-host)). The name of the host stays on its row.
+- **The name of the host is in small text in the row below the load.** In local mode, it is the short name of this Mac: the name before the first `.`, as `hostname -s` gives it (`M4-Pro-Mac-Mini`, not `M4-Pro-Mac-Mini.local`). In remote mode, it is the destination of `--host` as you typed it, or, with `--resolve`, the name that the second host reports after the first line arrives (see [Show a second host](#show-a-second-host)). The name goes across both charts, over the columns. Each pixel of the name is black or white, whichever contrasts more with the pixel behind it. Thus the name is black where it crosses a column, and it has the text color of the menu bar where the chart is empty. The charts are wide enough for a name such as `M4-Pro-Mac-Mini`. A longer name ends in an ellipsis, and the status item does not grow. If the menu bar has room for only one row of text, that row shows the name, and there is no load text. If it is too thin for one row, there is no text.
 - **A click on the charts opens a menu** with the host (`Host: <name>`, the full name, or `Host: <destination> (ssh)` in remote mode, or `Host: <name> (ssh <destination>)` with `--resolve` when the reported name differs from the destination), the current values (user %, system %, idle %, the pressure level, and the percentage in use), and a **Quit glance** item.
 - `glance` has no Dock icon and no window.
 
@@ -27,6 +37,7 @@ glance --interval 2            # one sample every 2 seconds
 glance --sample                # print one reading as JSON, then stop
 glance --stream --count 3      # print 3 JSON lines, one each interval, then stop
 glance --matrix wled.local     # show the charts of this host on an LED matrix
+glance --matrix wled.local --wide  # the same, with the CPU chart above the memory chart and 62 samples in each
 glance --matrix wled.local --local --host m1-ts   # show this host above m1-ts on an LED matrix
 glance --host m1-ts            # show the charts of the host that ssh calls m1-ts; a second run stops only m1-ts
 glance --host m1-ts --resolve  # the same, with the name that the second host reports
@@ -41,6 +52,7 @@ glance --host m1-ts --resolve  # the same, with the name that the second host re
 - `--matrix <ADDRESS>`: Show the charts of this host on a WLED LED matrix, or the charts of the hosts of `--host`. The matrix shows from 1 to 3 hosts (see [Show more than one host](#show-more-than-one-host)). `ADDRESS` is a host or `host:port`, and the default port is `4048`. An IPv6 address with a port needs brackets, for example `[2001:db8::10]:4048`. A link-local address needs its zone, for example `fe80::10%en0`. An address that is empty, that starts with `-`, that names no host, that is an IPv6 address with a typo or with one bracket, or that has a port that is not a number from 1 to 65535 is a usage error. It works on macOS and on Linux. It cannot go with `--sample`, `--stream`, or `--foreground`.
 - `--host <DESTINATION>`: Show the charts of a second host: a Mac or a Linux host. `DESTINATION` is anything that `ssh` takes: an alias of `~/.ssh/config`, `user@host`, or an address. A destination that is empty or that starts with `-` is a usage error. With `--matrix`, `--host` can occur up to 3 times, each time with a different destination. Without `--matrix`, a second `--host` is a usage error. It cannot go with `--stream` or `--sample`.
 - `--local`: Show this host too, in the top band of the matrix, above the hosts of `--host`. It counts as one of the 3 hosts. It needs `--matrix` and `--host`.
+- `--wide`: Put the CPU chart of one host above its memory chart on the matrix, thus each chart shows 62 samples, not 30 (see [Show a longer history of one host](#show-a-longer-history-of-one-host)). It needs `--matrix`. It shows one host: this host, or the host of one `--host`. With more than one host (two `--host`, or `--local` with `--host`), it is a usage error.
 - `--remote-binary <PATH>`: The path of `glance` on each host of `--host`. Defaults to `~/.cargo/bin/glance`. It needs `--host`.
 - `--resolve`: Show the name that each host of `--host` reports (`hostname -s` on that host), not the destination as you typed it. Before the first line arrives, the charts show the destination. It needs `--host`.
 - `-f`, `--foreground`: Run the status item in the process of the run, which keeps the terminal until the status item stops. Give it to a LaunchAgent (see [Start at login](#start-at-login)). With no `-f`, `glance` starts the status item in a copy that has no terminal, and returns to the shell when the status item is up. It cannot go with `--stream`, `--sample`, or `--matrix`.
@@ -72,15 +84,15 @@ glance                    # glance: stopped the status item that ran as PID 4242
 
 ## The `--sample` and `--stream` output
 
-`--sample` prints one JSON object, and `--stream` prints one for each line. The keys are `host` (the short host name of the host that read the kernel), `user`, `system`, and `idle` (fractions whose sum is 1), `pressure_level` (`normal`, `warn`, `critical`, or `unknown`), `pressure_level_raw` (the value of the kernel), and `pressure_percent` (the memory in use).
+`--sample` prints one JSON object, and `--stream` prints one for each line. The keys are `host` (the short host name of the host that read the kernel), `user`, `system`, and `idle` (fractions whose sum is 1), `pressure_level` (`normal`, `warn`, `critical`, or `unknown`), `pressure_level_raw` (the value of the kernel), `pressure_percent` (the memory in use), `load_1m` (the 1-minute load average), and `cores` (the number of logical CPUs that are online).
 
 ```json
-{"host":"M4-Pro-Mac-Mini","user":0.08,"system":0.05,"idle":0.87,"pressure_level":"normal","pressure_level_raw":1,"pressure_percent":53}
+{"host":"M4-Pro-Mac-Mini","user":0.08,"system":0.05,"idle":0.87,"pressure_level":"normal","pressure_level_raw":1,"pressure_percent":53,"load_1m":3.42,"cores":14}
 ```
 
 In `--stream`, a failed read gives the line `{"host":"<name>","error":"<reason>"}`, and the stream continues.
 
-A Linux host prints the same seven keys, and its raw levels are the levels of macOS. A Linux kernel that gives no memory pressure gives `"pressure_level":"unknown"` and `"pressure_level_raw":0` (see [A Linux host](#a-linux-host)).
+A Linux host prints the same nine keys, and its raw levels are the levels of macOS. A Linux kernel that gives no memory pressure gives `"pressure_level":"unknown"` and `"pressure_level_raw":0` (see [A Linux host](#a-linux-host)).
 
 ## Show a second host
 
@@ -108,13 +120,15 @@ Put quotes around a value that starts with `~/`. Without the quotes, your local 
 
 **No process stays behind.** **Quit glance** stops the `ssh` child before `glance` stops. When the connection closes, the remote `glance --stream` fails on its next write and stops. If the local `glance` stops with no clean-up (for example, `kill -9`), its end of the pipe closes, and `ssh` and then the remote `glance --stream` stop on their next write. If the network goes down, `ssh` finds the loss within about 45 seconds (`ServerAliveInterval=15`, `ServerAliveCountMax=2`), and the menu shows the error line.
 
+**The load of a second host is its own load.** The second host sends its load and its number of cores in each line, thus the color never compares its load with the cores of this Mac. An older `glance` on the second host sends neither key. Its charts work, and they show no load text.
+
 A remote `glance` that does not know `--stream` gives a usage error, and that error shows in the menu. Install the same version on both hosts.
 
 ### A Linux host
 
 On Linux, `glance --sample` and `glance --stream` work, and they print the same JSON lines as on macOS. `glance --matrix` works too, also with `--host`, and it sends the same frames as on macOS. A Linux host has no status item. Each other run exits with status 1, and its message names the three modes that work. A Mac shows the charts of a Linux host with `glance --host`, and the status item does not change.
 
-The reader of Linux reads four files. It needs no unsafe code and starts no child process.
+The reader of Linux reads five files. It needs no unsafe code and starts no child process.
 
 | Value | Source on Linux |
 | --- | --- |
@@ -123,6 +137,8 @@ The reader of Linux reads four files. It needs no unsafe code and starts no chil
 | idle ticks | `idle` + `iowait` |
 | free percentage | `MemAvailable` / `MemTotal` of `/proc/meminfo`, rounded to the nearest whole percentage |
 | pressure level | `avg10` of `/proc/pressure/memory`: critical if `full` is 10 or more, else warn if `some` is 10 or more, else normal |
+| load | the first value of `/proc/loadavg` |
+| cores | the number of `cpu<N>` lines of `/proc/stat`: one for each logical CPU that is online |
 | host name | `/proc/sys/kernel/hostname`, the name before the first `.` |
 
 - **The raw levels are the levels of macOS**: 1 is normal, 2 is warn, and 4 is critical. Thus the Mac reads a line of a Linux host as it reads a line of a Mac.
@@ -142,14 +158,37 @@ glance --matrix 192.0.2.10:4048 --count 2 # send two frames, then stop
 
 In WLED, turn on the realtime input (**Config → Sync Interfaces → Realtime**). `glance` sends the frames through the Distributed Display Protocol (DDP) on UDP port 4048.
 
-- **The picture is the picture of the menu bar**, on black: the CPU chart on the left, the memory chart on the right, and the name of the host at the top. With one host, it uses all 64 rows of the panel (see [Show more than one host](#show-more-than-one-host)). Each chart shows the last 30 samples, not 32, because the panel is 64 pixels wide. The last column of the panel stays black.
-- **The name has a font of 3x5 pixels**, with letters of one case, the digits, and `.`, `-`, `_`, and `@`. A different character shows as a full box. A name of 15 characters fits. A longer name ends in an ellipsis of two dots.
+- **The picture is the picture of the menu bar**, on black: the CPU chart on the left, the memory chart on the right, the load at the top left, and the name of the host in the row below. With one host, it uses all 64 rows of the panel (see [Show more than one host](#show-more-than-one-host)). Each chart shows the last 30 samples, not 32, because the panel is 64 pixels wide. The last column of the panel stays black. `--wide` changes this picture (see [Show a longer history of one host](#show-a-longer-history-of-one-host)).
+- **The load and the name have a font of 3x5 pixels**, with letters of one case, the digits, and `.`, `-`, `_`, and `@`. A different character shows as a full box. A name of 15 characters and a load below 10000 fit. A longer text ends in an ellipsis of two dots.
 - **Each interval gives one frame.** The first frame goes out at once. Its charts are empty, because one sample needs two readings. `--count` counts these frames.
 - **A long interval keeps the picture.** WLED goes back to its own effect after 2.5 seconds with no frame. When the interval is longer than 1 second, `glance` sends the last frame again each second. `--count` does not count such a repeat. After `glance` stops, the matrix goes back to its own effect.
-- **A failed read of the kernel gives a red frame** around the charts of this host. The columns stay as they were until a read works again.
+- **A failed read of the kernel gives a red frame** around the charts of this host, and it removes the load text. The columns stay as they were until a read works again.
 - **A failure does not stop the mode.** A failed read and a failed send each print one line on the standard error when the failure starts, and one line when it ends. A failure of the sends ends after the sends work for 10 seconds in a row.
 - **A matrix that has no power can give no line.** UDP gives no answer, so `glance` sees only a failure that this host reports, for example a network that is down. A Mac on the same network accepts some sends to such a matrix and refuses others. This is one failure, so `glance` prints one line. When the matrix is back, the charts come back too.
 - **`glance` resolves the address one time, at the start.** An address that does not resolve stops the run with status 1. If the matrix gets a different IP address, start `glance` again.
+
+### Show a longer history of one host
+
+With one host, each chart has 62 rows, which is more than one host needs, but only 30 columns. `--wide` puts the CPU chart at the top of the panel and the memory chart below it. Each chart is then as wide as the panel.
+
+```bash
+glance --matrix wled.local --wide                # this host
+glance --matrix wled.local --wide --host m1-ts   # only m1-ts
+```
+
+| | Without `--wide` | With `--wide` |
+| --- | --- | --- |
+| The charts | CPU on the left, memory on the right | CPU at the top, memory at the bottom |
+| The samples of each chart | 30 | 62 |
+| The history at an interval of 1 second | 30 seconds | 62 seconds |
+| The rows of each chart, inside its frame | 62 | 30 |
+| One row | 1.6% | 3.3% |
+| The part of the panel that stays black | the last column | the last row |
+
+- **All other rules stay the same**: the colors, the frame, the newest sample at the right edge, and the red frame of a host that fails. The red frame goes around the two charts.
+- **The load and the name are over the CPU chart only.** The load is at its left edge, and the name is centered in the row below. A name of 15 characters fits, as it does without `--wide`.
+- **`--wide` shows one host.** With more than one host, it is a usage error. A band of 2 or 3 hosts has no room for two charts, one above the other.
+- **For a still longer history, give a longer `--interval`.** With `--interval 5`, each chart shows about 5 minutes.
 
 ### Show more than one host
 
@@ -167,7 +206,7 @@ glance --matrix wled.local --local --host m1-ts --host studio # this host, m1-ts
 - **With `--host`, the matrix shows only the hosts of `--host`**, unless `--local` adds this host.
 - **Each host can be a Mac or a Linux host.** `glance` keeps one `ssh` connection open for each `--host`, as the status item does. The steps and the rules of [Show a second host](#show-a-second-host) also apply here. `--remote-binary` and `--resolve` apply to each `--host`.
 - **The name of a band** is the destination as you typed it. With `--resolve`, it is the name that the host reports.
-- **A host that fails has a red frame.** Its columns stay as they were, and the other bands continue. When its connection stops, `glance` connects again on its own, with the same delays as the status item. The frame gets its normal color with the next sample.
+- **A host that fails has a red frame and no load text.** Its columns stay as they were, and the other bands continue. When its connection stops, `glance` connects again on its own, with the same delays as the status item. The frame gets its normal color, and the load comes back, with the next sample.
 - **The standard error names the host that fails.** It gets one line when the failure starts and one line when it ends. The line names a host of `--host` by its destination, also with `--resolve`. The line also tells what to do, for the kind of the failure: the connection, a read that fails on that host, or a line that does not come from glance. If the kind changes before the failure ends, the new kind also gets one line. Each kind gets its line one time, thus one failure prints a maximum of 3 lines and the line of its end.
 - **More than 3 hosts, or one destination two times, is a usage error.** `--local` counts as one host.
 - **No `ssh` child stays behind.** At the end of `--count`, `glance` stops each one. Control-C goes to each one too. After a different stop of `glance`, each `ssh` child stops on its next write.
@@ -242,7 +281,7 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.timmat
 
 ## Notes
 
-- **The sources on macOS.** The CPU ticks come from `host_statistics(HOST_CPU_LOAD_INFO)`. The pressure level is `kern.memorystatus_vm_pressure_level` (1 is normal, 2 is warn, 4 is critical). The percentage in use is `100 - kern.memorystatus_level`, and `kern.memorystatus_level` is the free percentage that `memory_pressure` prints.
+- **The sources on macOS.** The CPU ticks come from `host_statistics(HOST_CPU_LOAD_INFO)`. The pressure level is `kern.memorystatus_vm_pressure_level` (1 is normal, 2 is warn, 4 is critical). The percentage in use is `100 - kern.memorystatus_level`, and `kern.memorystatus_level` is the free percentage that `memory_pressure` prints. The load comes from `getloadavg`, and the number of cores is `hw.logicalcpu`.
 - **The height of the memory chart can be different from Activity Monitor.** Activity Monitor computes its graph with a formula that Apple does not document. The color is the level of the kernel, which is the same value that Activity Monitor uses.
 - **Activity Monitor calls the warn level yellow.** `glance` shows it orange.
 - **The sources on Linux.** See [A Linux host](#a-linux-host).
