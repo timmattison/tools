@@ -1035,6 +1035,8 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "x=${X:-${Y:-`cargo test`}}\n",
         "echo $(( $(cargo test 2>&1 | wc -l) + 0 ))\n",
         "sh -c \"echo ${X:-$(cargo test)}\"\n",
+        "docker compose run --rm test cargo test\n",
+        "sudo -u git cargo test\n",
         "[[ -n \"$(cargo test)\" ]]\n",
         "[[ $a == x && ! ( $b == y || `cargo test` =~ ok ) ]]\n",
     ] {
@@ -1093,6 +1095,9 @@ fn a_hook_with_fast_checks_is_clean() {
          if staged_path_matches '\\.rs$|(^|/)Cargo\\.(toml|lock)$'; then\n    cargo fmt --check\nfi\n",
         "step() { echo \"== $1\"; }\nstep \"see docs/build.sh\"\n",
         "log() { echo \"$@\"; }\nlog \"scripts/gone.sh is slow\"\n",
+        "say() { echo \"$@\"; }\nsay cargo test failed\n",
+        "command echo cargo test\n",
+        "setsid echo cargo test\n",
         "sudo -E shellcheck scripts/fast.sh\n",
         "nice -n 5 shellcheck scripts/fast.sh\n",
         "git ls-files | xargs grep -l x scripts/fast.sh\n",
