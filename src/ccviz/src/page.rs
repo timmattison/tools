@@ -933,7 +933,7 @@ mod tests {
         let page = render(&table, &query).expect("a page");
 
         assert!(
-            page.contains("one bucket for each week, 2026-11-30 to 2026-12-07"),
+            page.contains("one bucket for each week, 2026-11-30 to 2026-12-13"),
             "{page}"
         );
         let output = run_script(

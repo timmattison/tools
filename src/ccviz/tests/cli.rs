@@ -188,7 +188,18 @@ fn the_options_select_the_layers_the_measure_and_the_buckets() {
     assert!(models.contains("data-values=\"43\""), "{models}");
 
     let weeks = fixture.page(&["--bucket", "week"]);
-    assert!(weeks.contains("one bucket for each week, 2026-12-21 to 2026-12-21"));
+    assert!(weeks.contains("one bucket for each week, 2026-12-22 to 2026-12-24"));
+
+    // The Monday of the week is before the range, thus the page does not give it.
+    let days = fixture.page(&[
+        "--bucket",
+        "week",
+        "--since",
+        "2026-12-23",
+        "--until",
+        "2026-12-24",
+    ]);
+    assert!(days.contains("one bucket for each week, 2026-12-23 to 2026-12-24"));
 
     let top = fixture.page(&["--top", "1"]);
     assert!(has_layer(&top, "tools") && has_layer(&top, "other"));
