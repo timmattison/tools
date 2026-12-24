@@ -26,7 +26,7 @@ chrono-tz.workspace = true
 # The pseudo-terminal of the test of the progress bar.
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
-# Takes the color codes out of the usage errors of clap.
+# Takes the color codes out of the usage errors and the help of clap.
 testcolor.workspace = true
 
 [lints]

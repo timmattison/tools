@@ -241,8 +241,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 
 ### Crates Currently Using testcolor
 
-- `ccviz` - the end-to-end tests that read standard error, and the progress bar
-  on a terminal
+- `ccviz` - the end-to-end tests that read standard error, the help test, and
+  the progress bar on a terminal
 - `cdknuke` - the help test of the options that it shares with `rr` and
   `nodenuke`, and the end-to-end tests of a dry run and a real run
 - `cdva` - the help tests: the long help of `--strict`, and the long name of

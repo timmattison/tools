@@ -10,6 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use ccviz::table::{REST_NAME, REST_NAME_BESIDE_OTHER};
+
 /// A text that a page must never hold.
 const SECRET: &str = "SECRET-PROMPT-TEXT";
 
@@ -391,6 +393,17 @@ fn a_page_that_cannot_be_written_names_the_next_step() {
     );
     assert!(message.contains("--output"), "{message}");
     assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn the_help_gives_each_name_of_the_layer_of_the_rest() {
+    let output = run(Fixture::new().command().args(["stream", "--help"]));
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = testcolor::strip_ansi(&stdout(&output));
+    for name in [REST_NAME, REST_NAME_BESIDE_OTHER] {
+        assert!(help.contains(&format!("`{name}`")), "no {name} in {help}");
+    }
 }
 
 #[test]
