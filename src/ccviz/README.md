@@ -121,8 +121,9 @@ The command prints the path of the page on standard output. It does not open a b
 Most of the real time has no event. Thus the replay does not run at one constant speed:
 
 1. It cuts each gap between two events to `--max-gap`.
-2. If the sum of the gaps is then longer than `--duration`, it makes all gaps smaller by the same factor.
-   It never goes slower than the real time, thus a short history ends before `--duration`.
+2. The gaps must fit in `--duration` together with the time before the first event (at most 1 s) and the
+   time after the last event (at most 2 s). If they do not fit, the command makes all gaps smaller by the
+   same factor. It never goes slower than the real time, thus a short history ends before `--duration`.
 
 When there are more events than `--max-events`, the replay keeps each change first, and then an even
 sample of the reads. If the changes alone are too many, it keeps an even sample of the changes. The

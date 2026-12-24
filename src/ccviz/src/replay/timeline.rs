@@ -1,8 +1,8 @@
 //! The time of a replay: when each event plays, and where each actor is.
 //!
 //! The play time comes from the real time in two steps. First, each real gap
-//! is cut to a limit. Then the sum of the gaps gets smaller, if it is longer
-//! than the replay. Thus no gap of play time is longer than the limit, and a
+//! is cut to a limit. Then the sum of the gaps gets smaller, if it does not fit
+//! between the start and the end of the replay. Thus no gap of play time is longer than the limit, and a
 //! short gap stays shorter than a long gap.
 
 use std::collections::HashMap;
