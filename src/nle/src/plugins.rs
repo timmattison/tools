@@ -69,6 +69,8 @@ pub enum PluginWork {
     Filter(PluginFilter),
     /// It reads the edited recording.
     Analyzer(Arc<AnalyzerFn>),
+    /// It draws on the frames of a video.
+    Renderer,
 }
 
 /// A plugin that the editor loaded.
@@ -111,6 +113,7 @@ fn load_folder(
 /// The function that calls `plugin`.
 fn work(plugin: Plugin) -> PluginWork {
     PluginWork::Filter(match plugin {
+        Plugin::Renderer(_) => return PluginWork::Renderer,
         Plugin::Analyzer(plugin) => {
             return PluginWork::Analyzer(Arc::new(move |events, options| {
                 plugin

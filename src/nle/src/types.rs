@@ -347,9 +347,17 @@ pub struct AppliedAnalyzer {
     pub options: FilterOptions,
 }
 
+/// A renderer that the project applies to each frame of a video export. It draws
+/// on the frame, and it changes no event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedRenderer {
+    pub kind: FilterKind,
+    pub options: FilterOptions,
+}
+
 /// An edit project: clips of source recordings placed on tracks, the filters
-/// that apply to the result, and the analyzers that read it. It never changes a
-/// source.
+/// that apply to the result, the analyzers that read it, and the renderers that
+/// draw on its video. It never changes a source.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(
     into = "crate::project::ProjectFile",
@@ -365,6 +373,9 @@ pub struct EditProject {
     pub annotations: Vec<AnnotationMarker>,
     /// The analyzers, in the order that they were added.
     pub analyzers: Vec<AppliedAnalyzer>,
+    /// The renderers, in the order that they draw. A later one draws over an
+    /// earlier one.
+    pub renderers: Vec<AppliedRenderer>,
 }
 
 impl Recording {

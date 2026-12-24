@@ -53,6 +53,7 @@ fn project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -438,6 +439,7 @@ fn three_clip_editor() -> Editor {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -778,10 +780,94 @@ fn the_edits_of_the_analyzers_change_their_list_and_each_one_is_one_undo_step() 
     }
 }
 
-/// A render can take many seconds, and an analyzer changes nothing in it. Thus
-/// an edit of an analyzer, its undo, and its redo keep the render of the project.
+fn renderer(name: &str) -> AppliedRenderer {
+    AppliedRenderer {
+        kind: FilterKind::new(name),
+        options: FilterOptions::new(),
+    }
+}
+
+/// The names of the renderers of the project of `editor`.
+fn renderer_names(editor: &Editor) -> String {
+    let renderers = editor.project().renderers.iter();
+    renderers.map(|renderer| renderer.kind.as_str()).collect()
+}
+
 #[test]
-fn an_edit_of_an_analyzer_keeps_the_render() {
+fn the_edits_of_the_renderers_change_their_list_and_each_one_is_one_undo_step() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let edits = [
+        (
+            Edit::AddRenderer {
+                renderer: renderer("a"),
+            },
+            "a",
+        ),
+        (
+            Edit::AddRenderer {
+                renderer: renderer("b"),
+            },
+            "ab",
+        ),
+        (
+            Edit::AddRenderer {
+                renderer: renderer("c"),
+            },
+            "abc",
+        ),
+        (Edit::MoveRenderer { from: 0, to: 2 }, "bca"),
+        (Edit::MoveRenderer { from: 2, to: 1 }, "bac"),
+        (
+            Edit::ReplaceRenderer {
+                index: 1,
+                renderer: renderer("d"),
+            },
+            "bdc",
+        ),
+        (Edit::RemoveRenderer { index: 0 }, "dc"),
+    ];
+    let mut before = vec![""];
+    for (edit, names) in &edits {
+        editor.apply(edit.clone()).unwrap();
+        assert_eq!(renderer_names(&editor), *names, "{edit:?}");
+        before.push(names);
+    }
+    before.pop();
+    while let Some(names) = before.pop() {
+        assert!(editor.undo());
+        assert_eq!(renderer_names(&editor), names);
+    }
+    for (edit, names) in &edits {
+        assert!(editor.redo().unwrap());
+        assert_eq!(renderer_names(&editor), *names, "{edit:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_a_renderer_past_the_end_fails() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let renderer = renderer("a");
+    editor
+        .apply(Edit::AddRenderer {
+            renderer: renderer.clone(),
+        })
+        .unwrap();
+    for edit in [
+        Edit::RemoveRenderer { index: 1 },
+        Edit::ReplaceRenderer { index: 1, renderer },
+        Edit::MoveRenderer { from: 1, to: 0 },
+        Edit::MoveRenderer { from: 0, to: 1 },
+    ] {
+        assert_edit_error(editor.apply(edit));
+        assert_eq!(renderer_names(&editor), "a");
+    }
+}
+
+/// A render can take many seconds, and an analyzer or a renderer changes nothing
+/// in it. Thus an edit of one of them, its undo, and its redo keep the render of
+/// the project.
+#[test]
+fn an_edit_of_an_analyzer_or_of_a_renderer_keeps_the_render() {
     let mut editor = Editor::new(project(), registry()).unwrap();
     let render = editor.render().unwrap();
     let same = |editor: &Editor| Arc::ptr_eq(&editor.render().unwrap(), &render);
@@ -795,6 +881,18 @@ fn an_edit_of_an_analyzer_keeps_the_render() {
             analyzer: analyzer("b"),
         },
         Edit::RemoveAnalyzer { index: 0 },
+        Edit::AddRenderer {
+            renderer: renderer("a"),
+        },
+        Edit::AddRenderer {
+            renderer: renderer("b"),
+        },
+        Edit::MoveRenderer { from: 0, to: 1 },
+        Edit::ReplaceRenderer {
+            index: 0,
+            renderer: renderer("c"),
+        },
+        Edit::RemoveRenderer { index: 0 },
     ] {
         editor.apply(edit.clone()).unwrap();
         assert!(same(&editor), "{edit:?}");
@@ -1009,6 +1107,7 @@ fn edits_renders_and_undo_never_change_the_source() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     let mut editor = Editor::new(project, registry()).unwrap();
 
@@ -2054,6 +2153,7 @@ fn editor_with_clips(clips: Vec<Clip>) -> Editor {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -2071,6 +2171,7 @@ fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -2329,6 +2430,7 @@ fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
         }],
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
 }
@@ -2424,6 +2526,7 @@ fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
             chapters: Vec::new(),
             annotations: Vec::new(),
             analyzers: Vec::new(),
+            renderers: Vec::new(),
         };
         let times: Vec<f64> = (1..=GRID_END_MS)
             .map(|ms| start + f64::from(ms) / 1000.0)

@@ -36,7 +36,7 @@ fn load_with(package: &str, limits: Limits) -> LoadedPlugin {
 fn filter_of(plugin: &LoadedPlugin) -> &PluginFilter {
     match &plugin.work {
         PluginWork::Filter(filter) => filter,
-        PluginWork::Analyzer(_) => panic!("the plugin is no filter"),
+        _ => panic!("the plugin is no filter"),
     }
 }
 
@@ -283,7 +283,7 @@ fn the_example_event_filter_keeps_a_chapter_at_its_event() {
 fn analyzer_of(plugin: &LoadedPlugin) -> &AnalyzerFn {
     match &plugin.work {
         PluginWork::Analyzer(analyzer) => analyzer.as_ref(),
-        PluginWork::Filter(_) => panic!("the plugin is no analyzer"),
+        _ => panic!("the plugin is no analyzer"),
     }
 }
 

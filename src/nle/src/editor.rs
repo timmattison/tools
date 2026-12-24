@@ -10,8 +10,8 @@ use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
 use crate::types::{
-    AppliedAnalyzer, AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording,
-    Seconds, TimelineTrack, TrackId, Transition,
+    AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
+    EditProject, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
 
 /// One edit of a project.
@@ -215,6 +215,32 @@ pub enum Edit {
         /// The new analyzer.
         analyzer: AppliedAnalyzer,
     },
+    /// Append a renderer. It draws over the renderers before it. No edit of a
+    /// renderer changes the render.
+    AddRenderer {
+        /// The renderer to append.
+        renderer: AppliedRenderer,
+    },
+    /// Remove the renderer at an index.
+    RemoveRenderer {
+        /// The index of the renderer.
+        index: usize,
+    },
+    /// Replace the renderer at an index.
+    ReplaceRenderer {
+        /// The index of the renderer.
+        index: usize,
+        /// The new renderer.
+        renderer: AppliedRenderer,
+    },
+    /// Move a renderer to a different place in the list. The renderers between
+    /// the two places move by one place.
+    MoveRenderer {
+        /// The index of the renderer.
+        from: usize,
+        /// The index of the renderer after the move.
+        to: usize,
+    },
 }
 
 impl Edit {
@@ -252,7 +278,8 @@ impl Edit {
     }
 
     /// Whether the render of the project can differ after this edit. An analyzer
-    /// reads the render, thus no edit of an analyzer changes it.
+    /// reads the render, and a renderer draws on the frames of a video of it, thus
+    /// no edit of one of them changes it.
     fn changes_render(&self) -> bool {
         !matches!(
             self,
@@ -484,6 +511,10 @@ impl Edit {
                 *slot = analyzer.clone();
                 Ok(())
             }
+            Self::AddRenderer { .. }
+            | Self::RemoveRenderer { .. }
+            | Self::ReplaceRenderer { .. }
+            | Self::MoveRenderer { .. } => Ok(()),
         }
     }
 }
