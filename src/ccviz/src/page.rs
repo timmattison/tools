@@ -796,14 +796,18 @@ mod tests {
         }
     }
 
-    /// The labels of the time axis of a table with `buckets` buckets.
-    fn axis(first: &str, days: usize, buckets: usize) -> Vec<String> {
-        let page = page(&table_from(first, days, &[("a", &vec![1; buckets])]));
+    /// The labels of the time axis of a page.
+    fn labels(page: &str) -> Vec<String> {
         page.split("<text ")
             .skip(1)
             .filter_map(|text| text.split('>').nth(1)?.split('<').next())
             .map(ToOwned::to_owned)
             .collect()
+    }
+
+    /// The labels of the time axis of a table with `buckets` buckets.
+    fn axis(first: &str, days: usize, buckets: usize) -> Vec<String> {
+        labels(&page(&table_from(first, days, &[("a", &vec![1; buckets])])))
     }
 
     #[test]
@@ -818,6 +822,33 @@ mod tests {
         // The start of the range is too near to the first month.
         assert_eq!(axis("2026-10-31", 1, 90), ["Nov 2026", "Dec", "Jan 2027"]);
         assert_eq!(axis("2026-10-26", 7, 8), ["Oct 2026", "Nov", "Dec"]);
+    }
+
+    #[test]
+    fn the_time_axis_does_not_name_a_month_before_the_range() {
+        // The range starts on a Thursday, and its first week starts in 2025.
+        for (last_day, weeks, expected) in [
+            ("2026-02-15", 7, ["Jan 2026", "Feb"].as_slice()),
+            ("2026-01-02", 1, &["Jan 2026"]),
+        ] {
+            let table = Table::new(
+                day("2026-01-01")..=day(last_day),
+                (0..weeks)
+                    .map(|week| day("2025-12-29") + Days::new(week * 7))
+                    .collect(),
+                vec![Layer {
+                    name: "a".to_owned(),
+                    is_rest: false,
+                    values: (0..weeks).map(|_| 1).collect(),
+                }],
+            )
+            .expect("one value for each week");
+            let page = page(&table);
+
+            assert_eq!(labels(&page), expected);
+            // The first label is at the first bucket.
+            assert_eq!(attributes(&page, "text", "x")[0], number(PLOT_LEFT));
+        }
     }
 
     #[test]
