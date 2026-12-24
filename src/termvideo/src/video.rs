@@ -1,4 +1,5 @@
 use super::annotation_layer::AnnotationLayer;
+use super::canvas::Canvas;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
 use super::source::{Chapter, EventType, Source};
 use super::tmux::{
@@ -234,21 +235,46 @@ pub enum Progress {
     },
 }
 
+/// Where the terminal is in a frame, in pixels. Each frame of a video has the
+/// same grid.
+///
+/// The cell at `column` and `row` has its top-left corner at
+/// `left + column * cell_width` and `top + row * cell_height`. A small resolution
+/// makes the cells of a recording with annotations smaller, thus each value can
+/// have a fraction. The export rounds each edge of a cell to a whole pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grid {
+    /// The left edge of the first column.
+    pub left: f64,
+    /// The top edge of the first row.
+    pub top: f64,
+    /// The width of one cell.
+    pub cell_width: f64,
+    /// The height of one cell.
+    pub cell_height: f64,
+    /// The size of the text of the terminal.
+    pub text_size: f64,
+}
+
 /// One frame of a video, after its draw and before FFmpeg gets it.
 pub struct Frame<'a> {
-    /// The pixels, with the terminal and the annotations. A hook can change each
-    /// pixel. It cannot change the size of the frame, because the buffer belongs
-    /// to the export, and FFmpeg needs frames of one size.
-    pub pixels: ImageBuffer<Rgb<u8>, &'a mut [u8]>,
+    /// The pixels, with the terminal and the annotations. The hook gives the
+    /// canvas back.
+    pub canvas: Canvas,
+    /// The place of the terminal on the canvas.
+    pub grid: Grid,
     /// The terminal at the time of the frame.
     pub terminal: &'a TerminalState,
     /// The time of the frame in seconds from the start of the video.
     pub time: f64,
 }
 
-/// A function that gets each [`Frame`], in the order of their time. An error
-/// stops the export.
-pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<()> + 'a;
+/// A function that gets each [`Frame`], in the order of their time, and gives
+/// back the canvas for FFmpeg. An error stops the export.
+///
+/// The function owns the canvas during the call, thus it can give the canvas to
+/// a different thread or to a sandbox.
+pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<Canvas> + 'a;
 
 /// Draws each frame of `source`, and encodes the frames into a video with
 /// FFmpeg. It returns the number of frames.
@@ -400,13 +426,17 @@ fn generate_and_encode_video(
         );
 
         if let Some(hook) = &mut hook {
-            let (width, height) = frame.dimensions();
-            hook(Frame {
-                pixels: ImageBuffer::from_raw(width, height, &mut *frame)
-                    .context("The frame does not have the size of its buffer")?,
+            let canvas = hook(Frame {
+                canvas: Canvas {
+                    image: frame,
+                    fonts: font_manager,
+                },
+                grid: layout.grid(),
                 terminal: &terminal_state,
                 time: current_time,
             })?;
+            frame = canvas.image;
+            font_manager = canvas.fonts;
         }
 
         encoder.write(&frame)?;

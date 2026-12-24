@@ -4,6 +4,8 @@
 use ab_glyph::PxScale;
 use termstate::CursorShape;
 
+use crate::video::Grid;
+
 /// The number of pixels for one unit of the frame design. The frames are at 4
 /// times the design size, for sharp text.
 const SCALE: u32 = 4;
@@ -159,6 +161,17 @@ impl FrameLayout {
     /// The size of the terminal text.
     pub fn text_size(&self) -> PxScale {
         text_scale(TEXT_SIZE * self.scale)
+    }
+
+    /// The place of the terminal, for a caller of the crate.
+    pub fn grid(&self) -> Grid {
+        Grid {
+            left: 0.0,
+            top: 0.0,
+            cell_width: 0.0,
+            cell_height: 0.0,
+            text_size: 0.0,
+        }
     }
 
     /// The box of the cell at `column` and `row`. It can be outside the frame.

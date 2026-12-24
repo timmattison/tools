@@ -28,4 +28,4 @@ mod video;
 
 pub use canvas::{Area, Canvas, Color, TextStyle, MAX_TEXT_CHARS, MAX_TEXT_SIZE};
 pub use source::{Chapter, Event, EventType, Source};
-pub use video::{export_video, Frame, FrameHook, Progress, Resolution, Settings};
+pub use video::{export_video, Frame, FrameHook, Grid, Progress, Resolution, Settings};
