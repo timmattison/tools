@@ -1829,6 +1829,34 @@ fn a_command_that_calls_its_function_again_ends_the_audit() {
 }
 
 #[test]
+fn a_command_with_the_arguments_keeps_its_input() {
+    let sourced = [("scripts/run.sh", "\"$@\"\n")];
+    for (function, call, rule) in [
+        ("run() { \"$@\" <<< \"cargo test\"; }", "run bash", SLOW),
+        (
+            "run() {\n\"$@\" <<EOF\ncargo test\nEOF\n}",
+            "run bash",
+            SLOW,
+        ),
+        (
+            "run() { echo \"cargo test\" | \"$@\"; }",
+            "run bash",
+            NOT_READ,
+        ),
+        (
+            "run() { . ./scripts/run.sh <<< \"cargo test\"; }",
+            "run bash",
+            SLOW,
+        ),
+        // With no input in the function, the command has the input of the call.
+        ("run() { \"$@\"; }", "run bash <<< \"cargo test\"", SLOW),
+    ] {
+        let hook = format!("{function}\n{call}\n");
+        assert_hook(&hook, &sourced, &[(HOOK, rule, 1)]);
+    }
+}
+
+#[test]
 fn eval_reads_the_arguments_of_its_function() {
     // `eval` and `trap` run their text in the shell of the function.
     for body in [
