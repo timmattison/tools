@@ -61,6 +61,9 @@ const ENTER: &[u8] = b"\r";
 /// The exit status of a run that a person canceled.
 const CANCEL_STATUS: i32 = 1;
 
+/// What a run says when a person cancels a copy.
+const COPY_CANCELLED: &str = "Copy cancelled by user";
+
 /// The exit status of a run that SIGHUP stopped: 128 + 1.
 const HANGUP_STATUS: i32 = 129;
 
@@ -73,6 +76,16 @@ const NO_SOURCE_REMOVED: &str = "No source was removed, because the run stopped 
 /// The number of links in the tree of the removal test. A copy of a link writes
 /// no data, so the tree is cheap, but its removal takes many system calls.
 const LINKS: usize = 5_000;
+
+/// The number of links in the tree of [`cancel_between_two_links`]. The run
+/// asks one question for each link.
+const ASKED_LINKS: usize = 1_000;
+
+/// What each link of the source tree points to, in [`cancel_between_two_links`].
+const NEW_TARGET: &str = "new";
+
+/// What each link at the destination points to before that run.
+const OLD_TARGET: &str = "old";
 
 /// The number of bytes in the source file. A FIFO holds more on each system.
 const SOURCE_BYTES: usize = 8 * 1024;
@@ -1366,6 +1379,103 @@ fn a_terminate_signal_during_the_removal_lets_the_removal_finish() {
     assert_eq!(kept, 0, "the removal must finish. prcp wrote: {text}");
     assert!(!source.exists(), "the directory must be gone too: {text}");
     assert_eq!(fs::read_dir(&destination).unwrap().count(), LINKS);
+}
+
+/// What a run did that got SIGINT between two links of its plan.
+struct CanceledLinks {
+    status: ExitStatus,
+    text: String,
+    /// The number of destination links that the run replaced.
+    replaced: usize,
+}
+
+/// Copy a tree of links over a tree of old links, send SIGINT at the first
+/// overwrite question, and give `answer` to each question.
+fn cancel_between_two_links(answer: &[u8]) -> CanceledLinks {
+    let temp = TempDir::new().unwrap();
+    let source = temp.path().join("source");
+    let destination = temp.path().join("destination");
+    let landing = destination.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir_all(&landing).unwrap();
+    for number in 0..ASKED_LINKS {
+        let name = format!("{number:04}");
+        std::os::unix::fs::symlink(NEW_TARGET, source.join(&name)).unwrap();
+        std::os::unix::fs::symlink(OLD_TARGET, landing.join(&name)).unwrap();
+    }
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_prcp"));
+    command
+        .env("COLUMNS", TEST_COLUMNS)
+        .stdout(Stdio::null())
+        .args(["-R", "-q"])
+        .arg(&source)
+        .arg(&destination);
+    let mut run = Run::start(command, Streams::Pipes, &[]);
+    let questions = |run: &Run| run.text().matches(OVERWRITE_QUESTION).count();
+    run.wait_until("prcp must ask before it overwrites", |run| {
+        questions(run) > 0
+    });
+
+    run.send(libc::SIGINT);
+
+    // The signal reaches the flag of `prcp` through a different thread, and no
+    // event shows that. The run asks at each link, thus it cannot come to its
+    // end before the signal does, also on a slow machine.
+    let mut answered = 0;
+    run.wait_until("the run must end", |run| {
+        if questions(run) > answered {
+            // The run can end between the look and the write.
+            let _ = run.input.as_mut().unwrap().write_all(answer);
+            answered += 1;
+        }
+        run.ended()
+    });
+    let status = run.wait_for_end();
+    let replaced = (0..ASKED_LINKS)
+        .filter(|number| {
+            let link = landing.join(format!("{number:04}"));
+            fs::read_link(link).unwrap() == Path::new(NEW_TARGET)
+        })
+        .count();
+    CanceledLinks {
+        status,
+        text: run.text(),
+        replaced,
+    }
+}
+
+#[test]
+fn an_interrupt_between_two_links_ends_the_run_with_a_failure() {
+    let CanceledLinks {
+        status,
+        text,
+        replaced,
+    } = cancel_between_two_links(b"y\n");
+
+    assert_eq!(status.code(), Some(CANCEL_STATUS), "{status}: {text}");
+    assert_eq!(
+        text.matches(COPY_CANCELLED).count(),
+        1,
+        "prcp wrote: {text}"
+    );
+    assert!(replaced < ASKED_LINKS, "the run must stop before the end");
+}
+
+#[test]
+fn a_cancel_between_two_links_still_lists_the_failures() {
+    let CanceledLinks { status, text, .. } = cancel_between_two_links(b"n\n");
+
+    assert_eq!(status.code(), Some(CANCEL_STATUS), "{status}: {text}");
+    assert!(text.contains("Failures ("), "prcp wrote: {text}");
+    assert!(
+        text.contains("Skipped (destination exists)"),
+        "prcp wrote: {text}"
+    );
+    assert_eq!(
+        text.matches(COPY_CANCELLED).count(),
+        1,
+        "prcp wrote: {text}"
+    );
 }
 
 #[test]
