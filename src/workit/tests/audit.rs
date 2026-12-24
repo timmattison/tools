@@ -718,6 +718,18 @@ fn a_build_script_with_no_recorded_exception_is_a_finding() {
             records("### `b`: a stamp").replace("## Measurements", "## Notes\n\n### `a`: a stamp"),
         ),
         ("a code block", records("```\n### `a`: a stamp\n```")),
+        (
+            "a level-1 section",
+            "# Recorded exceptions\n\n### `a`: a stamp\n".to_owned(),
+        ),
+        (
+            "code in the reason",
+            records("### `b`: the build script runs `a`"),
+        ),
+        (
+            "code in the reason, with no colon",
+            records("### `b` runs `a`"),
+        ),
     ] {
         fixture = fixture.write("repo/docs/build-cache.md", &text);
         fixture.assert_finding(case, ("a", "build-script", 1));
@@ -726,6 +738,7 @@ fn a_build_script_with_no_recorded_exception_is_a_finding() {
         "### `a`: a stamp",
         "### a: a stamp",
         "### `b` and `a`: a stamp",
+        "### `a` runs `b`",
     ] {
         fixture = fixture.write("repo/docs/build-cache.md", &records(entry));
         fixture.assert_clean(entry);
