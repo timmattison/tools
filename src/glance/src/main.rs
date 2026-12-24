@@ -80,6 +80,10 @@ const EXIT_NO_MATRIX: u8 = 1;
 /// The group of the modes that `--count` can stop.
 const COUNTED: &str = "counted";
 
+/// The modes that show no second host. Each flag that needs `--host` names them
+/// as conflicts, because clap drops `requires = "host"` when one is present.
+const NO_HOST_MODES: [&str; 3] = ["sample", "stream", "matrix"];
+
 /// The command line of `glance`.
 #[derive(Parser)]
 #[command(name = "glance", version = version_string!(), about = ABOUT, after_help = AFTER_HELP)]
@@ -127,6 +131,7 @@ struct Cli {
         long = flags::REMOTE_BINARY,
         value_name = "PATH",
         requires = "host",
+        conflicts_with_all = NO_HOST_MODES,
         default_value = DEFAULT_REMOTE_BINARY
     )]
     remote_binary: RemoteBinary,
@@ -134,7 +139,7 @@ struct Cli {
     /// Show the name that the second host reports, as `hostname -s` gives it
     /// there, in place of DESTINATION. Before the first line arrives, the
     /// status item shows DESTINATION. Needs --host.
-    #[arg(long = flags::RESOLVE, requires = "host")]
+    #[arg(long = flags::RESOLVE, requires = "host", conflicts_with_all = NO_HOST_MODES)]
     resolve: bool,
 
     /// Run the status item in this process, which keeps the terminal until
@@ -539,8 +544,6 @@ mod tests {
         }
     }
 
-    /// clap drops the rule that a flag needs `--host` when a flag that conflicts
-    /// with `--host` is present.
     #[test]
     fn a_flag_of_host_cannot_go_with_a_mode_that_has_no_host() {
         use clap::error::ErrorKind::ArgumentConflict;
