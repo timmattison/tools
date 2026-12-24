@@ -20,6 +20,10 @@ pub(crate) const ASCII_SET: &str = "\x1b(B\x1b)B\x0f";
 const AUTOWRAP_ON: &str = "\x1b[?7h";
 /// The sequence that turns autowrap off (mode 7, DECAWM).
 const AUTOWRAP_OFF: &str = "\x1b[?7l";
+/// The sequences that give the cursor the shape and the blink of a terminal
+/// after a reset: DECSCUSR 0, then a reset of mode 12. DECSCUSR 0 blinks,
+/// thus the second sequence is necessary.
+pub(crate) const DEFAULT_CURSOR_STYLE: &str = "\x1b[0 q\x1b[?12l";
 
 /// The bytes that bring the output terminal that `writer` models to the
 /// screen and the state of `terminal`, and update `writer`.

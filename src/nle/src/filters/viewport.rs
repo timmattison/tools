@@ -89,8 +89,10 @@
 //! that do not change a cell, in their order: each OSC, each DECSCUSR, mode 12
 //! (the blink of the cursor), and BEL. In place of each full reset (RIS) and
 //! each soft reset (DECSTR or DECSCL), it writes a reset of the palette (OSC
-//! 104), because the terminal resets the palette there. Then it writes the
-//! paint of the screen after the event. A `Scanner` reads the events before the
+//! 104) and of the shape and the blink of the cursor (`CSI 0 SP q`, then
+//! `CSI ? 12 l`), because the terminal resets them there. The color of the
+//! cursor stays, as in xterm. Then it writes the paint of the screen after the
+//! event. A `Scanner` reads the events before the
 //! range too, so a sequence that the start of the range splits is read
 //! correctly. The filter removes each other byte of the event, and it removes
 //! an output event whose new data is empty. An input event stays as it is.
@@ -102,13 +104,15 @@ use termstate::{Cell, CharacterSets, TerminalState, TerminalTheme};
 use crate::ansi::{Scanner, Sequence, Step, ST};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
-use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer, ASCII_SET};
+use crate::repaint::{
+    full_target, glyph_of, restore, Glyph, Writer, ASCII_SET, DEFAULT_CURSOR_STYLE,
+};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 /// The character BEL, which passes through.
 const BEL: char = '\x07';
 /// OSC 104 with no list, which resets the whole palette. The filter writes it
-/// in place of a sequence that resets the palette.
+/// in place of a full reset or a soft reset.
 const RESET_PALETTE: &str = "\x1b]104\x1b\\";
 
 /// The kind of the viewport filter.
@@ -631,13 +635,17 @@ fn shown_glyph(cells: &[Cell], column: usize, column_shown: &[bool]) -> Glyph {
 
 /// The part of the stream that `step`, the step of `c`, passes through: an OSC,
 /// a DECSCUSR, mode 12, and BEL. A full reset (RIS) and a soft reset (DECSTR or
-/// DECSCL) give `RESET_PALETTE`, because the terminal resets the palette there.
+/// DECSCL) give `RESET_PALETTE` and `DEFAULT_CURSOR_STYLE`, because the
+/// terminal resets the palette, the shape of the cursor, and its blink there.
 /// Each other step gives nothing.
 fn pass_through(step: &Step, c: char) -> String {
     match step {
         Step::Text if c == BEL => BEL.to_string(),
-        Step::Done(Sequence::Escape('c')) => RESET_PALETTE.to_string(),
-        Step::Done(sequence) if sequence.is_soft_reset() => RESET_PALETTE.to_string(),
+        Step::Done(sequence)
+            if matches!(sequence, Sequence::Escape('c')) || sequence.is_soft_reset() =>
+        {
+            format!("{RESET_PALETTE}{DEFAULT_CURSOR_STYLE}")
+        }
         Step::Done(Sequence::Osc { text, terminator }) => format!("\x1b]{text}{terminator}"),
         Step::Done(Sequence::Csi {
             params,

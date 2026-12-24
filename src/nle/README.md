@@ -908,8 +908,9 @@ the insert mode or a second screen buffer for mode 1049, thus has no effect in
 the output. The filter keeps the OSC sequences (the title, the palette, the
 default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
 each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
-of the palette (OSC 104), because the terminal resets the palette there. The
-design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
+of the palette (OSC 104) and of the shape and the blink of the cursor
+(`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
+color of the cursor stays, as in xterm. The design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
 region over time cannot go into escape sequences, thus it waits for the export
 of edited recordings (issue #158).
 
