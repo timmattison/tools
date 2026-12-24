@@ -283,7 +283,13 @@ impl Edit {
     fn changes_render(&self) -> bool {
         !matches!(
             self,
-            Self::AddAnalyzer { .. } | Self::RemoveAnalyzer { .. } | Self::ReplaceAnalyzer { .. }
+            Self::AddAnalyzer { .. }
+                | Self::RemoveAnalyzer { .. }
+                | Self::ReplaceAnalyzer { .. }
+                | Self::AddRenderer { .. }
+                | Self::RemoveRenderer { .. }
+                | Self::ReplaceRenderer { .. }
+                | Self::MoveRenderer { .. }
         )
     }
 
@@ -511,10 +517,34 @@ impl Edit {
                 *slot = analyzer.clone();
                 Ok(())
             }
-            Self::AddRenderer { .. }
-            | Self::RemoveRenderer { .. }
-            | Self::ReplaceRenderer { .. }
-            | Self::MoveRenderer { .. } => Ok(()),
+            Self::AddRenderer { renderer } => {
+                project.renderers.push(renderer.clone());
+                Ok(())
+            }
+            Self::RemoveRenderer { index } => {
+                if *index >= project.renderers.len() {
+                    return Err(missing_renderer(*index));
+                }
+                project.renderers.remove(*index);
+                Ok(())
+            }
+            Self::ReplaceRenderer { index, renderer } => {
+                let slot = project
+                    .renderers
+                    .get_mut(*index)
+                    .ok_or_else(|| missing_renderer(*index))?;
+                *slot = renderer.clone();
+                Ok(())
+            }
+            Self::MoveRenderer { from, to } => {
+                let count = project.renderers.len();
+                if let Some(index) = [*from, *to].into_iter().find(|index| *index >= count) {
+                    return Err(missing_renderer(index));
+                }
+                let renderer = project.renderers.remove(*from);
+                project.renderers.insert(*to, renderer);
+                Ok(())
+            }
         }
     }
 }
@@ -657,6 +687,11 @@ fn missing_filter(index: usize) -> NleError {
 /// The edit error for an analyzer index that is out of range.
 fn missing_analyzer(index: usize) -> NleError {
     NleError::EditError(format!("analyzer index {index} is out of range"))
+}
+
+/// The edit error for a renderer index that is out of range.
+fn missing_renderer(index: usize) -> NleError {
+    NleError::EditError(format!("renderer index {index} is out of range"))
 }
 
 /// The edit error for a clip that does not exist.
