@@ -445,3 +445,50 @@ fn a_bar_that_starts_after_the_clips_that_play_has_no_handle() {
         assert_eq!(dropped(drag, &project), (7.0, 5.0));
     }
 }
+
+/// Each case of a bar that passes the end of the clips that play: the project,
+/// the time of a press on the bar, the grip of that press, and a time that is
+/// far from the press. A clamp changes the time span of each of these bars.
+fn passing_bars() -> [(EditProject, f64, Grip, f64); 2] {
+    [
+        (full_timeline(58.0, 3.0), 59.0, Grip::Body, 40.0),
+        (cut_short(5.0, 25.0), 30.0, Grip::End, 20.0),
+    ]
+}
+
+/// Asserts that `drag`, a drag on `project`, started, that it shows the time
+/// span of the annotation of `project`, and that its drop gives no edit.
+fn assert_unchanged(drag: AnnotationDrag, project: &EditProject) {
+    let marker = project.annotations.first().expect("an annotation");
+    let grip = drag.grip();
+    assert_eq!(drag.span(), Some(Span::of(marker)), "the span, {grip:?}");
+    assert_eq!(
+        drag.drop_edit(project).expect("no error"),
+        None,
+        "the edit, {grip:?}"
+    );
+}
+
+#[test]
+fn a_move_straight_down_on_a_bar_that_passes_the_end_changes_nothing() {
+    for (project, time, grip, _) in passing_bars() {
+        let press = press_bar(&project, time);
+        assert_eq!(press.grip(), grip);
+        let below = Point {
+            x: frame().x_of(time),
+            y: BAR_Y + DRAG_THRESHOLD,
+        };
+        let drag = press.follow(below, frame(), &project, 0.0);
+        assert_unchanged(drag, &project);
+    }
+}
+
+#[test]
+fn a_return_to_the_press_on_a_bar_that_passes_the_end_changes_nothing() {
+    for (project, time, grip, far) in passing_bars() {
+        let press = press_bar(&project, time);
+        assert_eq!(press.grip(), grip);
+        let back = to_time(to_time(press, &project, far), &project, time);
+        assert_unchanged(back, &project);
+    }
+}
