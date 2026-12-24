@@ -570,6 +570,57 @@ mod tests {
     }
 
     #[test]
+    fn the_thickness_between_two_buckets_is_between_its_two_values() {
+        // The four points of each curve of an edge, from the left to the right.
+        let segments = |edge: &Edge| -> Vec<[Point; 4]> {
+            let mut start = edge.start;
+            edge.curves
+                .iter()
+                .map(|&[first, second, end]| {
+                    let segment = [start, first, second, end];
+                    start = end;
+                    segment
+                })
+                .collect()
+        };
+        // The y of a Bézier curve at the parameter `t`.
+        let height = |segment: [Point; 4], t: f64| {
+            let [start, first, second, end] = segment.map(|point| point.1);
+            let u = 1.0 - t;
+            u * u * u * start + 3.0 * u * u * t * first + 3.0 * u * t * t * second + t * t * t * end
+        };
+        let crossing = table(&[("a", &[5, 30, 60, 96]), ("b", &[5, 0, 0, 6])]);
+
+        for (table, count) in [(crossing, 2), (three_layers(), 3)] {
+            let page = page(&table);
+            for path in paths(&page, count) {
+                let [upper, lower] = edges(path);
+                let upper = segments(&upper);
+                // The lower edge goes from the right to the left.
+                let mut lower = segments(&lower);
+                lower.reverse();
+                for segment in &mut lower {
+                    segment.reverse();
+                }
+                assert_eq!(upper.len(), lower.len());
+                for (upper, lower) in upper.into_iter().zip(lower) {
+                    // The y axis of SVG goes down.
+                    let thickness = |t| height(lower, t) - height(upper, t);
+                    let (start, end) = (thickness(0.0), thickness(1.0));
+                    let (low, high) = (start.min(end) - 0.03, start.max(end) + 0.03);
+                    for step in 1..20 {
+                        let between = thickness(f64::from(step) / 20.0);
+                        assert!(
+                            (low..=high).contains(&between),
+                            "the thickness {between} is not between {start} and {end}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn an_edge_is_smooth_where_its_data_continue_in_one_direction() {
         let page = page(&table(&[("a", &[10, 20, 60, 70])]));
 
