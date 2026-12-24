@@ -1961,9 +1961,9 @@ async fn a_failed_export_shows_the_banner_until_an_export_works() {
     window.settle().await;
     let page = window.html();
     assert!(page.contains("role=\"alert\""), "{page}");
-    assert!(
-        page.contains("Export failed: beta export failed: boom"),
-        "{page}"
+    assert_eq!(
+        banner_text(&page).as_deref(),
+        Some("Export failed: beta export failed: boom")
     );
     assert!(!page.contains("role=\"status\""), "{page}");
     assert!(!window.export_is_disabled(), "{page}");
@@ -2700,11 +2700,16 @@ async fn choosing_a_fade_changes_the_render_and_choosing_a_cut_changes_it_back()
     assert_eq!(cut.events, cut_again.events);
 }
 
-/// The text of the banner of `page`, or `None` when no banner shows.
+/// The message of the banner of `page`, or `None` when no banner shows. The
+/// message has an element of its own, and the Dismiss button is directly after
+/// that element.
 fn banner_text(page: &str) -> Option<String> {
-    let (_, after) = page.split_once("role=\"alert\"")?;
-    let (_, after) = after.split_once('>')?;
-    Some(text_between(after, "", "<"))
+    let (_, banner) = page.split_once("role=\"alert\"")?;
+    Some(text_between(
+        banner,
+        "<div class=\"error-text\">",
+        "</div><button",
+    ))
 }
 
 #[tokio::test]
@@ -4675,6 +4680,22 @@ fn the_error_banner_keeps_the_lines_of_a_message() {
     // The button inherits both rules, thus a long message can make it narrow.
     let dismiss = rule_body(".error-dismiss");
     assert!(dismiss.contains("flex-shrink: 0;"), "{dismiss}");
+}
+
+/// A long output of FFmpeg goes below the window, which does not scroll. The
+/// reason is near the end of the output.
+#[test]
+fn a_long_error_scrolls_in_the_banner() {
+    let text = rule_body(".error-text");
+    for declaration in [
+        "flex: 1;",
+        "display: flex;",
+        "flex-direction: column-reverse;",
+        "max-height: 200px;",
+        "overflow: auto;",
+    ] {
+        assert!(text.contains(declaration), "no {declaration} in {text}");
+    }
 }
 
 #[test]
