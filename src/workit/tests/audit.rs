@@ -1310,3 +1310,81 @@ fn a_file_of_accepted_findings_that_is_not_correct_is_a_usage_error() {
     assert_eq!(run.code, Some(2), "{}", run.stdout);
     assert!(run.stderr.contains("gone.toml"), "{}", run.stderr);
 }
+
+/// A directory with no permission. The drop gives the permission back, thus the
+/// temporary tree can go also after a failed assertion.
+#[cfg(unix)]
+struct Locked(PathBuf);
+
+#[cfg(unix)]
+impl Locked {
+    fn new(path: PathBuf) -> Self {
+        fs::create_dir(&path).expect("the directory is created");
+        set_mode(&path, 0o000);
+        Self(path)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        set_mode(&self.0, 0o755);
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+}
+
+/// A tree with a directory `u` above the repository `u/repo`, which obeys each
+/// rule and holds a directory that the walk cannot read.
+#[cfg(unix)]
+fn repository_with_a_locked_directory() -> (Fixture, Locked) {
+    let fixture = Fixture::empty()
+        .write("u/repo/Cargo.toml", ROOT_MANIFEST)
+        .write("u/repo/a/Cargo.toml", PACKAGE)
+        .write("u/repo/a/src/lib.rs", "")
+        .git("u/repo", &["init", "--quiet"]);
+    let locked = Locked::new(fixture.root.join("u/repo/locked"));
+    (fixture, locked)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_with_a_directory_that_the_walk_cannot_read_is_not_complete() {
+    let (fixture, _locked) = repository_with_a_locked_directory();
+
+    let run = fixture.run(&["audit", "u"]);
+    assert!(run.stdout.contains("not complete"), "{}", run.stdout);
+    assert!(!run.stdout.contains("clean"), "{}", run.stdout);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+
+    let run = fixture.run(&["audit", "--json", "u"]);
+    assert_eq!(
+        run.json()["repositories"][0]["complete"],
+        false,
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_of_a_repository_with_a_directory_that_the_walk_cannot_read_is_a_note() {
+    let (fixture, _locked) = repository_with_a_locked_directory();
+    let fixture = fixture.write("allow.toml", &entry("repo", "b", "many-bins"));
+
+    let run = fixture.run(&["audit", "--allow", "allow.toml", "u"]);
+    assert!(!run.stdout.contains("stale-allow"), "{}", run.stdout);
+    assert!(
+        run.stderr
+            .lines()
+            .any(|line| line.starts_with("note: ") && line.contains("many-bins")),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+}
