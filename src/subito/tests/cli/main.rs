@@ -3,6 +3,7 @@
 //! [`arguments`] and [`binary`] run the binary with a command line that
 //! connects to nothing. [`session`] drives the session of the library against
 //! the [`broker`] of the tests, and [`connected`] runs the binary against it.
+//! [`signals`] sends the stop signals to such a run.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,3 +17,5 @@ mod broker;
 #[cfg(unix)]
 mod connected;
 mod session;
+#[cfg(unix)]
+mod signals;

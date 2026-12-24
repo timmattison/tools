@@ -14,7 +14,7 @@ use crate::broker::{accept_stream, listening, Broker, STEP_TIMEOUT};
 use rcgen::CertifiedKey;
 use rumqttc::QoS;
 use std::ffi::c_int;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use stopsignals::testing::start_with_dispositions;
 use tempfile::TempDir;
@@ -54,7 +54,7 @@ const SECRET_ACCESS_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
 ///
 /// A drop kills the binary, also when an assertion failed.
 pub struct Connected {
-    _child: Child,
+    child: Child,
     /// The broker at the other end of the session.
     pub broker: Broker<TlsStream<TcpStream>>,
     messages: BufReader<ChildStdout>,
@@ -115,7 +115,7 @@ impl Connected {
             .expect("the TLS handshake of subito failed");
 
         let mut run = Self {
-            _child: child,
+            child,
             broker: Broker::open(stream).await,
             messages,
             reports,
@@ -144,6 +144,35 @@ impl Connected {
         ] {
             assert_eq!(next_line(&mut self.messages).await, expected);
         }
+    }
+
+    /// Sends `signal` to the run.
+    pub fn signal(&self, signal: c_int) {
+        let pid = self.child.id().expect("subito ended before the signal");
+        let pid = i32::try_from(pid).expect("a process id fits in i32");
+        // SAFETY: `kill` takes two integers and touches no memory. The process
+        // is the child of this run, and nothing waited for it yet, so the number
+        // still names it.
+        let sent = unsafe { libc::kill(pid, signal) };
+        assert_eq!(sent, 0, "the test could not send signal {signal}");
+    }
+
+    /// Waits until the run ends, and gives its status and the rest of its
+    /// reports.
+    pub async fn end(&mut self) -> (ExitStatus, String) {
+        let mut reported = String::new();
+        let status = tokio::time::timeout(STEP_TIMEOUT, async {
+            self.reports
+                .read_to_string(&mut reported)
+                .await
+                .expect("the test could not read the stderr of subito");
+            self.child.wait().await
+        })
+        .await
+        .expect("subito did not end")
+        .expect("the test could not wait for subito");
+
+        (status, reported)
     }
 }
 
