@@ -3,8 +3,8 @@
 //!
 //! - [`reader`] finds the transcripts and reads their entries. Each view of
 //!   `ccviz` uses it.
-//! - [`source`] holds the parts that each view shares: the range of days, the
-//!   read with its progress bar, and the write of the page.
+//! - [`source`] holds the parts that the views share: the range of days, the read
+//!   with its progress bar, and the write of a file.
 //! - [`table`] puts the entries into layers and buckets.
 //! - [`layout`] gives the place of each layer.
 //! - [`page`] gives the HTML page.
