@@ -195,8 +195,8 @@ async fn the_panel_adds_moves_changes_and_removes_a_renderer() {
     assert_eq!(app.applied().await, [caption("one"), caption("日本語")]);
 
     // A row makes its Remove button first, because the other buttons are
-    // conditional.
-    let [remove, edit, up, _down] = app.window.newest[..] else {
+    // conditional. The last conditional part comes next, thus Edit is the last.
+    let [remove, up, _down, edit] = app.window.newest[..] else {
         panic!("the row made {:?}", app.window.newest);
     };
     app.window.click(up);

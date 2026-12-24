@@ -113,12 +113,12 @@ pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)
 }
 
-/// The name that the window shows for an analyzer of the kind `kind`: the name of
-/// its plugin, or the complete kind when the kind has no prefix `plugin:`. No
-/// built-in analyzer exists, thus such an analyzer always fails, and the window
-/// must show it.
+/// The name that the window shows for an analyzer or a renderer of the kind
+/// `kind`: the name of its plugin, or the complete kind when the kind has no
+/// prefix `plugin:`. No built-in analyzer and no built-in renderer exists, thus
+/// one with such a kind always fails, and the window must show it.
 #[must_use]
-pub fn analyzer_name(kind: &FilterKind) -> &str {
+pub fn shown_name(kind: &FilterKind) -> &str {
     plugin_of(kind).unwrap_or(kind.as_str())
 }
 

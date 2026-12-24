@@ -487,7 +487,8 @@ fn a_renderer_cannot_write_outside_the_frame() {
     for (frame, plain) in frames.expect("the export completes").iter().zip(&plain) {
         for y in 0..FRAME_HEIGHT {
             for x in 0..FRAME_WIDTH {
-                let is_corner = (x < 5 || x >= FRAME_WIDTH - 5) && (y < 5 || y >= FRAME_HEIGHT - 5);
+                let is_corner =
+                    !(5..FRAME_WIDTH - 5).contains(&x) && !(5..FRAME_HEIGHT - 5).contains(&y);
                 let expected = if is_corner {
                     [255, 0, 0]
                 } else {

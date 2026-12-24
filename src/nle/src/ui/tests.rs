@@ -128,7 +128,7 @@ fn panels_root() -> Element {
     let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
     let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded, rendered, transport, theme }
         Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
         PropertiesPanel { loaded, selection, rendered, pause_tool, plugins, analyses, on_result: |_| {} }
     }
@@ -173,7 +173,7 @@ fn preview_root() -> Element {
     input.transport.set(Some(transport));
     let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded: use_signal(|| None), rendered, transport, theme }
     }
 }
 
@@ -198,7 +198,7 @@ fn theme_root() -> Element {
     input.theme.set(Some(theme));
     input.rendered.set(Some(rendered));
     rsx! {
-        PreviewPane { rendered, transport: preview::use_transport(), theme }
+        PreviewPane { loaded, rendered, transport: preview::use_transport(), theme }
     }
 }
 
