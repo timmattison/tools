@@ -4,15 +4,19 @@
 //! on an LED matrix. In the menu bar, each chart is as high as the status bar,
 //! in whole points.
 //!
-//! Each chart has a frame. The two charts sit side by side and share one
-//! border, with no gap. The left chart shows the CPU share. The right chart
-//! shows the memory in use, in the color of the pressure level.
+//! Each chart has a frame. The two charts share one border, with no gap. The
+//! first chart shows the CPU share. The second chart shows the memory in use, in
+//! the color of the pressure level. The [`Layout`] tells where the second chart
+//! is: on the right of the first one, or below it for `glance --matrix --wide`.
+//! All of the other rules are the same in the two layouts.
 //!
-//! Each sample is one point wide. The [`Geometry`] holds the number of columns
-//! inside the frame of each chart: 32 in the status item. A chart shows that
-//! number of the newest samples, with the newest at the right edge. The label
-//! rows lie at the top of the interior. The shell gets the glyphs of the name of
-//! the host from AppKit, the matrix gets them from [`crate::font`], and
+//! Each sample is one point wide. The [`Geometry`] holds the layout and the
+//! number of columns inside the frame of each chart: 32 in the status item. A
+//! chart shows that number of the newest samples, with the newest at the right
+//! edge. The label rows lie at the top of the interior of the image. So the name
+//! of the host crosses the two charts when they are side by side, and only the
+//! CPU chart when it is above the memory chart. The shell gets the glyphs of the
+//! name from AppKit, the matrix gets them from [`crate::font`], and
 //! [`Pixmap::paint_label`] paints them. Where the name crosses a column or a
 //! frame, its ink is black or white, whichever contrasts more with the pixel
 //! behind it.
@@ -69,8 +73,6 @@ const STATUS_ITEM_COLUMNS: NonZeroU16 = NonZeroU16::new(32).unwrap();
 
 /// The number of bytes of one pixel.
 const BYTES_PER_PIXEL: usize = 4;
-/// The number of charts.
-const CHART_COUNT: u32 = 2;
 /// The largest percentage.
 const PERCENT_MAX: u32 = 100;
 /// Half of the largest percentage. It rounds the memory height to the nearest row.
@@ -155,11 +157,11 @@ pub enum Layout {
     Wide,
 }
 
-/// The height of the charts in points, the columns of each chart, the pixels
-/// per point, and the label.
+/// The layout of the charts, the height of each chart in points, the columns of
+/// each chart, the pixels per point, and the label.
 ///
-/// The height of the image is the height of each chart. The width of the image
-/// comes from the columns, and it does not depend on the height.
+/// The size of the image comes from the size of each chart and from the layout.
+/// The width comes from the columns, and it does not depend on the height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
     layout: Layout,
@@ -173,10 +175,11 @@ impl Geometry {
     /// The smallest height. A frame, one row, and a frame.
     pub const MIN_HEIGHT_POINTS: u32 = 3;
 
-    /// Makes a geometry without a label.
+    /// Makes a geometry without a label, with the charts side by side.
+    /// [`Geometry::with_layout`] changes the layout.
     ///
-    /// The height is the height of the image and of each chart. Each chart has
-    /// `columns` columns inside its frame.
+    /// The height is the height of each chart. Each chart has `columns` columns
+    /// inside its frame.
     ///
     /// # Errors
     ///
@@ -201,7 +204,8 @@ impl Geometry {
         })
     }
 
-    /// Gives the same charts in the layout `layout`.
+    /// Gives the same charts in the layout `layout`. The size of each chart does
+    /// not change, so the size of the image changes.
     #[must_use]
     pub const fn with_layout(self, layout: Layout) -> Geometry {
         Geometry { layout, ..self }
@@ -243,17 +247,40 @@ impl Geometry {
         }
     }
 
-    /// The width of the whole image in points. It holds the two charts, which
-    /// share the border between them.
-    #[must_use]
-    pub fn image_width_points(self) -> u32 {
-        CHART_COUNT * self.chart_width_points() - FRAME_POINTS
+    /// The top left corner of the CPU chart and of the memory chart, in points.
+    ///
+    /// The memory chart starts on the last border of the CPU chart, so the two
+    /// charts share that border. This function is the one place that reads the
+    /// layout.
+    fn chart_corners(self) -> [Corner; 2] {
+        let cpu = Corner { left: 0, top: 0 };
+        let memory = match self.layout {
+            Layout::SideBySide => Corner {
+                left: self.chart_width_points() - FRAME_POINTS,
+                ..cpu
+            },
+            Layout::Wide => Corner {
+                top: self.height_points - FRAME_POINTS,
+                ..cpu
+            },
+        };
+        [cpu, memory]
     }
 
-    /// The height of the whole image in points. It is the height of each chart.
+    /// The width of the whole image in points. The image ends at the right edge
+    /// of the memory chart.
+    #[must_use]
+    pub fn image_width_points(self) -> u32 {
+        let [_, memory] = self.chart_corners();
+        memory.left + self.chart_width_points()
+    }
+
+    /// The height of the whole image in points. The image ends at the bottom edge
+    /// of the memory chart.
     #[must_use]
     pub fn image_height_points(self) -> u32 {
-        self.height_points
+        let [_, memory] = self.chart_corners();
+        memory.top + self.height_points
     }
 
     /// The number of columns inside each frame, thus the number of samples
@@ -276,7 +303,8 @@ impl Geometry {
             .map(|label| FRAME_POINTS..FRAME_POINTS + label)
     }
 
-    /// The height of each chart in points. It is also the height of the image.
+    /// The height of each chart in points. Side by side, it is also the height of
+    /// the image.
     #[must_use]
     pub fn height_points(self) -> u32 {
         self.height_points
@@ -287,6 +315,13 @@ impl Geometry {
     pub fn scale(self) -> u32 {
         self.scale
     }
+}
+
+/// The top left corner of one chart in the image, in points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Corner {
+    left: u32,
+    top: u32,
 }
 
 /// Converts a number that is already whole into a `u32`.
@@ -691,9 +726,9 @@ fn memory_rows(percent_in_use: u8, rows: u32) -> u32 {
 /// Draws the two charts of the history.
 ///
 /// The image is `Geometry::image_width_points` wide and
-/// `Geometry::image_height_points` high. The CPU chart is on the left, and the
-/// memory chart is on the right. Each chart has a frame on its outer rows and
-/// columns, and the two charts share the border between them.
+/// `Geometry::image_height_points` high. The [`Layout`] of the geometry gives the
+/// place of each chart. Each chart has a frame on its outer rows and columns, and
+/// the two charts share the border between them.
 ///
 /// Each chart has `Geometry::columns` columns inside of its frame, and it shows
 /// that number of the newest samples. The newest sample sits in the rightmost
@@ -721,16 +756,19 @@ pub fn render_with_frame(history: &History<Sample>, geometry: Geometry, frame: R
     );
 
     let rows = (height - 2 * FRAME_POINTS) * scale;
-    let interior_top = FRAME_POINTS * scale;
-    let interior_bottom = interior_top + rows;
-    // The memory chart starts on the right border of the CPU chart.
-    let chart_origins = [0, width - FRAME_POINTS];
+    let corners = geometry.chart_corners();
 
-    for origin in chart_origins {
-        pixmap.fill(origin * scale, 0, width * scale, height * scale, frame);
+    for Corner { left, top } in corners {
         pixmap.fill(
-            (origin + FRAME_POINTS) * scale,
-            interior_top,
+            left * scale,
+            top * scale,
+            width * scale,
+            height * scale,
+            frame,
+        );
+        pixmap.fill(
+            (left + FRAME_POINTS) * scale,
+            (top + FRAME_POINTS) * scale,
             columns * scale,
             rows,
             TRANSPARENT,
@@ -742,22 +780,19 @@ pub fn render_with_frame(history: &History<Sample>, geometry: Geometry, frame: R
     let count = u32::try_from(shown).unwrap_or(columns);
     for (position, item) in (0..count).zip(history.iter().skip(skipped)) {
         let slot = columns - count + position;
-        let [cpu_origin, memory_origin] = chart_origins;
-        let cpu_x = (cpu_origin + FRAME_POINTS + slot) * scale;
-        let memory_x = (memory_origin + FRAME_POINTS + slot) * scale;
+        // The left edge of the column in each chart, and the row below its last one.
+        let [(cpu_x, cpu_bottom), (memory_x, memory_bottom)] = corners.map(|chart| {
+            let left = (chart.left + FRAME_POINTS + slot) * scale;
+            let bottom = (chart.top + FRAME_POINTS) * scale + rows;
+            (left, bottom)
+        });
 
         let system_rows = rows_of_fraction(item.cpu.system(), rows);
         let busy_rows = rows_of_fraction(item.cpu.system() + item.cpu.user(), rows);
+        pixmap.fill(cpu_x, cpu_bottom - system_rows, scale, system_rows, SYSTEM);
         pixmap.fill(
             cpu_x,
-            interior_bottom - system_rows,
-            scale,
-            system_rows,
-            SYSTEM,
-        );
-        pixmap.fill(
-            cpu_x,
-            interior_bottom - busy_rows,
+            cpu_bottom - busy_rows,
             scale,
             busy_rows - system_rows,
             USER,
@@ -766,7 +801,7 @@ pub fn render_with_frame(history: &History<Sample>, geometry: Geometry, frame: R
         let used_rows = memory_rows(item.pressure.percent_in_use(), rows);
         pixmap.fill(
             memory_x,
-            interior_bottom - used_rows,
+            memory_bottom - used_rows,
             scale,
             used_rows,
             level_color(item.pressure.level()),
