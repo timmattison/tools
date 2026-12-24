@@ -426,7 +426,7 @@ impl ClipDrag {
             return self;
         };
         if self.grip != Grip::Body {
-            let targets = snap_targets(project, self.clip, playhead);
+            let targets = snap_targets(project, Some(self.clip), playhead);
             let pixels_per_second = frame.pixels_per_second();
             let origin = gripped_edge(self.grip, self.origin.start, self.length);
             let edge = nearest(targets.iter().copied(), start, origin, pixels_per_second);
@@ -438,7 +438,7 @@ impl ClipDrag {
         let track = self.track_at(pointer, project.timeline.len());
         match self.kind {
             DragKind::Move => {
-                let targets = snap_targets(project, self.clip, playhead);
+                let targets = snap_targets(project, Some(self.clip), playhead);
                 Self {
                     change: Some(Change::Move(Placement {
                         track,
@@ -653,14 +653,15 @@ impl ClipDrag {
     }
 }
 
-/// The times that an edge of the clip `moved` of `project` snaps to: zero,
-/// `playhead`, and the start and the end of each other clip. Each clip of a
-/// valid project is on one track, so these are the clip edges of each track.
-fn snap_targets(project: &EditProject, moved: ClipId, playhead: f64) -> Vec<f64> {
+/// The times that a dragged edge snaps to: zero, `playhead`, and the start and
+/// the end of each clip of `project` but `moved`, the clip that the drag moves.
+/// The drag of an annotation moves no clip, thus it gives `None`. Each clip of
+/// a valid project is on one track, so these are the clip edges of each track.
+fn snap_targets(project: &EditProject, moved: Option<ClipId>, playhead: f64) -> Vec<f64> {
     let edges = project
         .clips
         .iter()
-        .filter(|clip| clip.id != moved)
+        .filter(|clip| Some(clip.id) != moved)
         .flat_map(|clip| {
             let start = clip.timeline_offset.get();
             [start, start + (clip.out_point.get() - clip.in_point.get())]
@@ -678,11 +679,11 @@ fn gripped_edge(grip: Grip, start: f64, length: f64) -> f64 {
     }
 }
 
-/// The start of a clip of `length` seconds that the pointer puts at `start`,
-/// at a zoom of `pixels_per_second`: the nearest start within
-/// `SNAP_DISTANCE` pixels that puts the start or the end of the clip on one
-/// of `targets`, else the grid time of `start` (`on_grid`) with `origin`, the
-/// start of the clip at the press. On a tie, the first target wins.
+/// The start of a clip or an annotation of `length` seconds that the pointer
+/// puts at `start`, at a zoom of `pixels_per_second`: the nearest start within
+/// `SNAP_DISTANCE` pixels that puts its start or its end on one of `targets`,
+/// else the grid time of `start` (`on_grid`) with `origin`, its start at the
+/// press. On a tie, the first target wins.
 ///
 /// `start` is at least zero, and zero is a target. Thus a start below zero
 /// is never the nearest start.
@@ -697,8 +698,8 @@ fn snap(start: f64, length: f64, targets: &[f64], origin: f64, pixels_per_second
 
 /// The candidate nearest to `time` that is within `SNAP_DISTANCE` pixels at a
 /// zoom of `pixels_per_second`, else the grid time of `time` (`on_grid`) with
-/// `origin`. On a tie, the first candidate wins. The move of a clip and the
-/// trim of an edge both snap through this function.
+/// `origin`. On a tie, the first candidate wins. Each move and each change of
+/// an edge snap through this function.
 fn nearest(
     candidates: impl Iterator<Item = f64>,
     time: f64,

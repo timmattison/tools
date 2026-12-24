@@ -5,11 +5,12 @@
 //! (`Press`), the grips (`Grip`), and the snap targets. A drag of the body
 //! moves the start of the annotation and keeps its duration.
 
-use super::{Frame, Grip, Point, Press};
+use super::{same_time, snap, snap_targets, Frame, Grip, Point, Press};
 use crate::annotation::{AnnotationId, AnnotationMarker};
-use crate::editor::Edit;
+use crate::editor::{missing_annotation, Edit};
 use crate::error::NleError;
-use crate::types::EditProject;
+use crate::splice::timeline_end;
+use crate::types::{EditProject, Seconds};
 
 /// The time span of an annotation on the timeline, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,24 +102,80 @@ impl AnnotationDrag {
 
     /// The drag after a move of the pointer to `pointer`, in the window of
     /// `frame`, on `project`, with the playhead at `playhead` seconds.
+    ///
+    /// The drag starts at the threshold of the drag of a clip, and then it
+    /// stays a drag. The annotation keeps the time of the press under the
+    /// pointer, and it keeps its duration. Its start and its end snap to the
+    /// targets that a moved clip snaps to, and a start that snaps to no target
+    /// goes to the same grid. A place that is not finite changes nothing.
+    ///
+    /// The whole bar stays in the timeline: the start stops at zero, and the
+    /// end stops at the end of the timeline (`splice::timeline_end`), because
+    /// the render drops an annotation that starts there or later. A bar that
+    /// passed that end before the drag goes wholly into the timeline too. A bar
+    /// that is longer than the timeline goes to zero.
     #[must_use]
     pub fn follow(
         self,
-        _pointer: Point,
-        _frame: Frame,
-        _project: &EditProject,
-        _playhead: f64,
+        pointer: Point,
+        frame: Frame,
+        project: &EditProject,
+        playhead: f64,
     ) -> Self {
-        self
+        let started = self.span.is_some() || self.press.starts(pointer);
+        if !started {
+            return self;
+        }
+        let Some(time) = self.press.gripped_at(pointer, frame) else {
+            return self;
+        };
+        let targets = snap_targets(project, None, playhead);
+        let Span { start, duration } = self.origin;
+        let last_start = (timeline_end(project) - duration).max(0.0);
+        let snapped = snap(
+            time.clamp(0.0, last_start),
+            duration,
+            &targets,
+            start,
+            frame.pixels_per_second(),
+        );
+        Self {
+            span: Some(Span {
+                start: snapped.clamp(0.0, last_start),
+                duration,
+            }),
+            ..self
+        }
     }
 
-    /// The edit of a drop of the annotation on `project`.
+    /// The edit of a drop of the annotation on `project`: one
+    /// `Edit::UpdateAnnotation` with the time span of the drag, so one undo
+    /// puts the annotation back. The content is the content that `project`
+    /// holds now. The answer is `None` while the press is a click, and for a
+    /// drag back to the start at the press.
     ///
     /// # Errors
     /// Returns `NleError::EditError` when the project does not have the
     /// annotation, and `NleError::InvalidTime` when the start or the duration
     /// is not a valid time.
-    pub fn drop_edit(&self, _project: &EditProject) -> Result<Option<Edit>, NleError> {
-        Ok(None)
+    pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
+        let Some(span) = self.span else {
+            return Ok(None);
+        };
+        if same_time(span.start, self.origin.start) {
+            return Ok(None);
+        }
+        let marker = project
+            .annotations
+            .iter()
+            .find(|known| known.id == self.annotation)
+            .ok_or_else(|| missing_annotation(self.annotation))?;
+        Ok(Some(Edit::UpdateAnnotation {
+            annotation: AnnotationMarker {
+                start: Seconds::new(span.start)?,
+                duration: Seconds::new(span.duration)?,
+                ..marker.clone()
+            },
+        }))
     }
 }
