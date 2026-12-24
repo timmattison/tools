@@ -26,8 +26,11 @@ pub const PANEL_SIDE: usize = 64;
 /// The number of bytes of one pixel of a frame: red, green, and blue.
 const BYTES_PER_PIXEL: usize = 3;
 
+/// The number of bytes of one row of the panel.
+const ROW_BYTES: usize = PANEL_SIDE * BYTES_PER_PIXEL;
+
 /// The number of bytes of one frame.
-pub const FRAME_BYTES: usize = PANEL_SIDE * PANEL_SIDE * BYTES_PER_PIXEL;
+pub const FRAME_BYTES: usize = PANEL_SIDE * ROW_BYTES;
 
 /// The number of columns of each chart, thus the number of samples that a band
 /// shows. Two charts of 30 columns are 63 pixels wide with their frames. Two
@@ -36,6 +39,25 @@ pub const COLUMNS: NonZeroU16 = NonZeroU16::new(30).unwrap();
 
 /// The largest number of bands of one frame.
 pub const MAX_BANDS: usize = 3;
+
+/// The number of pixels of one point of the charts.
+const SCALE: u32 = 1;
+
+/// The geometry of a frame with one band, which uses all 64 rows.
+const ONE_BAND: Geometry = band_geometry(64);
+/// The geometry of each of two bands.
+const TWO_BANDS: Geometry = band_geometry(32);
+/// The geometry of each of three bands. Row 63 of the panel stays black.
+const THREE_BANDS: Geometry = band_geometry(21);
+
+/// The geometry of a band of `rows` rows. The compiler calls it, so a number of
+/// rows that the charts refuse does not compile.
+const fn band_geometry(rows: u32) -> Geometry {
+    match Geometry::new(rows, COLUMNS, SCALE) {
+        Ok(geometry) => geometry,
+        Err(_) => panic!("the charts refuse the geometry of a band"),
+    }
+}
 
 /// The picture of one host.
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +95,8 @@ impl std::error::Error for BandCountError {}
 #[derive(Debug, Clone)]
 pub struct Bands<'a> {
     bands: Vec<Band<'a>>,
+    /// The geometry of each band. It comes from the number of the bands.
+    geometry: Geometry,
 }
 
 impl<'a> Bands<'a> {
@@ -83,13 +107,22 @@ impl<'a> Bands<'a> {
     /// Returns an error when there is no band, or when there are more than
     /// [`MAX_BANDS`].
     pub fn new(bands: Vec<Band<'a>>) -> Result<Bands<'a>, BandCountError> {
-        Ok(Bands { bands })
+        let geometry = match bands.len() {
+            1 => ONE_BAND,
+            2 => TWO_BANDS,
+            3 => THREE_BANDS,
+            count => return Err(BandCountError { count }),
+        };
+        Ok(Bands { bands, geometry })
     }
 
     /// Takes the one band of a frame that shows one host.
     #[must_use]
     pub fn one(band: Band<'a>) -> Bands<'a> {
-        Bands { bands: vec![band] }
+        Bands {
+            bands: vec![band],
+            geometry: ONE_BAND,
+        }
     }
 }
 
@@ -101,14 +134,46 @@ pub struct Frame(Vec<u8>);
 impl Frame {
     /// Draws the bands.
     #[must_use]
-    pub fn draw(_bands: &Bands<'_>) -> Frame {
-        Frame(vec![0; FRAME_BYTES])
+    pub fn draw(bands: &Bands<'_>) -> Frame {
+        let mut rgb = vec![0; FRAME_BYTES];
+        let rows = usize::try_from(bands.geometry.height_points()).unwrap_or(PANEL_SIDE);
+        // The rows below the last band stay black.
+        for (band, area) in bands.bands.iter().zip(rgb.chunks_mut(rows * ROW_BYTES)) {
+            draw_band(band, bands.geometry, area);
+        }
+        Frame(rgb)
     }
 
     /// The bytes of the frame. There are always [`FRAME_BYTES`] of them.
     #[must_use]
     pub fn rgb(&self) -> &[u8] {
         &self.0
+    }
+}
+
+/// Draws one band into the rows of the panel that `area` holds.
+///
+/// The multiplication of each color by its alpha gives the color on black. The
+/// image is narrower than the panel, so the last column stays black.
+fn draw_band(band: &Band<'_>, geometry: Geometry, area: &mut [u8]) {
+    let frame = if band.failed {
+        chart::CRITICAL
+    } else {
+        Appearance::Dark.frame()
+    };
+    let mut image = chart::render_with_frame(band.history, geometry, frame);
+    let glyphs = font::label(band.name, image.width(), image.height());
+    // The glyphs take their size from the image, so the image never refuses
+    // them.
+    let _ = image.paint_label(&glyphs, Appearance::Dark);
+
+    let on_black = image.premultiplied_bytes();
+    let width = usize::try_from(image.width()).unwrap_or(PANEL_SIDE);
+    let rows = on_black.as_chunks().0.chunks(width);
+    for (source, target) in rows.zip(area.chunks_mut(ROW_BYTES)) {
+        for (&[red, green, blue, _], pixel) in source.iter().zip(target.as_chunks_mut().0) {
+            *pixel = [red, green, blue];
+        }
     }
 }
 
