@@ -37,8 +37,8 @@ const ELLIPSIS: Shape = [0b000, 0b000, 0b000, 0b000, 0b101];
 /// The shape of a character. The two cases of a letter have one shape, and a
 /// character that the font does not have is a [`BOX`].
 ///
-/// The digits have square corners and the letters have cut corners. Thus `0`
-/// and `O`, `5` and `S`, and `8` and `B` are different.
+/// `O`, `U`, `S`, and `B` have cut corners, and `0`, `5`, and `8` have square
+/// corners. Thus each of these letters is different from its digit.
 const fn shape(character: char) -> Shape {
     match character.to_ascii_uppercase() {
         'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
@@ -61,8 +61,8 @@ const fn shape(character: char) -> Shape {
         'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
         'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
         'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
-        'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
-        'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        'U' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        'V' => [0b101, 0b101, 0b101, 0b010, 0b010],
         'W' => [0b101, 0b101, 0b111, 0b111, 0b101],
         'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
         'Y' => [0b101, 0b101, 0b010, 0b010, 0b010],
