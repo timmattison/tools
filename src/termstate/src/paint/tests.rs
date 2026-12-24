@@ -1,10 +1,7 @@
-//! Tests of the repaint module.
+//! Tests of the paint module.
 
-use termstate::ColorSource;
-
-use super::writer::{Glyph, Look, Writer};
-
-// Tests of the writer.
+use super::{Glyph, Look, Writer};
+use crate::ColorSource;
 
 /// A glyph with the default look.
 fn glyph(ch: char) -> Glyph {

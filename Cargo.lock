@@ -1003,6 +1003,7 @@ dependencies = [
  "tempfile",
  "termsize",
  "termstate",
+ "testwait",
  "tokio",
  "tokio-stream",
  "unicode-width",

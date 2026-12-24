@@ -38,6 +38,8 @@ termstate.workspace = true  # The terminal emulator, shared with nle
 gitscratch = { workspace = true, features = ["testing"] }
 # The tests give each run its own temporary directory, so parallel runs never collide.
 tempfile.workspace = true
+# The time limit of each wait of a test for an event.
+testwait.workspace = true
 
 [lints]
 workspace = true

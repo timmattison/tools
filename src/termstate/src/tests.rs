@@ -348,6 +348,67 @@ fn decrc_restores_the_character_set_that_decsc_saved() {
 }
 
 #[test]
+fn a_designation_of_g1_does_not_change_the_text_until_so_selects_g1() {
+    let state = feed_new("\x1b(B\x1b)0a file menu");
+    assert_eq!(row_text(&state, 0), "a file menu");
+    let state = feed_new("\x1b)0\x0elqk\x0f text");
+    assert_eq!(row_text(&state, 0), "┌─┐ text");
+}
+
+#[test]
+fn a_designation_of_g2_or_g3_changes_no_text() {
+    let state = feed_new("\x1b*0q\x1b+0q");
+    assert_eq!(row_text(&state, 0), "qq");
+}
+
+#[test]
+fn decrc_restores_both_character_sets_and_the_selection() {
+    // The save holds the line drawing set in G1, and G1 selected.
+    // The restore also keeps ASCII in G0, which a later SI selects.
+    let state = feed_new("\x1b)0\x0e\x1b7\x0f\x1b)B\x1b8q\x0fq");
+    assert_eq!(row_text(&state, 0), "─q");
+    // The save holds ASCII in G0 and in G1, and G0 selected.
+    let state = feed_new("\x1b7\x1b)0\x0e\x1b8q\x0eq");
+    assert_eq!(row_text(&state, 0), "qq");
+}
+
+#[test]
+fn ris_resets_both_character_sets_and_the_selection() {
+    let state = feed_new("\x1b)0\x0e\x1bcq\x0eq");
+    assert_eq!(row_text(&state, 0), "qq");
+}
+
+#[test]
+fn change_to_brings_each_pair_of_character_sets_from_the_first_to_the_second() {
+    let mut all = Vec::new();
+    for g0 in ['0', 'B'] {
+        for g1 in ['0', 'B'] {
+            for selection in ['\x0e', '\x0f'] {
+                all.push(format!("\x1b({g0}\x1b){g1}{selection}"));
+            }
+        }
+    }
+    for from in &all {
+        for to in &all {
+            let target = feed_new(to).character_sets();
+            let mut terminal = feed_new(from);
+            let bytes = terminal.character_sets().change_to(target);
+            assert_eq!(bytes.is_empty(), from == to, "{from:?} to {to:?}");
+            terminal.process_output(&bytes).unwrap();
+            assert_eq!(terminal.character_sets(), target, "{from:?} to {to:?}");
+        }
+    }
+}
+
+#[test]
+fn change_to_writes_only_the_parts_that_differ() {
+    let from = feed_new("\x1b(0").character_sets();
+    let to = feed_new("\x1b(0\x1b)0").character_sets();
+    assert_eq!(from.change_to(to), "\x1b)0");
+    assert_eq!(to.change_to(from), "\x1b)B");
+}
+
+#[test]
 fn the_alternate_screen_has_its_own_save_slot() {
     let mut state = feed_new("\x1b[3;5H\x1b[?1049h\x1b[10;10H\x1b7\x1b[1;1H\x1b8");
     assert_eq!(state.get_cursor_position(), (9, 9));
@@ -2017,6 +2078,14 @@ fn a_combining_mark_takes_no_cell() {
 }
 
 #[test]
+fn a_del_takes_no_cell() {
+    let term = feed_text("a\u{7f}b");
+    let row: String = term.get_grid()[0].iter().map(|cell| cell.ch).collect();
+    assert_eq!(row.trim_end(), "ab");
+    assert_eq!(term.get_cursor_position(), (2, 0));
+}
+
+#[test]
 fn a_combining_mark_after_the_last_column_keeps_the_pending_wrap() {
     let state = feed_on(5, 2, "\x1b[2;1Habcde\u{301}");
 
@@ -2262,13 +2331,21 @@ fn a_change_of_one_field_makes_the_terminals_unequal() {
         ("track", |t| t.track = crate::Track::Csi),
         ("scroll_top", |t| t.scroll_top += 1),
         ("scroll_bottom", |t| t.scroll_bottom -= 1),
-        ("use_acs", |t| t.use_acs = !t.use_acs),
+        ("g0_line_drawing", |t| {
+            t.character_sets.g0_line_drawing = true
+        }),
+        ("g1_line_drawing", |t| {
+            t.character_sets.g1_line_drawing = true
+        }),
+        ("g1_selected", |t| t.character_sets.g1_selected = true),
         ("cursor_visible", |t| t.cursor_visible = !t.cursor_visible),
         ("selection_fg", |t| t.selection_fg = None),
         ("selection_bg", |t| t.selection_bg = None),
         ("override_fg", |t| t.override_fg = Some((1, 2, 3))),
         ("override_bg", |t| t.override_bg = Some((1, 2, 3))),
-        ("dynamic_palette", |t| t.dynamic_palette[0] = (1, 2, 3)),
+        ("dynamic_palette", |t| {
+            t.dynamic_palette[0] = Some((1, 2, 3))
+        }),
         ("grid", |t| t.grid[0][0].ch = 'x'),
     ];
     let base = feed_text("ab");
@@ -2282,6 +2359,11 @@ fn a_change_of_one_field_makes_the_terminals_unequal() {
 #[test]
 fn the_autowrap_mode_counts_although_the_screen_is_the_same() {
     assert!(feed_text("ab") != feed_text("ab\x1b[?7l"));
+}
+
+#[test]
+fn the_selected_character_set_counts_although_the_screen_is_the_same() {
+    assert!(feed_text("ab") != feed_text("ab\x0e"));
 }
 
 #[test]
@@ -2312,4 +2394,130 @@ fn an_osc_111_resets_the_background_that_an_osc_11_set() {
     assert_eq!(state.background_override(), Some((0xfd, 0xf6, 0xe3)));
     state.process_output("\x1b]111\x1b\\").unwrap();
     assert_eq!(state.background_override(), None);
+}
+
+#[test]
+fn the_default_text_color_is_the_color_of_the_last_osc_10() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+    for (output, expected) in [
+        ("a", None),
+        ("\x1b]10;#102030\x07", Some((16, 32, 48))),
+        ("\x1b]10;#405060\x07", Some((64, 80, 96))),
+        ("\x1b]110\x07", None),
+    ] {
+        term.process_output(output).expect("a feed");
+        assert_eq!(term.foreground_override(), expected, "after {output:?}");
+    }
+}
+
+#[test]
+fn a_palette_entry_has_an_override_from_its_osc_4_to_its_osc_104() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+    assert_eq!(term.palette_override(1), None);
+
+    term.process_output("\x1b]4;1;#102030\x07\x1b]4;200;#405060\x07")
+        .expect("a feed");
+    assert_eq!(
+        [1, 2, 200].map(|index| term.palette_override(index)),
+        [Some((16, 32, 48)), None, Some((64, 80, 96))]
+    );
+
+    term.process_output("\x1b]104;1\x07").expect("a feed");
+    assert_eq!(
+        [1, 200].map(|index| term.palette_override(index)),
+        [None, Some((64, 80, 96))]
+    );
+}
+
+#[test]
+fn an_osc_4_with_the_standard_color_sets_the_entry() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+
+    term.process_output("\x1b]4;0;#000000\x07\x1b]4;15;#ffffff\x07")
+        .expect("a feed");
+    assert_eq!(
+        [0, 1, 15].map(|index| term.palette_override(index)),
+        [Some((0, 0, 0)), None, Some((255, 255, 255))]
+    );
+
+    term.process_output("\x1b]104;0\x07").expect("a feed");
+    assert_eq!(
+        [0, 15].map(|index| term.palette_override(index)),
+        [None, Some((255, 255, 255))]
+    );
+}
+
+#[test]
+fn an_osc_4_and_an_osc_104_read_each_of_their_entries() {
+    const SET: &str = "\x1b]4;1;#102030\x07\x1b]4;2;#405060\x07\x1b]4;3;#708090\x07";
+    const ONE: Option<(u8, u8, u8)> = Some((16, 32, 48));
+    const TWO: Option<(u8, u8, u8)> = Some((64, 80, 96));
+    const THREE: Option<(u8, u8, u8)> = Some((112, 128, 144));
+
+    let cases = [
+        (
+            "\x1b]4;1;#102030;2;#405060\x07".to_string(),
+            [ONE, TWO, None],
+        ),
+        ("\x1b]4;1;?;2;#405060\x07".to_string(), [None, TWO, None]),
+        (format!("{SET}\x1b]104\x07"), [None, None, None]),
+        (format!("{SET}\x1b]104;\x07"), [None, None, None]),
+        (format!("{SET}\x1b]104;1;2\x07"), [None, None, THREE]),
+        (format!("{SET}\x1b]104;x;2\x07"), [ONE, None, THREE]),
+    ];
+    for (output, expected) in cases {
+        let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+        term.process_output(&output).expect("a feed");
+        assert_eq!(
+            [1, 2, 3].map(|index| term.palette_override(index)),
+            expected,
+            "output: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn an_osc_4_and_an_osc_104_read_more_entries_than_vte_gives_parameters() {
+    const COUNT: u8 = 20;
+    // An entry that only its own OSC 4 sets, and that no OSC 104 names.
+    const KEPT: u8 = COUNT;
+    let color = |index: u8| Some((index, 32, 48));
+    let pairs: String = (0..COUNT)
+        .map(|index| format!(";{index};#{index:02x}2030"))
+        .collect();
+    let indices: String = (0..COUNT).map(|index| format!(";{index}")).collect();
+    let entries = |term: &TerminalState| -> Vec<Option<(u8, u8, u8)>> {
+        (0..COUNT)
+            .map(|index| term.palette_override(index))
+            .collect()
+    };
+
+    // The second prefix is an unfinished sequence that the OSC interrupts.
+    for prefix in ["", "\x1b[1"] {
+        for terminator in ["\x07", "\x1b\\"] {
+            let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+            let set = format!(
+                "\x1b]4;{KEPT};#{KEPT:02x}2030{terminator}{prefix}\x1b]4{pairs}{terminator}"
+            );
+            term.process_output(&set).expect("a feed");
+            assert_eq!(
+                entries(&term),
+                (0..COUNT).map(color).collect::<Vec<_>>(),
+                "output: {set:?}"
+            );
+
+            let reset = format!("{prefix}\x1b]104{indices}{terminator}");
+            term.process_output(&reset).expect("a feed");
+            assert_eq!(
+                entries(&term),
+                vec![None; usize::from(COUNT)],
+                "output: {reset:?}"
+            );
+            assert_eq!(
+                term.palette_override(KEPT),
+                color(KEPT),
+                "output: {reset:?}"
+            );
+        }
+    }
 }
