@@ -41,6 +41,11 @@ fn field_error(field: &str, problem: String) -> ManifestError {
     }
 }
 
+/// The first control character of `text`.
+fn control_character(text: &str) -> Option<char> {
+    text.chars().find(|character| character.is_control())
+}
+
 /// Reads the version of a plugin.
 fn parse_version(text: &str) -> Result<semver::Version, ManifestError> {
     semver::Version::parse(text).map_err(|error| {
@@ -71,7 +76,7 @@ fn parse_description(text: &str) -> Result<String, ManifestError> {
             "has a line break. Write the description on one line.".to_owned(),
         ));
     }
-    if let Some(control) = text.chars().find(|character| character.is_control()) {
+    if let Some(control) = control_character(text) {
         return Err(field_error(
             "description",
             format!("has the control character {control:?}. Remove it."),
@@ -106,6 +111,13 @@ fn parse_lookback(value: Option<Value>, plugin_type: PluginType) -> Result<f64, 
 fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
     let path = Path::new(text);
     let refuse = |problem: &str| Err(field_error("entry", format!("is {text:?}{problem}")));
+    // A URL drops a tab and a line break, thus `..` with a tab becomes `..` in
+    // the URL of an install.
+    if let Some(control) = control_character(text) {
+        return refuse(&format!(
+            ", which has the control character {control:?}. Remove it."
+        ));
+    }
     for part in path.components() {
         match part {
             Component::RootDir | Component::Prefix(_) => {
@@ -125,7 +137,7 @@ fn parse_entry(text: &str) -> Result<PathBuf, ManifestError> {
     }
     // `Path::components` drops a last `/` and `/.`, thus this check reads the text.
     let last = text.rsplit(std::path::is_separator).next();
-    if !matches!(last, None | Some("" | ".")) && !text.contains('\0') {
+    if !matches!(last, None | Some("" | ".")) {
         Ok(path.to_path_buf())
     } else {
         refuse(
