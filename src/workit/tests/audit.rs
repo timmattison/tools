@@ -493,9 +493,24 @@ fn the_name_of_a_repository_comes_from_the_url_that_git_uses() {
 
 #[test]
 fn a_directory_that_two_arguments_hold_is_audited_one_time() {
-    let run = Fixture::clean().run(&["audit", "--json", ".", REPOSITORY]);
-    assert_eq!(run.repositories(), [REPOSITORY]);
-    assert_eq!(run.code, Some(0), "{}", run.stdout);
+    let fixture = Fixture::clean().write("empty/README.md", "");
+    // The second pair has a member below its root, and the third one has a
+    // directory with no manifest.
+    for [above, below] in [
+        [".", REPOSITORY],
+        [REPOSITORY, "repo/a"],
+        [REPOSITORY, "repo/a/src"],
+    ] {
+        for directories in [[above, below], [below, above]] {
+            let run = fixture.run(&["audit", "--json", directories[0], directories[1]]);
+            assert_eq!(run.repositories(), [REPOSITORY], "{directories:?}");
+            assert_eq!(run.code, Some(0), "{directories:?}: {}", run.stdout);
+        }
+    }
+
+    // No other argument read an empty directory that the run names two times.
+    let run = fixture.run(&["audit", "empty", "empty"]);
+    assert_eq!(run.code, Some(2), "{}", run.stdout);
 }
 
 /// The root manifest of the baseline, with the profile sections `profiles`.
