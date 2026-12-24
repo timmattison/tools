@@ -72,7 +72,7 @@ fn held(project: &EditProject) -> Span {
 
 /// The time span that `drag` gives the annotation of `project`.
 fn span(drag: AnnotationDrag, project: &EditProject) -> Span {
-    drag.span(held(project)).expect("a drag that started")
+    drag.span(project).expect("a drag that started")
 }
 
 /// The start and the duration of the annotation after the drop of `drag` on
@@ -110,7 +110,7 @@ fn a_move_of_an_annotation_shorter_than_the_threshold_is_a_click() {
         y: BAR_Y,
     };
     let click = press.follow(near, frame(), &project, 0.0);
-    assert_eq!(click.span(held(&project)), None);
+    assert_eq!(click.span(&project), None);
     assert_eq!(click.drop_edit(&project).expect("no error"), None);
 
     let far = Point {
@@ -118,7 +118,7 @@ fn a_move_of_an_annotation_shorter_than_the_threshold_is_a_click() {
         y: BAR_Y,
     };
     let drag = press.follow(far, frame(), &project, 0.0);
-    assert!(drag.span(held(&project)).is_some());
+    assert!(drag.span(&project).is_some());
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn a_return_to_the_press_puts_the_annotation_back_and_gives_no_edit() {
 fn a_move_to_a_place_that_is_not_finite_changes_nothing() {
     let project = full_timeline(10.0, 5.0);
     let drag = to_time(press_bar(&project, 12.0), &project, 19.0);
-    assert!(drag.span(held(&project)).is_some(), "the drag started");
+    assert!(drag.span(&project).is_some(), "the drag started");
     assert_eq!(to_time(drag, &project, f64::NAN), drag);
     assert_eq!(to_time(drag, &project, f64::INFINITY), drag);
 }
@@ -507,7 +507,7 @@ fn a_return_of_the_right_edge_to_the_press_gives_no_edit() {
         let press = press_bar(&project, 15.0);
         assert_eq!(press.grip(), Grip::End);
         let back = to_time(to_time(press, &project, 22.0), &project, 15.0);
-        assert!(back.span(held(&project)).is_some(), "the drag started");
+        assert!(back.span(&project).is_some(), "the drag started");
         assert_eq!(
             back.drop_edit(&project).expect("no error"),
             None,
@@ -611,7 +611,7 @@ fn passing_bars() -> [(EditProject, f64, Grip, f64); 2] {
 fn assert_unchanged(drag: AnnotationDrag, project: &EditProject) {
     let grip = drag.grip();
     let held = held(project);
-    assert_eq!(drag.span(held), Some(held), "the span, {grip:?}");
+    assert_eq!(drag.span(project), Some(held), "the span, {grip:?}");
     assert_eq!(
         drag.drop_edit(project).expect("no error"),
         None,

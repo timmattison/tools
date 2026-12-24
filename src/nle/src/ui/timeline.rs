@@ -318,7 +318,10 @@ pub(super) fn TimelineView(
         .filter_map(|chapter| ChapterRow::of(chapter, frame))
         .collect();
     let bar_ends = BarEnds::of(project);
-    let bar_drag = drag().and_then(Drag::annotation);
+    // The drag of a bar, and the time span that it gives its annotation.
+    let bar_drag = drag()
+        .and_then(Drag::annotation)
+        .and_then(|drag| Some((drag, drag.span(project)?)));
     let annotations: Vec<AnnotationRow> = project
         .annotations
         .iter()
@@ -1321,8 +1324,9 @@ impl AnnotationRow {
     /// The row of `marker` in `frame`, or `None` for an annotation outside the
     /// window. The bar is clamped to the window, and it is at least
     /// `MIN_SPAN_WIDTH` pixels wide, so a short annotation stays visible (see
-    /// `span_in_window`). When `drag` moves the annotation or changes its
-    /// duration, the row has the times of the drag.
+    /// `span_in_window`). `drag` holds the drag of a bar and the time span that
+    /// it gives its annotation. When that annotation is `marker`, the row has
+    /// the times of the drag.
     ///
     /// `ends` holds the ends of the timeline of the project. A bar that is wide
     /// enough shows a handle at its right edge (see `BarEnds::has_handle`),
@@ -1332,12 +1336,12 @@ impl AnnotationRow {
         marker: &AnnotationMarker,
         ends: BarEnds,
         frame: Frame,
-        drag: Option<AnnotationDrag>,
+        drag: Option<(AnnotationDrag, Span)>,
     ) -> Option<Self> {
         let held = Span::of(marker);
         let dragged = drag
-            .filter(|drag| drag.annotation() == marker.id)
-            .and_then(|drag| Some((drag.span(held)?, drag.grip())));
+            .filter(|(drag, _)| drag.annotation() == marker.id)
+            .map(|(drag, span)| (span, drag.grip()));
         let (span, class) = match dragged {
             None => (held, BAR_CLASS),
             Some((span, Grip::End)) => (span, RESIZED_BAR_CLASS),
