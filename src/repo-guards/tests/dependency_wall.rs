@@ -11,7 +11,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use repo_guards::dependency_wall::{DependencyWallError, Offender, Wall, CLIPBOARD};
+use repo_guards::dependency_wall::{DependencyWallError, Offender, Wall, CLIPBOARD, VIDEO_FRAME};
 use tempfile::TempDir;
 
 /// A guarded package, with its wall and its owner.
@@ -21,11 +21,23 @@ struct Guarded {
     package: &'static str,
 }
 
-const GUARDED: [Guarded; 1] = [Guarded {
-    wall: &CLIPBOARD,
-    owner: "sysclip",
-    package: "arboard",
-}];
+static GUARDED: [Guarded; 3] = [
+    Guarded {
+        wall: &CLIPBOARD,
+        owner: "sysclip",
+        package: "arboard",
+    },
+    Guarded {
+        wall: &VIDEO_FRAME,
+        owner: "termvideo",
+        package: "ab_glyph",
+    },
+    Guarded {
+        wall: &VIDEO_FRAME,
+        owner: "termvideo",
+        package: "imageproc",
+    },
+];
 
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().expect("path has a parent")).expect("create dirs");

@@ -7,6 +7,8 @@
 //!
 //! - [`CLIPBOARD`]: only `sysclip` may depend on `arboard`. `sysclip` applies the
 //!   order rule of the clipboard and uses the mosh-rs shims.
+//! - [`VIDEO_FRAME`]: only `termvideo` may depend on `ab_glyph` or on
+//!   `imageproc`. `termvideo` holds the fonts and the draw of a video frame.
 //!
 //! [`Wall::audit`] reads the workspace members from `cargo metadata`. It does
 //! not read the manifests as text. The metadata answers three questions
@@ -63,6 +65,14 @@ pub static CLIPBOARD: Wall = Wall {
     packages: &["arboard"],
     owner: "sysclip",
     remedy: "reach the clipboard through `sysclip::Clipboard`",
+};
+
+/// Only `termvideo` may depend on `ab_glyph` or on `imageproc`, which draw the
+/// text and the boxes of a video frame.
+pub static VIDEO_FRAME: Wall = Wall {
+    packages: &[],
+    owner: "termvideo",
+    remedy: "draw the frames through `termvideo::export_video`",
 };
 
 /// Everything that can stop the audit from reaching a verdict.
