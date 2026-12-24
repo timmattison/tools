@@ -4,7 +4,7 @@ Show two small charts in the macOS menu bar: the share of the CPU time that the 
 
 `glance --host <destination>` shows the same charts for a second host, a Mac or a Linux host, through one SSH connection that stays open. See [Show a second host](#show-a-second-host).
 
-`glance --matrix <address>` shows the charts of this host on a WLED LED matrix of 64x64 pixels, or the charts of up to 3 hosts, one band for each host. It runs on macOS and on Linux. See [Show the charts on an LED matrix](#show-the-charts-on-an-led-matrix).
+`glance --matrix <address>` shows the charts of this host on a WLED LED matrix of 64x64 pixels, or the charts of up to 3 hosts, one band for each host. With `--wide`, it shows a longer history of one host. It runs on macOS and on Linux. See [Show the charts on an LED matrix](#show-the-charts-on-an-led-matrix).
 
 `glance` starts the status item in the background and returns to the shell. A second run of the same command stops it. `glance -f` keeps the status item in the foreground. See [Start and stop](#start-and-stop).
 
@@ -27,6 +27,7 @@ glance --interval 2            # one sample every 2 seconds
 glance --sample                # print one reading as JSON, then stop
 glance --stream --count 3      # print 3 JSON lines, one each interval, then stop
 glance --matrix wled.local     # show the charts of this host on an LED matrix
+glance --matrix wled.local --wide  # the same, with the CPU chart above the memory chart and 62 samples in each
 glance --matrix wled.local --local --host m1-ts   # show this host above m1-ts on an LED matrix
 glance --host m1-ts            # show the charts of the host that ssh calls m1-ts; a second run stops only m1-ts
 glance --host m1-ts --resolve  # the same, with the name that the second host reports
@@ -41,6 +42,7 @@ glance --host m1-ts --resolve  # the same, with the name that the second host re
 - `--matrix <ADDRESS>`: Show the charts of this host on a WLED LED matrix, or the charts of the hosts of `--host`. The matrix shows from 1 to 3 hosts (see [Show more than one host](#show-more-than-one-host)). `ADDRESS` is a host or `host:port`, and the default port is `4048`. An IPv6 address with a port needs brackets, for example `[2001:db8::10]:4048`. A link-local address needs its zone, for example `fe80::10%en0`. An address that is empty, that starts with `-`, that names no host, that is an IPv6 address with a typo or with one bracket, or that has a port that is not a number from 1 to 65535 is a usage error. It works on macOS and on Linux. It cannot go with `--sample`, `--stream`, or `--foreground`.
 - `--host <DESTINATION>`: Show the charts of a second host: a Mac or a Linux host. `DESTINATION` is anything that `ssh` takes: an alias of `~/.ssh/config`, `user@host`, or an address. A destination that is empty or that starts with `-` is a usage error. With `--matrix`, `--host` can occur up to 3 times, each time with a different destination. Without `--matrix`, a second `--host` is a usage error. It cannot go with `--stream` or `--sample`.
 - `--local`: Show this host too, in the top band of the matrix, above the hosts of `--host`. It counts as one of the 3 hosts. It needs `--matrix` and `--host`.
+- `--wide`: Put the CPU chart of one host above its memory chart on the matrix, thus each chart shows 62 samples, not 30 (see [Show a longer history of one host](#show-a-longer-history-of-one-host)). It needs `--matrix`. It shows one host: this host, or the host of one `--host`. With more than one host (two `--host`, or `--local` with `--host`), it is a usage error.
 - `--remote-binary <PATH>`: The path of `glance` on each host of `--host`. Defaults to `~/.cargo/bin/glance`. It needs `--host`.
 - `--resolve`: Show the name that each host of `--host` reports (`hostname -s` on that host), not the destination as you typed it. Before the first line arrives, the charts show the destination. It needs `--host`.
 - `-f`, `--foreground`: Run the status item in the process of the run, which keeps the terminal until the status item stops. Give it to a LaunchAgent (see [Start at login](#start-at-login)). With no `-f`, `glance` starts the status item in a copy that has no terminal, and returns to the shell when the status item is up. It cannot go with `--stream`, `--sample`, or `--matrix`.
@@ -142,7 +144,7 @@ glance --matrix 192.0.2.10:4048 --count 2 # send two frames, then stop
 
 In WLED, turn on the realtime input (**Config → Sync Interfaces → Realtime**). `glance` sends the frames through the Distributed Display Protocol (DDP) on UDP port 4048.
 
-- **The picture is the picture of the menu bar**, on black: the CPU chart on the left, the memory chart on the right, and the name of the host at the top. With one host, it uses all 64 rows of the panel (see [Show more than one host](#show-more-than-one-host)). Each chart shows the last 30 samples, not 32, because the panel is 64 pixels wide. The last column of the panel stays black.
+- **The picture is the picture of the menu bar**, on black: the CPU chart on the left, the memory chart on the right, and the name of the host at the top. With one host, it uses all 64 rows of the panel (see [Show more than one host](#show-more-than-one-host)). Each chart shows the last 30 samples, not 32, because the panel is 64 pixels wide. The last column of the panel stays black. `--wide` changes this picture (see [Show a longer history of one host](#show-a-longer-history-of-one-host)).
 - **The name has a font of 3x5 pixels**, with letters of one case, the digits, and `.`, `-`, `_`, and `@`. A different character shows as a full box. A name of 15 characters fits. A longer name ends in an ellipsis of two dots.
 - **Each interval gives one frame.** The first frame goes out at once. Its charts are empty, because one sample needs two readings. `--count` counts these frames.
 - **A long interval keeps the picture.** WLED goes back to its own effect after 2.5 seconds with no frame. When the interval is longer than 1 second, `glance` sends the last frame again each second. `--count` does not count such a repeat. After `glance` stops, the matrix goes back to its own effect.
@@ -150,6 +152,29 @@ In WLED, turn on the realtime input (**Config → Sync Interfaces → Realtime**
 - **A failure does not stop the mode.** A failed read and a failed send each print one line on the standard error when the failure starts, and one line when it ends. A failure of the sends ends after the sends work for 10 seconds in a row.
 - **A matrix that has no power can give no line.** UDP gives no answer, so `glance` sees only a failure that this host reports, for example a network that is down. A Mac on the same network accepts some sends to such a matrix and refuses others. This is one failure, so `glance` prints one line. When the matrix is back, the charts come back too.
 - **`glance` resolves the address one time, at the start.** An address that does not resolve stops the run with status 1. If the matrix gets a different IP address, start `glance` again.
+
+### Show a longer history of one host
+
+With one host, each chart has 62 rows, which is more than one host needs, but only 30 columns. `--wide` puts the CPU chart at the top of the panel and the memory chart below it. Each chart is then as wide as the panel.
+
+```bash
+glance --matrix wled.local --wide                # this host
+glance --matrix wled.local --wide --host m1-ts   # only m1-ts
+```
+
+| | Without `--wide` | With `--wide` |
+| --- | --- | --- |
+| The charts | CPU on the left, memory on the right | CPU at the top, memory at the bottom |
+| The samples of each chart | 30 | 62 |
+| The history at an interval of 1 second | 30 seconds | 62 seconds |
+| The rows of each chart, inside its frame | 62 | 30 |
+| One row | 1.6% | 3.3% |
+| The part of the panel that stays black | the last column | the last row |
+
+- **All other rules stay the same**: the colors, the frame, the newest sample at the right edge, and the red frame of a host that fails. The red frame goes around the two charts.
+- **The name is over the CPU chart only.** A name of 15 characters fits, as it does without `--wide`.
+- **`--wide` shows one host.** With more than one host, it is a usage error. A band of 2 or 3 hosts has no room for two charts, one above the other.
+- **For a still longer history, give a longer `--interval`.** With `--interval 5`, each chart shows about 5 minutes.
 
 ### Show more than one host
 
