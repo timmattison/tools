@@ -659,10 +659,106 @@ fn auto_trim_refuses_invalid_options() {
     }
 }
 
+// Tests of the marks of pause removal.
+
+/// The time and the label of each mark of the render of `project(events,
+/// duration, filters)`.
+fn marks_of(events: Vec<Event>, duration: f64, filters: Vec<AppliedFilter>) -> Vec<(f64, String)> {
+    registry()
+        .render_with_marks(&project(events, duration, filters))
+        .expect("the render must not fail")
+        .marks
+        .into_iter()
+        .map(|mark| (mark.time, mark.label))
+        .collect()
+}
+
+/// A mark of pause removal, as `marks_of` gives it. `lost` is the time that
+/// the gap lost, as the label shows it.
+fn pause_mark(time: f64, lost: &str) -> (f64, String) {
+    (time, format!("Pause shortened by {lost}"))
+}
+
+#[test]
+fn pause_removal_marks_the_start_of_each_gap_that_it_shortens() {
+    // The gap of 1 s is below the threshold, the gap of 2 s is at it, and the
+    // time after the last event is no gap. Only the gaps of 4 s and 5.5 s get
+    // a mark.
+    let marks = marks_of(
+        outputs(&[0.0, 1.0, 3.0, 7.0, 12.5]),
+        20.0,
+        vec![all(PAUSE_REMOVAL, removal(2.0, 1.0))],
+    );
+
+    assert_eq!(
+        marks,
+        vec![pause_mark(3.0, "0m 3.0s"), pause_mark(4.0, "0m 4.5s")]
+    );
+}
+
+#[test]
+fn pause_removal_on_a_range_marks_only_the_gaps_inside_the_range() {
+    // The gap from 0 to 4 crosses the start of the range, and the gap from 12
+    // to 20 crosses its end, so both stay and get no mark.
+    let marks = marks_of(
+        outputs(&[0.0, 4.0, 8.0, 12.0, 20.0]),
+        20.0,
+        vec![range(PAUSE_REMOVAL, 3.0, 13.0, removal(2.0, 1.0))],
+    );
+
+    assert_eq!(
+        marks,
+        vec![pause_mark(4.0, "0m 3.0s"), pause_mark(5.0, "0m 3.0s")]
+    );
+}
+
+#[test]
+fn each_pause_removal_of_a_project_marks_its_gaps() {
+    // The first filter shortens the gap from 21 to 27, and the second one the
+    // gap from 1 to 6. The mark of the first filter then moves back by the
+    // 4 s that the second filter removes.
+    let marks = marks_of(
+        outputs(&[0.0, 1.0, 6.0, 20.0, 21.0, 27.0]),
+        30.0,
+        vec![
+            range(PAUSE_REMOVAL, 19.0, 30.0, removal(2.0, 1.0)),
+            range(PAUSE_REMOVAL, 0.0, 10.0, removal(2.0, 1.0)),
+        ],
+    );
+
+    assert_eq!(
+        marks,
+        vec![pause_mark(1.0, "0m 4.0s"), pause_mark(17.0, "0m 5.0s")]
+    );
+}
+
+#[test]
+fn a_rounding_error_puts_no_mark_of_pause_removal_before_the_start() {
+    // 2.3 + (10.4 - 2.3) is a little above 10.4. The render refuses a mark
+    // below 0.
+    let marks = marks_of(
+        outputs(&[0.0, 2.3, 10.4, 15.0]),
+        15.0,
+        vec![all(PAUSE_REMOVAL, removal(2.0, 0.0))],
+    );
+
+    assert_eq!(
+        marks,
+        vec![
+            pause_mark(0.0, "0m 2.3s"),
+            pause_mark(0.0, "0m 8.1s"),
+            pause_mark(0.0, "0m 4.6s"),
+        ]
+    );
+}
+
 // Tests of the marks of an earlier filter.
 
 /// The kind of a test span filter that puts marks into its region.
 const MARKER: &str = "marker";
+
+/// The start of the label of a mark of the filter under `MARKER`.
+const MARKER_LABEL: &str = "marker at";
 
 /// The app registry, with a span filter under `MARKER` that puts a mark at
 /// each of `times`, relative to the start of its region.
@@ -674,7 +770,7 @@ fn marking(times: &[f64]) -> FilterRegistry {
         move |mut span: Span, _, _: &FilterOptions| {
             span.marks.extend(times.iter().map(|&time| Mark {
                 time,
-                label: format!("m{time}"),
+                label: format!("{MARKER_LABEL} {time}"),
             }));
             Ok(span)
         },
@@ -682,9 +778,10 @@ fn marking(times: &[f64]) -> FilterRegistry {
     registry
 }
 
-/// The mark times of the render of `project(events, duration, ...)`: the
-/// marker puts a mark at each of `marks` on the whole timeline, then `filter`
-/// runs.
+/// The times of the marks of the marker in the render of `project(events,
+/// duration, ...)`: the marker puts a mark at each of `marks` on the whole
+/// timeline, then `filter` runs. The answer leaves out the marks that `filter`
+/// adds.
 fn moved_marks(
     marks: &[f64],
     events: Vec<Event>,
@@ -697,6 +794,7 @@ fn moved_marks(
         .expect("the render must not fail")
         .marks
         .iter()
+        .filter(|mark| mark.label.starts_with(MARKER_LABEL))
         .map(|mark| mark.time)
         .collect()
 }
