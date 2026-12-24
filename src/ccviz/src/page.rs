@@ -471,14 +471,7 @@ mod tests {
 
     #[test]
     fn two_neighbors_in_the_order_never_have_the_same_color() {
-        let names: Vec<String> = (0..40).map(|index| format!("layer {index}")).collect();
-        let mut layers: Vec<(&str, &[u64])> = names
-            .iter()
-            .map(|name| (name.as_str(), [3, 1, 2].as_slice()))
-            .collect();
-        layers.push((REST_NAME, &[1, 1, 1]));
-
-        let page = page(&table(&layers));
+        let page = page_of(40);
         let colors = attributes(&page, "path", "fill");
 
         assert_eq!(colors.len(), 41);
@@ -487,42 +480,85 @@ mod tests {
         }
     }
 
+    /// A page with `count` named layers and the rest.
+    fn page_of(count: usize) -> String {
+        let names: Vec<String> = (0..count).map(|index| format!("layer {index}")).collect();
+        let mut layers: Vec<(&str, &[u64])> = names
+            .iter()
+            .map(|name| (name.as_str(), [3, 1, 2].as_slice()))
+            .collect();
+        layers.push((REST_NAME, &[1, 1, 1]));
+        page(&table(&layers))
+    }
+
     #[test]
-    fn a_line_divides_the_layers_when_a_color_occurs_two_times() {
-        for (count, divided) in [(12, false), (13, true)] {
-            let names: Vec<String> = (0..count).map(|index| format!("layer {index}")).collect();
-            // Each layer has its own bucket. The last layer is in the first one too.
-            let values: Vec<Vec<u64>> = (0..count)
-                .map(|layer| {
-                    (0..count)
-                        .map(|bucket| {
-                            u64::from(bucket == layer || (layer == count - 1 && bucket == 0))
-                        })
-                        .collect()
-                })
-                .collect();
-            let rest = vec![1; count];
-            let mut layers: Vec<(&str, &[u64])> = names
-                .iter()
-                .zip(&values)
-                .map(|(name, values)| (name.as_str(), values.as_slice()))
-                .collect();
-            layers.push((REST_NAME, &rest));
+    fn no_line_covers_a_layer_that_is_thinner_than_the_line() {
+        for count in [1, 12, 13, 40] {
+            let page = page_of(count);
 
-            let page = page(&table(&layers));
-            let colors = attributes(&page, "path", "fill");
-            let different: std::collections::HashSet<&str> = colors.iter().copied().collect();
+            let (_, style) = page.split_once("<style>").expect("a style");
+            let (style, _) = style.split_once("</style>").expect("the end of the style");
+            // Only the lines of the time axis have a stroke. A band has none.
+            let stroked: Vec<&str> = style
+                .split('}')
+                .filter_map(|rule| rule.split_once('{'))
+                .filter(|(_, body)| body.contains("stroke"))
+                .map(|(selector, _)| selector.trim())
+                .collect();
+            assert_eq!(stroked, ["line"], "{count} layers");
+            assert!(attributes(&page, "path", "stroke").is_empty());
+            assert!(attributes(&page, "path", "style").is_empty());
+        }
+    }
 
-            assert_eq!(colors.len(), count + 1);
-            assert_eq!(different.len() < colors.len(), divided, "{colors:?}");
-            let classes: &[&str] = if divided { &["divided"] } else { &[] };
-            assert_eq!(attributes(&page, "svg", "class"), classes, "{count} layers");
-            if divided {
-                assert!(
-                    page.contains(".divided path { stroke: var(--surface);"),
-                    "{page}"
-                );
+    /// The distance of two colors in `OKLab`, times 100.
+    fn distance(left: &str, right: &str) -> f64 {
+        // The L, a, and b of a color of the form `#rrggbb`.
+        let lab = |color: &str| -> [f64; 3] {
+            let [r, g, b] = [1..3, 3..5, 5..7].map(|range| {
+                let channel = color.get(range).expect("two digits");
+                let c = f64::from(u8::from_str_radix(channel, 16).expect("a hex number")) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+            let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+            let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+            [
+                0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+                1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+                0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+            ]
+        };
+        let squares: f64 = lab(left)
+            .into_iter()
+            .zip(lab(right))
+            .map(|(left, right)| (left - right).powi(2))
+            .sum();
+        100.0 * squares.sqrt()
+    }
+
+    #[test]
+    fn thirty_six_layers_have_colors_that_a_person_can_tell_apart() {
+        let page = page_of(36);
+        let colors = attributes(&page, "path", "fill");
+        assert_eq!(colors.len(), 37);
+
+        for (index, left) in colors.iter().enumerate() {
+            // The background of the page.
+            assert!(distance(left, "#191919") >= 29.0, "{left}");
+            for right in &colors[index + 1..] {
+                assert!(distance(left, right) >= 8.0, "{left} and {right}");
             }
+        }
+        let named: Vec<&str> = colors.into_iter().filter(|color| *color != REST_COLOR).collect();
+        assert_eq!(named.len(), 36);
+        // The colors start again after the last one.
+        for (left, right) in named.iter().zip(named.iter().cycle().skip(1)) {
+            assert!(distance(left, right) >= 19.0, "{left} and {right}");
         }
     }
 
