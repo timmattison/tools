@@ -493,6 +493,7 @@ fn empty_wide_frame(name: &str) -> Vec<u8> {
     let bands = Bands::wide(Band {
         name,
         history: &history,
+        load: None,
         failed: false,
     });
     Frame::draw(&bands).rgb().to_vec()
@@ -539,6 +540,7 @@ fn empty_bands(bands: &[(&str, bool)]) -> Vec<u8> {
     let bands = bands.iter().map(|&(name, failed)| Band {
         name,
         history: &history,
+        load: None,
         failed,
     });
     let bands = Bands::new(bands.collect()).expect("from 1 to 3 bands");
