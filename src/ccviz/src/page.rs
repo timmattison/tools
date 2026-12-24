@@ -10,7 +10,7 @@ use minijinja::{context, Environment, Value};
 use num_format::{Locale, ToFormattedString};
 
 use crate::layout::{layout, Band, FlatTable};
-use crate::table::{Bucket, Layer, Layers, Measure, Query, Table};
+use crate::table::{Bucket, Layer, Layers, Query, Table};
 
 /// The template of the page.
 const TEMPLATE: &str = include_str!("stream.html");
@@ -105,10 +105,11 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
     legend.sort_by_key(|(index, _)| *index);
     let legend: Vec<Value> = legend.into_iter().map(|(_, entry)| entry).collect();
 
-    let (unit, dimension) = match query.layers {
-        Layers::Projects(measure) => (unit(measure), "project"),
-        Layers::Models(measure) => (unit(measure), "model"),
-        Layers::Tools => ("tool calls", "tool"),
+    let unit = query.layers.unit();
+    let dimension = match query.layers {
+        Layers::Projects(_) => "project",
+        Layers::Models(_) => "model",
+        Layers::Tools => "tool",
     };
     let (bucket, bucket_prefix) = match query.bucket {
         Bucket::Day => ("day", ""),
@@ -133,14 +134,6 @@ pub fn render(table: &Table, query: &Query) -> Result<String, PageError> {
         bands,
         legend,
     })?)
-}
-
-/// The name of what a measure counts.
-fn unit(measure: Measure) -> &'static str {
-    match measure {
-        Measure::Messages => "messages",
-        Measure::Tokens => "tokens",
-    }
 }
 
 /// The entry of a layer in the legend.
@@ -336,7 +329,7 @@ fn pair(x: f64, y: f64) -> String {
 )]
 mod tests {
     use super::*;
-    use crate::table::REST_NAME;
+    use crate::table::{Measure, REST_NAME};
     use chrono::Days;
     use std::num::NonZeroUsize;
 

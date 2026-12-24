@@ -8,6 +8,7 @@ use std::collections::hash_map::{Entry as Slot, HashMap};
 use std::num::NonZeroUsize;
 
 use chrono::{Datelike, Days, NaiveDate, TimeZone};
+use clap::ValueEnum;
 
 use crate::reader::{Answer, Entry, Role};
 
@@ -23,12 +24,11 @@ pub const UNKNOWN_NAME: &str = "(unknown)";
 pub const MAX_BUCKETS: usize = 10_000;
 
 /// What the thickness of a layer counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Measure {
-    /// The count of the entries.
+    /// The count of the entries
     Messages,
-    /// The sum of the input tokens and the output tokens. Each answer counts one
-    /// time, although a transcript holds it on more than one line.
+    /// The sum of the input tokens and the output tokens. Each answer counts one time
     Tokens,
 }
 
@@ -45,12 +45,24 @@ pub enum Layers {
     Models(Measure),
 }
 
+impl Layers {
+    /// The name of what the thickness of a layer counts.
+    #[must_use]
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::Projects(Measure::Messages) | Self::Models(Measure::Messages) => "messages",
+            Self::Projects(Measure::Tokens) | Self::Models(Measure::Tokens) => "tokens",
+            Self::Tools => "tool calls",
+        }
+    }
+}
+
 /// The width of a bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Bucket {
-    /// A calendar day.
+    /// A calendar day
     Day,
-    /// An ISO week, which starts on a Monday.
+    /// An ISO week, which starts on a Monday
     Week,
 }
 
