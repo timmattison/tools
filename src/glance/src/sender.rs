@@ -1,10 +1,10 @@
 //! The run of `glance --matrix`: where the frames go, when they go, and what the
 //! run says when a read or a send fails.
 //!
-//! The run reads the kernel, draws a [`Frame`], and sends
-//! its [packets](crate::ddp::packets), one time for each interval. The kernel,
-//! the socket, the clock, and the standard error are behind the trait
-//! [`Outside`]. So a test drives the run with no host, no network, and no wait.
+//! The run reads the kernel, draws a [`Frame`], and sends its
+//! [packets](crate::ddp::packets), one time for each interval. The kernel, the
+//! socket, the clock, and the standard error are behind the trait [`Outside`].
+//! So a test drives the run with no host, no network, and no wait.
 
 use std::fmt;
 use std::io;
@@ -21,7 +21,7 @@ use crate::view::{KernelInput, View};
 
 /// The longest time between two sends of a frame. The realtime timeout of the
 /// matrix is 2.5 seconds, and after it the matrix shows its own effect.
-const MAX_SEND_GAP: Duration = Duration::from_secs(1);
+pub const MAX_SEND_GAP: Duration = Duration::from_secs(1);
 
 /// The last sentence of each refusal of an address: what a person can give.
 const ADDRESS_FORM: &str = "Give a host or host:port, for example 192.0.2.10 or wled.local:4048";
