@@ -401,6 +401,22 @@ fn an_entry_with_a_control_character_is_refused() {
     }
 }
 
+/// Windows reads `C:` as a drive, thus a join with such a part leaves the
+/// folder. The parser refuses it on each platform.
+#[test]
+fn an_entry_with_a_colon_is_refused() {
+    for entry in [
+        "./C:/x.wasm",
+        "C:/x.wasm",
+        "C:x.wasm",
+        "dist/C:/x.wasm",
+        "plugin.wasm:x",
+        "https://evil.example/x.wasm",
+    ] {
+        assert_refused(&with("entry", entry), "entry", "Remove each `:`");
+    }
+}
+
 /// Makes the folder `folder` with a manifest that has the entry `entry`.
 fn plugin_folder(folder: &Path, entry: &str) {
     fs::create_dir_all(folder).unwrap();

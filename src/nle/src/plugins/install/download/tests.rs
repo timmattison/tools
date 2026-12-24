@@ -123,7 +123,7 @@ fn the_component_is_in_the_folder_of_the_url() {
     for (entry, path) in [
         ("plugin.wasm", "plugin.wasm"),
         ("dist/日本.wasm", "dist/%E6%97%A5%E6%9C%AC.wasm"),
-        ("https://evil.example/x.wasm", "https:/evil.example/x.wasm"),
+        ("evil.example/x.wasm", "evil.example/x.wasm"),
         ("%2e%2e/x.wasm", "%252e%252e/x.wasm"),
         ("x.wasm?a#b", "x.wasm%3Fa%23b"),
     ] {
@@ -157,11 +157,11 @@ fn no_character_of_an_entry_gives_a_different_folder_or_a_different_file() {
             None => refused.push(character),
         }
     }
-    let controls: Vec<char> = (0..128_u8)
+    let expected: Vec<char> = (0..128_u8)
         .map(char::from)
-        .filter(char::is_ascii_control)
+        .filter(|character| character.is_ascii_control() || *character == ':')
         .collect();
-    assert_eq!(refused, controls);
+    assert_eq!(refused, expected);
 }
 
 #[tokio::test]
