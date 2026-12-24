@@ -803,29 +803,41 @@ impl Encoder {
             .ffmpeg
             .as_mut()
             .and_then(|ffmpeg| ffmpeg.stderr.take());
-        encoder.stderr = pipe.map(|mut pipe| {
-            thread::spawn(move || {
-                let mut text = Vec::new();
-                // After an error, `text` holds the bytes before it.
-                let _ = pipe.read_to_end(&mut text);
-                text
-            })
-        });
+        if let Some(mut pipe) = pipe {
+            // `thread::spawn` panics when the system gives no thread.
+            let reader = thread::Builder::new()
+                .name("ffmpeg-stderr".to_string())
+                .spawn(move || {
+                    let mut text = Vec::new();
+                    // After an error, `text` holds the bytes before it.
+                    let _ = pipe.read_to_end(&mut text);
+                    text
+                })
+                .context("Failed to start the thread that reads the messages of FFmpeg")?;
+            encoder.stderr = Some(reader);
+        }
         Ok(encoder)
     }
 
     /// Gives one frame to FFmpeg.
+    ///
+    /// An FFmpeg that fails closes its input, thus the write fails too. The error
+    /// is then the error of FFmpeg, because the error of the pipe names no cause.
     fn write(&mut self, frame: &RgbImage) -> Result<()> {
-        self.ffmpeg
+        let written = self
+            .ffmpeg
             .as_mut()
             .and_then(|ffmpeg| ffmpeg.stdin.as_mut())
             .context("Failed to get FFmpeg stdin")?
-            .write_all(frame.as_raw())
-            .context("Failed to write frame data to FFmpeg")
+            .write_all(frame.as_raw());
+        if written.is_err() {
+            self.finish()?;
+        }
+        written.context("Failed to write frame data to FFmpeg")
     }
 
     /// Ends the input of FFmpeg, and waits until the video is complete.
-    fn finish(mut self) -> Result<()> {
+    fn finish(&mut self) -> Result<()> {
         let mut ffmpeg = self.ffmpeg.take().context("FFmpeg is not running")?;
         // This call closes the stdin of FFmpeg first.
         let status = ffmpeg.wait().context("Failed to wait for FFmpeg")?;
