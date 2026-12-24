@@ -116,16 +116,20 @@ const CHANGE_DIRECTORY: [&str; 2] = ["cd", "pushd"];
 /// that stack.
 const POP_DIRECTORY: &str = "popd";
 
-/// The command whose output is the top directory of the repository.
-const TOP_DIRECTORY_COMMAND: &str = "git rev-parse --show-toplevel";
+/// The expansions whose value is the top directory of the repository, in the
+/// form that `normalized` gives.
+const TOP_DIRECTORY_WORDS: [&str; 1] = ["$(git rev-parse --show-toplevel)"];
 
-/// The command that gives the directory of a path.
-const DIRECTORY_NAME_COMMAND: &str = "dirname";
+/// The expansions whose value is the directory of the script that runs.
+const SCRIPT_DIRECTORY_WORDS: [&str; 5] = [
+    "$(dirname $0)",
+    "$(dirname ${0})",
+    "$(dirname $BASH_SOURCE)",
+    "$(dirname ${BASH_SOURCE[0]})",
+    "${0%/*}",
+];
 
-/// The words that hold the path of the script that runs.
-const SCRIPT_PATHS: [&str; 3] = ["$0", "${0}", "BASH_SOURCE"];
-
-/// The words whose value is the current directory.
+/// The expansions whose value is the current directory.
 const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 
 /// The word that starts a `case` command.
@@ -965,24 +969,33 @@ impl Reader<'_> {
     }
 
     /// The directory that `word` names, or `None` when the audit does not know
-    /// it. A word that is only an expansion is known when it is the top
-    /// directory, the directory of the script, or the current directory. Each
-    /// other word is known only when such a directory exists.
+    /// it. An expansion is known only when all of it is the top directory, the
+    /// directory of the script, or the current directory. The text after a
+    /// different expansion must name more than `/` and `.`, and such a
+    /// directory must exist.
     fn directory(&self, word: &Word, context: &Context) -> Option<PathBuf> {
-        if word.has_expansion && word.text.is_empty() {
-            let raw = word.raw.as_str();
-            if raw.contains(TOP_DIRECTORY_COMMAND) {
-                return Some(self.top.to_path_buf());
+        if word.has_expansion {
+            let normalized = normalized(&word.raw);
+            if let Some(expansion) = normalized.strip_suffix(&word.text) {
+                let base = if TOP_DIRECTORY_WORDS.contains(&expansion) {
+                    Some(Some(self.top))
+                } else if SCRIPT_DIRECTORY_WORDS.contains(&expansion) {
+                    Some(Some(context.directory.as_path()))
+                } else if CURRENT_DIRECTORY_WORDS.contains(&expansion) {
+                    Some(context.current.as_deref())
+                } else {
+                    None
+                };
+                if let Some(base) = base {
+                    let below = word.text.trim_start_matches('/');
+                    let path = base?.join(below).canonicalize().ok()?;
+                    return path.is_dir().then_some(path);
+                }
             }
-            if raw.contains(DIRECTORY_NAME_COMMAND)
-                && SCRIPT_PATHS.iter().any(|path| raw.contains(path))
-            {
-                return Some(context.directory.clone());
+            // Such a text is in each directory, thus a search proves nothing.
+            if word.text.chars().all(|c| matches!(c, '/' | '.')) {
+                return None;
             }
-            if CURRENT_DIRECTORY_WORDS.contains(&raw.trim_matches('"')) {
-                return context.current.clone();
-            }
-            return None;
         }
         self.candidates(word, context)
             .into_iter()
@@ -1048,6 +1061,17 @@ fn command_words(words: &[Word]) -> &[Word] {
         .position(|word| !RESERVED_WORDS.contains(&word.raw.as_str()))
         .unwrap_or(words.len());
     words.get(start..).unwrap_or_default()
+}
+
+/// The raw word with no quotes, no `--` and no `2>/dev/null`, and with one
+/// space between its parts. None of these changes the value of an expansion.
+fn normalized(raw: &str) -> String {
+    raw.replace('"', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" 2>/dev/null", "")
+        .replace(" -- ", " ")
 }
 
 /// The reason for a script that is not there.

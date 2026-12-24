@@ -104,7 +104,9 @@ The audit follows `cd`, `pushd` and subshells to find the `package.json` of a sc
 assignment such as `d=web`. When the directory of a script comes from a variable, the audit gives
 `pre-commit-not-read`, for example for `cd "$d" && pnpm test` or `pnpm --dir "$d" run check`. It does the
 same after `cd -`, `popd`, or a `cd` to a directory that does not exist. The audit knows the value of
-`git rev-parse --show-toplevel`, of `dirname "$0"`, and of `$PWD` or `$(pwd)`.
+`$(git rev-parse --show-toplevel)`, of `$(dirname "$0")` or `${0%/*}`, and of `$PWD` or `$(pwd)`. It does not
+know the value of a different expansion, for example a `cd` in a substitution. A path such as `"$root/web"`
+is read when `web` exists. A path such as `"$root/.."` gives `pre-commit-not-read`.
 
 A command whose name comes from a variable, for example `$RUNNER test`, gets `pre-commit-not-read`. The path,
 the options and the toolchain of a `cargo` command can come from a variable. If no literal subcommand follows,
