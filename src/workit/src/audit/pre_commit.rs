@@ -36,6 +36,9 @@
 //! data, and it stops the search. A program of `READERS` or `LINTERS` does so
 //! too, but not when the word directly after it is `cargo`.
 //!
+//! For `cargo`, the search starts after `--`. A word before it can be the name of
+//! a crate, for example `cargo clippy -p node`.
+//!
 //! # The script of a package manager
 //!
 //! It is the first word that the nearest `package.json` has as a script. With no
@@ -76,6 +79,8 @@
 //!   example `setsid $RUNNER test`.
 //! - The same two behind a call of a function or a script from its own text,
 //!   and the words that this text puts after its arguments.
+//! - A command or a script in the words of `cargo` before `--`, for example
+//!   `cargo run ./checks.sh`.
 //! - A `cd` that does not run, because the command before its `&&` failed. The
 //!   audit takes each command before `&&` and `||` as successful.
 //! - The second turn of a loop. The audit reads the body one time, from the
@@ -926,10 +931,12 @@ impl Reader<'_> {
             if builtin == Some(COMMAND) && is_lookup {
                 return;
             }
-            // It can also run a later word, for example a script after `run --`.
+            // It can also run a word after `--`, for example a script after
+            // `run --`. A word before it can be a crate, for example `-p node`.
             if interpreter.is_none() && word.is_one_of(&[CARGO]) {
                 self.cargo(words.get(index..).unwrap_or_default(), context);
-                return self.behind(rest, input, context);
+                let behind = rest.splitn(2, |word| word.code == "--").nth(1);
+                return self.behind(behind.unwrap_or_default(), input, context);
             }
             if builtin == Some(EVAL) {
                 let code: Vec<_> = rest.iter().map(|word| word.code.as_str()).collect();

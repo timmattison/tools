@@ -162,6 +162,9 @@ A program that the audit does not know, for example `setsid` or `stdbuf`, can ru
 goes on from the first of these words that starts commands, or that is a script of the repository. A program
 that only reads files, for example `shellcheck`, `git` or `grep`, stops this search. But a program other than
 `echo`, `printf` or `grep` does not stop it directly before `cargo`, for example in `sudo -u git cargo test`.
+After `cargo`, the search starts at the first `--`, for example in `cargo run -- ./scripts/checks.sh`. A word
+before it can be the name of a crate, for example `cargo clippy -p node`, thus the audit does not see the script
+in `cargo run ./scripts/checks.sh`.
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
 `lint-staged`. It sees a script behind an unknown program only when the script is there. It also does not see a command
