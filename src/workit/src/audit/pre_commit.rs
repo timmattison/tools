@@ -365,6 +365,12 @@ impl Word {
         ARGUMENTS.iter().any(|arguments| raw.starts_with(arguments))
     }
 
+    /// Whether the word can be a number of arguments other than one, for example
+    /// `$CMD` or `"${CMD[@]}"`.
+    fn can_be_many(&self) -> bool {
+        (self.has_expansion && !self.raw.starts_with('"')) || self.raw.contains("[@]")
+    }
+
     /// Whether the word is a number or a duration, for example the `5m` of
     /// `timeout`.
     fn is_number(&self) -> bool {
@@ -594,16 +600,22 @@ impl Reader<'_> {
         } in outcome.arguments
         {
             let mut context = context.in_directory(current.clone());
-            if first.is_none() && is_run && !words.is_empty() {
-                let command = spelled(words);
-                self.refuse(
-                    &context.source.file,
-                    format!("the program in `{command}` is not known after a `shift` that can run or not"),
-                );
-                continue;
-            }
-            // With an unknown number, a use that only passes them gets all words.
-            let words = words.get(first.unwrap_or(0)..).unwrap_or_default();
+            let words = match after_shift(words, first) {
+                Some((words, left)) => {
+                    context.shifted = sum(context.shifted, left);
+                    words
+                }
+                None if is_run => {
+                    let command = spelled(words);
+                    let reason = format!(
+                        "the audit does not know which words of `{command}` a `shift` removes"
+                    );
+                    self.refuse(&context.source.file, reason);
+                    continue;
+                }
+                // A use that only passes them can get each word.
+                None => words,
+            };
             if is_run {
                 self.start(words, None, input, &mut context);
             } else {
@@ -1283,6 +1295,23 @@ impl Reader<'_> {
 /// The sum of two numbers of arguments. `None` when one of them is not known.
 fn sum(first: Option<usize>, second: Option<usize>) -> Option<usize> {
     first?.checked_add(second?)
+}
+
+/// The words of a call that a use gets after `shift` removed `first` arguments,
+/// and the number that is left. `"$@"` stays, and the number that is left removes
+/// arguments of the caller. `None` when the audit does not know which words go.
+fn after_shift(mut words: &[Word], mut first: Option<usize>) -> Option<(&[Word], Option<usize>)> {
+    while let [word, rest @ ..] = words {
+        if first == Some(0) || word.is_arguments() {
+            break;
+        }
+        if word.can_be_many() {
+            return None;
+        }
+        first = Some(first?.checked_sub(1)?);
+        words = rest;
+    }
+    Some((words, first))
 }
 
 /// Whether `word`, which comes after the name of the script, can select a
