@@ -1084,6 +1084,12 @@ fn a_hook_with_fast_checks_is_clean() {
         "cargo fmt -- --check\n",
         "mytool --output out/report.txt\n",
         "mytool ./src/lib.rs\n",
+        "[[ \"$a\" == x && \"$b\" == y ]] && cargo fmt --check\n",
+        "(( $n > 0 )) && cargo fmt --check\n",
+        "staged=($(git diff --cached --name-only))\n",
+        "files=(\"$a\")\n",
+        "shell_files=(scripts/*.sh)\n",
+        "msg+=\"$x\"\n",
     ] {
         let files = [
             ("scripts/fast.sh", "cargo test\n"),

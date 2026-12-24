@@ -11,7 +11,7 @@ use tempfile::TempDir;
 const PLACE: &str = "{}";
 
 /// Each way to start a command.
-const STARTS: [&str; 19] = [
+const STARTS: [&str; 24] = [
     PLACE,
     "exec {}",
     "x=1 {}",
@@ -21,6 +21,11 @@ const STARTS: [&str; 19] = [
     "setsid {}",
     "stdbuf -oL {}",
     "if true; then {}; fi",
+    "[[ \"$a\" == x && \"$b\" == y ]] && {}",
+    "(( $n > 0 )) && {}",
+    "names+=(\"$a\" scripts/*.sh)\n{}",
+    "while read -r name; do {}; done < names",
+    "case \"$a\" in x | \"$b\") {} ;; esac",
     "(cd web && {})",
     "run() { \"$@\"; }\nrun {}",
     "function run { \"$@\"; }\nrun {}",
