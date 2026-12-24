@@ -19,7 +19,8 @@ use super::options::{HudOptions, Position, Rgb};
 use super::timeline::{Piece, Shown};
 use crate::pipeline::TerminalSize;
 use termstate::{
-    line_drawing_glyph, Cell, ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATION,
+    line_drawing_glyph, Cell, CharacterSets, ColorSource, TerminalState, TerminalTheme,
+    WIDE_CONTINUATION,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -32,11 +33,6 @@ const BOX_ROWS: usize = 3;
 
 /// A color as three channels.
 type Color = (u8, u8, u8);
-
-/// The sequence that selects the DEC line drawing character set.
-const SELECT_LINE_DRAWING: &str = "\x1b(0";
-/// The sequence that selects the ASCII character set.
-const SELECT_ASCII: &str = "\x1b(B";
 
 /// The SGR code that sets the foreground to `source`.
 fn fg_code(source: ColorSource) -> String {
@@ -361,8 +357,8 @@ struct Pen {
     hidden: bool,
     /// Whether the text is struck through.
     strikethrough: bool,
-    /// Whether the DEC line drawing set is active.
-    use_acs: bool,
+    /// The character sets of G0 and G1, and the selected one.
+    character_sets: CharacterSets,
 }
 
 impl Pen {
@@ -381,23 +377,23 @@ impl Pen {
             reverse: screen.reverse,
             hidden: screen.hidden,
             strikethrough: screen.strikethrough,
-            use_acs: screen.uses_line_drawing(),
+            character_sets: screen.character_sets(),
         }
     }
 
-    /// The sequences that put the screen `shown` into this state. The
-    /// character set is selected only when it differs from the one of
-    /// `shown`, so that a repair of the cursor writes no set of the replay.
+    /// The sequences that put the screen `shown` into this state. They change
+    /// only the parts of the character sets that differ from those of `shown`,
+    /// so that a repair of the cursor writes no set of the replay.
     ///
     /// A move of the cursor ends a pending wrap, and only a print in the last
     /// column sets one. Thus the repair of a pending wrap prints the cell that
     /// `shown` holds under the cursor again, in the style of that cell, and
-    /// writes no move after it. The print selects the ASCII set first only
+    /// writes no move after it. The print goes to the default sets first only
     /// when the line drawing set changes the character of that cell.
     fn restore(&self, shown: &TerminalState) -> String {
         let (column, row) = self.cursor;
         let mut output = String::new();
-        let mut use_acs = shown.uses_line_drawing();
+        let mut sets = shown.character_sets();
         let again = if self.wrap_pending {
             shown.character_at(column, row)
         } else {
@@ -405,9 +401,9 @@ impl Pen {
         };
         match again {
             Some((start, cell)) => {
-                if use_acs && line_drawing_glyph(cell.ch) != cell.ch {
-                    output.push_str(SELECT_ASCII);
-                    use_acs = false;
+                if sets.uses_line_drawing() && line_drawing_glyph(cell.ch) != cell.ch {
+                    output.push_str(&sets.change_to(CharacterSets::default()));
+                    sets = CharacterSets::default();
                 }
                 output.push_str(&move_to(row, start));
                 output.push_str(&sgr(cell));
@@ -429,11 +425,7 @@ impl Pen {
             ..Cell::default()
         };
         output.push_str(&sgr(&pen));
-        output.push_str(match (self.use_acs, use_acs) {
-            (true, false) => SELECT_LINE_DRAWING,
-            (false, true) => SELECT_ASCII,
-            _ => "",
-        });
+        output.push_str(&sets.change_to(self.character_sets));
         output
     }
 }

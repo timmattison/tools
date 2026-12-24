@@ -6,16 +6,16 @@
 //! Add Recording button, the Undo button and the Redo button of the `history`
 //! module, and the export bar of the `export` module. The properties panel
 //! holds the metadata of the recording, the clip list, the speed panel, the
-//! fast-forward panel, the idle panel, the redaction panel, the color scheme
-//! panel, the keystroke HUD panel, the Plugin Filters panel of the
-//! `plugin_filters` module, the chapter panel, and the annotation panel. Below
-//! them, also with no recording, it holds the Plugins section of the `plugins`
-//! module. The speed panel and the fast-forward panel take their region from
-//! the selection of the timeline, through the `region_fields` module, which
-//! also renders the top of those two panels: the heading, the hints, and the
-//! Start and End fields. The open document lives in the state of `App`: the
-//! `Editor` of its project, and the metadata of the recording file that it came
-//! from.
+//! fast-forward panel, the idle panel, the pause panel, the redaction panel,
+//! the color scheme panel, the keystroke HUD panel, the Plugin Filters panel of
+//! the `plugin_form` module, the Analyzers panel of the `analyzers` module, the
+//! chapter panel, and the annotation panel. Below them, also with no recording,
+//! it holds the Plugins section of the `plugins` module. The speed panel and
+//! the fast-forward panel take their region from the selection of the timeline,
+//! through the `region_fields` module, which also renders the top of those two
+//! panels: the heading, the hints, and the Start and End fields. The open
+//! document lives in the state of `App`: the `Editor` of its project, and the
+//! metadata of the recording file that it came from.
 //!
 //! `App` also owns one `busy` signal. It is true from a click on Open
 //! Recording, Add Recording or Export until its dialog and its work end, and
@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+use dioxus::html::Key;
 use dioxus::prelude::*;
 
 use crate::editor::{Edit, Editor};
@@ -41,6 +42,7 @@ use crate::pipeline::{FilterRegistry, Mark};
 use crate::timeline::{Selected, View};
 use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 
+use analyzers::{use_analyses, Analyses, AnalyzersPanel};
 use annotations::AnnotationsPanel;
 use chapters::ChaptersPanel;
 
@@ -49,6 +51,7 @@ use crate::types::{LoadedRecording, RecordingMetadata};
 use export::SaveDialog;
 use region_fields::use_region_fields;
 
+mod analyzers;
 mod color_scheme;
 mod history;
 mod keystroke_hud;
@@ -58,16 +61,18 @@ use history::{
 
 mod clips;
 use clips::ClipsPanel;
-mod plugin_filters;
+mod plugin_form;
 mod plugins;
 mod preview;
 use crate::plugins::store::PluginStore;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
 use keystroke_hud::KeystrokeHudPanel;
-use plugin_filters::PluginFiltersPanel;
+use plugin_form::PluginFiltersPanel;
 use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
+mod pauses;
+use pauses::{use_pause_tool, PauseTool, PausesPanel};
 mod timeline;
 use timeline::TimelineView;
 
@@ -189,6 +194,15 @@ const MARK_STRIP_LABEL: &str = "Marks on the edited recording";
 const ONE_MARK: &str = "1 mark on the edited recording";
 /// The text after the count of the marks when there is more than one mark.
 const MARKS_SUFFIX: &str = "marks on the edited recording";
+/// The count of the markers of the analyzers when there is one marker.
+const ONE_ANALYZER_MARKER: &str = "1 analyzer marker on the edited recording";
+/// The text after the count of the markers of the analyzers when there is more
+/// than one marker.
+const ANALYZER_MARKERS_SUFFIX: &str = "analyzer markers on the edited recording";
+/// The class of a mark of a filter on the strip.
+const MARK_CLASS: &str = "timeline-mark";
+/// The classes of a marker of an analyzer on the strip.
+const ANALYZER_MARK_CLASS: &str = "timeline-mark analyzer-mark";
 
 /// The heading of the redaction panel.
 const REDACTION_HEADING: &str = "Redaction";
@@ -458,8 +472,11 @@ pub(crate) fn App() -> Element {
     let mut view = use_signal(View::default);
     // The region that a person selected on the timeline, or `None`.
     let mut selection = use_signal(|| None::<Selected>);
+    // The timeline and the pause panel share the tool.
+    let pause_tool = use_pause_tool();
     let theme = use_signal(PreviewTheme::default);
     let rendered = use_rendered(loaded, theme);
+    let analyses = use_analyses(loaded, move || plugins.analyzers());
     // A step that changed the project clears the banner, as an edit does.
     let take_step = use_callback(move |step: HistoryStep| match step_history(loaded, step) {
         Ok(true) => error.set(None),
@@ -473,8 +490,12 @@ pub(crate) fn App() -> Element {
             id: APP_ROOT_ID,
             class: "app-layout",
             // Each key press of the window comes here, except the keys of a
-            // text field, which stay in the field.
+            // text field, which stay in the field. Escape turns the pause tool
+            // off.
             onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    pause_tool.turn_off();
+                }
                 if let Some(step) = window_shortcut(&event) {
                     take_step.call(step);
                 }
@@ -491,6 +512,7 @@ pub(crate) fn App() -> Element {
                         transport.reset();
                         view.set(View::default());
                         selection.set(None);
+                        pause_tool.turn_off();
                         error.set(None);
                     }
                     Err(failure) => error.set(Some(format!("{OPEN_FAILED_PREFIX}: {failure}"))),
@@ -512,17 +534,19 @@ pub(crate) fn App() -> Element {
             }
             if let Some(message) = error() {
                 div { class: "error-banner", role: "alert",
-                    "{message}"
+                    div { class: "error-text", "{message}" }
                     button { class: "error-dismiss", onclick: move |_| error.set(None), "Dismiss" }
                 }
             }
             PreviewPane { rendered, transport, theme }
-            Timeline { loaded, rendered, transport, view, selection, banner: error }
+            Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner: error }
             PropertiesPanel {
                 loaded,
                 selection,
                 rendered,
+                pause_tool,
                 plugins,
+                analyses,
                 on_result: move |result: Result<(), String>| error.set(result.err()),
             }
         }
@@ -614,13 +638,14 @@ fn pick_and_load(
 
 /// The timeline of the open recording: its heading and summary, a warning
 /// when the clips have different terminal sizes, the view of the tracks with
-/// the playhead, and the strip of the marks of the filters. `view` holds the
-/// zoom and the scroll of the view, and `transport` holds the playhead and the
-/// rate of playback. `selection` holds the region that a person selected on
-/// the tracks, and `banner` holds the message of the error banner: an edit
-/// of the view that applies clears it, and a refused edit writes its reason.
-/// It is a signal and not an `EventHandler`, so a render of `App` does not
-/// render the timeline again.
+/// the playhead, and the strip of the marks of the filters and of the markers of
+/// the `analyses`. `view` holds the zoom and the scroll of the view, and
+/// `transport` holds the playhead and the rate of playback. `selection` holds
+/// the region that a person selected on the tracks, `pause_tool` holds the
+/// state of the pause tool, and `banner` holds the message of the error banner:
+/// an edit of the view that applies clears it, and a refused edit writes its
+/// reason. `banner` is a signal and not an `EventHandler`, so a render of `App`
+/// does not render the timeline again.
 ///
 /// The view of the tracks shows project time, before the filters. The strip
 /// of the marks is in the time of the render, after the filters. The playhead
@@ -630,9 +655,11 @@ fn pick_and_load(
 fn Timeline(
     loaded: Signal<Option<Document>>,
     rendered: ReadSignal<RenderedState>,
+    analyses: Analyses,
     transport: Transport,
     view: Signal<View>,
     selection: Signal<Option<Selected>>,
+    pause_tool: PauseTool,
     banner: Signal<Option<String>>,
 ) -> Element {
     let document = loaded.read();
@@ -648,8 +675,8 @@ fn Timeline(
                         "{SIZE_WARNING_PREFIX} {size.width}x{size.height}, {SIZE_WARNING_SUFFIX}"
                     }
                 }
-                TimelineView { loaded, view, selection, rendered, transport, banner }
-                {mark_strip(open)}
+                TimelineView { loaded, view, selection, rendered, transport, pause_tool, banner }
+                {mark_strip(open, analyses)}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }
@@ -668,41 +695,59 @@ fn summary(open: &Document) -> String {
 }
 
 /// The strip of the marks of the render of the document: a bar for the edited
-/// recording, with a mark at the place of each mark of the filters, and the
-/// count of the marks. The text of a mark shows when the pointer is on it.
-/// There is no strip when the render has no mark or fails. The properties
-/// panel shows the error of a render that fails.
-fn mark_strip(open: &Document) -> Element {
+/// recording, with a mark at the place of each mark of the filters and of each
+/// marker of the `analyses`, and the count of each of the two. A marker of an
+/// analyzer has a color of its own. The text of a mark shows when the pointer is
+/// on it. There is no strip when there is no mark and no marker, or when the
+/// render fails. The properties panel shows the error of a render that fails.
+fn mark_strip(open: &Document, analyses: Analyses) -> Element {
     let (Ok(duration), Ok(marks)) = (
         open.editor.rendered_duration(),
         open.editor.rendered_marks(),
     ) else {
         return rsx! {};
     };
-    if marks.is_empty() {
+    let markers = analyses.markers();
+    if marks.is_empty() && markers.is_empty() {
         return rsx! {};
     }
-    let count = match marks.len() {
-        1 => ONE_MARK.to_owned(),
-        count => format!("{count} {MARKS_SUFFIX}"),
-    };
-    let rows: Vec<(String, String)> = marks
-        .iter()
-        .map(|mark| (mark_place(mark, duration), mark_text(mark)))
+    let counts = [
+        count_text(marks.len(), ONE_MARK, MARKS_SUFFIX),
+        count_text(markers.len(), ONE_ANALYZER_MARKER, ANALYZER_MARKERS_SUFFIX),
+    ];
+    let ticks = marks.iter().map(|mark| (MARK_CLASS, mark_text(mark), mark));
+    let ticks = ticks.chain(markers.iter().map(|(plugin, marker)| {
+        let text = format!("{plugin}: {}", mark_text(marker));
+        (ANALYZER_MARK_CLASS, text, marker)
+    }));
+    let rows: Vec<(&str, String, String)> = ticks
+        .map(|(class, text, mark)| (class, mark_place(mark, duration), text))
         .collect();
     rsx! {
         div { class: "mark-strip", aria_label: MARK_STRIP_LABEL,
-            for (index, (place, text)) in rows.into_iter().enumerate() {
+            for (index, (class, place, text)) in rows.into_iter().enumerate() {
                 span {
                     key: "{index}",
-                    class: "timeline-mark",
+                    class,
                     style: "{place}",
                     title: "{text}",
                     aria_label: "{text}",
                 }
             }
         }
-        p { class: "mark-count", "{count}" }
+        for count in counts.into_iter().flatten() {
+            p { class: "mark-count", "{count}" }
+        }
+    }
+}
+
+/// The text for `count` marks: `one` for one mark, and the count with `suffix`
+/// for more. There is no text for no mark.
+fn count_text(count: usize, one: &str, suffix: &str) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(one.to_owned()),
+        count => Some(format!("{count} {suffix}")),
     }
 }
 
@@ -723,21 +768,25 @@ fn mark_text(mark: &Mark) -> String {
 }
 
 /// The metadata of the open recording, the clip list, the speed panel, the
-/// fast-forward panel, the idle panel, the duration after all edits, the
-/// redaction panel, the color scheme panel, the keystroke HUD panel, the Plugin
-/// Filters panel, the chapter panel, and the annotation panel. `selection`
-/// holds the region that a person selected on the timeline. The speed panel and
-/// the fast-forward panel take their region from it, through the time map of
-/// `rendered`. The Plugin Filters panel takes its plugins from `plugins`. The
-/// Plugins section of `plugins` comes last, and it needs no recording.
-/// `on_result` gets the outcome of each edit: `Ok`, or the message of the
-/// banner.
+/// fast-forward panel, the idle panel, the pause panel, the duration after all
+/// edits, the redaction panel, the color scheme panel, the keystroke HUD panel,
+/// the Plugin Filters panel, the Analyzers panel, the chapter panel, and the
+/// annotation panel. `selection` holds the region that a person selected on the
+/// timeline. The speed panel and the fast-forward panel take their region from
+/// it, through the time map of `rendered`. The pause panel sets the duration of
+/// the next pause of `pause_tool`. The Plugin Filters panel and the Analyzers
+/// panel take their plugins from `plugins`, and the Analyzers panel shows the
+/// `analyses`. The Plugins section of `plugins` comes last, and it needs no
+/// recording. `on_result` gets the outcome of each edit: `Ok`, or the message
+/// of the banner.
 #[component]
 fn PropertiesPanel(
     loaded: Signal<Option<Document>>,
     selection: Signal<Option<Selected>>,
     rendered: ReadSignal<RenderedState>,
+    pause_tool: PauseTool,
     plugins: Plugins,
+    analyses: Analyses,
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let open = loaded
@@ -755,6 +804,7 @@ fn PropertiesPanel(
                 SpeedPanel { loaded, selection, rendered, on_result }
                 FastForwardPanel { loaded, selection, rendered, on_result }
                 IdlePanel { loaded, on_result }
+                PausesPanel { loaded, pause_tool, on_result }
                 div { class: "metadata-item",
                     span { class: "metadata-label", {EDITED_DURATION_LABEL} }
                     span { class: "metadata-value", "{edited}" }
@@ -766,6 +816,7 @@ fn PropertiesPanel(
                 // in its own block gets the keyed diff, thus each new document
                 // gets a new panel, with no edit and no search.
                 {rsx! { PluginFiltersPanel { key: "{serial}", loaded, plugins, on_result } }}
+                {rsx! { AnalyzersPanel { key: "{serial}", loaded, plugins, analyses, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {
@@ -1109,15 +1160,19 @@ fn add_filter(
     prefix: &str,
     change: Result<AppliedFilter, String>,
 ) {
-    let outcome = change.and_then(|filter| {
-        edit_document(loaded, |project| {
-            Ok(Edit::AddFilter {
-                index: new_filter_index(&project.filters, &filter),
-                filter,
-            })
-        })
-    });
+    let outcome = change.and_then(|filter| insert_filter(loaded, filter));
     report(on_result, prefix, outcome);
+}
+
+/// Adds `filter` to the filter list of the open document, at the index of
+/// `new_filter_index`. The answer is that of `edit_document`.
+fn insert_filter(loaded: Signal<Option<Document>>, filter: AppliedFilter) -> Result<(), String> {
+    edit_document(loaded, |project| {
+        Ok(Edit::AddFilter {
+            index: new_filter_index(&project.filters, &filter),
+            filter,
+        })
+    })
 }
 
 /// The index in `filters` where the panels put a new `filter`. A redaction

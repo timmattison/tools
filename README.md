@@ -71,9 +71,9 @@ so a chatty child cannot fill a pipe. It kills and reaps a child that does not f
 cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 
 ### nle-plugins and nle-plugin-guest
-The two sides of a filter plugin of `nle`. `nle-plugins` loads a plugin folder and runs its WASM component in a
-sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate that the author of a
-plugin uses.
+The two sides of a plugin of `nle`, which is a filter or an analyzer. `nle-plugins` loads a plugin folder and runs
+its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is the crate
+that the author of a plugin uses.
 
 See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
 

@@ -1,6 +1,7 @@
 //! Tests of the cursor filter.
 
 use serde_json::json;
+use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
 
 use super::*;
 use crate::error::NleError;
@@ -414,18 +415,25 @@ fn a_dropped_sequence_that_restarts_an_open_one_keeps_an_end_for_it() {
 
 #[test]
 fn a_shape_sets_decscusr_and_keeps_the_blink_of_the_recording() {
-    let events = vec![out(0.0, "a"), out(1.0, "\x1b[4 qb"), out(2.0, "\x1b[ qc")];
+    let events = vec![
+        out(0.0, "a"),
+        out(1.0, "\x1b[3 qb"),
+        out(2.0, "\x1b[4 qc"),
+        out(3.0, "\x1b[ qd"),
+    ];
 
     let got = run(events, json!({ "shape": "bar" }), FilterRegion::All).unwrap();
 
-    // The default (0) blinks. 4 is a steady underline, thus a steady bar (6).
+    // The default is steady. 3 blinks and 4 is steady. A DECSCUSR 0 of the
+    // recording blinks.
     assert_eq!(
         got,
         vec![
-            out(0.0, "\x1b[5 q"),
+            out(0.0, "\x1b[6 q"),
             out(0.0, "a"),
-            out(1.0, "\x1b[6 qb"),
-            out(2.0, "\x1b[5 qc"),
+            out(1.0, "\x1b[5 qb"),
+            out(2.0, "\x1b[6 qc"),
+            out(3.0, "\x1b[5 qd"),
         ]
     );
 }
@@ -485,7 +493,7 @@ fn a_shape_alone_keeps_the_blink_mode_of_the_recording() {
 
     let got = run(events, json!({ "shape": "block" }), FilterRegion::All).unwrap();
 
-    assert_eq!(got, vec![out(0.0, "\x1b[1 q"), out(0.0, "\x1b[?12la")]);
+    assert_eq!(got, vec![out(0.0, "\x1b[2 q"), out(0.0, "\x1b[?12la")]);
 }
 
 #[test]
@@ -509,7 +517,8 @@ fn the_shape_of_the_recording_comes_back_at_the_end_of_a_range() {
             out(3.0, "d"),
         ]
     );
-    // A range that does not set the shape gives back the default: 0.
+    // A range that does not set the shape gives back the default: DECSCUSR 0,
+    // then mode 12 reset for a steady cursor.
     assert_eq!(
         run(
             vec![out(1.0, "b"), out(3.0, "d")],
@@ -520,7 +529,7 @@ fn the_shape_of_the_recording_comes_back_at_the_end_of_a_range() {
         vec![
             out(0.5, "\x1b[6 q"),
             out(1.0, "b"),
-            out(2.0, "\x1b[0 q"),
+            out(2.0, "\x1b[0 q\x1b[?12l"),
             out(3.0, "d"),
         ]
     );
@@ -535,11 +544,196 @@ fn a_reset_of_the_terminal_gets_the_shape_again() {
     assert_eq!(
         got,
         vec![
-            out(0.0, "\x1b[5 q"),
+            out(0.0, "\x1b[6 q"),
             out(0.0, "a"),
-            out(1.0, "\x1bc\x1b[5 qb")
+            out(1.0, "\x1bc\x1b[6 qb")
         ]
     );
+}
+
+#[test]
+fn a_soft_reset_of_the_terminal_gets_the_shape_and_the_blink_again() {
+    // As RIS, DECSTR and DECSCL set the shape and the blink back in xterm.
+    for reset in ["\x1b[!p", "\x1b[62\"p"] {
+        for (options, style) in [
+            (json!({ "shape": "bar" }), 6),
+            (json!({ "shape": "underline", "blink": false }), 4),
+            (json!({ "blink": false }), 2),
+        ] {
+            let events = vec![out(0.0, "a"), out(1.0, &format!("{reset}b"))];
+
+            let got = run(events, options.clone(), FilterRegion::All).unwrap();
+
+            assert_eq!(
+                got,
+                vec![
+                    out(0.0, &format!("\x1b[{style} q")),
+                    out(0.0, "a"),
+                    out(1.0, &format!("{reset}\x1b[{style} qb")),
+                ],
+                "{options} and {reset:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_range_with_a_soft_reset_ends_in_the_style_of_the_reset() {
+    let events = vec![out(0.0, "\x1b[4 qa"), out(1.0, "\x1b[!pb"), out(3.0, "c")];
+
+    let got = run(events, json!({ "shape": "bar" }), range(0.0, 2.0)).unwrap();
+
+    assert_eq!(
+        got,
+        vec![
+            out(0.0, "\x1b[6 q"),
+            out(0.0, "a"),
+            out(1.0, "\x1b[!p\x1b[6 qb"),
+            out(2.0, "\x1b[0 q\x1b[?12l"),
+            out(3.0, "c"),
+        ]
+    );
+}
+
+// Tests of the filter and the emulator together.
+
+/// The look of the cursor that a video shows at the end of `events`.
+fn look_after(events: &[Event]) -> CursorLook {
+    let mut terminal = TerminalState::new(10, 3, TerminalTheme::auto());
+    for event in events {
+        terminal.process_output(&event.data).unwrap();
+    }
+    terminal.cursor_look()
+}
+
+#[test]
+fn the_emulator_shows_the_shape_the_blink_and_the_color_of_the_options() {
+    let recording = "\x1b[3 q\x1b[?12l\x1b]12;#00ff00\x07";
+    for (name, shape) in [
+        ("block", CursorShape::Block),
+        ("underline", CursorShape::Underline),
+        ("bar", CursorShape::Bar),
+    ] {
+        for blink in [true, false] {
+            // RIS and the soft resets set the cursor back.
+            for reset in ["", "\x1bc", "\x1b[!p", "\x1b[62\"p"] {
+                let events = vec![out(0.0, recording), out(1.0, reset), out(2.0, recording)];
+                let options = json!({ "shape": name, "blink": blink, "color": "#ffcc00" });
+
+                let got = run(events, options.clone(), FilterRegion::All).unwrap();
+
+                let expected = CursorLook {
+                    shape,
+                    blink,
+                    color: Some((0xff, 0xcc, 0)),
+                };
+                for end in 1..=got.len() {
+                    assert_eq!(
+                        look_after(&got[..end]),
+                        expected,
+                        "{options}, {reset:?}, after {end} events"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Recordings that cover the ways to change the look of the cursor: no
+/// cursor sequence, mode 12, and each short sequence that changes the look.
+/// Each sequence comes alone and after a blinking bar.
+fn cursor_recordings() -> Vec<String> {
+    const BLINKING_BAR: &str = "\x1b[5 q";
+    let prepared = look_after(&[out(0.0, BLINKING_BAR)]);
+    let changing: Vec<String> = crate::ansi::tests::short_sequences()
+        .into_iter()
+        .filter(|sequence| look_after(&[out(0.0, BLINKING_BAR), out(1.0, sequence)]) != prepared)
+        .collect();
+    for known in ["\x1bc", "\x1b[!p", "\x1b[62\"p"] {
+        assert!(
+            changing.iter().any(|sequence| sequence == known),
+            "the sweep did not find {known:?}"
+        );
+    }
+
+    let sequences = ["", "\x1b[?12h", "\x1b[?12l"]
+        .into_iter()
+        .map(String::from)
+        .chain(changing);
+    sequences
+        .flat_map(|sequence| ["", BLINKING_BAR].map(|prefix| format!("{prefix}{sequence}")))
+        .collect()
+}
+
+#[test]
+fn an_option_alone_keeps_the_other_part_of_the_look_of_the_recording() {
+    let mut failures = Vec::new();
+    for recording in cursor_recordings() {
+        let events = vec![out(0.0, "a"), out(1.0, &recording)];
+        let original = look_after(&events);
+        for (options, expected) in [
+            (
+                json!({ "shape": "bar" }),
+                CursorLook {
+                    shape: CursorShape::Bar,
+                    ..original
+                },
+            ),
+            (
+                json!({ "blink": true }),
+                CursorLook {
+                    blink: true,
+                    ..original
+                },
+            ),
+            (
+                json!({ "blink": false }),
+                CursorLook {
+                    blink: false,
+                    ..original
+                },
+            ),
+        ] {
+            let got = run(events.clone(), options.clone(), FilterRegion::All).unwrap();
+
+            let look = look_after(&got);
+            if look != expected {
+                failures.push(format!(
+                    "{recording:?} with {options}: want {expected:?}, got {look:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn the_look_of_the_recording_comes_back_after_a_range() {
+    const GREEN: &str = "\x1b]12;#00ff00\x07";
+    let recordings = cursor_recordings()
+        .into_iter()
+        .flat_map(|recording| ["", GREEN].map(|color| format!("{color}{recording}")));
+    let mut failures = Vec::new();
+    for recording in recordings {
+        let events = vec![out(1.0, &recording), out(3.0, "d")];
+        let expected = look_after(&events);
+        for options in [
+            json!({ "shape": "bar" }),
+            json!({ "blink": true }),
+            json!({ "shape": "underline", "blink": false }),
+            json!({ "color": "#ff0000" }),
+        ] {
+            let got = run(events.clone(), options.clone(), range(0.5, 2.0)).unwrap();
+
+            let look = look_after(&got);
+            if look != expected {
+                failures.push(format!(
+                    "{recording:?} with {options}: want {expected:?}, got {look:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 // Tests of the color.
@@ -854,14 +1048,14 @@ fn a_restore_of_a_saved_mode_sets_the_state_that_comes_back_after_a_range() {
     )
     .unwrap();
 
-    // The XTSAVE saves the blink that DECSCUSR 0 gives, thus the restore at the
-    // end hides the cursor, writes DECSCUSR 0, and starts the blink with mode 12.
+    // The XTSAVE saves a steady cursor, thus the restore at the end hides the
+    // cursor, writes DECSCUSR 0, and stops the blink with mode 12.
     assert_eq!(
         got,
         vec![
             out(0.5, "\x1b[?25h\x1b[1 q"),
             out(1.0, "bc"),
-            out(2.0, "\x1b[?25l\x1b[0 q\x1b[?12h"),
+            out(2.0, "\x1b[?25l\x1b[0 q\x1b[?12l"),
             out(3.0, "d"),
         ]
     );
@@ -902,7 +1096,7 @@ fn a_shape_alone_sets_mode_12_of_the_recording_again_after_the_restore() {
     assert_eq!(
         got,
         vec![
-            out(0.5, "\x1b[5 q"),
+            out(0.5, "\x1b[6 q"),
             out(1.0, "\x1b[?12lb"),
             out(2.0, "\x1b[0 q\x1b[?12l"),
             out(3.0, "d"),
@@ -920,7 +1114,7 @@ fn a_shape_alone_follows_a_decscusr_after_mode_12_of_the_recording() {
 
     assert_eq!(
         got,
-        vec![out(0.0, "\x1b[5 q"), out(0.0, "\x1b[?12la\x1b[5 qb")]
+        vec![out(0.0, "\x1b[6 q"), out(0.0, "\x1b[?12la\x1b[5 qb")]
     );
 }
 

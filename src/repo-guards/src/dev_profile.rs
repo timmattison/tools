@@ -18,14 +18,14 @@
 use toml::{Table, Value};
 
 /// The profile of `cargo build` and `cargo run`.
-const DEV: &str = "dev";
+pub(crate) const DEV: &str = "dev";
 
 /// The profiles that the guard reads. `cargo test` builds with `test`, which
 /// inherits each setting from `dev` that it does not set itself.
-const PROFILES: [&str; 2] = [DEV, "test"];
+pub(crate) const PROFILES: [&str; 2] = [DEV, "test"];
 
 /// The key that sets the debug info of a profile or of an override.
-const DEBUG: &str = "debug";
+pub(crate) const DEBUG: &str = "debug";
 
 /// The names of the levels up to line tables. Cargo also spells the lowest
 /// level `false` and `0`.
@@ -94,7 +94,7 @@ pub fn remediation(violations: &[String]) -> String {
 }
 
 /// The table at `key` of `parent`, when there is one.
-fn table<'a>(parent: &'a Table, key: &str) -> Option<&'a Table> {
+pub(crate) fn table<'a>(parent: &'a Table, key: &str) -> Option<&'a Table> {
     parent.get(key)?.as_table()
 }
 

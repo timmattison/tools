@@ -14,6 +14,8 @@
 #![warn(clippy::cast_possible_truncation)]
 #![warn(clippy::cast_sign_loss)]
 #![warn(clippy::cast_precision_loss)]
+#![deny(clippy::print_stdout)]
+#![deny(clippy::print_stderr)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

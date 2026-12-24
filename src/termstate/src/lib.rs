@@ -19,12 +19,20 @@
 //! emulator has no origin mode (mode 6) and no side margins (mode 69 and
 //! DECSLRM).
 //!
+//! The emulator keeps the shape, the blink, and the color of the cursor
+//! ([`CursorLook`]). It draws nothing, thus the caller draws the cursor and
+//! sets the rate of its blink.
+//!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
 //! before a typed key with the screen after the key that erased it.
 //!
 //! It does not draw pixels. `beta` keeps the drawing, the fonts, the tmux
-//! layout, and the ffmpeg pipe.
+//! layout, and the ffmpeg pipe. The module [`paint`] writes cells to a real
+//! terminal as escape sequences.
+
+mod color_names;
+pub mod paint;
 
 use anyhow::Result;
 use unicode_width::UnicodeWidthChar;
@@ -74,6 +82,12 @@ pub fn line_drawing_glyph(ch: char) -> char {
         '~' => '·',        // Centered dot
         _ => ch,
     }
+}
+
+/// Reads the palette index of an OSC 4 or an OSC 104 parameter, or `None` when
+/// the parameter is not an index.
+fn parse_palette_index(param: &[u8]) -> Option<u8> {
+    std::str::from_utf8(param).ok()?.parse().ok()
 }
 
 /// Narrows an SGR colour offset to the palette index it names.
@@ -397,12 +411,6 @@ impl TerminalTheme {
     }
 }
 
-/// The standard xterm 256-color table, in the order of the indexes. It is the
-/// palette of a terminal in which no OSC 4 set a color.
-fn standard_palette() -> Vec<(u8, u8, u8)> {
-    (0..=u8::MAX).map(TerminalTheme::get_256_color).collect()
-}
-
 /// Where a color came from. The emulator keeps it next to each RGB value, so a
 /// writer can say the color again in the form that the source used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -546,6 +554,10 @@ const ESC: u8 = 0x1b;
 const CAN: u8 = 0x18;
 /// The byte `SUB`, which ends each sequence.
 const SUB: u8 = 0x1a;
+/// The byte `SO`, which selects the character set of G1.
+const SO: u8 = 0x0e;
+/// The byte `SI`, which selects the character set of G0.
+const SI: u8 = 0x0f;
 /// The last C0 control byte.
 const LAST_C0: u8 = 0x1f;
 /// The byte after `ESC` that starts a DCS string.
@@ -605,9 +617,9 @@ impl Perform for Feed<'_> {
         self.ended = true;
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+    fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {
         self.ended = true;
-        self.state.osc_dispatch(params, bell_terminated);
+        self.state.osc_dispatch();
     }
 
     fn csi_dispatch(
@@ -664,10 +676,11 @@ impl Clone for TerminalState {
             alt_screen: self.alt_screen,
             scroll_top: self.scroll_top,
             scroll_bottom: self.scroll_bottom,
-            use_acs: self.use_acs,
+            character_sets: self.character_sets,
             autowrap: self.autowrap,
             wrap_pending: self.wrap_pending,
             cursor_visible: self.cursor_visible,
+            cursor_look: self.cursor_look,
             dynamic_palette: self.dynamic_palette.clone(),
             selection_fg: self.selection_fg,
             selection_bg: self.selection_bg,
@@ -688,8 +701,8 @@ impl Cell {
 /// Two terminals are equal when each later byte has the same effect on both.
 ///
 /// Thus they hold the same screen, cursor, pen, saved cursor of each screen,
-/// alternate screen state, scroll region, character set, autowrap mode,
-/// pending wrap, cursor visibility, palette, selection and override colors,
+/// alternate screen state, scroll region, character sets, autowrap mode,
+/// pending wrap, cursor visibility, cursor look, palette, selection and override colors,
 /// theme, and size, and the same unfinished escape sequence. The pen is the
 /// colors, the source of each color, and each attribute that the next printed
 /// character gets.
@@ -735,10 +748,11 @@ impl PartialEq for TerminalState {
             alt_screen,
             scroll_top,
             scroll_bottom,
-            use_acs,
+            character_sets,
             autowrap,
             wrap_pending,
             cursor_visible,
+            cursor_look,
             dynamic_palette,
             selection_fg,
             selection_bg,
@@ -767,10 +781,11 @@ impl PartialEq for TerminalState {
             && *alt_screen == other.alt_screen
             && *scroll_top == other.scroll_top
             && *scroll_bottom == other.scroll_bottom
-            && *use_acs == other.use_acs
+            && *character_sets == other.character_sets
             && *autowrap == other.autowrap
             && *wrap_pending == other.wrap_pending
             && *cursor_visible == other.cursor_visible
+            && *cursor_look == other.cursor_look
             && *selection_fg == other.selection_fg
             && *selection_bg == other.selection_bg
             && *override_fg == other.override_fg
@@ -803,8 +818,81 @@ impl Default for Cell {
     }
 }
 
+/// The character sets of the terminal: the set in G0, the set in G1, and which
+/// of the two is selected. Each set is ASCII or the DEC line drawing set. The
+/// default is ASCII in G0 and in G1 with G0 selected, as in xterm after a reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CharacterSets {
+    g0_line_drawing: bool,
+    g1_line_drawing: bool,
+    g1_selected: bool,
+}
+
+impl CharacterSets {
+    /// Returns whether the selected set is the line drawing set.
+    pub fn uses_line_drawing(self) -> bool {
+        if self.g1_selected {
+            self.g1_line_drawing
+        } else {
+            self.g0_line_drawing
+        }
+    }
+
+    /// Returns the bytes that bring a terminal that has these sets to the sets
+    /// `target`. They change only the parts that differ: `ESC ( 0` or
+    /// `ESC ( B` for G0, `ESC ) 0` or `ESC ) B` for G1, and SO or SI for the
+    /// selection. Equal sets give an empty string.
+    pub fn change_to(self, target: Self) -> String {
+        let mut bytes = String::new();
+        if self.g0_line_drawing != target.g0_line_drawing {
+            bytes.push_str(if target.g0_line_drawing {
+                "\x1b(0"
+            } else {
+                "\x1b(B"
+            });
+        }
+        if self.g1_line_drawing != target.g1_line_drawing {
+            bytes.push_str(if target.g1_line_drawing {
+                "\x1b)0"
+            } else {
+                "\x1b)B"
+            });
+        }
+        if self.g1_selected != target.g1_selected {
+            bytes.push(char::from(if target.g1_selected { SO } else { SI }));
+        }
+        bytes
+    }
+}
+
+/// The shape of the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    /// A block that fills the cell.
+    #[default]
+    Block,
+    /// A line at the bottom of the cell.
+    Underline,
+    /// A line at the left of the cell.
+    Bar,
+}
+
+/// How the cursor looks while it is visible. The default is the look of a new
+/// terminal: a steady block with no color of its own, as in xterm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CursorLook {
+    /// The shape. DECSCUSR (`CSI Ps SP q`) sets it.
+    pub shape: CursorShape,
+    /// Whether the cursor blinks. DECSCUSR and mode 12 (`CSI ? 12 h` and
+    /// `CSI ? 12 l`) set it, and the last of the two counts.
+    pub blink: bool,
+    /// The color that the last OSC 12 set, or `None` when no OSC 12 set one or
+    /// an OSC 112 reset it.
+    pub color: Option<(u8, u8, u8)>,
+}
+
 /// The state that DECSC saves in xterm: the cursor position, the pen, and the
-/// character set. The pen is the colors, the source of each color, and each
+/// character sets. The pen is the colors, the source of each color, and each
 /// text flag. DECRC restores all of them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SavedCursor {
@@ -822,7 +910,7 @@ struct SavedCursor {
     reverse: bool,
     hidden: bool,
     strikethrough: bool,
-    use_acs: bool,
+    character_sets: CharacterSets,
 }
 
 /// The state of a virtual terminal: the screen grid, the cursor, the current
@@ -883,16 +971,18 @@ pub struct TerminalState {
     // Scrolling region
     scroll_top: usize,
     scroll_bottom: usize,
-    // Character set state
-    use_acs: bool,
+    // The sets of G0 and G1, and the selected one
+    character_sets: CharacterSets,
     // Autowrap mode (DECAWM, mode 7)
     autowrap: bool,
     // A character went into the last column with autowrap on
     wrap_pending: bool,
     // Cursor visibility
     cursor_visible: bool,
-    // Dynamic color palette for OSC sequences
-    dynamic_palette: Vec<(u8, u8, u8)>,
+    // The shape, the blink, and the color of the cursor
+    cursor_look: CursorLook,
+    // Dynamic color palette for OSC sequences. `None` is the standard color.
+    dynamic_palette: Vec<Option<(u8, u8, u8)>>,
     // Selection colors
     selection_fg: Option<(u8, u8, u8)>,
     selection_bg: Option<(u8, u8, u8)>,
@@ -940,7 +1030,7 @@ impl TerminalState {
             reverse: false,
             hidden: false,
             strikethrough: false,
-            use_acs: false,
+            character_sets: CharacterSets::default(),
         };
 
         Self {
@@ -971,11 +1061,12 @@ impl TerminalState {
             alt_screen: false,
             scroll_top: 0,
             scroll_bottom: height - 1,
-            use_acs: false,
+            character_sets: CharacterSets::default(),
             autowrap: true,
             wrap_pending: false,
             cursor_visible: true,
-            dynamic_palette: standard_palette(),
+            cursor_look: CursorLook::default(),
+            dynamic_palette: vec![None; 256],
             selection_fg: Some((0, 0, 0)), // Default selection: black on yellow
             selection_bg: Some((255, 255, 0)),
             override_fg: None,
@@ -1058,6 +1149,22 @@ impl TerminalState {
         self.override_bg
     }
 
+    /// The default text color that the last OSC 10 of the output set, or `None`
+    /// when no OSC 10 set one or an OSC 110 reset it.
+    pub fn foreground_override(&self) -> Option<(u8, u8, u8)> {
+        self.override_fg
+    }
+
+    /// The color that an OSC 4 of the output gave the palette entry `index`, or
+    /// `None` when no OSC 4 set the entry, or when an OSC 104, a RIS, or a soft
+    /// reset (DECSTR or DECSCL) reset it.
+    pub fn palette_override(&self, index: u8) -> Option<(u8, u8, u8)> {
+        self.dynamic_palette
+            .get(usize::from(index))
+            .copied()
+            .flatten()
+    }
+
     /// Returns the theme of this terminal.
     pub fn get_theme(&self) -> &TerminalTheme {
         &self.theme
@@ -1096,10 +1203,16 @@ impl TerminalState {
         (saved.x, saved.y)
     }
 
-    /// Returns whether the line-drawing character set is on. `ESC ( 0` turns it
-    /// on, and `ESC ( B` turns it off.
+    /// Returns whether the selected character set is the line drawing set.
+    /// `ESC ( 0` puts that set into G0, and `ESC ) 0` puts it into G1. `B` in
+    /// place of `0` puts ASCII there. SO selects G1, and SI selects G0.
     pub fn uses_line_drawing(&self) -> bool {
-        self.use_acs
+        self.character_sets.uses_line_drawing()
+    }
+
+    /// Returns the sets of G0 and G1 and the selected one.
+    pub fn character_sets(&self) -> CharacterSets {
+        self.character_sets
     }
 
     /// Returns whether autowrap is on (mode 7, DECAWM). `CSI ? 7 h` turns it
@@ -1119,6 +1232,13 @@ impl TerminalState {
     /// Returns whether the application has the cursor visible.
     pub fn is_cursor_visible(&self) -> bool {
         self.cursor_visible
+    }
+
+    /// Returns the shape, the blink, and the color of the cursor. The save and
+    /// the restore of the cursor do not change them. RIS and a soft reset
+    /// (DECSTR or DECSCL) give a steady block, and they keep the color.
+    pub fn cursor_look(&self) -> CursorLook {
+        self.cursor_look
     }
 
     /// Returns how many times a restore of the cursor state has run: ESC 8,
@@ -1175,10 +1295,10 @@ impl TerminalState {
 
         // Only check palette entries that have been modified (not all 256)
         for (index, &dynamic_color) in (0..=u8::MAX).zip(self.dynamic_palette.iter()) {
-            let standard_color = TerminalTheme::get_256_color(index);
-            if dynamic_color == standard_color {
+            let Some(dynamic_color) = dynamic_color else {
                 continue; // Skip unmodified entries
-            }
+            };
+            let standard_color = TerminalTheme::get_256_color(index);
             if fg == standard_color {
                 fg = dynamic_color;
             }
@@ -1259,7 +1379,7 @@ fn is_light_color_terminal(color: (u8, u8, u8)) -> bool {
 
 impl TerminalState {
     /// Returns the state that DECSC saves: the cursor, the pen, and the
-    /// character set.
+    /// character sets.
     fn cursor_state(&self) -> SavedCursor {
         SavedCursor {
             x: self.cursor_x,
@@ -1276,7 +1396,7 @@ impl TerminalState {
             reverse: self.reverse,
             hidden: self.hidden,
             strikethrough: self.strikethrough,
-            use_acs: self.use_acs,
+            character_sets: self.character_sets,
         }
     }
 
@@ -1312,7 +1432,7 @@ impl TerminalState {
             reverse,
             hidden,
             strikethrough,
-            use_acs,
+            character_sets,
         } = *self.saved_slot();
         self.cursor_x = x;
         self.cursor_y = y;
@@ -1328,7 +1448,7 @@ impl TerminalState {
         self.reverse = reverse;
         self.hidden = hidden;
         self.strikethrough = strikethrough;
-        self.use_acs = use_acs;
+        self.character_sets = character_sets;
     }
 
     /// Moves the cursor down one row. On the bottom row of the scrolling
@@ -1395,19 +1515,42 @@ impl TerminalState {
     /// Resets the state that a soft reset (DECSTR or DECSCL) and a full reset
     /// (RIS) both reset, as the common part of ReallyReset in xterm's
     /// charproc.c: the scrolling region, the pen, the character set, autowrap,
-    /// the visibility of the cursor, and the palette of OSC 4. The cursor, a
-    /// pending wrap, the cells, the alternate screen, and the default colors of
-    /// OSC 10 and OSC 11 do not change.
+    /// the visibility, the shape, and the blink of the cursor, and the palette of
+    /// OSC 4. The position of the cursor, a pending wrap, the cells, the
+    /// alternate screen, and the colors of OSC 10, OSC 11, and OSC 12 do not
+    /// change.
     ///
     /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
     /// and strikethrough at a soft reset.
     fn reset_modes(&mut self) {
         self.reset_scroll_region();
         self.reset_pen();
-        self.use_acs = false;
+        self.character_sets = CharacterSets::default();
         self.autowrap = true;
         self.cursor_visible = true;
-        self.dynamic_palette = standard_palette();
+        self.cursor_look = CursorLook {
+            color: self.cursor_look.color,
+            ..CursorLook::default()
+        };
+        self.dynamic_palette.fill(None);
+    }
+
+    /// Runs DECSCUSR (`CSI Ps SP q`), as CASE_DECSCUSR in xterm's charproc.c:
+    /// 0 and a missing value are a blinking block, and an unknown value changes
+    /// nothing.
+    fn set_cursor_style(&mut self, params: &vte::Params) {
+        let style = params.iter().flatten().next().copied().unwrap_or(0);
+        let (shape, blink) = match style {
+            0 | 1 => (CursorShape::Block, true),
+            2 => (CursorShape::Block, false),
+            3 => (CursorShape::Underline, true),
+            4 => (CursorShape::Underline, false),
+            5 => (CursorShape::Bar, true),
+            6 => (CursorShape::Bar, false),
+            _ => return,
+        };
+        self.cursor_look.shape = shape;
+        self.cursor_look.blink = blink;
     }
 
     /// Runs a soft reset (DECSTR or DECSCL), as ReallyReset in xterm's
@@ -1460,15 +1603,15 @@ impl TerminalState {
 
     fn put_char(&mut self, ch: char) {
         // A print in the line drawing set shows the glyph of that set.
-        let display_char = if self.use_acs {
+        let display_char = if self.character_sets.uses_line_drawing() {
             line_drawing_glyph(ch)
         } else {
             ch
         };
 
-        // A character of no width, such as a combining mark, takes no cell,
-        // and thus it keeps a pending wrap.
-        let width = UnicodeWidthChar::width(display_char).unwrap_or(1);
+        // A character of no width, such as a combining mark or a DEL, takes no
+        // cell, and thus it keeps a pending wrap.
+        let width = UnicodeWidthChar::width(display_char).unwrap_or(0);
         if width == 0 {
             return;
         }
@@ -1662,6 +1805,7 @@ impl TerminalState {
                     .dynamic_palette
                     .get(usize::from(index))
                     .copied()
+                    .flatten()
                     .unwrap_or_else(|| TerminalTheme::get_256_color(index));
                 (rgb, ColorSource::Indexed(index))
             }
@@ -1827,18 +1971,7 @@ impl TerminalState {
                 }
             }
         } else {
-            // Named colors - basic support
-            match spec.to_lowercase().as_str() {
-                "black" => return Some((0, 0, 0)),
-                "red" => return Some((255, 0, 0)),
-                "green" => return Some((0, 255, 0)),
-                "yellow" => return Some((255, 255, 0)),
-                "blue" => return Some((0, 0, 255)),
-                "magenta" => return Some((255, 0, 255)),
-                "cyan" => return Some((0, 255, 255)),
-                "white" => return Some((255, 255, 255)),
-                _ => {}
-            }
+            return color_names::named_color(spec);
         }
 
         None
@@ -1872,32 +2005,41 @@ impl TerminalState {
                 if self.cursor_x > 0 => {
                     self.cursor_x -= 1;
                 }
+            // SO and SI do not move the cursor, thus a pending wrap stays.
+            SO => self.character_sets.g1_selected = true,
+            SI => self.character_sets.g1_selected = false,
             _ => {}
         }
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        // Handle OSC sequences - these are operating system commands
-        if params.is_empty() {
+    fn osc_dispatch(&mut self) {
+        // Handle OSC sequences - these are operating system commands.
+        // `vte` 0.15 gives at most 16 parameters and drops the others with no
+        // sign. Thus split the open sequence, which `pending` holds up to the
+        // terminator.
+        let open = self.unfinished_sequence();
+        let Some((_, text)) = open.split_once(']') else {
             return;
-        }
+        };
+        let params: Vec<&[u8]> = text.split(';').map(str::as_bytes).collect();
 
         let first_param = std::str::from_utf8(params[0]).unwrap_or("");
 
         match first_param {
-            "4"
-                // OSC 4 ; color_index ; color_spec ST
-                // Set/modify color palette entry
-                if params.len() >= 3 => {
-                    if let Ok(index) = std::str::from_utf8(params[1]).unwrap_or("").parse::<u8>() {
-                        let color_spec = std::str::from_utf8(params[2]).unwrap_or("");
-                        if let Some(color) = self.parse_color_spec(color_spec) {
-                            if (index as usize) < self.dynamic_palette.len() {
-                                self.dynamic_palette[index as usize] = color;
-                            }
-                        }
+            "4" => {
+                // OSC 4 ; color_index ; color_spec [; color_index ; color_spec]... ST
+                // Set/modify color palette entries
+                let (pairs, _) = params.get(1..).unwrap_or_default().as_chunks::<2>();
+                for [index, color_spec] in pairs {
+                    let color_spec = std::str::from_utf8(color_spec).unwrap_or("");
+                    let color = self.parse_color_spec(color_spec);
+                    let entry = parse_palette_index(index)
+                        .and_then(|index| self.dynamic_palette.get_mut(usize::from(index)));
+                    if let (Some(entry), Some(color)) = (entry, color) {
+                        *entry = Some(color);
                     }
                 }
+            }
             "10"
                 // OSC 10 ; color_spec ST - Set text foreground color
                 if params.len() >= 2 => {
@@ -1912,6 +2054,14 @@ impl TerminalState {
                     let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
                     if let Some(color) = self.parse_color_spec(color_spec) {
                         self.override_bg = Some(color);
+                    }
+                }
+            "12"
+                // OSC 12 ; color_spec ST - Set cursor color
+                if params.len() >= 2 => {
+                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
+                    if let Some(color) = self.parse_color_spec(color_spec) {
+                        self.cursor_look.color = Some(color);
                     }
                 }
             "17"
@@ -1934,23 +2084,16 @@ impl TerminalState {
                 // OSC 52 - Clipboard operations - ignore for security
             }
             "104" => {
-                // OSC 104 ; index ; index ... ST - Reset color palette
-                // entries. `vte` gives each index as one parameter. As in
-                // xterm, a missing or empty list resets the whole palette.
+                // OSC 104 [; color_index]... ST - Reset color palette
+                // entries. As in xterm, a missing or empty list resets the
+                // whole palette.
                 let indices = params.get(1..).unwrap_or_default();
                 if indices.iter().all(|index| index.is_empty()) {
-                    self.dynamic_palette = standard_palette();
+                    self.dynamic_palette.fill(None);
                 } else {
-                    for index_bytes in indices {
-                        let index = std::str::from_utf8(index_bytes)
-                            .ok()
-                            .and_then(|text| text.parse::<u8>().ok());
-                        if let Some(index) = index {
-                            if let Some(color) =
-                                self.dynamic_palette.get_mut(usize::from(index))
-                            {
-                                *color = TerminalTheme::get_256_color(index);
-                            }
+                    for index in indices.iter().filter_map(|index| parse_palette_index(index)) {
+                        if let Some(entry) = self.dynamic_palette.get_mut(usize::from(index)) {
+                            *entry = None;
                         }
                     }
                 }
@@ -1962,6 +2105,10 @@ impl TerminalState {
             "111" => {
                 // OSC 111 ST - Reset text background color
                 self.override_bg = None;
+            }
+            "112" => {
+                // OSC 112 ST - Reset cursor color
+                self.cursor_look.color = None;
             }
             "117" => {
                 // OSC 117 ST - Reset selection background color
@@ -1997,6 +2144,7 @@ impl TerminalState {
                                 self.autowrap = true;
                                 self.wrap_pending = false;
                             }
+                            12 => self.cursor_look.blink = true,
                             25 => self.cursor_visible = true,
                             1049 => {
                                 // Save into the slot of the current screen, then switch
@@ -2019,6 +2167,7 @@ impl TerminalState {
                                 self.autowrap = false;
                                 self.wrap_pending = false;
                             }
+                            12 => self.cursor_look.blink = false,
                             25 => self.cursor_visible = false,
                             1049 => {
                                 // Switch to the normal screen, then restore its slot
@@ -2044,6 +2193,11 @@ impl TerminalState {
                 .is_some_and(|level| SOFT_RESET_LEVELS.contains(level));
         if action == 'p' && (intermediates == b"!" || decscl) {
             self.soft_reset();
+            return;
+        }
+
+        if action == 'q' && intermediates == b" " {
+            self.set_cursor_style(params);
             return;
         }
 
@@ -2360,14 +2514,17 @@ impl TerminalState {
         // DECALN, and ESC ( 7 designates a character set. Thus the final byte
         // is DECSC, DECRC, NEL or a function below only with no intermediate.
         if let Some(&first) = intermediates.first() {
-            if matches!(first, b'(' | b')' | b'*' | b'+') {
-                // Character set designation
-                match byte {
-                    b'0' => self.use_acs = true, // DEC Special Character and Line Drawing Set
-                    b'B' => self.use_acs = false, // ASCII character set
-                    b'A' => self.use_acs = false, // UK character set
-                    _ => {}                      // Other character sets - just use ASCII
-                }
+            // A designation of G0 or G1. No sequence of this emulator selects
+            // G2 or G3, thus their designations change nothing.
+            let set = match first {
+                b'(' => &mut self.character_sets.g0_line_drawing,
+                b')' => &mut self.character_sets.g1_line_drawing,
+                _ => return,
+            };
+            match byte {
+                b'0' => *set = true,         // DEC Special Character and Line Drawing Set
+                b'B' | b'A' => *set = false, // ASCII and UK character sets
+                _ => {}                      // Other character sets change nothing
             }
             return;
         }
@@ -2377,11 +2534,11 @@ impl TerminalState {
         }
         match byte {
             b'7' => {
-                // Save the cursor, the attributes, and the character set (DECSC)
+                // Save the cursor, the attributes, and the character sets (DECSC)
                 self.save_cursor();
             }
             b'8' => {
-                // Restore the cursor, the attributes, and the character set (DECRC)
+                // Restore the cursor, the attributes, and the character sets (DECRC)
                 self.restore_cursor();
             }
             b'D' => {

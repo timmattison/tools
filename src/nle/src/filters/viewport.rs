@@ -49,9 +49,9 @@
 //! the range to the emulator, so it knows the screen at the start. It does not
 //! feed the input events. Then it works as follows:
 //!
-//! - At the start of the range (time 0), it writes the mask. When the emulator
-//!   uses the line-drawing character set, it first writes `ESC ( B`, because
-//!   the filter writes each line-drawing character as its Unicode
+//! - At the start of the range (time 0), it writes the mask. It first brings
+//!   the character sets of G0 and G1 and the selected one to their defaults,
+//!   because the filter writes each line-drawing character as its Unicode
 //!   box-drawing character. The first paint has a CUP, because the cursor of
 //!   the output is not known. It also has a full SGR, because the pen of the
 //!   output is not known.
@@ -59,52 +59,60 @@
 //!   writes one output event that gives the full screen back and sets the
 //!   state of the terminal to the state of the emulator, in this order: the
 //!   cells that differ, the scrolling region (DECSTBM), the autowrap mode
-//!   (mode 7), the pen (one SGR), the saved cursor position (a CUP, then
-//!   `ESC 7`), the pending wrap (the cell at the cursor again, when the
-//!   emulator has a wrap pending), the line-drawing character set
-//!   (`ESC ( 0`, when the emulator uses it), the cursor (a CUP, then mode 25),
-//!   and last the start of the escape sequence that is open at the end of the
-//!   range. The cursor gets a CUP only when no wrap is pending, because a CUP
-//!   ends a pending wrap. Thus an event after the range that finishes the
-//!   sequence finishes it in the real terminal too. A range that is open has
-//!   no restore.
+//!   (mode 7), the look of the cursor (DECSCUSR, then OSC 12, each part that
+//!   is not the default), the pen (one SGR), the saved cursor position (a CUP,
+//!   then `ESC 7`), the pending wrap (the cell at the cursor again, when the
+//!   emulator has a wrap pending), the character sets of G0 and G1 and the
+//!   selected one (each part that is not the default), the cursor (a CUP, then
+//!   mode 25), and last the start of the escape sequence that is open at the
+//!   end of the range. The cursor gets a CUP only when no wrap is pending,
+//!   because a CUP ends a pending wrap. Thus an event after the range that
+//!   finishes the sequence finishes it in the real terminal too. A range that
+//!   is open has no restore.
+//!
+//! The end of a range can split the ST of an OSC: the ESC is in the range, and
+//! the backslash is after it. The terminal runs the OSC at the ESC. Thus the
+//! event at the end of the range first writes that OSC with a whole ST, and
+//! then the steps above.
 //!
 //! An escape sequence that the start of a range splits needs no such step.
 //! The first sequence that the filter writes in the range starts with ESC,
 //! and an ESC stops the open sequence in the real terminal. No character goes
 //! before it, because the cursor of the output is not known at the start.
 //!
-//! A `ESC 7` saves the pen and the character set too, in a real terminal and
+//! A `ESC 7` saves the pen and the character sets too, in a real terminal and
 //! in `termstate`. The restore writes the pen of the emulator before its
-//! `ESC 7`. Thus after the range, the save holds that pen and the ASCII set,
-//! and not the pen and the set that the program saved.
+//! `ESC 7`. Thus after the range, the save holds that pen and the default
+//! sets, and not the pen and the sets that the program saved.
 //!
 //! For each output event of the region, the filter first writes the sequences
 //! that do not change a cell, in their order: each OSC, each DECSCUSR, mode 12
 //! (the blink of the cursor), and BEL. In place of each full reset (RIS) and
 //! each soft reset (DECSTR or DECSCL), it writes a reset of the palette (OSC
-//! 104), because the terminal resets the palette there. Then it writes the
-//! paint of the screen after the event. A `Scanner` reads the events before the
+//! 104) and of the shape and the blink of the cursor (`CSI 0 SP q`, then
+//! `CSI ? 12 l`), because the terminal resets them there. The color of the
+//! cursor stays, as in xterm. Then it writes the paint of the screen after the
+//! event. A `Scanner` reads the events before the
 //! range too, so a sequence that the start of the range splits is read
 //! correctly. The filter removes each other byte of the event, and it removes
 //! an output event whose new data is empty. An input event stays as it is.
 
 use serde::Deserialize;
 
-use termstate::{Cell, TerminalState, TerminalTheme};
+use termstate::{Cell, CharacterSets, TerminalState, TerminalTheme};
 
-use crate::ansi::{Scanner, Sequence, Step};
+use crate::ansi::{Scanner, Sequence, Step, ST};
 use crate::pipeline::{FilterRegistry, Screen, ScreenView, TerminalSize};
 use crate::preview::{MAX_COLUMNS, MAX_ROWS};
-use crate::repaint::{full_target, glyph_of, restore, Glyph, Writer, ASCII_SET};
+use crate::repaint::{
+    full_target, glyph_of, restore, Glyph, Writer, ASCII_SET, DEFAULT_CURSOR_STYLE,
+};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
 /// The character BEL, which passes through.
 const BEL: char = '\x07';
-/// The character ESC, which starts an escape sequence.
-const ESC: char = '\x1b';
 /// OSC 104 with no list, which resets the whole palette. The filter writes it
-/// in place of a sequence that resets the palette.
+/// in place of a full reset or a soft reset.
 const RESET_PALETTE: &str = "\x1b]104\x1b\\";
 
 /// The kind of the viewport filter.
@@ -320,7 +328,7 @@ enum Layout {
 /// terminal that shows the visible cells of it.
 struct Replay {
     terminal: TerminalState,
-    reader: Reader,
+    scanner: Scanner,
     layout: Layout,
     rows: Vec<usize>,
     columns: Vec<usize>,
@@ -342,7 +350,7 @@ impl Replay {
     fn moved(size: TerminalSize, rows: Vec<usize>, columns: Vec<usize>) -> Self {
         Self {
             terminal: new_terminal(size),
-            reader: Reader::default(),
+            scanner: Scanner::default(),
             layout: Layout::Moved,
             writer: Writer::blank(columns.len(), rows.len()),
             row_shown: shown(&rows, usize::from(size.height)),
@@ -355,7 +363,7 @@ impl Replay {
 
     /// A replay for the region `Range` of a screen of `size`, with the visible
     /// `rows` and `columns`. It feeds the output events of `before` to the
-    /// emulator, and each character of them to the reader. The output is
+    /// emulator, and each character of them to the scanner. The output is
     /// what the emulator shows then.
     ///
     /// # Errors
@@ -368,13 +376,13 @@ impl Replay {
         before: &[Event],
     ) -> Result<Self, String> {
         let mut terminal = new_terminal(size);
-        let mut reader = Reader::default();
+        let mut scanner = Scanner::default();
         for event in before.iter().filter(|e| e.event_type == EventType::Output) {
             terminal
                 .process_output(&event.data)
                 .map_err(|error| error.to_string())?;
             for c in event.data.chars() {
-                reader.read(c);
+                scanner.feed(c);
             }
         }
         // The model of the writer starts from this screen, so no row of it is
@@ -387,7 +395,7 @@ impl Replay {
         );
         Ok(Self {
             terminal,
-            reader,
+            scanner,
             layout: Layout::Masked,
             row_shown: shown(&rows, usize::from(size.height)),
             column_shown: shown(&columns, usize::from(size.width)),
@@ -489,10 +497,13 @@ impl Replay {
     }
 
     /// The data of the first event, at time 0. A range first sets the
-    /// character set that the paint needs, then it paints the mask.
+    /// character sets that the paint needs, then it paints the mask.
     fn start(&mut self) -> String {
         let mut data = String::new();
-        if self.layout == Layout::Masked && self.terminal.uses_line_drawing() {
+        // G1 goes to its default too, for the restore at the end of the range.
+        if self.layout == Layout::Masked
+            && self.terminal.character_sets() != CharacterSets::default()
+        {
             data.push_str(ASCII_SET);
         }
         data.push_str(&self.paint());
@@ -521,7 +532,11 @@ impl Replay {
                 answer.push(event.clone());
                 continue;
             }
-            let mut data: String = event.data.chars().map(|c| self.reader.read(c)).collect();
+            let mut data: String = event
+                .data
+                .chars()
+                .map(|c| pass_through(&self.scanner.feed(c), c))
+                .collect();
             self.terminal
                 .process_output(&event.data)
                 .map_err(|error| error.to_string())?;
@@ -535,9 +550,14 @@ impl Replay {
             }
         }
         if let Some(time) = restore_at {
-            // The event that ends a range: the full screen, then the state of
-            // the terminal, in the order that the module doc gives.
-            let data = restore(&self.terminal, &mut self.writer, self.reader.open());
+            // The event that ends a range: the OSC whose ST the end splits,
+            // the full screen, then the state of the terminal, in the order
+            // that the module doc gives.
+            let mut data = String::new();
+            if let Some(text) = self.scanner.osc_before_backslash() {
+                data.push_str(&format!("\x1b]{text}{ST}"));
+            }
+            data.push_str(&restore(&self.terminal, &mut self.writer));
             answer.push(Event {
                 time,
                 event_type: EventType::Output,
@@ -545,48 +565,6 @@ impl Replay {
             });
         }
         Ok(answer)
-    }
-}
-
-/// The reader of the escape sequences of the input. It keeps the text of the
-/// sequence that is open, so the restore at the end of a range can write it
-/// again.
-#[derive(Debug, Default)]
-struct Reader {
-    scanner: Scanner,
-    /// The characters of the open sequence, from its first character. A C0
-    /// control other than ESC inside it is not kept, because the emulator ran
-    /// it where it stood.
-    open: String,
-}
-
-impl Reader {
-    /// Read `c`. Return the part of the stream that passes through.
-    fn read(&mut self, c: char) -> String {
-        let step = self.scanner.feed(c);
-        if !self.scanner.is_pending() {
-            self.open.clear();
-        } else {
-            match step {
-                Step::Restarted => {
-                    self.open.clear();
-                    self.open.push(c);
-                }
-                Step::EscapeBreak(_) => {
-                    self.open.clear();
-                    self.open.push(ESC);
-                    self.open.push(c);
-                }
-                _ if c == ESC || !c.is_ascii_control() => self.open.push(c),
-                _ => {}
-            }
-        }
-        pass_through(&step, c)
-    }
-
-    /// The characters of the open sequence, or an empty string.
-    fn open(&self) -> &str {
-        &self.open
     }
 }
 
@@ -657,13 +635,17 @@ fn shown_glyph(cells: &[Cell], column: usize, column_shown: &[bool]) -> Glyph {
 
 /// The part of the stream that `step`, the step of `c`, passes through: an OSC,
 /// a DECSCUSR, mode 12, and BEL. A full reset (RIS) and a soft reset (DECSTR or
-/// DECSCL) give `RESET_PALETTE`, because the terminal resets the palette there.
+/// DECSCL) give `RESET_PALETTE` and `DEFAULT_CURSOR_STYLE`, because the
+/// terminal resets the palette, the shape of the cursor, and its blink there.
 /// Each other step gives nothing.
 fn pass_through(step: &Step, c: char) -> String {
     match step {
         Step::Text if c == BEL => BEL.to_string(),
-        Step::Done(Sequence::Escape('c')) => RESET_PALETTE.to_string(),
-        Step::Done(sequence) if sequence.is_soft_reset() => RESET_PALETTE.to_string(),
+        Step::Done(sequence)
+            if matches!(sequence, Sequence::Escape('c')) || sequence.is_soft_reset() =>
+        {
+            format!("{RESET_PALETTE}{DEFAULT_CURSOR_STYLE}")
+        }
         Step::Done(Sequence::Osc { text, terminator }) => format!("\x1b]{text}{terminator}"),
         Step::Done(Sequence::Csi {
             params,

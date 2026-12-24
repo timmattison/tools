@@ -80,8 +80,7 @@ use {
     signal_hook::low_level::emulate_default_handler,
     std::os::raw::c_int,
     std::process,
-    std::sync::{mpsc, OnceLock},
-    std::thread,
+    std::sync::OnceLock,
 };
 
 use crate::git::remove_worktree;
@@ -239,17 +238,13 @@ fn handle_signal(signal: c_int) {
 /// A termination signal that the parent set to ignore is not registered, because
 /// a registration replaces SIG_IGN. `nohup` sets SIGHUP to ignore on purpose, and
 /// `swt` keeps that choice. If the parent set every termination signal to
-/// ignore, the thread ends at once.
+/// ignore, no thread starts.
 ///
 /// Best effort by design. If the thread cannot start, or the signals cannot be
-/// registered, the run continues and does not fail over a safety net. The thread
-/// starts before the registration, and it does the registration itself. Thus a
-/// failed start leaves each signal with its default action. This order is
-/// necessary, because a drop of the registration does not give a signal back to
-/// that action. A registered signal with no reader has no effect.
+/// registered, the run continues and does not fail over a safety net.
 ///
-/// The function returns after the thread did the registration, thus each signal
-/// is read before the caller records what it took.
+/// The function returns after the registration, thus each signal is read before
+/// the caller records what it took. See [`stopsignals::read_in_thread`].
 #[cfg(unix)]
 pub fn arm_signal_teardown() {
     /// Latches the installation, so every later responsibility finds it done.
@@ -260,25 +255,9 @@ pub fn arm_signal_teardown() {
     // process and be silent for every later responsibility.
     witness_arming();
     ARMED.get_or_init(|| {
-        let (registered, registration) = mpsc::channel();
-        let spawned = thread::Builder::new()
-            .name(SIGNAL_THREAD_NAME.to_string())
-            .spawn(move || {
-                let signals = stopsignals::iterator();
-                // A failed send has no receiver to tell, thus nothing to do.
-                let _ = registered.send(());
-                let Ok(Some(mut signals)) = signals else {
-                    return;
-                };
-                for signal in &mut signals {
-                    handle_signal(signal);
-                }
-            });
-        if spawned.is_ok() {
-            // An error says that the thread ended early. Then there is no
-            // registration to wait for.
-            let _ = registration.recv();
-        }
+        // Best effort: after an error, the run continues with the default action
+        // of the signals.
+        let _ = stopsignals::read_in_thread(SIGNAL_THREAD_NAME, handle_signal);
     });
 }
 

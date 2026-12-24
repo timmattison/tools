@@ -1,5 +1,6 @@
 use super::annotations::AnnotationLayer;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
+use super::progress::ProgressFormat;
 use super::tmux::{
     adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
     is_valid_cursor_position, protect_status_bar_area,
@@ -15,7 +16,12 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use termstate::{TerminalState, TerminalTheme};
+use termstate::{CursorShape, TerminalState, TerminalTheme};
+
+/// How long a blinking cursor is on, and then how long it is off, in seconds.
+/// It is the time of xterm.js, which the web export uses. No escape sequence
+/// sets it.
+const BLINK_PHASE: f64 = 0.5;
 
 // Helper functions for color analysis
 fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
@@ -152,6 +158,10 @@ fn load_font_from_path(font_path: &str) -> Result<FontVec> {
     FontVec::try_from_vec(font_data).map_err(|_| anyhow::anyhow!("Failed to parse font"))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one option of the command line, and a settings struct would only move the list"
+)]
 pub async fn export_video(
     input: PathBuf,
     output: Option<PathBuf>,
@@ -160,6 +170,7 @@ pub async fn export_video(
     theme: String,
     optimize_web: bool,
     font: Option<PathBuf>,
+    progress: ProgressFormat,
 ) -> Result<()> {
     let recording = Recording::load(&input)?;
 
@@ -187,10 +198,10 @@ pub async fn export_video(
 
     let chapters = if is_gif(&output_path) {
         if !recording.chapters.is_empty() {
-            println!(
+            progress.message(&format!(
                 "GIF has no chapters: the {} chapter(s) are not in the GIF.",
                 recording.chapters.len()
-            );
+            ));
         }
         None
     } else {
@@ -212,14 +223,14 @@ pub async fn export_video(
         None => None,
     };
 
-    println!("Generating and encoding video...");
-    println!("Resolution: {}x{}", width, height);
-    println!("FPS: {}", fps);
-    println!("Theme: {}", theme);
+    progress.message("Generating and encoding video...");
+    progress.message(&format!("Resolution: {width}x{height}"));
+    progress.message(&format!("FPS: {fps}"));
+    progress.message(&format!("Theme: {theme}"));
     if !is_gif(&output_path) {
         let kept = chapters.as_ref().map_or(0, |metadata| metadata.count);
         for line in chapter_report(recording.chapters.len(), kept) {
-            println!("{line}");
+            progress.message(&line);
         }
     }
 
@@ -233,11 +244,12 @@ pub async fn export_video(
         optimize_web,
         font.as_deref(),
         chapters_file.as_ref().map(|file| file.path()),
+        progress,
     )?;
 
-    println!("Video export saved to: {}", output_path.display());
-    println!("Duration: {:.1}s", recording.duration);
-    println!("Frames: {}", total_frames);
+    progress.message(&format!("Video export saved to: {}", output_path.display()));
+    progress.message(&format!("Duration: {:.1}s", recording.duration));
+    progress.message(&format!("Frames: {total_frames}"));
 
     Ok(())
 }
@@ -272,6 +284,7 @@ fn generate_and_encode_video(
     optimize_web: bool,
     font: Option<&Path>,
     chapters_file: Option<&Path>,
+    progress: ProgressFormat,
 ) -> Result<usize> {
     let (width, height) = layout.size();
     let frame_duration = 1.0 / f64::from(fps);
@@ -285,10 +298,10 @@ fn generate_and_encode_video(
     // Load the fonts before FFmpeg starts: a font error then leaves no FFmpeg
     // child, and `-y` does not truncate the file at the output path.
     let mut font_manager = FontManager::new(font)?;
-    println!(
+    progress.message(&format!(
         "Loaded {} fonts for better Unicode coverage",
         font_manager.fonts.len()
-    );
+    ));
 
     let mut ffmpeg_process =
         spawn_ffmpeg(output_path, width, height, fps, optimize_web, chapters_file)?;
@@ -302,6 +315,7 @@ fn generate_and_encode_video(
         TerminalState::new(recording.width as usize, recording.height as usize, theme);
 
     let mut event_index = 0;
+    let mut last_output = 0.0;
 
     // Generate and stream frames one at a time
     for frame_num in 0..total_frames {
@@ -316,6 +330,7 @@ fn generate_and_encode_video(
                 terminal_state
                     .process_output(&event.data)
                     .context("Failed to process terminal output")?;
+                last_output = event.time;
             }
             event_index += 1;
         }
@@ -329,7 +344,9 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let mut frame = render_terminal_to_image(&terminal_state, layout, &mut font_manager)?;
+        let with_cursor = shows_cursor(&terminal_state, current_time - last_output);
+        let mut frame =
+            render_terminal_to_image(&terminal_state, layout, &mut font_manager, with_cursor)?;
         annotations.draw(
             &mut frame,
             current_time,
@@ -343,9 +360,7 @@ fn generate_and_encode_video(
             .write_all(frame.as_raw())
             .context("Failed to write frame data to FFmpeg")?;
 
-        if frame_num % 30 == 0 {
-            println!("Processed frame {} / {}", frame_num + 1, total_frames);
-        }
+        progress.frame(frame_num + 1, total_frames);
 
         // Frame is dropped here, freeing memory immediately
     }
@@ -378,10 +393,21 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
     draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 
+/// Tells if a frame shows the cursor, `since_output` seconds after the last
+/// output event. Each output event starts the blink again, thus the cursor
+/// stays on while a program writes, as in a terminal.
+fn shows_cursor(terminal_state: &TerminalState, since_output: f64) -> bool {
+    let is_on = since_output.rem_euclid(2.0 * BLINK_PHASE) < BLINK_PHASE;
+    terminal_state.is_cursor_visible() && (is_on || !terminal_state.cursor_look().blink)
+}
+
+/// Draws one frame: the cells of `terminal_state`, and its cursor when
+/// `with_cursor` is true.
 fn render_terminal_to_image(
     terminal_state: &TerminalState,
     layout: &FrameLayout,
     font_manager: &mut FontManager,
+    with_cursor: bool,
 ) -> Result<RgbImage> {
     let (width, height) = layout.size();
     let mut image = ImageBuffer::new(width, height);
@@ -395,9 +421,6 @@ fn render_terminal_to_image(
 
     let text_size = layout.text_size();
     let grid = terminal_state.get_grid();
-
-    // Detect tmux layout for color correction and cursor validation
-    let tmux_layout = detect_tmux_layout(terminal_state);
 
     // Pass 1: Render all cell backgrounds first (including status bar)
     for (y, row) in grid.iter().enumerate() {
@@ -454,50 +477,57 @@ fn render_terminal_to_image(
         }
     }
 
-    // Pass 3: Render cursor if visible
-    if terminal_state.is_cursor_visible() {
-        let (cursor_x, cursor_y) = terminal_state.get_cursor_position();
-
-        // Check if cursor is in valid position for tmux layout
-        if is_valid_cursor_position(terminal_state, tmux_layout.as_ref()) {
-            // Adjust cursor coordinates for tmux layout
-            let (adj_cursor_x, adj_cursor_y) =
-                adjust_coordinates_for_tmux(cursor_x, cursor_y, tmux_layout.as_ref());
-
-            // The cursor is a block that fills its cell.
-            let cursor_box = layout.cell(adj_cursor_x, adj_cursor_y);
-
-            // Get the cell at cursor position to determine colors
-            let grid = terminal_state.get_grid();
-            if adj_cursor_y < grid.len() && adj_cursor_x < grid[adj_cursor_y].len() {
-                let cell = &grid[adj_cursor_y][adj_cursor_x];
-
-                // Get resolved colors from terminal state
-                let (fg_color, bg_color) = terminal_state.resolve_cell_colors(cell);
-
-                // Draw inverted cursor block (swap fg/bg colors)
-                fill_box(&mut image, cursor_box, fg_color);
-
-                // If there's a character at cursor position, redraw it with inverted colors
-                if cell.ch != ' ' && cell.ch != '\x00' {
-                    let text = cell.ch.to_string();
-                    let font = font_manager.get_best_font_for_char(cell.ch);
-
-                    draw_text_mut(
-                        &mut image,
-                        Rgb([bg_color.0, bg_color.1, bg_color.2]),
-                        pixel_coord(cursor_box.left),
-                        pixel_coord(cursor_box.top),
-                        text_size,
-                        font,
-                        &text,
-                    );
-                }
-            }
-        }
+    // Pass 3: Render the cursor
+    if with_cursor {
+        draw_cursor(&mut image, terminal_state, layout, font_manager);
     }
 
     Ok(image)
+}
+
+/// Draws the cursor of `terminal_state` onto `image`, with the shape and the
+/// color that the terminal gives it. A cursor with no color of its own has the
+/// text color of its cell.
+///
+/// A block covers the character of its cell, thus the character shows in the
+/// background color of the cell. The line of an underline or of a bar goes over
+/// the character, which keeps its color.
+fn draw_cursor(
+    image: &mut RgbImage,
+    terminal_state: &TerminalState,
+    layout: &FrameLayout,
+    font_manager: &mut FontManager,
+) {
+    let tmux_layout = detect_tmux_layout(terminal_state);
+    if !is_valid_cursor_position(terminal_state, tmux_layout.as_ref()) {
+        return;
+    }
+    let (cursor_x, cursor_y) = terminal_state.get_cursor_position();
+    let (column, row) = adjust_coordinates_for_tmux(cursor_x, cursor_y, tmux_layout.as_ref());
+    let Some(cell) = terminal_state
+        .get_grid()
+        .get(row)
+        .and_then(|cells| cells.get(column))
+    else {
+        return;
+    };
+
+    let look = terminal_state.cursor_look();
+    let (fg_color, bg_color) = terminal_state.resolve_cell_colors(cell);
+    let cursor_box = layout.cursor(column, row, look.shape);
+    fill_box(image, cursor_box, look.color.unwrap_or(fg_color));
+
+    if look.shape == CursorShape::Block && cell.ch != ' ' && cell.ch != '\x00' {
+        draw_text_mut(
+            image,
+            Rgb([bg_color.0, bg_color.1, bg_color.2]),
+            pixel_coord(cursor_box.left),
+            pixel_coord(cursor_box.top),
+            layout.text_size(),
+            font_manager.get_best_font_for_char(cell.ch),
+            &cell.ch.to_string(),
+        );
+    }
 }
 
 /// Tells whether the output path names a GIF (case-insensitive `gif` extension).

@@ -213,6 +213,8 @@ fn video_export_args_lists_every_option_in_order() {
         "--resolution",
         "1280x720",
         "--optimize-web",
+        "--progress",
+        "json",
     ]));
     assert_eq!(video_export_args(&opts).unwrap(), expected);
 }
@@ -227,7 +229,12 @@ fn video_export_args_with_no_options_is_the_base_list() {
     let canonical = input.canonicalize().unwrap().to_string_lossy().to_string();
     let mut expected = strings(&["export", "video"]);
     expected.push(canonical);
-    expected.extend(strings(&["--output", &canonical_out(&dir, "out.mp4")]));
+    expected.extend(strings(&[
+        "--output",
+        &canonical_out(&dir, "out.mp4"),
+        "--progress",
+        "json",
+    ]));
     assert_eq!(video_export_args(&opts).unwrap(), expected);
 }
 
@@ -834,11 +841,42 @@ fn run_beta_reports_the_stderr_of_a_failed_beta() {
     assert!(text.contains("no-such-file"), "got {text}");
 }
 
+/// A `beta` that does not know an option, as a version before `--progress`.
+#[cfg(unix)]
+const OLD_BETA: &str = "#!/bin/sh\n\
+    echo \"error: unexpected argument '--progress' found\" >&2\n\
+    exit 2\n";
+
+#[cfg(unix)]
+#[test]
+fn run_beta_tells_how_to_replace_a_beta_that_refuses_an_option() {
+    const INSTALL: &str = "cargo install --git https://github.com/timmattison/tools beta";
+    for (script, has_install) in [(OLD_BETA, true), (FAILING_BETA, false)] {
+        let home = home_with_beta_script(script);
+        let args = vec!["--progress".to_string()];
+
+        let result = block_on(run_beta(&args, "out.mp4", finder_vars(&home), |_| {}));
+
+        let Err(NleError::ExportError(text)) = result else {
+            panic!("expected an ExportError, got {result:?}");
+        };
+        assert_eq!(text.contains(INSTALL), has_install, "got {text}");
+        // A person copies the command, thus nothing comes after it.
+        assert_eq!(
+            text.ends_with(&format!("\n{INSTALL}")),
+            has_install,
+            "got {text}"
+        );
+        // The words of `beta` stay in each message.
+        assert!(text.contains("--progress"), "got {text}");
+    }
+}
+
 /// A `beta` that prints one frame line, then waits for the marker file that
 /// its first argument names. It gives up after about 20 seconds.
 #[cfg(unix)]
 const WAITING_BETA: &str = "#!/bin/sh\n\
-    echo 'Processed frame 1 / 2'\n\
+    echo '{\"event\":\"frame\",\"done\":1,\"total\":2,\"percent\":50}'\n\
     i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); \
     if [ \"$i\" -gt 200 ]; then echo 'no progress arrived' >&2; exit 1; fi; \
     sleep 0.1; done; exit 0\n";
@@ -857,7 +895,14 @@ fn run_beta_reports_progress_while_beta_runs() {
     }));
 
     assert_eq!(result.unwrap(), "out.mp4");
-    assert_eq!(reported, [ExportProgress::Frames { done: 1, total: 2 }]);
+    assert_eq!(
+        reported,
+        [ExportProgress::Frames {
+            done: 1,
+            total: 2,
+            percent: 50
+        }]
+    );
 }
 
 /// The variable that makes the probe test run. It is set only by the outer
