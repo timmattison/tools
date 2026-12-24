@@ -3790,3 +3790,35 @@ fn a_drag_of_a_bar_uses_the_zoom_and_the_scroll_of_the_view() {
 
     assert_eq!(first_span(&page.project()), (17.0, 5.0));
 }
+
+#[test]
+fn a_drag_of_one_bar_leaves_the_other_bar() {
+    let second = AnnotationMarker {
+        id: AnnotationId(2),
+        ..annotation_marker(30.0, 5.0, "Deploy")
+    };
+    let mut page = Page::open(vec![
+        add_annotation(10.0, 5.0),
+        Edit::AddAnnotation { annotation: second },
+    ]);
+    let [bar, _other, _clip] = page.pointer_targets()[..] else {
+        panic!("two bars and a clip expected: {:?}", page.pointer_targets());
+    };
+    let starts = |project: &EditProject| -> Vec<f64> {
+        let markers = project.annotations.iter();
+        markers.map(|marker| marker.start.get()).collect()
+    };
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    let html = page.html();
+    assert_eq!(html.matches("annotation-mark-dragged").count(), 1, "{html}");
+    page.drop_at(380.0, BAR_Y);
+
+    // The order of the listeners does not tell which bar the press is on.
+    let moved = starts(&page.project());
+    assert!(
+        moved == [17.0, 30.0] || moved == [10.0, 37.0],
+        "one bar moves by 7 s: {moved:?}"
+    );
+}
