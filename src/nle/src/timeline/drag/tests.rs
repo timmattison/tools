@@ -1264,6 +1264,111 @@ fn a_drop_one_millisecond_from_the_press_gives_an_edit() {
     assert!(matches!(edit, Ok(Some(Edit::TrimClip { .. }))), "{edit:?}");
 }
 
+/// A case of a drag during which an undo changes the clip: the part of the
+/// block of the press, the time of the press, the project of the press, the
+/// project after the undo, and the time of the drop.
+type UndoCase = (Grip, f64, EditProject, EditProject, f64);
+
+/// The edit of the drop of `case`. The press moves to 40 s on the project of
+/// the press. After the undo, it moves to the time of the drop.
+fn drop_after_undo(case: &UndoCase) -> Option<Edit> {
+    let (grip, time, pressed, undone, back) = case;
+    let drag = press_grip(pressed, 1, *grip, frame().x_of(*time), PRESS_Y);
+    let away = moved_to(drag, pressed, 40.0);
+    moved_to(away, undone, *back)
+        .drop_edit(undone)
+        .expect("no error")
+}
+
+#[test]
+fn a_drop_at_the_times_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
+    let cases: [UndoCase; 5] = [
+        // An undo of a move.
+        (
+            Grip::Body,
+            12.0,
+            placed(0.0, 10.0, 10.0),
+            placed(0.0, 10.0, 0.0),
+            2.0,
+        ),
+        // An undo of a trim of the start. The arithmetic of this trim has a
+        // rounding error.
+        (
+            Grip::Start,
+            2.2,
+            placed(0.7, 15.0, 2.2),
+            placed(0.5, 15.0, 2.0),
+            2.0,
+        ),
+        // An undo of a trim of the end.
+        (
+            Grip::End,
+            33.0,
+            placed(0.0, 13.0, 20.0),
+            placed(0.0, 10.0, 20.0),
+            30.0,
+        ),
+        // Two undos, which also put back the out point. The edit does not
+        // write it.
+        (
+            Grip::Start,
+            22.0,
+            placed(7.0, 18.0, 22.0),
+            placed(5.0, 15.0, 20.0),
+            20.0,
+        ),
+        // Two undos, which also put back the start. The edit does not write
+        // it.
+        (
+            Grip::End,
+            23.0,
+            placed(0.0, 13.0, 10.0),
+            placed(0.0, 10.0, 20.0),
+            20.0,
+        ),
+    ];
+    let edits: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(index, case)| drop_after_undo(case).map(|edit| (index, case.0, edit)))
+        .collect();
+    assert!(edits.is_empty(), "cases with an edit: {edits:#?}");
+}
+
+#[test]
+fn a_drop_on_the_track_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
+    let pressed = arranged(vec![Vec::new(), vec![clip(1, 20.0, 10.0)]]);
+    let undone = arranged(vec![vec![clip(1, 20.0, 10.0)], Vec::new()]);
+    let drag = press(&pressed, 1, 450.0, PRESS_Y);
+    let up = moved(drag, &pressed, 450.0, PRESS_Y - TRACK_HEIGHT);
+    assert_eq!(up.drop_edit(&undone).expect("no error"), None);
+}
+
+#[test]
+fn a_drop_that_changes_one_of_the_times_that_the_project_holds_gives_an_edit() {
+    let cases: [UndoCase; 2] = [
+        // The project holds the in point of the edit, but not its start.
+        (
+            Grip::Start,
+            22.0,
+            placed(7.0, 15.0, 22.0),
+            placed(5.0, 15.0, 0.0),
+            20.0,
+        ),
+        // The project holds the out point of the edit, but not its in point.
+        (
+            Grip::End,
+            35.0,
+            placed(7.0, 20.0, 22.0),
+            placed(5.0, 17.0, 20.0),
+            32.0,
+        ),
+    ];
+    for case in &cases {
+        assert!(drop_after_undo(case).is_some(), "a trim of {:?}", case.0);
+    }
+}
+
 /// Two tracks. Track 1 holds clip 1, 10 s long at 20 s. Track 2 holds clip 2
 /// from 15.0003 s to 20.0003 s, and clip 3 from 30.0003 s to 35.0003 s. Thus
 /// each edge of clip 1 has a snap target 0.3 ms to its right.
