@@ -93,9 +93,9 @@ pub fn has_handles(width: f64) -> bool {
 /// from the left edge of the window of `frame`. `track` is the index of the
 /// track in the timeline of the project, from 0. A block holds its first
 /// pixel, but not the pixel after its end. Where the blocks of two clips
-/// overlap, the answer is the last one in the play order of the track, because
-/// the view draws that block on top. The answer is `None` when no block of the
-/// track is at `x`, and when the project has no such track.
+/// overlap, the answer is the last one in the list of the clips of the track,
+/// because the view draws the blocks in that order. The answer is `None` when
+/// no block of the track is at `x`, and when the project has no such track.
 #[must_use]
 pub fn clip_at(project: &EditProject, track: usize, x: f64, frame: Frame) -> Option<ClipId> {
     let time = frame.time_at(x);
