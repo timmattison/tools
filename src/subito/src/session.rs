@@ -170,7 +170,8 @@ impl Default for Backoff {
 /// builds the options of an attempt, while the session runs, and while the
 /// tool waits between two attempts. Only the session step has a connection to
 /// close, and that step sends a DISCONNECT before it gives control back. The
-/// session step also ends while it waits for a sink that takes no bytes.
+/// session step and the report of a retry also end while they wait for a sink
+/// that takes no bytes.
 ///
 /// `messages` takes the topic and the payload of each message. `reports` takes
 /// what the broker answered about each subscription, and the line that names a
@@ -284,16 +285,19 @@ where
         }
 
         let wait = waits.take();
-        report_retry(&failure, wait, reports).await?;
-
-        // The shutdown ends the wait between two attempts. A user who
-        // presses Ctrl-C while the tool waits waits for nothing more.
+        // The shutdown ends the report and the wait between two attempts. A
+        // user who presses Ctrl-C while the tool waits waits for nothing more,
+        // also when nobody reads the reports.
         tokio::select! {
             signal = shutdown.as_mut() => {
                 signal.map_err(SessionError::Signal)?;
                 return Ok(());
             }
-            () = tokio::time::sleep(wait) => (),
+            reported = async {
+                report_retry(&failure, wait, reports).await?;
+                tokio::time::sleep(wait).await;
+                Ok::<(), SessionError>(())
+            } => reported?,
         }
     }
 }
