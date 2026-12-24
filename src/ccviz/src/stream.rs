@@ -32,7 +32,7 @@ pub struct StreamArgs {
     #[arg(long, value_enum, default_value_t = Measure::Messages)]
     measure: Measure,
 
-    /// The count of the largest layers that keep their name. The others go into one layer, `other`
+    /// The count of the largest layers that keep their name. The others go into one layer, `other`, or `(other)` when a layer that keeps its name is `other`
     #[arg(long, value_name = "N", default_value = "12")]
     top: NonZeroUsize,
 
