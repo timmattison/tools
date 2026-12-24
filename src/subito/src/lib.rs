@@ -7,14 +7,15 @@
 //! accepts for an MQTT connection, and [`endpoint`] asks AWS for the name of
 //! the data endpoint of the account, because a user knows the region and does
 //! not know that name. [`session`] then connects with those parts, subscribes
-//! to each topic, prints every message that arrives, stops at once when an
-//! interrupt arrives, and builds the connection again after a failure a new
-//! connection repairs. An interrupt that finds a session open sends a
-//! DISCONNECT, and an interrupt that arrives between two sessions has no
-//! connection to close. [`session`] writes to two sinks: the messages take the
-//! topic and the payload of each message, and the reports take what the broker
-//! answered and what the supervisor does after a failure. The binary gives
-//! standard output for the messages and standard error for the reports.
+//! to each topic, prints every message that arrives, stops at once when a
+//! stop signal arrives, and builds the connection again after a failure a new
+//! connection repairs. A stop signal that finds a session open sends a
+//! DISCONNECT, and a stop signal that arrives between two sessions has no
+//! connection to close. The stop signals are SIGHUP, SIGINT and SIGTERM.
+//! [`session`] writes to two sinks: the messages take the topic and the payload
+//! of each message, and the reports take what the broker answered and what the
+//! supervisor does after a failure. The binary gives standard output for the
+//! messages and standard error for the reports.
 //!
 //! [`payload`] is the part that keeps a terminal safe. An MQTT payload is a
 //! byte string of any content, and an MQTT topic name carries every character

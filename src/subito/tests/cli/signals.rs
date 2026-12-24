@@ -12,10 +12,9 @@ use std::ffi::c_int;
 
 /// The count of the messages that prove that a run outlived a signal.
 ///
-/// The broker sends each message only after the run printed the one before. The
-/// kernel gives the signal to the run before the run prints the first message.
-/// The runtime reads the signal, at the latest, in the turn that reads the
-/// second message. A run that obeys the signal thus ends before the last one.
+/// The broker sends each message only after the run printed the one before, so a
+/// run that obeys the signal has the time of many events to read it. A `subito`
+/// that read an ignored SIGHUP failed the test in each of 20 runs.
 const MESSAGES_AFTER_SIGNAL: usize = 10;
 
 /// Waits until the run says goodbye to the broker and ends with success.

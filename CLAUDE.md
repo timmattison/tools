@@ -1064,6 +1064,7 @@ states its exemption in the same way.
   through `read_in_thread`, and the exit status
 - `prgz` - the stop of a compression, through
   `register_flag_then_exit_with_partial_file`
+- `subito` - the end of a session, through `first_stop_signal`
 
 ### Tools That Still Register Directly
 
@@ -1071,7 +1072,6 @@ Each of these sites carries an `#[expect]` that names its issue. Remove the line
 here when the tool moves.
 
 - `prcp` - issue #662
-- `subito` - issue #664
 
 ## Time Limits of Waits in Tests
 
