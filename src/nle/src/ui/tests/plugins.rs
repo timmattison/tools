@@ -150,7 +150,7 @@ impl Window {
 
     /// The message of the error banner.
     fn banner(&self) -> String {
-        text_between(&self.html(), "role=\"alert\">", "<button")
+        banner_text(&self.html()).expect("a banner")
     }
 }
 

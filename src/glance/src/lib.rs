@@ -22,9 +22,13 @@
 //! user typed it. With `--resolve`, it is the name that the second host
 //! reports.
 //!
-//! On Linux, only `--sample` and `--stream` work. They print the same JSON
-//! lines as on macOS, so a Mac shows a Linux host with no change to the
-//! status item.
+//! In matrix mode (`--matrix`), `glance` runs in the foreground and sends the
+//! charts of this host to a WLED LED matrix of 64x64 pixels. The mode uses no
+//! AppKit, starts no status item, and holds no lock.
+//!
+//! On Linux, only `--sample`, `--stream`, and `--matrix` work. The first two
+//! print the same JSON lines as on macOS, so a Mac shows a Linux host with no
+//! change to the status item. `--matrix` sends the same frames as on macOS.
 //!
 //! # The modules
 //!
@@ -39,7 +43,12 @@
 //!   readings that one column of each chart shows.
 //! - [`history`] — the ring buffer of the last samples. It allocates once.
 //! - [`chart`] — the layout and the colors of the two charts, drawn into an
-//!   RGBA pixel buffer.
+//!   RGBA pixel buffer, for the menu bar and for an LED matrix.
+//! - [`font`] — the bitmap font of the name on an LED matrix.
+//! - [`matrix`] — the frame of an LED matrix, with one band for each host.
+//! - [`ddp`] — the packets that carry one frame to an LED matrix.
+//! - [`sender`] — the run of `--matrix`: the address of the matrix, the plan of
+//!   the sends, and the lines of a failure.
 //! - [`connection`] — the `ssh` connection to a second host, which runs
 //!   `glance --stream` there and sends one event for each line.
 //! - [`host`] — the short name of this host, as `hostname -s` gives it.
@@ -48,8 +57,8 @@
 //!   copy.
 //! - [`text`] — the lines of the menu, and the JSON line of `--sample` and
 //!   `--stream`, with its parse.
-//! - [`view`] — the samples and the last error that the status item shows, and
-//!   the rules of each mode that change them.
+//! - [`view`] — the samples and the last error of one host, and the rules of
+//!   each mode that change them.
 //! - [`procfs`] — the parse of the four files of `/proc` that the reader of
 //!   Linux reads. It reads no file, so its tests run on each platform.
 //! - `reader` (macOS and Linux) — the one module that calls the kernel. On
@@ -86,7 +95,9 @@
 pub mod chart;
 pub mod connection;
 pub mod cpu;
+pub mod ddp;
 pub mod flags;
+pub mod font;
 pub mod history;
 pub mod host;
 #[cfg(target_os = "macos")]
@@ -98,6 +109,7 @@ pub mod instance;
 pub mod interval;
 #[cfg(target_os = "macos")]
 pub mod launch;
+pub mod matrix;
 pub mod pressure;
 pub mod procfs;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -110,6 +122,7 @@ pub mod procfs;
 )]
 pub mod reader;
 pub mod sample;
+pub mod sender;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,

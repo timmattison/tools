@@ -96,6 +96,21 @@ pub struct Export {
 }
 
 impl Export {
+    /// The path of the video.
+    pub fn video_file(&self, output_name: &str) -> PathBuf {
+        self.dir.path().join(output_name)
+    }
+
+    /// The lines that `beta` wrote to its stdout. The run must succeed.
+    pub fn stdout_lines(&self) -> Vec<String> {
+        assert_success(&self.args, &self.output);
+        std::str::from_utf8(&self.output.stdout)
+            .expect("the stdout is UTF-8")
+            .lines()
+            .map(ToString::to_string)
+            .collect()
+    }
+
     /// The file with the arguments of `ffmpeg`. It is there only when `ffmpeg`
     /// started.
     pub fn ffmpeg_args_file(&self, output_name: &str) -> PathBuf {

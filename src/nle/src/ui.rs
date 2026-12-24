@@ -534,7 +534,7 @@ pub(crate) fn App() -> Element {
             }
             if let Some(message) = error() {
                 div { class: "error-banner", role: "alert",
-                    "{message}"
+                    div { class: "error-text", "{message}" }
                     button { class: "error-dismiss", onclick: move |_| error.set(None), "Dismiss" }
                 }
             }

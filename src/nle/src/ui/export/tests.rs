@@ -288,8 +288,9 @@ fn the_progress_text_names_the_stage() {
             Some(ExportProgress::Frames {
                 done: 30,
                 total: 300,
+                percent: 10,
             }),
-            "Step 2 of 2: frame 30 of 300",
+            "Step 2 of 2: frame 30 of 300 (10%)",
         ),
     ];
     for (progress, expected) in cases {

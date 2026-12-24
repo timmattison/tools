@@ -182,6 +182,34 @@ FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
 columns. Without `--resolution`, an export whose bands make the frame higher
 than its limit fails, and the error names the highest annotation and the limit.
 
+### The report for a program
+
+`beta export video` writes a report to stdout while it runs. By default, the
+report is text for a person. A program that shows the progress of an export
+asks for JSON:
+
+```bash
+beta export video session.json -o session.mp4 --progress json
+```
+
+Each line of stdout is then one JSON object, and `event` names its kind:
+
+```json
+{"event":"message","text":"Resolution: 2160x1592"}
+{"event":"frame","done":31,"total":300,"percent":10}
+```
+
+| `event` | Keys | Meaning |
+|---|---|---|
+| `frame` | `done`, `total`, `percent` | FFmpeg got `done` of `total` frames. `percent` is a whole number, rounded down. |
+| `message` | `text` | One line of the text report. |
+
+The first frame, each 30th frame after it, and the last frame have a `frame`
+line. FFmpeg can need more time after the last frame. Thus the video is
+complete when `beta` ends with status 0, not when `percent` is 100. An error
+goes to stderr as text, and `beta` then ends with a different status. A program
+must ignore an event and a key that it does not know.
+
 ### The cursor in a video
 
 A video shows the cursor that the recording sets:

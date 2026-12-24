@@ -1,5 +1,6 @@
 use super::annotations::AnnotationLayer;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
+use super::progress::ProgressFormat;
 use super::tmux::{
     adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
     is_valid_cursor_position, protect_status_bar_area,
@@ -157,6 +158,10 @@ fn load_font_from_path(font_path: &str) -> Result<FontVec> {
     FontVec::try_from_vec(font_data).map_err(|_| anyhow::anyhow!("Failed to parse font"))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one option of the command line, and a settings struct would only move the list"
+)]
 pub async fn export_video(
     input: PathBuf,
     output: Option<PathBuf>,
@@ -165,6 +170,7 @@ pub async fn export_video(
     theme: String,
     optimize_web: bool,
     font: Option<PathBuf>,
+    progress: ProgressFormat,
 ) -> Result<()> {
     let recording = Recording::load(&input)?;
 
@@ -192,10 +198,10 @@ pub async fn export_video(
 
     let chapters = if is_gif(&output_path) {
         if !recording.chapters.is_empty() {
-            println!(
+            progress.message(&format!(
                 "GIF has no chapters: the {} chapter(s) are not in the GIF.",
                 recording.chapters.len()
-            );
+            ));
         }
         None
     } else {
@@ -217,14 +223,14 @@ pub async fn export_video(
         None => None,
     };
 
-    println!("Generating and encoding video...");
-    println!("Resolution: {}x{}", width, height);
-    println!("FPS: {}", fps);
-    println!("Theme: {}", theme);
+    progress.message("Generating and encoding video...");
+    progress.message(&format!("Resolution: {width}x{height}"));
+    progress.message(&format!("FPS: {fps}"));
+    progress.message(&format!("Theme: {theme}"));
     if !is_gif(&output_path) {
         let kept = chapters.as_ref().map_or(0, |metadata| metadata.count);
         for line in chapter_report(recording.chapters.len(), kept) {
-            println!("{line}");
+            progress.message(&line);
         }
     }
 
@@ -238,11 +244,12 @@ pub async fn export_video(
         optimize_web,
         font.as_deref(),
         chapters_file.as_ref().map(|file| file.path()),
+        progress,
     )?;
 
-    println!("Video export saved to: {}", output_path.display());
-    println!("Duration: {:.1}s", recording.duration);
-    println!("Frames: {}", total_frames);
+    progress.message(&format!("Video export saved to: {}", output_path.display()));
+    progress.message(&format!("Duration: {:.1}s", recording.duration));
+    progress.message(&format!("Frames: {total_frames}"));
 
     Ok(())
 }
@@ -277,6 +284,7 @@ fn generate_and_encode_video(
     optimize_web: bool,
     font: Option<&Path>,
     chapters_file: Option<&Path>,
+    progress: ProgressFormat,
 ) -> Result<usize> {
     let (width, height) = layout.size();
     let frame_duration = 1.0 / f64::from(fps);
@@ -290,10 +298,10 @@ fn generate_and_encode_video(
     // Load the fonts before FFmpeg starts: a font error then leaves no FFmpeg
     // child, and `-y` does not truncate the file at the output path.
     let mut font_manager = FontManager::new(font)?;
-    println!(
+    progress.message(&format!(
         "Loaded {} fonts for better Unicode coverage",
         font_manager.fonts.len()
-    );
+    ));
 
     let mut ffmpeg_process =
         spawn_ffmpeg(output_path, width, height, fps, optimize_web, chapters_file)?;
@@ -352,9 +360,7 @@ fn generate_and_encode_video(
             .write_all(frame.as_raw())
             .context("Failed to write frame data to FFmpeg")?;
 
-        if frame_num % 30 == 0 {
-            println!("Processed frame {} / {}", frame_num + 1, total_frames);
-        }
+        progress.frame(frame_num + 1, total_frames);
 
         // Frame is dropped here, freeing memory immediately
     }
