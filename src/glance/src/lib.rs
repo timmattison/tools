@@ -23,8 +23,11 @@
 //! reports.
 //!
 //! In matrix mode (`--matrix`), `glance` runs in the foreground and sends the
-//! charts of this host to a WLED LED matrix of 64x64 pixels. The mode uses no
-//! AppKit, starts no status item, and holds no lock.
+//! charts of 1 to 3 hosts to a WLED LED matrix of 64x64 pixels, one band for each
+//! host. With no `--host`, it shows this host. With `--host`, it shows only those
+//! hosts, each one through its own `ssh` child, unless `--local` adds this host as
+//! the top band. The mode uses no AppKit, starts no status item, and holds no
+//! lock.
 //!
 //! On Linux, only `--sample`, `--stream`, and `--matrix` work. The first two
 //! print the same JSON lines as on macOS, so a Mac shows a Linux host with no
@@ -47,6 +50,8 @@
 //! - [`font`] — the bitmap font of the name on an LED matrix.
 //! - [`matrix`] — the frame of an LED matrix, with one band for each host.
 //! - [`ddp`] — the packets that carry one frame to an LED matrix.
+//! - [`selection`] — the hosts that the flags select, in the order of the bands,
+//!   and the refusal of flags that a matrix cannot show.
 //! - [`sender`] — the run of `--matrix`: the address of the matrix, the plan of
 //!   the sends, and the lines of a failure.
 //! - [`connection`] — the `ssh` connection to a second host, which runs
@@ -59,6 +64,9 @@
 //!   `--stream`, with its parse.
 //! - [`view`] — the samples and the last error of one host, and the rules of
 //!   each mode that change them.
+//! - [`live`] — one host that a run shows: its source, the kernel or an `ssh`
+//!   connection, and its view. The status item shows one, and a matrix shows up
+//!   to 3.
 //! - [`procfs`] — the parse of the four files of `/proc` that the reader of
 //!   Linux reads. It reads no file, so its tests run on each platform.
 //! - `reader` (macOS and Linux) — the one module that calls the kernel. On

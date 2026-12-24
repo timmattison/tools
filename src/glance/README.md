@@ -4,7 +4,7 @@ Show two small charts in the macOS menu bar: the share of the CPU time that the 
 
 `glance --host <destination>` shows the same charts for a second host, a Mac or a Linux host, through one SSH connection that stays open. See [Show a second host](#show-a-second-host).
 
-`glance --matrix <address>` shows the charts of this host on a WLED LED matrix of 64x64 pixels. It runs on macOS and on Linux. See [Show the charts on an LED matrix](#show-the-charts-on-an-led-matrix).
+`glance --matrix <address>` shows the charts of this host on a WLED LED matrix of 64x64 pixels, or the charts of up to 3 hosts, one band for each host. It runs on macOS and on Linux. See [Show the charts on an LED matrix](#show-the-charts-on-an-led-matrix).
 
 `glance` starts the status item in the background and returns to the shell. A second run of the same command stops it. `glance -f` keeps the status item in the foreground. See [Start and stop](#start-and-stop).
 
@@ -27,6 +27,7 @@ glance --interval 2            # one sample every 2 seconds
 glance --sample                # print one reading as JSON, then stop
 glance --stream --count 3      # print 3 JSON lines, one each interval, then stop
 glance --matrix wled.local     # show the charts of this host on an LED matrix
+glance --matrix wled.local --local --host m1-ts   # show this host above m1-ts on an LED matrix
 glance --host m1-ts            # show the charts of the host that ssh calls m1-ts; a second run stops only m1-ts
 glance --host m1-ts --resolve  # the same, with the name that the second host reports
 ```
@@ -37,10 +38,11 @@ glance --host m1-ts --resolve  # the same, with the name that the second host re
 - `--sample`: Take two readings one interval apart, print one JSON object, and stop. This mode needs no window server. It works on macOS and on Linux.
 - `--stream`: Print one JSON line for each interval until the standard output closes. A closed pipe stops the stream with status 0. This mode needs no window server, thus it runs in an SSH session. It works on macOS and on Linux. It cannot go with `--sample`.
 - `--count <N>`: Stop after `N` lines of `--stream`, or after `N` frames of `--matrix`. It needs one of the two. With no `--count`, there is no limit.
-- `--matrix <ADDRESS>`: Show the charts of this host on a WLED LED matrix. `ADDRESS` is a host or `host:port`, and the default port is `4048`. An IPv6 address with a port needs brackets, for example `[2001:db8::10]:4048`. A link-local address needs its zone, for example `fe80::10%en0`. An address that is empty, that starts with `-`, that names no host, that is an IPv6 address with a typo or with one bracket, or that has a port that is not a number from 1 to 65535 is a usage error. It works on macOS and on Linux. It cannot go with `--sample`, `--stream`, `--host`, or `--foreground`.
-- `--host <DESTINATION>`: Show the charts of a second host: a Mac or a Linux host. `DESTINATION` is anything that `ssh` takes: an alias of `~/.ssh/config`, `user@host`, or an address. A destination that is empty or that starts with `-` is a usage error. It cannot go with `--stream`, `--sample`, or `--matrix`.
-- `--remote-binary <PATH>`: The path of `glance` on the second host. Defaults to `~/.cargo/bin/glance`. It needs `--host`.
-- `--resolve`: Show the name that the second host reports (`hostname -s` on that host), not the destination as you typed it. Before the first line arrives, the status item shows the destination. It needs `--host`.
+- `--matrix <ADDRESS>`: Show the charts of this host on a WLED LED matrix, or the charts of the hosts of `--host`. The matrix shows from 1 to 3 hosts (see [Show more than one host](#show-more-than-one-host)). `ADDRESS` is a host or `host:port`, and the default port is `4048`. An IPv6 address with a port needs brackets, for example `[2001:db8::10]:4048`. A link-local address needs its zone, for example `fe80::10%en0`. An address that is empty, that starts with `-`, that names no host, that is an IPv6 address with a typo or with one bracket, or that has a port that is not a number from 1 to 65535 is a usage error. It works on macOS and on Linux. It cannot go with `--sample`, `--stream`, or `--foreground`.
+- `--host <DESTINATION>`: Show the charts of a second host: a Mac or a Linux host. `DESTINATION` is anything that `ssh` takes: an alias of `~/.ssh/config`, `user@host`, or an address. A destination that is empty or that starts with `-` is a usage error. With `--matrix`, `--host` can occur up to 3 times, each time with a different destination. Without `--matrix`, a second `--host` is a usage error. It cannot go with `--stream` or `--sample`.
+- `--local`: Show this host too, in the top band of the matrix, above the hosts of `--host`. It counts as one of the 3 hosts. It needs `--matrix` and `--host`.
+- `--remote-binary <PATH>`: The path of `glance` on each host of `--host`. Defaults to `~/.cargo/bin/glance`. It needs `--host`.
+- `--resolve`: Show the name that each host of `--host` reports (`hostname -s` on that host), not the destination as you typed it. Before the first line arrives, the charts show the destination. It needs `--host`.
 - `-f`, `--foreground`: Run the status item in the process of the run, which keeps the terminal until the status item stops. Give it to a LaunchAgent (see [Start at login](#start-at-login)). With no `-f`, `glance` starts the status item in a copy that has no terminal, and returns to the shell when the status item is up. It cannot go with `--stream`, `--sample`, or `--matrix`.
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
 - `-h`, `--help`: Print the usage.
@@ -110,7 +112,7 @@ A remote `glance` that does not know `--stream` gives a usage error, and that er
 
 ### A Linux host
 
-On Linux, `glance --sample` and `glance --stream` work, and they print the same JSON lines as on macOS. `glance --matrix` works too, and it sends the same frames as on macOS. A Linux host has no status item. Each other run exits with status 1, and its message names the three modes that work. A Mac shows the charts of a Linux host with `glance --host`, and the status item does not change.
+On Linux, `glance --sample` and `glance --stream` work, and they print the same JSON lines as on macOS. `glance --matrix` works too, also with `--host`, and it sends the same frames as on macOS. A Linux host has no status item. Each other run exits with status 1, and its message names the three modes that work. A Mac shows the charts of a Linux host with `glance --host`, and the status item does not change.
 
 The reader of Linux reads four files. It needs no unsafe code and starts no child process.
 
@@ -130,7 +132,7 @@ The reader of Linux reads four files. It needs no unsafe code and starts no chil
 
 ## Show the charts on an LED matrix
 
-`glance --matrix <address>` sends the charts of this host to an LED matrix that runs [WLED](https://kno.wled.ge/), for example an Apollo Automation M-1. The matrix must have one panel of 64x64 pixels. The mode runs on macOS and on Linux, in the foreground, until you stop it with Control-C. It starts no status item, and it does not stop or change a status item that runs on the same Mac.
+`glance --matrix <address>` sends the charts of this host, or of up to 3 hosts, to an LED matrix that runs [WLED](https://kno.wled.ge/), for example an Apollo Automation M-1. The matrix must have one panel of 64x64 pixels. The mode runs on macOS and on Linux, in the foreground, until you stop it with Control-C. It starts no status item, and it does not stop or change a status item that runs on the same Mac.
 
 ```bash
 glance --matrix wled.local                # one frame each second
@@ -140,14 +142,35 @@ glance --matrix 192.0.2.10:4048 --count 2 # send two frames, then stop
 
 In WLED, turn on the realtime input (**Config → Sync Interfaces → Realtime**). `glance` sends the frames through the Distributed Display Protocol (DDP) on UDP port 4048.
 
-- **The picture is the picture of the menu bar**, on black: the CPU chart on the left, the memory chart on the right, and the name of the host at the top. It uses all 64 rows of the panel. Each chart shows the last 30 samples, not 32, because the panel is 64 pixels wide. The last column of the panel stays black.
+- **The picture is the picture of the menu bar**, on black: the CPU chart on the left, the memory chart on the right, and the name of the host at the top. With one host, it uses all 64 rows of the panel (see [Show more than one host](#show-more-than-one-host)). Each chart shows the last 30 samples, not 32, because the panel is 64 pixels wide. The last column of the panel stays black.
 - **The name has a font of 3x5 pixels**, with letters of one case, the digits, and `.`, `-`, `_`, and `@`. A different character shows as a full box. A name of 15 characters fits. A longer name ends in an ellipsis of two dots.
-- **Each read of the kernel gives one frame.** The first frame goes out at once. Its charts are empty, because one sample needs two readings. `--count` counts these frames.
+- **Each interval gives one frame.** The first frame goes out at once. Its charts are empty, because one sample needs two readings. `--count` counts these frames.
 - **A long interval keeps the picture.** WLED goes back to its own effect after 2.5 seconds with no frame. When the interval is longer than 1 second, `glance` sends the last frame again each second. `--count` does not count such a repeat. After `glance` stops, the matrix goes back to its own effect.
-- **A failed read of the kernel gives a red frame** around the charts. The columns stay as they were until a read works again.
+- **A failed read of the kernel gives a red frame** around the charts of this host. The columns stay as they were until a read works again.
 - **A failure does not stop the mode.** A failed read and a failed send each print one line on the standard error when the failure starts, and one line when it ends. A failure of the sends ends after the sends work for 10 seconds in a row.
 - **A matrix that has no power can give no line.** UDP gives no answer, so `glance` sees only a failure that this host reports, for example a network that is down. A Mac on the same network accepts some sends to such a matrix and refuses others. This is one failure, so `glance` prints one line. When the matrix is back, the charts come back too.
 - **`glance` resolves the address one time, at the start.** An address that does not resolve stops the run with status 1. If the matrix gets a different IP address, start `glance` again.
+
+### Show more than one host
+
+The matrix shows from 1 to 3 hosts at the same time. Give one `--host` for each host. Add `--local` to show this host too.
+
+```bash
+glance --matrix wled.local                                    # this host
+glance --matrix wled.local --host m1-ts                       # only m1-ts
+glance --matrix wled.local --host m1-ts --host studio         # m1-ts above studio
+glance --matrix wled.local --local --host m1-ts --host studio # this host, m1-ts, studio
+```
+
+- **Each host has one band**, which is the picture of the menu bar for that host. The bands are in a stack from the top of the panel. One host uses all 64 rows, two hosts use 32 rows each, and three hosts use 21 rows each. With three hosts, the last row of the panel stays black.
+- **The order is the order of the command line.** This host is the top band when it is shown, also when `--local` comes after `--host`. The hosts of `--host` come below it.
+- **With `--host`, the matrix shows only the hosts of `--host`**, unless `--local` adds this host.
+- **Each host can be a Mac or a Linux host.** `glance` keeps one `ssh` connection open for each `--host`, as the status item does. The steps and the rules of [Show a second host](#show-a-second-host) also apply here. `--remote-binary` and `--resolve` apply to each `--host`.
+- **The name of a band** is the destination as you typed it. With `--resolve`, it is the name that the host reports.
+- **A host that fails has a red frame.** Its columns stay as they were, and the other bands continue. `glance` connects again on its own, with the same delays as the status item. The frame gets its normal color with the next sample.
+- **The standard error names the host that fails.** It gets one line when the failure starts and one line when it ends. The line names a host of `--host` by its destination, also with `--resolve`.
+- **More than 3 hosts, or one destination two times, is a usage error.** `--local` counts as one host.
+- **No `ssh` child stays behind.** At the end of `--count`, `glance` stops each one. Control-C goes to each one too. After a different stop of `glance`, each `ssh` child stops on its next write.
 
 ## Start at login
 
@@ -224,7 +247,7 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.timmat
 - **Activity Monitor calls the warn level yellow.** `glance` shows it orange.
 - **The sources on Linux.** See [A Linux host](#a-linux-host).
 - **Weeks of uptime are safe.** The tick counters are 32 bits wide and wrap after about 31 days on a Mac with 16 cores. `glance` subtracts them with wrapping arithmetic, so a wrap does not show a false spike. Linux gives 64-bit counters, and `glance` keeps the low 32 bits of each, so they wrap the same way. A difference above 2^31 ticks is a counter that decreased, which `proc_stat(5)` permits for `iowait`, and it counts as no ticks. Thus a decrease does not show a false idle of 100%.
-- **Child processes and threads.** In local mode, the status item starts no child process and no thread. A start with no `--foreground` starts one copy of `glance`, which runs the status item, and one thread that reads the standard error of the copy. The start then ends. In remote mode, it starts one `ssh` child at a time and two threads that read its pipes. The remote host sends samples, not raw tick counters, thus one sample line is the same object that `--sample` prints. `--matrix` starts no child process and no thread.
+- **Child processes and threads.** In local mode, the status item starts no child process and no thread. A start with no `--foreground` starts one copy of `glance`, which runs the status item, and one thread that reads the standard error of the copy. The start then ends. In remote mode, it starts one `ssh` child at a time and two threads that read its pipes. The remote host sends samples, not raw tick counters, thus one sample line is the same object that `--sample` prints. For this host, `--matrix` starts no child process and no thread. For each `--host`, it starts one `ssh` child at a time and two threads, as remote mode does.
 - **The status item needs macOS.** On Linux, `--sample`, `--stream`, and `--matrix` work, and each other run exits with status 1 and names those three modes. The host of `--host` can be a Mac or a Linux host. On a platform other than macOS and Linux, `glance` prints `glance supports macOS only.` and exits with status 1.
 
 ## Install
