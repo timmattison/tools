@@ -225,6 +225,19 @@ mod tests {
         }
     }
 
+    /// A host name mixes letters and digits, so one pixel is not sufficient to
+    /// tell them apart.
+    #[test]
+    fn a_letter_and_a_digit_differ_in_more_than_one_pixel() {
+        for letter in 'a'..='z' {
+            for digit in '0'..='9' {
+                let rows = shape(letter).into_iter().zip(shape(digit));
+                let pixels: u32 = rows.map(|(a, b)| (a ^ b).count_ones()).sum();
+                assert!(pixels > 1, "{letter} and {digit}: {pixels}");
+            }
+        }
+    }
+
     #[test]
     fn each_glyph_has_ink_only_in_its_three_columns() {
         for character in ('a'..='z').chain('0'..='9').chain(MARKS) {
