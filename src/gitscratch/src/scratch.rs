@@ -197,6 +197,8 @@ impl Scratch {
         let worktree = dir.path().join("worktree");
         let hooks_dir = dir.path().join("hooks");
         std::fs::create_dir(&hooks_dir).context("could not create the empty hooks directory")?;
+        crate::sweep::write_marker(dir.path())
+            .context("could not write the owner marker of the scratch directory")?;
         let hooks = hooks_dir
             .to_str()
             .context("scratch hooks path is not valid UTF-8")?
@@ -213,6 +215,10 @@ impl Scratch {
         // The report comes before the call, so a caller sees the phase while
         // git works and not after it ends.
         scratch.report(ReplayProgress::Phase(Phase::CreateScratch));
+
+        // A signal stops a process with no `Drop`, so an earlier scratch of a
+        // dead process can still be registered. Remove it now.
+        crate::sweep::sweep(&scratch.repo_git());
 
         // `--end-of-options` ahead of both positionals, because `at` arrives
         // from a caller and a caller can spell a revision that starts with a

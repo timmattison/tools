@@ -126,6 +126,7 @@ pub mod progress;
 pub mod repo;
 pub mod report;
 pub mod scratch;
+mod sweep;
 #[cfg(feature = "testing")]
 pub mod testing;
 

@@ -59,6 +59,22 @@ impl GitShim {
     /// when the script cannot be written.
     #[must_use]
     pub fn new(pause_before: &[&str]) -> Self {
+        Self::with_pause(pause_before, PAUSE)
+    }
+
+    /// Write the shim script like [`GitShim::new`], and pause for `pause`
+    /// before each subcommand named in `pause_before`.
+    ///
+    /// The script uses `sleep` with whole seconds, thus `pause` is rounded down
+    /// to whole seconds. A test that must hold a git call for a long time, for
+    /// example to kill the process that waits for it, gives a long `pause`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no executable `git` is on the `PATH` of this process, or
+    /// when the script cannot be written.
+    #[must_use]
+    pub fn with_pause(pause_before: &[&str], pause: Duration) -> Self {
         let dir = TempDir::new().expect("create the shim directory");
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).expect("create the bin directory of the shim");
@@ -76,7 +92,7 @@ impl GitShim {
             format!(
                 "case \"$(subcommand \"$@\")\" in\n    {}) sleep {} ;;\nesac\n",
                 patterns.join("|"),
-                PAUSE.as_secs()
+                pause.as_secs()
             )
         };
         let contents = format!(
