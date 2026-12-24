@@ -3,7 +3,7 @@
 //! A live run holds the terminal in raw mode, so the terminal sends the bytes
 //! of every key straight to this process. Raw mode clears `ISIG`, which is the
 //! setting that turns Ctrl-C into a `SIGINT`. Ctrl-C therefore arrives here as
-//! a key press, and the signal handler of `main.rs` never sees it. That is the
+//! a key press, and the stop flag of `main.rs` never sees it. That is the
 //! reason this module classifies the keys itself: it is the one part of the
 //! live run that can stop a run that the user asked to stop.
 
@@ -14,7 +14,7 @@ use crate::ui;
 use crate::ui::render_duration;
 use crate::{counted, HOP, NEVER_REACHED, REACHED, ROUND, ROW, SUMMARY_SEPARATOR};
 use crossterm::cursor::MoveTo;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
 use image::DynamicImage;
@@ -311,6 +311,9 @@ pub(crate) trait Keys {
     /// while it waited, and the table would then stand still while the path
     /// moved.
     fn presses(&mut self) -> Vec<Command>;
+    /// Tells the source that the run takes no more keys. A key that arrives
+    /// after this stays in the terminal.
+    fn release(&mut self);
 }
 
 /// The key source of a run that reads no key.
@@ -328,45 +331,8 @@ impl Keys for NoKeys {
     fn presses(&mut self) -> Vec<Command> {
         Vec::new()
     }
-}
 
-/// The key source of a run that holds a terminal.
-///
-/// The source takes every key event that already arrived, and it waits for
-/// none. The run loop asks ten times each second, and an ask that waited for a
-/// key holds the recording where it stands until the user presses one.
-///
-/// No test of this file builds this source. `crossterm` reads the keys of a
-/// terminal, and `cargo test` hands the test binary a pipe. A source that read
-/// the keys of the terminal of `cargo test` takes the keys of the reader who
-/// started it. The pseudo terminal of `tests/terminal.rs` is what drives this
-/// source.
-pub(crate) struct Keyboard;
-
-impl Keys for Keyboard {
-    fn presses(&mut self) -> Vec<Command> {
-        let mut commands = Vec::new();
-        // A poll of no time answers whether an event stands ready now, and it
-        // waits for no event to arrive.
-        //
-        // A poll that fails, and a read that fails, end the gathering and leave
-        // the commands that the gathering already holds. A terminal that will
-        // not answer is no reason to stop the recording, which is the purpose
-        // of the tool.
-        while event::poll(Duration::ZERO).unwrap_or(false) {
-            let Ok(arrived) = event::read() else {
-                break;
-            };
-            // A resize of the window and a paste of text arrive at this same
-            // reader, and neither of them is a key. The gathering goes on past
-            // each of them, because the events behind one of them still hold
-            // the keys of the user.
-            if let Event::Key(key) = arrived {
-                commands.extend(classify(key));
-            }
-        }
-        commands
-    }
+    fn release(&mut self) {}
 }
 
 /// What a live run shows.
@@ -382,6 +348,9 @@ pub(crate) trait Screen {
     fn round(&mut self, round: &RoundRecord);
     /// The names that arrived.
     fn names(&mut self, names: &[NameRecord]);
+    /// The run stopped, so the screen takes no more keys. A screen that takes
+    /// no key does nothing here.
+    fn release(&mut self) {}
 }
 
 /// The facts of a run that every frame of that run repeats.
@@ -925,6 +894,10 @@ impl<W: Write, K: Keys> Table<W, K> {
 }
 
 impl<W: Write, K: Keys> Screen for Table<W, K> {
+    fn release(&mut self) {
+        self.keys.release();
+    }
+
     fn poll(&mut self) -> bool {
         let commands = self.keys.presses();
         // A turn of no key leaves the frame that stands. The run loop polls
@@ -1062,8 +1035,8 @@ impl<W: Write, C: Clock> Headless<W, C> {
 impl<W: Write, C: Clock> Screen for Headless<W, C> {
     fn poll(&mut self) -> bool {
         // A headless run holds no terminal, so no key of it reaches this
-        // process. The signal handler that `main.rs` registers stops such a
-        // run, and the limits of the command line stop it too.
+        // process. The stop flag that `main.rs` registers stops such a run, and
+        // the limits of the command line stop it too.
         false
     }
 
