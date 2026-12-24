@@ -41,7 +41,7 @@ Beta is named after Betamax in the VHS vs Betamax format war. The competing tool
 | **Terminal size capture** | No | Yes | Records terminal dimensions at start. Used for correct playback and export rendering. |
 | **tmux awareness** | No | Yes | Detects tmux layouts, handles status bar rendering, validates cursor position within pane boundaries. |
 | **Append mode** | No | Yes | Can append to an existing recording file. |
-| **Signal handling** | No | Yes | Graceful Ctrl-C shutdown with proper raw mode cleanup. |
+| **Signal handling** | No | Yes | SIGHUP, SIGINT, and SIGTERM save the recording and restore the terminal. |
 | **Format portability** | Custom format, no external tool support | asciinema v2 JSON, interoperable with the asciinema ecosystem | SHELLcast's `timestamp\|hex` format was simple but proprietary. |
 
 ## Recording Format
