@@ -843,6 +843,15 @@ impl HeldCopy {
         });
     }
 
+    /// Wait until `prcp` has its terminal in raw mode. A copy of one file and an
+    /// open [`CANCEL_QUESTION`] use that mode.
+    fn wait_for_raw_mode(&mut self) {
+        self.run
+            .wait_until("the terminal must be in raw mode", |run| {
+                is_in_raw_mode(run.terminal.as_ref().unwrap())
+            });
+    }
+
     /// Decline the cancel at [`CANCEL_QUESTION`], and wait until the copy
     /// continues.
     fn decline_the_cancel(&mut self) {
@@ -1204,9 +1213,7 @@ fn a_terminate_signal_gives_the_terminal_back() {
         streams: Streams::LeaderJob,
         ..Setup::default()
     });
-    copy.run.wait_until("the copy must be in raw mode", |run| {
-        is_in_raw_mode(run.terminal.as_ref().unwrap())
-    });
+    copy.wait_for_raw_mode();
 
     copy.run.send(libc::SIGTERM);
 
@@ -1406,6 +1413,9 @@ fn a_run_that_goes_to_the_background_at_the_cancel_question_cancels() {
         ..Setup::default()
     });
     copy.cancel();
+    // prcp enters raw mode after it writes the question. The system suspends a run
+    // that goes to the background before that change and then makes it.
+    copy.wait_for_raw_mode();
 
     copy.send_to_background();
 
