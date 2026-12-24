@@ -2069,7 +2069,6 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
-    use std::time::Instant;
 
     /// An address that a packet routes to, and that no test rejects.
     const ROUTABLE: &str = "93.184.216.34";
