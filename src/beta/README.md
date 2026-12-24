@@ -165,9 +165,10 @@ terminal, with the top-left corner of its box on a cell. A fade annotation
 fades in after its start and fades out before its end. Each fade lasts at most
 half the duration of the annotation, thus each annotation reaches full
 opacity. A long text wraps at the right edge of the terminal, between two words
-or after a hyphen in a word. `beta play` does not draw annotations yet.
+or after a hyphen in a word. `beta play` shows annotations too, by the rules of
+[Annotations in `beta play`](#annotations-in-beta-play).
 
-The player keeps its time running after the last event until the last
+The HTML player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
 code.
 
@@ -180,6 +181,54 @@ can be at most 65535 px high. From 159 columns, the limit is lower, because
 FFmpeg also limits the area of a frame. For example, it is 53048 px for 200
 columns. Without `--resolution`, an export whose bands make the frame higher
 than its limit fails, and the error names the highest annotation and the limit.
+
+### Annotations in `beta play`
+
+`beta play` draws each annotation in the cells of your terminal, on top of the
+screen of the recording. When the annotation ends, the cells under it come back.
+
+- **Overlay**: the box starts at the row and the column of the annotation. A
+  cell outside the recording becomes the last column or the last row.
+- **Above and below**: the text goes outside the rows of the recording when your
+  terminal has room there for all of its lines. Else, it goes over the top rows
+  or the bottom rows of the recording. The annotations above get the free rows
+  first. The recording then starts lower, and it does not move during the
+  playback.
+- **Colors**: a `background` that is not `#rrggbb` gives a text with no box. A
+  `foreground` that is not `#rrggbb` gives the default text color.
+- **Fade**: a terminal cell has no opacity. Thus the two colors of the
+  annotation move from the default background to their full values, and back
+  before the end. The default background is the color that the recording sets
+  with OSC 11, or else black. Each fade lasts at most half the duration of the
+  annotation, as in the exports.
+- **Size**: `font_scale` and `corner_radius` do not apply to terminal cells.
+  Each character has the size of the terminal text, and each box has square
+  corners.
+
+The annotations stay correct after a pause, a seek, a change of speed, and a
+change of the size of your terminal. The playback continues after the last event
+until the last annotation ends, but not after the `duration` of the recording.
+
+For a recording that shows an annotation, `beta play` runs the output through
+the terminal emulator of the video export, and it draws the cells of that
+emulator. Thus a sequence that is not in the cells, for example a window title
+or a hyperlink, does not get to your terminal. If your terminal is smaller than
+the recording, it shows only the top-left part, and `beta play` says so before
+the start. Such a recording can have at most 1,000,000 cells. For each other
+recording, `beta play` writes the recorded bytes directly.
+
+The emulator does not do all that a real terminal does. Thus one annotation can
+change how the recording looks, and a video has the same limits. For example:
+
+- Each blank cell that an erase, an insert, a delete, or a scroll makes gets the
+  default background, not the current one. A colored bar can thus lose its fill.
+- The alternate screen has no cells of its own. When a full-screen program such
+  as `vim` ends, its text stays on the screen.
+- A character of no width, such as a combining accent, does not show. A file
+  name of macOS can hold such accents.
+- Insert mode (`CSI 4 h`) does nothing. New text replaces the text at the cursor
+  and does not move it to the right.
+- `CSI b`, which repeats the last character, does nothing.
 
 ### Playback Controls
 
@@ -246,7 +295,8 @@ order. A file with no `chapters` key has no chapters.
 - `style`: the CSS colors `background` and `foreground` (`#rrggbb`),
   `font_scale` (a multiple of the size of the terminal text), and
   `corner_radius` (in units of the size of the annotation text). An export
-  limits `font_scale` to 0.25 through 4, and `corner_radius` to 0 through 2. A
+  limits `font_scale` to 0.25 through 4, and `corner_radius` to 0 through 2.
+  `beta play` does not use these two keys. A
   video with a `background` that is not `#rrggbb` shows the text with no box,
   and a `foreground` that is not `#rrggbb` gives the text color of the theme.
 - `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for

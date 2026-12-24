@@ -16,7 +16,8 @@ signal-hook.workspace = true
 # Starts a child with each stop signal at a disposition that a test states.
 # Take it as a dev-dependency only.
 testing = []
-# Gives `first_stop_signal`, for a tool that waits for the signal in a future.
+# Gives `first_stop_signal` and `StopSignals`, for a tool that waits for a
+# signal in a future.
 tokio = ["dep:tokio"]
 
 [dev-dependencies]
