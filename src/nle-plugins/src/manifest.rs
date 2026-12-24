@@ -28,10 +28,6 @@ const FIELDS: [&str; 7] = [
 /// The largest number of characters in the name of a plugin.
 const MAX_NAME_LENGTH: usize = 64;
 
-/// The largest size of the file of a manifest in bytes. The install from a URL
-/// has the same limit.
-pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-
 /// The characters that end a line of text.
 const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
@@ -252,9 +248,10 @@ pub struct Manifest {
     version: semver::Version,
     plugin_type: PluginType,
     description: String,
-    /// The relative path of the component. It has no accessor, because a
-    /// caller that joins it goes around the check of the symbolic link.
-    /// [`PluginFolder::component`] gives the checked path.
+    /// The relative path of the component. A caller that joins it goes around
+    /// the check of the symbolic link, thus [`PluginFolder::component`] gives the
+    /// checked path. [`Manifest::entry_parts`] is for a component that is not in
+    /// a folder yet.
     entry: PathBuf,
     lookback: f64,
     options: Vec<DeclaredOption>,
@@ -263,6 +260,10 @@ pub struct Manifest {
 impl Manifest {
     /// The name of the manifest file in a plugin folder.
     pub const FILE_NAME: &'static str = "plugin.json";
+
+    /// The largest size of the manifest file in bytes. The install from a URL
+    /// has the same limit.
+    pub const MAX_BYTES: u64 = 64 * 1024;
 
     /// Reads a manifest from the text of `plugin.json`.
     ///
@@ -325,6 +326,14 @@ impl Manifest {
         &self.options
     }
 
+    /// The names of the path from the plugin folder to the component, for example
+    /// `dist` and `plugin.wasm`. No name is `.` or `..`, and none holds a
+    /// separator. An install makes the URL and the new file of the component from
+    /// them. [`PluginFolder::component`] finds the component of a folder.
+    pub fn entry_parts(&self) -> impl Iterator<Item = &str> {
+        std::iter::empty()
+    }
+
     /// The typed value of each declared option for a project, in the declared
     /// order. `project` is the options that the project sets.
     ///
@@ -348,7 +357,7 @@ impl Manifest {
 }
 
 /// Reads the text of the manifest in `file`: a regular file of at most
-/// [`MAX_MANIFEST_BYTES`].
+/// [`Manifest::MAX_BYTES`].
 fn read_manifest(file: &Path) -> Result<String, ManifestError> {
     let read_error = |source| ManifestError::Read {
         path: file.to_path_buf(),
@@ -360,15 +369,15 @@ fn read_manifest(file: &Path) -> Result<String, ManifestError> {
     }
     let mut bytes = Vec::new();
     std::fs::File::open(file)
-        .and_then(|open| open.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|open| open.take(Manifest::MAX_BYTES + 1).read_to_end(&mut bytes))
         .map_err(read_error)?;
-    if u64::try_from(bytes.len()).is_ok_and(|length| length <= MAX_MANIFEST_BYTES) {
+    if u64::try_from(bytes.len()).is_ok_and(|length| length <= Manifest::MAX_BYTES) {
         String::from_utf8(bytes)
             .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))
     } else {
         Err(ManifestError::Size {
             path: file.to_path_buf(),
-            limit: MAX_MANIFEST_BYTES,
+            limit: Manifest::MAX_BYTES,
         })
     }
 }

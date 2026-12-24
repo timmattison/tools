@@ -433,6 +433,17 @@ fn a_folder_with_no_manifest_cannot_be_read() {
 }
 
 #[test]
+fn the_parts_of_the_entry_are_the_names_of_its_path() {
+    let parts = |entry: &str| -> Vec<String> {
+        let manifest = Manifest::parse(&with("entry", entry)).expect("a valid entry");
+        manifest.entry_parts().map(ToOwned::to_owned).collect()
+    };
+    assert_eq!(parts("plugin.wasm"), ["plugin.wasm"]);
+    assert_eq!(parts("./plugin.wasm"), ["plugin.wasm"]);
+    assert_eq!(parts("dist/./日本/a b.wasm"), ["dist", "日本", "a b.wasm"]);
+}
+
+#[test]
 fn a_manifest_that_is_not_utf8_cannot_be_read() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join(Manifest::FILE_NAME), [0xff, 0xfe]).unwrap();
@@ -450,7 +461,7 @@ fn manifest_of_length(length: usize) -> String {
 
 #[test]
 fn a_manifest_over_the_size_limit_is_refused() {
-    let limit = usize::try_from(MAX_MANIFEST_BYTES).unwrap();
+    let limit = usize::try_from(Manifest::MAX_BYTES).unwrap();
     let root = tempfile::tempdir().unwrap();
     plugin_folder(root.path(), "plugin.wasm");
     fs::write(root.path().join("plugin.wasm"), "component").unwrap();
