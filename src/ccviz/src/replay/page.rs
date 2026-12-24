@@ -792,6 +792,40 @@ mod tests {
     }
 
     #[test]
+    fn the_sessions_at_one_file_do_not_cover_each_other() {
+        let read =
+            |second, session: i64| activity(second, &session.to_string(), "a", FileEventKind::Read);
+        let six_at_one_time: Vec<_> = (0..6).map(|session| read(0, session)).collect();
+        // The session 0 stays, and the others come and go one after the other.
+        let one_stays: Vec<_> = (1..30)
+            .flat_map(|turn| [read(turn * 10, 0), read(turn * 10, turn)])
+            .collect();
+
+        for activities in [six_at_one_time, one_stays] {
+            let page = page(&activities);
+            let events = data(&page)["events"].take();
+            let times: Vec<_> = events
+                .as_array()
+                .expect("the events")
+                .iter()
+                .map(|event| event["time"].as_u64().expect("a time") + 100)
+                .collect();
+
+            for frame in frames(&page, &times) {
+                let dots = dots(&frame, "--text");
+                assert!(dots.len() > 1, "{frame}");
+                for (index, one) in dots.iter().enumerate() {
+                    for other in &dots[index + 1..] {
+                        let [x, y] =
+                            ["x", "y"].map(|axis| number(&one[axis]) - number(&other[axis]));
+                        assert!(x.hypot(y) > number(&one["radius"]), "{one} and {other}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_line_in_the_color_of_the_event_goes_from_each_actor_to_its_file() {
         let page = page(&change_and_read());
         let frame = &frames(&page, &[1_300])[0];
