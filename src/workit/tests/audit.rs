@@ -1801,6 +1801,9 @@ fn a_command_with_the_arguments_counts_one_time() {
         // The call of the function in its own body is not one more use.
         "retry() { \"$@\" || retry \"$@\"; }\nretry cargo test\n",
         "retry() { n=$1; shift; \"$@\" || retry 2 \"$@\"; }\nretry 3 cargo test\n",
+        // A call from a second function is not one more use.
+        "a() { \"$@\" || b \"$@\"; }\nb() { a \"$@\"; }\na cargo test\n",
+        "a() { \"$@\" || b \"$@\"; }\nb() { a \"$@\"; }\nb cargo test\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
     }
@@ -1810,6 +1813,54 @@ fn a_command_with_the_arguments_counts_one_time() {
         &SLOW_AT_THE_TOP,
         &[],
     );
+}
+
+#[test]
+fn sources_that_call_each_other_are_read_again() {
+    let slow = [(HOOK, SLOW, 1)];
+    for hook in [
+        "a() { \"$@\" || b \"$@\"; }\nb() { a \"$@\"; }\na cargo fmt\nb cargo test\n",
+        "retry() { \"$@\" || again \"$@\"; }\nagain() { sleep 1; retry \"$@\"; }\n\
+         retry cargo fmt\nagain cargo test\n",
+        // `d` uses the outcome of `c` again in the middle of the read of `a`.
+        "a() { \"$@\" || c \"$@\" || d \"$@\"; }\nc() { a \"$@\"; }\nd() { c \"$@\"; }\n\
+         a cargo fmt\nd cargo test\n",
+        // The two that call each other are in the middle of the read of `a`.
+        "a() { b echo; c \"$@\"; }\nb() { \"$@\"; c \"$@\"; }\nc() { b \"$@\"; }\na cargo test\n",
+    ] {
+        assert_hook(hook, &[], &slow);
+    }
+    let scripts = [
+        ("scripts/a.sh", "\"$@\" || ./scripts/b.sh \"$@\"\n"),
+        ("scripts/b.sh", "./scripts/a.sh \"$@\"\n"),
+    ];
+    assert_hook(
+        "./scripts/a.sh cargo fmt\n./scripts/b.sh cargo test\n",
+        &scripts,
+        &slow,
+    );
+    // The words run only in `web`.
+    let in_web = "a() { (cd web && \"$@\") || b \"$@\"; }\nb() { a \"$@\"; }\n\
+                  a cargo fmt\nb pnpm check\n";
+    assert_hook(in_web, &TWO_DIRECTORIES, &[("web/package.json", SLOW, 1)]);
+    assert_hook(in_web, &SLOW_AT_THE_TOP, &[]);
+    // Each function calls each other one. A read for each path through the
+    // calls does not end.
+    let functions = 1..=30;
+    let all_call_all: String = functions
+        .clone()
+        .map(|function| {
+            let own = if function == 1 { "\"$@\"; " } else { "" };
+            let calls: String = functions
+                .clone()
+                .filter(|other| *other != function)
+                .map(|other| format!("f{other} \"$@\"; "))
+                .collect();
+            format!("f{function}() {{ {own}{calls}}}\n")
+        })
+        .collect();
+    let hook = format!("{all_call_all}f1 cargo fmt\nf30 cargo test\n");
+    assert_hook(&hook, &[], &slow);
 }
 
 #[test]
