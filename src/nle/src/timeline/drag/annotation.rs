@@ -176,10 +176,12 @@ impl AnnotationDrag {
     ///
     /// The drag starts at the threshold of the drag of a clip, and then it
     /// stays a drag. The gripped point keeps the time of the press under the
-    /// pointer. A drag of the body moves the start, and a drag of the handle
-    /// moves the end (see `moved_to` and `resized_to`). Each snaps to the
-    /// targets of the drag of a clip, and a time that snaps to no target goes
-    /// to the same grid. A place that is not finite changes nothing.
+    /// pointer. A pointer that leaves that point at its time at the press gives
+    /// the time span at the press. Else a drag of the body moves the start, and
+    /// a drag of the handle moves the end (see `moved_to` and `resized_to`).
+    /// Each snaps to the targets of the drag of a clip, and a time that snaps to
+    /// no target goes to the same grid. A place that is not finite changes
+    /// nothing.
     #[must_use]
     pub fn follow(
         self,
@@ -198,9 +200,15 @@ impl AnnotationDrag {
         let targets = snap_targets(project, None, playhead);
         let end = timeline_end(project);
         let pixels_per_second = frame.pixels_per_second();
-        let span = match self.grip {
-            Grip::End => self.resized_to(time, end, &targets, pixels_per_second),
-            Grip::Body | Grip::Start => self.moved_to(time, end, &targets, pixels_per_second),
+        // A clamp changes a bar that passes `end`, also when the pointer
+        // changes no time.
+        let span = if same_time(time, self.gripped) {
+            self.origin
+        } else {
+            match self.grip {
+                Grip::End => self.resized_to(time, end, &targets, pixels_per_second),
+                Grip::Body | Grip::Start => self.moved_to(time, end, &targets, pixels_per_second),
+            }
         };
         Self {
             span: Some(span),
@@ -271,7 +279,9 @@ impl AnnotationDrag {
             Grip::End => span.end(),
             Grip::Body | Grip::Start => span.start,
         };
-        if same_time(gripped, self.gripped) {
+        // The end of a bar that passes the window is not the time of its gripped
+        // edge, thus the span answers for that bar.
+        if span == self.origin || same_time(gripped, self.gripped) {
             return Ok(None);
         }
         let marker = project

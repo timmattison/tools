@@ -161,7 +161,8 @@ Drag the yellow bar of an annotation to move the annotation in time, or drag the
 right edge of the bar to change its duration:
 
 - The drag starts after the pointer moves 4 px. A shorter press is a click,
-  and it changes nothing.
+  and it changes nothing. A drag that ends at the time of the press changes
+  nothing too.
 - A move keeps the duration of the annotation. A drag of the right edge keeps
   its start. The left edge has no handle, thus a drag of it moves the bar.
 - The handle at the right edge is 8 px wide. A bar narrower than 24 px has no

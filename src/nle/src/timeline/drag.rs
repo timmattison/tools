@@ -57,7 +57,7 @@ pub const HANDLE_WIDTH: f64 = 8.0;
 /// The bar of an annotation has the same smallest width.
 pub const MIN_TRIM_WIDTH: f64 = 3.0 * HANDLE_WIDTH;
 
-/// The largest difference, in seconds, between two times that a drop takes as
+/// The largest difference, in seconds, between two times that a drag takes as
 /// the same time. It holds the rounding error of the arithmetic of a drag, and
 /// it is far below the millisecond of the grid.
 const ROUNDING: f64 = 1e-9;
@@ -833,7 +833,7 @@ fn on_grid(time: f64, origin: f64) -> f64 {
     }
 }
 
-/// Whether a drop takes the times `a` and `b`, in seconds, as the same: they
+/// Whether a drag takes the times `a` and `b`, in seconds, as the same: they
 /// differ by `ROUNDING` or less. A time that is not a number is the same as
 /// no other time.
 fn same_time(a: f64, b: f64) -> bool {
