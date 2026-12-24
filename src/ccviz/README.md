@@ -185,7 +185,7 @@ as a separate program. It holds no code of Sculta, and it has no crate dependenc
 | `--script-only` | off | Writes only the script, and does not start `sculta`. The default file is `ccviz-skyline.sculta`, and only one `-o` is possible. |
 | `--sculta <PATH>` | `sculta` | The command: a path, or a name on `PATH`. |
 
-The path of an output cannot hold a comma, because `sculta` reads a comma as the end of a path.
+The path of a model or of an image cannot hold a comma, because `sculta` reads a comma as the end of a path.
 
 ### The model
 
