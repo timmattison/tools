@@ -1908,7 +1908,7 @@ async fn a_video_export_shows_its_progress_and_blocks_a_second_click() {
     assert!(page.contains("<progress"), "{page}");
     assert!(page.contains("value=\"30\""), "{page}");
     assert!(page.contains("max=\"300\""), "{page}");
-    assert!(page.contains("Step 2 of 2: frame 30 of 300"), "{page}");
+    assert!(page.contains("Step 2 of 2: frame 30 of 300 (10%)"), "{page}");
     assert!(window.export_is_disabled(), "{page}");
     window.click(button);
     window.settle().await;
