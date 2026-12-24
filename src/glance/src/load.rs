@@ -7,6 +7,12 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
+/// The percentage of the cores that is the number of the cores.
+const PERCENT_OF_CORES: u32 = 100;
+/// The part of the cores, on each side of their number, in which the load is near
+/// that number, as a percentage.
+const BAND_PERCENT: u32 = 5;
+
 /// The 1-minute load average of a host, and the number of its logical CPUs that
 /// are online.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,8 +45,8 @@ impl Load {
     /// Tells if `value` is a load average, that is a finite value with no minus
     /// sign.
     #[must_use]
-    pub fn is_average(_value: f64) -> bool {
-        true
+    pub fn is_average(value: f64) -> bool {
+        value.is_finite() && value.is_sign_positive()
     }
 
     /// The 1-minute load average.
@@ -58,14 +64,26 @@ impl Load {
     /// Compares the load with the number of cores.
     #[must_use]
     pub fn level(self) -> LoadLevel {
-        LoadLevel::Near
+        // The product is a whole number that an f64 holds, so each limit is the
+        // f64 that is nearest to its decimal value. The parse of a decimal text
+        // gives that same f64.
+        let limit = |percent: u32| {
+            f64::from(self.cores.get()) * f64::from(percent) / f64::from(PERCENT_OF_CORES)
+        };
+        if self.average < limit(PERCENT_OF_CORES - BAND_PERCENT) {
+            LoadLevel::Below
+        } else if self.average <= limit(PERCENT_OF_CORES + BAND_PERCENT) {
+            LoadLevel::Near
+        } else {
+            LoadLevel::Above
+        }
     }
 }
 
 /// The load with two decimals, as `uptime` gives it.
 impl fmt::Display for Load {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.average)
+        write!(f, "{:.2}", self.average)
     }
 }
 
