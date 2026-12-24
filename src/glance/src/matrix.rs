@@ -79,8 +79,8 @@ const fn band_geometry(rows: u32, columns: NonZeroU16) -> Geometry {
 pub struct Band<'a> {
     /// The name of the host.
     pub name: &'a str,
-    /// The samples of the host. The band shows the newest [`COLUMNS`] samples, and
-    /// a [wide](Bands::wide) band shows the newest 62.
+    /// The samples of the host. The band shows the newest ones, as many as
+    /// [`Bands::columns`] gives.
     pub history: &'a History<Sample>,
     /// The failure mark. A band with the mark has a red frame, and its columns
     /// stay as they are.
@@ -151,7 +151,7 @@ impl<T> Bands<T> {
     /// that a band shows. The history of each host must hold that number.
     #[must_use]
     pub fn columns(&self) -> NonZeroUsize {
-        COLUMNS.into()
+        self.geometry.columns()
     }
 
     /// Makes one item from each item, in the same order.

@@ -25,8 +25,6 @@ use glance::launch::{self, Mode, Settings};
 use glance::live::LiveHost;
 use glance::matrix::Bands;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use glance::matrix::COLUMNS;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::reader::Reader;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
@@ -382,6 +380,13 @@ impl Outside for ThisHost {
     }
 }
 
+/// Opens each host of a matrix. `None` is this host. The history of each one holds
+/// as many samples as its band shows.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn live_hosts(hosts: &Bands<Option<Remote>>, interval: Interval) -> Bands<LiveHost<Reader>> {
+    hosts.map(|host| LiveHost::open(host.clone(), interval, hosts.columns()))
+}
+
 /// Shows the charts of `hosts` on the LED matrix at `address`, for at most `count`
 /// frames. The hosts are in the order of the bands from the top, and `None` is
 /// this host.
@@ -419,10 +424,9 @@ fn matrix(
             return ExitCode::from(EXIT_NO_MATRIX);
         }
     };
-    let mut hosts = hosts.map(|host| LiveHost::open(host.clone(), interval, COLUMNS.into()));
     sender::run(
         &mut ThisHost { socket, matrix },
-        &mut hosts,
+        &mut live_hosts(hosts, interval),
         &sender::Settings {
             address,
             interval,
