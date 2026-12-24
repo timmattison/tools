@@ -1250,6 +1250,12 @@ impl Window {
         add
     }
 
+    /// The Add Annotation button of the render of a recording with no chapter.
+    fn add_annotation_button(&self) -> ElementId {
+        let [_, _, _, _, _, _, _, _, _, _, _, add, ..] = self.load_buttons();
+        add
+    }
+
     /// Fills the ten fields of the keystroke HUD panel with `text`, and clicks
     /// Add Keystroke HUD.
     fn add_keystroke_hud(&mut self, text: &HudText) {
@@ -4133,6 +4139,40 @@ async fn a_new_recording_opens_with_the_whole_timeline() {
     window.click(window.open_button());
     window.settle().await;
     assert_eq!(window.clip_style(), whole);
+}
+
+/// Decision D-864-2: a drag of the bar of the annotation that the form edits
+/// keeps the edit open.
+#[tokio::test]
+async fn a_drag_of_the_bar_of_the_annotation_in_edit_keeps_the_edit_open() {
+    let mut window = open_recording().await;
+    let add = window.add_annotation_button();
+    let [start, duration, text, ..] = window.annotation_fields();
+    window.type_into(start, "10");
+    window.type_into(duration, "5");
+    window.type_into(text, "Build");
+    window.click(add);
+    // The row of the annotation has the buttons Edit and Remove, in this order.
+    let edit = window.newest[0];
+    let bars = window.newest_listeners_of("pointerdown");
+    let [bar] = bars[..] else {
+        panic!("one bar expected: {bars:?}")
+    };
+    window.click(edit);
+    window.type_into(text, "Typed");
+
+    window.pointer_on(bar, "pointerdown", timeline_x(12.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(19.0), 1);
+    window.pointer_on_timeline("pointerup", timeline_x(19.0), 0);
+
+    let form = text_between(&window.html(), "<h3>Annotations</h3>", "Cancel</button>");
+    assert!(form.contains("Save Annotation"), "{form}");
+    for value in ["17", "5", "Typed"] {
+        assert!(
+            form.contains(&format!("value=\"{value}\"")),
+            "{value} in {form}"
+        );
+    }
 }
 
 /// The key `i` of the selection, with no modifier.
