@@ -105,6 +105,17 @@ impl Project {
         }
     }
 
+    /// The path of `file` below the project, as [`Self::relative`] gives it.
+    ///
+    /// A file is not a worktree, thus only its directory can be in one.
+    fn relative_file(&self, file: &Path) -> Option<String> {
+        if self.roots.iter().any(|root| root == file) {
+            return Some(String::new());
+        }
+        let directory = self.relative(file.parent()?)?;
+        Some(with_slashes(&Path::new(&directory).join(file.file_name()?)))
+    }
+
     /// The activities of the project, in the order of time.
     ///
     /// An event belongs to the project when its `cwd` is in the project. A copy
@@ -155,8 +166,8 @@ impl Project {
         let inside = if in_home {
             None
         } else {
-            self.relative(&path)
-                .or_else(|| self.relative(&resolve(&path)))
+            self.relative_file(&path)
+                .or_else(|| self.relative_file(&resolve(&path)))
         };
         inside.unwrap_or_else(|| match path.file_name() {
             Some(name) => format!("{OUTSIDE}/{}", name.to_string_lossy()),
