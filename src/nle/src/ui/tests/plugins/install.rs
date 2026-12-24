@@ -141,7 +141,8 @@ fn sha256_of(bytes: &[u8]) -> String {
 
 /// The person does not trust the author of the plugin yet. Thus no text of the
 /// author can draw a line with the form of a fact that the editor found, change
-/// the order of its characters, or come before those facts.
+/// the order of its characters, or come before those facts. A long text wraps,
+/// and the border at the left of each of its lines shows whose text it is.
 #[tokio::test]
 async fn no_text_of_the_author_looks_like_a_fact_of_the_editor() {
     // Each character that the confirmation shows as an escape, and its escape.
@@ -199,6 +200,41 @@ async fn no_text_of_the_author_looks_like_a_fact_of_the_editor() {
             "a raw {escape} in {confirmation}"
         );
     }
+
+    for element in [
+        format!(r#"<p class="plugin-author-text">{description}</p>"#),
+        r#"<ul class="plugin-offer-options plugin-author-text">"#.to_owned(),
+    ] {
+        assert!(
+            confirmation.contains(&element),
+            "no {element} in {confirmation}"
+        );
+    }
+    for label in ["Size", "SHA-256", "Source"] {
+        let fact = format!(r#"<p class="plugin-text">{label}: "#);
+        assert!(confirmation.contains(&fact), "no {fact} in {confirmation}");
+    }
+    let of_author = rule_body(".plugin-author-text");
+    for declaration in ["border-left: 2px solid", "padding-left:"] {
+        assert!(
+            of_author.contains(declaration),
+            "no {declaration} in .plugin-author-text: {of_author}"
+        );
+    }
+    let of_editor = rule_body(".plugin-text");
+    for property in ["border", "padding"] {
+        assert!(
+            !of_editor.contains(property),
+            "{property} in .plugin-text: {of_editor}"
+        );
+    }
+    // This rule comes later in the sheet and is on the same list, thus a border
+    // in it replaces the border of the text of the author.
+    let of_options = rule_body(".plugin-offer-options");
+    assert!(
+        !of_options.contains("border"),
+        "border in .plugin-offer-options: {of_options}"
+    );
 
     let position = |text: &str| {
         page.find(text)
