@@ -166,11 +166,11 @@ impl FrameLayout {
     /// The place of the terminal, for a caller of the crate.
     pub fn grid(&self) -> Grid {
         Grid {
-            left: 0.0,
-            top: 0.0,
-            cell_width: 0.0,
-            cell_height: 0.0,
-            text_size: 0.0,
+            left: terminal_x(0.0) * self.scale,
+            top: self.terminal_y(0.0) * self.scale,
+            cell_width: f64::from(CELL_WIDTH) * self.scale,
+            cell_height: f64::from(CELL_HEIGHT) * self.scale,
+            text_size: TEXT_SIZE * self.scale,
         }
     }
 
