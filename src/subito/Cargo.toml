@@ -26,8 +26,16 @@ uuid.workspace = true
 bytes.workspace = true
 childenv.workspace = true
 futures.workspace = true
+libc.workspace = true
 mockito.workspace = true
+rcgen.workspace = true
+# Starts each `subito` of the signal tests with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 testwait.workspace = true
+# `ring` is on so that each build of these tests holds two crypto providers, as a
+# build of the whole workspace does. rustls then selects none of them itself.
+tokio-rustls = { workspace = true, features = ["ring"] }
 tokio-tungstenite.workspace = true
 
 [lints]
