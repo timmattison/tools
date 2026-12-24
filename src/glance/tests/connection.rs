@@ -10,7 +10,7 @@ use glance::connection::{
 use glance::host::HostName;
 use glance::interval::Interval;
 use glance::live::LiveHost;
-use glance::matrix::{Bands, COLUMNS};
+use glance::matrix::{Band, Bands, Frame, COLUMNS};
 use glance::reader::Reader;
 use glance::sample::Sample;
 use glance::sender::{self, Outside};
@@ -604,14 +604,17 @@ fn one_host_fails_and_the_other_host_continues() {
     assert_eq!(names, Bands::new(vec!["alpha", "beta-name"]).unwrap());
 }
 
-/// The outside of a run that waits only until the run says 2 lines.
+/// The outside of a run that waits only until the run says 2 lines. It keeps the
+/// packets of the last frame.
 #[derive(Default)]
 struct UntilTwoLines {
     said: Vec<String>,
+    last_frame: Vec<Vec<u8>>,
 }
 
 impl Outside for UntilTwoLines {
-    fn send(&mut self, _packets: &[Vec<u8>]) -> std::io::Result<()> {
+    fn send(&mut self, packets: &[Vec<u8>]) -> std::io::Result<()> {
+        self.last_frame = packets.to_vec();
         Ok(())
     }
 
@@ -631,7 +634,8 @@ impl Outside for UntilTwoLines {
 /// [`EVENT_WAIT`] when a line does not come.
 const FRAMES: u64 = 600;
 
-/// The first connection fails, and the second one gives a sample.
+/// The first connection fails, and the second one gives a sample. The band then
+/// shows the name that the host reports, and the lines name the destination.
 #[test]
 fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     let scratch = Scratch::new();
@@ -667,4 +671,11 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     assert_eq!(start_count(&starts), 2);
     let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
     assert_eq!(samples, Bands::one(vec![sample_of(10)]));
+    let frame = Frame::draw(&hosts.map(|host| Band {
+        name: "alpha-name",
+        history: host.view().history(),
+        failed: false,
+    }));
+    let expected = glance::ddp::packets(frame.rgb());
+    assert!(outside.last_frame == expected, "the band is not correct");
 }
