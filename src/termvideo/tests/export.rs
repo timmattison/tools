@@ -6,9 +6,12 @@
 #![deny(clippy::print_stdout)]
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use gitscratch::testing::executable::write_executable;
 use image::{Rgb, RgbImage};
+use rustix::io::Errno;
+use rustix::process::{test_kill_process, Pid};
 use tempfile::TempDir;
 use termstate::TerminalTheme;
 use termvideo::annotation::{
@@ -43,6 +46,16 @@ const KEEP_FRAMES: &str = "#!/bin/sh
 for last in \"$@\"; do :; done
 exec cat > \"$last\"
 ";
+
+/// The fake `ffmpeg` of [`KEEP_FRAMES`], but it does not end at the end of its
+/// input, as an `ffmpeg` that still encodes. It writes its process ID beside
+/// itself before it reads a frame.
+fn endless_ffmpeg() -> String {
+    format!(
+        "#!/bin/sh\necho $$ > \"$0.pid\"\ncat > /dev/null\nexec sleep {}\n",
+        testwait::PARTNER_LIFE.as_secs()
+    )
+}
 
 /// The font of each frame, so that no frame depends on the fonts of the machine.
 fn font_path() -> PathBuf {
@@ -149,4 +162,65 @@ fn a_hook_gets_the_time_and_the_terminal_of_each_frame() {
     }));
     let expected = [(0.0, "a "), (0.25, "a "), (0.5, "ab"), (0.75, "ab")];
     assert_eq!(seen, expected.map(|(time, row)| (time, row.to_string())));
+}
+
+/// Runs [`export`] with an [`endless_ffmpeg`] and a hook that calls `fail` at
+/// the second frame. Returns the result of the export, or `None` when the export
+/// panicked. The `ffmpeg` process must not exist after it.
+fn stop_at_the_second_frame(
+    fail: impl Fn() -> anyhow::Result<()> + Send + 'static,
+) -> Option<anyhow::Result<usize>> {
+    let dir = TempDir::new().expect("temp dir");
+    let (sender, receiver) = mpsc::channel();
+    let path = dir.path().to_path_buf();
+    let run = std::thread::spawn(move || {
+        let mut frames = 0;
+        let result = export(
+            &path,
+            &endless_ffmpeg(),
+            Some(&mut |_| {
+                frames += 1;
+                if frames == 2 {
+                    fail()
+                } else {
+                    Ok(())
+                }
+            }),
+        );
+        // A run that panics sends nothing, and its end drops the sender.
+        sender.send(result).expect("the test waits for the result");
+    });
+    let result = match receiver.recv_timeout(testwait::EVENT_BOUND) {
+        Ok(result) => Some(result),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the export waits for ffmpeg"),
+    };
+    assert_eq!(run.join().is_err(), result.is_none());
+
+    // The first frame is larger than the buffer of a pipe. Thus `ffmpeg` read
+    // from it, and before that it wrote its process ID.
+    let pid = std::fs::read_to_string(dir.path().join("ffmpeg.pid"))
+        .expect("the fake ffmpeg wrote its process ID");
+    let pid = pid.trim().parse().ok().and_then(Pid::from_raw);
+    assert_eq!(
+        test_kill_process(pid.expect("a process ID")),
+        Err(Errno::SRCH),
+        "the ffmpeg process stays"
+    );
+    result
+}
+
+#[test]
+fn the_error_of_a_hook_reaches_the_caller_and_no_ffmpeg_process_stays() {
+    let result = stop_at_the_second_frame(|| anyhow::bail!("the renderer failed"));
+    let error = result
+        .expect("the export does not panic")
+        .expect_err("the export stops");
+    assert_eq!(error.to_string(), "the renderer failed");
+}
+
+#[test]
+fn no_ffmpeg_process_stays_after_a_panic_of_a_hook() {
+    let result = stop_at_the_second_frame(|| panic!("the renderer has a bug"));
+    assert!(result.is_none(), "the panic reaches the caller");
 }

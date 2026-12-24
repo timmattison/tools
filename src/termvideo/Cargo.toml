@@ -26,6 +26,10 @@ unicode-width.workspace = true
 # `gitscratch::testing::executable::write_executable`, because a stub that
 # `std::fs::write` writes can fail to run with ETXTBSY on Linux.
 gitscratch = { workspace = true, features = ["testing"] }
+# Tells if a process exists.
+rustix = { workspace = true, features = ["process"] }
+# The time limit of each wait of a test for an event.
+testwait.workspace = true
 
 [lints]
 workspace = true

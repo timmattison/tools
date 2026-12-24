@@ -12756,9 +12756,11 @@ dependencies = [
  "gitscratch",
  "image",
  "imageproc",
+ "rustix 1.1.6",
  "serde",
  "tempfile",
  "termstate",
+ "testwait",
  "unicode-width",
 ]
 
