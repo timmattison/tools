@@ -345,6 +345,78 @@ fn a_directory_below_the_root_manifest_is_an_error_that_names_the_root() {
     );
 }
 
+/// The manifest of a workspace with the member `sub/m`, and with the directory
+/// `excluded` outside of it.
+fn root_above_sub(excluded: &str) -> String {
+    format!(
+        "[workspace]\nmembers = [\"a\", \"sub/m*\"]\nexclude = [\"{excluded}\"]\nresolver = \"2\"\n\n\
+         [profile.dev]\ndebug = \"line-tables-only\"\n"
+    )
+}
+
+/// A repository whose directory `sub` holds the members `members` of the root
+/// workspace, and also the workspace `excluded`, which the root excludes.
+fn workspaces_below_sub(excluded: &str, members: &[&str]) -> Fixture {
+    let fixture = Fixture::clean()
+        .write("repo/Cargo.toml", &root_above_sub(excluded))
+        .write(
+            &format!("repo/{excluded}/Cargo.toml"),
+            &format!(
+                "{}\n[workspace]\n\n[profile.dev]\ndebug = \"line-tables-only\"\n",
+                PACKAGE.replace("\"a\"", "\"own\"")
+            ),
+        )
+        .write(&format!("repo/{excluded}/src/lib.rs"), "")
+        .git(REPOSITORY, &["init", "--quiet"]);
+    members.iter().fold(fixture, |fixture, member| {
+        fixture
+            .write(
+                &format!("repo/sub/{member}/Cargo.toml"),
+                &PACKAGE.replace("\"a\"", &format!("\"{member}\"")),
+            )
+            .write(&format!("repo/sub/{member}/src/lib.rs"), "")
+    })
+}
+
+/// Asserts that `run` gave exactly one error that names the root `root`.
+fn assert_one_error_that_names_the_root(run: &Run, root: &std::path::Path) {
+    assert_eq!(run.code, Some(2), "{}{}", run.stdout, run.stderr);
+    let root = root.display().to_string();
+    let errors: Vec<_> = run
+        .stderr
+        .lines()
+        .filter(|line| line.contains("workit audit"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{}", run.stderr);
+    assert!(
+        errors.iter().all(|line| line.contains(&root)),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn members_of_a_workspace_above_are_an_error_next_to_a_different_workspace() {
+    for members in [&["m"][..], &["m", "m2"][..]] {
+        let fixture = workspaces_below_sub("sub/own", members);
+        let run = fixture.run(&["audit", "repo/sub"]);
+        assert_one_error_that_names_the_root(&run, &fixture.root.join(REPOSITORY));
+        assert!(run.stdout.contains("not complete"), "{}", run.stdout);
+        assert!(!run.stdout.contains("clean"), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn an_error_for_members_does_not_touch_a_different_repository_below() {
+    let fixture =
+        workspaces_below_sub("sub/other", &["m"]).git("repo/sub/other", &["init", "--quiet"]);
+
+    let run = fixture.run(&["audit", "repo/sub"]);
+    assert_one_error_that_names_the_root(&run, &fixture.root.join(REPOSITORY));
+    assert!(run.stdout.contains("clean: 1 workspace"), "{}", run.stdout);
+    assert!(!run.stdout.contains("not complete"), "{}", run.stdout);
+}
+
 #[test]
 fn an_audit_with_no_directory_or_with_a_scan_option_is_a_usage_error() {
     let fixture = Fixture::clean();
