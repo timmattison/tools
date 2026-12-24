@@ -23,7 +23,8 @@ pub struct Load {
     cores: NonZeroU32,
 }
 
-/// The load of a host against the number of its cores.
+/// The load of a host, with the two decimals that its text shows, against the number
+/// of its cores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadLevel {
     /// The load is below 95% of the cores.
