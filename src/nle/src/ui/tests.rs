@@ -3948,6 +3948,53 @@ async fn removing_a_redaction_row_removes_it() {
     assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
 }
 
+/// The start tag of the mark of a redaction at `time` on the timeline, in the
+/// view of the whole project.
+fn redaction_mark_at(time: f64) -> String {
+    let x = timeline_x(time);
+    format!("class=\"redaction-mark\" style=\"left: {x}px;\"")
+}
+
+#[tokio::test]
+async fn the_timeline_marks_the_events_that_a_redaction_changes_until_its_remove() {
+    // The output shows the password two times: across the events at 1.0 s and
+    // 1.1 s, and in the event at 4.0 s.
+    let mut loaded = fixture();
+    for (index, data) in [(10, "日本 hun"), (11, "ter2 🎉"), (40, "hunter2")] {
+        loaded.recording.events[index].data = data.into();
+    }
+    let mut window = open_loaded(loaded).await;
+    assert!(!window.html().contains("redaction-mark"));
+
+    window.apply_redaction("text", PASSWORD, "asterisks", "", "output");
+
+    let page = window.html();
+    for (time, title) in [
+        (1.0, "2 redactions from 0:01.0 to 0:01.1"),
+        (4.0, "Redaction at 0:04.0"),
+    ] {
+        let mark = redaction_mark_at(time);
+        assert!(page.contains(&mark), "{mark} missing in {page}");
+        assert!(page.contains(title), "{title} missing in {page}");
+    }
+    // No other event has a mark, for example the event at 2.0 s.
+    assert_eq!(
+        page.matches("class=\"redaction-mark\"").count(),
+        2,
+        "{page}"
+    );
+    // The strip under the tracks shows only the marks that filters add.
+    assert!(!page.contains("class=\"mark-strip\""), "{page}");
+
+    window.click(window.remove_button());
+    let page = window.html();
+    assert!(!page.contains("redaction-mark"), "{page}");
+
+    window.click(window.undo_button());
+    let page = window.html();
+    assert!(page.contains(&redaction_mark_at(4.0)), "{page}");
+}
+
 #[tokio::test]
 async fn each_remove_button_keeps_the_rows_of_the_other_panel() {
     let speed = speed_row("10 s to 20 s", "2");

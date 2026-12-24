@@ -3151,3 +3151,116 @@ fn a_pause_of_a_project_that_does_not_render_shows_no_mark() {
     let html = Page::open(vec![pause_edit(LENGTH + 10.0, 1.0)]).html();
     assert!(!html.contains("pause-mark"), "{html}");
 }
+
+/// The edit that adds a redaction as the filter at `index`. It puts `to` in
+/// the place of `from` in the output events from `start` to `end`, in seconds
+/// of the timeline that the filter gets.
+fn redaction_edit(index: usize, from: &str, to: &str, start: f64, end: f64) -> Edit {
+    use crate::filters::redaction::{self, Find, Redaction, Replacement};
+    let (find, replacement) = (Find::Text(from.into()), Replacement::Text(to.into()));
+    let redaction = Redaction::new(find, replacement, false).expect("a redaction");
+    let region = FilterRegion::Range {
+        start: seconds(start),
+        end: seconds(end),
+    };
+    Edit::AddFilter {
+        index,
+        filter: redaction::applied(region, &redaction),
+    }
+}
+
+/// The start tag of the mark of a redaction at `x` in the window, in pixels.
+fn redaction_mark_at(x: f64) -> String {
+    format!("class=\"redaction-mark\" style=\"left: {x}px;\"")
+}
+
+/// The count of the marks of redactions in `html`.
+fn redaction_mark_count(html: &str) -> usize {
+    html.matches("class=\"redaction-mark\"").count()
+}
+
+#[test]
+fn a_redaction_shows_a_mark_at_the_time_of_each_event_that_it_changes() {
+    // The region holds the events at 20 s and at 20.5 s.
+    let mut page = Page::open(vec![redaction_edit(0, "x", "y", 20.0, 21.0)]);
+    let html = page.html();
+    for (time, text) in [(20.0, "0:20.0"), (20.5, "0:20.5")] {
+        assert!(
+            html.contains(&redaction_mark_at(x_at(time))),
+            "{time} in {html}"
+        );
+        let title = format!("title=\"Redaction at {text}\"");
+        assert!(html.contains(&title), "{title} in {html}");
+    }
+    assert_eq!(redaction_mark_count(&html), 2, "{html}");
+
+    page.undo_all();
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 0, "{html}");
+}
+
+#[test]
+fn a_redaction_that_changes_no_event_shows_no_mark() {
+    let html = Page::open(vec![redaction_edit(0, "secret", "y", 0.0, LENGTH)]).html();
+    assert_eq!(redaction_mark_count(&html), 0, "{html}");
+}
+
+#[test]
+fn the_marks_of_a_redaction_after_a_speed_change_show_in_project_time() {
+    // The first 10 s play in 5 s, thus the redaction gets the event of 20 s at
+    // 15 s.
+    let edits = vec![
+        first_ten_seconds_at(2.0),
+        redaction_edit(1, "x", "y", 15.0, 15.5),
+    ];
+    let html = Page::open(edits).html();
+    assert!(html.contains(&redaction_mark_at(x_at(20.0))), "{html}");
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+}
+
+#[test]
+fn a_mark_of_more_than_one_redaction_shows_their_count() {
+    // The second redaction changes the text that the first one wrote.
+    let html = Page::open(vec![
+        redaction_edit(0, "x", "y", 20.0, 20.5),
+        redaction_edit(1, "y", "z", 20.0, 20.5),
+    ])
+    .html();
+    assert!(html.contains(&redaction_mark_at(400.0)), "{html}");
+    assert!(html.contains("title=\"2 redactions at 0:20.0\""), "{html}");
+    assert!(html.contains(">\u{2588} 2</span>"), "{html}");
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+}
+
+#[test]
+fn a_zoom_moves_the_mark_of_a_redaction_and_hides_a_mark_outside_the_window() {
+    let mut page = Page::open(vec![redaction_edit(0, "x", "y", 20.0, 20.5)]);
+    page.key("+", Modifiers::empty());
+    let x = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent())
+        .x_of(20.0);
+    let html = page.html();
+    assert!(html.contains(&redaction_mark_at(x)), "{html}");
+
+    // Each more zoom at the center, 30 s, moves the mark to the left.
+    for _ in 0..10 {
+        page.key("+", Modifiers::empty());
+    }
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 0, "{html}");
+}
+
+#[test]
+fn a_redaction_of_a_project_that_does_not_render_shows_no_mark() {
+    // The pause starts after the end of the recording, so the render fails.
+    let redaction = redaction_edit(0, "x", "y", 20.0, 20.5);
+    let late_pause = pause_edit(LENGTH + 10.0, 1.0);
+    for (edits, count) in [
+        (vec![redaction.clone()], 1),
+        (vec![redaction, late_pause], 0),
+    ] {
+        let html = Page::open(edits).html();
+        assert_eq!(redaction_mark_count(&html), count, "{html}");
+    }
+}

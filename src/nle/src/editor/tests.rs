@@ -1591,6 +1591,7 @@ fn an_edit_that_renders_gives_its_duration_and_its_marks_in_one_render() {
     editor.apply_renderable(add_mark()).unwrap();
     editor.rendered_duration().unwrap();
     editor.rendered_marks().unwrap();
+    editor.rendered_redactions().unwrap();
 
     assert_eq!(render_count(&renders), 1);
 }
