@@ -234,10 +234,9 @@ pub fn findings(top: &Path) -> Vec<Finding> {
     }
     let mut reader = Reader {
         top,
-        seen: BTreeSet::new(),
+        readings: BTreeMap::new(),
         functions: BTreeSet::new(),
         runs_arguments: false,
-        slow: BTreeMap::new(),
         not_read: BTreeMap::new(),
     };
     reader.shell_file(&hook, Some(top));
@@ -249,7 +248,16 @@ pub fn findings(top: &Path) -> Vec<Finding> {
         count,
         detail: details.into_iter().collect::<Vec<_>>().join(", "),
     };
-    let slow = reader.slow.into_iter().map(|(file, commands)| {
+    let mut slow: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (source, readings) in reader.readings {
+        // Each start directory gives the same commands again.
+        let commands = readings.into_values().map(|reading| reading.slow);
+        let commands = commands.max_by_key(Vec::len).unwrap_or_default();
+        if !commands.is_empty() {
+            slow.entry(source.file).or_default().extend(commands);
+        }
+    }
+    let slow = slow.into_iter().map(|(file, commands)| {
         let count = commands.len();
         finding(
             file,
@@ -394,14 +402,30 @@ enum Place {
     Missing,
 }
 
-/// Where the audit is: the text of a file, or of one script of a
-/// `package.json`.
-#[derive(Clone)]
-struct Context {
+/// One text that the walk reads: a file, or one script of a `package.json`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Source {
     /// The path of the file, relative to the repository. A finding names it.
     file: String,
+    /// The name of the script of a `package.json`. Empty for all of a file.
+    part: String,
+}
+
+/// What the walk found in one source, from one start directory.
+#[derive(Default)]
+struct Reading {
+    /// The slow commands.
+    slow: Vec<String>,
+}
+
+/// Where the audit is.
+#[derive(Clone)]
+struct Context {
+    source: Source,
     /// The directory of the file.
     directory: PathBuf,
+    /// The current directory at the start of the source.
+    start: Option<PathBuf>,
     /// The current directory of the next command. `None` when the audit does
     /// not know it.
     current: Option<PathBuf>,
@@ -420,16 +444,14 @@ impl Context {
 /// The state of the walk from the hook to each script that it starts.
 struct Reader<'a> {
     top: &'a Path,
-    /// Each file that the walk read, with the name of the script for a
-    /// `package.json`.
-    seen: BTreeSet<(PathBuf, String)>,
+    /// What the walk found in each source, for each directory that it started
+    /// in. The scripts that a source starts depend on that directory.
+    readings: BTreeMap<Source, BTreeMap<Option<PathBuf>, Reading>>,
     /// Each shell function that runs its arguments.
     functions: BTreeSet<String>,
     /// True when a command that the walk read since the start of the function
     /// can run the arguments of the function.
     runs_arguments: bool,
-    /// The slow commands of each file.
-    slow: BTreeMap<String, Vec<String>>,
     /// Why the audit did not read a file, or a command of it.
     not_read: BTreeMap<String, BTreeSet<String>>,
 }
@@ -455,24 +477,41 @@ impl Reader<'_> {
 
     /// Reads the shell script `path`, which starts in the directory `current`.
     fn shell_file(&mut self, path: &Path, current: Option<&Path>) {
-        if !self.seen.insert((path.to_path_buf(), String::new())) {
-            return;
-        }
         let file = self.relative(path);
         match fs::read_to_string(path) {
             Ok(text) => {
                 let directory = path.parent().unwrap_or(self.top).to_path_buf();
-                self.text(
-                    &text,
-                    &mut Context {
-                        file,
-                        directory,
-                        current: current.map(Path::to_path_buf),
-                    },
-                );
+                let part = String::new();
+                let source = Source { file, part };
+                self.source(source, &text, directory, current.map(Path::to_path_buf));
             }
             Err(error) => self.refuse(&file, error.to_string()),
         }
+    }
+
+    /// Reads `source`, whose text is `text` and whose file is in `directory`. It
+    /// starts in the directory `start`. The walk reads a source one time for each
+    /// start directory, thus a script that starts itself ends the walk.
+    fn source(&mut self, source: Source, text: &str, directory: PathBuf, start: Option<PathBuf>) {
+        let readings = self.readings.entry(source.clone()).or_default();
+        if readings.contains_key(&start) {
+            return;
+        }
+        readings.insert(start.clone(), Reading::default());
+        let mut context = Context {
+            source,
+            directory,
+            current: start.clone(),
+            start,
+        };
+        self.text(text, &mut context);
+    }
+
+    /// The slow commands that the walk found from the start of the source of
+    /// `context`.
+    fn slow(&mut self, context: &Context) -> &mut Vec<String> {
+        let readings = self.readings.entry(context.source.clone()).or_default();
+        &mut readings.entry(context.start.clone()).or_default().slow
     }
 
     /// Reads one simple command.
@@ -495,20 +534,15 @@ impl Reader<'_> {
             return;
         }
         if !self.is_program(first, &TEXT_PROGRAMS, context) {
-            let slow_count = |reader: &Self| reader.slow.get(&context.file).map_or(0, Vec::len);
-            let count_before = slow_count(self);
+            let count_before = self.slow(context).len();
             self.start(words, None, input, context);
             // `eval cargo test` is one command: the read of its text counted it.
-            let is_counted = slow_count(self) > count_before;
+            let is_counted = self.slow(context).len() > count_before;
             match slow_command(words) {
-                Ok(Some(command)) if !is_counted => self
-                    .slow
-                    .entry(context.file.clone())
-                    .or_default()
-                    .push(command),
+                Ok(Some(command)) if !is_counted => self.slow(context).push(command),
                 Ok(_) => {}
                 Err(command) => self.refuse(
-                    &context.file,
+                    &context.source.file,
                     format!("the subcommand of `{command}` comes from a variable"),
                 ),
             }
@@ -541,7 +575,7 @@ impl Reader<'_> {
             }
             if is_after_runner && RUNNER_CODE.contains(&word.text.as_str()) {
                 let reason = format!("the code after `{}` is not shell", word.raw);
-                return self.refuse(&context.file, reason);
+                return self.refuse(&context.source.file, reason);
             }
             if word.is_option() {
                 // `sh -c 'text'`, and also `sh -euc 'text'`.
@@ -569,7 +603,7 @@ impl Reader<'_> {
                     || (!option.starts_with("--") && option.ends_with(CODE_LETTERS));
                 if interpreter == Some(Interpreter::Other) && is_code {
                     let reason = format!("the code of `{name} {option}` is not shell");
-                    return self.refuse(&context.file, reason);
+                    return self.refuse(&context.source.file, reason);
                 }
                 is_after_option = true;
                 continue;
@@ -593,7 +627,7 @@ impl Reader<'_> {
             if is_unknown && is_command && word.raw != ALL_ARGUMENTS {
                 let command = spelled(words);
                 self.refuse(
-                    &context.file,
+                    &context.source.file,
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
             }
@@ -601,7 +635,7 @@ impl Reader<'_> {
                 if !std::mem::take(&mut is_after_option) {
                     let reason =
                         format!("the script of `{name} {}` comes from a variable", word.raw);
-                    return self.refuse(&context.file, reason);
+                    return self.refuse(&context.source.file, reason);
                 }
                 missing.get_or_insert(word);
                 continue;
@@ -658,7 +692,7 @@ impl Reader<'_> {
                     }
                     Place::Outside | Place::File(_) => return,
                     Place::Missing if !is_after_option || word.names_a_script() => {
-                        return self.refuse(&context.file, no_file(word));
+                        return self.refuse(&context.source.file, no_file(word));
                     }
                     Place::Missing => {
                         missing.get_or_insert(word);
@@ -676,18 +710,18 @@ impl Reader<'_> {
             return self.text(text, &mut context.clone());
         }
         if let Some(word) = missing {
-            return self.refuse(&context.file, no_file(word));
+            return self.refuse(&context.source.file, no_file(word));
         }
         match (interpreter, input) {
             // The shell with a text returned before this point.
             (None, _) | (_, Input::Inherited) | (Some(Interpreter::Shell), Input::Text(_)) => {}
             (Some(Interpreter::Shell), Input::Unknown) => {
                 let reason = format!("`{name}` reads its commands from a pipe or a file");
-                self.refuse(&context.file, reason);
+                self.refuse(&context.source.file, reason);
             }
             (Some(Interpreter::Other), _) => {
                 let reason = format!("`{name}` reads code that is not shell");
-                self.refuse(&context.file, reason);
+                self.refuse(&context.source.file, reason);
             }
         }
     }
@@ -813,7 +847,7 @@ impl Reader<'_> {
         let command = format!("{} {}", manager.raw, script.raw);
         let Some(name) = script.literal() else {
             return self.refuse(
-                &context.file,
+                &context.source.file,
                 format!("`{command}` has no fixed script name"),
             );
         };
@@ -827,7 +861,7 @@ impl Reader<'_> {
                 .any(|word| selects_after_script(manager, word))
         {
             return self.refuse(
-                &context.file,
+                &context.source.file,
                 format!("`{command}` runs a script of a different package"),
             );
         }
@@ -839,7 +873,7 @@ impl Reader<'_> {
         }
         let Some(directory) = directory else {
             return self.refuse(
-                &context.file,
+                &context.source.file,
                 format!("`{command}` runs in a directory that the audit does not know"),
             );
         };
@@ -901,16 +935,12 @@ impl Reader<'_> {
             let Some(script) = manifest.script(&name) else {
                 continue;
             };
-            if self.seen.insert((path.clone(), name)) {
-                self.text(
-                    script,
-                    &mut Context {
-                        file: file.clone(),
-                        directory: manifest.directory.clone(),
-                        current: Some(manifest.directory.clone()),
-                    },
-                );
-            }
+            let source = Source {
+                file: file.clone(),
+                part: name,
+            };
+            let directory = manifest.directory.clone();
+            self.source(source, script, directory.clone(), Some(directory));
         }
     }
 
@@ -1043,8 +1073,8 @@ fn no_file(word: &Word) -> String {
     format!("no file {}", word.raw)
 }
 
-/// The `cargo test` or the `cargo build` in the words of one command. The word
-/// `cargo` can be in each position, because an unknown program can run it.
+/// The command of cargo with a slow subcommand in the words of one command. The
+/// word `cargo` can be in each position, because an unknown program can run it.
 ///
 /// `Err` holds a `cargo` command whose subcommand is not known: no literal
 /// subcommand follows, and one of its words holds an expansion.

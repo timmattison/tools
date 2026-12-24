@@ -32,7 +32,7 @@ impl Reader<'_> {
                     self.list(list, &Input::Inherited, context);
                 }
             }
-            Err(error) => self.refuse(&context.file, format!("shell syntax: {error}")),
+            Err(error) => self.refuse(&context.source.file, format!("shell syntax: {error}")),
         }
     }
 
@@ -285,7 +285,7 @@ impl Reader<'_> {
             Ok(pieces) => self.pieces(&pieces, raw, &mut word, context),
             Err(error) => {
                 word.has_expansion = true;
-                self.refuse(&context.file, format!("shell syntax: {error}"));
+                self.refuse(&context.source.file, format!("shell syntax: {error}"));
             }
         }
         word
@@ -339,7 +339,7 @@ impl Reader<'_> {
                     word.text.clear();
                     word.has_expansion = true;
                     let Some(source) = raw.get(*start_index..*end_index) else {
-                        self.refuse(&context.file, "shell syntax: a lost expansion");
+                        self.refuse(&context.source.file, "shell syntax: a lost expansion");
                         continue;
                     };
                     let inner = match piece {
