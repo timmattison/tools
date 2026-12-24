@@ -277,8 +277,9 @@ impl Form {
     ///
     /// An undo or a redo can also remove the marker, change its content, or
     /// give its id to a different marker. Thus a form whose marker the project
-    /// holds with a different content, or does not hold, is the default form. A
-    /// change that gives back the exact marker gives back this form too.
+    /// holds with a different content, or does not hold, is the default form.
+    /// The panel does not keep that default form, thus a change that gives back
+    /// the exact marker gives back this form too.
     fn for_annotations(&self, annotations: &[AnnotationMarker]) -> Self {
         let Some(target) = &self.target else {
             return self.clone();
@@ -362,6 +363,14 @@ pub(super) fn AnnotationsPanel(
     on_result: EventHandler<Result<(), String>>,
 ) -> Element {
     let mut form = use_signal(Form::default);
+    // The new times of a drag go into the form itself. Thus an undo cannot
+    // give back a time that a person typed before the drag.
+    use_effect(move || {
+        let next = current_form(form, loaded);
+        if next.target.is_some() && next.target != form.peek().target {
+            form.set(next);
+        }
+    });
     let rows = rows_of(loaded.read().as_ref());
     let shown = current_form(form, loaded);
     let button_label = if shown.target.is_some() {
