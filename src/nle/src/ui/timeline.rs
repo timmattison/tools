@@ -1295,7 +1295,9 @@ struct RedactionRow {
 }
 
 impl RedactionRow {
-    /// The row of `mark` in `frame`.
+    /// The row of `mark`, a mark that `redaction_marks` gives for `frame`. A
+    /// mark that starts before the window shows at the left edge, because its
+    /// last event is in the window.
     fn of(mark: &RedactionMark, frame: Frame) -> Self {
         let (start, end) = (format_clock(mark.start, true), format_clock(mark.end, true));
         let place = if start == end {
@@ -1311,7 +1313,7 @@ impl RedactionRow {
             ),
         };
         Self {
-            x: frame.x_of(mark.start),
+            x: frame.x_of(mark.start).max(0.0),
             label,
             description,
         }
