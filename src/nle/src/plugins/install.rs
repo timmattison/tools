@@ -247,6 +247,19 @@ fn cannot_use(path: &Path, source: io::Error) -> InstallError {
     }
 }
 
+/// The lock of a plugins directory. An install holds it from its first file to
+/// its last, and a recovery holds it too. The system releases the lock of a
+/// process that ends, thus a crash does not keep it.
+struct Lock(File);
+
+impl Lock {
+    /// Takes the lock of `directory`, or gives `None` when a different install or
+    /// a different recovery holds it.
+    fn take(directory: &Path) -> io::Result<Option<Self>> {
+        File::create(directory.join(LOCK_FILE)).map(|file| Some(Self(file)))
+    }
+}
+
 /// The place of a plugin in the plugins directory.
 struct Place {
     /// The folder that the plugin gets.

@@ -360,3 +360,155 @@ fn a_directory_that_cannot_be_written_gives_its_path() {
     let path = directory.path.display().to_string();
     assert!(error.to_string().contains(&path), "{error}");
 }
+
+/// Leaves the directory as a crash leaves it during `update`, after the first
+/// rename. A crash runs no drop.
+fn crash_between_the_renames(directory: &Directory, update: &Download) {
+    let name = update.manifest().name();
+    let place = Place::find(&directory.path, name, update.source()).expect("a place");
+    let new = write(update, &directory.path).expect("a new folder");
+    let old = place.old.expect("an installed copy");
+    let old = OldCopy::set_aside(old, &directory.path, name).expect("the first rename");
+    std::mem::forget((new, old));
+}
+
+/// Leaves the directory as a crash leaves it during `update`, after the second
+/// rename.
+fn crash_after_the_renames(directory: &Directory, update: &Download) {
+    crash_between_the_renames(directory, update);
+    let names = directory.names();
+    let new = names.iter().find(|name| name.starts_with(NEW_PREFIX));
+    let new = directory.path.join(new.expect("a new folder"));
+    fs::rename(new, directory.path.join(GRID)).expect("the second rename");
+}
+
+/// The fate of each folder: the old copy goes back into its place, and the new
+/// folder goes away.
+#[test]
+fn after_a_crash_between_the_two_renames_the_next_start_loads_the_old_copy() {
+    for renamed in [None, Some("My Grid 日本語")] {
+        let directory = Directory::new();
+        directory.install(&grid("1.0.0")).expect("an install");
+        if let Some(name) = renamed {
+            let folder = directory.path.join(GRID);
+            fs::rename(folder, directory.path.join(name)).expect("a new name");
+        }
+        crash_between_the_renames(&directory, &grid("2.0.0"));
+        let names = directory.names();
+        assert!(names.iter().all(|name| name.starts_with('.')), "{names:?}");
+        assert_eq!(names.len(), 2, "{names:?}");
+
+        assert_eq!(directory.loaded(), only_grid("1.0.0"));
+        assert_eq!(directory.names(), [GRID]);
+        directory.install(&grid("2.0.0")).expect("an update");
+        assert_eq!(directory.loaded(), only_grid("2.0.0"));
+    }
+}
+
+/// The fate of the folder: the old copy goes away.
+#[test]
+fn after_a_crash_behind_the_two_renames_the_next_start_loads_the_new_copy() {
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    crash_after_the_renames(&directory, &grid("2.0.0"));
+    assert_eq!(directory.names(), [".nle-old-snap-to-grid", GRID]);
+    assert_eq!(directory.loaded(), only_grid("2.0.0"));
+    assert_eq!(directory.names(), [GRID]);
+}
+
+/// An editor can also install before it loads again.
+#[test]
+fn an_install_after_a_crash_does_not_need_a_start_before_it() {
+    for crash in [crash_between_the_renames, crash_after_the_renames] {
+        let directory = Directory::new();
+        directory.install(&grid("1.0.0")).expect("an install");
+        crash(&directory, &grid("2.0.0"));
+        directory.install(&grid("3.0.0")).expect("an update");
+        assert_eq!(directory.names(), [GRID]);
+        assert_eq!(directory.loaded(), only_grid("3.0.0"));
+    }
+}
+
+/// The folder of the crash holds a complete plugin, thus only its name stops the
+/// load. Each other hidden folder belongs to the person.
+#[test]
+fn a_temporary_folder_of_a_crash_does_not_load_and_goes_away() {
+    let directory = Directory::new();
+    fs::create_dir_all(&directory.path).expect("the directory");
+    std::mem::forget(write(&grid("1.0.0"), &directory.path).expect("a new folder"));
+    for kept in [".git", ".nle", ".my-old-plugin"] {
+        install_in(SPAN_FORM, &directory.path.join(kept));
+    }
+    fs::write(directory.path.join(".nle-new-notes"), "a file").expect("a file");
+    assert_eq!(directory.names().len(), 5);
+
+    assert_eq!(directory.loaded(), []);
+    assert_eq!(
+        directory.names(),
+        [".git", ".my-old-plugin", ".nle", ".nle-new-notes"]
+    );
+}
+
+#[test]
+fn a_start_during_an_install_changes_no_folder_of_it() {
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    let lock = Lock::take(&directory.path).expect("a lock file");
+    let lock = lock.expect("a free lock");
+    crash_between_the_renames(&directory, &grid("2.0.0"));
+    let during = directory.files();
+    assert_eq!(directory.loaded(), []);
+    assert_eq!(directory.files(), during);
+
+    drop(lock);
+    assert_eq!(directory.loaded(), only_grid("1.0.0"));
+}
+
+#[test]
+fn two_installs_at_the_same_time_are_refused() {
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    let before = directory.files();
+    let lock = Lock::take(&directory.path).expect("a lock file");
+    let error = directory
+        .install(&grid("2.0.0"))
+        .expect_err("a busy directory");
+    assert!(matches!(error, InstallError::Busy), "{error}");
+    assert_eq!(directory.files(), before);
+    drop(lock);
+    directory.install(&grid("2.0.0")).expect("an update");
+}
+
+/// A directory in the place of the lock file stops the recovery for each user.
+#[test]
+fn a_recovery_that_fails_shows_each_folder_and_the_next_step() {
+    let directory = Directory::new();
+    directory.install(&grid("1.0.0")).expect("an install");
+    crash_between_the_renames(&directory, &grid("2.0.0"));
+    let lock = directory.path.join(LOCK_FILE);
+    fs::remove_file(&lock).ok();
+    fs::create_dir(&lock).expect("a directory");
+
+    let plugins = directory.load();
+    let failed: Vec<(String, &str)> = plugins
+        .failed
+        .iter()
+        .map(|failed| (folder_name(&failed.folder), failed.reason.as_str()))
+        .collect();
+    let [(new, new_reason), (old, old_reason)] = &failed[..] else {
+        panic!("{failed:?}");
+    };
+    assert!(new.starts_with(NEW_PREFIX), "{new}");
+    assert!(new_reason.contains("Delete the folder"), "{new_reason}");
+    assert_eq!(old, ".nle-old-snap-to-grid");
+    let step = "Rename the folder to `snap-to-grid`";
+    assert!(old_reason.contains(step), "{old_reason}");
+}
+
+#[test]
+fn a_load_with_no_rest_of_a_crash_writes_no_lock_file() {
+    let directory = Directory::new();
+    install_in(EVENT_FORM, &directory.path.join("by-hand"));
+    assert_eq!(directory.loaded().len(), 1);
+    assert!(!directory.path.join(LOCK_FILE).exists());
+}
