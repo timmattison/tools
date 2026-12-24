@@ -514,6 +514,7 @@ fn the_walk_skips_what_is_not_source_of_the_repository() {
         .write("repo/generated/Cargo.toml", "[")
         .write("repo/target/package/Cargo.toml", "[")
         .write("repo/node_modules/x/Cargo.toml", "[")
+        .write("repo/.hidden/Cargo.toml", "[")
         .write("repo/linked/Cargo.toml", "[");
     fixture.assert_clean("the main checkout");
 
@@ -522,6 +523,16 @@ fn the_walk_skips_what_is_not_source_of_the_repository() {
         .write("repo/linked/Cargo.toml", ROOT_MANIFEST)
         .run(&["audit", "repo/linked"]);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn the_exclude_file_of_one_checkout_excludes_nothing() {
+    let run = Fixture::clean()
+        .git(REPOSITORY, &["init", "--quiet"])
+        .write("repo/.git/info/exclude", "/tools/\n")
+        .write("repo/tools/Cargo.toml", "[")
+        .audit();
+    assert_eq!(run.code, Some(2), "{}", run.stdout);
 }
 
 #[test]
@@ -1111,7 +1122,10 @@ fn a_script_of_package_json_is_read() {
     assert_hook("pnpm check\n", &[("package.json", &package("tsc"))], &[]);
     for hook in [
         "pnpm --dir web check\n",
+        "pnpm --dir=web check\n",
         "pnpm -C web run check\n",
+        "npm --prefix web run check\n",
+        "yarn --cwd web check\n",
         "cd web && pnpm check\n",
     ] {
         assert_hook(
@@ -1120,18 +1134,25 @@ fn a_script_of_package_json_is_read() {
             &[("web/package.json", SLOW, 1)],
         );
     }
-    // npm, pnpm and yarn run `precheck` before `check`.
-    assert_hook(
-        "pnpm check\n",
-        &[
-            (
-                "package.json",
-                "{\"scripts\": {\"check\": \"tsc\", \"precheck\": \"./slow.sh\"}}",
-            ),
-            ("slow.sh", "cargo test\n"),
-        ],
-        &[("slow.sh", SLOW, 1)],
-    );
+    // npm, pnpm and yarn run `precheck` before `check`, and `postcheck` after it.
+    for name in ["precheck", "postcheck"] {
+        let scripts = format!("{{\"check\": \"tsc\", \"{name}\": \"./slow.sh\"}}");
+        assert_hook(
+            "pnpm check\n",
+            &[
+                ("package.json", &format!("{{\"scripts\": {scripts}}}")),
+                ("slow.sh", "cargo test\n"),
+            ],
+            &[("slow.sh", SLOW, 1)],
+        );
+    }
+    // A script of a dependency is not a script of the repository.
+    for hook in [
+        "./node_modules/x/run.sh\n",
+        "cd node_modules/x && ./run.sh\n",
+    ] {
+        assert_hook(hook, &[("node_modules/x/run.sh", "cargo test\n")], &[]);
+    }
 }
 
 #[test]
