@@ -1656,6 +1656,10 @@ fn each_spelling_of_the_arguments_is_read() {
         ("${@:-cargo test}", "run"),
         ("\"${@: -1}\"", "run x ./scripts/gone"),
         ("\"${@:0}\"", "run"),
+        ("\"${@:1:1}\" fmt", "run cargo"),
+        // The function gives the subcommand, and the call gives the program.
+        ("\"$@\" test", "run cargo"),
+        ("$@ --locked test", "run cargo"),
     ] {
         let hook = format!("run() {{ {body}; }}\n{call}\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
@@ -1679,6 +1683,9 @@ fn eval_reads_the_arguments_of_its_function() {
         "run() { $@; }\nrun \"cargo test\"\n",
         "run() { eval \"$*\"; }\nrun \"cd web && cargo test\"\n",
         "step() { $@; }\nmain() { step \"$@\"; }\nmain \"cargo test\"\n",
+        "run() { $@; }\nrun \"cargo test $PWD/scripts/fast.sh\"\n",
+        "run() { eval \"$*\"; }\nrun echo ';' cargo test\n",
+        "run() { eval \"$@\"; }\nrun 'true;cargo' test\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
     }
