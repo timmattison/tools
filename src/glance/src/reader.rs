@@ -9,7 +9,10 @@
 
 use std::fmt;
 
+use crate::host::HostName;
+use crate::live::Kernel;
 use crate::procfs::ParseError;
+use crate::sample::Reading;
 
 #[cfg(target_os = "linux")]
 pub use linux::Reader;
@@ -39,6 +42,18 @@ impl From<ParseError> for ReadError {
             call: error.file(),
             reason: error.reason().to_owned(),
         }
+    }
+}
+
+impl Kernel for Reader {
+    type Error = ReadError;
+
+    fn read(&self) -> Result<Reading, ReadError> {
+        Reader::read(self)
+    }
+
+    fn host_name(&self) -> &HostName {
+        Reader::host_name(self)
     }
 }
 
