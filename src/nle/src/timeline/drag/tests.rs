@@ -1346,7 +1346,15 @@ fn a_drop_on_the_track_that_an_undo_gave_back_during_the_drag_gives_no_edit() {
 
 #[test]
 fn a_drop_that_changes_one_of_the_times_that_the_project_holds_gives_an_edit() {
-    let cases: [UndoCase; 2] = [
+    let cases: [UndoCase; 3] = [
+        // The project holds the start of the edit, but not its in point.
+        (
+            Grip::Start,
+            22.0,
+            placed(7.0, 15.0, 22.0),
+            placed(3.0, 15.0, 20.0),
+            20.0,
+        ),
         // The project holds the in point of the edit, but not its start.
         (
             Grip::Start,
