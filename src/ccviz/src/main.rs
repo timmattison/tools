@@ -9,7 +9,10 @@ use std::process::ExitCode;
 
 use ccviz::stream::StreamArgs;
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Args as _, Command, Parser, Subcommand};
+
+/// The subcommand of [`View::Stream`], as its usage line names it.
+const STREAM_COMMAND: &str = "ccviz stream";
 
 /// Draws pictures of the work in the Claude Code transcripts
 #[derive(Parser)]
@@ -33,7 +36,7 @@ enum View {
 fn main() -> ExitCode {
     let View::Stream(args) = Cli::parse().view;
     let query = args.query().unwrap_or_else(|error| {
-        Cli::command()
+        StreamArgs::augment_args(Command::new(STREAM_COMMAND))
             .error(ErrorKind::ArgumentConflict, error)
             .exit()
     });
