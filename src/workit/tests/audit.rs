@@ -611,6 +611,7 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
     for hook in [
         "cargo test\n",
         "cargo t\n",
+        "cargo 2>&1 test\n",
         "cargo build --workspace\n",
         "cargo b\n",
         "cargo nextest run\n",
@@ -660,6 +661,7 @@ fn a_hook_with_fast_checks_is_clean() {
         "cargo $FLAGS fmt --check\n",
         "\"$HOME/.cargo/bin/cargo\" fmt\n",
         "command -v cargo\n",
+        "cargo 2 >/dev/null test\n",
     ] {
         assert_hook(hook, &[("scripts/fast.sh", "cargo test\n")], &[]);
     }
@@ -781,6 +783,7 @@ fn a_command_that_the_audit_cannot_follow_is_not_read_and_never_clean() {
         "pnpm --filter web check\n",
         "pnpm -r run check\n",
         "cargo \"$SUBCOMMAND\"\n",
+        "cargo \"$SUBCOMMAND\" 2>/dev/null\n",
         "cargo() { command cargo \"$@\"; }\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
