@@ -255,7 +255,9 @@ pub struct Settings<'a> {
 /// A host whose view holds an error has the failure mark in its band, and the
 /// other bands continue. A failed host and a failed send do not stop the run.
 /// Each one says one line when the failure starts and one line when it ends. A
-/// failure of the sends ends when the sends work for 10 seconds in a row.
+/// failure of a host also says one line for each other [`Cause`] that it gets
+/// before it ends, because each cause has its own next step. A failure of the
+/// sends ends when the sends work for 10 seconds in a row.
 pub fn run<K: Kernel>(
     outside: &mut impl Outside,
     hosts: &mut Bands<LiveHost<K>>,
@@ -281,7 +283,8 @@ pub fn run<K: Kernel>(
 
         for (host, failure) in hosts.iter_mut().zip(failures.iter_mut()) {
             host.update(now);
-            if let Some(change) = failure.observe(host.view().failure(), now) {
+            let error = host.view().failure().map(|error| (error.cause, error));
+            if let Some(change) = failure.observe(error, now) {
                 outside.say(&host_line(&change, &host.origin()));
             }
         }
@@ -297,11 +300,12 @@ pub fn run<K: Kernel>(
     }
 }
 
-/// The line that tells the start or the end of the failure of one host.
+/// The line that tells the start, a new cause, or the end of the failure of one
+/// host.
 ///
 /// The line names a second host by its destination, also with `--resolve`. The
-/// destination is the text that the person typed, and it is the same in both
-/// lines.
+/// destination is the text that the person typed, and it is the same in each
+/// line.
 fn host_line(change: &Change<&Failure>, origin: &Origin<'_>) -> String {
     let Origin { host, destination } = origin;
     match (change, destination) {
@@ -377,11 +381,11 @@ fn send(
     outside: &mut impl Outside,
     packets: &[Vec<u8>],
     address: &Address,
-    sends: &mut Outage,
+    sends: &mut Outage<()>,
     now: Instant,
 ) {
     let error = outside.send(packets).err().map(|error| error.to_string());
-    match sends.observe(error.as_deref(), now) {
+    match sends.observe(error.as_deref().map(|reason| ((), reason)), now) {
         Some(Change::Started(reason)) => outside.say(&format!(
             "cannot send to the matrix at {address}: {reason}. \
              glance sends again at least one time each second. \
@@ -396,63 +400,61 @@ fn send(
     }
 }
 
-/// The start or the end of a failure.
+/// What a person must know about a failure.
 enum Change<R> {
-    /// The failure started, for this reason.
+    /// The failure started, or it has a new kind, for this reason.
     Started(R),
     /// The failure ended.
     Ended,
 }
 
 /// Watches one thing that the run does again and again, so that a failure which
-/// stays says one line and not one line each time.
+/// stays says one line for each kind `K` and not one line each time.
 #[derive(Debug)]
-struct Outage {
+struct Outage<K> {
     /// How long the tries must work in a row before a failure is over.
     proof: Duration,
-    state: State,
+    /// The kinds that the failure told. With no kind, there is no failure.
+    told: Vec<K>,
+    /// The time of the run since which the tries work, during a failure.
+    works_since: Option<Instant>,
 }
 
-/// What the last tries of an [`Outage`] showed.
-#[derive(Debug)]
-enum State {
-    /// There is no failure.
-    Works,
-    /// The last try failed.
-    Fails,
-    /// The tries work since this time of the run, and the failure is not over.
-    WorksSince(Instant),
-}
-
-impl Outage {
+impl<K: PartialEq> Outage<K> {
     /// A watch whose failure is over after the tries work for `proof` in a row.
-    fn ends_after(proof: Duration) -> Outage {
+    fn ends_after(proof: Duration) -> Outage<K> {
         Outage {
             proof,
-            state: State::Works,
+            told: Vec::new(),
+            works_since: None,
         }
     }
 
-    /// Takes the result of one more try at the time `now` of the run: the reason
-    /// of its failure, or `None` when it worked. Gives the start or the end of a
-    /// failure, when this try makes one.
-    fn observe<R>(&mut self, error: Option<R>, now: Instant) -> Option<Change<R>> {
-        if let Some(reason) = error {
-            let before = std::mem::replace(&mut self.state, State::Fails);
-            return matches!(before, State::Works).then_some(Change::Started(reason));
+    /// Takes the result of one more try at the time `now` of the run: the kind
+    /// and the reason of its failure, or `None` when it worked.
+    ///
+    /// Gives the reason when the failure did not tell this kind yet. A kind that
+    /// comes back gives nothing, so a failure that changes its kind at each try
+    /// is not a line at each try. Gives the end of the failure one time.
+    fn observe<R>(&mut self, error: Option<(K, R)>, now: Instant) -> Option<Change<R>> {
+        if let Some((kind, reason)) = error {
+            self.works_since = None;
+            if self.told.contains(&kind) {
+                return None;
+            }
+            self.told.push(kind);
+            return Some(Change::Started(reason));
         }
-        let since = match self.state {
-            State::Works => return None,
-            State::Fails => now,
-            State::WorksSince(since) => since,
-        };
-        if now.saturating_duration_since(since) >= self.proof {
-            self.state = State::Works;
-            Some(Change::Ended)
-        } else {
-            self.state = State::WorksSince(since);
-            None
+        if self.told.is_empty() {
+            return None;
         }
+        let since = *self.works_since.get_or_insert(now);
+        if now.saturating_duration_since(since) < self.proof {
+            return None;
+        }
+        self.told.clear();
+        self.works_since = None;
+        Some(Change::Ended)
     }
 }
 
