@@ -172,9 +172,10 @@ right edge of the bar to change its duration:
   snaps to no target goes to the nearest whole millisecond, or back to its value
   before the drag when that is as near.
 - The whole bar stays in the timeline. The start stops at time 0, and the end
-  stops at the end of the timeline, where the last clip stops. When a short clip
-  ends a long clip, the end stops where the clips stop to play. A bar that
-  passed that end before a move goes wholly into the timeline.
+  stops at the end of the last clip. If a short clip ends a long clip, the end
+  stops at the end of the short clip, because the render drops an annotation
+  that starts later. A move puts a bar that passed that end before the drag
+  wholly into the timeline.
 - During the drag, only the bar changes, and its text gives the new times. The
   project changes at the release, with one edit, thus one **Undo** puts the
   annotation back.
