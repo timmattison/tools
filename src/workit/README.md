@@ -103,8 +103,15 @@ A command whose name comes from a variable, for example `$RUNNER test`, gets `pr
 the options and the toolchain of a `cargo` command can come from a variable. If no literal subcommand follows,
 for example in `cargo "$@"`, the audit gives `pre-commit-not-read`.
 
-The body of a here-document is text. The audit reads only its command substitutions, and it reads
-nothing of a body whose tag has a quote or a backslash.
+The audit reads the shell text that a command runs: the text of `sh -c`, `eval` and `trap`, and a
+here-document or a here-string that a shell reads. For each other program, the body of a here-document is text.
+The audit then reads only its command substitutions, and none if the tag has a quote or a backslash.
+
+These also get `pre-commit-not-read`:
+
+- A shell that reads its commands from a pipe or a file, for example `curl ... | sh` or `sh < checks`.
+- Code of a different language in an argument (`-e`, `-p`, `-c`, `--eval`, `--print`), for example `node -e`.
+- An interpreter of a different language that reads a pipe, a file or a here-document, and names no script.
 
 The audit does not see a slow command that a program starts from its own config, for example `make`, `just` or
 `lint-staged`.
