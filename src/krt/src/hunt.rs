@@ -4476,8 +4476,8 @@ mod tests {
         .expect("the hunt must finish");
         assert!(hunted.asked.is_empty(), "the hunt traced no destination");
         assert_eq!(
-            counts(&hunted.summary),
-            "0/2 reached   0/64 targets   0 partial   0ms"
+            measured(&hunted.summary),
+            "0/2 reached   0/64 targets   0 partial"
         );
     }
 
