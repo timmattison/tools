@@ -12,6 +12,7 @@
 // crate stays portable and this test target stands on Unix only.
 #![cfg(unix)]
 
+use gitscratch::testing::executable::write_executable;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -675,6 +676,47 @@ fn a_section_the_kernel_can_refuse_says_so_on_standard_output() {
         assert!(
             !section.contains("none found"),
             "{flag} never reads as a process that holds nothing; stdout: {stdout}"
+        );
+    }
+}
+
+/// An `lsof` that acts as `lsof` does on a host with an overlay mount that it
+/// cannot stat. It finds no match, thus it exits 1. Without `-w`, it also
+/// writes its warning about the mount.
+const LSOF_WITH_A_MOUNT_WARNING: &str = r#"#!/bin/sh
+for argument; do [ "$argument" = "-w" ] && exit 1; done
+echo "lsof: WARNING: can't stat() overlay file system /overlay" >&2
+echo "      Output information may be incomplete." >&2
+exit 1
+"#;
+
+/// A warning of `lsof` about a mount says nothing about the process. Thus it
+/// must not turn an empty section into a failure.
+#[test]
+fn a_mount_warning_of_lsof_leaves_an_empty_section_empty() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    write_executable(&directory.path().join("lsof"), LSOF_WITH_A_MOUNT_WARNING)
+        .expect("write the fake lsof");
+    let child = Sleeper::spawn(&unique_token("spv_mount_warning_"), &[]);
+
+    for (flag, heading) in [
+        ("--lsof", "Open files for"),
+        ("--net", "Network connections for"),
+    ] {
+        let (ok, stdout, stderr) = run(spv()
+            .args([flag, &child.pid().to_string()])
+            .env("PATH", directory.path())
+            .output()
+            .expect("spv runs"));
+
+        assert!(ok, "{flag} should succeed; stderr: {stderr}");
+        assert!(
+            unavailable_line(&stdout, heading).is_none(),
+            "{flag} is not unavailable because of a warning; stdout: {stdout}"
+        );
+        assert!(
+            after_heading(&stdout, heading).contains("none"),
+            "{flag} says that it found nothing; stdout: {stdout}"
         );
     }
 }
