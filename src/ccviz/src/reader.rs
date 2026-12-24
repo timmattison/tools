@@ -8,10 +8,36 @@
 //! An [`Entry`] holds the time, names, and numbers. It never holds the text of
 //! a prompt, of an answer, or of a tool call, thus no view can show that text.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use claude_transcript::Record;
+use rayon::prelude::*;
+use serde_json::value::RawValue;
+use walkdir::WalkDir;
+
+/// The extension of a transcript.
+const TRANSCRIPT_EXTENSION: &str = "jsonl";
+/// The end of the name of a directory that holds the worktrees of a repository.
+const WORKTREES_SUFFIX: &str = "-worktrees";
+
+const KEY_TYPE: &str = "type";
+const KEY_TIMESTAMP: &str = "timestamp";
+const KEY_MESSAGE: &str = "message";
+const KEY_ID: &str = "id";
+const KEY_MODEL: &str = "model";
+const KEY_USAGE: &str = "usage";
+const KEY_INPUT_TOKENS: &str = "input_tokens";
+const KEY_OUTPUT_TOKENS: &str = "output_tokens";
+const KEY_CONTENT: &str = "content";
+const KEY_NAME: &str = "name";
+const TYPE_USER: &str = "user";
+const TYPE_ASSISTANT: &str = "assistant";
+const TYPE_TOOL_USE: &str = "tool_use";
 
 /// One entry of a transcript, of the type `user` or `assistant`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +111,7 @@ struct TranscriptFile {
 #[error("cannot list the projects directory {}: {source}", path.display())]
 pub struct FindError {
     path: PathBuf,
-    source: std::io::Error,
+    source: io::Error,
 }
 
 impl Transcripts {
@@ -99,11 +125,40 @@ impl Transcripts {
     ///
     /// Returns a [`FindError`] when `projects_dir` itself cannot be listed, for
     /// example because it does not exist.
-    pub fn find(_projects_dir: &Path) -> Result<Self, FindError> {
-        Ok(Self {
+    pub fn find(projects_dir: &Path) -> Result<Self, FindError> {
+        std::fs::read_dir(projects_dir).map_err(|source| FindError {
+            path: projects_dir.to_path_buf(),
+            source,
+        })?;
+        let mut found = Self {
             files: Vec::new(),
             unreadable: 0,
-        })
+        };
+        let walk = WalkDir::new(projects_dir)
+            .follow_links(true)
+            .sort_by_file_name();
+        for item in walk {
+            let file = item.and_then(|item| {
+                let is_transcript = item.file_type().is_file()
+                    && item
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == TRANSCRIPT_EXTENSION);
+                if !is_transcript {
+                    return Ok(None);
+                }
+                let bytes = item.metadata()?.len();
+                Ok(Some(TranscriptFile {
+                    path: item.into_path(),
+                    bytes,
+                }))
+            });
+            match file {
+                Ok(file) => found.files.extend(file),
+                Err(_) => found.unreadable += 1,
+            }
+        }
+        Ok(found)
     }
 
     /// The count of the files.
@@ -123,12 +178,169 @@ impl Transcripts {
     /// After each file, `on_file` gets the size of that file in bytes. The
     /// calls come from different threads.
     #[must_use]
-    pub fn read(&self, _on_file: impl Fn(u64) + Sync) -> Reading {
-        Reading {
+    pub fn read(&self, on_file: impl Fn(u64) + Sync) -> Reading {
+        // The global pool of rayon has one thread for each processor.
+        let files: Vec<FileReading> = self
+            .files
+            .par_iter()
+            .map(|file| {
+                let reading = read_file(&file.path);
+                on_file(file.bytes);
+                reading
+            })
+            .collect();
+
+        let mut reading = Reading {
             unreadable: self.unreadable,
             ..Reading::default()
+        };
+        for file in files {
+            reading.entries.extend(file.entries);
+            reading.skipped_lines += file.skipped_lines;
+            if file.complete {
+                reading.files += 1;
+            } else {
+                reading.unreadable += 1;
+            }
+        }
+        reading
+    }
+}
+
+/// What one transcript gave.
+#[derive(Default)]
+struct FileReading {
+    entries: Vec<Entry>,
+    skipped_lines: usize,
+    /// Whether the reader read the file to its end.
+    complete: bool,
+}
+
+/// Reads one transcript. The entries before a fault stay in the result.
+fn read_file(path: &Path) -> FileReading {
+    let mut reading = FileReading::default();
+    let Ok(file) = File::open(path) else {
+        return reading;
+    };
+    let mut file = BufReader::new(file);
+    let mut names = Names::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match file.read_until(b'\n', &mut line) {
+            Ok(0) => {
+                reading.complete = true;
+                return reading;
+            }
+            Ok(_) => match read_line(&line, &mut names) {
+                Line::Used(entry) => reading.entries.push(entry),
+                Line::NotUsed => {}
+                Line::Faulty => reading.skipped_lines += 1,
+            },
+            Err(_) => return reading,
         }
     }
+}
+
+/// The names of one transcript. Each name is in memory one time, because a
+/// transcript repeats its project and its model on each line.
+#[derive(Default)]
+struct Names(HashSet<Arc<str>>);
+
+impl Names {
+    fn shared(&mut self, name: &str) -> Arc<str> {
+        if let Some(shared) = self.0.get(name) {
+            return Arc::clone(shared);
+        }
+        let shared: Arc<str> = name.into();
+        self.0.insert(Arc::clone(&shared));
+        shared
+    }
+}
+
+/// What the reader does with one line.
+enum Line {
+    /// The line is an entry of the pictures.
+    Used(Entry),
+    /// The line is correct, but it is not an entry of the pictures.
+    NotUsed,
+    /// The reader cannot use the line.
+    Faulty,
+}
+
+/// Reads one line of a transcript.
+fn read_line(line: &[u8], names: &mut Names) -> Line {
+    if line.trim_ascii().is_empty() {
+        return Line::NotUsed;
+    }
+    let Some(record) = Record::parse(line) else {
+        return Line::Faulty;
+    };
+    let is_answer = match record.get::<String>(KEY_TYPE).as_deref() {
+        Some(TYPE_USER) => false,
+        Some(TYPE_ASSISTANT) => true,
+        _ => return Line::NotUsed,
+    };
+    if !record.has_key(KEY_TIMESTAMP) {
+        return Line::NotUsed;
+    }
+    let Some(time) = record
+        .get::<String>(KEY_TIMESTAMP)
+        .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+    else {
+        return Line::Faulty;
+    };
+    Line::Used(Entry {
+        time: time.to_utc(),
+        project: record.cwd().map(|cwd| names.shared(project_name(&cwd))),
+        role: if is_answer {
+            Role::Assistant(read_answer(&record, names))
+        } else {
+            Role::User
+        },
+    })
+}
+
+/// Reads the `message` of an entry of the type `assistant`.
+///
+/// Each field stands alone. A field that is missing, or that has a wrong type,
+/// does not cost the other fields.
+fn read_answer(entry: &Record<'_>, names: &mut Names) -> Answer {
+    let Some(message) = object(entry, KEY_MESSAGE) else {
+        return Answer::default();
+    };
+    let usage = object(&message, KEY_USAGE);
+    let tokens = |key| {
+        usage
+            .as_ref()
+            .and_then(|usage| usage.get::<u64>(key))
+            .unwrap_or(0)
+    };
+    // The content of an answer is an array. Each other form holds no tool call.
+    let content: Vec<&RawValue> = message
+        .raw(KEY_CONTENT)
+        .and_then(|content| serde_json::from_str(content.get()).ok())
+        .unwrap_or_default();
+    Answer {
+        message_id: message.get::<String>(KEY_ID).map(String::into_boxed_str),
+        model: message
+            .get::<String>(KEY_MODEL)
+            .map(|model| names.shared(&model)),
+        input_tokens: tokens(KEY_INPUT_TOKENS),
+        output_tokens: tokens(KEY_OUTPUT_TOKENS),
+        tools: content
+            .into_iter()
+            .filter_map(|item| Record::parse(item.get().as_bytes()))
+            .filter(|item| item.get::<String>(KEY_TYPE).as_deref() == Some(TYPE_TOOL_USE))
+            .filter_map(|item| item.get::<String>(KEY_NAME))
+            .map(|name| names.shared(&name))
+            .collect(),
+    }
+}
+
+/// The object that `record` holds as the value of `key`.
+fn object<'a>(record: &Record<'a>, key: &str) -> Option<Record<'a>> {
+    Record::parse(record.raw(key)?.get().as_bytes())
 }
 
 /// The project that a working directory belongs to.
@@ -138,7 +350,23 @@ impl Transcripts {
 /// directory counts. Each other path belongs to its last component.
 #[must_use]
 pub fn project_name(cwd: &str) -> &str {
-    cwd
+    let mut components =
+        Path::new(cwd)
+            .components()
+            .rev()
+            .filter_map(|component| match component {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            });
+    let Some(last) = components.next() else {
+        return cwd;
+    };
+    components
+        .find_map(|name| {
+            name.strip_suffix(WORKTREES_SUFFIX)
+                .filter(|repository| !repository.is_empty())
+        })
+        .unwrap_or(last)
 }
 
 #[cfg(test)]
@@ -299,6 +527,21 @@ mod tests {
             (reading.files, reading.unreadable, reading.entries.len()),
             (2, 1, 2)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fault_in_the_walk_is_counted_and_the_run_continues() {
+        let store = Store::new().with("p/a.jsonl", &[USER]);
+        std::os::unix::fs::symlink(
+            store.dir.path().join("missing"),
+            store.dir.path().join("p/broken.jsonl"),
+        )
+        .expect("the link");
+
+        let reading = store.read();
+
+        assert_eq!((reading.files, reading.unreadable), (1, 1));
     }
 
     #[test]
