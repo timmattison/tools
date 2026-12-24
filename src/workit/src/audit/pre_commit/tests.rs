@@ -75,7 +75,6 @@ const GAP_COMMANDS: &[&str] = &[
     "./scripts/gone",
     "bash scripts/gone",
     "$SCRIPTS/gone",
-    "./scripts/ci-$NAME.sh",
     "sh $SCRIPT",
     "yarn workspace web test",
     "pnpm --reporter silent check",

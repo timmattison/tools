@@ -6,9 +6,11 @@
 //!
 //! # Fail closed
 //!
-//! A script in a different language, and a command that names a script that the
-//! audit cannot find, get the finding `pre-commit-not-read`. They are never
-//! "clean".
+//! These get the finding `pre-commit-not-read`, and they are never "clean":
+//!
+//! - A script in a different language.
+//! - A command that names a script that the audit cannot find.
+//! - A command whose name comes from a variable, for example `$RUNNER test`.
 //!
 //! # Tokens, not the syntax tree
 //!
@@ -28,7 +30,6 @@
 //!
 //! - A slow command that a program starts from its own config, for example
 //!   `make`, `just` or `lint-staged`.
-//! - A command whose name comes from a variable, for example `$RUNNER test`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -74,6 +75,10 @@ const HERE_DOCUMENTS: [&str; 2] = ["<<", "<<-"];
 
 /// A tag with one of these characters stops each expansion in the body.
 const TAG_QUOTES: [char; 3] = ['\'', '"', '\\'];
+
+/// The arguments of a function. The reader reads them where the hook calls the
+/// function.
+const ALL_ARGUMENTS: &str = "\"$@\"";
 
 /// The programs that run the command in their arguments.
 const WRAPPERS: [&str; 14] = [
@@ -462,6 +467,7 @@ impl Reader<'_> {
         for (index, word) in words.iter().enumerate() {
             let rest = words.get(index + 1..).unwrap_or_default();
             if word.is_assignment() || (index > 0 && word.is_number()) {
+                is_after_option = false;
                 continue;
             }
             if word.is_option() {
@@ -481,9 +487,17 @@ impl Reader<'_> {
             let is_function = word
                 .literal()
                 .is_some_and(|name| self.functions.contains(name));
-            // A word that is only an expansion can be a program that runs the
-            // words after it.
-            let is_unknown = word.has_expansion && word.text.is_empty();
+            // A program with an unknown name can run the words after it.
+            let is_unknown = word.program().is_none();
+            let is_command = interpreter.is_none() && !is_after_option;
+            if is_unknown && is_command && word.raw != ALL_ARGUMENTS {
+                let command: Vec<_> = words.iter().map(|word| word.raw.as_str()).collect();
+                let command = command.join(" ");
+                self.refuse(
+                    &context.file,
+                    format!("the name of the program in `{command}` comes from a variable"),
+                );
+            }
             if is_function || is_unknown || word.is_one_of(&WRAPPERS) {
                 is_after_option = false;
                 continue;
