@@ -3842,8 +3842,10 @@ fn a_drag_of_a_bar_uses_the_zoom_and_the_scroll_of_the_view() {
     assert_eq!(first_span(&page.project()), (17.0, 5.0));
 }
 
-#[test]
-fn a_drag_of_one_bar_leaves_the_other_bar() {
+/// The start of each of two annotations, at 10 s and at 30 s, after a drag of
+/// one of their bars by 7 s: the bar at the index `pressed` of the listeners.
+/// During the drag, that bar must move, and the other bar must not change.
+fn starts_after_a_drag_of(pressed: usize) -> Vec<f64> {
     let second = AnnotationMarker {
         id: AnnotationId(2),
         ..annotation_marker(30.0, 5.0, "Deploy")
@@ -3852,24 +3854,25 @@ fn a_drag_of_one_bar_leaves_the_other_bar() {
         add_annotation(10.0, 5.0),
         Edit::AddAnnotation { annotation: second },
     ]);
-    let [bar, _other, _clip] = page.pointer_targets()[..] else {
-        panic!("two bars and a clip expected: {:?}", page.pointer_targets());
-    };
-    let starts = |project: &EditProject| -> Vec<f64> {
-        let markers = project.annotations.iter();
-        markers.map(|marker| marker.start.get()).collect()
-    };
+    let targets = page.pointer_targets();
+    assert_eq!(targets.len(), 3, "two bars and a clip expected");
+    let (bar, other) = (targets[pressed], targets[1 - pressed]);
 
     page.press_clip(bar, 240.0, BAR_Y);
     page.drag_clip_to(380.0, BAR_Y);
-    let html = page.html();
-    assert_eq!(html.matches("annotation-mark-dragged").count(), 1, "{html}");
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(bar, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id != other), "{changed:?}");
     page.drop_at(380.0, BAR_Y);
+    let project = page.project();
+    let markers = project.annotations.iter();
+    markers.map(|marker| marker.start.get()).collect()
+}
 
-    // The order of the listeners does not tell which bar the press is on.
-    let moved = starts(&page.project());
-    assert!(
-        moved == [17.0, 30.0] || moved == [10.0, 37.0],
-        "one bar moves by 7 s: {moved:?}"
-    );
+#[test]
+fn a_drag_of_one_bar_leaves_the_other_bar() {
+    // The order of the listeners does not tell which bar is the first one.
+    let mut moved = [0, 1].map(starts_after_a_drag_of);
+    moved.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(moved, [[10.0, 37.0], [17.0, 30.0]]);
 }
