@@ -116,9 +116,12 @@ const realTimeAt = (events, time) => {
   // The longest step of one frame, in milliseconds. A page in the background
   // gets no frame, and the replay does not jump when the page comes back.
   const MAX_STEP = 100;
-  // The angle between the places of two actors at one file, in radians. No actor
-  // is on the right of its file, because the name of the file is there.
-  const GOLDEN_ANGLE = 2.4;
+  // The arc of the places around a file, in radians. No actor is on the right of
+  // its file, because the name of the file is there.
+  const ARC = 1.5 * Math.PI;
+  // The way from one place to the next one, as a part of the arc. With the golden
+  // ratio, a new place is always in the largest free part.
+  const GOLDEN_PART = 0.618034;
   // The space around the tree, in pixels.
   const MARGIN = 80;
   const FONT = "12px system-ui, sans-serif";
@@ -133,6 +136,15 @@ const realTimeAt = (events, time) => {
     return { middle: (low + high) / 2, size: Math.max(1, high - low) };
   };
   const [across, down] = [extent("x"), extent("y")];
+  // The angle of each actor from its file. Two actors that are on the screen at
+  // one time have different places. The actors are in the order of their start.
+  const ends = [];
+  const angles = actors.map(({ keyframes }) => {
+    const free = ends.findIndex((end) => end < keyframes[0].time);
+    const index = free < 0 ? ends.length : free;
+    ends[index] = keyframes.at(-1).time;
+    return Math.PI / 4 + ((index * GOLDEN_PART) % 1) * ARC;
+  });
 
   let time = 0;
   let frame = null;
@@ -242,7 +254,7 @@ const realTimeAt = (events, time) => {
         return;
       }
       const alpha = Math.min(1, (time - keyframes[0].time) / FADE, (keyframes.at(-1).time - time) / FADE);
-      const angle = Math.PI / 4 + ((index * GOLDEN_ANGLE) % (1.5 * Math.PI));
+      const angle = angles[index];
       const distance = subagent ? 12 : 18;
       const center = place(position);
       const at = { x: center.x + distance * Math.cos(angle), y: center.y + distance * Math.sin(angle) };
