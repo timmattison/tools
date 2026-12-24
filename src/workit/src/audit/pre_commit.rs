@@ -661,3 +661,6 @@ fn is_shell_script(path: &Path) -> io::Result<bool> {
         None => extension.is_none(),
     })
 }
+
+#[cfg(test)]
+mod tests;
