@@ -12,7 +12,7 @@ ab_glyph = "0.2"
 anyhow.workspace = true
 childenv.workspace = true
 image.workspace = true
-imageproc = "0.25.0"
+imageproc = "0.27.0"
 # The recording of `beta` holds the events, the chapters, and the annotations.
 serde.workspace = true
 # The chapters file that FFmpeg reads.
