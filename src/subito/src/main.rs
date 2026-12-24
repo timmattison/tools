@@ -24,6 +24,7 @@
 use anyhow::{Context, Result};
 use aws_credential_types::provider::ProvideCredentials as _;
 use clap::Parser;
+use rumqttc::tokio_rustls::rustls::crypto::aws_lc_rs;
 use rumqttc::{MqttOptions, Transport};
 use std::process::ExitCode;
 use std::time::SystemTime;
@@ -117,6 +118,8 @@ fn report(error: &anyhow::Error) {
 /// connection repairs.
 #[tokio::main]
 async fn subscribe(cli: &Cli) -> Result<()> {
+    select_crypto_provider();
+
     let configuration = aws_config::defaults(aws_config::BehaviorVersion::latest())
         .load()
         .await;
@@ -176,6 +179,21 @@ async fn subscribe(cli: &Cli) -> Result<()> {
     )
     .await
     .map_err(anyhow::Error::new)
+}
+
+/// Selects `aws-lc-rs` as the crypto provider of each TLS connection.
+///
+/// rustls selects a provider itself only when the build holds one. A build of
+/// the whole workspace holds two, because a different crate turns on `ring`, and
+/// the first connection then panics. The AWS SDK names `aws-lc-rs` too, so the
+/// tool uses one provider.
+///
+/// The path goes through `rumqttc`, so the provider belongs to the copy of rustls
+/// that makes the connection.
+fn select_crypto_provider() {
+    // An error says that the process has a provider already, and rustls then uses
+    // that one. Nothing before this call selects one.
+    let _ = aws_lc_rs::default_provider().install_default();
 }
 
 /// Turns a failure to build the options of an attempt into a session failure.
