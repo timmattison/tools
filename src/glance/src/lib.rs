@@ -122,6 +122,7 @@ pub mod procfs;
 )]
 pub mod reader;
 pub mod sample;
+pub mod selection;
 pub mod sender;
 #[cfg(target_os = "macos")]
 #[expect(
