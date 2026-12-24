@@ -88,7 +88,7 @@ const FAST_COMMANDS: [&str; 13] = [
     "shellcheck scripts/checks.sh",
     "./scripts/fast.sh",
     "'$HOME/bin/tool' x",
-    "awk '{print $1}' scripts/checks.sh",
+    "awk '{print$1}' scripts/checks.sh",
     "pnpm exec eslint scripts/checks.sh",
     "pnpm lint",
     "pnpm tsc --noEmit",

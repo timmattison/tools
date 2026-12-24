@@ -169,6 +169,9 @@ const SCRIPT_DIRECTORY_WORDS: [&str; 5] = [
 /// The expansions whose value is the current directory.
 const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 
+/// The quotes that can be around a word.
+const QUOTES: [char; 2] = ['"', '\''];
+
 /// The word that stands for the words that a package manager puts at the end of
 /// a script.
 const ALL_ARGUMENTS: &str = "\"$@\"";
@@ -315,7 +318,8 @@ struct Word {
     /// The text after quote removal. When the word holds an expansion, only the
     /// text after the last one.
     text: String,
-    /// True when the word holds an expansion.
+    /// True when the word holds an expansion. One in single quotes counts too: the
+    /// first shell of `sh -c "'$RUNNER' test"` replaces it.
     has_expansion: bool,
     /// The text after quote removal, with each expansion as the script spells
     /// it. `eval` and `trap` read this text.
@@ -376,11 +380,15 @@ impl Word {
         self.child_code.push_str(child_code);
     }
 
-    /// The text of the word, when the script states all of it. In the text of
-    /// `sh -c "'$RUNNER' test"`, the first shell replaced the `$RUNNER`, thus a
-    /// `$` in quotes is also an expansion.
+    /// The text of the word, when the script states all of it.
     fn literal(&self) -> Option<&str> {
-        (!self.has_expansion && !self.text.contains('$')).then_some(self.text.as_str())
+        (!self.has_expansion).then_some(self.text.as_str())
+    }
+
+    /// Whether quotes are around the start of the word. The shell then does not
+    /// split the expansion there.
+    fn is_quoted(&self) -> bool {
+        self.raw.starts_with(QUOTES)
     }
 
     /// The name of the program that the word starts in command position. After
@@ -400,7 +408,7 @@ impl Word {
 
     /// Whether the word starts at the home directory of the user.
     fn starts_at_home(&self) -> bool {
-        let raw = self.raw.trim_start_matches('"');
+        let raw = self.raw.trim_start_matches(QUOTES);
         let homes = ["~", "$HOME", "${HOME}"];
         homes.iter().any(|home| raw.starts_with(home))
     }
@@ -444,7 +452,7 @@ impl Word {
     /// Whether the word can be a number of arguments other than one, for example
     /// `$CMD`, `"$@"` or `"${CMD[@]}"`. `"$*"` is exactly one.
     fn can_be_many(&self) -> bool {
-        let is_split = self.has_expansion && !self.raw.starts_with('"');
+        let is_split = self.has_expansion && !self.is_quoted();
         is_split
             || ["$@", "${@", "[@]"]
                 .iter()
@@ -811,7 +819,7 @@ impl Reader<'_> {
         self.arguments.insert(Use {
             is_run,
             first: sum(context.shifted, word.arguments_from()),
-            is_split: context.is_split || !word.raw.starts_with('"'),
+            is_split: context.is_split || !word.is_quoted(),
             current: context.current.clone(),
             after: rest.iter().map(Word::outside).collect(),
         });
@@ -979,7 +987,7 @@ impl Reader<'_> {
             let is_wrapper = word.is_one_of(&WRAPPERS);
             // With no quotes, an unknown name can be empty. Then the next word is
             // the command.
-            is_wrapped |= is_wrapper || (is_unknown && word.raw.starts_with('"'));
+            is_wrapped |= is_wrapper || (is_unknown && word.is_quoted());
             if is_wrapper && !word.is_one_of(&BUILTIN_WRAPPERS) {
                 child = context.clone();
                 context = &mut child;
@@ -1459,7 +1467,7 @@ fn selects_after_script(manager: &Word, word: &Word) -> bool {
 /// The raw word with no quotes, no `--` and no `2>/dev/null`, and with one
 /// space between its parts. None of these changes the value of an expansion.
 fn normalized(raw: &str) -> String {
-    raw.replace('"', "")
+    raw.replace(QUOTES, "")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

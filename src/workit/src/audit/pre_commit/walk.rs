@@ -359,6 +359,10 @@ impl Reader<'_> {
                 self.refuse(&context.source.file, format!("shell syntax: {error}"));
             }
         }
+        if let Some(text) = after_expansion(&word.text) {
+            word.text = text.to_owned();
+            word.has_expansion = true;
+        }
         word
     }
 
@@ -427,6 +431,22 @@ impl Reader<'_> {
             }
         }
     }
+}
+
+/// The text after the last expansion that the literal text `text` spells, or
+/// `None` when it spells none. No command in it runs here.
+fn after_expansion(text: &str) -> Option<&str> {
+    let Ok(pieces) = word::parse_heredoc(text, &ParserOptions::default()) else {
+        return text.contains('$').then_some("");
+    };
+    let is_expansion = |piece: &&WordPieceWithSource| {
+        !matches!(
+            piece.piece,
+            WordPiece::Text(_) | WordPiece::EscapeSequence(_)
+        )
+    };
+    let last = pieces.iter().rev().find(is_expansion)?;
+    text.get(last.end_index..)
 }
 
 /// The syntax tree of `text`.
