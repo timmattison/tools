@@ -1,13 +1,23 @@
-//! Signals: what `bibibi` does when SIGINT, SIGTERM, or SIGHUP arrives.
+//! Signals: what `bibibi` does when a stop signal arrives.
 //!
-//! [`arm`] starts one thread that reads SIGINT, SIGTERM, and SIGHUP. On a signal, the
-//! thread stores the signal number (only the first signal counts), then stops
-//! the child that runs now: SIGTERM to its process group, and SIGKILL to the
-//! same group after [`GRACE`] if the same child still runs. The main thread
-//! checks [`received`] (through [`check`]) before each step and after each
-//! child. It then returns up the stack, so the patch file and the scratch
-//! worktree drop and clean up. Only after that does `main` print the message
-//! and exit with `128 + n` ([`exit_status`]).
+//! [`arm`] starts one thread, through [`stopsignals::read_in_thread`], that
+//! reads SIGHUP, SIGINT, and SIGTERM. On a signal, the thread stores the signal
+//! number (only the first signal counts), then stops the child that runs now:
+//! SIGTERM to its process group, and SIGKILL to the same group after [`GRACE`]
+//! if the same child still runs. The main thread checks [`received`] (through
+//! [`check`]) before each step and after each child. It then returns up the
+//! stack, so the patch file and the scratch worktree drop and clean up. Only
+//! after that does `main` print the message and exit with
+//! [`stopsignals::exit_status`].
+//!
+//! # An inherited "ignore" stays
+//!
+//! A parent can start `bibibi` with a signal set to ignore. `nohup` does this
+//! for SIGHUP, because the user wants a long search to continue after the
+//! terminal closes. `stopsignals` does not register such a signal, thus it
+//! stays ignored for `bibibi`. It also stays ignored for the build, the test,
+//! and each git command, because `exec` keeps an ignored signal but resets a
+//! caught one.
 //!
 //! # Why a thread
 //!
@@ -45,15 +55,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use signal_hook::iterator::Signals;
-
 /// The time between SIGTERM and SIGKILL for the group of a child.
 const GRACE: Duration = Duration::from_secs(2);
-
-/// The conventional shell status for a death by signal is this plus the
-/// signal number.
-const SIGNAL_EXIT_BASE: i32 = 128;
 
 /// The name of the thread that reads the signals.
 const SIGNAL_THREAD_NAME: &str = "bibibi-signals";
@@ -77,11 +80,6 @@ impl fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
-/// The exit status of a run that signal `signal` stopped: `128 + signal`.
-pub fn exit_status(signal: i32) -> i32 {
-    SIGNAL_EXIT_BASE + signal
-}
-
 /// The first signal that arrived, if one did.
 pub fn received() -> Option<i32> {
     match RECEIVED.load(Ordering::SeqCst) {
@@ -104,38 +102,23 @@ pub fn check() -> Result<(), Interrupted> {
 
 /// Start the signal thread, one time for each process.
 ///
-/// This is best effort. If the signals cannot be registered or the thread
-/// cannot start, the run goes on with the default action of the signals.
+/// The thread reads each stop signal that the parent did not set to ignore. If
+/// the parent set each one to ignore, no thread starts.
+///
+/// The function returns after the registration, thus each signal is read before
+/// the run makes something to clean up. See [`stopsignals::read_in_thread`].
 pub fn arm() {
     static ARMED: OnceLock<()> = OnceLock::new();
     ARMED.get_or_init(|| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "moves to stopsignals in issue #663"
-        )]
-        let Ok(mut signals) = Signals::new([SIGHUP, SIGINT, SIGTERM]) else {
-            return;
-        };
-        // If the spawn fails, the closure drops and the registration ends with
-        // it, so no signal is left with nobody who reads it.
-        drop(
-            thread::Builder::new()
-                .name(SIGNAL_THREAD_NAME.to_string())
-                .spawn(move || {
-                    for signal in &mut signals {
-                        // Only the first signal counts.
-                        let _ = RECEIVED.compare_exchange(
-                            0,
-                            signal,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        );
-                        if let Some(group) = *running() {
-                            stop_group(group);
-                        }
-                    }
-                }),
-        );
+        // Best effort: after an error, the run goes on with the default action
+        // of the signals.
+        let _ = stopsignals::read_in_thread(SIGNAL_THREAD_NAME, |signal| {
+            // Only the first signal counts.
+            let _ = RECEIVED.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
+            if let Some(group) = *running() {
+                stop_group(group);
+            }
+        });
     });
 }
 
@@ -183,17 +166,5 @@ fn stop_group(group: i32) {
         });
     if spawned.is_err() {
         kill_group(group, libc::SIGKILL);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::exit_status;
-
-    #[test]
-    fn a_signal_number_maps_to_128_plus_the_number() {
-        assert_eq!(exit_status(libc::SIGHUP), 129);
-        assert_eq!(exit_status(libc::SIGINT), 130);
-        assert_eq!(exit_status(libc::SIGTERM), 143);
     }
 }

@@ -30,7 +30,8 @@
 //!
 //! | The tool | Function |
 //! | --- | --- |
-//! | reads the signals in a thread of its own | [`iterator`] |
+//! | reads the signals in a thread of its own | [`read_in_thread`] |
+//! | does the same, and must end that thread before the process ends | [`iterator`] |
 //! | reads a flag in its loop | [`register_flag`] |
 //! | reads a flag, and can block for a long time | [`register_flag_then_exit`] |
 //! | does the same, and makes an output file | [`register_flag_then_exit_with_partial_file`] |
@@ -49,17 +50,20 @@
 //!
 //! # The ban
 //!
-//! The `clippy.toml` beside the workspace manifest bans the functions of
-//! `signal-hook` and of `tokio` that register a signal, so a tool that goes
-//! around this crate fails the build. This crate holds the calls that the ban
-//! permits.
+//! The `clippy.toml` beside the workspace manifest bans the usual functions of
+//! `signal-hook` and of `tokio` that register a signal. It also bans
+//! [`iterator`], because a tool that calls it and then starts a thread has the
+//! wrong start order. [`read_in_thread`] holds the correct one. A site that
+//! needs a banned call states its reason with an `#[expect]`. The section Stop
+//! Signals of `CLAUDE.md` lists what the ban does not see.
 
 use std::ffi::c_int;
 use std::io;
 use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::thread;
 
 #[cfg(unix)]
 pub use signal_hook::iterator::Signals;
@@ -180,6 +184,10 @@ pub fn signals_to_read() -> Vec<c_int> {
 /// because `signal-hook` keeps its handler until the process ends. Such a signal
 /// then has no effect. Thus a tool keeps the [`Signals`] for its whole run.
 ///
+/// Clippy refuses a call of this function. A tool that must end its thread
+/// before the process ends states that reason with an `#[expect]` at its call
+/// site.
+///
 /// # Errors
 ///
 /// Returns the error of the system when a signal cannot be registered.
@@ -201,6 +209,58 @@ pub fn iterator() -> io::Result<Option<Signals>> {
     {
         Ok(None)
     }
+}
+
+/// Reads the signals of [`signals_to_read`] in a thread named `name`, and
+/// calls `on_signal` with each one that arrives, in order, until the process
+/// ends.
+///
+/// The function returns after the registration, thus a signal that arrives after
+/// the return is always read.
+///
+/// No thread starts when [`signals_to_read`] is empty: the parent set every stop
+/// signal to ignore, or the platform has no Unix signals.
+///
+/// The thread starts before the registration, and it does the registration
+/// itself. Thus a failed start leaves each signal with its default action. This
+/// order is necessary, because a drop of the registration does not give a signal
+/// back to that action. A registration before a failed start thus swallows each
+/// signal.
+///
+/// # Errors
+///
+/// Returns the error of the system when the thread cannot start, or when a
+/// signal cannot be registered. Returns an error too when the thread ends before
+/// the registration.
+///
+/// # Panics
+///
+/// Panics when `name` holds a NUL byte.
+pub fn read_in_thread(name: &str, on_signal: impl FnMut(c_int) + Send + 'static) -> io::Result<()> {
+    if signals_to_read().is_empty() {
+        return Ok(());
+    }
+    let (registered, registration) = mpsc::channel();
+    thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "read_in_thread registers on the thread that reads, which is the order that the ban protects"
+            )]
+            let (result, signals) = match iterator() {
+                Ok(signals) => (Ok(()), signals),
+                Err(error) => (Err(error), None),
+            };
+            // A failed send has no receiver to tell, thus nothing to do.
+            let _ = registered.send(result);
+            if let Some(mut signals) = signals {
+                signals.forever().for_each(on_signal);
+            }
+        })?;
+    registration
+        .recv()
+        .map_err(|_| io::Error::other("the signal thread ended before it registered the signals"))?
 }
 
 /// Makes each signal of [`signals_to_read`] set `flag`.
