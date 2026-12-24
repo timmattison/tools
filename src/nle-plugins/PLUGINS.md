@@ -224,7 +224,8 @@ each form.
      changes with time from `context.time` and `context.recent_input`.
    - `context.recent_input` holds the input events of the last `lookback` seconds.
      `lookback` is a field of `plugin.json` for a renderer, for example
-     `"lookback": 1.5`. Its default is 0, which gives no event before the frame.
+     `"lookback": 1.5`. Its default is 0, which gives no event, also not one at
+     the time of the frame.
 
 4. Build the component:
 

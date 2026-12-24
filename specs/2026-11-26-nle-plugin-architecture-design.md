@@ -623,7 +623,8 @@ interface renderer {
         grid: grid,
         /// The input events of the last `lookback` seconds of the manifest, in the
         /// order of their time. An event at the time of the frame is one of them,
-        /// and an event exactly `lookback` seconds before it is not.
+        /// and an event exactly `lookback` seconds before it is not. A `lookback`
+        /// of 0 gives no event.
         recent-input: list<event>,
     }
 
