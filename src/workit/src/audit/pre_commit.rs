@@ -25,7 +25,8 @@
 //! The audit reads the text of `sh -c`, `eval` and `trap`. It also reads a
 //! here-document or a here-string that a shell reads as its script. An
 //! expansion in such a text stays as the script spells it, thus a command
-//! name that comes from a variable is not read.
+//! name that comes from a variable is not read. A new shell has arguments of
+//! its own, thus the audit does not know the arguments in its text.
 //!
 //! # A program that the audit does not know
 //!
@@ -157,7 +158,8 @@ const SCRIPT_DIRECTORY_WORDS: [&str; 5] = [
 /// The expansions whose value is the current directory.
 const CURRENT_DIRECTORY_WORDS: [&str; 3] = ["$PWD", "${PWD}", "$(pwd)"];
 
-/// The arguments of a source. The audit reads them where a command starts it.
+/// The word that stands for the words that a package manager puts at the end of
+/// a script.
 const ALL_ARGUMENTS: &str = "\"$@\"";
 
 /// The start of each spelling of the arguments, or of a part of them, for
@@ -299,8 +301,11 @@ struct Word {
     /// True when the word holds an expansion.
     has_expansion: bool,
     /// The text after quote removal, with each expansion as the script spells
-    /// it. A shell reads this text when the word is its script.
+    /// it. `eval` and `trap` read this text.
     code: String,
+    /// `code` for a new shell, which has arguments of its own. It reads this
+    /// text when the word is its script.
+    child_code: String,
     /// True for `NAME=value` and `NAME+=value`.
     is_assignment: bool,
 }
@@ -323,8 +328,24 @@ impl Word {
             text: raw.to_owned(),
             has_expansion: false,
             code: raw.to_owned(),
+            child_code: raw.to_owned(),
             is_assignment: false,
         }
+    }
+
+    /// Adds literal text.
+    fn push_text(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.code.push_str(text);
+        self.child_code.push_str(text);
+    }
+
+    /// Adds an expansion, which is `code` here and `child_code` in a new shell.
+    fn push_expansion(&mut self, code: &str, child_code: &str) {
+        self.text.clear();
+        self.has_expansion = true;
+        self.code.push_str(code);
+        self.child_code.push_str(child_code);
     }
 
     /// The text of the word, when the script states all of it.
@@ -361,8 +382,29 @@ impl Word {
     /// Whether the word is the arguments of the function or of the script that
     /// holds it, or a part of them.
     fn is_arguments(&self) -> bool {
-        let raw = self.raw.trim_start_matches('"');
-        ARGUMENTS.iter().any(|arguments| raw.starts_with(arguments))
+        is_arguments(self.raw.trim_start_matches('"'))
+    }
+
+    /// The number of the arguments of the source before the first one that the
+    /// word gives. `None` when the word is not exactly the arguments from a
+    /// known one on.
+    fn arguments_from(&self) -> Option<usize> {
+        let quoted = self.raw.strip_prefix('"');
+        let quoted = quoted.and_then(|raw| raw.strip_suffix('"'));
+        let raw = quoted.unwrap_or(&self.raw);
+        if matches!(raw, "$@" | "$*" | "${@}" | "${*}") {
+            return Some(0);
+        }
+        let part = raw.strip_prefix("${")?.strip_suffix('}')?;
+        let part = part.strip_prefix(['@', '*'])?.strip_prefix(':')?;
+        let (first, length) = part.split_once(':').unwrap_or((part, ""));
+        let first = first.trim();
+        // A `}` can end the expansion before the end of the word. `+1` is the
+        // word of the operator `:+`.
+        if length.contains('}') || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        first.parse::<usize>().ok()?.checked_sub(1)
     }
 
     /// Whether the word can be a number of arguments other than one, for example
@@ -383,6 +425,13 @@ impl Word {
             SHELL_EXTENSIONS.contains(&extension) || OTHER_EXTENSIONS.contains(&extension)
         })
     }
+}
+
+/// Whether `text` starts as a spelling of the arguments.
+fn is_arguments(text: &str) -> bool {
+    ARGUMENTS
+        .iter()
+        .any(|arguments| text.starts_with(arguments))
 }
 
 /// The extension of a file, when it is UTF-8.
@@ -451,6 +500,9 @@ struct Use {
     /// The number of the arguments that `shift` removed before the command.
     /// `None` when the audit does not know it.
     first: Option<usize>,
+    /// True when no quotes are around the arguments, thus the shell splits each
+    /// one at its spaces.
+    is_split: bool,
     /// The current directory of the command.
     current: Option<PathBuf>,
 }
@@ -483,6 +535,8 @@ struct Context {
     /// The number of the arguments of the source that `shift` removed before the
     /// next command. `None` when the audit does not know it.
     shifted: Option<usize>,
+    /// True when the shell already split the arguments of the source.
+    is_split: bool,
 }
 
 impl Context {
@@ -549,6 +603,7 @@ impl Reader<'_> {
             current: start.clone(),
             start,
             shifted: Some(0),
+            is_split: false,
         };
         // A source that starts itself gets this outcome. Nobody knows yet if the
         // source runs its arguments.
@@ -557,6 +612,7 @@ impl Reader<'_> {
             arguments: Uses::from([Use {
                 is_run: false,
                 first: Some(0),
+                is_split: false,
                 current: context.current.clone(),
             }]),
             shifted: Some(0),
@@ -574,6 +630,7 @@ impl Reader<'_> {
     ) -> Outcome {
         let outer = std::mem::take(&mut self.arguments);
         context.shifted = Some(0);
+        context.is_split = false;
         read(self, &mut context);
         Outcome {
             end: context.current,
@@ -596,6 +653,7 @@ impl Reader<'_> {
         for Use {
             is_run,
             first,
+            is_split,
             current,
         } in outcome.arguments
         {
@@ -616,6 +674,14 @@ impl Reader<'_> {
                 // A use that only passes them can get each word.
                 None => words,
             };
+            context.is_split |= is_split;
+            let holds_space = |word: &Word| word.text.contains(char::is_whitespace);
+            if is_split && is_run && words.iter().any(holds_space) {
+                let command = spelled(words);
+                let reason = format!("the shell splits a word of `{command}` at its spaces");
+                self.refuse(&context.source.file, reason);
+                continue;
+            }
             if is_run {
                 self.start(words, None, input, &mut context);
             } else {
@@ -689,6 +755,16 @@ impl Reader<'_> {
         context.current = self.arguments(outcome, words, input, context);
     }
 
+    /// Keeps the use of the arguments by `word`, a word of them.
+    fn use_arguments(&mut self, word: &Word, is_run: bool, context: &Context) {
+        self.arguments.insert(Use {
+            is_run,
+            first: sum(context.shifted, word.arguments_from()),
+            is_split: context.is_split || !word.raw.starts_with('"'),
+            current: context.current.clone(),
+        });
+    }
+
     /// Finds the script that a command starts, and reads it. `interpreter` is
     /// the program that reads the script, when a word before `words` names it.
     /// `input` is what that program can read its script from.
@@ -731,7 +807,7 @@ impl Reader<'_> {
                     if word.text.ends_with('c') {
                         if let Some(script) = rest.first() {
                             let words = rest.get(2..).unwrap_or_default();
-                            self.shell_text(&script.code, words, input, context);
+                            self.shell_text(&script.child_code, words, input, context);
                         }
                         return;
                     }
@@ -761,6 +837,7 @@ impl Reader<'_> {
                         let uses = outcome.arguments.iter().cloned();
                         self.arguments.extend(uses.map(|mut used| {
                             used.first = sum(context.shifted, used.first);
+                            used.is_split |= context.is_split;
                             used
                         }));
                         context.shifted = sum(context.shifted, outcome.shifted);
@@ -799,22 +876,17 @@ impl Reader<'_> {
                 context.shifted = sum(context.shifted, count);
                 return;
             }
-            if interpreter.is_none() && word.is_arguments() {
-                self.arguments.insert(Use {
-                    is_run: true,
-                    first: context.shifted,
-                    current: context.current.clone(),
-                });
-            }
             // A program with an unknown name can run the words after it.
             let is_unknown = word.program().is_none();
             let is_command = interpreter.is_none() && !is_after_option;
-            if is_unknown && is_command && word.raw != ALL_ARGUMENTS {
+            if is_unknown && is_command && word.arguments_from().is_none() {
                 let command = spelled(words);
                 self.refuse(
                     &context.source.file,
                     format!("the name of the program in `{command}` comes from a variable"),
                 );
+            } else if interpreter.is_none() && word.is_arguments() {
+                self.use_arguments(word, true, context);
             }
             if interpreter.is_some() && is_unknown {
                 if !std::mem::take(&mut is_after_option) {
@@ -962,11 +1034,7 @@ impl Reader<'_> {
                 return;
             }
             if word.is_arguments() {
-                self.arguments.insert(Use {
-                    is_run: false,
-                    first: context.shifted,
-                    current: context.current.clone(),
-                });
+                self.use_arguments(word, false, context);
             }
             let is_launcher = word.is_one_of(&[CARGO])
                 || word.is_one_of(&WRAPPERS)

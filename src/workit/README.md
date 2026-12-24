@@ -118,6 +118,9 @@ if a `shift` runs, for example in a branch of `if` or after `&&`, the words afte
 `pre-commit-not-read`. They do so also when `shift` can remove a word such as `$CMD` or `"${CMD[@]}"`, which is
 not always one argument.
 
+With no quotes around `$@` or `$*`, also in the text of `eval`, the shell splits each word at its spaces. The
+audit does not split them, thus `run "cargo test"` then gives `pre-commit-not-read`.
+
 For a package manager, the script is the first word that `package.json` has as a script. With no such word,
 the audit reads the words as a program of a dependency, for example `pnpm tsx scripts/checks.ts`. The short
 names of `npm test`, for example `npm t` and `npm it`, mean the script `test`. An option
@@ -140,7 +143,9 @@ for example in `cargo "$@"`, the audit gives `pre-commit-not-read`.
 
 The audit reads the shell text that a command runs: the text of `sh -c`, `eval` and `trap`, and a
 here-document or a here-string that a shell reads. For each other program, the body of a here-document is text.
-The audit then reads only its command substitutions, and none if the tag has a quote or a backslash.
+The audit then reads only its command substitutions, and none if the tag has a quote or a backslash. A new
+shell has arguments of its own, thus the audit does not know the arguments of the function or of the script in
+its text. For example, `sh -c "$*"` gives `pre-commit-not-read`.
 
 These also get `pre-commit-not-read`:
 

@@ -19,10 +19,11 @@ use std::rc::Rc;
 use brush_parser::word::{self, TildeExpr, WordPiece, WordPieceWithSource};
 use brush_parser::{ast, parse_tokens, tokenize_str, ParserOptions, Token, WordParseError};
 
-use super::{Context, Input, Outcome, Reader, Source, Word};
+use super::{is_arguments, Context, Input, Outcome, Reader, Source, Word};
 
-/// The text that stands in `Word::code` for a command substitution. It is an
-/// expansion with an unknown value.
+/// The text that stands in `Word::code` for a command substitution, and in
+/// `Word::child_code` also for the arguments. It is an expansion with an unknown
+/// value.
 const SUBSTITUTION_CODE: &str = "$_";
 
 /// One definition of a shell function.
@@ -238,13 +239,13 @@ impl Reader<'_> {
             ast::IoRedirect::HereDocument(_, document) => {
                 let body = &document.doc.value;
                 Some(Input::Text(if document.requires_expansion {
-                    self.substitutions(body, context)
+                    self.substitutions(body, context).child_code
                 } else {
                     body.clone()
                 }))
             }
             ast::IoRedirect::HereString(_, word) => {
-                Some(Input::Text(self.word(&word.value, context).code))
+                Some(Input::Text(self.word(&word.value, context).child_code))
             }
             ast::IoRedirect::OutputAndError(word, _) => {
                 self.words([word], context);
@@ -326,10 +327,10 @@ impl Reader<'_> {
     }
 
     /// Reads each command substitution of `text`, which is not a word, and gives
-    /// the text with `SUBSTITUTION_CODE` in place of each one.
-    fn substitutions(&mut self, text: &str, context: &Context) -> String {
+    /// the text as a word.
+    fn substitutions(&mut self, text: &str, context: &Context) -> Word {
         let pieces = word::parse_heredoc(text, &ParserOptions::default());
-        self.expanded(text, pieces, context).code
+        self.expanded(text, pieces, context)
     }
 
     /// Reads one word, and each command substitution in it.
@@ -348,6 +349,7 @@ impl Reader<'_> {
         let mut word = Word {
             text: String::new(),
             code: String::new(),
+            child_code: String::new(),
             ..Word::plain(raw)
         };
         match pieces {
@@ -378,36 +380,25 @@ impl Reader<'_> {
             match piece {
                 WordPiece::Text(text)
                 | WordPiece::SingleQuotedText(text)
-                | WordPiece::AnsiCQuotedText(text) => {
-                    word.text.push_str(text);
-                    word.code.push_str(text);
-                }
+                | WordPiece::AnsiCQuotedText(text) => word.push_text(text),
                 WordPiece::EscapeSequence(escape) => {
-                    let text = escape.strip_prefix('\\').unwrap_or(escape);
-                    word.text.push_str(text);
-                    word.code.push_str(text);
+                    word.push_text(escape.strip_prefix('\\').unwrap_or(escape));
                 }
                 WordPiece::DoubleQuotedSequence(inner)
                 | WordPiece::GettextDoubleQuotedSequence(inner) => {
                     self.pieces(inner, raw, word, context);
                 }
-                WordPiece::TildeExpansion(TildeExpr::Home) => {
-                    word.text.push('~');
-                    word.code.push('~');
-                }
+                WordPiece::TildeExpansion(TildeExpr::Home) => word.push_text("~"),
                 WordPiece::CommandSubstitution(text)
                 | WordPiece::BackquotedCommandSubstitution(text) => {
                     self.text(text, &mut context.clone());
-                    word.text.clear();
-                    word.has_expansion = true;
-                    word.code.push_str(SUBSTITUTION_CODE);
+                    word.push_expansion(SUBSTITUTION_CODE, SUBSTITUTION_CODE);
                 }
                 WordPiece::TildeExpansion(_)
                 | WordPiece::ParameterExpansion(_)
                 | WordPiece::ArithmeticExpression(_) => {
-                    word.text.clear();
-                    word.has_expansion = true;
                     let Some(source) = raw.get(*start_index..*end_index) else {
+                        word.push_expansion(SUBSTITUTION_CODE, SUBSTITUTION_CODE);
                         self.refuse(&context.source.file, "shell syntax: a lost expansion");
                         continue;
                     };
@@ -419,13 +410,19 @@ impl Reader<'_> {
                     // reads `code` must not get it again.
                     let is_command = self
                         .substitutions(inner, context)
+                        .code
                         .contains(SUBSTITUTION_CODE);
                     let code = if is_command {
                         SUBSTITUTION_CODE
                     } else {
                         source
                     };
-                    word.code.push_str(code);
+                    let child_code = if is_arguments(source) {
+                        SUBSTITUTION_CODE
+                    } else {
+                        code
+                    };
+                    word.push_expansion(code, child_code);
                 }
             }
         }
