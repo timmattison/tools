@@ -231,6 +231,39 @@ fn a_harness_of_a_binary_with_no_test_is_a_finding() {
 }
 
 #[test]
+fn a_binary_with_a_harness_of_its_own_needs_no_test() {
+    let bin = |name: &str, harness: bool| {
+        format!("[[bin]]\nname = \"{name}\"\npath = \"src/{name}.rs\"\nharness = {harness}\n")
+    };
+    let package = |bins: &str| {
+        Fixture::clean()
+            .write("repo/a/Cargo.toml", &package_with(bins))
+            .write("repo/a/src/one.rs", "fn main() {}\n")
+            .write("repo/a/src/two.rs", "fn main() {}\n")
+    };
+    package(&bin("one", false)).assert_clean("harness = false");
+    package(&bin("one", true)).assert_finding("harness = true", ("a", "bin-harness", 1));
+
+    let run = package(&format!("{}{}", bin("one", false), bin("two", true))).audit();
+    let detail = |finding: &Value| (finding["finding"].clone(), finding["detail"].clone());
+    let findings = run.json()["repositories"][0]["findings"].clone();
+    assert_eq!(
+        findings
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(detail)
+            .collect::<Vec<_>>(),
+        [
+            ("bin-harness".into(), "two".into()),
+            ("many-bins".into(), "one, two".into())
+        ],
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn a_crate_type_that_writes_an_archive_is_a_finding() {
     let library = |crate_types: &str| {
         Fixture::clean().write(
