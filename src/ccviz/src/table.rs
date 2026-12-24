@@ -15,6 +15,9 @@ use crate::reader::{Answer, Entry, Role};
 
 /// The name of the layer that holds each layer after the largest ones.
 pub const REST_NAME: &str = "other";
+/// The name of that layer when a project, a tool, or a model that keeps its
+/// name has the name [`REST_NAME`].
+pub const REST_NAME_BESIDE_OTHER: &str = "(other)";
 /// The name of the layer of the entries that do not name their project, their
 /// model, or their tool.
 pub const UNKNOWN_NAME: &str = "(unknown)";
@@ -361,7 +364,8 @@ fn token_values(entries: &[Entry]) -> Vec<u64> {
 
 /// Keeps the `top` largest layers, the largest first, and adds the others into
 /// one last layer. Two layers with the same total are in the order of their
-/// names.
+/// names. The last layer is [`REST_NAME_BESIDE_OTHER`] when a kept layer is
+/// [`REST_NAME`].
 fn largest(mut layers: Vec<Layer>, top: NonZeroUsize) -> Vec<Layer> {
     layers.sort_by_cached_key(|layer| (Reverse(layer.total()), layer.name.clone()));
     let others = layers.split_off(top.get().min(layers.len()));
@@ -371,8 +375,13 @@ fn largest(mut layers: Vec<Layer>, top: NonZeroUsize) -> Vec<Layer> {
         }
         rest
     });
+    let rest_name = if layers.iter().any(|layer| layer.name == REST_NAME) {
+        REST_NAME_BESIDE_OTHER
+    } else {
+        REST_NAME
+    };
     layers.extend(rest.map(|rest| Layer {
-        name: REST_NAME.to_owned(),
+        name: rest_name.to_owned(),
         is_rest: true,
         ..rest
     }));
@@ -589,7 +598,10 @@ mod tests {
 
         assert_eq!(
             layers(&table),
-            [("other", [2].as_slice()), ("(other)", [2].as_slice())]
+            [
+                ("other", [2].as_slice()),
+                (REST_NAME_BESIDE_OTHER, [2].as_slice())
+            ]
         );
         let rest: Vec<bool> = table.layers().iter().map(|layer| layer.is_rest).collect();
         assert_eq!(rest, [false, true]);

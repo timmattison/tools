@@ -34,7 +34,7 @@ When the pointer is over an entry of the legend, the page highlights the layer o
 | --- | --- | --- |
 | `--by <project\|tool\|model>` | `project` | What one layer is. |
 | `--measure <messages\|tokens>` | `messages` | What the thickness counts. With `--by tool`, it is always the count of the tool calls, and `--measure tokens` is a usage error. |
-| `--top <N>` | `12` | The `N` largest layers keep their name. The others go into one gray layer, `other`. |
+| `--top <N>` | `12` | The `N` largest layers keep their name. The others go into one gray layer, `other`. When a layer that keeps its name has the name `other`, the gray layer has the name `(other)`. |
 | `--bucket <day\|week>` | `day` | The width of a bucket: a calendar day or an ISO week, in the local time zone. |
 | `--since <DATE>` | the first entry | The first day of the range (`YYYY-MM-DD`, local, inclusive). |
 | `--until <DATE>` | the last entry | The last day of the range (`YYYY-MM-DD`, local, inclusive). |
