@@ -596,6 +596,59 @@ fn a_member_that_cargo_builds_for_the_host_gets_the_build_override() {
 }
 
 #[test]
+fn a_section_for_a_different_version_is_not_for_the_member() {
+    let others = "[profile.dev.package.\"*\"]\ndebug = false\n";
+    let section = |spec: &str, debug: &str| {
+        format!("{others}[profile.dev.package.\"{spec}\"]\ndebug = {debug}\n")
+    };
+    // The package `a` has the version 0.1.0.
+    for spec in [
+        "a@9.9.9",
+        "a@0.10",
+        "a:0.1.1",
+        "https://example.com/a#9.9.9",
+        "https://example.com/repository#a@9.9.9",
+    ] {
+        assert_debug_info(&section(spec, "false"), &[("Cargo.toml", WORKSPACE, 1)]);
+    }
+    for spec in [
+        "a@0.1.0",
+        "a@0.1",
+        "a@0",
+        "a:0.1.0",
+        "a@0.1.0+build",
+        "https://example.com/a#0.1.0",
+    ] {
+        assert_debug_info(&section(spec, "false"), &[]);
+    }
+    // No member has this version, thus the section is for a dependency.
+    let low = "[profile.dev]\ndebug = 0\n";
+    assert_debug_info(
+        &format!("{low}{}", section("a@9.9.9", "true")),
+        &[("a", DEPENDENCIES, 1)],
+    );
+
+    for (version, spec, is_for_member) in [
+        ("0.10.0", "a@0.1", false),
+        ("0.1.0-alpha", "a@0.1", false),
+        ("0.1.0-alpha", "a@0.1.0", false),
+        ("0.1.0-alpha", "a@0.1.0-alpha", true),
+        ("0.1.0+build", "a@0.1.0", true),
+    ] {
+        let run = Fixture::clean()
+            .write("repo/a/Cargo.toml", &PACKAGE.replace("0.1.0", version))
+            .write("repo/Cargo.toml", &root_with(&section(spec, "false")))
+            .audit();
+        let expected: &[_] = if is_for_member {
+            &[]
+        } else {
+            &[("Cargo.toml".to_owned(), WORKSPACE.to_owned(), 1)]
+        };
+        assert_eq!(run.findings(), expected, "{version} {spec}: {}", run.stdout);
+    }
+}
+
+#[test]
 fn a_build_script_has_its_record_at_the_top_of_the_repository() {
     Fixture::clean()
         .git(REPOSITORY, &["init", "--quiet"])
