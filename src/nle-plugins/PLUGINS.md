@@ -398,7 +398,7 @@ One call has these limits. The user can change them in the **Plugins** section:
 | --- | --- | --- |
 | Work | 10 billion units of fuel | One unit is about one WASM instruction. |
 | Memory | 1 GiB | The sum of all memories and tables. The answer of the plugin has the same limit. |
-| Time | 5 minutes | It stops a call that spends its time in the functions of WASI. |
+| Time | 5 minutes | It stops a call that spends its time in the functions of the editor, for example those of the frame or of WASI. They use no fuel. |
 
 A call of a filter that passes a limit fails the render. The error names the
 plugin, its version, and the limit. An `Err` answer and a panic also fail the
