@@ -151,6 +151,16 @@ pub enum InstallError {
     /// A different install runs.
     #[error("a different editor installs a plugin now. Wait for its end, and try again.")]
     Busy,
+    /// A file or a folder has the name that a rename of the install needs.
+    #[error(
+        "the install needs the name of a file or a folder that it cannot replace: {}. Move or \
+         delete it, and install the plugin again.",
+        path.display()
+    )]
+    InTheWay {
+        /// The file or the folder.
+        path: PathBuf,
+    },
     /// A file or a folder of the plugins directory gave an error.
     #[error(
         "the install cannot use {}: {source}. Make sure that you can read and write the plugins \
@@ -221,7 +231,8 @@ pub fn install<'h>(
     let _lock = Lock::take(directory)
         .map_err(|source| cannot_use(&directory.join(LOCK_FILE), source))?
         .ok_or(InstallError::Busy)?;
-    // A folder that stays here stops the first rename, which gives an error.
+    // An old copy that stays here stops the first rename, and the error of that
+    // rename names it.
     clean(directory);
     let name = download.manifest().name();
     let place = Place::find(directory, name, download.source())?;
@@ -235,7 +246,7 @@ pub fn install<'h>(
         .old
         .map(|folder| OldCopy::set_aside(folder, directory, name))
         .transpose()?;
-    fs::rename(new.path(), &place.folder).map_err(|source| cannot_use(&place.folder, source))?;
+    rename(new.path(), &place.folder, &place.folder)?;
     // The folder has its new name, thus nothing is there to delete.
     let _ = new.keep();
     if let Some(old) = old {
@@ -250,6 +261,20 @@ fn cannot_use(path: &Path, source: io::Error) -> InstallError {
         path: path.to_path_buf(),
         source,
     }
+}
+
+/// Renames the folder `from` to `to`. The error names `to` when something has
+/// that name already. Else it names `place`, the folder of the plugin.
+fn rename(from: &Path, to: &Path, place: &Path) -> Result<(), InstallError> {
+    fs::rename(from, to).map_err(|source| {
+        if fs::symlink_metadata(to).is_ok() {
+            InstallError::InTheWay {
+                path: to.to_path_buf(),
+            }
+        } else {
+            cannot_use(place, source)
+        }
+    })
 }
 
 /// The lock of a plugins directory. An install holds it from its first file to
@@ -405,7 +430,7 @@ impl OldCopy {
         name: &PluginName,
     ) -> Result<Self, InstallError> {
         let aside = directory.join(format!("{OLD_PREFIX}{name}"));
-        fs::rename(&folder, &aside).map_err(|source| cannot_use(&folder, source))?;
+        rename(&folder, &aside, &folder)?;
         Ok(Self {
             folder,
             aside,

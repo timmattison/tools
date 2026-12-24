@@ -1036,7 +1036,8 @@ A URL installs a plugin. It does not run one from the network.
 5. An update is a new install from the same URL, with the same confirmation.
    Before the rename, the editor renames the old folder to `.nle-old-<name>`.
    After the rename, it deletes the old folder. If the rename fails, it puts the
-   old folder back.
+   old folder back. When a file or a folder has a name that a rename needs, the
+   error names it, and the user moves or deletes it.
 
 A plugin with the same `name` from a different source is not an update. A
 different source is a different URL, or a folder that a person put there. The

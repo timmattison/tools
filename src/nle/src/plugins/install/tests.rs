@@ -361,6 +361,7 @@ fn a_failed_rename_puts_the_old_copy_back() {
         let error = directory.install(&grid("2.0.0")).expect_err(name);
         let step = format!("{}. Move or delete it", file.display());
         assert!(error.to_string().contains(&step), "{error}");
+        assert!(matches!(error, InstallError::InTheWay { .. }), "{error}");
         assert_eq!(directory.files(), before, "{name}");
         assert_eq!(directory.loaded(), only_grid("1.0.0"));
 
