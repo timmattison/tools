@@ -1024,6 +1024,10 @@ fn a_hook_that_tests_or_builds_is_a_finding() {
         "sh <<< \"cargo test\"\n",
         "sh -c \"echo $(cargo test)\"\n",
         "echo in any case in CI\ncargo test\n",
+        "x=\"${X:-$(cargo test)}\"\n",
+        "x=${X:-${Y:-`cargo test`}}\n",
+        "echo $(( $(cargo test 2>&1 | wc -l) + 0 ))\n",
+        "sh -c \"echo ${X:-$(cargo test)}\"\n",
     ] {
         assert_hook(hook, &[], &[(HOOK, SLOW, 1)]);
     }
@@ -1090,6 +1094,8 @@ fn a_hook_with_fast_checks_is_clean() {
         "files=(\"$a\")\n",
         "shell_files=(scripts/*.sh)\n",
         "msg+=\"$x\"\n",
+        "base=\"${BASE:-$(git merge-base origin/main HEAD)}\"\n",
+        "sh -c \"echo ${x//\\\"/_}\"\n",
     ] {
         let files = [
             ("scripts/fast.sh", "cargo test\n"),
@@ -1126,6 +1132,7 @@ fn a_shell_script_that_the_hook_starts_is_read() {
         "mise exec -- bash scripts/checks.sh\n",
         "find . -name x -exec ./scripts/checks.sh {} \\;\n",
         "cargo run -- ./scripts/checks.sh\n",
+        ": \"${OUT:=$(./scripts/checks.sh)}\"\n",
     ] {
         assert_hook(hook, &script, &[("scripts/checks.sh", SLOW, 1)]);
     }
