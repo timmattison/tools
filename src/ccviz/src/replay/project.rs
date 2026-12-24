@@ -382,6 +382,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_in_a_worktrees_directory_is_not_a_worktree() {
+        for (path, expected) in [
+            ("/code/tools-worktrees/notes.md", "(outside)/notes.md"),
+            (
+                "/code/tools/.claude/worktrees/notes.md",
+                ".claude/worktrees/notes.md",
+            ),
+            (
+                "/code/tools-worktrees/a/.claude/worktrees/notes.md",
+                ".claude/worktrees/notes.md",
+            ),
+            ("/code/tools-worktrees/a/notes.md", "notes.md"),
+            ("/code/tools", ""),
+        ] {
+            assert_eq!(paths(&[event("/code/tools", path)]), [expected], "{path}");
+        }
+    }
+
+    #[test]
     fn a_worktrees_directory_inside_the_project_keeps_its_name() {
         assert_eq!(
             relative(&tools(), "/code/tools/docs/foo-worktrees/a.md").as_deref(),
