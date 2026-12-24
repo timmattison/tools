@@ -117,8 +117,7 @@ fn baseline(buckets: usize, order: &[(usize, &Layer)]) -> Vec<f64> {
 /// The layers with their indexes, from the lowest to the highest.
 ///
 /// The layer with the earliest peak goes first, and each next layer goes on the
-/// outer side of the smaller half. Thus the earliest peaks are in the middle,
-/// and the two halves have almost the same size.
+/// outer side of the smaller half. Thus the earliest peaks are in the middle.
 fn inside_out(layers: &[Layer]) -> Vec<(usize, &Layer)> {
     let mut by_peak: Vec<(usize, &Layer)> = layers.iter().enumerate().collect();
     by_peak.sort_by_key(|(_, layer)| peak(layer));
