@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use crate::ddp;
 use crate::interval::Interval;
+use crate::matrix::{Band, Bands, Frame, COLUMNS};
 use crate::sample::Reading;
+use crate::view::{KernelInput, View};
 
 /// The longest time between two sends of a frame. The realtime timeout of the
 /// matrix is 2.5 seconds, and after it the matrix shows its own effect.
@@ -169,7 +171,12 @@ impl FromStr for Address {
 /// is longer than [`MAX_SEND_GAP`], so the matrix always gets a frame before its
 /// realtime timeout.
 pub fn send_gaps(interval: Duration) -> impl Iterator<Item = Duration> {
-    std::iter::once(interval)
+    let mut rest = interval;
+    std::iter::from_fn(move || {
+        let gap = rest.min(MAX_SEND_GAP);
+        rest = rest.saturating_sub(gap);
+        (!gap.is_zero()).then_some(gap)
+    })
 }
 
 /// What the run needs from the host that it runs on.
@@ -221,7 +228,88 @@ pub struct Settings<'a> {
 /// send do not stop the run. Each one says one line when the failure starts and
 /// one line when it ends.
 pub fn run(outside: &mut impl Outside, settings: &Settings<'_>) {
-    let _ = (outside, settings);
+    let mut input = KernelInput::new();
+    let mut view = View::new(COLUMNS.into());
+    let mut reads = Outage::default();
+    let mut sends = Outage::default();
+    let mut packets = Vec::new();
+    let mut frames: u64 = 0;
+    while settings.count.is_none_or(|count| frames < count) {
+        if frames > 0 {
+            let mut gaps = send_gaps(settings.interval.duration()).peekable();
+            while let Some(gap) = gaps.next() {
+                outside.wait(gap);
+                if gaps.peek().is_some() {
+                    send(outside, &packets, settings.address, &mut sends);
+                }
+            }
+        }
+
+        input.apply(outside.read(), &mut view);
+        match reads.observe(view.error()) {
+            Some(Change::Started(reason)) => outside.say(&format!(
+                "{reason}. The frame of the charts is red until a read works. \
+                 glance reads again after each interval."
+            )),
+            Some(Change::Ended) => outside.say("the read of the kernel works again."),
+            None => {}
+        }
+
+        let frame = Frame::draw(&Bands::one(Band {
+            name: settings.name,
+            history: view.history(),
+            failed: view.error().is_some(),
+        }));
+        packets = ddp::packets(frame.rgb());
+        send(outside, &packets, settings.address, &mut sends);
+        frames = frames.saturating_add(1);
+    }
+}
+
+/// Sends the packets of one frame, and says when a failure of the sends starts
+/// and when it ends.
+fn send(outside: &mut impl Outside, packets: &[Vec<u8>], address: &Address, sends: &mut Outage) {
+    let error = outside.send(packets).err().map(|error| error.to_string());
+    match sends.observe(error.as_deref()) {
+        Some(Change::Started(reason)) => outside.say(&format!(
+            "cannot send to the matrix at {address}: {reason}. \
+             glance sends again at least one time each second. \
+             If the failure stays, make sure that this host can reach {}, \
+             for example with ping.",
+            address.host()
+        )),
+        Some(Change::Ended) => {
+            outside.say(&format!("the send to the matrix at {address} works again."));
+        }
+        None => {}
+    }
+}
+
+/// The start or the end of a failure.
+enum Change<'a> {
+    /// The failure started, for this reason.
+    Started(&'a str),
+    /// The failure ended.
+    Ended,
+}
+
+/// Watches one thing that the run does again and again, so that a failure which
+/// stays says one line and not one line each time.
+#[derive(Debug, Default)]
+struct Outage {
+    failing: bool,
+}
+
+impl Outage {
+    /// Takes the result of one more try: the reason of its failure, or `None`
+    /// when it worked. Gives the change since the try before it.
+    fn observe<'a>(&mut self, error: Option<&'a str>) -> Option<Change<'a>> {
+        let was_failing = std::mem::replace(&mut self.failing, error.is_some());
+        match error {
+            Some(reason) => (!was_failing).then_some(Change::Started(reason)),
+            None => was_failing.then_some(Change::Ended),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -229,7 +317,6 @@ mod tests {
     use super::*;
     use crate::cpu::Ticks;
     use crate::history::History;
-    use crate::matrix::{Band, Bands, Frame, COLUMNS};
     use crate::sample::Sample;
     use std::collections::VecDeque;
 
