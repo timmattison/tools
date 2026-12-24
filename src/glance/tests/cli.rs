@@ -5,9 +5,11 @@
 use std::io::{self, BufRead, BufReader, Read};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::net::UdpSocket;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::os::unix::process::CommandExt;
 use std::process::Output;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::history::History;
@@ -369,30 +371,57 @@ fn receive_frame(socket: &UdpSocket) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Runs `glance --matrix` for two frames, with the flags `hosts` and with `path`
-/// as its `PATH`. Gives the two frames and what the run wrote. The test is the
-/// matrix, and it waits for the packets of each frame.
+/// Starts `glance --matrix` for `count` frames, with the flags `flags` and with
+/// `path` as its `PATH`. The test is the matrix, at the socket. The run leads its
+/// own process group, so [`end_group`] also ends its `ssh`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn two_frames(hosts: &[&str], path: &std::ffi::OsStr) -> (Vec<u8>, Vec<u8>, Output) {
+fn start_glance(flags: &[&str], path: &std::ffi::OsStr, count: &str) -> (UdpSocket, Child) {
     let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
     socket
         .set_read_timeout(Some(testwait::EVENT_BOUND))
         .expect("a time limit");
     let address = socket.local_addr().expect("an address").to_string();
-    let mut child = childenv::fixture_command(env!("CARGO_BIN_EXE_glance"))
-        .args(["--matrix", &address, "--interval", "0.25", "--count", "2"])
-        .args(hosts)
+    let child = childenv::fixture_command(env!("CARGO_BIN_EXE_glance"))
+        .args(["--matrix", &address, "--interval", "0.25", "--count", count])
+        .args(flags)
         .env("PATH", path)
+        .process_group(0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("the glance binary starts");
-    let frames = receive_frame(&socket).and_then(|first| Ok((first, receive_frame(&socket)?)));
-    if frames.is_err() {
-        // The run did not send its frames, so its count does not end it.
-        let _ = child.kill();
-    }
+    (socket, child)
+}
+
+/// Kills each process of the group of `child`, and gives what `child` wrote.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn end_group(child: Child) -> Output {
+    let group = format!("-{}", child.id());
+    // Without `--`, some versions of `kill` do not read the group as a group.
+    let killed = childenv::fixture_command("kill")
+        .args(["-KILL", "--", &group])
+        .status();
     let output = child.wait_with_output().expect("the run ends");
+    assert!(
+        killed.as_ref().is_ok_and(std::process::ExitStatus::success),
+        "cannot kill the group {group}: {killed:?}"
+    );
+    output
+}
+
+/// Runs `glance --matrix` for two frames, with the flags `hosts` and with `path`
+/// as its `PATH`. Gives the two frames and what the run wrote. The test waits for
+/// the packets of each frame.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn two_frames(hosts: &[&str], path: &std::ffi::OsStr) -> (Vec<u8>, Vec<u8>, Output) {
+    let (socket, child) = start_glance(hosts, path, "2");
+    let frames = receive_frame(&socket).and_then(|first| Ok((first, receive_frame(&socket)?)));
+    let output = if frames.is_ok() {
+        child.wait_with_output().expect("the run ends")
+    } else {
+        // The run did not send its frames, so its count does not end it.
+        end_group(child)
+    };
     let (first, second) =
         frames.unwrap_or_else(|error| panic!("no two frames: {error}: {output:?}"));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -420,18 +449,14 @@ fn a_matrix_gets_one_frame_for_each_interval() {
 }
 
 /// Asserts that the chart whose newest column has its lowest pixel at `column` and
-/// `row` has no sample in the frame `first` and one sample in the frame `second`.
+/// `row` has no sample in the frame `first` and one sample in the frame `later`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_one_new_column(first: &[u8], second: &[u8], (column, row): (usize, usize)) {
+fn assert_one_new_column(first: &[u8], later: &[u8], (column, row): (usize, usize)) {
     let pixels = |frame| rows_of(frame, row..row + 1).as_chunks::<3>().0.to_vec();
-    let (first, second) = (pixels(first), pixels(second));
+    let (first, later) = (pixels(first), pixels(later));
     assert_eq!(first[column], [0; 3], "a column in the first frame");
-    assert_ne!(second[column], [0; 3], "no column in the second frame");
-    assert_eq!(
-        second[column - 1],
-        [0; 3],
-        "two columns in the second frame"
-    );
+    assert_ne!(later[column], [0; 3], "no column in the later frame");
+    assert_eq!(later[column - 1], [0; 3], "two columns in the later frame");
 }
 
 /// With `--wide`, the CPU chart is in the rows 0 to 31, and the memory chart is in
@@ -444,13 +469,8 @@ fn a_wide_matrix_shows_the_memory_chart_below_the_cpu_chart() {
     assert!(output.stderr.is_empty(), "{output:?}");
 
     let reader = glance::reader::Reader::new();
-    let empty = Frame::draw(&Bands::wide(Band {
-        name: reader.host_name().as_str(),
-        history: &History::new(COLUMNS.into()),
-        failed: false,
-    }));
     assert!(
-        first == empty.rgb(),
+        first == empty_wide_frame(reader.host_name().as_str()),
         "the first frame is not two empty charts, one above the other"
     );
     for frame in [&first, &second] {
@@ -462,10 +482,54 @@ fn a_wide_matrix_shows_the_memory_chart_below_the_cpu_chart() {
         let last = rows_of(frame, PANEL_SIDE - 1..PANEL_SIDE);
         assert!(last.iter().all(|byte| *byte == 0), "the last row has ink");
     }
+}
 
-    // The bottom row of the memory chart. A host that runs this test uses at least
-    // 2% of its memory, and 2% fills one of the 30 rows.
-    assert_one_new_column(&first, &second, (62, 61));
+/// The bytes of a wide frame whose band has a name and no sample.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn empty_wide_frame(name: &str) -> Vec<u8> {
+    let history = History::new(COLUMNS.into());
+    let bands = Bands::wide(Band {
+        name,
+        history: &history,
+        failed: false,
+    });
+    Frame::draw(&bands).rgb().to_vec()
+}
+
+/// The sample line of a host that uses half of its CPU and half of its memory.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const HALF_LOAD_LINE: &str = r#"{"host":"x","user":0.5,"system":0,"idle":0.5,"pressure_level":"normal","pressure_level_raw":1,"pressure_percent":50}"#;
+
+/// The number of intervals of 0.25 s in [`testwait::EVENT_BOUND`]. A run with
+/// this `--count` ends by itself, also when the test process is killed.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const FRAMES_OF_A_LONG_RUN: u64 = 4 * testwait::EVENT_BOUND.as_secs();
+
+/// The line of the fake `ssh` can arrive after many frames, so the test reads
+/// until a frame is different from the empty one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_wide_matrix_shows_the_sample_of_one_second_host_in_the_two_charts() {
+    let (_bin, path) = fake_ssh(HALF_LOAD_LINE);
+    let count = FRAMES_OF_A_LONG_RUN.to_string();
+    let (socket, child) = start_glance(&["--wide", "--host", "alpha"], &path, &count);
+    let frames = receive_frame(&socket).and_then(|first| loop {
+        let frame = receive_frame(&socket)?;
+        if frame != first {
+            break Ok((first, frame));
+        }
+    });
+    let output = end_group(child);
+    let (first, sampled) =
+        frames.unwrap_or_else(|error| panic!("no frame with a sample: {error}: {output:?}"));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(
+        first == empty_wide_frame("alpha"),
+        "the first frame is not the empty frame of alpha"
+    );
+    // The bottom row of the CPU chart, then of the memory chart.
+    assert_one_new_column(&first, &sampled, (62, 30));
+    assert_one_new_column(&first, &sampled, (62, 61));
 }
 
 /// The bytes of a frame whose bands have a name, and maybe the failure mark, and
@@ -513,23 +577,30 @@ const FRAME_COLOR: [u8; 3] = [217; 3];
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const IDLE_LINE: &str = r#"{"host":"x","user":0,"system":0,"idle":1,"pressure_level":"normal","pressure_level_raw":1,"pressure_percent":1}"#;
 
-/// Two hosts through a fake `ssh`, which gives one sample and stays open.
+/// A directory with a fake `ssh`, which gives `line` and stays open, and a `PATH`
+/// that finds it first. The directory lives as long as the first value.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn a_matrix_shows_two_hosts_in_two_bands() {
+fn fake_ssh(line: &str) -> (tempfile::TempDir, std::ffi::OsString) {
     let bin = tempfile::tempdir().expect("a directory");
     let fake = format!(
         "#!/bin/sh\nprintf '%s\\n' {}\nexec sleep {}\n",
-        shellquote::shell_quote(IDLE_LINE),
+        shellquote::shell_quote(line),
         testwait::PARTNER_LIFE.as_secs()
     );
     gitscratch::testing::executable::write_executable(bin.path().join("ssh"), fake)
         .expect("the fake ssh");
     let system = ["/usr/bin", "/bin"].map(std::path::PathBuf::from);
     let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(system));
+    (bin, path.expect("a PATH"))
+}
 
+/// Two hosts through a fake `ssh`, which gives one sample and stays open.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_matrix_shows_two_hosts_in_two_bands() {
+    let (_bin, path) = fake_ssh(IDLE_LINE);
     let hosts = ["--host", "tim@beta", "--host", "alpha"];
-    let (first, second, output) = two_frames(&hosts, &path.expect("a PATH"));
+    let (first, second, output) = two_frames(&hosts, &path);
     assert!(output.stderr.is_empty(), "{output:?}");
     let empty = empty_bands(&[("tim@beta", false), ("alpha", false)]);
     for frame in [&first, &second] {
