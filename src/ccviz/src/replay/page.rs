@@ -22,6 +22,129 @@ const TEMPLATE_NAME: &str = "replay.html";
 /// The count of the characters of a session ID that the page shows.
 pub const LABEL_LENGTH: usize = 8;
 
+/// The data of the page. Each time but [`Event::at`] is a play time in
+/// milliseconds.
+#[derive(Serialize)]
+struct Data<'a> {
+    length: Millis,
+    nodes: Vec<Node<'a>>,
+    actors: Vec<Actor>,
+    events: Vec<Event>,
+}
+
+/// A file or a directory. The first node is the root, and a parent is always
+/// before its children.
+#[derive(Serialize)]
+struct Node<'a> {
+    name: &'a str,
+    parent: Option<usize>,
+    x: f64,
+    y: f64,
+    /// The time of the first event at or below the node.
+    born: Millis,
+}
+
+/// A session, or one subagent of it.
+#[derive(Serialize)]
+struct Actor {
+    label: String,
+    subagent: bool,
+    keyframes: Vec<Keyframe>,
+}
+
+/// The place of an actor at one time.
+#[derive(Serialize)]
+struct Keyframe {
+    time: Millis,
+    node: usize,
+}
+
+/// One call on a file.
+#[derive(Serialize)]
+struct Event {
+    time: Millis,
+    /// The real time, in milliseconds from 1970-01-01 UTC.
+    at: i64,
+    actor: usize,
+    node: usize,
+    kind: &'static str,
+}
+
+impl<'a> Data<'a> {
+    fn new(tree: &Tree<'a>, timeline: &Timeline) -> Self {
+        Self {
+            length: timeline.length,
+            nodes: tree
+                .nodes()
+                .iter()
+                .zip(births(tree, timeline))
+                .map(|(node, born)| Node {
+                    name: node.name,
+                    parent: node.parent,
+                    x: rounded(node.x),
+                    y: rounded(node.y),
+                    born,
+                })
+                .collect(),
+            actors: timeline
+                .tracks
+                .iter()
+                .map(|track| Actor {
+                    label: track.actor.session.chars().take(LABEL_LENGTH).collect(),
+                    subagent: track.actor.subagent.is_some(),
+                    keyframes: track
+                        .keyframes
+                        .iter()
+                        .map(|keyframe| Keyframe {
+                            time: keyframe.time,
+                            node: keyframe.node,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            events: timeline
+                .events
+                .iter()
+                .map(|event| Event {
+                    time: event.time,
+                    at: event.at.timestamp_millis(),
+                    actor: event.track,
+                    node: event.node,
+                    kind: match event.kind {
+                        FileEventKind::Read => "read",
+                        FileEventKind::Change => "change",
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The time of the first event at or below each node of `tree`.
+fn births(tree: &Tree<'_>, timeline: &Timeline) -> Vec<Millis> {
+    let mut births = vec![Millis::MAX; tree.nodes().len()];
+    for event in &timeline.events {
+        if let Some(born) = births.get_mut(event.node) {
+            *born = event.time.min(*born);
+        }
+    }
+    // A child is after its parent, thus its time is complete when the loop gets
+    // to it.
+    for (index, node) in tree.nodes().iter().enumerate().rev() {
+        let child = births.get(index).copied();
+        let parent = node.parent.and_then(|parent| births.get_mut(parent));
+        if let (Some(child), Some(parent)) = (child, parent) {
+            *parent = child.min(*parent);
+        }
+    }
+    births
+}
+
+/// `value` with 3 decimals, because each more digit only makes the page larger.
+fn rounded(value: f64) -> f64 {
+    (value * 1_000.0).round() / 1_000.0
+}
+
 /// Makes the page of `timeline`, whose nodes are the nodes of `tree`. `project`
 /// is the name in the title.
 ///
@@ -33,8 +156,13 @@ pub fn render(
     tree: &Tree<'_>,
     timeline: &Timeline,
 ) -> Result<String, minijinja::Error> {
-    let _ = (project, tree, timeline);
-    Ok(String::new())
+    let mut environment = Environment::new();
+    environment.add_template(TEMPLATE_NAME, TEMPLATE)?;
+    environment.get_template(TEMPLATE_NAME)?.render(context! {
+        title => format!("Claude Code in {project}"),
+        length => timeline.length,
+        data => Data::new(tree, timeline),
+    })
 }
 
 #[cfg(test)]
@@ -53,6 +181,11 @@ mod tests {
     const SESSION: &str = "0a1b2c3d-1111-2222-3333-444455556666";
     const OTHER_SESSION: &str = "日本語のセッション番号";
     const AGENT: &str = "agent-of-the-test";
+    /// The defaults of the command line.
+    const PACE: Pace = Pace {
+        duration: NonZeroU32::new(120).expect("a duration"),
+        max_gap: NonZeroU32::new(60).expect("a gap"),
+    };
 
     fn start() -> DateTime<Utc> {
         "2026-12-24T12:00:00Z".parse().expect("a time")
@@ -86,11 +219,7 @@ mod tests {
 
     fn page(activities: &[Activity]) -> String {
         let tree = Tree::new(activities.iter().map(|activity| &*activity.path));
-        let pace = Pace {
-            duration: NonZeroU32::new(120).expect("a duration"),
-            max_gap: NonZeroU32::new(60).expect("a gap"),
-        };
-        let timeline = Timeline::new(activities, &tree, pace);
+        let timeline = Timeline::new(activities, &tree, PACE);
         render("tools", &tree, &timeline).expect("a page")
     }
 
@@ -98,8 +227,7 @@ mod tests {
     fn script<'a>(page: &'a str, tag: &str) -> &'a str {
         page.split_once(tag)
             .and_then(|(_, rest)| rest.split_once("</script>"))
-            .map(|(script, _)| script)
-            .unwrap_or_else(|| panic!("no {tag} in {page}"))
+            .map_or_else(|| panic!("no {tag} in {page}"), |(script, _)| script)
     }
 
     fn data(page: &str) -> Value {
@@ -207,7 +335,7 @@ mod tests {
         let page = page(&activities());
 
         assert!(page.contains("0a1b2c3d"));
-        for text in [&SESSION[..9], OTHER_SESSION, AGENT] {
+        for text in ["0a1b2c3d-", OTHER_SESSION, AGENT] {
             assert!(!page.contains(text), "{text} is in {page}");
         }
     }
@@ -234,11 +362,7 @@ mod tests {
     fn the_name_of_the_project_cannot_add_markup() {
         let tree = Tree::new(["a"]);
         let activities = [activity(0, SESSION, "a", FileEventKind::Read)];
-        let pace = Pace {
-            duration: NonZeroU32::MIN,
-            max_gap: NonZeroU32::MIN,
-        };
-        let timeline = Timeline::new(&activities, &tree, pace);
+        let timeline = Timeline::new(&activities, &tree, PACE);
 
         let page = render("<script>alert(1)</script>", &tree, &timeline).expect("a page");
 
@@ -325,7 +449,7 @@ mod tests {
             "[11000, 20000, 20650, 20999, 21000].map((time) => {
                 const [from, to] = [replay.nodes[5], replay.nodes[2]];
                 const position = positionOf(replay.nodes, replay.actors[0].keyframes, time);
-                return (position.x - from.x) / (to.x - from.x);
+                return (position.y - from.y) / (to.y - from.y);
             })",
         );
 
@@ -465,7 +589,8 @@ mod tests {
             output.lines().collect::<Vec<_>>(),
             [
                 "src main.rs 0a1b2c3d 日本語のセッショ",
-                "docs src a.md 0a1b2c3d",
+                // The map holds `src` already, thus only `docs` is new.
+                "docs a.md 0a1b2c3d",
                 "0a1b2c3d",
                 "true",
                 "true",
