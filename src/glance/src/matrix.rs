@@ -120,15 +120,6 @@ impl<T> Bands<T> {
         Ok(Bands { items, geometry })
     }
 
-    /// Takes the item of the one band of a frame that shows one host.
-    #[must_use]
-    pub fn one(item: T) -> Bands<T> {
-        Bands {
-            items: vec![item],
-            geometry: ONE_BAND,
-        }
-    }
-
     /// Makes one item from each item, in the same order.
     #[must_use]
     pub fn map<'a, U>(&'a self, make: impl FnMut(&'a T) -> U) -> Bands<U> {
@@ -325,11 +316,12 @@ mod tests {
     #[test]
     fn a_band_with_no_sample_shows_two_empty_charts() {
         let empty = history(0, 0);
-        let frame = Frame::draw(&Bands::one(Band {
+        let band = Band {
             name: "",
             history: &empty,
             failed: false,
-        }));
+        };
+        let frame = Frame::draw(&Bands::new(vec![band]).unwrap());
         // White at 85% on black.
         let line = [217; 3];
         assert_frame(&frame, 1, 64, |_, x, y| {

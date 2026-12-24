@@ -479,7 +479,8 @@ fn a_stop_of_a_second_host_kills_and_reaps_the_child() {
         ),
     );
     warm();
-    let mut hosts = Bands::one(live_host(&fake, DESTINATION, HostNaming::Destination));
+    let mut hosts =
+        Bands::new(vec![live_host(&fake, DESTINATION, HostNaming::Destination)]).unwrap();
     update_until(&mut hosts, |hosts| !hosts[0].view().history().is_empty());
     let pid = fs::read_to_string(&pid_file).expect("the pid file");
     hosts.iter_mut().for_each(LiveHost::stop);
@@ -682,7 +683,7 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
             print(REFUSED)
         ),
     );
-    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Reported));
+    let mut hosts = Bands::new(vec![live_host(&fake, "alpha", HostNaming::Reported)]).unwrap();
     let mut outside = UntilLines {
         lines: 2,
         ..UntilLines::default()
@@ -694,7 +695,7 @@ fn a_host_that_comes_back_says_one_line_at_the_start_and_one_at_the_end() {
     assert_eq!(said[1], "the samples of alpha arrive again.");
     assert_eq!(start_count(&starts), 2);
     let samples = hosts.map(|host| host.view().history().iter().collect::<Vec<_>>());
-    assert_eq!(samples, Bands::one(vec![sample_of(10)]));
+    assert_eq!(samples, Bands::new(vec![vec![sample_of(10)]]).unwrap());
     let frame = Frame::draw(&hosts.map(|host| Band {
         name: "alpha-name",
         history: host.view().history(),
@@ -716,7 +717,7 @@ fn line_of_a_host_that_prints(line: &str) -> String {
             testwait::PARTNER_LIFE.as_secs()
         ),
     );
-    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Destination));
+    let mut hosts = Bands::new(vec![live_host(&fake, "alpha", HostNaming::Destination)]).unwrap();
     let mut outside = UntilLines {
         lines: 1,
         ..UntilLines::default()
@@ -770,7 +771,7 @@ fn a_failure_says_the_next_step_of_each_cause_one_time() {
             print(REFUSED)
         ),
     );
-    let mut hosts = Bands::one(live_host(&fake, "alpha", HostNaming::Destination));
+    let mut hosts = Bands::new(vec![live_host(&fake, "alpha", HostNaming::Destination)]).unwrap();
     let mut outside = UntilLines {
         lines: 3,
         second_line_is_said: Some(second_line_is_said),
