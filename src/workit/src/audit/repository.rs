@@ -69,7 +69,7 @@ pub fn group(workspaces: Vec<Workspace>, problems: &mut Vec<Problem>) -> Vec<Rep
         let origin = origin(&path).unwrap_or_else(|fault| {
             problems.push(Problem {
                 // Not the top directory: that also touches each repository below.
-                path: path.join(GIT_ENTRY),
+                paths: vec![path.join(GIT_ENTRY)],
                 message: format!(
                     "cannot read the remote `origin` of {}: {fault}. Correct the cause, and then \
                      run the audit again.",

@@ -179,8 +179,8 @@ error for a directory above the repository, and for an error for a member of its
 repository, for example a submodule. The error says what to do.
 
 A directory can hold members of a workspace whose root manifest is above it. This is an error, also when the
-directory holds a different workspace. The error names the root. The repository of the members is not
-complete.
+directory holds a different workspace. Each such directory of the run gets its own error, which names the root.
+Each repository with such a member is not complete.
 
 A directory with no Cargo workspace is not an error when it is below a different directory of the run.
 

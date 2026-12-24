@@ -95,7 +95,7 @@ fn without_a_test<'a>(
             Ok(true) => {}
             Ok(false) => without.push(*bin),
             Err(error) => problems.push(Problem {
-                path: bin.src_path.clone(),
+                paths: vec![bin.src_path.clone()],
                 message: format!(
                     "cannot look for the tests of the binary `{}`: {error}. Make the binary \
                      compile, and then run the audit again.",
@@ -113,7 +113,7 @@ fn own_harness(package: &Package, problems: &mut Vec<Problem>) -> BTreeSet<Strin
     let path = &package.manifest_path;
     let manifest = read_manifest(path).unwrap_or_else(|fault| {
         problems.push(Problem {
-            path: path.clone(),
+            paths: vec![path.clone()],
             message: format!(
                 "cannot read the binaries of {}: {fault}. Correct the manifest, and then run the \
                  audit again.",

@@ -161,9 +161,9 @@ struct Finding {
 /// Something that the audit could not read.
 #[derive(Debug)]
 struct Problem {
-    /// The file or the directory of the problem. When the walk cannot name it,
-    /// the directory that the walk started at.
-    path: PathBuf,
+    /// Each file or directory of the problem. When the walk cannot name one, the
+    /// directory that the walk started at.
+    paths: Vec<PathBuf>,
     /// The fact, and then the next step.
     message: String,
 }
@@ -213,7 +213,8 @@ fn audit(named: &[PathBuf], entries: &[allow::Entry]) -> Report {
     for repository in &mut repositories {
         repository.complete &= !problems
             .iter()
-            .any(|problem| repository.is_touched_by(&problem.path));
+            .flat_map(|problem| &problem.paths)
+            .any(|path| repository.is_touched_by(path));
         repository.whole = directories
             .iter()
             .any(|directory| directory.holds(&repository.path));
@@ -242,7 +243,7 @@ fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding
                  run the audit again.",
                 path.display()
             ),
-            path,
+            paths: vec![path],
         });
         BTreeSet::new()
     });
@@ -251,7 +252,7 @@ fn findings(repository: &Repository, problems: &mut Vec<Problem>) -> Vec<Finding
         match debug_info::findings(workspace, &manifest) {
             Ok(found) => findings.extend(found),
             Err(fault) => problems.push(Problem {
-                path: workspace.manifest(),
+                paths: vec![workspace.manifest()],
                 message: format!(
                     "cannot read the profiles of {}: {fault}. Correct the manifest, and then run \
                      the audit again.",

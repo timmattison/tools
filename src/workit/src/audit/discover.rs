@@ -113,7 +113,7 @@ pub fn directories(named: &[PathBuf], problems: &mut Vec<Problem>) -> Vec<Direct
             Err(error) => error.to_string(),
         };
         problems.push(Problem {
-            path: named.clone(),
+            paths: vec![named.clone()],
             message: format!(
                 "cannot audit {}: {fault}. Give the path of a directory that exists.",
                 named.display()
@@ -125,9 +125,9 @@ pub fn directories(named: &[PathBuf], problems: &mut Vec<Problem>) -> Vec<Direct
 
 /// Each workspace whose root manifest is below one of `directories`, sorted by
 /// path. A directory with no workspace is a problem, unless it is below a
-/// different one of `directories`. A workspace with a member below a directory,
-/// and with its root above it, is a problem too, also when the directory holds
-/// a different workspace.
+/// different one of `directories`. A workspace with members below a directory,
+/// and with its root above it, is a problem of each such directory, also when
+/// the directory holds a different workspace.
 pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec<Workspace> {
     let mut packages = BTreeSet::new();
     for directory in directories {
@@ -140,8 +140,8 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
     // The directories of the manifests that cargo refused.
     let mut refused: Vec<PathBuf> = Vec::new();
     // The root of each workspace that has a member below a directory, and whose
-    // root is not below one, with the directory of its first member.
-    let mut outside: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    // root is not below one, with the directory of each of its members.
+    let mut outside: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
 
     // A directory sorts before the directories in it, thus the root of a
     // workspace comes before its members, and cargo runs one time for them.
@@ -158,16 +158,16 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
         }
         match metadata(&package) {
             Ok(metadata) => {
-                members.extend(
-                    metadata
-                        .packages
-                        .iter()
-                        .filter_map(|member| member.manifest_path.parent())
-                        .map(Path::to_path_buf),
-                );
+                let of_workspace: Vec<PathBuf> = metadata
+                    .packages
+                    .iter()
+                    .filter_map(|member| member.manifest_path.parent())
+                    .map(Path::to_path_buf)
+                    .collect();
+                members.extend(of_workspace.iter().cloned());
                 let root = metadata.workspace_root;
                 if !directories.iter().any(|directory| directory.holds(&root)) {
-                    outside.entry(root).or_insert(package);
+                    outside.insert(root, of_workspace);
                     continue;
                 }
                 let mut packages = metadata.packages;
@@ -177,46 +177,62 @@ pub fn workspaces(directories: &[Directory], problems: &mut Vec<Problem>) -> Vec
             Err(message) => {
                 refused.push(package.clone());
                 problems.push(Problem {
-                    path: package.join(MANIFEST),
+                    paths: vec![package.join(MANIFEST)],
                     message,
                 });
             }
         }
     }
 
-    // The path is the member, thus the problem does not touch a different
-    // repository between the root and the member.
-    for (root, member) in outside {
-        if let Some(directory) = directories
-            .iter()
-            .find(|directory| directory.holds(&member))
-        {
-            problems.push(Problem {
-                message: root_above(directory, &root),
-                path: member,
-            });
+    let directories = outermost(directories);
+    for directory in &directories {
+        for (root, members) in &outside {
+            // The paths are the members, thus the problem touches the repository
+            // of each member, and no other repository below the root.
+            let paths: Vec<PathBuf> = members
+                .iter()
+                .filter(|member| directory.holds(member))
+                .cloned()
+                .collect();
+            if !paths.is_empty() {
+                problems.push(Problem {
+                    paths,
+                    message: root_above(directory, root),
+                });
+            }
         }
     }
 
     for directory in directories {
-        // The argument above it answers for a directory that two arguments hold.
-        let is_in_another = directories
-            .iter()
-            .any(|other| other.path != directory.path && other.holds(&directory.path));
-        if is_in_another
-            || found.keys().any(|root| directory.holds(root))
+        if found.keys().any(|root| directory.holds(root))
             || problems
                 .iter()
-                .any(|problem| directory.holds(&problem.path))
+                .flat_map(|problem| &problem.paths)
+                .any(|path| directory.holds(path))
         {
             continue;
         }
         problems.push(Problem {
-            path: directory.path.clone(),
+            paths: vec![directory.path.clone()],
             message: no_workspace(directory),
         });
     }
     found.into_values().collect()
+}
+
+/// Each of `directories` that no other one holds. An argument answers for the
+/// arguments below it. Of two equal directories, only the first one counts.
+fn outermost(directories: &[Directory]) -> Vec<&Directory> {
+    let mut outermost: Vec<&Directory> = Vec::new();
+    for directory in directories {
+        let is_in_another = directories
+            .iter()
+            .any(|other| other.path != directory.path && other.holds(&directory.path));
+        if !is_in_another && outermost.iter().all(|known| known.path != directory.path) {
+            outermost.push(directory);
+        }
+    }
+    outermost
 }
 
 /// The message for a directory that holds members of the workspace at `root`,
@@ -267,7 +283,7 @@ fn walk(root: &Path, packages: &mut BTreeSet<PathBuf>, problems: &mut Vec<Proble
             }
             Ok(_) => {}
             Err(error) => problems.push(Problem {
-                path: failed_path(&error).unwrap_or(root).to_path_buf(),
+                paths: vec![failed_path(&error).unwrap_or(root).to_path_buf()],
                 message: format!(
                     "cannot read a part of {}: {error}. Correct the permissions, or audit the \
                      other directories by name.",
