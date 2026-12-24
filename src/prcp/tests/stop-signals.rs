@@ -23,6 +23,8 @@
     reason = "each unwrap and expect here acts on the temporary directory, the pipe, or the terminal that the test just made, or on the spawn of the freshly built binary. A failure of one is a broken harness, not the behavior under test"
 )]
 
+mod common;
+
 use std::ffi::{c_int, CString};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
@@ -247,16 +249,7 @@ impl Run {
         let _alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
         match streams {
             Streams::Pipes => {
-                // SAFETY: `setsid` is async-signal-safe, and an error of the
-                // system holds only a number, thus the closure does not allocate.
-                unsafe {
-                    command.pre_exec(|| {
-                        if libc::setsid() == -1 {
-                            return Err(io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
+                common::take_the_terminal_away(&mut command);
                 let (reader, writer) = io::pipe().unwrap();
                 command
                     .stdin(Stdio::piped())

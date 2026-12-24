@@ -18,6 +18,8 @@
     reason = "each unwrap here acts on the temporary directory the test just made, or on the spawn of the freshly built binary. A failure of either is a broken harness, not the behavior under test"
 )]
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -35,17 +37,20 @@ const HIGHEST_LIMIT: u32 = 256;
 
 /// Copy `source` to `destination` with at most `limit` open files.
 ///
-/// The shell sets the limit, and then becomes `prcp`.
+/// The shell sets the limit, and then becomes `prcp`. The run has no terminal,
+/// because a run at the limit can fail to open `/dev/tty` again to leave raw
+/// mode.
 fn copy_with_open_file_limit(limit: u32, source: &Path, destination: &Path) -> Output {
-    childenv::fixture_command("/bin/sh")
+    let mut command = childenv::fixture_command("/bin/sh");
+    command
         .args(["-c", r#"ulimit -n "$0" && exec "$@""#])
         .arg(limit.to_string())
         .arg(env!("CARGO_BIN_EXE_prcp"))
         .args([source, destination])
         .env("COLUMNS", TEST_COLUMNS)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    common::take_the_terminal_away(&mut command);
+    command.output().unwrap()
 }
 
 // The number of files that `prcp` opens before the destination differs between
