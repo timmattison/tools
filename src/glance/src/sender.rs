@@ -715,7 +715,9 @@ mod tests {
             script.said(),
             [
                 "cannot read /proc/stat: no such file. The frame of the charts is red until a \
-                 read works. glance reads again after each interval.",
+                 read works. glance reads again after each interval. If the failure stays, make \
+                 sure that this host lets glance read that value, for example that a container \
+                 does not hide /proc.",
                 "the read of the kernel works again.",
             ]
         );
