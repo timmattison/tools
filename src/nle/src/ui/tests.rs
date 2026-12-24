@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::format::format_recorded;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
+use crate::types::{AppliedRenderer, Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
 use dioxus_core::{AttributeValue, ElementId, Mutation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,7 +128,7 @@ fn panels_root() -> Element {
     let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
     let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded, rendered, transport, theme }
         Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
         PropertiesPanel { loaded, selection, rendered, pause_tool, plugins, analyses, on_result: |_| {} }
     }
@@ -173,7 +173,7 @@ fn preview_root() -> Element {
     input.transport.set(Some(transport));
     let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded: use_signal(|| None), rendered, transport, theme }
     }
 }
 
@@ -198,7 +198,7 @@ fn theme_root() -> Element {
     input.theme.set(Some(theme));
     input.rendered.set(Some(rendered));
     rsx! {
-        PreviewPane { rendered, transport: preview::use_transport(), theme }
+        PreviewPane { loaded, rendered, transport: preview::use_transport(), theme }
     }
 }
 
@@ -390,8 +390,10 @@ struct FakeExport {
 struct ExportCall {
     request: ExportRequest,
     render: Recording,
+    /// The renderers of the project of the editor.
+    renderers: Vec<AppliedRenderer>,
     /// The debug text of the editor. It names the kind of each filter that the
-    /// editor can render.
+    /// editor can render, and of each renderer that it can run.
     editor: String,
 }
 
@@ -543,6 +545,7 @@ impl Fakes {
                 script.exports.push(ExportCall {
                     request,
                     render,
+                    renderers: editor.project().renderers.clone(),
                     editor: format!("{editor:?}"),
                 });
                 let fake = script
@@ -3948,6 +3951,55 @@ async fn removing_a_redaction_row_removes_it() {
     assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
 }
 
+/// The start tag of the mark of a redaction at `time` on the timeline, in the
+/// view of the whole project.
+fn redaction_mark_at(time: f64) -> String {
+    let x = timeline_x(time);
+    format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
+}
+
+/// The count of the marks of redactions in `page`. The page also holds the
+/// style sheet, which names the class.
+fn redaction_mark_count(page: &str) -> usize {
+    page.matches("class=\"redaction-mark\"").count()
+}
+
+#[tokio::test]
+async fn the_timeline_marks_the_events_that_a_redaction_changes_until_its_remove() {
+    // The output shows the password two times: across the events at 1.0 s and
+    // 1.1 s, and in the event at 4.0 s.
+    let mut loaded = fixture();
+    for (index, data) in [(10, "日本 hun"), (11, "ter2 🎉"), (40, "hunter2")] {
+        loaded.recording.events[index].data = data.into();
+    }
+    let mut window = open_loaded(loaded).await;
+    assert_eq!(redaction_mark_count(&window.html()), 0);
+
+    window.apply_redaction("text", PASSWORD, "asterisks", "", "output");
+
+    let page = window.html();
+    for (time, title) in [
+        (1.0, "2 redactions from 0:01.0 to 0:01.1"),
+        (4.0, "Redaction at 0:04.0"),
+    ] {
+        let mark = redaction_mark_at(time);
+        assert!(page.contains(&mark), "{mark} missing in {page}");
+        assert!(page.contains(title), "{title} missing in {page}");
+    }
+    // No other event has a mark, for example the event at 2.0 s.
+    assert_eq!(redaction_mark_count(&page), 2, "{page}");
+    // The strip under the tracks shows only the marks that filters add.
+    assert!(!page.contains("class=\"mark-strip\""), "{page}");
+
+    window.click(window.remove_button());
+    let page = window.html();
+    assert_eq!(redaction_mark_count(&page), 0, "{page}");
+
+    window.click(window.undo_button());
+    let page = window.html();
+    assert!(page.contains(&redaction_mark_at(4.0)), "{page}");
+}
+
 #[tokio::test]
 async fn each_remove_button_keeps_the_rows_of_the_other_panel() {
     let speed = speed_row("10 s to 20 s", "2");
@@ -4607,6 +4659,58 @@ async fn the_theme_stays_when_a_new_recording_opens() {
 /// The declarations of the rule that starts with `selector`, from the style sheet.
 fn rule_body(selector: &str) -> String {
     text_between(STYLE, &format!("{selector} {{"), "}")
+}
+
+/// The marks of the redactions are children of the rows of the tracks. Thus
+/// their labels stay over the first track when the tracks scroll.
+#[test]
+fn the_marks_of_the_redactions_start_at_the_top_of_the_rows() {
+    let rows = rule_body(".timeline-rows");
+    assert!(rows.contains("position: relative;"), "{rows}");
+    let mark = rule_body(".redaction-mark");
+    assert!(mark.contains("top: 0;"), "{mark}");
+}
+
+/// A mark goes from its line to the right edge of the rows. Thus its label
+/// stays at the line when it fits, and moves to the left when it does not.
+#[test]
+fn the_label_of_a_mark_of_a_redaction_moves_left_at_the_right_edge() {
+    let mark = rule_body(".redaction-mark");
+    for declaration in ["right: 0;", "display: flex;", "justify-content: flex-end;"] {
+        assert!(mark.contains(declaration), "{declaration} in {mark}");
+    }
+    let label = rule_body(".redaction-mark-label");
+    for declaration in ["flex: none;", "margin-right: auto;"] {
+        assert!(label.contains(declaration), "{declaration} in {label}");
+    }
+    assert!(!label.contains("position: absolute;"), "{label}");
+    let line = format!(
+        "border-left: {}px solid",
+        crate::ui::timeline::REDACTION_LINE_WIDTH
+    );
+    assert!(mark.contains(&line), "{line} in {mark}");
+}
+
+/// The `z-index` of the rule that starts with `selector`, or `None` when the
+/// rule sets none.
+fn z_index(selector: &str) -> Option<i32> {
+    rule_body(selector)
+        .split(';')
+        .find_map(|declaration| declaration.trim().strip_prefix("z-index:"))
+        .map(|value| value.trim().parse().expect("a whole z-index"))
+}
+
+/// The label of a redaction scrolls with the tracks, and the label of a size
+/// change does not. When the two meet, the label of the redaction is on top, so
+/// its count shows and its press gets to the clip.
+#[test]
+fn the_label_of_a_redaction_is_above_the_label_of_a_size_change() {
+    let size = z_index(".size-mark").expect("a z-index of the size mark");
+    let label = z_index(".redaction-mark-label");
+    assert!(label > Some(size), "{label:?} is not above {size}");
+    // A z-index of the mark makes a stacking context, and the z-index of the
+    // label then counts only in that mark.
+    assert_eq!(z_index(".redaction-mark"), None);
 }
 
 /// The selectors of the rules of the style sheet, in source order.

@@ -2,7 +2,7 @@
 name = "claude-transcript"
 version = "0.1.0"
 edition.workspace = true
-description = "The one definition of session ids, the store location, and compactions for crap and chf"
+description = "The one definition of session ids, the store location, and compactions for crap, chf and ccviz"
 license = "MIT"
 
 [dependencies]

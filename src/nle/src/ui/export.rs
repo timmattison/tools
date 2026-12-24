@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use dioxus::prelude::*;
 
 use super::history::keep_keys_in_field;
+use super::renderers::ExportNotice;
 use super::{Document, Services};
 use crate::error::NleError;
 use crate::export::{
@@ -230,18 +231,19 @@ pub(crate) struct ExportSettings {
     pub(crate) kind: ExportKind,
     /// The theme of a web page or a video.
     pub(crate) theme: Theme,
-    /// The text of the frame rate field. Empty text leaves the rate to `beta`.
+    /// The text of the frame rate field. Empty text gives the default rate.
     pub(crate) fps: String,
-    /// The text of the resolution field. Empty text leaves the size to `beta`.
+    /// The text of the resolution field. Empty text gives the size of the
+    /// recording.
     pub(crate) resolution: String,
     /// Whether `beta` compresses the recording in a web page.
     pub(crate) compress_web: bool,
-    /// Whether `beta` optimizes a video for the web.
+    /// Whether FFmpeg makes a small video for the web.
     pub(crate) optimize_web: bool,
 }
 
 impl ExportSettings {
-    /// What the settings ask `beta` to write.
+    /// What the settings ask the export to write.
     ///
     /// A setting that does not apply to the kind is ignored.
     ///
@@ -301,7 +303,7 @@ const RESOLUTION_LABEL: &str = "Resolution";
 const RESOLUTION_PLACEHOLDER: &str = "auto";
 /// The `title` of the resolution field.
 const RESOLUTION_TITLE: &str = "WIDTHxHEIGHT, or empty for the size of the recording";
-/// The name of the check box for a video that `beta` optimizes for the web.
+/// The name of the check box for a small video for the web.
 const OPTIMIZE_LABEL: &str = "Optimize for web";
 /// The name of the check box for a web page that `beta` compresses.
 const COMPRESS_LABEL: &str = "Compress";
@@ -418,6 +420,10 @@ pub(super) fn ExportBar(
                     }
                     "{COMPRESS_LABEL}"
                 }
+            }
+            // Only a video has frames for the renderers of the project.
+            if !is_video {
+                ExportNotice { loaded }
             }
             button {
                 disabled: busy(),

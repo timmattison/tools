@@ -2,13 +2,12 @@
 //! time.
 
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
-use imageproc::drawing::draw_text_mut;
-use unicode_width::UnicodeWidthChar;
 
 use super::layout::{
-    pixel_coord, text_scale, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
+    max_opened_height, pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
     TEXT_SIZE,
 };
+use super::text::draw_line;
 use super::video::FontManager;
 use crate::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
@@ -30,13 +29,6 @@ const CORNER_RADII: (f64, f64) = (0.0, 2.0);
 
 /// The largest frame height that an MP4 and a GIF can store, in pixels.
 const MAX_FRAME_HEIGHT: u32 = 65_535;
-
-/// The largest area of a picture that FFmpeg opens, in pixels. FFmpeg adds
-/// [`AREA_PADDING`] to the width and to the height before it multiplies them.
-const MAX_PADDED_AREA: u32 = i32::MAX.unsigned_abs() / 8;
-
-/// See [`MAX_PADDED_AREA`].
-const AREA_PADDING: u32 = 128;
 
 /// The annotations of one video.
 ///
@@ -250,25 +242,16 @@ impl TextBox {
             if line_top >= pixel_coord(visible.1) {
                 break;
             }
-            let mut column = 0;
-            for ch in line.chars() {
-                let left = PADDING_X * TEXT_SIZE + column as f64 * f64::from(CELL_WIDTH);
-                column += ch.width().unwrap_or(0);
-                if ch.is_whitespace() {
-                    continue;
-                }
-                // The premultiplied color of the text at full alpha is the
-                // color itself, thus the glyph coverage gives a correct blend.
-                draw_text_mut(
-                    &mut image,
-                    Rgba([red, green, blue, u8::MAX]),
-                    pixel_coord(to_pixels(left * scale)),
-                    line_top,
-                    text_scale(TEXT_SIZE * scale),
-                    fonts.get_best_font_for_char(ch),
-                    ch.encode_utf8(&mut [0; 4]),
-                );
-            }
+            // The premultiplied color of the text at full alpha is the color
+            // itself, thus the glyph coverage gives a correct blend.
+            draw_line(
+                &mut image,
+                fonts,
+                line,
+                (PADDING_X * TEXT_SIZE * scale, line_top),
+                (f64::from(CELL_WIDTH) * scale, TEXT_SIZE * scale),
+                Rgba([red, green, blue, u8::MAX]),
+            );
         }
         image
     }
@@ -319,8 +302,7 @@ fn blend(frame: &mut RgbImage, image: &RgbaImage, (left, top): (u32, u32), opaci
 
 /// The largest height of a frame of `width` pixels in an MP4 and in a GIF.
 fn max_frame_height(width: u32) -> u32 {
-    let padded_height = MAX_PADDED_AREA / width.saturating_add(AREA_PADDING);
-    MAX_FRAME_HEIGHT.min(padded_height.saturating_sub(AREA_PADDING))
+    MAX_FRAME_HEIGHT.min(max_opened_height(width))
 }
 
 /// The number of whole columns in a width of `columns` columns.

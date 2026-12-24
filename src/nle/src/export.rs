@@ -1,20 +1,20 @@
-//! The export of an edited project: the stages of an export, the settings of
-//! a `beta export` run, and the read of the progress that `beta` reports.
+//! The export of an edited project: the stages of an export, its settings, and
+//! the write of each kind of file. `beta` writes a web page. The editor writes a
+//! recording file itself, and it draws a video in its own process.
 
-use std::ffi::OsString;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use serde::Deserialize;
-
-use crate::commands::{
-    run_beta, run_blocking, save_recording_to, video_export_args, web_export_args,
-};
+use self::video::Video;
+use crate::commands::{run_beta, run_blocking, save_recording_to, web_export_args, Machine};
 use crate::error::NleError;
-use crate::types::{ExportFormat, ExportOptions, Recording};
+use crate::renderers::PreparedRenderers;
+use crate::types::{ExportOptions, Recording};
+
+pub(crate) mod video;
 
 /// A stage of an export, for a progress display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,25 +23,25 @@ pub enum ExportProgress {
     /// `Editor::export` states when it uses the render that the editor keeps,
     /// and when it renders a copy of the project.
     Rendering,
-    /// The rendered recording goes to its file. For a web page or a video,
-    /// `beta` runs, and it reported no frame yet.
+    /// The rendered recording goes to its file. For a web page, `beta` runs. For a
+    /// video, FFmpeg got no frame yet.
     Writing,
-    /// `beta` wrote `done` of `total` frames.
+    /// FFmpeg got `done` of `total` frames of a video.
     Frames {
-        /// The number of frames that `beta` wrote.
+        /// The number of frames that FFmpeg got.
         done: u64,
         /// The number of frames in the video.
         total: u64,
-        /// The part of the frames that `beta` wrote, in percent. It is 100 only
-        /// when `beta` wrote each frame.
+        /// The part of the frames that FFmpeg got, in percent. It is 100 only
+        /// when FFmpeg got each frame.
         percent: u8,
     },
 }
 
-/// A theme of `beta export`.
+/// A theme of a web page or a video. `beta export` has the same themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
-    /// `beta` picks the colors.
+    /// The colors that `beta` and the video use with no other choice.
     #[default]
     Auto,
     /// The Dracula colors.
@@ -133,6 +133,15 @@ fn parse_dimension(text: &str) -> Option<NonZeroU32> {
     text.parse().ok()
 }
 
+impl From<Resolution> for termvideo::Resolution {
+    fn from(size: Resolution) -> Self {
+        Self {
+            width: size.width.get(),
+            height: size.height.get(),
+        }
+    }
+}
+
 impl fmt::Display for Resolution {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}x{}", self.width, self.height)
@@ -156,22 +165,29 @@ pub enum ExportTarget {
         /// Whether `beta` compresses the recording in the page.
         compress: bool,
     },
-    /// A video through `beta export video`. The name ends in `.mp4` or
-    /// `.gif`, and `beta` picks the encoder from the ending.
+    /// A video that the editor draws and FFmpeg encodes. The name ends in `.mp4`
+    /// or `.gif`, and the ending gives the encoder.
     Video {
         /// The colors of the video.
         theme: Theme,
-        /// The frame rate. `None` leaves the choice to `beta`.
+        /// The frame rate. `None` gives the default of `beta export video`.
         fps: Option<NonZeroU32>,
-        /// The size of the video. `None` leaves the choice to `beta`.
+        /// The size of the video. `None` gives the size of the recording.
         resolution: Option<Resolution>,
-        /// Whether `beta` optimizes the video for the web.
+        /// Whether FFmpeg makes a small file for the web, with a loss of quality.
         optimize_web: bool,
     },
 }
 
 impl ExportTarget {
-    /// The theme that `beta` draws the export in. A recording file has no
+    /// Whether the renderers of a project draw on this export. Only a video has
+    /// frames.
+    #[must_use]
+    pub fn takes_renderers(&self) -> bool {
+        matches!(self, Self::Video { .. })
+    }
+
+    /// The theme that the export draws the terminal in. A recording file has no
     /// theme, because the viewer picks it.
     #[must_use]
     pub fn theme(&self) -> Option<Theme> {
@@ -192,62 +208,80 @@ pub struct ExportRequest {
 }
 
 /// Write the rendered `recording` as `request` asks, and report each stage
-/// through `progress`. The export reads `recording` and makes no copy of it.
+/// through `progress`. The `renderers` draw on each frame of a video. A recording
+/// file and a web page have no frame, thus they ignore the renderers.
 ///
 /// The output path goes to `beta` and to the writer of a recording as text.
 /// Thus an output path that is not valid UTF-8 is refused before the first
 /// stage. `beta` gets the file at the end of a link as text too, thus a web
-/// page or a video whose link ends at such a path is refused before the first
-/// stage.
+/// page whose link ends at such a path is refused before the first stage.
 ///
 /// # Errors
 /// Returns `NleError::ExportError` when the output path is not valid UTF-8,
 /// `NleError::SaveError` when a recording file is refused or cannot be
 /// written, and `NleError::ExportError` when the output path of a web page
 /// or a video is refused, when the work file cannot be written, when `beta`
-/// cannot start, or when `beta` fails. A panic in the work becomes
-/// `NleError::TaskError`.
+/// or FFmpeg cannot start, or when it fails. A renderer that fails gives
+/// `NleError::RenderError`, and a panic in the work gives `NleError::TaskError`.
 pub async fn export_recording(
     recording: Arc<Recording>,
+    renderers: PreparedRenderers,
     request: ExportRequest,
     progress: impl FnMut(ExportProgress) + Send + 'static,
 ) -> Result<PathBuf, NleError> {
-    export_recording_with(recording, request, progress, std::env::var_os).await
+    let machine = Machine::of_the_user();
+    export_recording_with(recording, renderers, request, progress, machine).await
 }
 
 /// The name of the work file that holds the rendered recording for `beta`.
 const WORK_FILE_NAME: &str = "render.json";
 
-/// `export_recording` with the variables of the environment from `var`, so
-/// that a test finds a `beta` of its own.
+/// `export_recording` on `machine`, so that a test finds a `beta` and an FFmpeg of
+/// its own.
 pub(crate) async fn export_recording_with(
     recording: Arc<Recording>,
+    renderers: PreparedRenderers,
     request: ExportRequest,
-    mut progress: impl FnMut(ExportProgress) + Send + 'static,
-    var: impl Fn(&'static str) -> Option<OsString>,
+    progress: impl FnMut(ExportProgress) + Send + 'static,
+    machine: Machine,
 ) -> Result<PathBuf, NleError> {
     let output = output_path_text(&request.output_path)?.to_owned();
-    let mut options = match &request.target {
+    match request.target {
         ExportTarget::Recording { compress } => {
-            write_recording_file(recording, output, *compress, progress).await?;
-            return Ok(request.output_path);
+            write_recording_file(recording, output, compress, progress).await?;
         }
-        ExportTarget::Web { theme, compress } => ExportOptions {
-            compress: Some(*compress),
-            ..beta_options(output, ExportFormat::Web, *theme)
-        },
+        ExportTarget::Web { theme, compress } => {
+            write_web_page(recording, output, theme, compress, progress, machine).await?;
+        }
         ExportTarget::Video {
             theme,
             fps,
             resolution,
             optimize_web,
-        } => ExportOptions {
-            fps: fps.map(NonZeroU32::get),
-            resolution: resolution.map(|size| size.to_string()),
-            optimize_web: Some(*optimize_web),
-            ..beta_options(output, ExportFormat::Video, *theme)
-        },
-    };
+        } => {
+            let video = Video {
+                output,
+                theme,
+                fps,
+                resolution,
+                optimize_web,
+            };
+            video::export(recording, renderers, video, machine, progress).await?;
+        }
+    }
+    Ok(request.output_path)
+}
+
+/// Write `recording` to `output_path` as a web page through `beta export web`, and
+/// report the `Writing` stage.
+async fn write_web_page(
+    recording: Arc<Recording>,
+    output_path: String,
+    theme: Theme,
+    compress: bool,
+    mut progress: impl FnMut(ExportProgress),
+    machine: Machine,
+) -> Result<(), NleError> {
     let work_dir = run_blocking(|| {
         tempfile::tempdir()
             .map_err(|e| NleError::ExportError(format!("Failed to make a work directory: {e}")))
@@ -261,17 +295,18 @@ pub(crate) async fn export_recording_with(
         })
     })
     .await?;
-    options.input_path = input.to_string_lossy().into_owned();
-    let args = match options.format {
-        ExportFormat::Video => video_export_args(&options)?,
-        ExportFormat::Web => web_export_args(&options)?,
-    };
+    let args = web_export_args(&ExportOptions {
+        input_path: input.to_string_lossy().into_owned(),
+        output_path: output_path.clone(),
+        theme: Some(theme.as_str().to_string()),
+        compress: Some(compress),
+    })?;
 
     progress(ExportProgress::Writing);
-    run_beta(&args, &options.output_path, var, &mut progress).await?;
+    run_beta(&args, &output_path, machine.var).await?;
     // The work directory goes away here, and also when `?` returns early.
     drop(work_dir);
-    Ok(request.output_path)
+    Ok(())
 }
 
 /// Write `recording` to `output_path` as a recording file, and report the
@@ -299,53 +334,6 @@ pub(crate) fn output_path_text(path: &Path) -> Result<&str, NleError> {
             path.display()
         ))
     })
-}
-
-/// The options of a `beta export` run of `format` to `output_path` with
-/// `theme`. The input path is empty, and the caller sets the other options.
-fn beta_options(output_path: String, format: ExportFormat, theme: Theme) -> ExportOptions {
-    ExportOptions {
-        input_path: String::new(),
-        output_path,
-        format,
-        theme: Some(theme.as_str().to_string()),
-        compress: None,
-        fps: None,
-        resolution: None,
-        optimize_web: None,
-    }
-}
-
-/// One line of the stdout of `beta export video --progress json`. The README of
-/// `beta` gives the form.
-#[derive(Deserialize)]
-#[serde(tag = "event", rename_all = "lowercase")]
-enum ReportLine {
-    /// `beta` wrote `done` of `total` frames.
-    Frame { done: u64, total: u64, percent: u8 },
-    /// A message for a person, or an event that this version does not know.
-    #[serde(other)]
-    Other,
-}
-
-/// Read one line of the stdout of `beta`.
-///
-/// A frame event gives `Frames` when `total` is above zero, `done` is not above
-/// `total`, and `percent` is not above 100. Any other line gives `None`, also a
-/// line that is not JSON.
-pub(crate) fn parse_progress_line(line: &str) -> Option<ExportProgress> {
-    match serde_json::from_str(line).ok()? {
-        ReportLine::Frame {
-            done,
-            total,
-            percent,
-        } if total > 0 && done <= total && percent <= 100 => Some(ExportProgress::Frames {
-            done,
-            total,
-            percent,
-        }),
-        ReportLine::Frame { .. } | ReportLine::Other => None,
-    }
 }
 
 #[cfg(test)]

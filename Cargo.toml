@@ -163,6 +163,9 @@ open = "5.4"
 shlex = "2"
 
 # Misc
+# The HTML template of ccviz. The name of a template that ends in `.html` turns on
+# the escape of each value.
+minijinja = "2.0"
 syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = "1"
 # CommonMark parser. Default features off: only the parser is wanted, not the

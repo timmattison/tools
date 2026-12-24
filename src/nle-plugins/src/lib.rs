@@ -47,6 +47,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abi;
+mod canvas;
 mod error;
 mod fields;
 mod host;
@@ -63,5 +64,8 @@ pub use host::{Host, API_VERSION};
 pub use log::{LogLine, LogSource, PluginLog, CALL_LOG_BYTES, PLUGIN_LOG_BYTES};
 pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
 pub use options::{DeclaredOption, OptionEntry, OptionKey, OptionType, OptionValue};
-pub use plugin::{AnalyzerPlugin, FilterPlugin, InPlaceFilterPlugin, Plugin, SpanFilterPlugin};
+pub use plugin::{
+    AnalyzerPlugin, FilterPlugin, InPlaceFilterPlugin, Plugin, PreparedRenderer, RendererPlugin,
+    SpanFilterPlugin,
+};
 pub use sandbox::{Limits, FIXED_TIME};

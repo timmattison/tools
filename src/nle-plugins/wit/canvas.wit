@@ -1,0 +1,73 @@
+/// What a renderer draws on.
+interface canvas {
+    /// A color with its alpha. An alpha of 0 changes nothing, and an alpha of 255
+    /// hides what is below the color. The channels are not multiplied by the
+    /// alpha.
+    record rgba {
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    }
+
+    /// A box of pixels. The pixel (0, 0) is the top-left corner of the frame, `x`
+    /// goes to the right, and `y` goes down. A part of the box, or all of it, can
+    /// be outside the frame.
+    record rect {
+        x: s32,
+        y: s32,
+        width: u32,
+        height: u32,
+    }
+
+    /// How a text looks.
+    record text-style {
+        /// The size in pixels: above 0, and at most 1,000.
+        size: f64,
+        color: rgba,
+        bold: bool,
+    }
+
+    /// The frame of one time: an image that the editor owns. Each function clips
+    /// to the frame, thus a renderer changes no pixel outside it. No function
+    /// changes the size of the frame.
+    resource frame {
+        /// The number of pixels in one row.
+        width: func() -> u32;
+
+        /// The number of pixel rows.
+        height: func() -> u32;
+
+        /// The pixels of `area`, row by row, with 4 bytes for each pixel: red,
+        /// green, blue, and alpha. A pixel of the frame has the alpha 255. For
+        /// each pixel outside the frame, the 4 bytes are 0. Thus `write-pixels`
+        /// with the answer changes nothing.
+        ///
+        /// The call of the plugin fails when the answer is larger than the memory
+        /// limit of the plugin.
+        read-pixels: func(area: rect) -> list<u8>;
+
+        /// Blends `pixels` onto `area` with their alpha. The bytes have the form
+        /// that `read-pixels` answers.
+        ///
+        /// It answers an error, and it draws nothing, when the number of bytes is
+        /// not 4 for each pixel of `area`. A pixel outside the frame counts too.
+        write-pixels: func(area: rect, pixels: list<u8>) -> result<_, string>;
+
+        /// Blends `color` onto each pixel of `area` with its alpha.
+        fill-rect: func(area: rect, color: rgba);
+
+        /// Draws one line of text with the fonts of the editor. `x` is the left
+        /// edge of the first character, and `y` is the top of the line.
+        ///
+        /// The characters are in columns, as in a terminal: a wide character has
+        /// two columns. The grid of the frame gives the width of a column. For a
+        /// text of the size `text-size`, it is `cell-width`, and it scales with
+        /// the size. A control character, for example a line feed, draws nothing
+        /// and has no column.
+        ///
+        /// It answers an error, and it draws nothing, when the size is outside its
+        /// limits, or when the text has more than 1,000 characters.
+        draw-text: func(x: s32, y: s32, text: string, style: text-style) -> result<_, string>;
+    }
+}

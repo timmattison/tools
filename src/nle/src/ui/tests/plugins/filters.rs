@@ -763,6 +763,32 @@ async fn a_remove_of_a_different_filter_keeps_the_edit() {
     assert_eq!(panel.filters(), [saved]);
 }
 
+/// The Remove moves the filter in edit one place to the start. An equal filter
+/// then has its old index.
+#[tokio::test]
+async fn a_remove_before_the_filter_in_edit_keeps_the_edit_on_it() {
+    let filters = vec![
+        plugin_filter(WIDGETS, default_options()),
+        changed_filter(),
+        changed_filter(),
+    ];
+    let mut panel = Panel::with_filters(&home_with(&widgets_manifest()), filters).await;
+    let [(_, remove), (edit, _), _] = panel.row_buttons()[..] else {
+        panic!("the panel has three rows");
+    };
+    panel.window.click(edit);
+    panel.set("Count", "9");
+    panel.window.click(remove);
+    assert!(panel.is_in_edit());
+    panel.submit();
+    assert_eq!(panel.banner(), "");
+    let saved = AppliedFilter {
+        options: changed_options().with("count", 9),
+        ..changed_filter()
+    };
+    assert_eq!(panel.filters(), [saved, changed_filter()]);
+}
+
 /// A person removes the filters of absent plugins one at a time, thus a Remove
 /// applies also when the project does not render after it.
 #[tokio::test]

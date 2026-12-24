@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::NleError;
+use crate::output_file::OutputFile;
 
 /// Load a value from a JSON file, auto-detecting gzip compression via magic bytes.
 ///
@@ -74,20 +75,11 @@ pub(crate) fn save<T: Serialize>(
     let json = serde_json::to_string_pretty(value)
         .map_err(|e| NleError::SaveError(format!("Failed to serialize {noun}: {e}")))?;
 
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temp = create_temp_file(dir).map_err(|e| {
-        NleError::SaveError(format!(
-            "Failed to create temp file for {}: {e}",
-            path.display()
-        ))
-    })?;
+    let output = OutputFile::create(path, "").map_err(NleError::SaveError)?;
+    let mut file = output.file();
 
     if compress {
-        let mut encoder =
-            flate2::write::GzEncoder::new(temp.as_file(), flate2::Compression::default());
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
         encoder.write_all(json.as_bytes()).map_err(|e| {
             NleError::SaveError(format!("Failed to write gzip file {}: {e}", path.display()))
         })?;
@@ -98,52 +90,13 @@ pub(crate) fn save<T: Serialize>(
             ))
         })?;
     } else {
-        temp.write_all(json.as_bytes()).map_err(|e| {
+        file.write_all(json.as_bytes()).map_err(|e| {
             NleError::SaveError(format!("Failed to write file {}: {e}", path.display()))
         })?;
     }
 
-    temp.as_file()
-        .sync_all()
+    file.sync_all()
         .map_err(|e| NleError::SaveError(format!("Failed to sync file {}: {e}", path.display())))?;
 
-    if let Ok(old) = std::fs::metadata(path) {
-        temp.as_file()
-            .set_permissions(old.permissions())
-            .map_err(|e| {
-                NleError::SaveError(format!(
-                    "Failed to copy permissions to {}: {e}",
-                    path.display()
-                ))
-            })?;
-    }
-
-    temp.persist(path).map_err(|e| {
-        NleError::SaveError(format!(
-            "Failed to replace file {}: {}",
-            path.display(),
-            e.error
-        ))
-    })?;
-
-    Ok(())
-}
-
-/// Create the temp file of a save in `dir`.
-///
-/// On Unix the temp file asks open(2) for mode 0o666, and the umask reduces
-/// that mode, as it does for `File::create`. The default of `tempfile` is
-/// 0o600, which gives an owner-only file on the first save to a path.
-fn create_temp_file(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o666))
-            .tempfile_in(dir)
-    }
-    #[cfg(not(unix))]
-    {
-        tempfile::NamedTempFile::new_in(dir)
-    }
+    output.complete().map_err(NleError::SaveError)
 }

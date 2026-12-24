@@ -2,7 +2,7 @@
 name = "termvideo"
 version = "0.1.0"
 edition.workspace = true
-description = "The video export of beta: draws the frames of a terminal recording and encodes them with FFmpeg"
+description = "The video export that beta and nle share: draws the frames of a terminal recording and encodes them with FFmpeg"
 license = "MIT"
 
 [dependencies]

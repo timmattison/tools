@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::annotation::{AnnotationId, AnnotationMarker};
+use crate::commands::Machine;
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
 use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
+use crate::renderers::{PreparedRenderers, RendererRegistry};
 use crate::types::{
-    AppliedAnalyzer, AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording,
-    Seconds, TimelineTrack, TrackId, Transition,
+    AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
+    EditProject, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
 
 /// One edit of a project.
@@ -215,6 +217,32 @@ pub enum Edit {
         /// The new analyzer.
         analyzer: AppliedAnalyzer,
     },
+    /// Append a renderer. It draws over the renderers before it. No edit of a
+    /// renderer changes the render.
+    AddRenderer {
+        /// The renderer to append.
+        renderer: AppliedRenderer,
+    },
+    /// Remove the renderer at an index.
+    RemoveRenderer {
+        /// The index of the renderer.
+        index: usize,
+    },
+    /// Replace the renderer at an index.
+    ReplaceRenderer {
+        /// The index of the renderer.
+        index: usize,
+        /// The new renderer.
+        renderer: AppliedRenderer,
+    },
+    /// Move a renderer to a different place in the list. The renderers between
+    /// the two places move by one place.
+    MoveRenderer {
+        /// The index of the renderer.
+        from: usize,
+        /// The index of the renderer after the move.
+        to: usize,
+    },
 }
 
 impl Edit {
@@ -252,11 +280,18 @@ impl Edit {
     }
 
     /// Whether the render of the project can differ after this edit. An analyzer
-    /// reads the render, thus no edit of an analyzer changes it.
+    /// reads the render, and a renderer draws on the frames of a video of it, thus
+    /// no edit of one of them changes it.
     fn changes_render(&self) -> bool {
         !matches!(
             self,
-            Self::AddAnalyzer { .. } | Self::RemoveAnalyzer { .. } | Self::ReplaceAnalyzer { .. }
+            Self::AddAnalyzer { .. }
+                | Self::RemoveAnalyzer { .. }
+                | Self::ReplaceAnalyzer { .. }
+                | Self::AddRenderer { .. }
+                | Self::RemoveRenderer { .. }
+                | Self::ReplaceRenderer { .. }
+                | Self::MoveRenderer { .. }
         )
     }
 
@@ -484,6 +519,34 @@ impl Edit {
                 *slot = analyzer.clone();
                 Ok(())
             }
+            Self::AddRenderer { renderer } => {
+                project.renderers.push(renderer.clone());
+                Ok(())
+            }
+            Self::RemoveRenderer { index } => {
+                if *index >= project.renderers.len() {
+                    return Err(missing_renderer(*index));
+                }
+                project.renderers.remove(*index);
+                Ok(())
+            }
+            Self::ReplaceRenderer { index, renderer } => {
+                let slot = project
+                    .renderers
+                    .get_mut(*index)
+                    .ok_or_else(|| missing_renderer(*index))?;
+                *slot = renderer.clone();
+                Ok(())
+            }
+            Self::MoveRenderer { from, to } => {
+                let count = project.renderers.len();
+                if let Some(index) = [*from, *to].into_iter().find(|index| *index >= count) {
+                    return Err(missing_renderer(index));
+                }
+                let renderer = project.renderers.remove(*from);
+                project.renderers.insert(*to, renderer);
+                Ok(())
+            }
         }
     }
 }
@@ -628,6 +691,11 @@ fn missing_analyzer(index: usize) -> NleError {
     NleError::EditError(format!("analyzer index {index} is out of range"))
 }
 
+/// The edit error for a renderer index that is out of range.
+fn missing_renderer(index: usize) -> NleError {
+    NleError::EditError(format!("renderer index {index} is out of range"))
+}
+
 /// The edit error for a clip that does not exist.
 fn missing_clip(id: ClipId) -> NleError {
     NleError::EditError(format!("clip {} does not exist", id.0))
@@ -686,14 +754,16 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
 }
 
 /// What the editor keeps of the render of its project: the recording, the
-/// marks, the time map, and the stages. The recording and the time map are
-/// shared, so the preview holds them with no copy.
+/// marks, the time map, the stages, and the times of the redactions. The
+/// recording and the time map are shared, so the preview holds them with no
+/// copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
     time_map: Arc<TimeMap>,
     stages: Vec<Stage>,
+    redactions: Vec<f64>,
 }
 
 impl From<Rendered> for Kept {
@@ -703,6 +773,7 @@ impl From<Rendered> for Kept {
             marks: rendered.marks,
             time_map: Arc::new(rendered.time_map),
             stages: rendered.stages,
+            redactions: rendered.redactions,
         }
     }
 }
@@ -754,10 +825,13 @@ pub struct Editor {
     undo: Vec<Applied>,
     redo: Vec<Edit>,
     filters: Arc<FilterRegistry>,
+    /// The renderers that a video export can use.
+    renderers: Arc<RendererRegistry>,
 }
 
 impl Editor {
-    /// Make an editor for `project`, with an empty history.
+    /// Make an editor for `project`, with an empty history. It has no renderer
+    /// until a call of `set_renderers`.
     ///
     /// # Errors
     /// Returns the `NleError::InvalidProject` of `EditProject::validate`.
@@ -769,6 +843,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             filters,
+            renderers: Arc::default(),
         })
     }
 
@@ -784,6 +859,12 @@ impl Editor {
     pub fn set_filters(&mut self, filters: Arc<FilterRegistry>) {
         self.filters = filters;
         self.renders = Renders::default();
+    }
+
+    /// Take `renderers` for each video export from now on. The project, the
+    /// history, and the render stay, because a renderer changes no event.
+    pub fn set_renderers(&mut self, renderers: Arc<RendererRegistry>) {
+        self.renderers = renderers;
     }
 
     /// Apply `edit`. On success the edit goes on the undo history and the
@@ -950,29 +1031,31 @@ impl Editor {
     /// the preview. When that theme changes no keystroke HUD filter and the
     /// editor keeps the render of the state, the export writes the kept render
     /// with no copy. Else the export renders a copy of the state on a blocking
-    /// thread. The future borrows nothing from the editor. It reports
-    /// `ExportProgress::Rendering` first, then the stages of
+    /// thread. The renderers of the project draw on each frame of a video, and no
+    /// other export takes them. The future borrows nothing from the editor. It
+    /// reports `ExportProgress::Rendering` first, then the stages of
     /// `export::export_recording`.
     ///
     /// # Errors
-    /// The future gives the errors of `FilterRegistry::render` and of
-    /// `export::export_recording`, and `NleError::TaskError` when the render
-    /// panics.
+    /// The future gives the errors of `RendererRegistry::prepare` before the first
+    /// stage, thus the file at the output path stays. It also gives the errors of
+    /// `FilterRegistry::render` and of `export::export_recording`, and
+    /// `NleError::TaskError` when the render panics.
     pub fn export(
         &self,
         request: ExportRequest,
         progress: impl FnMut(ExportProgress) + Send + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
-        self.export_with(request, progress, std::env::var_os)
+        self.export_with(request, progress, Machine::of_the_user())
     }
 
-    /// `export` with the variables of the environment from `var`, so that a
-    /// test finds a `beta` of its own.
+    /// `export` on `machine`, so that a test finds a `beta` and an FFmpeg of its
+    /// own.
     pub(crate) fn export_with(
         &self,
         request: ExportRequest,
         mut progress: impl FnMut(ExportProgress) + Send + 'static,
-        var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+        machine: Machine,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
         let (kept, project) = match self.project_in(request.target.theme()) {
             Some(themed) => (None, themed),
@@ -985,7 +1068,13 @@ impl Editor {
             ),
         };
         let filters = Arc::clone(&self.filters);
+        let renderers = if request.target.takes_renderers() {
+            self.renderers.prepare(&self.project.renderers)
+        } else {
+            Ok(PreparedRenderers::default())
+        };
         async move {
+            let renderers = renderers?;
             progress(ExportProgress::Rendering);
             let recording = match kept {
                 Some(kept) => kept,
@@ -994,7 +1083,8 @@ impl Editor {
                         .await?
                 }
             };
-            crate::export::export_recording_with(recording, request, progress, var).await
+            crate::export::export_recording_with(recording, renderers, request, progress, machine)
+                .await
         }
     }
 
@@ -1040,6 +1130,17 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_stages(&self) -> Result<&[Stage], NleError> {
         self.kept().map(|kept| kept.stages.as_slice())
+    }
+
+    /// The times of the project timeline where a redaction of the project
+    /// changed the data of an event, in time order (see
+    /// `crate::pipeline::Rendered::redactions`). They come from the render that
+    /// the editor keeps, so a read runs no filter again.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_redactions(&self) -> Result<&[f64], NleError> {
+        self.kept().map(|kept| kept.redactions.as_slice())
     }
 
     /// Run `filters` in place of the filters of the project, and let `fit`
