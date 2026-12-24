@@ -1377,6 +1377,130 @@ fn a_drop_that_changes_one_of_the_times_that_the_project_holds_gives_an_edit() {
     }
 }
 
+/// The index of the track of the first clip of `project`, its start, and its
+/// end, with the times in seconds.
+fn held_block(project: &EditProject) -> [f64; 3] {
+    let clip = project.clips.first().expect("a clip");
+    let track = project
+        .timeline
+        .iter()
+        .position(|track| track.clips.contains(&clip.id))
+        .expect("the track of the clip");
+    [
+        track as f64,
+        clip.timeline_offset.get(),
+        clip.timeline_end(),
+    ]
+}
+
+/// The same three values for the block that the view draws for the first clip
+/// of `project` during `drag`, as `ClipBlock::of` draws it.
+fn shown_block(drag: ClipDrag, project: &EditProject) -> [f64; 3] {
+    let pixels_per_second = frame().pixels_per_second();
+    let [track, start, end] = held_block(project);
+    if let Some(block) = drag.trimmed_block(pixels_per_second) {
+        return [
+            track,
+            block.left / pixels_per_second,
+            (block.left + block.width) / pixels_per_second,
+        ];
+    }
+    let (right, down) = drag.offset(pixels_per_second).unwrap_or((0.0, 0.0));
+    [
+        track + down / TRACK_HEIGHT,
+        start + right / pixels_per_second,
+        end + right / pixels_per_second,
+    ]
+}
+
+/// Two tracks. The track at the index `track` holds clip 1: the source from
+/// `in_point` to `out_point` seconds, at `start` seconds on the timeline.
+fn on_two_tracks(in_point: f64, out_point: f64, start: f64, track: usize) -> EditProject {
+    let mut tracks = vec![Vec::new(), Vec::new()];
+    tracks.get_mut(track).expect("a track").push(Clip {
+        in_point: seconds(in_point),
+        out_point: seconds(out_point),
+        ..clip(1, start, 1.0)
+    });
+    arranged(tracks)
+}
+
+#[test]
+fn the_drop_after_an_undo_puts_the_clip_where_the_drag_shows_it() {
+    // The name of each undo, the project of the press, and the project after
+    // the undo.
+    let undos = [
+        (
+            "a trim of the start",
+            on_two_tracks(7.0, 15.0, 22.0, 0),
+            on_two_tracks(5.0, 15.0, 20.0, 0),
+        ),
+        (
+            "a trim of the end",
+            on_two_tracks(5.0, 12.0, 20.0, 0),
+            on_two_tracks(5.0, 15.0, 20.0, 0),
+        ),
+        (
+            "a move in time",
+            on_two_tracks(5.0, 15.0, 10.0, 0),
+            on_two_tracks(5.0, 15.0, 0.0, 0),
+        ),
+        (
+            "a move to another track",
+            on_two_tracks(5.0, 15.0, 30.0, 1),
+            on_two_tracks(5.0, 15.0, 20.0, 0),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, pressed, undone) in &undos {
+        for grip in [Grip::Body, Grip::Start, Grip::End] {
+            for distance in [-4.0, 0.0, 2.0] {
+                let [_, start, end] = held_block(pressed);
+                let edge = if grip == Grip::End { end } else { start };
+                let drag = press_grip(pressed, 1, grip, frame().x_of(edge), PRESS_Y);
+                let away = moved_to(drag, pressed, edge + 8.0);
+                let before = moved_to(away, pressed, edge + distance);
+                // The undo occurs here, and then the release moves the pointer
+                // to the same place again.
+                let still = shown_block(before, undone);
+                let released = moved_to(before, undone, edge + distance);
+                let at_release = shown_block(released, undone);
+                let case = format!("{name}, {grip:?}, {distance} s");
+                let mut editor = crate::editor::Editor::new(
+                    undone.clone(),
+                    Arc::new(crate::filters::registry()),
+                )
+                .expect("an editor");
+                let applied = released
+                    .drop_edit(undone)
+                    .and_then(|edit| edit.map_or(Ok(()), |edit| editor.apply(edit).map(drop)));
+                if let Err(error) = applied {
+                    failures.push(format!("{case}: the drop is refused: {error}"));
+                    continue;
+                }
+                let result = held_block(editor.project());
+                let agrees = |shown: [f64; 3]| {
+                    shown
+                        .iter()
+                        .zip(result)
+                        .all(|(shown, held)| (shown - held).abs() <= TOLERANCE)
+                };
+                if !(agrees(still) && agrees(at_release)) {
+                    failures.push(format!(
+                        "{case}: shown before the release {still:?}, \
+                         shown at the release {at_release:?}, result {result:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the drag and its drop do not agree:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// Two tracks. Track 1 holds clip 1, 10 s long at 20 s. Track 2 holds clip 2
 /// from 15.0003 s to 20.0003 s, and clip 3 from 30.0003 s to 35.0003 s. Thus
 /// each edge of clip 1 has a snap target 0.3 ms to its right.
