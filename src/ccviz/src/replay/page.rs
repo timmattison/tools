@@ -513,6 +513,7 @@ mod tests {
             const element = () => ({
                 handlers: {}, textContent: "", value: "0", style: {},
                 addEventListener(type, handler) { this.handlers[type] = handler; },
+                setAttribute(name, value) { this[name] = value; },
                 getContext: () => context,
             });
             const ids = {};
@@ -542,6 +543,12 @@ mod tests {
             const click = () => ids.play.handlers.click();
             const scrub = (time) => { ids.scrub.value = String(time); ids.scrub.handlers.input(); };
             const seconds = () => Number(ids.scrub.value) / 1000;
+            // Whether a handler of the scrub bar took the key.
+            const press = (key, more) => {
+                let isTaken = false;
+                ids.scrub.handlers.keydown?.({ key, preventDefault: () => { isTaken = true; }, ...more });
+                return isTaken;
+            };
         "#;
         let main = page
             .split_once("<script>")
@@ -624,6 +631,42 @@ mod tests {
                 "true",
             ]
         );
+    }
+
+    #[test]
+    fn an_arrow_key_moves_the_scrub_bar_by_one_second() {
+        let output = run_page(
+            &page(&activities()),
+            r#"
+            click();
+            scrub(1500);
+            const keys = ["ArrowRight", "ArrowUp", "ArrowLeft", "ArrowDown", "ArrowLeft", "ArrowLeft"];
+            console.log(keys.map((key) => press(key) && seconds()).join(" "));
+            scrub(22500);
+            console.log(press("ArrowRight"), seconds());
+            // The browser keeps its own keys.
+            console.log(press("ArrowLeft", { altKey: true }), press("Tab"), seconds());
+            "#,
+        );
+
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            ["2.5 3.5 2.5 1.5 0.5 0", "true 23", "false false 23"]
+        );
+    }
+
+    #[test]
+    fn the_scrub_bar_gives_the_text_of_the_clock_to_a_screen_reader() {
+        let output = run_page(
+            &page(&activities()),
+            r#"
+            click();
+            scrub(11500);
+            console.log(ids.clock.textContent !== "" && ids.scrub["aria-valuetext"] === ids.clock.textContent);
+            "#,
+        );
+
+        assert_eq!(output.trim(), "true");
     }
 
     #[test]
