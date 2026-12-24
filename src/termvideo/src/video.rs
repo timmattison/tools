@@ -12,10 +12,11 @@ use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut};
 use imageproc::rect::Rect;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::str::FromStr;
+use std::thread::{self, JoinHandle};
 use termstate::{CursorShape, TerminalState, TerminalTheme};
 
 /// How long a blinking cursor is on, and then how long it is off, in seconds.
@@ -734,6 +735,10 @@ fn ffmpeg_args(
 struct Encoder {
     /// The process, or `None` after [`finish`](Self::finish) took it.
     ffmpeg: Option<Child>,
+    /// The thread that reads the stderr of FFmpeg to its end, and returns the
+    /// text. FFmpeg writes its progress there, and a full pipe can stop it. The
+    /// thread ends when that pipe closes.
+    stderr: Option<JoinHandle<Vec<u8>>>,
 }
 
 impl Encoder {
@@ -756,10 +761,24 @@ impl Encoder {
                 settings.optimize_web,
                 chapters_file,
             ));
-        let ffmpeg = cmd.spawn().context("Failed to spawn FFmpeg")?;
-        Ok(Self {
-            ffmpeg: Some(ffmpeg),
-        })
+        // From here, a drop of the encoder kills FFmpeg.
+        let mut encoder = Self {
+            ffmpeg: Some(cmd.spawn().context("Failed to spawn FFmpeg")?),
+            stderr: None,
+        };
+        let pipe = encoder
+            .ffmpeg
+            .as_mut()
+            .and_then(|ffmpeg| ffmpeg.stderr.take());
+        encoder.stderr = pipe.map(|mut pipe| {
+            thread::spawn(move || {
+                let mut text = Vec::new();
+                // After an error, `text` holds the bytes before it.
+                let _ = pipe.read_to_end(&mut text);
+                text
+            })
+        });
+        Ok(encoder)
     }
 
     /// Gives one frame to FFmpeg.
@@ -774,14 +793,13 @@ impl Encoder {
 
     /// Ends the input of FFmpeg, and waits until the video is complete.
     fn finish(mut self) -> Result<()> {
-        let ffmpeg = self.ffmpeg.take().context("FFmpeg is not running")?;
+        let mut ffmpeg = self.ffmpeg.take().context("FFmpeg is not running")?;
         // This call closes the stdin of FFmpeg first.
-        let output = ffmpeg
-            .wait_with_output()
-            .context("Failed to wait for FFmpeg")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("FFmpeg failed: {}", stderr);
+        let status = ffmpeg.wait().context("Failed to wait for FFmpeg")?;
+        if !status.success() {
+            let stderr = self.stderr.take().and_then(|reader| reader.join().ok());
+            let stderr = stderr.unwrap_or_default();
+            anyhow::bail!("FFmpeg failed: {}", String::from_utf8_lossy(&stderr));
         }
         Ok(())
     }
