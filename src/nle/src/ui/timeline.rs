@@ -2,7 +2,8 @@
 //! Tool button, and the zoom buttons, the ruler, the tracks with a block for
 //! each clip, the event density of each clip, the marks where the terminal size
 //! changes, the chapter markers, a bar for each annotation, a mark for each
-//! pause, the band of the selection, and the playhead.
+//! pause, a mark at each place where a redaction changed an event, the band of
+//! the selection, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom, the
 //! scroll, and the selection, so a new recording opens with the whole project
@@ -38,10 +39,11 @@ use crate::annotation::AnnotationMarker;
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
-    density_path, has_handles, key_action, pause_marks, ruler_ticks, size_marks, tile_width,
-    visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent, Frame, Grip,
-    KeyAction, PauseMark, Point, RegionDrag, Selected, Selection, SizeMark, TimelineKey, View,
-    Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    density_path, has_handles, key_action, pause_marks, redaction_marks, ruler_ticks, size_marks,
+    tile_width, visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind, EventCache, Extent,
+    Frame, Grip, KeyAction, PauseMark, Point, RedactionMark, RegionDrag, Selected, Selection,
+    SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH,
+    TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -94,6 +96,9 @@ const VIEW_ID: &str = "nle-timeline-view";
 const SELECTION_LABEL: &str = "Selection";
 /// The class of the band of the selection.
 const SELECTION_CLASS: &str = "timeline-selection";
+/// The label of the mark of a redaction. It is U+2588 FULL BLOCK, a piece of
+/// text that nobody can read.
+const REDACTION_ICON: &str = "\u{2588}";
 /// The class of the block of a clip.
 const CLIP_CLASS: &str = "timeline-clip";
 /// The start of the message for a trim of a clip edge that does not apply.
@@ -192,6 +197,13 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// changes: it takes its trimmed place and width, and `--trim-shift` keeps the
 /// tiles at their time. The trim ends in the same ways as a move, and a
 /// refusal of the engine shows `TRIM_FAILED_PREFIX` in the banner.
+///
+/// A mark over the tracks shows where the redactions of the project changed
+/// events, at the project time of each event (see
+/// `crate::editor::Editor::rendered_redactions`). Events that are near each
+/// other at the present zoom share one mark, and its text gives their count
+/// (see `crate::timeline::redaction_marks`). A project that does not render
+/// shows no such mark.
 #[component]
 pub(super) fn TimelineView(
     loaded: Signal<Option<Document>>,
@@ -235,6 +247,10 @@ pub(super) fn TimelineView(
         };
         follow_playhead(view, transport, duration, *width.peek());
     });
+    // A zoom and a scroll render the view again. The memo reads the times of
+    // the redactions only when the project changes, because a read of a project
+    // that does not render runs its filters again.
+    let redacted = use_memo(move || redaction_times(&loaded.read()));
 
     let document = loaded.read();
     let Some(open) = document.as_ref() else {
@@ -275,6 +291,10 @@ pub(super) fn TimelineView(
     let pauses: Vec<PauseRow> = pause_marks(&open.editor)
         .iter()
         .filter_map(|mark| PauseRow::of(mark, frame))
+        .collect();
+    let redactions: Vec<RedactionRow> = redaction_marks(&redacted.read(), frame)
+        .iter()
+        .map(|mark| RedactionRow::of(mark, frame))
         .collect();
 
     // Each handler reads the width when the event comes, so a resize that
@@ -815,6 +835,21 @@ pub(super) fn TimelineView(
                     }
                 }
             }
+            // A scroll moves the first mark of the window, so the key is the
+            // position in the list.
+            for (index, row) in redactions.into_iter().enumerate() {
+                div {
+                    key: "{index}",
+                    class: "redaction-mark",
+                    style: "left: {row.x}px;",
+                    span {
+                        class: "redaction-mark-label",
+                        title: "{row.description}",
+                        aria_label: "{row.description}",
+                        "{row.label}"
+                    }
+                }
+            }
             for row in pauses {
                 div {
                     key: "{row.key}",
@@ -912,6 +947,17 @@ fn capture_pointer(pointer_id: i32) {
 /// reason.
 fn show_outcome(mut banner: Signal<Option<String>>, prefix: &str, outcome: Result<(), String>) {
     banner.set(outcome.err().map(|reason| format!("{prefix}: {reason}")));
+}
+
+/// The project times of the events that the redactions of the document changed,
+/// in order. There is no time when no document is open, and when the project
+/// does not render.
+fn redaction_times(document: &Option<Document>) -> Vec<f64> {
+    document
+        .as_ref()
+        .and_then(|open| open.editor.rendered_redactions().ok())
+        .map(<[f64]>::to_vec)
+        .unwrap_or_default()
 }
 
 /// Reads the left edge of the area of `data` into `left`. A read that fails
@@ -1233,6 +1279,42 @@ impl PauseRow {
             description: format!("Pause of {label} at {}", format_clock(time, true)),
             label,
         })
+    }
+}
+
+/// A mark of redactions as the view draws it.
+struct RedactionRow {
+    /// The place of the mark in the window, in pixels.
+    x: f64,
+    /// The label of the mark: `REDACTION_ICON`, and the count of the redactions
+    /// when there is more than one.
+    label: String,
+    /// The count and the times of the redactions, for the pointer and for a
+    /// screen reader.
+    description: String,
+}
+
+impl RedactionRow {
+    /// The row of `mark` in `frame`.
+    fn of(mark: &RedactionMark, frame: Frame) -> Self {
+        let (start, end) = (format_clock(mark.start, true), format_clock(mark.end, true));
+        let place = if start == end {
+            format!("at {start}")
+        } else {
+            format!("from {start} to {end}")
+        };
+        let (label, description) = match mark.count {
+            1 => (REDACTION_ICON.to_owned(), format!("Redaction {place}")),
+            count => (
+                format!("{REDACTION_ICON} {count}"),
+                format!("{count} redactions {place}"),
+            ),
+        };
+        Self {
+            x: frame.x_of(mark.start),
+            label,
+            description,
+        }
     }
 }
 

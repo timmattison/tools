@@ -3955,6 +3955,12 @@ fn redaction_mark_at(time: f64) -> String {
     format!("class=\"redaction-mark\" style=\"left: {x}px;\"")
 }
 
+/// The count of the marks of redactions in `page`. The page also holds the
+/// style sheet, which names the class.
+fn redaction_mark_count(page: &str) -> usize {
+    page.matches("class=\"redaction-mark\"").count()
+}
+
 #[tokio::test]
 async fn the_timeline_marks_the_events_that_a_redaction_changes_until_its_remove() {
     // The output shows the password two times: across the events at 1.0 s and
@@ -3964,7 +3970,7 @@ async fn the_timeline_marks_the_events_that_a_redaction_changes_until_its_remove
         loaded.recording.events[index].data = data.into();
     }
     let mut window = open_loaded(loaded).await;
-    assert!(!window.html().contains("redaction-mark"));
+    assert_eq!(redaction_mark_count(&window.html()), 0);
 
     window.apply_redaction("text", PASSWORD, "asterisks", "", "output");
 
@@ -3978,17 +3984,13 @@ async fn the_timeline_marks_the_events_that_a_redaction_changes_until_its_remove
         assert!(page.contains(title), "{title} missing in {page}");
     }
     // No other event has a mark, for example the event at 2.0 s.
-    assert_eq!(
-        page.matches("class=\"redaction-mark\"").count(),
-        2,
-        "{page}"
-    );
+    assert_eq!(redaction_mark_count(&page), 2, "{page}");
     // The strip under the tracks shows only the marks that filters add.
     assert!(!page.contains("class=\"mark-strip\""), "{page}");
 
     window.click(window.remove_button());
     let page = window.html();
-    assert!(!page.contains("redaction-mark"), "{page}");
+    assert_eq!(redaction_mark_count(&page), 0, "{page}");
 
     window.click(window.undo_button());
     let page = window.html();
