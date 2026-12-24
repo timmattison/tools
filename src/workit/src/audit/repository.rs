@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::discover::Workspace;
 use super::{Finding, Problem};
-use crate::Checkout;
+use crate::{Checkout, GIT_ENTRY};
 
 /// One repository, or one workspace that is in no repository.
 pub struct Repository {
@@ -29,13 +29,13 @@ pub struct Repository {
 impl Repository {
     /// Whether `path` is in this repository, and not in a different one below
     /// its top directory.
-    pub fn holds(&self, path: &Path) -> bool {
+    fn holds(&self, path: &Path) -> bool {
         path.starts_with(&self.path) && top_of(path).is_none_or(|top| self.path.starts_with(top))
     }
 
     /// Whether a problem at `path` leaves a part of this repository unread.
     pub fn is_touched_by(&self, path: &Path) -> bool {
-        self.holds(path)
+        self.holds(path) || self.path.starts_with(path)
     }
 
     /// The path `path` relative to the top directory, with `/` between its
@@ -68,7 +68,8 @@ pub fn group(workspaces: Vec<Workspace>, problems: &mut Vec<Problem>) -> Vec<Rep
     for (path, workspaces) in tops {
         let origin = origin(&path).unwrap_or_else(|fault| {
             problems.push(Problem {
-                path: path.clone(),
+                // Not the top directory: that also touches each repository below.
+                path: path.join(GIT_ENTRY),
                 message: format!(
                     "cannot read the remote `origin` of {}: {fault}. Correct the cause, and then \
                      run the audit again.",

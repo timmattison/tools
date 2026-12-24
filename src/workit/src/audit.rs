@@ -10,8 +10,9 @@
 //!
 //! A file or a directory that the audit cannot read, or a file that it cannot
 //! parse, is a [`Problem`]. A run with a problem exits with [`EXIT_ERROR`]. The
-//! repository of a problem is never "clean". A directory with no workspace is a
-//! problem too, because an audit that read nothing proves nothing.
+//! repository of a problem is never "clean", and a repository below the path of
+//! a problem is not "clean" too. A directory with no workspace is a problem,
+//! because an audit that read nothing proves nothing.
 
 mod allow;
 mod debug_info;

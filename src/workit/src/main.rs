@@ -56,6 +56,9 @@ struct Args {
     no_default_excludes: bool,
 }
 
+/// The directory or the file that makes a directory the top of a checkout.
+const GIT_ENTRY: &str = ".git";
+
 /// The jobs of `workit` other than the manifest that a run with no subcommand
 /// writes.
 #[derive(Subcommand, Debug)]
@@ -278,7 +281,7 @@ impl Checkout {
     /// A relative git directory is resolved against `directory`, which holds
     /// the `.git` file.
     fn at(directory: &Path) -> Option<Self> {
-        let git_path = directory.join(".git");
+        let git_path = directory.join(GIT_ENTRY);
         if git_path.is_dir() {
             return Some(Self::Repository);
         }
