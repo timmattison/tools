@@ -752,13 +752,13 @@ mod tests {
                 ([, text]) => element(Object.fromEntries(
                     [...text.matchAll(/data-([a-z-]+)="([^"]*)"/g)].map(([, name, value]) => [camel(name), value]))));
             const svg = elements("svg")[0], paths = elements("path"), items = elements("li");
-            const ids = {};
+            const ids = Object.fromEntries([...page.matchAll(/ id="([^"]*)"/g)].map(([, id]) => [id, element()]));
             globalThis.innerWidth = 1000;
             globalThis.innerHeight = 800;
             globalThis.document = {
                 querySelector: () => svg,
                 querySelectorAll: (tag) => tag === "path" ? paths : items,
-                getElementById: (id) => ids[id] ??= element(),
+                getElementById: (id) => ids[id] ?? null,
             };
             const path = (name) => paths.find((path) => path.dataset.name === name);
             const tip = () => ["tip-name", "tip-bucket", "tip-value"].map((id) => ids[id].textContent).join(" | ");
@@ -819,6 +819,14 @@ mod tests {
                 "false  true",
             ]
         );
+    }
+
+    #[test]
+    fn the_highlight_dims_each_layer_but_its_own() {
+        let page = page(&three_layers());
+
+        assert!(page.contains(".active path { opacity: 0.25; }"), "{page}");
+        assert!(page.contains(".active path.on { opacity: 1; }"), "{page}");
     }
 
     #[test]
