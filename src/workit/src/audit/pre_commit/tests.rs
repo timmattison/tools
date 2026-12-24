@@ -11,7 +11,7 @@ use tempfile::TempDir;
 const PLACE: &str = "{}";
 
 /// Each way to start a command.
-const STARTS: [&str; 27] = [
+const STARTS: [&str; 31] = [
     PLACE,
     "exec {}",
     "x=1 {}",
@@ -39,6 +39,10 @@ const STARTS: [&str; 27] = [
     "step() { echo \"== $1\"; shift; \"$@\"; }\nstep test {}",
     "step() { echo \"== $1\"; shift; \"$@\"; }\nstep eslint {}",
     "step() { local label=$1; shift; \"$@\"; }\nstep fmt/clippy {}",
+    "run() { $@; }\nrun {}",
+    "run() { \"${@}\" || exit 1; }\nrun {}",
+    "run() { \"${@:2}\"; }\nrun test {}",
+    "run() { exec $*; }\nrun {}",
 ];
 
 /// Each spelling of a command that is slow, or that the reader cannot follow.

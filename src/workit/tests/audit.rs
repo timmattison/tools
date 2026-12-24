@@ -1640,6 +1640,35 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
 }
 
 #[test]
+fn each_spelling_of_the_arguments_is_read() {
+    // With no quotes, the shell splits an argument at its spaces.
+    assert_hook(
+        "run() { $@; }\nrun \"cargo test\"\n",
+        &[],
+        &[(HOOK, SLOW, 1)],
+    );
+    // The part starts after the arguments that `shift` removed.
+    assert_hook(
+        "step() { shift; \"${@:2}\"; }\nstep test eslint cargo test\n",
+        &[],
+        &[(HOOK, SLOW, 1)],
+    );
+    // A new shell and `eval` get one text, and not the arguments.
+    for (body, call) in [
+        ("sh -c \"$*\"", "run cargo test"),
+        ("sh -c \"exec \\\"$@\\\"\"", "run cargo test"),
+        ("eval \"$@\"", "run \"cargo test\""),
+        ("bash <<< \"$*\"", "run cargo test"),
+        ("${@:-cargo test}", "run"),
+        ("\"${@: -1}\"", "run x ./scripts/gone"),
+        ("\"${@:0}\"", "run"),
+    ] {
+        let hook = format!("run() {{ {body}; }}\n{call}\n");
+        assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+}
+
+#[test]
 fn the_words_after_a_shift_that_can_run_or_not_are_not_read() {
     let in_branch = "run() { if test \"$1\" = -q; then shift; fi; \"$@\"; }";
     for function in [
