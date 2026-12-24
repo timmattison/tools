@@ -1,9 +1,9 @@
-//! The values that the status item shows, and the rules that change them.
+//! The values that the charts of one host show, and the rules that change them.
 //!
 //! A [`View`] holds the samples of the charts and the text of the last error.
-//! A [`KernelInput`] (local mode) and a [`RemoteInput`] (remote mode) apply
-//! what they get to a view. These rules need no AppKit, so a test can drive
-//! them on every platform.
+//! A [`KernelInput`] (this host) and a [`RemoteInput`] (a second host) apply
+//! what they get to a view. These rules need no AppKit, so a test can drive them
+//! on every platform.
 
 use std::num::NonZeroUsize;
 
@@ -52,7 +52,7 @@ impl View {
     }
 }
 
-/// The rules of local mode.
+/// The rules for the kernel of this host, in local mode and in matrix mode.
 #[derive(Debug, Default)]
 pub struct KernelInput {
     previous: Option<Reading>,

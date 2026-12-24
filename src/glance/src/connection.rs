@@ -99,6 +99,16 @@ impl Destination {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether the name of a lock file keeps `byte` of a destination as it is.
+    ///
+    /// The name keeps a lowercase ASCII letter, a digit, `.`, `-`, `_`, and `@`,
+    /// and it writes each other byte as `%` and two hex digits. These are the
+    /// bytes of a usual destination, thus [`crate::font`] has a glyph for each.
+    #[must_use]
+    pub fn lock_file_keeps(byte: u8) -> bool {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-_@".contains(&byte)
+    }
 }
 
 impl fmt::Display for Destination {
