@@ -200,9 +200,10 @@ fn change_duration(
 /// Removes the pause at `index` in the filters of the project, as one edit.
 /// When the project renders, the engine refuses a removal after which the
 /// project does not render. When the project does not render already, the
-/// removal always applies. Else two pauses past the end of the recording hold
-/// each other in the project. With no open document, or no edit, nothing
-/// changes and the answer is `Ok`.
+/// removal applies with no render check, because else two pauses past the end
+/// of the recording hold each other in the project. `remove_pause` refuses a
+/// removal that can move a later pause. With no open document, or no edit,
+/// nothing changes and the answer is `Ok`.
 ///
 /// # Errors
 /// Returns the reason when the edit cannot be made, and when the engine

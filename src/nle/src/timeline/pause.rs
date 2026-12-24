@@ -112,7 +112,9 @@ pub fn insert_pause(editor: &Editor, click: Seconds, duration: Seconds) -> Resul
 /// already, and when the project has no pause at `index`.
 ///
 /// # Errors
-/// Returns the errors of the render of the new filters.
+/// Returns the errors of the render of the new filters. Returns
+/// `NleError::EditError` when the project does not render and the change can
+/// move a later pause (see `refusal`).
 pub fn resize_pause(
     editor: &Editor,
     index: usize,
@@ -127,7 +129,9 @@ pub fn resize_pause(
 /// `index`.
 ///
 /// # Errors
-/// Returns the errors of the render of the new filters.
+/// Returns the errors of the render of the new filters. Returns
+/// `NleError::EditError` when the project does not render and the removal can
+/// move a later pause (see `refusal`).
 pub fn remove_pause(editor: &Editor, index: usize) -> Result<Option<Edit>, NleError> {
     change_pause(editor, index, None)
 }
@@ -140,7 +144,8 @@ pub fn remove_pause(editor: &Editor, index: usize) -> Result<Option<Edit>, NleEr
 /// `at` of each later pause of the filter list again, so that each one keeps
 /// its project time. A later pause shows at the start of a removed stretch
 /// when a filter before it removes that time. A project that does not render
-/// gives no project time, so the edit then changes only the pause at `index`.
+/// gives no project time of a later pause. The edit then writes no later point,
+/// and `refusal` refuses each change that can move a later pause.
 fn change_pause(
     editor: &Editor,
     index: usize,
@@ -160,7 +165,15 @@ fn change_pause(
         .map(|duration| PauseInsertion { duration, ..pause }.applied(filter.region.clone()));
     // The index of the first later filter in the new list.
     let first_later = index + usize::from(changed.is_some());
-    let stages = editor.rendered_stages().unwrap_or_default();
+    let stages = match editor.rendered_stages() {
+        Ok(stages) => stages,
+        Err(failure) => {
+            if let Some(refused) = refusal(editor, index, &failure) {
+                return Err(refused);
+            }
+            Default::default()
+        }
+    };
     // The project time of each later filter that is a pause.
     let times: Vec<Option<f64>> = old
         .iter()
@@ -184,6 +197,36 @@ fn change_pause(
         })?;
     }
     Ok(Some(Edit::SetFilters { filters }))
+}
+
+/// The reason why the pause at `index` in the filters of the project of
+/// `editor` cannot change, when the project does not render. `failure` is the
+/// error of the render.
+///
+/// The answer is `None` for a change that moves no later pause. One such change
+/// is a change of the pause that the render refuses: a later pause with a point
+/// before that point does not move, and a later pause with a point after it is
+/// past the end too. The other one is a change of a pause with no later pause
+/// in the filter list. Thus the user can always start with the last pause, also
+/// when a filter that is not a pause stops the render.
+fn refusal(editor: &Editor, index: usize, failure: &NleError) -> Option<NleError> {
+    let filters = &editor.project().filters;
+    let is_pause = |filter: &AppliedFilter| PauseInsertion::of(filter).is_some();
+    let failed = failed_filter(editor);
+    if failed == Some(index) || !filters.iter().skip(index + 1).any(is_pause) {
+        return None;
+    }
+    let remedy = if failed
+        .and_then(|failed| filters.get(failed))
+        .is_some_and(is_pause)
+    {
+        "Remove the pause past the end first".to_owned()
+    } else {
+        format!("Start with the last pause of the panel, or correct this error first: {failure}")
+    };
+    Some(NleError::EditError(format!(
+        "the recording does not render, so this change can move a later pause. {remedy}"
+    )))
 }
 
 /// The pause filter `filter` with the option `at` that puts it at `time`, a

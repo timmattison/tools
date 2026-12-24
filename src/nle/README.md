@@ -366,7 +366,9 @@ is not below zero. Under it, each pause gets a row, in the order of their times:
 Under the four panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not
 render, and it shows the reason in the banner. When the recording does not
-render already, the **Remove** of a pause always applies.
+render, the pause panel cannot keep the places of the later pauses. **Remove**
+then applies only to the row **Pause past the end** and to the last row of the
+pauses. For each other row, the banner says what to do first.
 
 The redaction panel under the duration finds text on the whole timeline and
 replaces it, for example to remove API keys, tokens, hostnames, or user names
