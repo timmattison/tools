@@ -69,6 +69,13 @@ echo 'the encoder failed' >&2
 exit 1
 ";
 
+/// A fake `ffmpeg` that fails before it reads a frame, as an `ffmpeg` with no
+/// H.265 encoder.
+const NO_ENCODER: &str = "#!/bin/sh
+echo \"Unknown encoder 'libx265'\" >&2
+exit 1
+";
+
 /// The font of each frame, so that no frame depends on the fonts of the machine.
 fn font_path() -> PathBuf {
     let package = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo runs the tests");
@@ -360,4 +367,16 @@ fn an_ffmpeg_that_fills_its_stderr_gets_each_frame_and_its_error_reaches_the_cal
     .to_string();
     assert!(error.starts_with("FFmpeg failed: ..."), "the start");
     assert!(error.ends_with("...the encoder failed\n"), "the end");
+}
+
+/// A frame is larger than the buffer of a pipe, thus the write of the first frame
+/// fails when `ffmpeg` ends. The cause is only in the stderr of `ffmpeg`.
+#[test]
+fn the_error_of_an_ffmpeg_that_reads_no_frame_holds_its_stderr() {
+    let dir = TempDir::new().expect("temp dir");
+    let error = export_that_ends(dir.path(), NO_ENCODER.to_string(), |frame| Ok(frame.canvas))
+        .expect("the export does not panic")
+        .expect_err("ffmpeg fails")
+        .to_string();
+    assert_eq!(error, "FFmpeg failed: Unknown encoder 'libx265'\n");
 }
