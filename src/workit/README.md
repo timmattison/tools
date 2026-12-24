@@ -75,7 +75,7 @@ Fixes:
 | `unused-crate-type` | A library declares `staticlib` or `cdylib` | The crate types |
 | `many-bins` | A package has more than one binary | The binaries |
 | `build-script` | A package has a build script, and no heading below `## Recorded exceptions` of `docs/build-cache.md` names the package | The build scripts |
-| `slow-pre-commit` | `.husky/pre-commit`, or a script that it starts, runs `cargo test`, `cargo nextest` or `cargo build` | The commands |
+| `slow-pre-commit` | `.husky/pre-commit`, or a script that it starts, runs a subcommand of cargo that builds or runs the tests, the benchmarks or the whole workspace: `test`, `build`, `bench`, `nextest` or `llvm-cov`, also after `cargo hack` or `cargo miri` | The commands |
 | `pre-commit-not-read` | The hook holds a script or a command that the audit cannot read | The reasons |
 | `stale-allow` | An entry of `--allow` matches no finding | 1 |
 

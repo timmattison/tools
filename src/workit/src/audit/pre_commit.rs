@@ -2,7 +2,7 @@
 //!
 //! A pre-commit hook runs fast checks only. The audit reads the hook, and each
 //! shell script and each script of a `package.json` that it starts, and it
-//! reports a `cargo test` and a `cargo build`.
+//! reports each command of cargo with one of `SLOW_SUBCOMMANDS`.
 //!
 //! # Fail closed
 //!
@@ -54,6 +54,7 @@
 //!
 //! A `cargo` command can hold expansions. The first literal word that is not an
 //! option is its subcommand. With no such word, the subcommand is not known.
+//! After one of `CARGO_RUNNERS`, the subcommand is a later word.
 //!
 //! # What the audit does not see
 //!
@@ -101,9 +102,13 @@ const RUN_SUBCOMMAND: &str = "run";
 /// The words after which `SUBCOMMAND_RUNNERS` get code or a module.
 const RUNNER_CODE: [&str; 3] = ["-m", "--module", EVAL];
 
-/// The subcommands of cargo that link binaries, with their short names.
-/// `nextest` runs the same tests as `test`.
-const SLOW_SUBCOMMANDS: [&str; 5] = ["test", "t", "build", "b", "nextest"];
+/// The subcommands of cargo that build or run the tests, the benchmarks or the
+/// whole workspace, with their short names. `run` builds one binary, and it is
+/// not one of them.
+const SLOW_SUBCOMMANDS: [&str; 7] = ["test", "t", "build", "b", "bench", "nextest", "llvm-cov"];
+
+/// The subcommands of cargo that run a different subcommand of cargo.
+const CARGO_RUNNERS: [&str; 2] = ["hack", "miri"];
 
 /// The options of cargo before its subcommand that take the next word.
 const CARGO_OPTIONS_WITH_VALUE: [&str; 4] = ["--color", "--config", "-C", "-Z"];
@@ -1052,21 +1057,28 @@ fn slow_command(words: &[Word]) -> Result<Option<String>, String> {
             continue;
         }
         let mut arguments = rest.iter();
-        let mut subcommand = None;
+        let mut literals = Vec::new();
         while let Some(argument) = arguments.next() {
             // The value of the expansion can be an option, thus read on.
             if argument.has_expansion {
                 continue;
             }
-            if CARGO_OPTIONS_WITH_VALUE.contains(&argument.text.as_str()) {
+            if literals.is_empty() && CARGO_OPTIONS_WITH_VALUE.contains(&argument.text.as_str()) {
                 arguments.next();
             } else if !argument.is_option() && !argument.text.starts_with('+') {
-                subcommand = Some(argument);
-                break;
+                literals.push(argument);
             }
         }
+        let is_slow = |argument: &&&Word| argument.is_one_of(&SLOW_SUBCOMMANDS);
+        let subcommand = match literals.as_slice() {
+            // A word before the subcommand can be the value of an option.
+            [runner, later @ ..] if runner.is_one_of(&CARGO_RUNNERS) => {
+                later.iter().find(is_slow).or(later.first())
+            }
+            literals => literals.first(),
+        };
         match subcommand {
-            Some(subcommand) if subcommand.is_one_of(&SLOW_SUBCOMMANDS) => {
+            Some(subcommand) if is_slow(&subcommand) => {
                 return Ok(Some(format!("cargo {}", subcommand.text)));
             }
             None if rest.iter().any(|argument| argument.has_expansion) => {
