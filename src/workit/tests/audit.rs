@@ -1641,12 +1641,6 @@ fn the_words_after_a_script_that_runs_its_arguments_are_read() {
 
 #[test]
 fn each_spelling_of_the_arguments_is_read() {
-    // With no quotes, the shell splits an argument at its spaces.
-    assert_hook(
-        "run() { $@; }\nrun \"cargo test\"\n",
-        &[],
-        &[(HOOK, SLOW, 1)],
-    );
     // The part starts after the arguments that `shift` removed.
     assert_hook(
         "step() { shift; \"${@:2}\"; }\nstep test eslint cargo test\n",
@@ -1665,6 +1659,35 @@ fn each_spelling_of_the_arguments_is_read() {
     ] {
         let hook = format!("run() {{ {body}; }}\n{call}\n");
         assert_hook(&hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+}
+
+#[test]
+fn eval_reads_the_arguments_of_its_function() {
+    // `eval` and `trap` run their text in the shell of the function.
+    for body in [
+        "eval \"mytool $@\"",
+        "eval \"sudo -E $@\"",
+        "trap \"mytool $@\" EXIT",
+        "eval \"$*\"",
+    ] {
+        let hook = format!("run() {{ {body}; }}\nrun cargo test\n");
+        assert_hook(&hook, &[], &[(HOOK, SLOW, 1)]);
+    }
+    // The shell splits such a word, or reads it as shell text.
+    for hook in [
+        "run() { $@; }\nrun \"cargo test\"\n",
+        "run() { eval \"$*\"; }\nrun \"cd web && cargo test\"\n",
+        "step() { $@; }\nmain() { step \"$@\"; }\nmain \"cargo test\"\n",
+    ] {
+        assert_hook(hook, &[], &[(HOOK, NOT_READ, 1)]);
+    }
+    for (body, call) in [
+        ("eval \"$*\"", "run cargo fmt"),
+        ("sh -c \"echo $*\"", "run cargo test"),
+        ("eval \"echo $@\"", "run cargo test"),
+    ] {
+        assert_hook(&format!("run() {{ {body}; }}\n{call}\n"), &[], &[]);
     }
 }
 
