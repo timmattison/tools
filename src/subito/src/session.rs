@@ -167,11 +167,11 @@ impl Default for Backoff {
 /// MQTT client under it reconnects on its own. This function keeps that.
 ///
 /// `shutdown` ends the run at each step of the supervisor: while `connect`
-/// builds the options of an attempt, while the session runs, and while the
-/// tool waits between two attempts. Only the session step has a connection to
-/// close, and that step sends a DISCONNECT before it gives control back. The
-/// session step and the report of a retry also end while they wait for a sink
-/// that takes no bytes.
+/// builds the options of an attempt, while the attempt connects, while the
+/// session runs, and while the tool waits between two attempts. Only an open
+/// session has a connection to close, and its step sends a DISCONNECT before it
+/// gives control back. The session step and the report of a retry also end while
+/// they wait for a sink that takes no bytes.
 ///
 /// `messages` takes the topic and the payload of each message. `reports` takes
 /// what the broker answered about each subscription, and the line that names a
@@ -410,7 +410,7 @@ pub async fn stop_signal() -> std::io::Result<()> {
 
 /// Connects, subscribes, and prints every message until a stop signal arrives.
 ///
-/// The run waits for [`stop_signal`]. That signal ends the run with a
+/// The run waits for [`stop_signal`]. That signal ends an open session with a
 /// DISCONNECT, so the broker sees the session close instead of a connection that
 /// stops answering.
 ///
@@ -636,6 +636,10 @@ async fn handle_next_event(
 
 /// Closes the MQTT session and waits until the DISCONNECT is on the wire.
 ///
+/// A run with no open session sends nothing. The event loop holds a network only
+/// after the broker accepted the connection, and a poll without one opens a new
+/// connection.
+///
 /// The Go tool this one replaces ended with `select {}`, so an interrupt
 /// killed the process with the session open, and the broker learned of the end
 /// only when the connection timed out. This function sends the DISCONNECT the
@@ -655,6 +659,10 @@ async fn say_goodbye(
     client: &AsyncClient,
     eventloop: &mut rumqttc::EventLoop,
 ) -> Result<(), SessionError> {
+    if eventloop.network.is_none() {
+        return Ok(());
+    }
+
     client.disconnect().await.map_err(SessionError::Request)?;
 
     loop {

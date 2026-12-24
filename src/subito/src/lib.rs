@@ -10,8 +10,9 @@
 //! to each topic, prints every message that arrives, stops at once when a
 //! stop signal arrives, and builds the connection again after a failure a new
 //! connection repairs. A stop signal that finds a session open sends a
-//! DISCONNECT, and a stop signal that arrives between two sessions has no
-//! connection to close. The stop signals are SIGHUP, SIGINT and SIGTERM.
+//! DISCONNECT. A stop signal that arrives between two sessions, or while an
+//! attempt connects, has no session to close and opens no connection. The stop
+//! signals are SIGHUP, SIGINT and SIGTERM.
 //! [`session`] writes to two sinks: the messages take the topic and the payload
 //! of each message, and the reports take what the broker answered and what the
 //! supervisor does after a failure. The binary gives standard output for the
