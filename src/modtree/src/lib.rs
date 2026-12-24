@@ -18,9 +18,10 @@
 //!
 //! # The error is on the safe side
 //!
-//! An attribute with an unknown name that holds the word `test`, for example
-//! `#[my_test]`, counts as a test. A wrong "test" keeps one harness that nobody
-//! needs. A wrong "no test" tells a person to turn a test off.
+//! An attribute whose name holds the text `test`, for example `#[gtest]`, counts
+//! as a test, also when nobody knows the attribute. A wrong "test" keeps one
+//! harness that nobody needs. A wrong "no test" tells a person to turn a test
+//! off.
 //!
 //! # What this crate does not see
 //!
@@ -287,15 +288,14 @@ fn names_a_test(attribute: TokenStream) -> bool {
             .into_iter()
             .any(names_a_test);
     }
-    TEST_ATTRIBUTES.contains(&name.as_str()) || name.split('_').any(|word| word == "test")
+    name.contains("test") || name == QUICKCHECK
 }
 
 /// The attribute that adds other attributes under a condition.
 const CFG_ATTR: &str = "cfg_attr";
 
-/// The attributes that make a test, and whose names do not hold the word
-/// `test` between underscores.
-const TEST_ATTRIBUTES: [&str; 2] = ["rstest", "quickcheck"];
+/// The attribute that makes a test, and whose name does not hold `test`.
+const QUICKCHECK: &str = "quickcheck";
 
 /// The values of `path = "…"` in the content of one attribute. A `cfg_attr` can
 /// hold some of them.
