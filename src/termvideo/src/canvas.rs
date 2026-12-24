@@ -253,6 +253,10 @@ impl Canvas {
         let bold_step = (size / BOLD_UNIT).round().max(1.0);
         let (columns, rows) =
             line_area(x, y, text, column_width, size + bold_step).clip(self.width(), self.height());
+        // The draw of a glyph overflows for a row that is far from the frame.
+        if columns.is_empty() || rows.is_empty() {
+            return Ok(());
+        }
         let mut mask = GrayImage::new(length_of(&columns), length_of(&rows));
         let left = f64::from(x) - f64::from(columns.start);
         let Ok(top) = i32::try_from(i64::from(y) - i64::from(rows.start)) else {
