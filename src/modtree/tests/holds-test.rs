@@ -50,6 +50,8 @@ fn each_form_of_a_test_in_the_root_file_is_a_test() {
         "#[test_case::test_case(1)] fn works(_: u8) {}",
         "#[rstest] fn works() {}",
         "#[wasm_bindgen_test] fn works() {}",
+        "#[gtest] fn works() {}",
+        "#[test_strategy::proptest] fn works(_: u8) {}",
         "#[cfg_attr(not(miri), test)] fn works() {}",
         "proptest! { #[test] fn works(_ in 0..1) {} }",
         "macro_rules! make { ($n:ident) => { #[test] fn $n() {} } }",
