@@ -760,12 +760,17 @@ fn is_lsof_available() -> bool {
 /// and it writes nothing on either path. So a failing exit status with a silent
 /// standard error is not an error here. The permission warning that
 /// `permission_warning` builds is what tells the reader about the second case.
+///
+/// Each run gets `-w`, which turns the warnings of lsof off. On Linux, lsof
+/// warns about each file system that it cannot read, for example an overlay of
+/// Docker. Such a warning on a run that matched nothing reads as a failure.
 fn run_lsof(args: &[&str]) -> Result<String, String> {
     if !is_lsof_available() {
         return Err("lsof is not on PATH, and this section reads its output".to_string());
     }
 
     let output = childenv::command("lsof")
+        .arg("-w")
         .args(args)
         .output()
         .map_err(|error| format!("cannot run lsof: {error}"))?;
